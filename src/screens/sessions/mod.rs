@@ -318,7 +318,7 @@ fn top(
         let search = when(
             move || desk.has_sessions(),
             move || {
-                let named = action_tooltip(|| "Search sessions".into(), ActionId::SessionSearch);
+                let named = action_tooltip(crate::i18n::l("sessions.search.sessions"), ActionId::SessionSearch);
                 let do_search = move || open_search(desk, finder);
                 bindable(
                     ActionId::SessionSearch,
@@ -490,16 +490,16 @@ fn side_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoEl
     let typed = move || desk.searching().unwrap_or_default();
     let placeholder = move || {
         if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
-            SharedString::from("Search Rex")
+            crate::i18n::tr("sessions.search.rex")
         } else {
-            SharedString::from("Search")
+            crate::i18n::tr("common.search")
         }
     };
     let named = move || {
         if effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex {
-            SharedString::from("Search Rex sessions")
+            crate::i18n::tr("sessions.search.rex_sessions")
         } else {
-            SharedString::from("Search sessions")
+            crate::i18n::tr("sessions.search.sessions")
         }
     };
     let search = side_search_with(

@@ -23,6 +23,7 @@ fn app_root() -> nsh_core::element::Root {
     let theme = nsh_base::Theme::from_json(include_str!("../../../theme.json")).expect("theme.json is a valid theme");
     nsh_core::element::Root::of::<icebow::App>()
         .tokens(theme.into_tokens())
+        .translations(icebow::translations())
         .app_id("dev.icebow.app")
         .app_info_json(concat!(
             "{\"id\":\"dev.icebow.app\",\"name\":\"Icebow\",\"version\":\"",

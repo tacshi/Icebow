@@ -42,6 +42,7 @@ use self::{
 };
 use super::error_card::executor_error_card;
 use crate::{
+    i18n::{Tr, tr, tr_args, tr_string},
     timeline::{
         Answer, Back, Block, CanvasCard, CompactionCard, Entry, Fork, Going, Picture, PluginCardData, Reply, RoleCard,
         Said, SpawnedCard, Stands, Visual, Work, ago,
@@ -74,7 +75,11 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
     };
     let subtitle = move || {
         let rev = shown().rev;
-        SharedString::from(if rev > 1 { format!("Canvas · rev {rev}") } else { "Interactive canvas".to_owned() })
+        if rev > 1 {
+            tr_args("sessions.turn.canvas.rev", &[("rev", &rev)])
+        } else {
+            tr("sessions.turn.canvas.interactive")
+        }
     };
     let card_btn = nsh_base::button()
         .w_full()
@@ -91,7 +96,7 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
         .hover(|s| s.bg(|| theme().muted))
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Open canvas {}", title()))))
+        .accessibility_label(move || Some(tr_args("sessions.turn.canvas.open_a11y", &[("title", &title())])))
         .on_press(move || {
             let card = untracked(shown);
             on_go(Going::Canvas { producer: card.producer, id: card.id });
@@ -124,7 +129,7 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
                 .items_center()
                 .gap_1()
                 .text_color(|| theme().muted_foreground)
-                .child(label(|| SharedString::from("Open"), Type::Micro))
+                .child(label(Tr("common.open"), Type::Micro))
                 .child(icon(Icon::ChevronRight, 14.0)),
         );
     view().w_full().child(card_btn)
@@ -133,10 +138,10 @@ const TICKS: Duration = Duration::from_secs(1);
 const MINUTES: Duration = Duration::from_secs(30);
 const COPIED: Duration = Duration::from_millis(1500);
 
-const FORK_SAID: &str = "A new session goes on from just before this. This one stays as it is.";
-const FORK_REPLY: &str = "A new session goes on from here. This one stays as it is.";
-const REWIND: &str = "Takes this message, and all that came after it, out of the conversation.";
-const EDIT: &str = "Change it and send. It takes the place of this message and all after it.";
+const FORK_SAID: &str = "sessions.turn.act.fork_said_about";
+const FORK_REPLY: &str = "sessions.turn.act.fork_reply_about";
+const REWIND: &str = "sessions.turn.act.rewind_about";
+const EDIT: &str = "sessions.turn.act.edit_about";
 
 fn clock() -> ReadSignal<f64> {
     every(TICKS)
@@ -169,7 +174,7 @@ fn every(tick: Duration) -> ReadSignal<f64> {
 
 fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
     let copied = signal(false);
-    message_act(move || if copied.get() { Icon::Check } else { Icon::Copy }, "Copy", None).on_press(move || {
+    message_act(move || if copied.get() { Icon::Check } else { Icon::Copy }, "common.copy", None).on_press(move || {
         drop(set_clipboard_text(words().to_string()));
         copied.set(true);
         spawn(async move {
@@ -198,10 +203,10 @@ fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(
         Variant::Default,
         ButtonSize::Xs,
         move || if sent.get() { Icon::Check } else { Icon::Quote },
-        move || SharedString::from(if sent.get() { "Quoted" } else { "Quote in Main" }),
+        move || if sent.get() { tr("sessions.turn.act.quoted") } else { tr("sessions.turn.act.quote_in_main") },
     )
     .test_id("reply-send-to-main")
-    .accessibility_label(|| Some(SharedString::from("Quote reply in Main composer")))
+    .accessibility_label(|| Some(tr("sessions.turn.act.quote_in_main_a11y")))
     .on_press(move || do_send())
     .nav_focus_in_scope(10, 45, false, move || {
         do_send_nav();
@@ -251,16 +256,17 @@ fn said_acts(
     let fork = when(
         move || back().is_some_and(|back| back.fork),
         move || {
-            message_act(|| Icon::Fork, "Fork from here", Some(FORK_SAID))
+            message_act(|| Icon::Fork, "sessions.turn.act.fork_from_here", Some(FORK_SAID))
                 .on_press(move || on_go(Going::Fork { before: Some(said()), words: Some(words()) }))
         },
     );
     let rewinds = move || back().is_some_and(|back| back.rewind);
     let rewind = when(rewinds, move || {
-        message_act(|| Icon::Rewind, "Rewind to here", Some(REWIND)).on_press(move || on_go(Going::Rewind(said())))
+        message_act(|| Icon::Rewind, "sessions.turn.act.rewind_to_here", Some(REWIND))
+            .on_press(move || on_go(Going::Rewind(said())))
     });
     let edit = when(rewinds, move || {
-        message_act(|| Icon::Edit, "Edit", Some(EDIT)).on_press(move || on_go(Going::Edit(said(), words())))
+        message_act(|| Icon::Edit, "common.edit", Some(EDIT)).on_press(move || on_go(Going::Edit(said(), words())))
     });
     let copy = when(move || !words().trim().is_empty(), move || copy_act(words));
     let row = view().child(when_said(at, now)).child(fork).child(rewind).child(edit).child(copy);
@@ -281,7 +287,7 @@ fn reply_acts(
                 Some(Fork::Before(said)) => Some(said),
                 Some(Fork::Latest) | None => None,
             };
-            message_act(|| Icon::Fork, "Fork from here", Some(FORK_REPLY))
+            message_act(|| Icon::Fork, "sessions.turn.act.fork_from_here", Some(FORK_REPLY))
                 .on_press(move || on_go(Going::Fork { before: before(), words: None }))
         },
     );
@@ -359,7 +365,7 @@ fn fallback_agent_error(raw: &str) -> AgentError {
     let trimmed = raw.trim().to_owned();
     AgentError {
         kind: AgentErrorKind::Other,
-        title: "Agent request failed".to_owned(),
+        title: tr_string("sessions.turn.error.request_failed"),
         badge: None,
         guidance: trimmed.clone(),
         host: None,
@@ -838,11 +844,14 @@ pub fn history(
                         let hidden = hidden_count.get();
                         let chunk = hidden.min(DEFAULT_WINDOW);
                         if hidden == 1 {
-                            SharedString::from("Show 1 earlier item")
+                            tr("sessions.turn.history.show_earlier_one")
                         } else if hidden <= DEFAULT_WINDOW {
-                            SharedString::from(format!("Show {hidden} earlier items"))
+                            tr_args("sessions.turn.history.show_earlier_many", &[("count", &hidden)])
                         } else {
-                            SharedString::from(format!("Show {chunk} earlier items ({hidden} older)"))
+                            tr_args(
+                                "sessions.turn.history.show_earlier_chunk",
+                                &[("chunk", &chunk), ("hidden", &hidden)],
+                            )
                         }
                     })
                     .on_press(show_earlier)

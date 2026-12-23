@@ -7,15 +7,18 @@ use icebow_proto::PluginScorecard;
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    button::{NavFocusable, Size, Variant, button},
-    motion,
-    settings::{
-        fields::{SecretDrawerCopy, secret_edit_box},
-        rows::{note, row_toggle_button},
+use crate::{
+    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
+    ui::{
+        button::{NavFocusable, Size, Variant, button},
+        motion,
+        settings::{
+            fields::{SecretDrawerCopy, secret_edit_box},
+            rows::{note, row_toggle_button},
+        },
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
     },
-    text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
 };
 
 /// Collapsible masked write-only secret control for a plugin secret key. Rests as a compact status
@@ -36,29 +39,30 @@ pub(crate) fn plugin_secret_field(
         }
     };
     let dot = when(configured, || view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Success)));
-    let summary =
-        note(move || SharedString::from(if configured() { "Saved" } else { "Not set" })).flex_1().min_w(px(100.0));
+    let summary = note(move || if configured() { tr("common.saved") } else { tr("settings.plugins.secret.not_set") })
+        .flex_1()
+        .min_w(px(100.0));
     let edit_btn = row_toggle_button(
         move || {
-            SharedString::from(if open.get() {
-                "Done"
+            if open.get() {
+                tr("common.done")
             } else if configured() {
-                "Edit"
+                tr("common.edit")
             } else {
-                "Set"
-            })
+                tr("settings.plugins.secret.set")
+            }
         },
         move || open.get(),
     )
     .accessibility_label(move || {
         let name = field_label();
-        Some(SharedString::from(if open.get() {
-            format!("Done editing {name}")
+        Some(if open.get() {
+            tr_args("settings.plugins.secret.done_editing_a11y", &[("name", &name)])
         } else if configured() {
-            format!("Edit {name}")
+            tr_args("settings.plugins.secret.edit_a11y", &[("name", &name)])
         } else {
-            format!("Set {name}")
-        }))
+            tr_args("settings.plugins.secret.set_a11y", &[("name", &name)])
+        })
     })
     .on_press(toggle)
     .nav_focus_in_scope(2, 150, false, move || {
@@ -72,12 +76,12 @@ pub(crate) fn plugin_secret_field(
         configured,
         || false,
         SecretDrawerCopy {
-            title: "Secret",
-            saved_hint: "Saved",
-            unset_hint: "Not set",
-            placeholder_unset: "Paste secret value\u{2026}",
-            placeholder_saved: "Paste new secret value\u{2026}",
-            clear_label: "Clear",
+            title: "settings.plugins.secret.title",
+            saved_hint: "common.saved",
+            unset_hint: "settings.plugins.secret.not_set",
+            placeholder_unset: "settings.plugins.secret.placeholder_unset",
+            placeholder_saved: "settings.plugins.secret.placeholder_saved",
+            clear_label: "common.clear",
             password_autofill: false,
             trim_input: true,
         },
@@ -90,23 +94,35 @@ pub(crate) fn plugin_secret_field(
 /// Formats the compact scorecard summary line for a plugin's runtime status and metrics.
 pub(crate) fn plugin_scorecard_summary(enabled: bool, running: bool, sc: &PluginScorecard) -> String {
     if !enabled {
-        return "Disabled \u{00b7} Not running".to_owned();
+        return tr_string("settings.plugins.scorecard.disabled");
     }
     if running {
         if sc.calls_ok == 0 && sc.calls_err == 0 {
-            return "Running (0 calls)".to_owned();
+            return tr_string("settings.plugins.scorecard.running_zero");
         }
-        return format!(
-            "Running \u{00b7} {} ok \u{00b7} {} err \u{00b7} p50 {}ms / p95 {}ms \u{00b7} {} restarts",
-            sc.calls_ok, sc.calls_err, sc.p50_latency_ms, sc.p95_latency_ms, sc.restarts
+        return tr_args_string(
+            "settings.plugins.scorecard.running_stats",
+            &[
+                ("ok", &sc.calls_ok),
+                ("err", &sc.calls_err),
+                ("p50", &sc.p50_latency_ms),
+                ("p95", &sc.p95_latency_ms),
+                ("restarts", &sc.restarts),
+            ],
         );
     }
     if sc.calls_ok == 0 && sc.calls_err == 0 {
-        return "Idle \u{00b7} Starts on first use".to_owned();
+        return tr_string("settings.plugins.scorecard.idle_zero");
     }
-    format!(
-        "Idle \u{00b7} {} ok \u{00b7} {} err \u{00b7} p50 {}ms / p95 {}ms \u{00b7} {} restarts",
-        sc.calls_ok, sc.calls_err, sc.p50_latency_ms, sc.p95_latency_ms, sc.restarts
+    tr_args_string(
+        "settings.plugins.scorecard.idle_stats",
+        &[
+            ("ok", &sc.calls_ok),
+            ("err", &sc.calls_err),
+            ("p50", &sc.p50_latency_ms),
+            ("p95", &sc.p95_latency_ms),
+            ("restarts", &sc.restarts),
+        ],
     )
 }
 
@@ -123,7 +139,7 @@ pub(crate) fn plugin_scorecard_strip(
     let breaker = when(
         move || scorecard().breaker_open,
         move || {
-            label("Stopped after 5 errors. Reload the plugin to try again.", Type::Micro)
+            label(Tr("settings.plugins.scorecard.breaker_open"), Type::Micro)
                 .font_weight(STRONG)
                 .text_color(|| theme().destructive)
         },
@@ -142,7 +158,7 @@ pub(crate) fn plugin_scorecard_strip(
 /// `https://.../release.json`.
 pub(crate) fn plugin_install_bar(
     path: Signal<String>,
-    placeholder: &'static str,
+    placeholder: impl IntoReactive<String>,
     on_submit: impl Fn() + Copy + 'static,
     on_browse: Option<Box<dyn Fn()>>,
 ) -> View {
@@ -155,7 +171,7 @@ pub(crate) fn plugin_install_bar(
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label("Plugin folder path or remote URL")
+        .label(Tr("settings.plugins.install_path_a11y"))
         .flex_1()
         .min_w(px(160.0))
         .h(px(tokens::control()))
@@ -171,7 +187,7 @@ pub(crate) fn plugin_install_bar(
         let browse: Rc<dyn Fn()> = Rc::from(browse);
         let browse_nav = Rc::clone(&browse);
         row = row.child(
-            button(Variant::Default, Size::Md, "Browse\u{2026}").on_press(move || browse()).nav_focus_in_scope(
+            button(Variant::Default, Size::Md, Tr("common.browse")).on_press(move || browse()).nav_focus_in_scope(
                 2,
                 140,
                 false,
@@ -184,7 +200,7 @@ pub(crate) fn plugin_install_bar(
     }
     let can_submit = move || !path.with(|s| s.trim().is_empty());
     row.child(
-        button(Variant::Primary, Size::Md, "Install")
+        button(Variant::Primary, Size::Md, Tr("common.install"))
             .disabled(move || !can_submit())
             .on_press(on_submit)
             .nav_focus_ring_in_scope_when(2, 150, false, can_submit, move || {

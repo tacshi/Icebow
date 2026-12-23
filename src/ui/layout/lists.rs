@@ -239,7 +239,10 @@ pub fn search_field(
         .border_color(|| theme().border)
         .bg(|| theme().card)
         .focus_within(|s| s.border_color(|| theme().ring))
-        .child(search_input(at, SEARCHES, SEARCHES, typed, on_type, escape_ends(on_end)).auto_focus(true))
+        .child(
+            search_input(at, crate::i18n::Tr("common.search"), SEARCHES, typed, on_type, escape_ends(on_end))
+                .auto_focus(true),
+        )
         .child(stop_searching(on_end))
 }
 
@@ -294,7 +297,7 @@ pub fn keyed_search(
         .hover(|s| s.bg(|| theme().muted))
         .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
         .child(
-            search_input(at, "Search", named, typed, on_type, on_key)
+            search_input(at, crate::i18n::Tr("common.search"), named, typed, on_type, on_key)
                 .auto_focus(takes)
                 .submit_behavior(SubmitBehavior::Submit),
         )

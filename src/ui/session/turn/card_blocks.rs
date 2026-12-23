@@ -279,7 +279,7 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
             .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
         let required = when(
             move || self.missing(&block.get().1),
-            || label("Required", Type::Micro).text_color(|| theme().muted_foreground),
+            || label(crate::i18n::Tr("common.required"), Type::Micro).text_color(|| theme().muted_foreground),
         );
         view()
             .gap_1()
@@ -397,8 +397,8 @@ fn table_block(columns: Vec<PluginCardColumn>, rows: Vec<Vec<String>>) -> View {
         table_row().children(cells.collect::<Vec<_>>())
     });
     let drawn = table()
-        .accessibility_label("Table")
+        .accessibility_label(|| Some(crate::i18n::tr("sessions.turn.table")))
         .child(table_header().child(heads))
         .child(table_body().children(body.collect::<Vec<_>>()));
-    view().child(scroll().horizontal().label("Table").child(drawn))
+    view().child(scroll().horizontal().label(crate::i18n::Tr("sessions.turn.table")).child(drawn))
 }

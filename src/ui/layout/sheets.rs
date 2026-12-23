@@ -289,15 +289,12 @@ pub fn dialog_frame_with<T, B>(
             true
         })),
         move || {
-            let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close).nav_focus_in_trap(
-                0,
-                900,
-                false,
-                move || {
+            let close = small_icon_button(Icon::Close, crate::i18n::l("common.close"))
+                .on_press(on_close)
+                .nav_focus_in_trap(0, 900, false, move || {
                     on_close();
                     true
-                },
-            );
+                });
             let tools_el = tools_slot.borrow_mut().take();
             let body_el = body_slot.borrow_mut().take();
             let actions = view().flex_row().items_center().gap_1().child(tools_el).child(close);

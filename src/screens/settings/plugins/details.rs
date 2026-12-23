@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::screens::settings::{CONNECTORS, connectors::merged_accounts, workspace::Open};
 use crate::{
     desk::Desk,
+    i18n::{Tr, l, tr, tr_args, tr_args_string, tr_string},
     stage::SurfaceId,
     ui::{
         Corner, Ink, NavFocusable, Pick, PickStyle, STRONG, Size, Type, Variant, button, corner, ink, label, note,
@@ -35,7 +36,7 @@ pub(super) fn remove_plugin_button(
     let pid_remove = stored(plugin_id.to_owned());
     let on_remove = Rc::new(on_remove);
     let on_remove_nav = Rc::clone(&on_remove);
-    row_button("Remove", true)
+    row_button(Tr("common.remove"), true)
         .test_id(&format!("settings-plugin-remove-{plugin_id}"))
         .on_press(move || {
             // Read the owner-scoped `Stored` id BEFORE collapsing `expanded`, because setting
@@ -160,40 +161,45 @@ pub(super) fn plugin_details(
                                     .gap_1p5()
                                     .flex_shrink_0()
                                     .child(when(can_stage, move || {
-                                        button(Variant::Soft, Size::Xs, "Open Stage").on_press(move || {
-                                            let h_path = home_stored.get();
-                                            let slug = entry.with_untracked(|e| {
-                                                e.summary.as_ref().and_then(|s| s.canvases.first().cloned())
-                                            });
-                                            if let Some(slug) = slug
-                                                && let Some(host) = host_by_home(desk, &h_path)
-                                            {
-                                                desk.show(&host);
-                                                open.set(None);
-                                                desk.stage().open(SurfaceId::canvas_scoped(
-                                                    &CanvasScope::Host,
-                                                    &pid_hosts.get(),
-                                                    &slug,
-                                                ));
-                                            }
-                                        })
+                                        button(Variant::Soft, Size::Xs, Tr("settings.plugins.open_stage")).on_press(
+                                            move || {
+                                                let h_path = home_stored.get();
+                                                let slug = entry.with_untracked(|e| {
+                                                    e.summary.as_ref().and_then(|s| s.canvases.first().cloned())
+                                                });
+                                                if let Some(slug) = slug
+                                                    && let Some(host) = host_by_home(desk, &h_path)
+                                                {
+                                                    desk.show(&host);
+                                                    open.set(None);
+                                                    desk.stage().open(SurfaceId::canvas_scoped(
+                                                        &CanvasScope::Host,
+                                                        &pid_hosts.get(),
+                                                        &slug,
+                                                    ));
+                                                }
+                                            },
+                                        )
                                     }))
                                     .child(when(can_reload, move || {
-                                        button(Variant::Default, Size::Xs, "Reload").on_press(move || {
-                                            let h_path = home_stored.get();
-                                            if let Some(host) = host_by_home(desk, &h_path) {
-                                                host.command(Call::ReloadPlugin { plugin: pid_hosts.get() });
-                                            }
-                                        })
+                                        button(Variant::Default, Size::Xs, Tr("settings.plugins.reload")).on_press(
+                                            move || {
+                                                let h_path = home_stored.get();
+                                                if let Some(host) = host_by_home(desk, &h_path) {
+                                                    host.command(Call::ReloadPlugin { plugin: pid_hosts.get() });
+                                                }
+                                            },
+                                        )
                                     }))
                                     .child(when(can_reload, move || {
-                                        let label_str = format!(
-                                            "Enable {} on {}",
-                                            pid_hosts.get(),
-                                            entry.with_untracked(|e| e.name.clone())
-                                        );
+                                        let host_label = entry.with_untracked(|e| e.name.clone());
                                         toggle(
-                                            label_str,
+                                            move || {
+                                                tr_args(
+                                                    "settings.plugins.enable_on_a11y",
+                                                    &[("name", &pid_hosts.get()), ("host", &host_label)],
+                                                )
+                                            },
                                             move || entry.with(|e| e.summary.as_ref().is_some_and(|s| s.enabled)),
                                             move |on| {
                                                 let h_path = home_stored.get();
@@ -218,7 +224,11 @@ pub(super) fn plugin_details(
                 .p_2p5()
                 .rounded(|| corner(Corner::Small))
                 .bg(|| theme().muted.opacity(0.35))
-                .child(label("Computers", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground))
+                .child(
+                    label(Tr("settings.agents.computers"), Type::Micro)
+                        .font_weight(STRONG)
+                        .text_color(|| theme().muted_foreground),
+                )
                 .child(each(host_entries, |e: &HostPluginEntry| e.home.to_string_lossy().into_owned(), one_host))
         })
     };
@@ -238,7 +248,7 @@ pub(super) fn plugin_details(
                 item.with(|m| {
                     let mut opts: Vec<Pick> = vec![Pick {
                         key: SharedString::default(),
-                        name: SharedString::from("Every computer"),
+                        name: tr("settings.plugins.schedule.every_computer"),
                         about: SharedString::default(),
                     }];
                     for h in &m.hosts {
@@ -271,20 +281,12 @@ pub(super) fn plugin_details(
                         return SharedString::default();
                     }
                     let Some(owner) = m.hosts.iter().find(|h| h.host_id == owner_id) else {
-                        return SharedString::from(
-                            "Schedules won't run anywhere because the assigned computer is no longer paired. Choose another computer.",
-                        );
+                        return tr("settings.plugins.schedule.warn_unpaired");
                     };
                     if matches!(owner.sync_state, Some(PluginSyncState::UnsupportedPlatform)) {
-                        SharedString::from(format!(
-                            "Schedules won't run anywhere because this plugin isn't supported on {}.",
-                            owner.name
-                        ))
+                        tr_args("settings.plugins.schedule.warn_unsupported", &[("host", &owner.name)])
                     } else if owner.summary.as_ref().is_some_and(|s| s.local_enabled_override == Some(false)) {
-                        SharedString::from(format!(
-                            "Schedules won't run anywhere because this plugin is turned off on {}.",
-                            owner.name
-                        ))
+                        tr_args("settings.plugins.schedule.warn_disabled", &[("host", &owner.name)])
                     } else {
                         SharedString::default()
                     }
@@ -294,11 +296,11 @@ pub(super) fn plugin_details(
             view()
                 .gap_1()
                 .child(setting(
-                    "Run schedules on",
-                    "Only one computer runs scheduled triggers so they don't fire twice.",
+                    Tr("settings.plugins.schedule.run_on"),
+                    Tr("settings.plugins.schedule.run_on_about"),
                     pick(
                         PickStyle::Standard,
-                        || SharedString::new_static("Run schedules on"),
+                        l("settings.plugins.schedule.run_on"),
                         choices,
                         selected,
                         || false,
@@ -328,8 +330,15 @@ pub(super) fn plugin_details(
                 let one_sched = move |sched: ReadSignal<PluginScheduleSummary>, _| {
                     let line = move || {
                         sched.with(|s| {
-                            let status = if s.last_status.is_empty() { "scheduled" } else { &s.last_status };
-                            SharedString::from(format!("Schedule `{}` \u{00b7} {} \u{00b7} {status}", s.id, s.cadence))
+                            let status = if s.last_status.is_empty() {
+                                tr_string("settings.plugins.schedule.scheduled")
+                            } else {
+                                s.last_status.clone()
+                            };
+                            tr_args(
+                                "settings.plugins.schedule.summary",
+                                &[("id", &s.id), ("cadence", &s.cadence), ("status", &status)],
+                            )
                         })
                     };
                     label(line, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)
@@ -348,25 +357,27 @@ pub(super) fn plugin_details(
                 let slug = cid.get_untracked();
                 let p_id = pid_canvas.get();
                 let (slug_nav, p_id_nav) = (slug.clone(), p_id.clone());
-                let caption = format!("Open Stage: {slug}");
-                button(Variant::Soft, Size::Xs, caption)
-                    .on_press(move || {
-                        let m = item.get_untracked();
-                        if let Some(host) = stage_host_for_plugin(desk, &m) {
-                            desk.show(&host);
-                            open.set(None);
-                            desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
-                        }
-                    })
-                    .nav_focus_in_trap(2, 140, false, move || {
-                        let m = item.get_untracked();
-                        if let Some(host) = stage_host_for_plugin(desk, &m) {
-                            desk.show(&host);
-                            open.set(None);
-                            desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id_nav, &slug_nav));
-                        }
-                        true
-                    })
+                let slug_caption = slug.clone();
+                button(Variant::Soft, Size::Xs, move || {
+                    tr_args("settings.plugins.open_stage_named", &[("name", &slug_caption)])
+                })
+                .on_press(move || {
+                    let m = item.get_untracked();
+                    if let Some(host) = stage_host_for_plugin(desk, &m) {
+                        desk.show(&host);
+                        open.set(None);
+                        desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id, &slug));
+                    }
+                })
+                .nav_focus_in_trap(2, 140, false, move || {
+                    let m = item.get_untracked();
+                    if let Some(host) = stage_host_for_plugin(desk, &m) {
+                        desk.show(&host);
+                        open.set(None);
+                        desk.stage().open(SurfaceId::canvas_scoped(&CanvasScope::Host, &p_id_nav, &slug_nav));
+                    }
+                    true
+                })
             };
             view().flex_row().flex_wrap().items_center().gap_2().child(each(list, |c: &String| c.clone(), one_canvas))
         })
@@ -397,9 +408,9 @@ pub(super) fn plugin_details(
                     };
                     let caption = move || {
                         if is_pinned() {
-                            SharedString::from(format!("Pinned to dock: {dock_label}"))
+                            tr_args("settings.plugins.dock.pinned", &[("label", &dock_label)])
                         } else {
-                            SharedString::from(format!("Pin to dock: {dock_label}"))
+                            tr_args("settings.plugins.dock.pin", &[("label", &dock_label)])
                         }
                     };
                     button(Variant::Soft, Size::Xs, caption)
@@ -481,7 +492,7 @@ pub(super) fn plugin_details(
                             move |val| send_cfg(Value::String(val)),
                         )
                         .into_element(),
-                        PluginConfigKind::Unknown => note("Requires a newer Icebow app.").into_element(),
+                        PluginConfigKind::Unknown => note(Tr("settings.plugins.requires_newer_app")).into_element(),
                     };
                     let stack_field = matches!(kind, PluginConfigKind::String);
                     setting(lbl_reactive, about_reactive, control, stack_field)
@@ -505,22 +516,20 @@ pub(super) fn plugin_details(
                         let accounts = merged_accounts(desk);
                         match connector_status(&prov_status.get(), &accounts) {
                             ConnectorReadiness::Connected(who) if !who.is_empty() => {
-                                SharedString::from(format!("Connected as {who}"))
+                                tr_args("settings.plugins.connector.connected_as", &[("who", &who)])
                             }
-                            ConnectorReadiness::Connected(_) => SharedString::from("Connected"),
-                            ConnectorReadiness::Syncing => SharedString::from("Syncing from another computer"),
-                            ConnectorReadiness::NeedsReauth => SharedString::from("Needs you to reconnect"),
-                            ConnectorReadiness::NotConnected => SharedString::from("Not connected"),
+                            ConnectorReadiness::Connected(_) => tr("common.connected"),
+                            ConnectorReadiness::Syncing => tr("settings.plugins.connector.syncing"),
+                            ConnectorReadiness::NeedsReauth => tr("settings.plugins.connector.needs_reconnect"),
+                            ConnectorReadiness::NotConnected => tr("settings.plugins.connector.not_connected"),
                         }
                     };
                     let btn_label = move || {
                         let accounts = merged_accounts(desk);
                         match connector_status(&prov_btn.get(), &accounts) {
-                            ConnectorReadiness::Connected(_) | ConnectorReadiness::Syncing => {
-                                SharedString::from("Manage")
-                            }
-                            ConnectorReadiness::NeedsReauth => SharedString::from("Reconnect"),
-                            ConnectorReadiness::NotConnected => SharedString::from("Connect"),
+                            ConnectorReadiness::Connected(_) | ConnectorReadiness::Syncing => tr("common.manage"),
+                            ConnectorReadiness::NeedsReauth => tr("common.reconnect"),
+                            ConnectorReadiness::NotConnected => tr("common.connect"),
                         }
                     };
                     let prov_press = provider.clone();
@@ -543,7 +552,12 @@ pub(super) fn plugin_details(
                             go_nav();
                             true
                         });
-                    setting(format!("{title} connector"), status_text, action, false)
+                    setting(
+                        move || tr_args("settings.plugins.connector.row_title", &[("name", &title)]),
+                        status_text,
+                        action,
+                        false,
+                    )
                 };
                 view().gap_2().child(each(auths, |a: &PluginAuthSpec| a.id.clone(), one_auth))
             },
@@ -595,16 +609,14 @@ pub(super) fn plugin_details(
                                 let set = sec.with(|s| s.configured);
                                 if let Some(ref where_at) = m.local_only_host {
                                     if set {
-                                        SharedString::from(format!("Set on {where_at}"))
+                                        tr_args("settings.plugins.secret.set_on", &[("host", where_at)])
                                     } else {
-                                        SharedString::from(format!("Set on {where_at}'s own screen"))
+                                        tr_args("settings.plugins.secret.set_on_screen", &[("host", where_at)])
                                     }
                                 } else if set {
-                                    SharedString::from("Set \u{00b7} Manage from a paired computer")
+                                    tr("settings.plugins.secret.set_remote")
                                 } else {
-                                    SharedString::from(
-                                        "Not set \u{00b7} Add from a paired computer (syncs automatically)",
-                                    )
+                                    tr("settings.plugins.secret.unset_remote")
                                 }
                             };
                             label(status, Type::Micro).text_color(|| theme().muted_foreground).into_element()
@@ -625,33 +637,36 @@ pub(super) fn plugin_details(
     let source_line = move || {
         item.with(|m| {
             let p = &m.canonical;
-            let text = match p.source.kind {
-                PluginSourceKind::BuiltIn => "Built-in \u{00b7} Syncs across computers".to_owned(),
+            match p.source.kind {
+                PluginSourceKind::BuiltIn => tr("settings.plugins.source.built_in"),
                 PluginSourceKind::LocalDir if !p.source.location.is_empty() => {
-                    let where_at = m.local_only_host.as_deref().unwrap_or("this computer");
-                    format!("Local folder on {where_at} \u{00b7} {}", p.source.location)
+                    let fallback = tr_string("settings.workspace.this_computer");
+                    let where_at = m.local_only_host.as_deref().unwrap_or(&fallback);
+                    tr_args(
+                        "settings.plugins.source.local_dir_path",
+                        &[("host", &where_at), ("path", &p.source.location)],
+                    )
                 }
-                PluginSourceKind::LocalDir => "Local folder (not synced)".to_owned(),
+                PluginSourceKind::LocalDir => tr("settings.plugins.source.local_dir"),
                 PluginSourceKind::GitHub if !p.source.location.is_empty() => {
-                    format!("GitHub \u{00b7} {} \u{00b7} Syncs across computers", p.source.location)
+                    tr_args("settings.plugins.source.github_path", &[("path", &p.source.location)])
                 }
-                PluginSourceKind::GitHub => "GitHub \u{00b7} Syncs across computers".to_owned(),
+                PluginSourceKind::GitHub => tr("settings.plugins.source.github"),
                 PluginSourceKind::RemoteUrl if !p.source.location.is_empty() => {
-                    format!("URL \u{00b7} {} \u{00b7} Syncs across computers", p.source.location)
+                    tr_args("settings.plugins.source.url_path", &[("path", &p.source.location)])
                 }
-                PluginSourceKind::RemoteUrl => "Remote URL \u{00b7} Syncs across computers".to_owned(),
-                PluginSourceKind::Mcp => "MCP server \u{00b7} Syncs across computers".to_owned(),
+                PluginSourceKind::RemoteUrl => tr("settings.plugins.source.remote_url"),
+                PluginSourceKind::Mcp => tr("settings.plugins.source.mcp"),
                 PluginSourceKind::Custom | PluginSourceKind::Unknown => {
                     if m.synced {
-                        "Custom \u{00b7} Syncs across computers".to_owned()
+                        tr("settings.plugins.source.custom_synced")
                     } else if let Some(ref where_at) = m.local_only_host {
-                        format!("Custom \u{00b7} Only on {where_at}")
+                        tr_args("settings.plugins.source.custom_only_on", &[("host", where_at)])
                     } else {
-                        "Custom".to_owned()
+                        tr("settings.plugins.source.custom")
                     }
                 }
-            };
-            SharedString::from(text)
+            }
         })
     };
 
@@ -676,9 +691,12 @@ pub(super) fn plugin_details(
         let is_applying = move || applying_update.with(|cur| cur.as_deref() == Some(pid_update.get().as_str()));
 
         let heading = if upd.modified_locally {
-            format!("Modified locally \u{00b7} Bundled v{} available", upd.available_version)
+            tr_args("settings.plugins.update.modified_heading", &[("version", &upd.available_version)])
         } else {
-            format!("Update available \u{00b7} v{} \u{2192} v{}", p.version, upd.available_version)
+            tr_args(
+                "settings.plugins.update.available_heading",
+                &[("current", &p.version), ("next", &upd.available_version)],
+            )
         };
 
         let mut box_el = plugin_update_box(&format!("settings-plugin-update-{}", p.id))
@@ -689,20 +707,22 @@ pub(super) fn plugin_details(
         }
 
         if let Some(prev) = preview {
-            let files_line = format!(
-                "Staged v{} ({} {})",
-                prev.next_version,
-                prev.files.len(),
-                if prev.files.len() == 1 { "file" } else { "files" }
-            );
+            let count = prev.files.len();
+            let files_line = if count == 1 {
+                tr_args("settings.plugins.update.staged_one", &[("version", &prev.next_version)])
+            } else {
+                tr_args("settings.plugins.update.staged_many", &[("version", &prev.next_version), ("count", &count)])
+            };
             box_el = box_el.child(label(files_line, Type::Micro).text_color(|| theme().muted_foreground));
             if prev.warnings.is_empty() {
-                box_el = box_el
-                    .child(label("No new permissions requested.", Type::Micro).text_color(|| theme().muted_foreground));
+                box_el = box_el.child(
+                    label(Tr("settings.plugins.update.no_new_permissions"), Type::Micro)
+                        .text_color(|| theme().muted_foreground),
+                );
             } else {
                 for w in prev.warnings {
                     box_el = box_el.child(
-                        label(format!("Permission notice: {w}"), Type::Micro)
+                        label(tr_args("settings.plugins.update.permission_notice", &[("warning", &w)]), Type::Micro)
                             .font_weight(STRONG)
                             .text_color(|| theme().foreground),
                     );
@@ -712,9 +732,9 @@ pub(super) fn plugin_details(
             let expected_hash = prev.staged_hash.clone();
             let apply_caption = move || {
                 if is_applying() {
-                    SharedString::from("Updating")
+                    tr("settings.plugins.update.updating")
                 } else {
-                    SharedString::from(format!("Update to v{next_ver}"))
+                    tr_args("settings.plugins.update.update_to", &[("version", &next_ver)])
                 }
             };
             let pid_for_apply_nav = pid_for_apply.clone();
@@ -754,7 +774,7 @@ pub(super) fn plugin_details(
                             ),
                     )
                     .child(
-                        button(Variant::Default, Size::Xs, "Cancel")
+                        button(Variant::Default, Size::Xs, Tr("common.cancel"))
                             .on_press(move || upd_host.clear_plugin_update_preview())
                             .nav_focus_in_trap(2, 155, false, move || {
                                 upd_host.clear_plugin_update_preview();
@@ -765,11 +785,11 @@ pub(super) fn plugin_details(
         } else if upd.can_apply {
             let review_caption = move || {
                 if is_previewing() {
-                    SharedString::from("Preparing review")
+                    tr("settings.plugins.update.preparing_review")
                 } else if upd.modified_locally {
-                    SharedString::from("Review reset")
+                    tr("settings.plugins.update.review_reset")
                 } else {
-                    SharedString::from("Review update")
+                    tr("settings.plugins.update.review")
                 }
             };
             let pid_for_preview_nav = pid_for_preview.clone();
@@ -796,7 +816,8 @@ pub(super) fn plugin_details(
                 ),
             );
         } else if !upd.url.is_empty() {
-            box_el = box_el.child(note(format!("Download manually from {}", upd.url)));
+            box_el =
+                box_el.child(note(tr_args_string("settings.plugins.update.download_manual", &[("url", &upd.url)])));
         }
 
         box_el.into_element()
@@ -826,61 +847,59 @@ pub(super) fn plugin_details(
                     .is_some_and(|h| m.local_only_home.as_deref() == Some(h.place().home().as_path()))
         })
     };
-    let actions = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .pt_1()
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(when(
-                    move || item.with(|m| m.any_installed),
-                    move || {
-                        row_button("Reload plugin", false).on_press(reload_all).nav_focus_in_trap(
-                            2,
-                            175,
-                            false,
-                            move || {
-                                reload_all();
-                                true
-                            },
-                        )
-                    },
-                ))
-                .child(when(can_share, move || {
-                    view()
-                        .gap_0p5()
-                        .child(row_button("Share to other computers", false).on_press(move || {
-                            if let Some(own_host) = untracked(|| desk.own().filter(|h| h.connected())) {
-                                own_host.command(Call::SharePlugin { plugin: pid_share.get() });
-                            }
-                        }))
-                        .child(note("Turns this into a synced copy; later edits in the original folder won't flow in."))
-                })),
-        )
-        .child(remove_plugin_button(&pid, expanded, move |plugin| {
-            let m = item.get_untracked();
-            if let Some(host) = target_host_for_plugin(desk, &m)
-                && m.any_installed
-            {
-                host.command(Call::RemovePlugin { plugin });
-            } else if m.synced {
-                desk.update_shared_config(|cfg| {
-                    let prev = cfg.plugins.get(&plugin).map_or(0, |p| p.updated_ms.max(p.purged_ms));
-                    let ts = now_unix_ms().max(prev.saturating_add(1));
-                    cfg.plugins.insert(
-                        plugin.clone(),
-                        SyncedPlugin { updated_ms: ts, purged_ms: ts, deleted: true, ..SyncedPlugin::default() },
-                    );
-                });
-            }
-        }));
+    let actions =
+        view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pt_1()
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(when(
+                        move || item.with(|m| m.any_installed),
+                        move || {
+                            row_button(Tr("settings.plugins.reload_plugin"), false)
+                                .on_press(reload_all)
+                                .nav_focus_in_trap(2, 175, false, move || {
+                                    reload_all();
+                                    true
+                                })
+                        },
+                    ))
+                    .child(when(can_share, move || {
+                        view()
+                            .gap_0p5()
+                            .child(row_button(Tr("settings.plugins.share_computers"), false).on_press(move || {
+                                if let Some(own_host) = untracked(|| desk.own().filter(|h| h.connected())) {
+                                    own_host.command(Call::SharePlugin { plugin: pid_share.get() });
+                                }
+                            }))
+                            .child(note(Tr("settings.plugins.share_note")))
+                    })),
+            )
+            .child(remove_plugin_button(&pid, expanded, move |plugin| {
+                let m = item.get_untracked();
+                if let Some(host) = target_host_for_plugin(desk, &m)
+                    && m.any_installed
+                {
+                    host.command(Call::RemovePlugin { plugin });
+                } else if m.synced {
+                    desk.update_shared_config(|cfg| {
+                        let prev = cfg.plugins.get(&plugin).map_or(0, |p| p.updated_ms.max(p.purged_ms));
+                        let ts = now_unix_ms().max(prev.saturating_add(1));
+                        cfg.plugins.insert(
+                            plugin.clone(),
+                            SyncedPlugin { updated_ms: ts, purged_ms: ts, deleted: true, ..SyncedPlugin::default() },
+                        );
+                    });
+                }
+            }));
 
     view()
         .gap_3()

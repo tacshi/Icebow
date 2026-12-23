@@ -172,7 +172,7 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                 key: host.key(),
                 name: host.computer_name(),
                 here: host.looks_connected(),
-                says: link_note(desk, &host.shown_link(), host.offline_settled()).into(),
+                says: link_note(desk, &host.shown_link(), host.offline_settled()),
                 match_note,
                 chosen,
                 browsed: desk.own() != Some(host),

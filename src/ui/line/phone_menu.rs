@@ -33,12 +33,12 @@ pub(super) fn phone_menu_items(
 ) -> Vec<MenuButtonItem> {
     let mut items = Vec::new();
     if !ways.is_empty() {
-        items.push(MenuButtonItem::section("Attach", add_items(ways)));
+        items.push(MenuButtonItem::section(crate::i18n::tr("composer.attach"), add_items(ways)));
     }
     items.extend(agent_items(takers, title, options));
     let mut session_actions = Vec::new();
     if let Some(subtitle) = folders {
-        let mut item = MenuButtonItem::new(FOLDERS_MENU_ID, "Session folders\u{2026}")
+        let mut item = MenuButtonItem::new(FOLDERS_MENU_ID, crate::i18n::tr("composer.session_folders"))
             .icon("folder")
             .svg(Icon::Folder.bar_symbol());
         if !subtitle.is_empty() {

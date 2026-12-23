@@ -1,3 +1,4 @@
+pub(crate) mod i18n;
 pub(crate) mod keybindings;
 
 use std::{
@@ -9,8 +10,11 @@ use std::{
 use icebow_proto::{ProxyMode, ProxySettings};
 use nsh_core::prelude::*;
 
+use self::i18n::AppLanguage;
+
 const LOOK: &str = "appearance";
 const ICON: &str = "icon";
+const LANGUAGE: &str = "language";
 const TEXT_SIZE: &str = "text_size";
 const SYSTEM_ACCENT: &str = "system_accent";
 const PIN: &str = "pin";
@@ -116,6 +120,7 @@ impl RemoteEditor {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn about(self) -> &'static str {
         match self {
             RemoteEditor::GrokBuild => "Opens remote files and folders in Grok Build over SSH.",
@@ -126,6 +131,27 @@ impl RemoteEditor {
             RemoteEditor::Antigravity => "Opens remote files and folders in Antigravity over SSH.",
             RemoteEditor::Custom => "Opens remote files and folders with your custom SSH URI.",
             RemoteEditor::LocalCopy => "Saves a temporary copy locally and opens it in your default app.",
+        }
+    }
+
+    pub(crate) fn localized_name(self) -> SharedString {
+        match self {
+            RemoteEditor::Custom => crate::i18n::tr("settings.general.editor.custom"),
+            RemoteEditor::LocalCopy => crate::i18n::tr("settings.general.editor.local_copy"),
+            _ => SharedString::from(self.name()),
+        }
+    }
+
+    pub(crate) fn localized_about(self) -> SharedString {
+        match self {
+            RemoteEditor::GrokBuild => crate::i18n::tr("settings.general.editor.about_grok_build"),
+            RemoteEditor::VsCode => crate::i18n::tr("settings.general.editor.about_vscode"),
+            RemoteEditor::VsCodeInsiders => crate::i18n::tr("settings.general.editor.about_vscode_insiders"),
+            RemoteEditor::Zed => crate::i18n::tr("settings.general.editor.about_zed"),
+            RemoteEditor::Devin => crate::i18n::tr("settings.general.editor.about_devin"),
+            RemoteEditor::Antigravity => crate::i18n::tr("settings.general.editor.about_antigravity"),
+            RemoteEditor::Custom => crate::i18n::tr("settings.general.editor.about_custom"),
+            RemoteEditor::LocalCopy => crate::i18n::tr("settings.general.editor.about_local_copy"),
         }
     }
 
@@ -483,6 +509,7 @@ impl TextSize {
         Self::ALL.into_iter().find(|size| size.key() == key)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn name(self) -> &'static str {
         match self {
             TextSize::System => "Auto",
@@ -490,6 +517,16 @@ impl TextSize {
             TextSize::Default => "Default",
             TextSize::Large => "Large",
             TextSize::Larger => "Larger",
+        }
+    }
+
+    pub(crate) fn label_key(self) -> &'static str {
+        match self {
+            TextSize::System => "settings.appearance.text_size.auto",
+            TextSize::Compact => "settings.appearance.text_size.small",
+            TextSize::Default => "settings.appearance.text_size.default",
+            TextSize::Large => "settings.appearance.text_size.large",
+            TextSize::Larger => "settings.appearance.text_size.larger",
         }
     }
 
@@ -570,6 +607,7 @@ fn publish_terminal_cmd_key(on: bool) {
 struct Chosen {
     look: Appearance,
     icon: AppIcon,
+    language: AppLanguage,
     text_size: TextSize,
     system_accent: bool,
     pinned: Vec<(String, String)>,
@@ -601,6 +639,7 @@ impl Default for Chosen {
         Self {
             look: Appearance::default(),
             icon: AppIcon::default(),
+            language: AppLanguage::default(),
             text_size: TextSize::default(),
             system_accent: false,
             pinned: Vec::new(),
@@ -637,6 +676,7 @@ impl Chosen {
                 (LOOK, "light") => chosen.look = Appearance::Light,
                 (LOOK, "dark") => chosen.look = Appearance::Dark,
                 (ICON, icon) => chosen.icon = AppIcon::from_key(icon).unwrap_or_default(),
+                (LANGUAGE, lang) => chosen.language = AppLanguage::from_key(lang).unwrap_or_default(),
                 (TEXT_SIZE, size) => chosen.text_size = TextSize::from_key(size).unwrap_or_default(),
                 (SYSTEM_ACCENT, "on" | "true" | "1") => chosen.system_accent = true,
                 (SYSTEM_ACCENT, "off" | "false" | "0") => chosen.system_accent = false,
@@ -755,6 +795,9 @@ impl Chosen {
         }
         let _ = std::fs::create_dir_all(folder);
         let mut out = format!("{LOOK}={}\n{ICON}={}\n", named(self.look), self.icon.key());
+        if self.language != AppLanguage::System {
+            out.push_str(&format!("{LANGUAGE}={}\n", self.language.key()));
+        }
         if self.text_size != TextSize::System {
             out.push_str(&format!("{TEXT_SIZE}={}\n", self.text_size.key()));
         }
@@ -896,12 +939,22 @@ impl AppIcon {
         Self::ALL.into_iter().find(|icon| icon.key() == key)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn name(self) -> &'static str {
         match self {
             AppIcon::Midnight => "Midnight",
             AppIcon::Frost => "Frost",
             AppIcon::Glacier => "Glacier",
             AppIcon::Obsidian => "Obsidian",
+        }
+    }
+
+    pub(crate) fn label_key(self) -> &'static str {
+        match self {
+            AppIcon::Midnight => "settings.appearance.icon.midnight",
+            AppIcon::Frost => "settings.appearance.icon.frost",
+            AppIcon::Glacier => "settings.appearance.icon.glacier",
+            AppIcon::Obsidian => "settings.appearance.icon.obsidian",
         }
     }
 }
@@ -916,6 +969,7 @@ impl Prefs {
     pub(crate) fn start(folder: PathBuf) -> Self {
         let chosen = Chosen::read(&folder);
         set_color_scheme(chosen.look);
+        i18n::apply_language(chosen.language);
         set_font_scale(chosen.text_size.scale());
         publish_system_accent(chosen.system_accent);
         publish_terminal_cursor_blink(chosen.terminal_cursor_blink);
@@ -939,6 +993,15 @@ impl Prefs {
 
     pub(crate) fn set_icon(&self, icon: AppIcon) {
         self.keep(|chosen| chosen.icon = icon);
+    }
+
+    pub(crate) fn language(&self) -> AppLanguage {
+        self.chosen.with(|chosen| chosen.language)
+    }
+
+    pub(crate) fn set_language(&self, language: AppLanguage) {
+        i18n::apply_language(language);
+        self.keep(|chosen| chosen.language = language);
     }
 
     pub(crate) fn text_size(&self) -> TextSize {
@@ -1286,6 +1349,7 @@ mod tests {
                 let entry = Chosen {
                     look,
                     icon,
+                    language: AppLanguage::ZhHans,
                     text_size: TextSize::Large,
                     system_accent: true,
                     pinned,
@@ -1332,6 +1396,7 @@ mod tests {
             Chosen {
                 look: Appearance::Dark,
                 icon: AppIcon::Midnight,
+                language: AppLanguage::System,
                 text_size: TextSize::System,
                 system_accent: false,
                 pinned: Vec::new(),
@@ -1498,6 +1563,28 @@ mod tests {
         let loaded = Chosen::read(&folder);
         assert_eq!(loaded.text_size, TextSize::Compact);
         assert!(!loaded.system_accent);
+
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn language_preference_round_trips_for_all_supported_languages() {
+        let folder = std::env::temp_dir().join(format!("icebow-prefs-lang-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+
+        for lang in AppLanguage::ALL {
+            let entry = Chosen { language: lang, ..Chosen::default() };
+            entry.write(&folder);
+            let loaded = Chosen::read(&folder);
+            assert_eq!(loaded.language, lang);
+        }
+
+        std::fs::write(folder.join("prefs"), "language=zh-CN\n").unwrap();
+        assert_eq!(Chosen::read(&folder).language, AppLanguage::ZhHans);
+        std::fs::write(folder.join("prefs"), "language=zh-TW\n").unwrap();
+        assert_eq!(Chosen::read(&folder).language, AppLanguage::ZhHant);
+        std::fs::write(folder.join("prefs"), "language=unknown\n").unwrap();
+        assert_eq!(Chosen::read(&folder).language, AppLanguage::System);
 
         let _ = std::fs::remove_dir_all(&folder);
     }

@@ -4,7 +4,10 @@
 use icebow_proto::ForgeKind;
 use nsh_core::prelude::*;
 
-use crate::ui::{Icon, ProviderLogo, glyph_tile, provider_tile};
+use crate::{
+    i18n::{tr_args_string, tr_or_literal, tr_string},
+    ui::{Icon, ProviderLogo, glyph_tile, provider_tile},
+};
 
 /// Where users paste the callback address when they register their own sign-in app.
 /// Icebow binds an ephemeral port on `127.0.0.1` and accepts only `/oauth/callback`.
@@ -219,69 +222,86 @@ pub(super) fn oauth_supported(provider: &str) -> bool {
     app_service(provider.trim()).is_none_or(|s| s.supports_oauth)
 }
 
-pub(super) fn api_key_label(provider: &str) -> &'static str {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "discord" => "Bot token",
-        "slack" => "OAuth token",
-        "notion" => "Internal integration secret",
-        _ => "Personal API key",
+pub(super) fn code_service_name(svc: &CodeService) -> String {
+    if svc.slug == "gitlab-server" {
+        tr_string("settings.connectors.service.gitlab_server")
+    } else {
+        svc.name.to_owned()
     }
 }
 
-pub(super) fn api_key_placeholder(provider: &str) -> &'static str {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "discord" => "Paste bot token",
-        "slack" => "xoxb-\u{2026} or xoxp-\u{2026}",
-        "atlassian" => "your-email:api-token",
-        "notion" => "ntn_\u{2026} or secret_\u{2026}",
-        _ => "Paste API key",
+pub(super) fn code_service_subtitle(svc: &CodeService) -> String {
+    match svc.slug {
+        "github" => tr_string("settings.connectors.service.github_sub"),
+        "gitlab" => tr_string("settings.connectors.service.gitlab_sub"),
+        "codeberg" => tr_string("settings.connectors.service.codeberg_sub"),
+        "bitbucket" => tr_string("settings.connectors.service.bitbucket_sub"),
+        "gitlab-server" => tr_string("settings.connectors.service.gitlab_server_sub"),
+        "gitea-server" | "forgejo-server" => tr_string("settings.connectors.service.own_git_sub"),
+        _ => svc.subtitle.to_owned(),
     }
 }
 
-pub(super) fn api_key_hint(provider: &str) -> Option<&'static str> {
+pub(super) fn app_service_subtitle(svc: &AppService) -> String {
+    match svc.id {
+        "google" => tr_string("settings.connectors.service.google_sub"),
+        "microsoft" => tr_string("settings.connectors.service.microsoft_sub"),
+        "linear" => tr_string("settings.connectors.service.linear_sub"),
+        "slack" => tr_string("settings.connectors.service.slack_sub"),
+        "notion" => tr_string("settings.connectors.service.notion_sub"),
+        "atlassian" => tr_string("settings.connectors.service.atlassian_sub"),
+        "figma" => tr_string("settings.connectors.service.figma_sub"),
+        "discord" => tr_string("settings.connectors.service.discord_sub"),
+        _ => svc.subtitle.to_owned(),
+    }
+}
+
+pub(super) fn api_key_label(provider: &str) -> String {
     match provider.trim().to_ascii_lowercase().as_str() {
-        "linear" => Some(
-            "Open Account \u{2192} Security & Access \u{2192} Personal API keys, create a key named Icebow, and paste it below.",
-        ),
-        "notion" => Some(
-            "Click New integration (Internal) and copy the Internal Integration Secret. In Notion, share the pages you want with it via \u{2022}\u{2022}\u{2022} \u{2192} Connections.",
-        ),
-        "figma" => Some(
-            "Open the Security tab, click Generate new token, enable file_content:read, file_comments:read, and file_comments:write, then paste it below.",
-        ),
-        "slack" => Some(
-            "Create or open an app \u{2192} OAuth & Permissions. Add bot scopes channels:read, channels:history, groups:read, and chat:write (or user scope search:read for search), click Install to Workspace, paste the xoxb- or xoxp- token, and invite the bot to channels.",
-        ),
-        "atlassian" => Some(
-            "Click Create API token and paste it as email:token (or paste a bare Data Center personal access token). Then set your Atlassian Site URL in Settings \u{2192} Plugins \u{2192} Atlassian.",
-        ),
-        "discord" => Some(
-            "Create an app \u{2192} Bot \u{2192} Reset Token and enable Message Content Intent. Invite the bot to your server under OAuth2 \u{2192} URL Generator, then paste the bot token below.",
-        ),
+        "discord" => tr_string("settings.connectors.key_label.discord"),
+        "slack" => tr_string("settings.connectors.key_label.slack"),
+        "notion" => tr_string("settings.connectors.key_label.notion"),
+        _ => tr_string("settings.connectors.key_label.default"),
+    }
+}
+
+pub(super) fn api_key_placeholder(provider: &str) -> String {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "discord" => tr_string("settings.connectors.key_placeholder.discord"),
+        "slack" => "xoxb-\u{2026} or xoxp-\u{2026}".to_owned(),
+        "atlassian" => "your-email:api-token".to_owned(),
+        "notion" => "ntn_\u{2026} or secret_\u{2026}".to_owned(),
+        _ => tr_string("settings.connectors.key_placeholder.default"),
+    }
+}
+
+pub(super) fn api_key_hint(provider: &str) -> Option<String> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "linear" => Some(tr_string("settings.connectors.key_hint.linear")),
+        "notion" => Some(tr_string("settings.connectors.key_hint.notion")),
+        "figma" => Some(tr_string("settings.connectors.key_hint.figma")),
+        "slack" => Some(tr_string("settings.connectors.key_hint.slack")),
+        "atlassian" => Some(tr_string("settings.connectors.key_hint.atlassian")),
+        "discord" => Some(tr_string("settings.connectors.key_hint.discord")),
         _ => None,
     }
 }
 
 pub(super) fn forge_key_hint(kind: ForgeKind, name: &str) -> String {
     match kind {
-        ForgeKind::GitLab => {
-            "The link pre-fills Icebow with the api and read_user scopes. Click Create personal access token, then paste it below."
-                .to_owned()
-        }
-        ForgeKind::Codeberg | ForgeKind::Gitea => {
-            "Click New access token at the top right (ignore the OAuth2 application form below). Name it Icebow, enable read:user, write:repository, and write:issue, then paste the token below."
-                .to_owned()
-        }
-        ForgeKind::Bitbucket => {
-            "Click Create API token with scopes for Account (read), Repositories (read/write), and Pull requests (read/write), then paste your-email:api-token below."
-                .to_owned()
-        }
-        _ => format!("Create a personal access token in {name}, then paste it below."),
+        ForgeKind::GitLab => tr_string("settings.connectors.forge_hint.gitlab"),
+        ForgeKind::Codeberg | ForgeKind::Gitea => tr_string("settings.connectors.forge_hint.gitea"),
+        ForgeKind::Bitbucket => tr_string("settings.connectors.forge_hint.bitbucket"),
+        _ => tr_args_string("settings.connectors.forge_hint.default", &[("name", &name)]),
     }
 }
 
-pub(super) fn forge_key_placeholder(kind: ForgeKind) -> &'static str {
-    if kind == ForgeKind::Bitbucket { "your-email:api-token" } else { "Paste access token" }
+pub(super) fn forge_key_placeholder(kind: ForgeKind) -> String {
+    if kind == ForgeKind::Bitbucket {
+        "your-email:api-token".to_owned()
+    } else {
+        tr_string("settings.connectors.key_placeholder.access_token")
+    }
 }
 
 /// Case-insensitive picker filter over a service's name and subtitle.
@@ -301,77 +321,122 @@ pub(super) struct PermissionOption {
 pub(super) const GOOGLE_PERMISSIONS: &[PermissionOption] = &[
     PermissionOption {
         scope: "https://www.googleapis.com/auth/calendar.readonly",
-        label: "View your calendars",
-        short: "Calendar",
+        label: "settings.connectors.perm.view_calendars",
+        short: "settings.connectors.perm.short.calendar",
         default_on: true,
     },
     PermissionOption {
         scope: "https://www.googleapis.com/auth/calendar.events",
-        label: "Create, edit, and delete calendar events",
-        short: "Edit calendar",
+        label: "settings.connectors.perm.edit_calendars",
+        short: "settings.connectors.perm.short.edit_calendar",
         default_on: false,
     },
     PermissionOption {
         scope: "https://www.googleapis.com/auth/gmail.readonly",
-        label: "Read your email",
-        short: "Email",
+        label: "settings.connectors.perm.read_email",
+        short: "settings.connectors.perm.short.email",
         default_on: false,
     },
     PermissionOption {
         scope: "https://www.googleapis.com/auth/gmail.compose",
-        label: "Draft and send email as you",
-        short: "Send email",
+        label: "settings.connectors.perm.draft_send_email",
+        short: "settings.connectors.perm.short.send_email",
         default_on: false,
     },
 ];
 
 pub(super) const MICROSOFT_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption { scope: "Calendars.Read", label: "View your calendars", short: "Calendar", default_on: true },
+    PermissionOption {
+        scope: "Calendars.Read",
+        label: "settings.connectors.perm.view_calendars",
+        short: "settings.connectors.perm.short.calendar",
+        default_on: true,
+    },
     PermissionOption {
         scope: "Calendars.ReadWrite",
-        label: "Create, edit, and delete calendar events",
-        short: "Edit calendar",
+        label: "settings.connectors.perm.edit_calendars",
+        short: "settings.connectors.perm.short.edit_calendar",
         default_on: false,
     },
-    PermissionOption { scope: "Mail.Read", label: "Read your email", short: "Email", default_on: false },
-    PermissionOption { scope: "Mail.Send", label: "Send email as you", short: "Send email", default_on: false },
+    PermissionOption {
+        scope: "Mail.Read",
+        label: "settings.connectors.perm.read_email",
+        short: "settings.connectors.perm.short.email",
+        default_on: false,
+    },
+    PermissionOption {
+        scope: "Mail.Send",
+        label: "settings.connectors.perm.send_email",
+        short: "settings.connectors.perm.short.send_email",
+        default_on: false,
+    },
 ];
 
 pub(super) const LINEAR_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption { scope: "read", label: "View issues and projects", short: "Read", default_on: true },
-    PermissionOption { scope: "write", label: "Create and update issues", short: "Write", default_on: false },
+    PermissionOption {
+        scope: "read",
+        label: "settings.connectors.perm.linear_read",
+        short: "settings.connectors.perm.short.read",
+        default_on: true,
+    },
+    PermissionOption {
+        scope: "write",
+        label: "settings.connectors.perm.linear_write",
+        short: "settings.connectors.perm.short.write",
+        default_on: false,
+    },
 ];
 
 pub(super) const SLACK_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption { scope: "channels:read", label: "View public channels", short: "Channels", default_on: true },
+    PermissionOption {
+        scope: "channels:read",
+        label: "settings.connectors.perm.slack_channels",
+        short: "settings.connectors.perm.short.channels",
+        default_on: true,
+    },
     PermissionOption {
         scope: "channels:history",
-        label: "Read messages in public channels",
-        short: "Read messages",
+        label: "settings.connectors.perm.slack_history",
+        short: "settings.connectors.perm.short.read_messages",
         default_on: true,
     },
     PermissionOption {
         scope: "groups:read",
-        label: "View private channels",
-        short: "Private channels",
+        label: "settings.connectors.perm.slack_private",
+        short: "settings.connectors.perm.short.private_channels",
         default_on: false,
     },
-    PermissionOption { scope: "search:read", label: "Search messages", short: "Search", default_on: false },
-    PermissionOption { scope: "chat:write", label: "Send messages", short: "Send messages", default_on: false },
+    PermissionOption {
+        scope: "search:read",
+        label: "settings.connectors.perm.slack_search",
+        short: "settings.connectors.perm.short.search",
+        default_on: false,
+    },
+    PermissionOption {
+        scope: "chat:write",
+        label: "settings.connectors.perm.slack_write",
+        short: "settings.connectors.perm.short.send_messages",
+        default_on: false,
+    },
 ];
 
 pub(super) const ATLASSIAN_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption { scope: "read:jira-work", label: "View Jira issues", short: "Jira", default_on: true },
+    PermissionOption {
+        scope: "read:jira-work",
+        label: "settings.connectors.perm.jira_read",
+        short: "settings.connectors.perm.short.jira",
+        default_on: true,
+    },
     PermissionOption {
         scope: "write:jira-work",
-        label: "Create and edit Jira issues",
-        short: "Edit Jira",
+        label: "settings.connectors.perm.jira_write",
+        short: "settings.connectors.perm.short.edit_jira",
         default_on: false,
     },
     PermissionOption {
         scope: "read:confluence-content.summary",
-        label: "Read Confluence pages",
-        short: "Confluence",
+        label: "settings.connectors.perm.confluence_read",
+        short: "settings.connectors.perm.short.confluence",
         default_on: false,
     },
 ];
@@ -400,13 +465,13 @@ pub(in crate::screens::settings) fn provider_display_name(provider: &str) -> Str
         return svc.name.to_owned();
     }
     if let Some(kind) = forge_for_provider(provider) {
-        return forge_label(kind).to_owned();
+        return forge_label(kind);
     }
     let trimmed = provider.trim();
     let mut chars = trimmed.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => "Service".to_owned(),
+        None => tr_string("settings.connectors.service_default"),
     }
 }
 
@@ -431,14 +496,14 @@ pub(super) fn default_host_for_forge(kind: ForgeKind) -> &'static str {
     }
 }
 
-pub(super) fn forge_label(kind: ForgeKind) -> &'static str {
+pub(super) fn forge_label(kind: ForgeKind) -> String {
     match kind {
-        ForgeKind::GitHub => "GitHub",
-        ForgeKind::GitLab => "GitLab",
-        ForgeKind::Codeberg => "Codeberg",
-        ForgeKind::Gitea => "Gitea or Forgejo",
-        ForgeKind::Bitbucket => "Bitbucket",
-        ForgeKind::Unknown => "Code host",
+        ForgeKind::GitHub => "GitHub".to_owned(),
+        ForgeKind::GitLab => "GitLab".to_owned(),
+        ForgeKind::Codeberg => "Codeberg".to_owned(),
+        ForgeKind::Gitea => tr_string("settings.connectors.forge.gitea_or_forgejo"),
+        ForgeKind::Bitbucket => "Bitbucket".to_owned(),
+        ForgeKind::Unknown => tr_string("settings.connectors.forge.code_host"),
     }
 }
 
@@ -479,12 +544,13 @@ pub(super) fn forge_approval_url(kind: ForgeKind, raw_host: &str) -> Option<Stri
 /// What an account may do, in plain words; empty when it is only a sign-in.
 pub(super) fn plain_scope_summary(provider: &str, scopes: &[String]) -> String {
     let known = permissions_for_provider(provider);
-    let mut names: Vec<&str> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     for scope in scopes {
-        if let Some(opt) = known.iter().find(|p| p.scope.eq_ignore_ascii_case(scope.trim()))
-            && !names.contains(&opt.short)
-        {
-            names.push(opt.short);
+        if let Some(opt) = known.iter().find(|p| p.scope.eq_ignore_ascii_case(scope.trim())) {
+            let text = tr_or_literal(opt.short).to_string();
+            if !names.contains(&text) {
+                names.push(text);
+            }
         }
     }
     if !names.is_empty() {
@@ -513,8 +579,8 @@ pub(super) fn plain_scope_summary(provider: &str, scopes: &[String]) -> String {
         .count();
     match meaningful {
         0 => String::new(),
-        1 => "1 permission".to_owned(),
-        n => format!("{n} permissions"),
+        1 => tr_string("settings.connectors.perm.count_one"),
+        n => tr_args_string("settings.connectors.perm.count_many", &[("count", &n)]),
     }
 }
 

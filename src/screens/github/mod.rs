@@ -155,7 +155,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
     let state_toggle = segmented(
         "Item state",
         SegmentedStyle::Standard,
-        vec![("open", None, "Open"), ("all", None, "All")],
+        vec![("open", None, crate::i18n::Tr("github.state.open")), ("all", None, crate::i18n::Tr("palette.scope.all"))],
         move || if open.is_all_states() { "all" } else { "open" },
         move |picked| open.set_state_and_query(host, picked, query.get_untracked()),
     );
@@ -360,7 +360,10 @@ fn heads_in_bar() -> bool {
 /// project names truncate inside the picker.
 fn heads(host: Host, open: Open, fill: bool) -> View {
     let kind = computed(move || open.kind());
-    let ways = vec![("pr", Some(Icon::PullRequest), "Pull requests"), ("issue", Some(Icon::Issue), "Issues")];
+    let ways = vec![
+        ("pr", Some(Icon::PullRequest), crate::i18n::Tr("github.kind.pull_requests")),
+        ("issue", Some(Icon::Issue), crate::i18n::Tr("github.kind.issues")),
+    ];
     let chosen = move || if kind.get() == GitHubKind::Issue { "issue" } else { "pr" };
     let on_choose = move |picked: &'static str| {
         let next = if picked == "issue" { GitHubKind::Issue } else { GitHubKind::PullRequest };
@@ -384,7 +387,7 @@ fn project_pick(host: Host, open: Open) -> impl IntoElement {
     let projects = computed(move || {
         let each =
             on_github(host).into_iter().map(|p| Pick { key: p.id.0.into(), name: p.name.into(), about: "".into() });
-        let all = Pick { key: "".into(), name: "All projects".into(), about: "".into() };
+        let all = Pick { key: "".into(), name: crate::i18n::tr("github.all_projects"), about: "".into() };
         std::iter::once(all).chain(each).collect::<Vec<_>>()
     });
     let chosen = move || open.project().map_or_else(SharedString::default, |p| p.0.into());

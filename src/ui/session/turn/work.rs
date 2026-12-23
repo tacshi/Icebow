@@ -17,6 +17,7 @@ use super::{
     todos,
 };
 use crate::{
+    i18n::{tr, tr_args, tr_args_string, tr_string},
     timeline::{Entry, Folds, Going, Picture, Stands, StepKey, Viewed, Work, lasted},
     ui::{
         button::{NavFocusable, focus_ring},
@@ -283,7 +284,7 @@ fn shots(
         |(at, picture): &(usize, Picture)| (*at, picture.address.clone()),
         one,
     ));
-    scroll().horizontal().label("Pictures").child(row)
+    scroll().horizontal().label(crate::i18n::Tr("sessions.turn.pictures")).child(row)
 }
 
 fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'static) -> ButtonElement {
@@ -312,7 +313,7 @@ fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'stati
         .border_color(|| theme().border)
         .bg(|| theme().muted)
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
+        .accessibility_label(move || Some(tr_args("sessions.turn.look_at", &[("name", &name())])))
         .on_press(move || look())
         .nav_focus_in_scope(10, 35, false, move || {
             look_nav();
@@ -325,16 +326,16 @@ fn summed(stretch: &Work) -> SharedString {
     let took =
         (stretch.from_ms > 0 && stretch.to_ms >= stretch.from_ms).then(|| lasted(stretch.to_ms - stretch.from_ms));
     let head = match (stretch.stands, took) {
-        (Stands::Live, _) => "Working".to_owned(),
-        (Stands::Stopped, Some(took)) => format!("Stopped after {took}"),
-        (Stands::Stopped, None) => "Stopped".to_owned(),
-        (Stands::Done, Some(took)) => format!("Worked for {took}"),
-        (Stands::Done, None) => "Worked".to_owned(),
+        (Stands::Live, _) => tr_string("sessions.turn.work.working"),
+        (Stands::Stopped, Some(took)) => tr_args_string("sessions.turn.work.stopped_after", &[("took", &took)]),
+        (Stands::Stopped, None) => tr_string("tray.status.stopped"),
+        (Stands::Done, Some(took)) => tr_args_string("sessions.turn.work.worked_for", &[("took", &took)]),
+        (Stands::Done, None) => tr_string("sessions.turn.work.worked"),
     };
     match stretch.steps() {
         0 => head.into(),
-        1 => format!("{head} \u{00b7} 1 step").into(),
-        steps => format!("{head} \u{00b7} {steps} steps").into(),
+        1 => tr_args("sessions.turn.work.steps_one", &[("head", &head)]),
+        steps => tr_args("sessions.turn.work.steps_many", &[("head", &head), ("steps", &steps)]),
     }
 }
 
@@ -384,7 +385,7 @@ fn head(
 ) -> ButtonElement {
     let says = move || summed(&stretch());
     let failed = computed(move || failed_steps(&stretch()));
-    let failures = move || SharedString::from(format!("{} failed", failed.get()));
+    let failures = move || tr_args("sessions.turn.work.failed_count", &[("count", &failed.get())]);
     let folds = move || stretch().steps() > 0;
     let on_fold = Rc::new(on_fold);
     let on_fold_nav = Rc::clone(&on_fold);
@@ -411,8 +412,8 @@ fn head(
                 if failed.get() > 0 { SharedString::from(format!("{}, {}", says(), failures())) } else { says() };
             Some(match (folds(), open()) {
                 (false, _) => says,
-                (true, true) => SharedString::from(format!("{says}. Hide the steps")),
-                (true, false) => SharedString::from(format!("{says}. Show the steps")),
+                (true, true) => tr_args("sessions.turn.work.hide_steps_a11y", &[("summary", &says)]),
+                (true, false) => tr_args("sessions.turn.work.show_steps_a11y", &[("summary", &says)]),
             })
         })
         .on_press(move || on_fold())
@@ -453,7 +454,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
         let from = stretch().from_ms;
         if from == 0 { SharedString::default() } else { lasted((now.get() as u64).saturating_sub(from)).into() }
     };
-    let doing = move || stretch().doing().unwrap_or_else(|| "Working\u{2026}".into());
+    let doing = move || stretch().doing().unwrap_or_else(|| tr("sessions.turn.work.working_ellipsis"));
     let detail = move || stretch().doing_detail().map(|(_, detail)| detail);
     let summary = computed(move || command_summary(&doing(), detail().as_ref()));
     let base = move || {
@@ -469,7 +470,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             return kind;
         }
         let work = stretch();
-        let text = work.doing().unwrap_or_else(|| "Working\u{2026}".into());
+        let text = work.doing().unwrap_or_else(|| tr("sessions.turn.work.working_ellipsis"));
         let det = work.doing_detail().map(|(_, d)| d);
         let classified = classify_step(&text, det.as_ref(), false);
         if classified == StepGlyphKind::Other && work.doing_is_todo() { StepGlyphKind::Plan } else { classified }
@@ -498,11 +499,13 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
                 .filter(|c| !c.is_empty())
                 .map(|c| format!(" on {c}"))
                 .unwrap_or_default();
-            Some(SharedString::from(if expanded() {
-                format!("{text}{where_on}. Hide details")
+            let key = if expanded() {
+                "sessions.turn.work.hide_details_a11y"
             } else {
-                format!("{text}{where_on}. Show details")
-            }))
+                "sessions.turn.work.show_details_a11y"
+            };
+            let subject = format!("{text}{where_on}");
+            Some(tr_args(key, &[("subject", &subject)]))
         };
         nsh_base::button()
             .flex_row()

@@ -54,33 +54,34 @@ pub(super) fn build_commands(
     results: &SessionResults,
     platform: PalettePlatform,
 ) -> Vec<Entry> {
-    let cmd = |key: &str, title: &str, subtitle: &str, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
+    let cmd = |key: &str, title: String, subtitle: String, shortcut: &'static str, glyph: Icon, id: CommandId| Entry {
         key: format!("cmd:{key}"),
-        title: title.to_owned(),
-        subtitle: subtitle.to_owned(),
+        title,
+        subtitle,
         shortcut,
         glyph,
         kind: EntryKind::Command(id),
     };
+    let t = crate::i18n::tr_string;
     let (sc_new, sc_term, sc_tab, sc_split, sc_split_down, sc_zoom, sc_glance, sc_settings) = if platform.macos {
         ("⌘N", "⌘J", "⌘T", "⌘D", "⌘⇧D", "⌘⇧↩", "⌘⇧\\", "⌘,")
     } else {
         ("Ctrl+N", "Ctrl+J", "Ctrl+T", "Ctrl+D", "Ctrl+Shift+D", "Ctrl+Shift+Enter", "Ctrl+Shift+\\", "Ctrl+,")
     };
     let mut items = vec![
-        cmd("new", "New session", "Start a fresh session in the Line", sc_new, Icon::Compose, CommandId::NewSession),
+        cmd("new", t("palette.cmd.new.title"), t("palette.cmd.new.sub"), sc_new, Icon::Compose, CommandId::NewSession),
         cmd(
             "term",
-            "Toggle Terminal",
-            "Show or hide the terminal surface",
+            t("palette.cmd.term.title"),
+            t("palette.cmd.term.sub"),
             sc_term,
             Icon::Terminal,
             CommandId::ToggleTerminal,
         ),
         cmd(
             "new-tab",
-            "New Terminal Tab",
-            "Open a new terminal tab or Rex window",
+            t("palette.cmd.new_tab.title"),
+            t("palette.cmd.new_tab.sub"),
             sc_tab,
             Icon::Plus,
             CommandId::NewTerminalTab,
@@ -90,24 +91,24 @@ pub(super) fn build_commands(
         items.extend([
             cmd(
                 "split",
-                "Split Terminal Right",
-                "Split the focused terminal or Rex pane side by side",
+                t("palette.cmd.split.title"),
+                t("palette.cmd.split.sub"),
                 sc_split,
                 Icon::SideBySide,
                 CommandId::SplitTerminalRight,
             ),
             cmd(
                 "split-down",
-                "Split Terminal Down",
-                "Split the focused terminal or Rex pane top to bottom",
+                t("palette.cmd.split_down.title"),
+                t("palette.cmd.split_down.sub"),
                 sc_split_down,
                 Icon::Stacked,
                 CommandId::SplitTerminalDown,
             ),
             cmd(
                 "zoom",
-                "Zoom / Restore Terminal Pane",
-                "Toggle full-tab zoom on the focused split pane",
+                t("palette.cmd.zoom.title"),
+                t("palette.cmd.zoom.sub"),
                 sc_zoom,
                 Icon::Expand,
                 CommandId::ZoomTerminalPane,
@@ -117,8 +118,8 @@ pub(super) fn build_commands(
     if platform.panes {
         items.push(cmd(
             "glance",
-            "Toggle Glance",
-            "Overview of active and waiting sessions",
+            t("palette.cmd.glance.title"),
+            t("palette.cmd.glance.sub"),
             sc_glance,
             Icon::Glance,
             CommandId::ToggleGlance,
@@ -127,27 +128,20 @@ pub(super) fn build_commands(
     if github_shown {
         items.push(cmd(
             "github",
-            "Open GitHub",
-            "Browse pull requests and issues",
+            t("palette.cmd.github.title"),
+            t("palette.cmd.github.sub"),
             "",
             Icon::PullRequest,
             CommandId::OpenGitHub,
         ));
     }
     if rex_shown {
-        items.push(cmd(
-            "rex",
-            "Open Rex",
-            "Inspect Rex panes and reply to blocked prompts",
-            "",
-            Icon::Rex,
-            CommandId::OpenRex,
-        ));
+        items.push(cmd("rex", t("palette.cmd.rex.title"), t("palette.cmd.rex.sub"), "", Icon::Rex, CommandId::OpenRex));
     }
     items.push(cmd(
         "settings",
-        "Open Settings",
-        "Configure hosts, agents, and appearance",
+        t("palette.cmd.settings.title"),
+        t("palette.cmd.settings.sub"),
         sc_settings,
         Icon::Settings,
         CommandId::OpenSettings,
@@ -155,8 +149,8 @@ pub(super) fn build_commands(
     if platform.desktop {
         items.push(cmd(
             "shortcuts",
-            "Customize Shortcuts",
-            "Define custom keys for buttons, cards, and TV remotes",
+            t("palette.cmd.shortcuts.title"),
+            t("palette.cmd.shortcuts.sub"),
             "",
             Icon::Keyboard,
             CommandId::OpenShortcuts,
@@ -164,8 +158,8 @@ pub(super) fn build_commands(
     }
     items.push(cmd(
         "preview",
-        "Open Dev Preview",
-        "Preview a local dev server in Right Stage",
+        t("palette.cmd.preview.title"),
+        t("palette.cmd.preview.sub"),
         "",
         Icon::Globe,
         CommandId::OpenDevPreview,
@@ -173,8 +167,8 @@ pub(super) fn build_commands(
     if platform.desktop {
         items.push(cmd(
             "diag",
-            "Open Diagnostics & Live Logs",
-            "Inspect host.log and copy debug info",
+            t("palette.cmd.diag.title"),
+            t("palette.cmd.diag.sub"),
             "",
             Icon::About,
             CommandId::OpenDiagnostics,
@@ -185,29 +179,64 @@ pub(super) fn build_commands(
             items.push(sidecar_entry(sidecar));
         }
         if let Some(subtitle) = &results.changes {
-            items.push(cmd("changes", "Open Changes", subtitle, "", Icon::Changes, CommandId::OpenChanges));
+            items.push(cmd(
+                "changes",
+                t("palette.cmd.changes.title"),
+                subtitle.clone(),
+                "",
+                Icon::Changes,
+                CommandId::OpenChanges,
+            ));
         }
         if let Some(subtitle) = &results.pull_request {
-            items.push(cmd("pr", "Open Pull Request", subtitle, "", Icon::PullRequest, CommandId::OpenPullRequest));
+            items.push(cmd(
+                "pr",
+                t("palette.cmd.pr.title"),
+                subtitle.clone(),
+                "",
+                Icon::PullRequest,
+                CommandId::OpenPullRequest,
+            ));
         }
         if let Some(subtitle) = &results.files {
-            items.push(cmd("files", "Open Handed Files", subtitle, "", Icon::File, CommandId::OpenFiles));
+            items.push(cmd(
+                "files",
+                t("palette.cmd.files.title"),
+                subtitle.clone(),
+                "",
+                Icon::File,
+                CommandId::OpenFiles,
+            ));
         }
         if let Some(subtitle) = &results.background {
-            items.push(cmd("bg", "Open Background Tasks", subtitle, "", Icon::Terminal, CommandId::OpenBackground));
+            items.push(cmd(
+                "bg",
+                t("palette.cmd.bg.title"),
+                subtitle.clone(),
+                "",
+                Icon::Terminal,
+                CommandId::OpenBackground,
+            ));
         }
         if let Some(is_pinned) = open_pinned {
             items.push(if is_pinned {
-                cmd("pin", "Unpin session", "Remove this session from Pinned", "", Icon::Pin, CommandId::TogglePin)
+                cmd(
+                    "pin",
+                    t("palette.cmd.unpin.title"),
+                    t("palette.cmd.unpin.sub"),
+                    "",
+                    Icon::Pin,
+                    CommandId::TogglePin,
+                )
             } else {
-                cmd("pin", "Pin session", "Keep this session above Working", "", Icon::Pin, CommandId::TogglePin)
+                cmd("pin", t("palette.cmd.pin.title"), t("palette.cmd.pin.sub"), "", Icon::Pin, CommandId::TogglePin)
             });
         }
         items.push(if is_muted {
             cmd(
                 "mute",
-                "Unmute session",
-                "Resume notifications for this session",
+                t("palette.cmd.unmute.title"),
+                t("palette.cmd.unmute.sub"),
                 "",
                 Icon::BellOff,
                 CommandId::ToggleMute,
@@ -215,8 +244,8 @@ pub(super) fn build_commands(
         } else {
             cmd(
                 "mute",
-                "Mute session",
-                "Silence notifications and badge for this session",
+                t("palette.cmd.mute.title"),
+                t("palette.cmd.mute.sub"),
                 "",
                 Icon::BellOff,
                 CommandId::ToggleMute,
@@ -225,24 +254,24 @@ pub(super) fn build_commands(
     }
     items.push(cmd(
         "theme-sys",
-        "Appearance: System",
-        if platform.macos { "Match macOS light or dark appearance" } else { "Match system light or dark appearance" },
+        t("palette.cmd.theme_system.title"),
+        if platform.macos { t("palette.cmd.theme_system.sub_macos") } else { t("palette.cmd.theme_system.sub") },
         "",
         Icon::Contrast,
         CommandId::ThemeSystem,
     ));
     items.push(cmd(
         "theme-light",
-        "Appearance: Light",
-        "Switch to light appearance",
+        t("palette.cmd.theme_light.title"),
+        t("palette.cmd.theme_light.sub"),
         "",
         Icon::Sun,
         CommandId::ThemeLight,
     ));
     items.push(cmd(
         "theme-dark",
-        "Appearance: Dark",
-        "Switch to dark appearance",
+        t("palette.cmd.theme_dark.title"),
+        t("palette.cmd.theme_dark.sub"),
         "",
         Icon::Moon,
         CommandId::ThemeDark,

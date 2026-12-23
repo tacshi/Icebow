@@ -41,11 +41,11 @@ pub(super) enum DockEntry {
     Submenu { label: String, items: Vec<DockEntry> },
 }
 
-fn keep_awake_label(mode: KeepAwake) -> &'static str {
+fn keep_awake_label(mode: KeepAwake) -> String {
     match mode {
-        KeepAwake::Off => "Off",
-        KeepAwake::WhileBusy => "While busy",
-        KeepAwake::Always => "Always",
+        KeepAwake::Off => crate::i18n::tr_string("settings.general.keep_awake.off"),
+        KeepAwake::WhileBusy => crate::i18n::tr_string("settings.general.keep_awake.while_busy"),
+        KeepAwake::Always => crate::i18n::tr_string("settings.general.keep_awake.always"),
     }
 }
 
@@ -64,22 +64,26 @@ pub(super) fn menu_entries(state: &DockSnapshot) -> Vec<DockEntry> {
         entries.push(DockEntry::Separator);
     }
 
-    entries.push(DockEntry::Action { label: "New Session".to_owned(), checked: None, action: DockAction::NewSession });
+    entries.push(DockEntry::Action {
+        label: crate::i18n::tr_string("dock.new_session"),
+        checked: None,
+        action: DockAction::NewSession,
+    });
 
     if state.has_own_host {
         let keep_awake_items = [KeepAwake::Off, KeepAwake::WhileBusy, KeepAwake::Always]
             .into_iter()
             .map(|mode| DockEntry::Action {
-                label: keep_awake_label(mode).to_owned(),
+                label: keep_awake_label(mode),
                 checked: Some(state.keep_awake == mode),
                 action: DockAction::SetKeepAwake(mode),
             })
             .collect();
-        entries.push(DockEntry::Submenu { label: "Keep Awake".to_owned(), items: keep_awake_items });
+        entries.push(DockEntry::Submenu { label: crate::i18n::tr_string("dock.keep_awake"), items: keep_awake_items });
     }
 
     entries.push(DockEntry::Action {
-        label: "Settings\u{2026}".to_owned(),
+        label: crate::i18n::tr_string("tray.settings"),
         checked: None,
         action: DockAction::OpenSettings,
     });
@@ -132,6 +136,8 @@ mod tests {
             quotas: Vec::new(),
             keep_awake,
             has_own_host,
+            locale: "en".into(),
+            labels: crate::presence::tray::TrayLabels::current(keep_awake),
         }
     }
 

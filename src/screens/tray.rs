@@ -55,17 +55,17 @@ enum Kind {
 impl Kind {
     fn name(&self) -> SharedString {
         match self {
-            Kind::DevServer { .. } => "Dev server".into(),
+            Kind::DevServer { .. } => crate::i18n::tr("results.dev_server"),
             Kind::Sidecar { handle, .. } => SharedString::from(format!("@{handle}")),
             Kind::Artifact { name, .. } => SharedString::from(name.clone()),
-            Kind::Handed => "Handed".into(),
-            Kind::Attached => "Attached".into(),
-            Kind::Checks => "Checks".into(),
-            Kind::GitHubLink(GitHubKind::Issue, ..) => "Issue".into(),
-            Kind::GitHubLink(..) => "Pull request".into(),
-            Kind::PrAutoWake => "PR auto-wake".into(),
-            Kind::Background => "Background".into(),
-            Kind::Canvas { .. } => "Canvas".into(),
+            Kind::Handed => crate::i18n::tr("results.handed"),
+            Kind::Attached => crate::i18n::tr("results.attached"),
+            Kind::Checks => crate::i18n::tr("results.checks"),
+            Kind::GitHubLink(GitHubKind::Issue, ..) => crate::i18n::tr("results.issue"),
+            Kind::GitHubLink(..) => crate::i18n::tr("results.pull_request"),
+            Kind::PrAutoWake => crate::i18n::tr("results.pr_auto_wake"),
+            Kind::Background => crate::i18n::tr("results.background"),
+            Kind::Canvas { .. } => crate::i18n::tr("results.canvas"),
             Kind::PluginLink { kind_label, plugin, .. } => {
                 if kind_label.is_empty() {
                     SharedString::from(plugin.clone())
@@ -715,7 +715,7 @@ fn open(
 
 fn primary_row(
     glyph: Icon,
-    name: SharedString,
+    name: impl IntoReactive<SharedString>,
     says: impl Fn() -> SharedString + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     attention: impl Fn() -> bool + Copy + 'static,
@@ -776,8 +776,8 @@ fn lines(
         let attention = move || row.with(|row| row.attention);
         let glyph = if kind.leaves() { Icon::External } else { Icon::ChevronRight };
         let end = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 14.0));
-        let kind_label = kind.name();
-        let a11y_label = kind_label.clone();
+        let kind_for_label = kind.clone();
+        let kind_for_a11y = kind.clone();
         let kind_glyph = kind.glyph();
         let kind_press = kind.clone();
         let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
@@ -792,14 +792,20 @@ fn lines(
         });
         let activate_press = Rc::clone(&activate_row);
         let activate_remote = Rc::clone(&activate_row);
-        let primary =
-            primary_row(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, attention, end)
-                .accessibility_label(move || Some(SharedString::from(format!("{a11y_label}, {}", says()))))
-                .on_press(move || activate_press())
-                .nav_focus_scoped(NavZone::Session, row_num, 0, row_num == 0, move || {
-                    activate_remote();
-                    true
-                });
+        let primary = primary_row(
+            if merged { Icon::Merged } else { kind_glyph },
+            move || kind_for_label.name(),
+            says,
+            live,
+            attention,
+            end,
+        )
+        .accessibility_label(move || Some(SharedString::from(format!("{}, {}", kind_for_a11y.name(), says()))))
+        .on_press(move || activate_press())
+        .nav_focus_scoped(NavZone::Session, row_num, 0, row_num == 0, move || {
+            activate_remote();
+            true
+        });
 
         if let Kind::DevServer { terminal, url } = kind {
             let logs_id = terminal.clone();
@@ -1545,5 +1551,46 @@ mod tests {
         let focused_chip = sidecar_chip_summary(&[idle_codex, focused_claude]).expect("focused chip");
         assert_eq!(focused_chip.says, "@claude +1");
         assert_eq!(focused_chip.tone, SidecarChipTone::Quiet);
+    }
+
+    #[test]
+    fn primary_row_name_updates_live_when_locale_changes() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ResultRowBench() -> impl IntoElement {
+            let body = || {
+                let kind = Kind::Checks;
+                view()
+                    .flex_1()
+                    .p_4()
+                    .gap_2()
+                    .child(primary_row(
+                        kind.glyph(),
+                        move || kind.name(),
+                        || SharedString::from("2 passing"),
+                        || false,
+                        || false,
+                        view(),
+                    ))
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label("switch-zh")
+                            .on_press(|| set_locale(crate::i18n::AppLanguage::ZhHans.locale()))
+                            .child(text("switch-zh")),
+                    )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ResultRowBench>().translations(crate::i18n::translations()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(480.0), Points(320.0));
+        let mut app = Headless::start(config).expect("start headless result row bench");
+
+        app.wait_for("Checks").expect("English result row name");
+        app.press("label:switch-zh >> nth=0").expect("switch to zh-Hans");
+        app.wait_for("检查").expect("zh-Hans result row name");
     }
 }

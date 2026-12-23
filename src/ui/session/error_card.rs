@@ -7,12 +7,15 @@ use icebow_proto::session_error::{AgentError, AgentErrorKind, parse_stopped_erro
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
-use crate::ui::{
-    button::{NavFocusable, focus_ring, mobile_hit_slop},
-    icons::{Icon, icon_of},
-    motion,
-    text::{STRONG, Type, label, mono},
-    tokens::{self, Corner, Ink},
+use crate::{
+    i18n::{Tr, tr, tr_string},
+    ui::{
+        button::{NavFocusable, focus_ring, mobile_hit_slop},
+        icons::{Icon, icon_of},
+        motion,
+        text::{STRONG, Type, label, mono},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 const COPIED_DURATION: Duration = Duration::from_millis(1500);
@@ -119,7 +122,11 @@ fn details_section(
             .active(|s| s.bg(|| theme().border.opacity(0.6)))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
-                Some(SharedString::from(if open.get() { "Hide technical details" } else { "Show technical details" }))
+                Some(if open.get() {
+                    tr("sessions.error.hide_technical_a11y")
+                } else {
+                    tr("sessions.error.show_technical_a11y")
+                })
             })
             .on_press(move || open.update(|v| *v = !*v))
             .nav_focus_in_scope(10, 30, false, move || {
@@ -127,7 +134,16 @@ fn details_section(
                 true
             })
             .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
-            .child(label(move || SharedString::from(if open.get() { "Hide details" } else { "Details" }), Type::Micro));
+            .child(label(
+                move || {
+                    if open.get() {
+                        crate::i18n::tr("sessions.error.hide_details")
+                    } else {
+                        crate::i18n::tr("sessions.error.details")
+                    }
+                },
+                Type::Micro,
+            ));
 
         let drawer = when(
             move || open.get(),
@@ -150,11 +166,11 @@ fn details_section(
                     .active(|s| s.bg(|| theme().border.opacity(0.6)))
                     .focus_visible(focus_ring)
                     .accessibility_label(move || {
-                        Some(SharedString::from(if copied.get() {
-                            "Copied error details"
+                        Some(if copied.get() {
+                            tr("sessions.error.copied_details_a11y")
                         } else {
-                            "Copy error details"
-                        }))
+                            tr("sessions.error.copy_details_a11y")
+                        })
                     })
                     .on_press(move || {
                         if let Some(raw) = untracked(detail) {
@@ -179,7 +195,7 @@ fn details_section(
                     })
                     .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.0))
                     .child(label(
-                        move || SharedString::from(if copied.get() { "Copied" } else { "Copy" }),
+                        move || if copied.get() { tr("common.copied") } else { tr("common.copy") },
                         Type::Micro,
                     ));
 
@@ -199,7 +215,9 @@ fn details_section(
                                     .text_color(|| theme().muted_foreground)
                             },
                         )
-                        .otherwise(|| label("Raw error", Type::Micro).text_color(|| theme().muted_foreground)),
+                        .otherwise(|| {
+                            label(Tr("sessions.error.raw_error"), Type::Micro).text_color(|| theme().muted_foreground)
+                        }),
                     )
                     .child(copy_btn);
 
@@ -312,7 +330,11 @@ pub fn stopped_strip<A>(
         parsed.with(|err| {
             let err = err.as_ref()?;
             if retrying.get() {
-                err.badge.as_deref().map(str::to_owned).or_else(|| Some("Retrying".to_owned())).map(SharedString::from)
+                err.badge
+                    .as_deref()
+                    .map(str::to_owned)
+                    .or_else(|| Some(tr_string("sessions.error.retrying")))
+                    .map(SharedString::from)
             } else {
                 err.badge.clone().map(SharedString::from)
             }

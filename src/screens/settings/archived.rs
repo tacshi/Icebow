@@ -8,6 +8,7 @@ use super::workspace::Open;
 use crate::{
     desk::{Desk, Listed},
     host::Host,
+    i18n::{Tr, tr, tr_args},
     timeline,
     ui::{
         Corner, Icon, NavFocusable, Type, corner, glyph_tile, group_of, label, mono, note, row_button, rule, setting,
@@ -76,7 +77,9 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
     let copied_info = signal(false);
     let app_for_copy_nav = app.clone();
     let copy_info = row_button(
-        move || -> SharedString { if copied_info.get() { "Copied".into() } else { "Copy debug info".into() } },
+        move || -> SharedString {
+            if copied_info.get() { tr("common.copied") } else { tr("settings.about.copy_debug_info") }
+        },
         false,
     )
     .on_press(move || {
@@ -92,37 +95,40 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
         set_timeout(COPIED_FOR, move || copied_info.set(false));
         true
     });
-    let host_says = move || {
-        SharedString::from(match host.settings() {
-            Some(settings) => {
-                format!("{}: Icebow\u{2019}s host {} on {}.", settings.name, settings.build, settings.system)
-            }
-            None if !host.elsewhere() && host.link() == icebow_client::Link::NoHost => match desk.start_failed() {
-                Some(why) => format!("Not running: {why}"),
-                None => "Starting Icebow\u{2019}s host\u{2026}".to_owned(),
-            },
-            None if host.has_host() => "Not heard from just now.".to_owned(),
-            None => "This device has no host yet.".to_owned(),
-        })
+    let host_says = move || match host.settings() {
+        Some(settings) => tr_args(
+            "settings.about.host_running",
+            &[("name", &settings.name), ("build", &settings.build), ("system", &settings.system)],
+        ),
+        None if !host.elsewhere() && host.link() == icebow_client::Link::NoHost => match desk.start_failed() {
+            Some(why) => tr_args("settings.general.local_host.not_running", &[("reason", &why)]),
+            None => tr("settings.about.host_starting"),
+        },
+        None if host.has_host() => tr("settings.about.host_unheard"),
+        None => tr("settings.about.host_none"),
     };
     let folder = move || {
         host.settings().map(|settings| settings.home).unwrap_or_else(|| {
             if host.elsewhere() { String::new() } else { host.place().home().to_string_lossy().into_owned() }
         })
     };
-    let kept =
-        when(
-            move || !host.elsewhere() && !folder().is_empty(),
-            move || {
-                let show = row_button("Show folder", false)
-                    .on_press(move || drop(open_path(folder())))
-                    .nav_focus_in_trap(2, 20, false, move || {
-                        drop(open_path(folder()));
-                        true
-                    });
-                view().child(rule()).child(setting("Files", move || SharedString::from(folder()), show, false))
-            },
-        );
+    let kept = when(
+        move || !host.elsewhere() && !folder().is_empty(),
+        move || {
+            let show = row_button(Tr("common.show_folder"), false)
+                .on_press(move || drop(open_path(folder())))
+                .nav_focus_in_trap(2, 20, false, move || {
+                    drop(open_path(folder()));
+                    true
+                });
+            view().child(rule()).child(setting(
+                Tr("settings.about.files"),
+                move || SharedString::from(folder()),
+                show,
+                false,
+            ))
+        },
+    );
     let diagnostics = when(
         move || !host.elsewhere() && !folder().is_empty(),
         move || {
@@ -144,7 +150,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 .gap_1p5()
                 .child(
                     row_button(
-                        move || -> SharedString { if paused.get() { "Resume".into() } else { "Pause".into() } },
+                        move || -> SharedString { if paused.get() { tr("common.resume") } else { tr("common.pause") } },
                         false,
                     )
                     .on_press(move || {
@@ -165,7 +171,9 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 )
                 .child(
                     row_button(
-                        move || -> SharedString { if copied_log.get() { "Copied".into() } else { "Copy logs".into() } },
+                        move || -> SharedString {
+                            if copied_log.get() { tr("common.copied") } else { tr("settings.about.copy_logs") }
+                        },
                         false,
                     )
                     .on_press(move || {
@@ -185,7 +193,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                     }),
                 )
                 .child(
-                    row_button("Open file", false)
+                    row_button(Tr("settings.about.open_file"), false)
                         .on_press(move || {
                             let path = untracked(log_path);
                             drop(open_path(path.to_string_lossy().into_owned()));
@@ -205,24 +213,22 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 .p_2p5()
                 .child(
                     mono(
-                        move || {
-                            SharedString::from(log_text.get().unwrap_or_else(|| "No host log output yet.".to_owned()))
-                        },
+                        move || log_text.get().map(SharedString::from).unwrap_or_else(|| tr("settings.about.no_log")),
                         Type::Micro,
                     )
                     .selectable(true)
                     .text_color(|| theme().foreground),
                 );
             group_of(
-                "Diagnostics",
+                Tr("settings.about.diagnostics"),
                 view()
                     .child(setting(
-                        "Live host log",
+                        Tr("settings.about.live_host_log"),
                         move || {
                             if paused.get() {
-                                SharedString::from("Paused (host.log)")
+                                tr("settings.about.log_paused")
                             } else {
-                                SharedString::from("Auto-refreshing every 2s (host.log)")
+                                tr("settings.about.log_refreshing")
                             }
                         },
                         controls,
@@ -232,12 +238,16 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
             )
         },
     );
+    let version = app.clone();
     view()
         .child(group_of(
-            "This device",
-            setting("Icebow", SharedString::from(format!("Version {app}.")), copy_info, false),
+            Tr("settings.about.this_device"),
+            setting("Icebow", move || tr_args("settings.about.version", &[("version", &version)]), copy_info, false),
         ))
-        .child(group_of("Host", view().child(setting("Status", host_says, None::<View>, false)).child(kept)))
+        .child(group_of(
+            Tr("settings.about.host"),
+            view().child(setting(Tr("settings.about.status"), host_says, None::<View>, false)).child(kept),
+        ))
         .child(diagnostics)
 }
 
@@ -291,7 +301,7 @@ pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
                 desk.open_on(&host, &id.get());
                 true
             });
-        let restore = row_button("Bring back", false)
+        let restore = row_button(Tr("settings.sessions.bring_back"), false)
             .accessibility_label(move || Some(SharedString::from(format!("Bring back {}", title()))))
             .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }))
             .nav_focus_in_trap(2, 11, false, move || {
@@ -302,10 +312,10 @@ pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
             .child(when(move || index.get() > 0, rule))
             .child(view().flex_row().items_center().gap_2().py_1().child(open_row).child(restore))
     };
-    let content = view()
-        .child(when(empty, || {
-            note("No archived sessions. Archive a finished session from its menu to keep it out of the sidebar.")
-        }))
-        .child(each(sessions, Listed::key, row));
-    view().child(group_of("Archived sessions", spaced(content)))
+    let content = view().child(when(empty, || note(Tr("settings.sessions.archived_empty")))).child(each(
+        sessions,
+        Listed::key,
+        row,
+    ));
+    view().child(group_of(Tr("settings.sessions.archived_title"), spaced(content)))
 }

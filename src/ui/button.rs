@@ -1185,10 +1185,16 @@ fn told(name: &'static str, about: Option<&'static str>) -> impl IntoElement {
         .rounded(|| tokens::corner(Corner::Small))
         .bg(|| theme().foreground)
         .shadow_lg()
-        .child(label(name, Type::Step).font_weight(FontWeight::MEDIUM).text_color(|| theme().background))
         .child(
-            about.map(|about| label(about, Type::Meta).text_pretty().text_color(|| theme().background.opacity(0.68))),
-        );
+            label(move || crate::i18n::tr_or_literal(name), Type::Step)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().background),
+        )
+        .child(about.map(|about| {
+            label(move || crate::i18n::tr_or_literal(about), Type::Meta)
+                .text_pretty()
+                .text_color(|| theme().background.opacity(0.68))
+        }));
     nsh_base::tooltip().placement(Placement::Bottom).offset(px(6.0)).child(says)
 }
 
@@ -1213,7 +1219,7 @@ pub fn message_act(
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .active(move |s| s.bg(|| theme().border).scale(scale))
         .focus_visible(focus_ring)
-        .accessibility_label(name)
+        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .child(told(name, about))
         .child(icon_of(glyph, 15.0))
 }
@@ -1282,16 +1288,16 @@ fn capsule_action_hit_slop() -> EdgeInsets {
     EdgeInsets::all(px(reach))
 }
 
-pub fn commit_icon_button(
+pub fn commit_icon_button<S: Into<SharedString>>(
     glyph: impl Fn() -> Icon + 'static,
-    name: impl Fn() -> &'static str + 'static,
+    name: impl Fn() -> S + 'static,
 ) -> ButtonElement {
     let side = commit_side();
     let scale = motion::press_scale(true);
     square(nsh_base::button())
         .size(px(side))
         .rounded(move || px(side / 2.0))
-        .accessibility_label(move || Some(SharedString::from(name())))
+        .accessibility_label(move || Some(name().into()))
         .bg(|| theme().primary)
         .text_color(|| theme().primary_foreground)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))

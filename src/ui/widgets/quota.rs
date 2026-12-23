@@ -1212,7 +1212,7 @@ pub fn quota_sheet(
         move || {
             let refresh = refresh_button(crate::keybindings::NavZone::Session, checking, on_refresh);
             let body = view().px_4().pt_1().pb_4().test_id("quota-sheet").child(quota_sections(entries, now_ms, true));
-            dialog_frame_with("Quota", of, on_close, refresh, body)
+            dialog_frame_with(crate::i18n::tr("widgets.quota.title"), of, on_close, refresh, body)
         },
     )
 }

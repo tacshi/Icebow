@@ -18,7 +18,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSInteger, NSString};
 
-use super::{TrayAction, TrayState, TrayTone, emit, keep_awake_label};
+use super::{TrayAction, TrayState, TrayTone, emit};
 
 struct TargetIvars {
     actions: RefCell<Vec<TrayAction>>,
@@ -205,7 +205,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
     // 3. Quota glance
     if !state.quotas.is_empty() {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&info_item(mtm, "Quota"));
+        menu.addItem(&info_item(mtm, &state.labels.quota));
         for quota in &state.quotas {
             let label = format!("{} \u{00b7} {}", quota.name, quota.summary);
             let item =
@@ -217,18 +217,23 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
     // 4. Keep awake submenu
     if state.has_own_host {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let title = format!("Keep awake: {}", keep_awake_label(state.keep_awake));
         let parent = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 mtm.alloc(),
-                &NSString::from_str(&title),
+                &NSString::from_str(&state.labels.keep_awake_title),
                 None,
                 &NSString::from_str(""),
             )
         };
         let sub = NSMenu::new(mtm);
         for mode in [KeepAwake::Off, KeepAwake::WhileBusy, KeepAwake::Always] {
-            let entry = action_item(mtm, target, &mut actions, keep_awake_label(mode), TrayAction::SetKeepAwake(mode));
+            let entry = action_item(
+                mtm,
+                target,
+                &mut actions,
+                state.labels.keep_awake_mode(mode),
+                TrayAction::SetKeepAwake(mode),
+            );
             entry.setState(if state.keep_awake == mode { NSControlStateValueOn } else { NSControlStateValueOff });
             sub.addItem(&entry);
         }
@@ -238,17 +243,17 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
 
     // 5. Core app actions
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Open Icebow", TrayAction::OpenApp));
-    menu.addItem(&action_item(mtm, target, &mut actions, "New session\u{2026}", TrayAction::NewSession));
+    menu.addItem(&action_item(mtm, target, &mut actions, &state.labels.open_icebow, TrayAction::OpenApp));
+    menu.addItem(&action_item(mtm, target, &mut actions, &state.labels.new_session, TrayAction::NewSession));
     menu.addItem(&action_item(
         mtm,
         target,
         &mut actions,
-        "Settings\u{2026}",
+        &state.labels.settings,
         TrayAction::OpenSettings { section: None },
     ));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&action_item(mtm, target, &mut actions, "Quit Icebow", TrayAction::Quit));
+    menu.addItem(&action_item(mtm, target, &mut actions, &state.labels.quit_icebow, TrayAction::Quit));
 
     target.set_actions(actions);
     menu

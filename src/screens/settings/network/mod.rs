@@ -18,6 +18,7 @@ pub(super) use self::rex::{rex_host_compact_status, rex_peer_suggestions};
 use crate::{
     desk::Desk,
     host::Host,
+    i18n::{Tr, tr, tr_args_string, tr_string},
     screens::settings::own_relay::own_relay_panel,
     ui::{
         Corner, Icon, NavFocusable, STRONG, SegmentedStyle, Size, StatusPillTone, Type, Variant, Way, button,
@@ -53,66 +54,74 @@ fn effective_tailscale(settings: &HostSettings) -> TailscaleStatus {
 }
 
 pub(super) fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> {
-    let way = |key: &str, name: &str, about: &str, says: String| Way {
+    let way = |key: &str, name: String, about: String, says: String| Way {
         key: key.to_owned().into(),
         glyph: None,
-        name: name.to_owned().into(),
-        about: about.to_owned().into(),
+        name: name.into(),
+        about: about.into(),
         says: says.into(),
         open: true,
         act: SharedString::default(),
     };
-    let own =
-        if owning { "Its address, as icebow-relay prints it:" } else { "A relay you run yourself, with icebow-relay." };
+    let own = if owning {
+        tr_string("settings.network.reach.own_editing")
+    } else {
+        tr_string("settings.network.reach.own_about")
+    };
     let emb = tailscale.embedded.as_ref();
+    let built_in_tag = tr_string("settings.network.ts.built_in_tag");
+    let connected_tag = tr_string("common.connected");
     let (ts_about, ts_says) = if let Some(emb) = emb.filter(|e| e.enabled) {
         match emb.state {
             EmbeddedTailscaleState::Running => (
-                "No public relays. Devices on your tailnet connect directly, without the Tailscale app.",
-                format_tailscale_endpoints(&["Built-in", "Connected"], &emb.ips, emb.dns_name.as_deref()),
+                tr_string("settings.network.reach.ts_embedded_running"),
+                format_tailscale_endpoints(&[&built_in_tag, &connected_tag], &emb.ips, emb.dns_name.as_deref()),
             ),
             EmbeddedTailscaleState::NeedsLogin => (
-                "No public relays. Finish signing in to Tailscale in your browser.",
-                "Built-in \u{00b7} Sign in required".to_owned(),
+                tr_string("settings.network.reach.ts_embedded_login"),
+                tr_string("settings.network.reach.ts_says_login"),
             ),
             EmbeddedTailscaleState::NeedsMachineAuth => (
-                "No public relays. Approve this computer in the Tailscale admin console.",
-                "Built-in \u{00b7} Approval needed".to_owned(),
+                tr_string("settings.network.reach.ts_embedded_approval"),
+                tr_string("settings.network.reach.ts_says_approval"),
             ),
-            EmbeddedTailscaleState::Starting => (
-                "No public relays. Devices on your tailnet connect directly.",
-                "Built-in \u{00b7} Starting\u{2026}".to_owned(),
-            ),
+            EmbeddedTailscaleState::Starting => {
+                (tr_string("settings.network.reach.ts_direct"), tr_string("settings.network.reach.ts_says_starting"))
+            }
             EmbeddedTailscaleState::Error => {
-                ("No public relays. Devices on your tailnet connect directly.", "Built-in \u{00b7} Error".to_owned())
+                (tr_string("settings.network.reach.ts_direct"), tr_string("settings.network.reach.ts_says_error"))
             }
             EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => {
-                ("No public relays. Devices on your tailnet connect directly.", "Built-in \u{00b7} Stopped".to_owned())
+                (tr_string("settings.network.reach.ts_direct"), tr_string("settings.network.reach.ts_says_stopped"))
             }
         }
     } else if tailscale.running {
         (
-            "No public relays. Devices on your tailnet connect directly.",
-            format_tailscale_endpoints(&["Connected"], &tailscale.ips, tailscale.dns_name.as_deref()),
+            tr_string("settings.network.reach.ts_direct"),
+            format_tailscale_endpoints(&[&connected_tag], &tailscale.ips, tailscale.dns_name.as_deref()),
         )
     } else if tailscale.installed {
-        ("No public relays. Start Tailscale, or sign in below.", "Stopped".to_owned())
+        (tr_string("settings.network.reach.ts_start_below"), tr_string("common.stopped"))
     } else if emb.is_some_and(|e| e.available) {
-        ("No public relays. Sign in to Tailscale below.", String::new())
+        (tr_string("settings.network.reach.ts_sign_in_below"), String::new())
     } else {
-        ("No public relays. Needs Tailscale on this computer and your other devices.", String::new())
+        (tr_string("settings.network.reach.ts_needs_install"), String::new())
     };
     vec![
         way(
             "public",
-            "Through public relays",
-            "Works from any network, and connects directly when it can. Relays, run by the makers of iroh, carry only \
-             encrypted traffic.",
+            tr_string("settings.network.reach.public"),
+            tr_string("settings.network.reach.public_about"),
             String::new(),
         ),
-        way("tailscale", "Through Tailscale", ts_about, ts_says),
-        way("off", "Only on the same network", "Devices can\u{2019}t connect away from this network.", String::new()),
-        way("own", "Through a relay of your own", own, String::new()),
+        way("tailscale", tr_string("settings.network.reach.tailscale"), ts_about, ts_says),
+        way(
+            "off",
+            tr_string("settings.network.reach.local_only"),
+            tr_string("settings.network.reach.local_only_about"),
+            String::new(),
+        ),
+        way("own", tr_string("settings.network.reach.own"), own, String::new()),
     ]
 }
 
@@ -123,23 +132,18 @@ pub(super) fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Optio
                 EmbeddedTailscaleState::Running => {
                     let at = emb.ips.first().map(String::as_str).unwrap_or("tailnet");
                     let named = emb.dns_name.as_deref().map(|dns| format!(" ({dns})")).unwrap_or_default();
-                    Some(format!(
-                        "Built-in Tailscale is active at {at}{named}. Paired devices on your tailnet connect directly \
-                         without the Tailscale app."
-                    ))
+                    let endpoint = format!("{at}{named}");
+                    Some(tr_args_string("settings.network.ts.note_embedded_running", &[("endpoint", &endpoint)]))
                 }
-                EmbeddedTailscaleState::NeedsLogin => Some(
-                    "Finish signing in to Tailscale in your browser to connect this computer without the Tailscale app."
-                        .to_owned(),
-                ),
-                EmbeddedTailscaleState::NeedsMachineAuth => Some(
-                    "Your tailnet requires device approval. Approve this computer in the Tailscale admin console."
-                        .to_owned(),
-                ),
-                EmbeddedTailscaleState::Starting => Some("Starting built-in Tailscale\u{2026}".to_owned()),
+                EmbeddedTailscaleState::NeedsLogin => Some(tr_string("settings.network.ts.note_embedded_login")),
+                EmbeddedTailscaleState::NeedsMachineAuth => {
+                    Some(tr_string("settings.network.ts.note_embedded_approval"))
+                }
+                EmbeddedTailscaleState::Starting => Some(tr_string("settings.network.ts.starting")),
                 EmbeddedTailscaleState::Error => {
-                    let detail = emb.error.as_deref().unwrap_or("Could not start built-in Tailscale.");
-                    Some(format!("Built-in Tailscale error: {detail}"))
+                    let detail =
+                        emb.error.clone().unwrap_or_else(|| tr_string("settings.network.ts.error_could_not_start"));
+                    Some(tr_args_string("settings.network.ts.note_embedded_error", &[("detail", &detail)]))
                 }
                 EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => None,
             };
@@ -147,66 +151,60 @@ pub(super) fn tailscale_says(chosen: &str, tailscale: &TailscaleStatus) -> Optio
         if tailscale.running {
             let at = tailscale.ips.first()?;
             let named = tailscale.dns_name.as_deref().map(|dns| format!(" ({dns})")).unwrap_or_default();
-            return Some(format!(
-                "Tailscale is active at {at}{named}. Paired devices on the same tailnet connect directly without a relay."
-            ));
+            let endpoint = format!("{at}{named}");
+            return Some(tr_args_string("settings.network.ts.note_system_running", &[("endpoint", &endpoint)]));
         }
         if tailscale.installed {
-            return Some(
-                "Tailscale is installed on this computer, but stopped. Start Tailscale so devices away from home can \
-                 reach it."
-                    .to_owned(),
-            );
+            return Some(tr_string("settings.network.ts.note_system_stopped"));
         }
         if tailscale.embedded.as_ref().is_some_and(|e| e.available) {
             return None;
         }
-        return Some(
-            "Tailscale was not found on this computer. Install and sign in to Tailscale to reach this computer away \
-             from home."
-                .to_owned(),
-        );
+        return Some(tr_string("settings.network.ts.note_not_found"));
     }
     None
 }
 
 pub(super) fn embedded_tailscale_status_line(emb: &EmbeddedTailscaleStatus, system_running: bool) -> (bool, String) {
     if !emb.available {
-        return (false, "Built-in Tailscale is not included in this build.".to_owned());
+        return (false, tr_string("settings.network.ts.not_included"));
     }
     if !emb.enabled {
         return if system_running {
-            (false, "Off \u{00b7} Using system Tailscale app.".to_owned())
+            (false, tr_string("settings.network.ts.using_system"))
         } else {
-            (false, "Not signed in \u{00b7} Connect without installing the Tailscale app.".to_owned())
+            (false, tr_string("settings.network.ts.not_signed_in"))
         };
     }
     match emb.state {
         EmbeddedTailscaleState::Running => {
-            (true, format_tailscale_endpoints(&["Connected"], &emb.ips, emb.dns_name.as_deref()))
+            let connected = tr_string("common.connected");
+            (true, format_tailscale_endpoints(&[&connected], &emb.ips, emb.dns_name.as_deref()))
         }
-        EmbeddedTailscaleState::Starting => (false, "Starting built-in Tailscale\u{2026}".to_owned()),
+        EmbeddedTailscaleState::Starting => (false, tr_string("settings.network.ts.starting")),
         EmbeddedTailscaleState::NeedsLogin => {
             if emb.auth_url.is_some() {
-                (false, "Waiting for browser sign-in\u{2026}".to_owned())
+                (false, tr_string("settings.network.ts.waiting_browser"))
             } else {
-                (false, "Preparing sign-in link\u{2026}".to_owned())
+                (false, tr_string("settings.network.ts.preparing_link"))
             }
         }
-        EmbeddedTailscaleState::NeedsMachineAuth => (false, "Waiting for tailnet admin approval.".to_owned()),
+        EmbeddedTailscaleState::NeedsMachineAuth => (false, tr_string("settings.network.ts.waiting_approval")),
         EmbeddedTailscaleState::Error => {
-            (false, emb.error.clone().unwrap_or_else(|| "Built-in Tailscale failed to start.".to_owned()))
+            (false, emb.error.clone().unwrap_or_else(|| tr_string("settings.network.ts.failed_to_start")))
         }
-        EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => (false, "Stopped.".to_owned()),
+        EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => {
+            (false, tr_string("settings.network.ts.stopped_dot"))
+        }
     }
 }
 
-pub(super) fn proxy_about(mode: ProxyMode, has_local_host: bool) -> &'static str {
+pub(super) fn proxy_about(mode: ProxyMode, has_local_host: bool) -> String {
     match mode {
-        ProxyMode::System => "Follows your operating system and environment proxy settings.",
-        ProxyMode::None => "Connects directly, ignoring system and environment proxy settings.",
-        ProxyMode::Custom if has_local_host => "Routes relays, updates, GitHub, and agents through a custom proxy.",
-        ProxyMode::Custom => "Routes remote relay connections through a custom proxy.",
+        ProxyMode::System => tr_string("settings.network.proxy.about_system"),
+        ProxyMode::None => tr_string("settings.network.proxy.about_none"),
+        ProxyMode::Custom if has_local_host => tr_string("settings.network.proxy.about_custom_host"),
+        ProxyMode::Custom => tr_string("settings.network.proxy.about_custom_client"),
     }
 }
 
@@ -217,20 +215,28 @@ pub(super) fn proxy_status(
 ) -> (bool, String) {
     match mode {
         ProxyMode::System => match system_proxy.primary_display() {
-            Some(display) => (true, format!("Using system proxy \u{b7} {display}")),
-            None => (false, "No system proxy is set.".to_owned()),
+            Some(display) => (true, tr_args_string("settings.network.proxy.using_system", &[("display", &display)])),
+            None => (false, tr_string("settings.network.proxy.no_system")),
         },
-        ProxyMode::None => (false, "Direct connection.".to_owned()),
+        ProxyMode::None => (false, tr_string("settings.network.proxy.direct_connection")),
         ProxyMode::Custom => {
             if saved.mode == ProxyMode::Custom && !saved.url.trim().is_empty() {
-                let base = format!("Routing through {}", ProxySettings::redact_url(&saved.url));
+                let redacted = ProxySettings::redact_url(&saved.url);
+                let base = tr_args_string("settings.network.proxy.routing_through", &[("url", &redacted)]);
                 if saved.no_proxy.trim().is_empty() {
                     (true, base)
                 } else {
-                    (true, format!("{base} \u{b7} Bypass: {}", saved.no_proxy.trim()))
+                    let bypass = saved.no_proxy.trim();
+                    (
+                        true,
+                        tr_args_string(
+                            "settings.network.proxy.routing_bypass",
+                            &[("base", &base), ("bypass", &bypass)],
+                        ),
+                    )
                 }
             } else {
-                (false, "Enter a proxy URL below and save to apply.".to_owned())
+                (false, tr_string("settings.network.proxy.enter_url"))
             }
         }
     }
@@ -415,11 +421,11 @@ fn embedded_tailscale_panel(
     let status_pair = move || {
         if let Some(pending) = pending_action.get() {
             let text = match pending {
-                PendingTsAction::Connecting => "Starting built-in Tailscale\u{2026}",
-                PendingTsAction::Stopping => "Stopping built-in Tailscale\u{2026}",
-                PendingTsAction::SigningOut => "Signing out\u{2026}",
+                PendingTsAction::Connecting => tr_string("settings.network.ts.starting"),
+                PendingTsAction::Stopping => tr_string("settings.network.ts.stopping"),
+                PendingTsAction::SigningOut => tr_string("settings.network.ts.signing_out"),
             };
-            return (false, text.to_owned());
+            return (false, text);
         }
         embedded_tailscale_status_line(&status(), system_running())
     };
@@ -436,11 +442,11 @@ fn embedded_tailscale_panel(
             let sys_on = system_running();
             let row = view().flex_row().items_center().gap_1p5();
             if !emb.enabled || matches!(emb.state, EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped) {
-                let primary_label = if sys_on { "Use built-in" } else { "Sign in" };
+                let primary_label = if sys_on { Tr("settings.network.ts.use_built_in") } else { Tr("common.sign_in") };
                 let primary = if sys_on {
                     row_button(primary_label, false)
                         .disabled(is_busy)
-                        .accessibility_label(|| Some("Use built-in Tailscale".into()))
+                        .accessibility_label(|| Some(tr("settings.network.ts.use_built_in_a11y")))
                         .on_press(start_login)
                         .nav_focus_in_trap_when(
                             2,
@@ -455,7 +461,7 @@ fn embedded_tailscale_panel(
                 } else {
                     button(Variant::Primary, Size::Sm, primary_label)
                         .disabled(is_busy)
-                        .accessibility_label(|| Some("Sign in to built-in Tailscale".into()))
+                        .accessibility_label(|| Some(tr("settings.network.ts.sign_in_a11y")))
                         .on_press(start_login)
                         .nav_focus_in_trap_when(
                             2,
@@ -471,7 +477,7 @@ fn embedded_tailscale_panel(
                 let adv_btn = row_icon_button(
                     || Icon::Sliders,
                     move || show_advanced.get(),
-                    || SharedString::from("Advanced built-in Tailscale options"),
+                    || tr("settings.network.ts.advanced_a11y"),
                 )
                 .disabled(is_busy)
                 .on_press(move || {
@@ -493,11 +499,11 @@ fn embedded_tailscale_panel(
                     adv_btn
                         .child(hint_on(
                             move || {
-                                SharedString::from(if show_advanced.get() {
-                                    "Hide options"
+                                if show_advanced.get() {
+                                    tr("settings.network.ts.hide_options")
                                 } else {
-                                    "Advanced options"
-                                })
+                                    tr("settings.network.ts.advanced_options")
+                                }
                             },
                             Placement::Top,
                         ))
@@ -509,9 +515,9 @@ fn embedded_tailscale_panel(
             }
             match emb.state {
                 EmbeddedTailscaleState::Starting | EmbeddedTailscaleState::NeedsLogin => row.child(
-                    row_button("Cancel", false)
+                    row_button(Tr("common.cancel"), false)
                         .disabled(is_busy)
-                        .accessibility_label(|| Some("Cancel built-in Tailscale sign-in".into()))
+                        .accessibility_label(|| Some(tr("settings.network.ts.cancel_sign_in_a11y")))
                         .on_press(move || do_toggle(false))
                         .nav_focus_in_trap_when(
                             2,
@@ -525,9 +531,9 @@ fn embedded_tailscale_panel(
                         ),
                 ),
                 EmbeddedTailscaleState::Running => {
-                    let sign_out = row_button("Sign out", true)
+                    let sign_out = row_button(Tr("common.sign_out"), true)
                         .disabled(is_busy)
-                        .accessibility_label(|| Some("Sign out of built-in Tailscale".into()))
+                        .accessibility_label(|| Some(tr("settings.network.ts.sign_out_a11y")))
                         .on_press(do_logout)
                         .nav_focus_in_trap_when(
                             2,
@@ -546,7 +552,7 @@ fn embedded_tailscale_panel(
                         let btn = row_icon_button(
                             || Icon::Sliders,
                             move || show_advanced.get(),
-                            || SharedString::from("Advanced built-in Tailscale options"),
+                            || tr("settings.network.ts.advanced_a11y"),
                         )
                         .disabled(is_busy)
                         .on_press(move || {
@@ -565,14 +571,15 @@ fn embedded_tailscale_panel(
                             },
                         );
                         if is_desktop() {
-                            btn.child(hint_on(|| SharedString::from("Advanced options"), Placement::Top)).into_element()
+                            btn.child(hint_on(|| tr("settings.network.ts.advanced_options"), Placement::Top))
+                                .into_element()
                         } else {
                             btn.into_element()
                         }
                     });
-                    let retry = row_button("Retry", false)
+                    let retry = row_button(Tr("common.retry"), false)
                         .disabled(is_busy)
-                        .accessibility_label(|| Some("Retry built-in Tailscale sign-in".into()))
+                        .accessibility_label(|| Some(tr("settings.network.ts.retry_a11y")))
                         .on_press(start_login)
                         .nav_focus_in_trap_when(
                             2,
@@ -603,11 +610,11 @@ fn embedded_tailscale_panel(
                 let open_url_nav = safe_url.clone();
                 let copy_url_nav = safe_url.clone();
                 let copy_btn = row_button(
-                    move || SharedString::from(if copied_link.get() { "Copied" } else { "Copy link" }),
+                    move || if copied_link.get() { tr("common.copied") } else { tr("settings.network.ts.copy_link") },
                     false,
                 )
                 .disabled(is_busy)
-                .accessibility_label(|| Some("Copy Tailscale sign-in link".into()))
+                .accessibility_label(|| Some(tr("settings.network.ts.copy_link_a11y")))
                 .on_press(move || {
                     drop(set_clipboard_text(safe_url.clone()));
                     copied_link.set(true);
@@ -625,9 +632,9 @@ fn embedded_tailscale_panel(
                         true
                     },
                 );
-                let open_btn = button(Variant::Primary, Size::Sm, "Open sign-in")
+                let open_btn = button(Variant::Primary, Size::Sm, Tr("settings.network.ts.open_sign_in"))
                     .disabled(is_busy)
-                    .accessibility_label(|| Some("Open Tailscale sign-in page".into()))
+                    .accessibility_label(|| Some(tr("settings.network.ts.open_sign_in_a11y")))
                     .on_press(move || drop(open_url(open_url_copy.clone())))
                     .nav_focus_in_trap_when(
                         2,
@@ -642,9 +649,9 @@ fn embedded_tailscale_panel(
                 Some(view().pb_2().flex_row().flex_wrap().items_center().gap_2().child(copy_btn).child(open_btn))
             }
             EmbeddedTailscaleState::Running if system_running() => {
-                let use_sys = row_button("Use system app", false)
+                let use_sys = row_button(Tr("settings.network.ts.use_system_app"), false)
                     .disabled(is_busy)
-                    .accessibility_label(|| Some("Switch back to system Tailscale app".into()))
+                    .accessibility_label(|| Some(tr("settings.network.ts.use_system_app_a11y")))
                     .on_press(move || do_toggle(false))
                     .nav_focus_in_trap_when(
                         2,
@@ -659,9 +666,9 @@ fn embedded_tailscale_panel(
                 Some(view().pb_2().flex_row().items_center().child(use_sys))
             }
             EmbeddedTailscaleState::NeedsMachineAuth | EmbeddedTailscaleState::Error => {
-                let sign_out = row_button("Sign out", true)
+                let sign_out = row_button(Tr("common.sign_out"), true)
                     .disabled(is_busy)
-                    .accessibility_label(|| Some("Sign out of built-in Tailscale".into()))
+                    .accessibility_label(|| Some(tr("settings.network.ts.sign_out_a11y")))
                     .on_press(do_logout)
                     .nav_focus_in_trap_when(
                         2,
@@ -693,12 +700,12 @@ fn embedded_tailscale_panel(
                             val.set(text.to_owned());
                         })
                         .on_submit(move |_: &str| start_login())
-                        .placeholder(placeholder)
+                        .placeholder(Tr(placeholder))
                         .placeholder_color(|| color(theme().muted_foreground))
                         .caret_color(|| color(theme().ring))
                         .auto_capitalize(AutoCapitalize::None)
                         .auto_correct(false)
-                        .label(field_label)
+                        .label(move || tr(field_label))
                         .w_full()
                         .h(px(height))
                         .px_3()
@@ -713,15 +720,24 @@ fn embedded_tailscale_panel(
                     field
                 };
 
-            let auth_input =
-                make_input(draft_auth_key, "tskey-auth-... (optional, for headless sign-in)", "Auth key", true);
+            let auth_input = make_input(
+                draft_auth_key,
+                "settings.network.ts.auth_key_placeholder",
+                "settings.network.ts.auth_key_label",
+                true,
+            );
             let url_input = make_input(
                 draft_control_url,
-                "https://headscale.example.com (leave empty for Tailscale)",
-                "Control server URL",
+                "settings.network.ts.control_url_placeholder",
+                "settings.network.ts.control_url_label",
                 false,
             );
-            let host_input = make_input(draft_hostname, "icebow-my-mac (optional)", "Node hostname", false);
+            let host_input = make_input(
+                draft_hostname,
+                "settings.network.ts.hostname_placeholder",
+                "settings.network.ts.hostname_label",
+                false,
+            );
 
             view().child(rule()).child(
                 view()
@@ -730,21 +746,21 @@ fn embedded_tailscale_panel(
                     .child(
                         view()
                             .gap_1()
-                            .child(label("Auth key (optional)", Type::Micro).font_weight(STRONG))
+                            .child(label(Tr("settings.network.ts.auth_key_heading"), Type::Micro).font_weight(STRONG))
                             .child(auth_input),
                     )
                     .child(
                         view()
                             .gap_1()
                             .child(
-                                label("Control server URL (optional, for Headscale)", Type::Micro).font_weight(STRONG),
+                                label(Tr("settings.network.ts.control_url_heading"), Type::Micro).font_weight(STRONG),
                             )
                             .child(url_input),
                     )
                     .child(
                         view()
                             .gap_1()
-                            .child(label("Node hostname (optional)", Type::Micro).font_weight(STRONG))
+                            .child(label(Tr("settings.network.ts.hostname_heading"), Type::Micro).font_weight(STRONG))
                             .child(host_input),
                     )
                     .child(
@@ -754,7 +770,7 @@ fn embedded_tailscale_panel(
                             .justify_end()
                             .gap_2()
                             .child(
-                                row_button("Cancel", false)
+                                row_button(Tr("common.cancel"), false)
                                     .disabled(is_busy)
                                     .on_press(move || {
                                         show_advanced.set(false);
@@ -773,9 +789,9 @@ fn embedded_tailscale_panel(
                                     ),
                             )
                             .child(
-                                button(Variant::Primary, Size::Sm, "Connect")
+                                button(Variant::Primary, Size::Sm, Tr("common.connect"))
                                     .disabled(is_busy)
-                                    .accessibility_label(|| Some("Connect built-in Tailscale with options".into()))
+                                    .accessibility_label(|| Some(tr("settings.network.ts.connect_options_a11y")))
                                     .on_press(start_login)
                                     .nav_focus_in_trap_when(
                                         2,
@@ -800,7 +816,7 @@ fn embedded_tailscale_panel(
                 validation_error.get().or_else(|| {
                     let emb = status();
                     (emb.enabled && emb.state == EmbeddedTailscaleState::Error)
-                        .then(|| emb.error.unwrap_or_else(|| "Built-in Tailscale failed to start.".to_owned()))
+                        .then(|| emb.error.unwrap_or_else(|| tr_string("settings.network.ts.failed_to_start")))
                 })
             };
             view().pb_2().child(
@@ -814,29 +830,29 @@ fn embedded_tailscale_panel(
     let ts_pill = move || -> Option<(StatusPillTone, SharedString)> {
         if let Some(action) = pending_action.get() {
             let short = match action {
-                PendingTsAction::Connecting => "Connecting\u{2026}",
-                PendingTsAction::Stopping => "Stopping\u{2026}",
-                PendingTsAction::SigningOut => "Signing out\u{2026}",
+                PendingTsAction::Connecting => tr("common.connecting"),
+                PendingTsAction::Stopping => tr("settings.network.ts.pill_stopping"),
+                PendingTsAction::SigningOut => tr("settings.network.ts.signing_out"),
             };
-            return Some((StatusPillTone::Muted, SharedString::from(short)));
+            return Some((StatusPillTone::Muted, short));
         }
         let emb = status();
         if !emb.available {
             return None;
         }
         if !emb.enabled || matches!(emb.state, EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped) {
-            return Some((StatusPillTone::Muted, SharedString::from("Off")));
+            return Some((StatusPillTone::Muted, tr("common.off")));
         }
         match emb.state {
-            EmbeddedTailscaleState::Running => Some((StatusPillTone::Live, SharedString::from("Connected"))),
-            EmbeddedTailscaleState::Starting => Some((StatusPillTone::Muted, SharedString::from("Starting\u{2026}"))),
-            EmbeddedTailscaleState::NeedsLogin => Some((StatusPillTone::Muted, SharedString::from("Sign in"))),
+            EmbeddedTailscaleState::Running => Some((StatusPillTone::Live, tr("common.connected"))),
+            EmbeddedTailscaleState::Starting => Some((StatusPillTone::Muted, tr("common.starting"))),
+            EmbeddedTailscaleState::NeedsLogin => Some((StatusPillTone::Muted, tr("common.sign_in"))),
             EmbeddedTailscaleState::NeedsMachineAuth => {
-                Some((StatusPillTone::Error, SharedString::from("Needs approval")))
+                Some((StatusPillTone::Error, tr("settings.network.ts.needs_approval")))
             }
-            EmbeddedTailscaleState::Error => Some((StatusPillTone::Error, SharedString::from("Error"))),
+            EmbeddedTailscaleState::Error => Some((StatusPillTone::Error, tr("common.error"))),
             EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => {
-                Some((StatusPillTone::Muted, SharedString::from("Off")))
+                Some((StatusPillTone::Muted, tr("common.off")))
             }
         }
     };
@@ -847,12 +863,12 @@ fn embedded_tailscale_panel(
             return SharedString::from(status_pair().1);
         }
         if is_error() {
-            return SharedString::from(about);
+            return tr(about);
         }
         SharedString::from(status_pair().1)
     };
 
-    let header_row = card_status_header("Built-in Tailscale", ts_subtitle, ts_pill, make_header_controls());
+    let header_row = card_status_header(Tr("settings.network.ts.title"), ts_subtitle, ts_pill, make_header_controls());
 
     view().child(header_row).child(err_banner).child(secondary_actions).child(advanced_editor)
 }
@@ -927,12 +943,12 @@ fn reachability_group(own: Host, owning: Signal<bool>) -> impl IntoElement {
         ))
     });
     group_of(
-        "Reachability",
+        Tr("settings.network.reachability"),
         spaced(
             view()
                 .gap_2()
                 .child(ways(
-                    "How this computer is reached",
+                    "settings.network.reach.group_a11y",
                     move || reach_ways(owning.get(), &tailscale()),
                     chosen,
                     choose,
@@ -949,7 +965,7 @@ fn reachability_group(own: Host, owning: Signal<bool>) -> impl IntoElement {
 }
 
 /// What signing in to Tailscale inside Icebow spares the person.
-const BUILT_IN_TAILSCALE: &str = "Works without the Tailscale app and alongside other VPNs.";
+const BUILT_IN_TAILSCALE: &str = "settings.network.ts.about";
 
 fn client_tailscale_group(desk: Desk) -> impl IntoElement {
     let system_running = signal(false);
@@ -960,7 +976,8 @@ fn client_tailscale_group(desk: Desk) -> impl IntoElement {
             }
         }));
     }
-    let heading = if is_desktop() { "This computer\u{2019}s Tailscale" } else { "This device\u{2019}s Tailscale" };
+    let heading =
+        if is_desktop() { Tr("settings.network.computer_tailscale") } else { Tr("settings.network.device_tailscale") };
     group_of(
         heading,
         embedded_tailscale_panel(
@@ -984,9 +1001,9 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
     let incoming = own.map(|own| {
         let allow_tunnels = move || own.settings().is_some_and(|settings| settings.allow_tunnels);
         setting(
-            "Allow paired computers to preview here",
-            "Dev servers running here, like localhost:3000. Ports 1024 and up.",
-            toggle("Allow localhost previews", allow_tunnels, move |on| {
+            Tr("settings.network.allow_previews.title"),
+            Tr("settings.network.allow_previews.about"),
+            toggle(Tr("settings.network.allow_previews.title"), allow_tunnels, move |on| {
                 own.set("allow_tunnels", if on { "true" } else { "false" })
             }),
             false,
@@ -994,10 +1011,10 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
     });
     let outgoing = has_outgoing.then(|| {
         setting(
-            "Preview remote servers locally",
-            "Opens their localhost links in this computer\u{2019}s browser.",
+            Tr("settings.network.preview_remote.title"),
+            Tr("settings.network.preview_remote.about"),
             toggle(
-                "Preview remote servers locally",
+                Tr("settings.network.preview_remote.title"),
                 move || prefs.preview_tunnels(),
                 move |on| prefs.set_preview_tunnels(on),
             ),
@@ -1005,7 +1022,7 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
         )
     });
     Some(group_of(
-        "Localhost previews",
+        Tr("settings.network.localhost_previews"),
         view().child(incoming).child((has_incoming && has_outgoing).then(rule)).child(outgoing),
     ))
 }
@@ -1018,14 +1035,19 @@ pub(super) fn proxy_mode_controls(
     choose_mode: impl Fn(&'static str) + Copy + 'static,
     open_editor: impl Fn() + Copy + 'static,
 ) -> View {
-    let modes = vec![("system", None, "System"), ("none", None, "No proxy"), ("custom", None, "Custom")];
+    let modes = vec![
+        ("system", None, Tr("settings.network.proxy.mode_system")),
+        ("none", None, Tr("settings.network.proxy.mode_none")),
+        ("custom", None, Tr("settings.network.proxy.mode_custom")),
+    ];
     let style = if compact { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
-    let mode_control = segmented("Proxy", style, modes, move || shown_mode().as_str(), choose_mode);
+    let mode_control =
+        segmented("settings.network.proxy.a11y", style, modes, move || shown_mode().as_str(), choose_mode);
     if compact {
         let edit_row = when(can_edit, move || {
             view().self_start().child(
-                row_button("Edit", false)
-                    .accessibility_label(|| Some("Edit proxy settings".into()))
+                row_button(Tr("common.edit"), false)
+                    .accessibility_label(|| Some(tr("settings.network.proxy.edit_a11y")))
                     .on_press(open_editor)
                     .nav_focus_in_trap(2, 35, false, move || {
                         open_editor();
@@ -1036,8 +1058,8 @@ pub(super) fn proxy_mode_controls(
         view().w_full().gap_2().child(mode_control).child(edit_row)
     } else {
         let edit_btn = when(can_edit, move || {
-            row_button("Edit", false)
-                .accessibility_label(|| Some("Edit proxy settings".into()))
+            row_button(Tr("common.edit"), false)
+                .accessibility_label(|| Some(tr("settings.network.proxy.edit_a11y")))
                 .on_press(open_editor)
                 .nav_focus_in_trap(2, 35, false, move || {
                     open_editor();
@@ -1168,12 +1190,12 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
                     save_custom();
                 }
             })
-            .placeholder("http://127.0.0.1:7890 or socks5://127.0.0.1:1080")
+            .placeholder(Tr("settings.network.proxy.url_placeholder"))
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
             .auto_capitalize(AutoCapitalize::None)
             .auto_correct(false)
-            .label("Proxy URL")
+            .label(Tr("settings.network.proxy.url_label"))
             .w_full()
             .h(px(if crate::ui::fingers() { 40.0 } else { 34.0 }))
             .px_3()
@@ -1199,7 +1221,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             .caret_color(|| color(theme().ring))
             .auto_capitalize(AutoCapitalize::None)
             .auto_correct(false)
-            .label("Bypass proxy for")
+            .label(Tr("settings.network.proxy.bypass_label"))
             .w_full()
             .h(px(if crate::ui::fingers() { 40.0 } else { 34.0 }))
             .px_3()
@@ -1214,16 +1236,12 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             err.map(|msg| label(SharedString::from(msg), Type::Micro).text_color(|| theme().destructive))
         });
 
-        let socks_note = when(is_socks, || {
-            note(
-                "SOCKS proxies apply to HTTP requests, downloads, GitHub, and agents. Relays require an http:// or https:// proxy.",
-            )
-        });
+        let socks_note = when(is_socks, || note(Tr("settings.network.proxy.socks_note")));
 
         let cancel_btn = when(
             move || editing_custom.get(),
             move || {
-                row_button("Cancel", false)
+                row_button(Tr("common.cancel"), false)
                     .on_press(move || {
                         glides();
                         let current = proxy_settings(desk);
@@ -1253,40 +1271,31 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
                 .child(
                     view()
                         .gap_1()
-                        .child(label("Proxy URL", Type::Micro).font_weight(STRONG))
+                        .child(label(Tr("settings.network.proxy.url_label"), Type::Micro).font_weight(STRONG))
                         .child(url_input),
                 )
                 .child(
                     view()
                         .gap_1()
-                        .child(label("Bypass proxy for (optional)", Type::Micro).font_weight(STRONG))
+                        .child(label(Tr("settings.network.proxy.bypass_heading"), Type::Micro).font_weight(STRONG))
                         .child(bypass_input)
                         .child(
-                            label(
-                                "Comma-separated hosts, domains, or CIDRs that connect directly. Loopback addresses are always bypassed.",
-                                Type::Micro,
-                            )
-                            .text_color(|| theme().muted_foreground),
+                            label(Tr("settings.network.proxy.bypass_note"), Type::Micro)
+                                .text_color(|| theme().muted_foreground),
                         ),
                 )
                 .child(socks_note)
                 .child(error_line)
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(cancel_btn)
-                        .child(
-                            button(Variant::Primary, Size::Sm, "Save")
-                                .disabled(move || !can_save())
-                                .on_press(save_custom)
-                                .nav_focus_in_trap_when(2, 41, false, can_save, move || {
-                                    save_custom();
-                                    true
-                                }),
-                        ),
+                    view().flex_row().items_center().justify_end().gap_2().child(cancel_btn).child(
+                        button(Variant::Primary, Size::Sm, Tr("common.save"))
+                            .disabled(move || !can_save())
+                            .on_press(save_custom)
+                            .nav_focus_in_trap_when(2, 41, false, can_save, move || {
+                                save_custom();
+                                true
+                            }),
+                    ),
                 ),
         )
     });
@@ -1294,28 +1303,28 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     let proxy_pill = move || -> Option<(StatusPillTone, SharedString)> {
         let (live, _) = status();
         let label_str = match shown_mode() {
-            ProxyMode::None => "Off",
+            ProxyMode::None => tr("common.off"),
             ProxyMode::System => {
                 if live {
-                    "Active"
+                    tr("settings.network.proxy.pill_active")
                 } else {
-                    "Direct"
+                    tr("settings.network.proxy.pill_direct")
                 }
             }
             ProxyMode::Custom => {
                 if live {
-                    "Active"
+                    tr("settings.network.proxy.pill_active")
                 } else {
-                    "Set up"
+                    tr("settings.network.proxy.pill_setup")
                 }
             }
         };
-        Some((if live { StatusPillTone::Live } else { StatusPillTone::Muted }, SharedString::from(label_str)))
+        Some((if live { StatusPillTone::Live } else { StatusPillTone::Muted }, label_str))
     };
 
     let edit_btn = when(can_edit, move || {
-        row_button("Edit", false)
-            .accessibility_label(|| Some("Edit proxy settings".into()))
+        row_button(Tr("common.edit"), false)
+            .accessibility_label(|| Some(tr("settings.network.proxy.edit_a11y")))
             .on_press(move || {
                 glides();
                 open_editor();
@@ -1327,17 +1336,26 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             })
     });
 
-    let header_row = card_status_header("Proxy mode", move || SharedString::from(status().1), proxy_pill, edit_btn);
+    let header_row = card_status_header(
+        Tr("settings.network.proxy.mode_title"),
+        move || SharedString::from(status().1),
+        proxy_pill,
+        edit_btn,
+    );
 
     let mode_bar = dynamic(move || {
-        let modes = vec![("system", None, "System"), ("none", None, "No proxy"), ("custom", None, "Custom")];
+        let modes = vec![
+            ("system", None, Tr("settings.network.proxy.mode_system")),
+            ("none", None, Tr("settings.network.proxy.mode_none")),
+            ("custom", None, Tr("settings.network.proxy.mode_custom")),
+        ];
         let style = if crate::ui::compact() { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
-        let seg = segmented("Proxy", style, modes, move || shown_mode().as_str(), choose_mode);
+        let seg = segmented("settings.network.proxy.a11y", style, modes, move || shown_mode().as_str(), choose_mode);
         view().pb_2().child(seg)
     });
 
     group_of_with_footnote(
-        "Outbound proxy",
+        Tr("settings.network.proxy.title"),
         view().child(header_row).child(mode_bar).child(custom_editor),
         group_footnote(about),
     )

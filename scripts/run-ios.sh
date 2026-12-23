@@ -377,6 +377,7 @@ app_id = nsh["id"]
 version = str(nsh["version"])
 build = str(nsh.get("build", version))
 schemes = [str(s) for s in nsh.get("schemes", []) if s]
+locales = [str(l) for l in nsh.get("locales", []) if l]
 ios_info = (nsh.get("ios") or {}).get("infoPlist") or {}
 
 plist = {
@@ -418,6 +419,8 @@ if appearance == "light":
 elif appearance == "dark":
     plist["UIUserInterfaceStyle"] = "Dark"
 
+if locales:
+    plist["CFBundleLocalizations"] = locales
 if schemes:
     plist["CFBundleURLTypes"] = [{
         "CFBundleTypeRole": "Editor",

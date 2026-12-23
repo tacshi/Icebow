@@ -6,6 +6,7 @@ use nsh_core::{color::rgb, prelude::*};
 
 use crate::{
     desk::Desk,
+    i18n::{tr_args_string, tr_count, tr_string},
     screens::settings::connectors::{MergedAccount, merged_accounts},
     ui::{Corner, Ink, Type, corner, ink, label},
 };
@@ -56,25 +57,32 @@ fn built_in_capability_pills_with(
         pills.push(capability_badge(format!("/{cmd}"), Some(BadgeTone::Blue)).into_element());
     }
     for canvas in &p.canvases {
-        pills.push(capability_badge(format!("Stage: {canvas}"), Some(BadgeTone::Amber)).into_element());
+        pills.push(
+            capability_badge(
+                tr_args_string("settings.plugins.badge.stage", &[("name", canvas)]),
+                Some(BadgeTone::Amber),
+            )
+            .into_element(),
+        );
     }
     if !p.tools.is_empty() {
-        let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
-        pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(BadgeTone::Purple)).into_element());
+        let text = tr_count("settings.plugins.badge.tool_one", "settings.plugins.badge.tool_many", p.tools.len());
+        pills.push(capability_badge(text.to_string(), Some(BadgeTone::Purple)).into_element());
     }
     if !p.skills.is_empty() {
-        let unit = if p.skills.len() == 1 { "skill" } else { "skills" };
-        pills.push(capability_badge(format!("{} {unit}", p.skills.len()), Some(BadgeTone::Teal)).into_element());
+        let text = tr_count("settings.plugins.badge.skill_one", "settings.plugins.badge.skill_many", p.skills.len());
+        pills.push(capability_badge(text.to_string(), Some(BadgeTone::Teal)).into_element());
     }
     if !p.schedules.is_empty() {
-        let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
-        pills.push(capability_badge(format!("{} {unit}", p.schedules.len()), None).into_element());
+        let text =
+            tr_count("settings.plugins.badge.schedule_one", "settings.plugins.badge.schedule_many", p.schedules.len());
+        pills.push(capability_badge(text.to_string(), None).into_element());
     }
     for connector in &p.connectors {
         pills.push(connector_badge(connector).into_element());
     }
     if include_secrets && !p.secrets.is_empty() {
-        pills.push(capability_badge("Needs a secret".to_owned(), None).into_element());
+        pills.push(capability_badge(tr_string("settings.plugins.badge.needs_secret"), None).into_element());
     }
     if include_platforms && let Some(plat_label) = format_platforms_label(&p.platforms) {
         pills.push(capability_badge(plat_label, None).into_element());
@@ -122,7 +130,7 @@ pub(super) fn connector_status(provider: &str, accounts: &[MergedAccount]) -> Co
 
 /// Names the Settings → Connectors account an uninstalled plugin signs in with.
 pub(super) fn connector_badge(label: &str) -> impl IntoElement {
-    capability_badge(format!("Uses {label} connector"), None)
+    capability_badge(tr_args_string("settings.plugins.badge.uses_connector", &[("name", &label)]), None)
 }
 
 fn status_pill(text_str: String, bg: fn() -> AdaptiveColor, fg: fn() -> AdaptiveColor) -> View {
@@ -155,7 +163,10 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
         let p = &m.canonical;
         let mut pills: Vec<AnyElement> = Vec::new();
         if let Some(ref host_name) = m.local_only_host {
-            pills.push(capability_badge(format!("Only on {host_name}"), None).into_element());
+            pills.push(
+                capability_badge(tr_args_string("settings.agents.merged.only_on", &[("host", host_name)]), None)
+                    .into_element(),
+            );
         } else if !m.divergence_note.is_empty() {
             let tint = if m.any_error {
                 Some(BadgeTone::Red)
@@ -177,22 +188,31 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
                 pills.push(capability_badge(format!("/{}", cmd.name), Some(BadgeTone::Blue)).into_element());
             }
             for canvas in &p.canvases {
-                pills.push(capability_badge(format!("Stage: {canvas}"), Some(BadgeTone::Amber)).into_element());
-            }
-            if !p.tools.is_empty() {
-                let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
                 pills.push(
-                    capability_badge(format!("{} {unit}", p.tools.len()), Some(BadgeTone::Purple)).into_element(),
+                    capability_badge(
+                        tr_args_string("settings.plugins.badge.stage", &[("name", canvas)]),
+                        Some(BadgeTone::Amber),
+                    )
+                    .into_element(),
                 );
             }
+            if !p.tools.is_empty() {
+                let text =
+                    tr_count("settings.plugins.badge.tool_one", "settings.plugins.badge.tool_many", p.tools.len());
+                pills.push(capability_badge(text.to_string(), Some(BadgeTone::Purple)).into_element());
+            }
             if !p.skills.is_empty() {
-                let unit = if p.skills.len() == 1 { "skill" } else { "skills" };
-                pills
-                    .push(capability_badge(format!("{} {unit}", p.skills.len()), Some(BadgeTone::Teal)).into_element());
+                let text =
+                    tr_count("settings.plugins.badge.skill_one", "settings.plugins.badge.skill_many", p.skills.len());
+                pills.push(capability_badge(text.to_string(), Some(BadgeTone::Teal)).into_element());
             }
             if !p.schedules.is_empty() {
-                let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
-                pills.push(capability_badge(format!("{} {unit}", p.schedules.len()), None).into_element());
+                let text = tr_count(
+                    "settings.plugins.badge.schedule_one",
+                    "settings.plugins.badge.schedule_many",
+                    p.schedules.len(),
+                );
+                pills.push(capability_badge(text.to_string(), None).into_element());
             }
         } else if let Some(catalog_entry) = built_ins().into_iter().find(|b| b.id == p.id) {
             pills.extend(built_in_capability_pills_with(&catalog_entry, p.secrets.is_empty(), m.platforms.is_empty()));
@@ -202,34 +222,46 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
             for auth in &p.auth {
                 let name = connector_display_label(auth);
                 let pill = match connector_status(&auth.provider, &accounts) {
-                    ConnectorReadiness::Connected(_) => {
-                        status_pill(format!("{name} connected"), || ink(Ink::LiveWash), || ink(Ink::Live))
-                    }
-                    ConnectorReadiness::Syncing => {
-                        status_pill(format!("{name} syncing"), || ink(Ink::AttentionWash), || ink(Ink::AttentionText))
-                    }
-                    ConnectorReadiness::NeedsReauth => {
-                        status_pill(format!("Reconnect {name}"), || ink(Ink::AttentionWash), || ink(Ink::AttentionText))
-                    }
-                    ConnectorReadiness::NotConnected => {
-                        status_pill(format!("Needs {name}"), || ink(Ink::AttentionWash), || ink(Ink::AttentionText))
-                    }
+                    ConnectorReadiness::Connected(_) => status_pill(
+                        tr_args_string("settings.plugins.badge.connected", &[("name", &name)]),
+                        || ink(Ink::LiveWash),
+                        || ink(Ink::Live),
+                    ),
+                    ConnectorReadiness::Syncing => status_pill(
+                        tr_args_string("settings.plugins.badge.syncing", &[("name", &name)]),
+                        || ink(Ink::AttentionWash),
+                        || ink(Ink::AttentionText),
+                    ),
+                    ConnectorReadiness::NeedsReauth => status_pill(
+                        tr_args_string("settings.plugins.reconnect_name", &[("name", &name)]),
+                        || ink(Ink::AttentionWash),
+                        || ink(Ink::AttentionText),
+                    ),
+                    ConnectorReadiness::NotConnected => status_pill(
+                        tr_args_string("settings.plugins.badge.needs", &[("name", &name)]),
+                        || ink(Ink::AttentionWash),
+                        || ink(Ink::AttentionText),
+                    ),
                 };
                 pills.push(pill.into_element());
             }
         }
         if !p.secrets.is_empty() {
             let all_set = p.secrets.iter().all(|s| s.configured);
-            let text = if all_set { "Secret set".to_owned() } else { "Needs a secret".to_owned() };
+            let text = if all_set {
+                tr_string("settings.plugins.badge.secret_set")
+            } else {
+                tr_string("settings.plugins.badge.needs_secret")
+            };
             pills.push(capability_badge(text, None).into_element());
         }
         let any_update =
             m.hosts.iter().find_map(|h| h.summary.as_ref().and_then(|s| s.update.as_ref())).or(p.update.as_ref());
         if let Some(upd) = any_update {
             let text = if upd.modified_locally {
-                format!("Bundled v{} available", upd.available_version)
+                tr_args_string("settings.plugins.badge.bundled_available", &[("version", &upd.available_version)])
             } else {
-                format!("Update v{}", upd.available_version)
+                tr_args_string("settings.plugins.badge.update_version", &[("version", &upd.available_version)])
             };
             pills.push(capability_badge(text, None).into_element());
         }

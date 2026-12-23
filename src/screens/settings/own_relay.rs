@@ -6,9 +6,12 @@ use std::time::Duration;
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    Corner, Ink, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, grouped, ink,
-    label, mono, note, row_button, rule, segmented, touch_target,
+use crate::{
+    i18n::{Tr, tr, tr_args, tr_string},
+    ui::{
+        Corner, Ink, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, grouped, ink,
+        label, mono, note, row_button, rule, segmented, touch_target,
+    },
 };
 
 const INSTALL_SCRIPT_URL: &str = "https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-relay.sh";
@@ -67,7 +70,7 @@ fn styled_text_input(
         .caret_color(|| color(theme().ring))
         .auto_capitalize(AutoCapitalize::None)
         .auto_correct(false)
-        .label(field_label)
+        .label(move || crate::i18n::tr_or_literal(field_label))
         .flex_1()
         .min_w_0()
         .h(|| px(if fingers() { touch_target() } else { 36.0 }))
@@ -129,7 +132,7 @@ pub(super) fn own_relay_panel(
     let run_probe = move || {
         let target = draft.get_untracked().trim().to_owned();
         if target.is_empty() {
-            probe.set(ProbeState::Err("Enter a relay address first (https://<token>@relay.example.com).".to_owned()));
+            probe.set(ProbeState::Err(tr_string("settings.network.own_relay.enter_first")));
             return;
         }
         let seq = probe_seq.get_untracked().wrapping_add(1);
@@ -143,14 +146,14 @@ pub(super) fn own_relay_panel(
             match result {
                 Some(Ok(ok)) => probe.set(ProbeState::Ok { latency_ms: ok.latency_ms }),
                 Some(Err(err)) => probe.set(ProbeState::Err(err)),
-                None => probe.set(ProbeState::Err("Relay test was interrupted.".to_owned())),
+                None => probe.set(ProbeState::Err(tr_string("settings.network.own_relay.interrupted"))),
             }
         }));
     };
 
     let field = styled_text_input(
         "https://<token>@relay.example.com",
-        "Relay address",
+        "settings.network.own_relay.address_label",
         draft,
         move |text| {
             dirty.set(true);
@@ -163,11 +166,17 @@ pub(super) fn own_relay_panel(
     );
 
     let test_btn = row_button(
-        move || SharedString::from(if matches!(probe.get(), ProbeState::Testing) { "Testing\u{2026}" } else { "Test" }),
+        move || {
+            if matches!(probe.get(), ProbeState::Testing) {
+                tr("settings.network.own_relay.testing")
+            } else {
+                tr("settings.network.own_relay.test")
+            }
+        },
         false,
     )
     .disabled(move || matches!(probe.get(), ProbeState::Testing) || draft.get().trim().is_empty())
-    .accessibility_label(|| Some("Test relay connection".into()))
+    .accessibility_label(|| Some(tr("settings.network.own_relay.test_a11y")))
     .on_press(run_probe)
     .nav_focus_in_trap_when(
         2,
@@ -180,9 +189,9 @@ pub(super) fn own_relay_panel(
         },
     );
 
-    let save_btn = button(Variant::Default, Size::Md, "Save")
+    let save_btn = button(Variant::Default, Size::Md, Tr("common.save"))
         .disabled(move || !differs())
-        .accessibility_label(|| Some("Save relay address".into()))
+        .accessibility_label(|| Some(tr("settings.network.own_relay.save_a11y")))
         .on_press(save)
         .nav_focus_in_trap_when(2, 11, false, differs, move || {
             save();
@@ -199,8 +208,11 @@ pub(super) fn own_relay_panel(
                     .gap_2()
                     .child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| ink(Ink::Success)))
                     .child(
-                        label(SharedString::from(format!("Connected \u{00b7} {latency_ms} ms")), Type::Meta)
-                            .text_color(|| theme().foreground),
+                        label(
+                            move || tr_args("settings.network.own_relay.connected_ms", &[("ms", &latency_ms)]),
+                            Type::Meta,
+                        )
+                        .text_color(|| theme().foreground),
                     ),
                 ProbeState::Err(err) => view()
                     .child(label(SharedString::from(err), Type::Meta).text_pretty().text_color(|| theme().destructive)),
@@ -212,11 +224,15 @@ pub(super) fn own_relay_panel(
     let setup_toggle = view().flex_row().items_center().justify_between().gap_2().child(
         row_button(
             move || {
-                SharedString::from(if show_setup.get() { "Hide server setup" } else { "Set up a relay on your server" })
+                if show_setup.get() {
+                    tr("settings.network.own_relay.hide_setup")
+                } else {
+                    tr("settings.network.own_relay.show_setup")
+                }
             },
             false,
         )
-        .accessibility_label(|| Some("Toggle self-hosted relay setup instructions".into()))
+        .accessibility_label(|| Some(tr("settings.network.own_relay.toggle_setup_a11y")))
         .on_press(move || show_setup.update(|open| *open = !*open))
         .nav_focus_in_trap(2, 20, false, move || {
             show_setup.update(|open| *open = !*open);
@@ -228,9 +244,12 @@ pub(super) fn own_relay_panel(
         move || show_setup.get(),
         move || {
             let method_picker = segmented(
-                "Relay install method",
+                "settings.network.own_relay.method_a11y",
                 SegmentedStyle::Compact,
-                vec![("vps", None, "Linux VPS"), ("docker", None, "Docker")],
+                vec![
+                    ("vps", None, Tr("settings.network.own_relay.method_vps").into_reactive()),
+                    ("docker", None, SharedString::new_static("Docker").into_reactive()),
+                ],
                 move || setup_method.get(),
                 move |m| {
                     setup_method.set(m);
@@ -240,7 +259,7 @@ pub(super) fn own_relay_panel(
 
             let domain_input = styled_text_input(
                 DEFAULT_DOMAIN,
-                "Relay domain",
+                "settings.network.own_relay.domain_a11y",
                 setup_domain,
                 move |text| {
                     setup_domain.set(text.to_owned());
@@ -251,22 +270,24 @@ pub(super) fn own_relay_panel(
 
             let command_text = move || SharedString::from(relay_setup_command(setup_method.get(), &setup_domain.get()));
 
-            let copy_btn =
-                row_button(move || SharedString::from(if copied.get() { "Copied" } else { "Copy command" }), false)
-                    .accessibility_label(|| Some("Copy relay setup command".into()))
-                    .on_press(move || {
-                        let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
-                        drop(set_clipboard_text(cmd));
-                        copied.set(true);
-                        set_timeout(Duration::from_secs(2), move || copied.set(false));
-                    })
-                    .nav_focus_in_trap(2, 30, false, move || {
-                        let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
-                        drop(set_clipboard_text(cmd));
-                        copied.set(true);
-                        set_timeout(Duration::from_secs(2), move || copied.set(false));
-                        true
-                    });
+            let copy_btn = row_button(
+                move || if copied.get() { tr("common.copied") } else { tr("settings.network.own_relay.copy_command") },
+                false,
+            )
+            .accessibility_label(|| Some(tr("settings.network.own_relay.copy_command_a11y")))
+            .on_press(move || {
+                let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
+                drop(set_clipboard_text(cmd));
+                copied.set(true);
+                set_timeout(Duration::from_secs(2), move || copied.set(false));
+            })
+            .nav_focus_in_trap(2, 30, false, move || {
+                let cmd = relay_setup_command(setup_method.get_untracked(), &setup_domain.get_untracked());
+                drop(set_clipboard_text(cmd));
+                copied.set(true);
+                set_timeout(Duration::from_secs(2), move || copied.set(false));
+                true
+            });
 
             view().gap_2p5().child(rule()).child(
                 view()
@@ -278,7 +299,7 @@ pub(super) fn own_relay_panel(
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(label("Your relay domain", Type::Micro).font_weight(STRONG))
+                            .child(label(Tr("settings.network.own_relay.your_domain"), Type::Micro).font_weight(STRONG))
                             .child(method_picker),
                     )
                     .child(view().flex_row().items_center().child(domain_input))
@@ -291,10 +312,7 @@ pub(super) fn own_relay_panel(
                             .child(mono(command_text, Type::Micro).text_color(|| theme().foreground).text_pretty())
                             .child(view().flex_row().justify_end().child(copy_btn)),
                     )
-                    .child(note(
-                        "Point an A/AAAA DNS record (DNS only, not proxied) at your server, open TCP 80/443 and \
-                         UDP 7842, run this command, then paste the printed address above.",
-                    )),
+                    .child(note(Tr("settings.network.own_relay.dns_note"))),
             )
         },
     );

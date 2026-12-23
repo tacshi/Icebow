@@ -14,6 +14,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
+    i18n::{Tr, tr, tr_args, tr_args_string},
     ui::{
         Allowance, FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, allowances,
         button, file_size, forge_tile, group_of, habits, kept_words, label, note, row_button, scope_pick, setting,
@@ -27,7 +28,11 @@ pub(super) const GITHUB_SHOWN: &str = "Show pull requests, issues, and checks";
 pub(crate) type Open = Signal<Option<&'static str>>;
 
 pub(super) fn called(host: Host) -> SharedString {
-    if host.elsewhere() { host.host_name().unwrap_or_else(|| "your host".into()) } else { "this computer".into() }
+    if host.elsewhere() {
+        host.host_name().unwrap_or_else(|| tr("settings.workspace.your_host"))
+    } else {
+        tr("settings.workspace.this_computer")
+    }
 }
 
 /// A part about each computer's host: a pick among the computers with one, when there are
@@ -103,45 +108,45 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
             .filter(|piece| !piece.off && !piece.deleted)
             .map(|piece| piece.yours.as_ref().unwrap_or(&piece.icebows).split_whitespace().count())
             .sum();
-        SharedString::from(format!(
-            "Added to each agent\u{2019}s own instructions when a session starts, up to {words} words. Synced across \
-             your paired computers."
-        ))
+        tr_args("settings.instructions.summary", &[("words", &words)])
     };
     let unheard = move || {
         let host = desk.current();
-        SharedString::from(match host.settings() {
-            None => format!("Asking {} what it tells its agents\u{2026}", called(host)),
-            Some(_) => {
-                format!("Icebow on {} is too old to say what it tells its agents. Update it there.", called(host))
-            }
-        })
+        let host_name = called(host);
+        match host.settings() {
+            None => tr_args("settings.instructions.asking", &[("host", &host_name)]),
+            Some(_) => tr_args("settings.instructions.too_old", &[("host", &host_name)]),
+        }
     };
     let heard = move || !pieces().is_empty();
     let file = move || {
         if desk.several() {
-            return SharedString::from(
-                "Added after the instructions above, then AGENTS.md in each computer\u{2019}s Icebow folder if there is one.",
-            );
+            return tr("settings.instructions.file_multi");
         }
         let home = desk.current().settings().map(|settings| settings.home).unwrap_or_default();
         let sep = if home.contains('\\') { '\\' } else { '/' };
-        let file =
-            if home.is_empty() { "AGENTS.md in the Icebow folder".to_owned() } else { format!("{home}{sep}AGENTS.md") };
-        SharedString::from(format!("Added after the instructions above, then {file} if there is one."))
+        let file = if home.is_empty() {
+            tr("settings.instructions.agents_md_fallback").to_string()
+        } else {
+            format!("{home}{sep}AGENTS.md")
+        };
+        tr_args("settings.instructions.file_single", &[("file", &file)])
     };
     let all = move || {
         let own_words = kept_words(
             "Your own words".into(),
             own,
             SharedString::default,
-            "Anything every agent here should know, such as \u{201c}Answer in French.\u{201d}",
+            Tr("settings.instructions.own_words_placeholder"),
             move |words| sync::set_synced_own_words(desk, words),
         );
         view()
-            .child(group_of("What agents are told", habits(kind(true), keep, switch, delete, restore)))
-            .child(group_of("Your own words", spaced(view().gap_2().child(note(file)).child(own_words))))
-            .child(group_of("How Icebow works", workings(kind(false))))
+            .child(group_of(Tr("settings.instructions.what_told"), habits(kind(true), keep, switch, delete, restore)))
+            .child(group_of(
+                Tr("settings.instructions.own_words"),
+                spaced(view().gap_2().child(note(file)).child(own_words)),
+            ))
+            .child(group_of(Tr("settings.instructions.how_icebow_works"), workings(kind(false))))
     };
     view()
         .child(view().mb_6().gap_2().child(note(says)).child(offline_sync_note(desk)))
@@ -161,14 +166,14 @@ pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance
             name: if plain { &permission.title } else { &permission.name }.clone().into(),
             about: permission.about.clone().into(),
             known_as: if plain {
-                format!("macOS calls this \u{201c}{}\u{201d}", permission.name).into()
+                tr_args("settings.permissions.macos_calls", &[("name", &permission.name)])
             } else {
                 SharedString::default()
             },
             allowed: permission.allowed,
             how: if guided { SharedString::default() } else { permission.how.clone().into() },
             act: if changes && permission.askable && permission.allowed != Some(true) {
-                if guided { "Set up\u{2026}".into() } else { "Allow\u{2026}".into() }
+                if guided { tr("settings.permissions.set_up") } else { tr("settings.permissions.allow") }
             } else {
                 SharedString::default()
             },
@@ -179,11 +184,11 @@ pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance
 
 pub(super) fn standing(stand: Option<&Permissions>, called: &str) -> String {
     match stand {
-        None => format!("Asking {called} what its system allows\u{2026}"),
-        Some(stand) if stand.needed.is_empty() => format!("Nothing to allow on {called}."),
-        Some(stand) if stand.program.is_empty() => format!("These apply to every agent on {called}."),
+        None => tr_args_string("settings.permissions.asking", &[("host", &called)]),
+        Some(stand) if stand.needed.is_empty() => tr_args_string("settings.permissions.nothing", &[("host", &called)]),
+        Some(stand) if stand.program.is_empty() => tr_args_string("settings.permissions.apply", &[("host", &called)]),
         Some(Permissions { program, .. }) => {
-            format!("These apply to every agent on {called}. macOS lists them all as \u{201c}{program}\u{201d}.")
+            tr_args_string("settings.permissions.apply_macos", &[("host", &called), ("program", &program)])
         }
     }
 }
@@ -198,20 +203,18 @@ pub(super) fn permissions(host: Host) -> impl IntoElement {
     let all = move || host.permissions().map(|stand| allowances_of(&stand, changes)).unwrap_or_default();
     let elsewhere =
         move || !changes && host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
-    let whose = SharedString::from(format!("These are allowed on the screen of {}.", called(host)));
+    let whose = move || tr_args("settings.permissions.elsewhere_note", &[("host", &called(host))]);
     let guiding = Guiding::new();
     let guided = move || host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| !one.steps.is_empty()));
     view().child(guide(host, guiding)).child(group_of(
-        "What agents may do",
+        Tr("settings.permissions.title"),
         spaced(
             view()
                 .gap_2()
                 .child(note(says))
                 .child(allowances("Permissions", all, move |key: &SharedString| guiding.start(host, key)))
-                .child(when(guided, || {
-                    note("You can turn any of these off later in System Settings \u{203a} Privacy & Security.")
-                }))
-                .child(when(elsewhere, move || note(whose.clone()))),
+                .child(when(guided, || note(Tr("settings.permissions.macos_hint"))))
+                .child(when(elsewhere, move || note(whose))),
         ),
     ))
 }
@@ -297,7 +300,7 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
     let trail = dynamic(move || {
         if !confirming.get() {
             let start_nav = start_confirm.clone();
-            return row_button("Remove\u{2026}", true)
+            return row_button(Tr("common.remove_ellipsis"), true)
                 .disabled(move || !host.connected())
                 .accessibility_label(move || Some(SharedString::from(format!("Remove managed copy of {}", name()))))
                 .on_press(start_confirm.clone())
@@ -318,13 +321,13 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
         let status = host.managed_project_status(&id_act);
         let active_blocked = status.as_ref().is_some_and(|s| s.active_sessions > 0);
         let needs_force = status.as_ref().is_some_and(ManagedProjectStatus::has_unsaved_work);
-        let cancel = button(Variant::Default, Size::Sm, "Cancel")
+        let cancel = button(Variant::Default, Size::Sm, Tr("common.cancel"))
             .on_press(move || confirming.set(false))
             .nav_focus_in_scope(2, 100, false, move || {
                 confirming.set(false);
                 true
             });
-        let delete = button(Variant::Danger, Size::Sm, "Delete local copy")
+        let delete = button(Variant::Danger, Size::Sm, Tr("settings.projects.delete_local_copy"))
             .disabled(move || !host.connected() || active_blocked)
             .accessibility_label(move || Some(SharedString::from(format!("Delete local copy of {}", name()))))
             .on_press(move || {
@@ -354,12 +357,14 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
             return view().into_element();
         }
         let Some(status) = host.managed_project_status(&id_for_err) else {
-            return label("Checking local work\u{2026}", Type::Micro)
+            return label(Tr("settings.projects.checking_work"), Type::Micro)
                 .text_color(|| theme().muted_foreground)
                 .into_element();
         };
         if status.active_sessions > 0 {
-            return label("Stop active session first.", Type::Micro).text_color(|| theme().destructive).into_element();
+            return label(Tr("settings.projects.stop_active_first"), Type::Micro)
+                .text_color(|| theme().destructive)
+                .into_element();
         }
         if status.has_unsaved_work() {
             return label(managed_loss_summary(&status), Type::Micro)
@@ -420,7 +425,7 @@ fn projects_on(host: Host) -> impl IntoElement {
             move || !managed().is_empty(),
             move || {
                 group_of(
-                    "Managed repos",
+                    Tr("settings.projects.managed_repos"),
                     spaced(view().gap_1().child(each(
                         managed,
                         |project: &Project| project.id.0.clone(),
@@ -431,17 +436,17 @@ fn projects_on(host: Host) -> impl IntoElement {
         );
         let github_on = move || host.github_enabled();
         let github_toggle = setting(
-            GITHUB_SHOWN,
+            Tr("settings.projects.github_shown"),
             "",
             toggle(GITHUB_SHOWN, github_on, move |on| host.set("github", if on { "true" } else { "false" })),
             false,
         );
         view()
             .child(group_of("GitHub", github_toggle))
-            .child(group_of("Folders", spaced(listed.rows())))
+            .child(group_of(Tr("settings.projects.folders"), spaced(listed.rows())))
             .child(managed_group)
     };
     view()
-        .child(when(move || !host.has_host(), || note("Pair a computer first to manage its projects.")))
+        .child(when(move || !host.has_host(), || note(Tr("settings.projects.pair_first"))))
         .child(when(move || host.has_host(), content))
 }

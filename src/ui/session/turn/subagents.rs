@@ -10,6 +10,7 @@ use nsh_core::prelude::*;
 
 use super::{brief_text, step::step_key};
 use crate::{
+    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     timeline::StepKey,
     ui::{
         button::{NavFocusable, focus_ring},
@@ -219,7 +220,9 @@ fn copy_result_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) 
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .active(|s| s.bg(|| theme().border.opacity(0.6)))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(if copied.get() { "Copied" } else { "Copy result" })))
+        .accessibility_label(move || {
+            Some(if copied.get() { tr("common.copied") } else { tr("sessions.turn.subagents.copy_result") })
+        })
         .on_press(move || {
             let value = untracked(text_to_copy);
             if value.is_empty() {
@@ -253,24 +256,28 @@ fn summarize_cluster(runs: &[SubagentRun], live: bool) -> (SharedString, Cluster
     let done = runs.len().saturating_sub(running + failed);
     if running > 0 {
         let text = if done > 0 {
-            format!("{running} running \u{00b7} {done} done")
+            tr_args_string("sessions.turn.subagents.running_done", &[("running", &running), ("done", &done)])
         } else if running == 1 {
-            "Running".to_owned()
+            tr_string("common.running")
         } else {
-            format!("{running} running")
+            tr_args_string("sessions.turn.subagents.running_count", &[("count", &running)])
         };
         (SharedString::from(text), ClusterTone::Running)
     } else if failed > 0 {
         let text = if done > 0 {
-            format!("{failed} failed \u{00b7} {done} done")
+            tr_args_string("sessions.turn.subagents.failed_done", &[("failed", &failed), ("done", &done)])
         } else if failed == 1 {
-            "Failed".to_owned()
+            tr_string("sessions.turn.subagents.failed")
         } else {
-            format!("{failed} failed")
+            tr_args_string("sessions.turn.work.failed_count", &[("count", &failed)])
         };
         (SharedString::from(text), ClusterTone::Failed)
     } else {
-        let text = if runs.len() == 1 { "Done".to_owned() } else { format!("{} done", runs.len()) };
+        let text = if runs.len() == 1 {
+            tr_string("common.done")
+        } else {
+            tr_args_string("sessions.turn.subagents.done_count", &[("count", &runs.len())])
+        };
         (SharedString::from(text), ClusterTone::Done)
     }
 }
@@ -330,21 +337,25 @@ fn subagent_row(
 
     let status_text = move || -> SharedString {
         match status() {
-            StepStatus::Running if live() => "Running".into(),
-            StepStatus::Failed => "Failed".into(),
-            StepStatus::Running | StepStatus::Done | StepStatus::Unknown => "Done".into(),
+            StepStatus::Running if live() => tr("common.running"),
+            StepStatus::Failed => tr("sessions.turn.subagents.failed"),
+            StepStatus::Running | StepStatus::Done | StepStatus::Unknown => tr("common.done"),
         }
     };
 
     let spoken = move || {
         let r = run.get();
         let state = status_text();
-        let tail = if r.is_expandable() {
-            if expanded() { ". Hide brief and result" } else { ". Show brief and result" }
+        Some(if r.is_expandable() {
+            let key = if expanded() {
+                "sessions.turn.subagents.row_hide_a11y"
+            } else {
+                "sessions.turn.subagents.row_show_a11y"
+            };
+            tr_args(key, &[("role", &r.role), ("state", &state)])
         } else {
-            ""
-        };
-        Some(SharedString::from(format!("{}, {state}{tail}", r.role)))
+            SharedString::from(format!("{}, {state}", r.role))
+        })
     };
 
     let header_btn = nsh_base::button()
@@ -434,7 +445,11 @@ fn subagent_row(
                 move || {
                     view()
                         .gap_1()
-                        .child(label("BRIEF", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground))
+                        .child(
+                            label(Tr("sessions.turn.subagents.brief"), Type::Micro)
+                                .font_weight(STRONG)
+                                .text_color(|| theme().muted_foreground),
+                        )
                         .child(
                             scroll()
                                 .max_h(px(BRIEF_MAX_H))
@@ -465,15 +480,20 @@ fn subagent_row(
                                         .flex_row()
                                         .items_center()
                                         .gap_1p5()
-                                        .child(label("RESULT", Type::Micro).font_weight(STRONG).style_with(move |s| {
-                                            if is_failed() {
-                                                s.text_color(|| theme().destructive)
-                                            } else {
-                                                s.text_color(|| tokens::ink(Ink::Success))
-                                            }
-                                        }))
+                                        .child(
+                                            label(Tr("sessions.turn.subagents.result"), Type::Micro)
+                                                .font_weight(STRONG)
+                                                .style_with(move |s| {
+                                                    if is_failed() {
+                                                        s.text_color(|| theme().destructive)
+                                                    } else {
+                                                        s.text_color(|| tokens::ink(Ink::Success))
+                                                    }
+                                                }),
+                                        )
                                         .child(when(is_cut, || {
-                                            label("Truncated", Type::Micro).text_color(|| theme().muted_foreground)
+                                            label(Tr("sessions.turn.subagents.truncated"), Type::Micro)
+                                                .text_color(|| theme().muted_foreground)
                                         })),
                                 )
                                 .child(copy_result_button(move || result().unwrap_or_default())),
@@ -518,7 +538,9 @@ pub(super) fn subagents_card(
     on_toggle_key: impl Fn(StepKey) + Copy + 'static,
 ) -> View {
     let open = signal(true);
-    let heading = move || -> SharedString { if runs().len() == 1 { "Subagent".into() } else { "Subagents".into() } };
+    let heading = move || -> SharedString {
+        if runs().len() == 1 { tr("sessions.turn.subagents.one") } else { tr("sessions.turn.subagents.many") }
+    };
     let summary = move || summarize_cluster(&runs(), live());
     let summary_text = move || summary().0;
     let summary_tone = move || summary().1;
@@ -561,8 +583,9 @@ pub(super) fn subagents_card(
         .active(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
         .accessibility_label(move || {
-            let toggle = if open.get() { "Hide subagents" } else { "Show subagents" };
-            Some(SharedString::from(format!("{}, {}. {toggle}", heading(), summary_text())))
+            let key =
+                if open.get() { "sessions.turn.subagents.hide_a11y" } else { "sessions.turn.subagents.show_a11y" };
+            Some(tr_args(key, &[("heading", &heading()), ("summary", &summary_text())]))
         })
         .on_press(move || open.update(|v| *v = !*v))
         .nav_focus_in_scope(10, 25, false, move || {

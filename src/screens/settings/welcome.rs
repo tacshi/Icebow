@@ -22,6 +22,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
+    i18n::{Tr, l, tr, tr_args, tr_count},
     ui::{
         Corner, Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
         corner, group_of, icon, label, note, pick, row_button, rule, setting, spaced, this_device_label, toggle,
@@ -72,10 +73,7 @@ enum ImportPhase {
 /// both automatically as new ones go quiet and on demand by time range and folder.
 pub(crate) fn import_on(host: Host) -> impl IntoElement {
     view()
-        .child(when(
-            move || !host.has_host(),
-            || note("Pair a computer first to import sessions from Claude Code and Codex."),
-        ))
+        .child(when(move || !host.has_host(), || note(Tr("settings.sessions.import_pair_first"))))
         .child(when(move || host.has_host(), move || import_body(host)))
 }
 
@@ -115,37 +113,33 @@ fn import_body(host: Host) -> impl IntoElement {
     let count = move || chosen().iter().map(KeptFolder::sessions).sum::<u32>();
     let bringing = move || host.settings().and_then(|settings| settings.bringing);
     let busy = move || bringing().is_some() || phase.get() != ImportPhase::Idle;
-    let about = move || {
-        SharedString::from(match kept() {
-            None => "Looking for sessions from Claude Code and Codex\u{2026}".to_owned(),
-            Some(all) if all.is_empty() => match imported.get() {
-                Some(1) => "Imported 1 session. No other unimported sessions in that time.".to_owned(),
-                Some(many) => format!("Imported {many} sessions. No other unimported sessions in that time."),
-                None => "No unimported sessions from Claude Code or Codex in that time.".to_owned(),
-            },
-            Some(all) => format!(
-                "{} sessions in {} folders, from Claude Code and Codex. Icebow copies them, and you \
-                 can continue each one here with the same agent.",
-                all.iter().map(KeptFolder::sessions).sum::<u32>(),
-                all.len()
-            ),
-        })
+    let about = move || match kept() {
+        None => tr("settings.sessions.import_looking"),
+        Some(all) if all.is_empty() => match imported.get() {
+            Some(1) => tr("settings.sessions.import_done_one"),
+            Some(many) => tr_args("settings.sessions.import_done_many", &[("count", &many)]),
+            None => tr("settings.sessions.import_none"),
+        },
+        Some(all) => {
+            let total = all.iter().map(KeptFolder::sessions).sum::<u32>();
+            tr_args("settings.sessions.import_found", &[("sessions", &total), ("folders", &all.len())])
+        }
     };
     let new_ones = move || host.settings().is_some_and(|settings| settings.bring_in_new);
     let keep = setting(
-        "Keep bringing in new ones",
-        "Sessions you start outside Icebow come in once they go idle.",
-        toggle("Keep bringing in new ones", new_ones, move |on| {
+        Tr("settings.sessions.import_keep_title"),
+        Tr("settings.sessions.import_keep_about"),
+        toggle(Tr("settings.sessions.import_keep_title"), new_ones, move |on| {
             host.set("bring_in_new", if on { "true" } else { "false" })
         }),
         false,
     );
     let when_from = setting(
-        "Time range",
+        Tr("settings.sessions.import_time_range"),
         "",
         pick(
             PickStyle::Standard,
-            || "Time range".into(),
+            l("settings.sessions.import_time_range"),
             window_picks,
             move || days.get(),
             || false,
@@ -155,27 +149,26 @@ fn import_body(host: Host) -> impl IntoElement {
     );
     let status = move || {
         if let Some(now) = bringing() {
-            return SharedString::from(format!("Bringing in {} of {}\u{2026}", now.done, now.of));
+            return tr_args("settings.sessions.importing_progress", &[("done", &now.done), ("total", &now.of)]);
         }
         if phase.get() != ImportPhase::Idle {
-            return SharedString::from("Starting import\u{2026}");
+            return tr("settings.sessions.importing_starting");
         }
         if kept().is_none() {
-            return SharedString::from("Checking\u{2026}");
+            return tr("common.checking");
         }
         match count() {
-            0 => SharedString::from("No sessions selected."),
+            0 => tr("settings.sessions.import_none_selected"),
             _ => SharedString::default(),
         }
     };
     let import_label = move || {
         if busy() {
-            return SharedString::from("Importing\u{2026}");
+            return tr("settings.sessions.importing");
         }
         match count() {
-            0 => SharedString::from("Import"),
-            1 => SharedString::from("Import 1 session"),
-            many => SharedString::from(format!("Import {many} sessions")),
+            0 => tr("settings.sessions.import"),
+            n => tr_count("settings.sessions.import_one", "settings.sessions.import_many", n as usize),
         }
     };
     let do_import = move || {
@@ -202,7 +195,7 @@ fn import_body(host: Host) -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(
-            row_button("Refresh", false)
+            row_button(Tr("common.refresh"), false)
                 .test_id("settings-import-refresh")
                 .disabled(move || kept().is_none() || busy())
                 .on_press(move || {
@@ -237,11 +230,14 @@ fn import_body(host: Host) -> impl IntoElement {
                     },
                 ),
         );
-    let action_row = setting("Import", status, controls, true);
+    let action_row = setting(Tr("settings.sessions.import"), status, controls, true);
     view()
         .child(view().mb_6().child(note(about)))
-        .child(group_of("Automatic", keep))
-        .child(group_of("Earlier sessions", view().child(when_from).child(rule()).child(action_row)))
+        .child(group_of(Tr("settings.sessions.import_automatic_group"), keep))
+        .child(group_of(
+            Tr("settings.sessions.import_earlier_group"),
+            view().child(when_from).child(rule()).child(action_row),
+        ))
         .child(folder_group(host, kept, passed))
 }
 
@@ -251,7 +247,8 @@ pub(crate) fn role(desk: Desk) -> impl IntoElement {
     let here = role_card(
         art_here(),
         this_device_label(),
-        "Agents run here. Your phone and other computers can watch and steer them.",
+        Tr("settings.welcome.role.here"),
+        Tr("settings.welcome.role.here_about"),
         move || {
             desk.prefs().set_welcomed(ROLE, true);
             desk.set_local_host(true);
@@ -260,7 +257,8 @@ pub(crate) fn role(desk: Desk) -> impl IntoElement {
     let there = role_card(
         art_there(),
         "On another computer",
-        "This computer only connects to it, like your phone. Nothing runs here.",
+        Tr("settings.welcome.role.there"),
+        Tr("settings.welcome.role.there_about"),
         move || {
             desk.prefs().set_welcomed(ROLE, true);
             desk.set_local_host(false);
@@ -269,16 +267,17 @@ pub(crate) fn role(desk: Desk) -> impl IntoElement {
     let cards = if compact() { view().gap_3() } else { view().flex_row().gap_4() };
     view().flex_1().min_h(px(0.0)).child(asked(
         None,
-        "Where will your agents work?",
-        "You can change this any time in Settings \u{203a} General.",
+        Tr("settings.welcome.role.title"),
+        Tr("settings.welcome.role.about"),
         cards.child(here).child(there),
     ))
 }
 
 fn role_card(
     art: impl IntoElement + 'static,
-    name: &'static str,
-    about: &'static str,
+    test_id: &'static str,
+    name: Tr,
+    about: Tr,
     chosen: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     crate::ui::pressable()
@@ -292,8 +291,8 @@ fn role_card(
         .border_1()
         .border_color(|| theme().border)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-        .accessibility_label(move || Some(SharedString::from(format!("{name}. {about}"))))
-        .test_id(name)
+        .accessibility_label(move || Some(SharedString::from(format!("{}. {}", tr(name.0), tr(about.0)))))
+        .test_id(test_id)
         .on_press(chosen)
         .nav_focus_in_scope(2, 10, false, move || {
             chosen();
@@ -348,7 +347,9 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
     let host = desk.own().unwrap_or_else(|| desk.current());
     let all = steps(desk);
     let at = all.iter().position(|one| *one == step).unwrap_or_default();
-    let counted = Some(SharedString::from(format!("{} of {}", at + 1, all.len())));
+    let step_num = at + 1;
+    let total = all.len();
+    let counted = Some((step_num, total));
     let done = move || desk.prefs().set_welcomed(step, true);
     match step {
         AGENTS => agents(host, open, counted, done).into_element(),
@@ -358,12 +359,13 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
                 host.permissions()
                     .is_some_and(|stand| stand.needed.iter().any(|one| one.askable && one.allowed == Some(true)))
             };
-            let go = move || SharedString::from(if any() { "Continue" } else { "Skip for now" });
+            let go = move || {
+                if any() { tr("common.continue") } else { tr("settings.welcome.skip_for_now") }
+            };
             page(
                 counted,
-                "Let agents use this computer",
-                "All optional: agents can already write code and run commands. If you pass these by, an agent asks \
-                 you, here or on your phone, the first time it needs one.",
+                Tr("settings.welcome.permissions.title"),
+                Tr("settings.welcome.permissions.about"),
                 permissions(host),
                 Some(foot(go, done, None)),
             )
@@ -375,14 +377,17 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
 
 /// What a step asks and its body, scrolling.
 fn asked<B>(
-    counted: Option<SharedString>,
-    title: &'static str,
+    counted: Option<(usize, usize)>,
+    title: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
     body: impl IntoChild<B>,
 ) -> impl IntoElement {
     let head = view()
         .gap_1p5()
-        .child(counted.map(|counted| label(counted, Type::Meta).text_color(|| theme().muted_foreground)))
+        .child(counted.map(|(step, total)| {
+            label(move || tr_args("settings.welcome.step_of", &[("step", &step), ("total", &total)]), Type::Meta)
+                .text_color(|| theme().muted_foreground)
+        }))
         .child(label(title, Type::Head).font_weight(FontWeight::SEMIBOLD))
         .child(note(about));
     let column = view().w_full().max_w(px(MEASURE)).gap_6().child(head).child(body);
@@ -396,8 +401,8 @@ fn asked<B>(
 /// A step: where it stands among them, what it asks, its body, and the buttons under it, which
 /// stay in sight however much it holds.
 fn page<B, F>(
-    counted: Option<SharedString>,
-    title: &'static str,
+    counted: Option<(usize, usize)>,
+    title: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
     body: impl IntoChild<B>,
     under: impl IntoChild<F>,
@@ -413,7 +418,7 @@ fn page<B, F>(
     view().flex_1().min_h(px(0.0)).child(asked(counted, title, about, body)).child(foot)
 }
 
-type SkipAction = Option<(&'static str, Box<dyn Fn()>)>;
+type SkipAction = Option<(Tr, Box<dyn Fn()>)>;
 
 /// The buttons under a step: going on, and passing it by, when it may be.
 fn foot(go: impl IntoReactive<SharedString>, on_go: impl Fn() + Copy + 'static, skip: SkipAction) -> impl IntoElement {
@@ -445,7 +450,12 @@ fn foot(go: impl IntoReactive<SharedString>, on_go: impl Fn() + Copy + 'static, 
         .child(skip)
 }
 
-fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
+fn agents(
+    host: Host,
+    open: Open,
+    counted: Option<(usize, usize)>,
+    done: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     host.look_settings();
     let settings = move || host.settings().unwrap_or_default();
     let changes = !host.elsewhere();
@@ -470,13 +480,13 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
         };
         let path_note = when(
             move || !active_path().is_empty(),
-            move || note(move || SharedString::from(format!("Using your own install: {}", active_path()))),
+            move || note(move || tr_args("settings.welcome.agents.using_own", &[("path", &active_path())])),
         );
         let make_default = when(
             move || !usual(),
             move || {
                 view().items_start().child(
-                    row_button("Start new sessions with it", false)
+                    row_button(Tr("settings.welcome.agents.start_with_it"), false)
                         .on_press(move || host.set("agent", &key.get()))
                         .nav_focus_in_scope(2, 15, false, move || {
                             host.set("agent", &key.get());
@@ -488,21 +498,23 @@ fn agents(host: Host, open: Open, counted: Option<SharedString>, done: impl Fn()
         view().gap_2().child(path_note).child(make_default)
     };
     let working = move || settings().agents.iter().any(|agent| agent.found && !agent.disabled);
-    let go = move || SharedString::from(if working() { "Continue" } else { "Install Claude Code and continue" });
+    let go = move || {
+        if working() { tr("common.continue") } else { tr("settings.welcome.agents.install_claude_continue") }
+    };
     let go_on = move || {
         if !working() {
             host.command(Call::InstallAgent { agent: "claude-agent-acp".to_owned() });
         }
         done();
     };
-    let about = move || {
-        SharedString::from(format!(
-            "Icebow uses your globally installed agents on {} first, or installs its own copy in one tap. \
-             Sign in to each the way you would in a terminal, and adjust install sources anytime in Settings.",
-            called(host)
-        ))
-    };
-    page(counted, "Your agents", about, agent_list(rows, act, body), foot(go, go_on, Some(("Skip", Box::new(done)))))
+    let about = move || tr_args("settings.welcome.agents.about", &[("host", &called(host))]);
+    page(
+        counted,
+        Tr("settings.welcome.agents.title"),
+        about,
+        agent_list(rows, act, body),
+        foot(go, go_on, Some((Tr("common.skip"), Box::new(done)))),
+    )
 }
 
 fn now_ms() -> u64 {
@@ -523,10 +535,15 @@ fn kept_by(folder: &KeptFolder) -> String {
 }
 
 fn window_picks() -> Vec<Pick> {
-    [("7", "Last 7 days"), ("30", "Last 30 days"), ("90", "Last 90 days"), ("all", "Everything")]
-        .into_iter()
-        .map(|(key, name)| Pick { key: key.into(), name: name.into(), about: SharedString::default() })
-        .collect()
+    [
+        ("7", "settings.sessions.import_range.7d"),
+        ("30", "settings.sessions.import_range.30d"),
+        ("90", "settings.sessions.import_range.90d"),
+        ("all", "settings.sessions.import_range.all"),
+    ]
+    .into_iter()
+    .map(|(key, name)| Pick { key: key.into(), name: tr(name), about: SharedString::default() })
+    .collect()
 }
 
 fn folder_group(
@@ -536,7 +553,7 @@ fn folder_group(
 ) -> impl IntoElement {
     let row = move |folder: ReadSignal<KeptFolder>, index: ReadSignal<usize>| {
         let shown = folder.with_untracked(|folder| host.written(&folder.folder));
-        let toggle_name = SharedString::from(format!("Bring in {shown}"));
+        let shown_a11y = shown.clone();
         let name = stored(folder.with_untracked(|folder| folder.folder.clone()));
         let on = move || !passed.with(|passed| name.with(|name| passed.contains(name)));
         let flip = move |on: bool| {
@@ -552,13 +569,13 @@ fn folder_group(
         let says = move || {
             folder.with(|folder| {
                 let ago = crate::timeline::ago(host.now_ms(), folder.newest_ms).to_lowercase();
-                SharedString::from(format!("{} \u{b7} last {ago}", kept_by(folder)))
+                tr_args("settings.sessions.import_folder_meta", &[("by", &kept_by(folder)), ("ago", &ago)])
             })
         };
         view().child(when(move || index.get() > 0, rule)).child(setting(
             shown,
             says,
-            toggle(toggle_name, on, flip),
+            toggle(move || tr_args("settings.sessions.import_folder_a11y", &[("folder", &shown_a11y)]), on, flip),
             false,
         ))
     };
@@ -566,14 +583,14 @@ fn folder_group(
         move || kept().is_some_and(|all| !all.is_empty()),
         move || {
             group_of(
-                "Folders",
+                Tr("settings.sessions.import_folders_group"),
                 each(move || kept().unwrap_or_default(), |folder: &KeptFolder| folder.folder.clone(), row),
             )
         },
     )
 }
 
-fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
+fn history(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
     host.look_settings();
     let days = signal(SharedString::from(USUAL_DAYS));
     let passed: Signal<HashSet<String>> = signal(HashSet::new());
@@ -586,34 +603,28 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
     };
     let count = move || chosen().iter().map(KeptFolder::sessions).sum::<u32>();
     let bringing = move || host.settings().and_then(|settings| settings.bringing);
-    let about = move || {
-        SharedString::from(match kept() {
-            None => "Looking for the sessions you had in Claude Code and Codex\u{2026}".to_owned(),
-            Some(all) if all.is_empty() => {
-                "No sessions from Claude Code or Codex in that time. New ones can still come in.".to_owned()
-            }
-            Some(all) => format!(
-                "{} sessions in {} folders, from Claude Code and Codex. Icebow copies them, and you \
-                 can continue each one here with the same agent.",
-                all.iter().map(KeptFolder::sessions).sum::<u32>(),
-                all.len()
-            ),
-        })
+    let about = move || match kept() {
+        None => tr("settings.welcome.history.looking"),
+        Some(all) if all.is_empty() => tr("settings.welcome.history.none"),
+        Some(all) => {
+            let total = all.iter().map(KeptFolder::sessions).sum::<u32>();
+            tr_args("settings.sessions.import_found", &[("sessions", &total), ("folders", &all.len())])
+        }
     };
     let keep_new = signal(true);
     let keep = setting(
-        "Keep bringing in new ones",
-        "Sessions you start outside Icebow come in once they go idle.",
-        toggle("Keep bringing in new ones", move || keep_new.get(), move |on| keep_new.set(on)),
+        Tr("settings.sessions.import_keep_title"),
+        Tr("settings.sessions.import_keep_about"),
+        toggle(Tr("settings.sessions.import_keep_title"), move || keep_new.get(), move |on| keep_new.set(on)),
         false,
     );
     let folders = folder_group(host, kept, passed);
     let when_from = setting(
-        "Bring in",
+        Tr("settings.welcome.history.bring_in"),
         "",
         pick(
             PickStyle::Standard,
-            || "Bring in".into(),
+            l("settings.welcome.history.bring_in"),
             window_picks,
             move || days.get(),
             || false,
@@ -626,20 +637,18 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
         move || {
             note(move || {
                 let now = bringing().unwrap_or_default();
-                SharedString::from(format!("Bringing in {} of {}\u{2026}", now.done, now.of))
+                tr_args("settings.welcome.history.bringing_progress", &[("done", &now.done), ("total", &now.of)])
             })
         },
     );
     let body = view()
-        .child(group_of("Sessions", view().child(when_from).child(rule()).child(keep)))
+        .child(group_of(Tr("settings.nav.sessions"), view().child(when_from).child(rule()).child(keep)))
         .child(folders)
         .child(progress);
-    let go = move || {
-        SharedString::from(match (asked.get(), count()) {
-            (true, _) | (false, 0) => "Continue".to_owned(),
-            (false, 1) => "Bring in 1 session".to_owned(),
-            (false, many) => format!("Bring in {many} sessions"),
-        })
+    let go = move || match (asked.get(), count()) {
+        (true, _) | (false, 0) => tr("common.continue"),
+        (false, 1) => tr("settings.welcome.history.bring_one"),
+        (false, many) => tr_args("settings.welcome.history.bring_many", &[("count", &many)]),
     };
     let go_on = move || {
         host.set("bring_in_new", if keep_new.get_untracked() { "true" } else { "false" });
@@ -657,10 +666,16 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
         }
         done();
     };
-    page(counted, "Pick up where you left off", about, body, foot(go, go_on, Some(("Skip", Box::new(done)))))
+    page(
+        counted,
+        Tr("settings.welcome.history.title"),
+        about,
+        body,
+        foot(go, go_on, Some((Tr("common.skip"), Box::new(done)))),
+    )
 }
 
-fn phone(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
+fn phone(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy + 'static) -> impl IntoElement {
     let devices = Devices {
         devices: move || {
             let paired = |device: icebow_proto::Device| Paired {
@@ -682,11 +697,10 @@ fn phone(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + 'st
     };
     page(
         counted,
-        "Take it with you",
-        "Open Icebow on your phone and pair it with this computer: it sees your sessions from anywhere, and tells \
-         you when one needs you.",
-        group_of("Phones and other devices", spaced(view().mx(px(-6.0)).child(devices.rows()))),
-        foot("Done", done, None),
+        Tr("settings.welcome.phone.title"),
+        Tr("settings.welcome.phone.about"),
+        group_of(Tr("settings.paired.devices_group"), spaced(view().mx(px(-6.0)).child(devices.rows()))),
+        foot(Tr("common.done"), done, None),
     )
 }
 
@@ -706,8 +720,9 @@ mod tests {
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let body = dynamic(move || {
                     let tall = view().h(px(900.0)).child(label("Tall body", Type::Body));
-                    let under = foot("Continue", move || {}, Some(("Skip", Box::new(move || skipped.set(true)))));
-                    page(Some("1 of 4".into()), "Your agents", "About", tall, under).into_element()
+                    let under =
+                        foot("Continue", move || {}, Some((Tr("common.skip"), Box::new(move || skipped.set(true)))));
+                    page(Some((1, 4)), "Your agents", "About", tall, under).into_element()
                 });
                 let framed = crate::ui::frame(
                     crate::ui::Top::Own(view().h(px(44.0))),

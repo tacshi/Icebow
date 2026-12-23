@@ -13,8 +13,12 @@ use icebow_proto::{
 };
 use nsh_core::prelude::*;
 
-use crate::screens::settings::sync::primary_connected_host;
-use crate::{desk::Desk, host::Host};
+use crate::{
+    desk::Desk,
+    host::Host,
+    i18n::{tr_args_string, tr_string},
+    screens::settings::sync::primary_connected_host,
+};
 
 /// Computes the next `pinned_dock` list after toggling `key`, returning `None` when `key` is not
 /// pinned and `MAX_PINNED_DOCK_ITEMS` are already pinned.
@@ -46,7 +50,8 @@ pub(super) fn format_platforms_label(platforms: &[String]) -> Option<String> {
     if names.is_empty() || names.len() >= 3 {
         return None;
     }
-    Some(format!("{} only", names.join(" / ")))
+    let list = names.join(" / ");
+    Some(tr_args_string("settings.plugins.fleet.platforms_only", &[("platforms", &list)]))
 }
 
 pub(super) fn is_portable_kind(kind: PluginSourceKind) -> bool {
@@ -181,8 +186,10 @@ pub(super) fn format_host_list(names: &[&str]) -> String {
     match names {
         [] => String::new(),
         [only] => (*only).to_owned(),
-        [a, b] => format!("{a} and {b}"),
-        [first, rest @ ..] => format!("{first} and {} others", rest.len()),
+        [a, b] => tr_args_string("settings.plugins.fleet.hosts_two", &[("a", a), ("b", b)]),
+        [first, rest @ ..] => {
+            tr_args_string("settings.plugins.fleet.hosts_more", &[("first", first), ("count", &rest.len())])
+        }
     }
 }
 
@@ -200,53 +207,57 @@ pub(super) fn host_has_error(entry: &HostPluginEntry) -> bool {
 
 pub(super) fn host_status_text(entry: &HostPluginEntry, platforms: &[String]) -> String {
     if !entry.connected {
-        return "Offline".to_owned();
+        return tr_string("common.offline");
     }
     if let Some(ref state) = entry.sync_state {
         match state {
-            PluginSyncState::Installing => return "Installing\u{2026}".to_owned(),
-            PluginSyncState::WaitingForSource => return "Waiting for source computer\u{2026}".to_owned(),
+            PluginSyncState::Installing => return tr_string("settings.agents.installing"),
+            PluginSyncState::WaitingForSource => return tr_string("settings.plugins.fleet.waiting_source"),
             PluginSyncState::UnsupportedPlatform => {
-                return format_platforms_label(platforms).unwrap_or_else(|| "Not available on this OS".to_owned());
+                return format_platforms_label(platforms)
+                    .unwrap_or_else(|| tr_string("settings.plugins.fleet.unsupported_os"));
             }
-            PluginSyncState::IdConflict => return "Different local plugin with same ID".to_owned(),
-            PluginSyncState::HashMismatch => return "Hash mismatch \u{2014} check update".to_owned(),
-            PluginSyncState::Unsupported => return "Requires newer Icebow".to_owned(),
-            PluginSyncState::Failed { message } if !message.is_empty() => return format!("Sync failed: {message}"),
-            PluginSyncState::Failed { .. } => return "Sync failed".to_owned(),
-            PluginSyncState::Unknown => return "Syncing\u{2026}".to_owned(),
+            PluginSyncState::IdConflict => return tr_string("settings.plugins.fleet.id_conflict"),
+            PluginSyncState::HashMismatch => return tr_string("settings.plugins.fleet.hash_mismatch"),
+            PluginSyncState::Unsupported => return tr_string("settings.plugins.fleet.requires_newer"),
+            PluginSyncState::Failed { message } if !message.is_empty() => {
+                return tr_args_string("settings.plugins.fleet.sync_failed_detail", &[("message", message)]);
+            }
+            PluginSyncState::Failed { .. } => return tr_string("settings.plugins.fleet.sync_failed"),
+            PluginSyncState::Unknown => return tr_string("settings.plugins.fleet.syncing"),
         }
     }
     let Some(ref s) = entry.summary else {
-        return "Waiting to sync\u{2026}".to_owned();
+        return tr_string("settings.plugins.fleet.waiting_sync");
     };
     if entry.missing_secret {
-        return "Syncing secret\u{2026}".to_owned();
+        return tr_string("settings.plugins.fleet.syncing_secret");
     }
     if !s.enabled {
         return if s.local_enabled_override == Some(false) {
-            "Off on this computer".to_owned()
+            tr_string("settings.plugins.fleet.off_here")
         } else {
-            "Disabled".to_owned()
+            tr_string("settings.plugins.fleet.disabled")
         };
     }
     if s.scorecard.breaker_open {
-        return "Stopped after errors".to_owned();
+        return tr_string("settings.plugins.state.stopped_errors");
     }
     if !s.trouble.is_empty() {
-        return "Error".to_owned();
+        return tr_string("common.error");
     }
     let idle = match s.tier {
-        PluginTier::Subprocess | PluginTier::Mcp => "Installed",
-        PluginTier::Declarative | PluginTier::Unknown => "Ready",
+        PluginTier::Subprocess | PluginTier::Mcp => tr_string("settings.plugins.fleet.installed"),
+        PluginTier::Declarative | PluginTier::Unknown => tr_string("settings.agents.merged.ready"),
     };
-    let state = if s.running { "Running" } else { idle };
-    let base = if s.scorecard.calls_ok > 0 {
-        format!("{state} \u{00b7} {}ms", s.scorecard.p50_latency_ms)
+    let state = if s.running { tr_string("common.running") } else { idle };
+    let base =
+        if s.scorecard.calls_ok > 0 { format!("{state} \u{00b7} {}ms", s.scorecard.p50_latency_ms) } else { state };
+    if s.local_enabled_override == Some(true) {
+        tr_args_string("settings.plugins.fleet.on_locally", &[("base", &base)])
     } else {
-        state.to_owned()
-    };
-    if s.local_enabled_override == Some(true) { format!("{base} \u{00b7} On locally") } else { base }
+        base
+    }
 }
 
 pub(super) fn merge_plugin_snapshots(
@@ -303,7 +314,7 @@ pub(super) fn merge_plugin_snapshots(
                     any_installing: false,
                     any_secret_syncing: false,
                     any_error: has_err,
-                    divergence_note: format!("Only on {}", snap.name),
+                    divergence_note: tr_args_string("settings.agents.merged.only_on", &[("host", &snap.name)]),
                     hosts: vec![entry],
                 });
             }
@@ -389,23 +400,26 @@ pub(super) fn merge_plugin_snapshots(
 
         let multi = snapshots.len() > 1;
         let divergence_note = if !error_names.is_empty() && multi {
-            format!("Issue on {}", format_host_list(&error_names))
+            tr_args_string("settings.plugins.fleet.issue_on", &[("hosts", &format_host_list(&error_names))])
         } else if !installing_names.is_empty() {
             if multi {
-                format!("Syncing to {}\u{2026}", format_host_list(&installing_names))
+                tr_args_string("settings.plugins.fleet.syncing_to", &[("hosts", &format_host_list(&installing_names))])
             } else {
-                "Installing\u{2026}".to_owned()
+                tr_string("settings.agents.installing")
             }
         } else if !secret_names.is_empty() {
             if multi {
-                format!("Syncing secret to {}\u{2026}", format_host_list(&secret_names))
+                tr_args_string(
+                    "settings.plugins.fleet.syncing_secret_to",
+                    &[("hosts", &format_host_list(&secret_names))],
+                )
             } else {
-                "Syncing secret\u{2026}".to_owned()
+                tr_string("settings.plugins.fleet.syncing_secret")
             }
         } else if !conflict_names.is_empty() && multi {
-            format!("Local conflict on {}", format_host_list(&conflict_names))
+            tr_args_string("settings.plugins.fleet.local_conflict_on", &[("hosts", &format_host_list(&conflict_names))])
         } else if !offline_names.is_empty() && multi {
-            format!("Waiting for {}", format_host_list(&offline_names))
+            tr_args_string("settings.plugins.fleet.waiting_hosts", &[("hosts", &format_host_list(&offline_names))])
         } else {
             String::new()
         };

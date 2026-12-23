@@ -809,20 +809,21 @@ fn agent(desk: Desk) -> impl IntoElement {
 
 /// What the line asks for: `planned` when the open session waits on its agent's plan, which what
 /// is said then changes.
-fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> &'static str {
+fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> String {
     let short = compact();
-    match (quoting, open, going) {
-        (true, ..) if planned => "Say what to change about this\u{2026}",
-        _ if planned && short => "Say what to change in the plan\u{2026}",
-        _ if planned => "Describe how to revise the plan\u{2026}",
-        (true, ..) => "Ask about this\u{2026}",
-        (false, true, true) if short => "Say what to do next\u{2026}",
-        (false, true, true) => "Add instructions while the agent works\u{2026}",
-        (false, true, false) if short => "Say more\u{2026}",
-        (false, true, false) => "Say more. Type @ to mention or / for commands",
-        (false, false, _) if short => "Say what you want\u{2026}",
-        (false, false, _) => "Say what you want. Type @ to mention or / for commands",
-    }
+    let key = match (quoting, open, going) {
+        (true, ..) if planned => "composer.placeholder.quote_plan",
+        _ if planned && short => "composer.placeholder.plan_short",
+        _ if planned => "composer.placeholder.plan",
+        (true, ..) => "composer.placeholder.quote",
+        (false, true, true) if short => "composer.placeholder.working_short",
+        (false, true, true) => "composer.placeholder.working",
+        (false, true, false) if short => "composer.placeholder.more_short",
+        (false, true, false) => "composer.placeholder.more",
+        (false, false, _) if short => "composer.placeholder.new_short",
+        (false, false, _) => "composer.placeholder.new",
+    };
+    crate::i18n::tr_string(key)
 }
 
 fn dock(desk: Desk) -> impl IntoElement {
@@ -1464,7 +1465,7 @@ pub(super) fn bar(
                             SharedString::from(format!("Listening ({src}) \u{00b7} Release Mic to finish"))
                         }
                     } else if auto_send_pending.get() {
-                        SharedString::from("Sending dictated prompt\u{2026}")
+                        crate::i18n::tr("composer.dictation.sending")
                     } else if remote_draft_ready.get() == Some(RemoteDraftKind::Predicted) {
                         SharedString::from("Suggested \u{00b7} Tap OK to send")
                     } else {

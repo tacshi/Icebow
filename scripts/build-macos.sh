@@ -149,6 +149,7 @@ app_id = nsh["id"]
 version = str(nsh["version"])
 build = str(nsh.get("build", version))
 schemes = [str(s) for s in nsh.get("schemes", []) if s]
+locales = [str(l) for l in nsh.get("locales", []) if l]
 
 plist = {
     "CFBundleDevelopmentRegion": "en",
@@ -165,6 +166,8 @@ plist = {
     "NSHighResolutionCapable": True,
     "NSSupportsAutomaticGraphicsSwitching": True,
 }
+if locales:
+    plist["CFBundleLocalizations"] = locales
 if schemes:
     plist["CFBundleURLTypes"] = [{
         "CFBundleTypeRole": "Editor",

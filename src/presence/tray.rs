@@ -44,6 +44,52 @@ pub(crate) struct TrayQuota {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrayLabels {
+    pub quota: String,
+    pub keep_awake_title: String,
+    pub keep_awake_off: String,
+    pub keep_awake_while_busy: String,
+    pub keep_awake_always: String,
+    pub open_icebow: String,
+    pub new_session: String,
+    pub settings: String,
+    pub quit_icebow: String,
+}
+
+impl TrayLabels {
+    pub(crate) fn current(keep_awake: KeepAwake) -> Self {
+        let keep_awake_off = crate::i18n::tr_string("settings.general.keep_awake.off");
+        let keep_awake_while_busy = crate::i18n::tr_string("settings.general.keep_awake.while_busy");
+        let keep_awake_always = crate::i18n::tr_string("settings.general.keep_awake.always");
+        let active_mode = match keep_awake {
+            KeepAwake::Off => &keep_awake_off,
+            KeepAwake::WhileBusy => &keep_awake_while_busy,
+            KeepAwake::Always => &keep_awake_always,
+        };
+        Self {
+            quota: crate::i18n::tr_string("widgets.quota.title"),
+            keep_awake_title: crate::i18n::tr_args_string("tray.keep_awake", &[("mode", active_mode)]),
+            keep_awake_off,
+            keep_awake_while_busy,
+            keep_awake_always,
+            open_icebow: crate::i18n::tr_string("tray.open_icebow"),
+            new_session: crate::i18n::tr_string("tray.new_session"),
+            settings: crate::i18n::tr_string("tray.settings"),
+            quit_icebow: crate::i18n::tr_string("tray.quit_icebow"),
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn keep_awake_mode(&self, mode: KeepAwake) -> &str {
+        match mode {
+            KeepAwake::Off => &self.keep_awake_off,
+            KeepAwake::WhileBusy => &self.keep_awake_while_busy,
+            KeepAwake::Always => &self.keep_awake_always,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TrayState {
     pub visible: bool,
     pub tone: TrayTone,
@@ -52,6 +98,8 @@ pub(crate) struct TrayState {
     pub quotas: Vec<TrayQuota>,
     pub keep_awake: KeepAwake,
     pub has_own_host: bool,
+    pub locale: String,
+    pub labels: TrayLabels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,15 +111,6 @@ pub(crate) enum TrayAction {
     OpenSettings { section: Option<&'static str> },
     SetKeepAwake(KeepAwake),
     Quit,
-}
-
-#[cfg(any(target_os = "macos", windows))]
-pub(crate) fn keep_awake_label(mode: KeepAwake) -> &'static str {
-    match mode {
-        KeepAwake::Off => "Off",
-        KeepAwake::WhileBusy => "While busy",
-        KeepAwake::Always => "Always",
-    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -135,21 +174,21 @@ fn shorten(text: &str, max_chars: usize) -> String {
     format!("{}\u{2026}", kept.trim_end())
 }
 
-fn needs_attention(session: &SessionSummary) -> Option<&'static str> {
+fn needs_attention(session: &SessionSummary) -> Option<String> {
     if session.state == SessionState::Waiting || session.request.is_some() {
-        return Some("Needs approval");
+        return Some(crate::i18n::tr_string("tray.status.needs_approval"));
     }
     if session.state == SessionState::Stopped && session.gave_up() {
-        return Some("Stopped");
+        return Some(crate::i18n::tr_string("tray.status.stopped"));
     }
     if session.stall_warning.is_some() {
-        return Some("Quiet");
+        return Some(crate::i18n::tr_string("sessions.status.quiet"));
     }
     if let Some(ci) = &session.ci {
         match ci.state {
-            CiState::Offered => return Some("Watch CI?"),
-            CiState::PrOffered => return Some("PR ready"),
-            CiState::Failed => return Some("Checks failed"),
+            CiState::Offered => return Some(crate::i18n::tr_string("tray.status.watch_ci")),
+            CiState::PrOffered => return Some(crate::i18n::tr_string("tray.status.pr_ready")),
+            CiState::Failed => return Some(crate::i18n::tr_string("tray.status.checks_failed")),
             _ => {}
         }
     }
@@ -159,7 +198,7 @@ fn needs_attention(session: &SessionSummary) -> Option<&'static str> {
         .and_then(|w| w.pending_offer.as_ref())
         .is_some_and(|offer| !matches!(offer, icebow_proto::PrOffer::Unknown))
     {
-        return Some("PR needs you");
+        return Some(crate::i18n::tr_string("tray.status.pr_needs_you"));
     }
     None
 }
@@ -276,22 +315,16 @@ pub(crate) fn compute_state_with_agents(
         let (detail, attention) = if let Some(detail) = needs_attention(session) {
             (detail, true)
         } else if is_running(session) {
-            ("Running", false)
+            (crate::i18n::tr_string("settings.host_status.running"), false)
         } else {
             continue;
         };
         let title = if session.title.trim().is_empty() {
-            "Untitled session".to_owned()
+            crate::i18n::tr_string("tray.untitled_session")
         } else {
             shorten(&session.title, MAX_TITLE_CHARS)
         };
-        let item = TraySession {
-            host_home: host_home.clone(),
-            id: session.id.clone(),
-            title,
-            detail: detail.to_owned(),
-            attention,
-        };
+        let item = TraySession { host_home: host_home.clone(), id: session.id.clone(), title, detail, attention };
         if attention {
             attention_items.push((session.updated_ms, item));
         } else {
@@ -317,11 +350,13 @@ pub(crate) fn compute_state_with_agents(
 
     let name = if host_name.trim().is_empty() { "Icebow" } else { host_name.trim() };
     let status = match (connected, waiting_count, running_count) {
-        (false, _, _) => "Reconnecting\u{2026}".to_owned(),
-        (true, 0, 0) => "Ready".to_owned(),
-        (true, w, 0) => format!("{w} waiting"),
-        (true, 0, r) => format!("{r} running"),
-        (true, w, r) => format!("{w} waiting, {r} running"),
+        (false, _, _) => crate::i18n::tr_string("settings.host_status.reconnecting"),
+        (true, 0, 0) => crate::i18n::tr_string("tray.status.ready"),
+        (true, w, 0) => crate::i18n::tr_args_string("sessions.status.waiting_count", &[("count", &w)]),
+        (true, 0, r) => crate::i18n::tr_args_string("tray.status.running_count", &[("count", &r)]),
+        (true, w, r) => {
+            crate::i18n::tr_args_string("tray.status.waiting_and_running", &[("waiting", &w), ("running", &r)])
+        }
     };
     let header = format!("{name} \u{00b7} {status}");
 
@@ -330,7 +365,17 @@ pub(crate) fn compute_state_with_agents(
 
     let quotas = agents.iter().filter_map(|agent| quota_summary(agent, now_ms)).collect();
 
-    TrayState { visible, tone, header, sessions: menu_sessions, quotas, keep_awake, has_own_host }
+    TrayState {
+        visible,
+        tone,
+        header,
+        sessions: menu_sessions,
+        quotas,
+        keep_awake,
+        has_own_host,
+        locale: crate::i18n::active_locale_tag(),
+        labels: TrayLabels::current(keep_awake),
+    }
 }
 
 #[cfg(test)]

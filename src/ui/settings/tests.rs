@@ -481,3 +481,18 @@ fn text_edit_drawer_and_plugin_secret_stay_collapsed_until_edit_and_round_trip()
 
     Ok(())
 }
+
+#[test]
+fn settings_search_ignores_raw_translation_keys() {
+    let network = Part {
+        key: "network",
+        name: "settings.nav.network",
+        glyph: crate::ui::Icon::Globe,
+        under: Some("settings.group.system"),
+        holds: "relay tailscale proxy rex",
+    };
+    assert!(!network.found("set"), "must not match raw key prefix 'settings'");
+    assert!(!network.found("nav"), "must not match raw key segment 'nav'");
+    assert!(network.found("network"), "must match localized display name");
+    assert!(network.found("proxy"), "must match holds keywords");
+}

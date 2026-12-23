@@ -8,13 +8,16 @@ use icebow_proto::{AgentOffer, Chosen, ErrandOffer, OptionKind, RequestDetail, a
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    button::{NavFocusable, focus_ring},
-    icons::{Icon, icon, icon_of},
-    motion,
-    session::turn::brief_text,
-    text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    i18n::{Tr, tr, tr_args, tr_string},
+    ui::{
+        button::{NavFocusable, focus_ring},
+        icons::{Icon, icon, icon_of},
+        motion,
+        session::turn::brief_text,
+        text::{STRONG, Type, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 const LOW_QUOTA_PCT: u8 = 15;
@@ -90,7 +93,7 @@ impl ErrandSelection {
         if !effort.is_empty() {
             parts.push(effort);
         }
-        if parts.is_empty() { "Default agent".into() } else { parts.join(" \u{00b7} ").into() }
+        if parts.is_empty() { tr("sessions.asks.errand.default_agent") } else { parts.join(" \u{00b7} ").into() }
     }
 
     pub fn quota_pill(&self) -> Option<(SharedString, bool)> {
@@ -98,7 +101,8 @@ impl ErrandSelection {
         let quota = agent.quota.as_ref()?;
         let model = self.model_name();
         let win = quota.glance_window((!model.is_empty()).then_some(model.as_str()))?;
-        let label = if win.label.is_empty() { "quota" } else { win.label.as_str() };
+        let label =
+            if win.label.is_empty() { tr_string("sessions.asks.errand.quota_short") } else { win.label.clone() };
         let text = SharedString::from(format!("{label} \u{00b7} {}%", win.remaining_pct));
         Some((text, win.remaining_pct <= LOW_QUOTA_PCT))
     }
@@ -133,14 +137,14 @@ impl ErrandSelection {
         if self.is_overridden() {
             let model = self.model_name();
             if !model.is_empty() {
-                return format!("Start with {model}").into();
+                return tr_args("sessions.asks.errand.start_with", &[("target", &model)]);
             }
             let agent = self.agent_name();
             if !agent.is_empty() {
-                return format!("Start with {agent}").into();
+                return tr_args("sessions.asks.errand.start_with", &[("target", &agent)]);
             }
         }
-        if fallback.eq_ignore_ascii_case("yes") { "Start".into() } else { fallback.to_owned().into() }
+        if fallback.eq_ignore_ascii_case("yes") { tr("sessions.asks.errand.start") } else { fallback.to_owned().into() }
     }
 
     pub fn caption(&self) -> Option<(SharedString, bool)> {
@@ -159,7 +163,7 @@ impl ErrandSelection {
                 }
             });
             if !orig.is_empty() {
-                return Some((format!("Swapped from {orig}").into(), false));
+                return Some((tr_args("sessions.asks.errand.swapped_from", &[("orig", &orig)]), false));
             }
             return None;
         }
@@ -168,9 +172,9 @@ impl ErrandSelection {
             if !o.pause_reason.is_empty() {
                 Some((SharedString::from(o.pause_reason.clone()), low))
             } else if o.non_default && !o.default_model.is_empty() {
-                Some((format!("Requested by agent (overrides default {})", o.default_model).into(), low))
+                Some((tr_args("sessions.asks.errand.requested_override", &[("default", &o.default_model)]), low))
             } else if self.can_swap() {
-                Some(("Tap provider or model above to swap before starting".into(), false))
+                Some((tr("sessions.asks.errand.tap_to_swap"), false))
             } else {
                 None
             }
@@ -253,7 +257,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
                 .map(|agent| {
                     let id = stored(agent.id.clone());
                     let name = SharedString::from(agent.name.clone());
-                    let spoken = SharedString::from(format!("Use provider {}", agent.name));
+                    let spoken = tr_args("sessions.asks.errand.use_provider_a11y", &[("name", &agent.name)]);
                     let ic = Icon::of_agent(&agent.name);
                     choice_chip(
                         name,
@@ -266,7 +270,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
                 .collect();
             view()
                 .gap_1()
-                .child(label("Provider", Type::Micro).text_color(|| theme().muted_foreground))
+                .child(label(Tr("sessions.asks.errand.provider"), Type::Micro).text_color(|| theme().muted_foreground))
                 .child(view().flex_row().flex_wrap().gap_1p5().children(chips))
         },
     );
@@ -289,7 +293,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
                     let val = stored(choice.value.clone());
                     let def = stored(default_val.clone());
                     let text = SharedString::from(choice.name.clone());
-                    let spoken = SharedString::from(format!("Use model {}", choice.name));
+                    let spoken = tr_args("sessions.asks.errand.use_model_a11y", &[("name", &choice.name)]);
                     choice_chip(
                         text,
                         None,
@@ -302,7 +306,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
             sections.push(
                 view()
                     .gap_1()
-                    .child(label("Model", Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(label(Tr("sessions.asks.errand.model"), Type::Micro).text_color(|| theme().muted_foreground))
                     .child(view().flex_row().flex_wrap().gap_1p5().children(chips)),
             );
         }
@@ -319,7 +323,10 @@ fn picker_panel(selection: ErrandSelection) -> View {
                     let val = stored(choice.value.clone());
                     let def = stored(default_val.clone());
                     let text = SharedString::from(choice.name.clone());
-                    let spoken = SharedString::from(format!("Set {} to {}", effort_opt.name, choice.name));
+                    let spoken = tr_args(
+                        "sessions.asks.errand.set_option_a11y",
+                        &[("option", &effort_opt.name), ("choice", &choice.name)],
+                    );
                     choice_chip(
                         text,
                         None,
@@ -398,12 +405,17 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         .focus_visible(focus_ring)
         .test_id("errand-spec-strip")
         .accessibility_label(move || {
-            let action = if can_swap {
-                if open.get() { ", hide provider and model options" } else { ", swap provider or model" }
+            let spec = selection.spec_line();
+            Some(if can_swap {
+                let key = if open.get() {
+                    "sessions.asks.errand.hide_options_a11y"
+                } else {
+                    "sessions.asks.errand.swap_options_a11y"
+                };
+                tr_args(key, &[("spec", &spec)])
             } else {
-                ""
-            };
-            Some(SharedString::from(format!("{}{action}", selection.spec_line())))
+                spec
+            })
         })
         .on_press(move || {
             if can_swap {

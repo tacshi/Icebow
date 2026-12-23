@@ -1,0 +1,1588 @@
+{
+  "common": {
+    "add": "添加",
+    "auto": "自动",
+    "browse": "浏览…",
+    "browse_ellipsis": "浏览…",
+    "cancel": "取消",
+    "checking": "正在检查…",
+    "choose": "选择",
+    "clear": "清除",
+    "close": "关闭",
+    "connect": "连接",
+    "connected": "已连接",
+    "connecting": "正在连接…",
+    "continue": "继续",
+    "copied": "已复制",
+    "copy": "复制",
+    "default": "默认",
+    "disconnect": "断开连接",
+    "done": "完成",
+    "edit": "编辑",
+    "edit_ellipsis": "编辑…",
+    "error": "错误",
+    "hide": "隐藏",
+    "host_did_not_hear": "主机未收到该请求。",
+    "ignore": "忽略",
+    "install": "安装",
+    "manage": "管理",
+    "name": "名称",
+    "off": "关闭",
+    "offline": "离线",
+    "open": "打开",
+    "pause": "暂停",
+    "preview": "预览",
+    "reconnect": "重新连接",
+    "refresh": "刷新",
+    "remove": "移除",
+    "remove_ellipsis": "移除…",
+    "required": "必填",
+    "reset": "重置",
+    "resume": "继续",
+    "retry": "重试",
+    "running": "运行中",
+    "save": "保存",
+    "saved": "已保存",
+    "saving": "正在保存…",
+    "search": "搜索",
+    "select": "选择",
+    "show": "显示",
+    "show_folder": "打开文件夹",
+    "sign_in": "登录",
+    "sign_out": "退出登录",
+    "size_of": "%{done} / %{total}",
+    "skip": "跳过",
+    "starting": "正在启动…",
+    "stopped": "已停止",
+    "try_again": "重试",
+    "update": "更新"
+  },
+  "composer": {
+    "attach": "添加附件",
+    "dictation": {
+      "sending": "正在发送语音输入…"
+    },
+    "placeholder": {
+      "more": "继续输入。输入 @ 提及对象或输入 / 使用命令",
+      "more_short": "继续输入…",
+      "new": "输入你想做的事。输入 @ 提及对象或输入 / 使用命令",
+      "new_short": "输入你想做的事…",
+      "plan": "说明要如何修改计划…",
+      "plan_short": "说明要修改计划的哪些部分…",
+      "quote": "针对这段内容提问…",
+      "quote_plan": "说明要如何调整这段内容…",
+      "working": "在 Agent 运行期间补充指示…",
+      "working_short": "说明下一步做什么…"
+    },
+    "session_folders": "会话文件夹…"
+  },
+  "device": {
+    "computer": "电脑",
+    "phone": "手机",
+    "tablet": "平板"
+  },
+  "dock": {
+    "keep_awake": "保持唤醒",
+    "new_session": "新建会话"
+  },
+  "github": {
+    "all_projects": "所有项目",
+    "kind": {
+      "issues": "议题",
+      "pull_requests": "拉取请求"
+    },
+    "state": {
+      "open": "开放"
+    }
+  },
+  "language": {
+    "en": "英语",
+    "es": "西班牙语",
+    "fr": "法语",
+    "ja": "日语",
+    "ko": "韩语",
+    "system": "跟随系统",
+    "system_about": "跟随设备系统语言。",
+    "zh_hans": "简体中文",
+    "zh_hant": "繁体中文"
+  },
+  "palette": {
+    "cmd": {
+      "bg": {
+        "title": "打开后台任务"
+      },
+      "changes": {
+        "title": "打开更改"
+      },
+      "diag": {
+        "sub": "查看 host.log 并复制调试信息",
+        "title": "打开诊断与实时日志"
+      },
+      "files": {
+        "title": "打开移交文件"
+      },
+      "github": {
+        "sub": "浏览拉取请求和议题",
+        "title": "打开 GitHub"
+      },
+      "glance": {
+        "sub": "总览运行中和等待中的会话",
+        "title": "切换速览"
+      },
+      "mute": {
+        "sub": "静音此会话的通知和角标",
+        "title": "静音会话"
+      },
+      "new": {
+        "sub": "在输入栏中开始新会话",
+        "title": "新建会话"
+      },
+      "new_tab": {
+        "sub": "打开新的终端标签页或 Rex 窗口",
+        "title": "新建终端标签页"
+      },
+      "pin": {
+        "sub": "将此会话置顶到“进行中”上方",
+        "title": "置顶会话"
+      },
+      "pr": {
+        "title": "打开拉取请求"
+      },
+      "preview": {
+        "sub": "在右侧舞台预览本地开发服务器",
+        "title": "打开开发预览"
+      },
+      "rex": {
+        "sub": "查看 Rex 窗格并回复等待中的提示",
+        "title": "打开 Rex"
+      },
+      "settings": {
+        "sub": "配置主机、Agent 与外观",
+        "title": "打开设置"
+      },
+      "shortcuts": {
+        "sub": "为按钮、卡片和电视遥控器自定义按键",
+        "title": "自定义快捷键"
+      },
+      "split": {
+        "sub": "将当前终端或 Rex 窗格向右分屏",
+        "title": "向右拆分终端"
+      },
+      "split_down": {
+        "sub": "将当前终端或 Rex 窗格向下分屏",
+        "title": "向下拆分终端"
+      },
+      "term": {
+        "sub": "显示或隐藏终端面板",
+        "title": "切换终端"
+      },
+      "theme_dark": {
+        "sub": "切换为深色外观",
+        "title": "外观：深色"
+      },
+      "theme_light": {
+        "sub": "切换为浅色外观",
+        "title": "外观：浅色"
+      },
+      "theme_system": {
+        "sub": "跟随系统的浅色或深色外观",
+        "sub_macos": "跟随 macOS 的浅色或深色外观",
+        "title": "外观：跟随系统"
+      },
+      "unmute": {
+        "sub": "恢复此会话的通知",
+        "title": "取消静音"
+      },
+      "unpin": {
+        "sub": "从置顶列表中移除此会话",
+        "title": "取消置顶"
+      },
+      "zoom": {
+        "sub": "全屏放大或还原当前分屏窗格",
+        "title": "放大 / 还原终端窗格"
+      }
+    },
+    "footer": {
+      "hints": "↑↓ 导航 · ↩ 打开 · Tab 切换范围 · Esc 关闭"
+    },
+    "placeholder": {
+      "all": "搜索会话或仓库…",
+      "all_rex": "搜索会话、仓库或 Rex…",
+      "commands": "搜索命令…",
+      "repos": "搜索仓库…"
+    },
+    "scope": {
+      "all": "全部",
+      "commands": "命令",
+      "repos": "仓库"
+    }
+  },
+  "results": {
+    "attached": "附件",
+    "background": "后台任务",
+    "canvas": "画布",
+    "checks": "检查",
+    "dev_server": "开发服务器",
+    "handed": "移交文件",
+    "issue": "议题",
+    "pr_auto_wake": "PR 自动唤醒",
+    "pull_request": "拉取请求"
+  },
+  "sessions": {
+    "act": {
+      "archive": "归档",
+      "beside_short": "并排",
+      "copy_id": "复制 ID",
+      "mute": "静音",
+      "open_beside": "在侧边打开",
+      "pin": "置顶",
+      "settle": "完结",
+      "unmute": "取消静音",
+      "unpin": "取消置顶"
+    },
+    "asks": {
+      "errand": {
+        "default_agent": "默认 Agent",
+        "hide_options_a11y": "%{spec}，隐藏提供商和模型选项",
+        "model": "模型",
+        "provider": "提供商",
+        "quota_short": "额度",
+        "requested_override": "由 Agent 请求（覆盖默认 %{default}）",
+        "set_option_a11y": "将 %{option} 设为 %{choice}",
+        "start": "开始",
+        "start_with": "使用 %{target} 开始",
+        "swap_options_a11y": "%{spec}，切换提供商或模型",
+        "swapped_from": "已从 %{orig} 切换",
+        "tap_to_swap": "开始前可点击上方提供商或模型进行切换",
+        "use_model_a11y": "使用模型 %{name}",
+        "use_provider_a11y": "使用提供商 %{name}"
+      },
+      "header_pick_any": "%{header} · 可多选",
+      "hide_detail_a11y": "隐藏 %{title}",
+      "next_question": "下一题",
+      "ok_answer": "OK 回答",
+      "ok_next": "OK 下一题",
+      "ok_pick": "OK 选择",
+      "ok_unpick": "OK 取消选择",
+      "option_picked_a11y": "%{name}，已选",
+      "own_answer_a11y": "你对“%{about}”的自定义回答",
+      "pick_any": "可多选",
+      "prev_question": "上一题",
+      "show_detail_a11y": "显示 %{title}",
+      "skip_question_a11y": "跳过此问题",
+      "write_own_answer": "或输入你自己的回答",
+      "your_answer": "你的回答"
+    },
+    "empty": {
+      "all_caught_up": "已全部处理",
+      "no_sessions": "暂无会话"
+    },
+    "error": {
+      "copied_details_a11y": "已复制错误详情",
+      "copy_details_a11y": "复制错误详情",
+      "details": "详情",
+      "hide_details": "隐藏详情",
+      "hide_technical_a11y": "隐藏技术详情",
+      "raw_error": "原始错误",
+      "retrying": "重试中",
+      "show_technical_a11y": "显示技术详情"
+    },
+    "group": {
+      "done": "已完成",
+      "found": "搜索结果",
+      "needs_you": "需要处理",
+      "pinned": "已置顶",
+      "settled": "已完结",
+      "working": "进行中"
+    },
+    "link": {
+      "and_others": "%{first} 等 %{count} 台设备",
+      "connecting": "正在连接…",
+      "connecting_to": "正在连接 %{names}…",
+      "disconnected": "已断开",
+      "not_paired": "未配对",
+      "offline": "离线",
+      "peers_offline": "%{names} 已离线"
+    },
+    "new_rex_session": "新建 Rex 会话",
+    "new_session": "新建会话",
+    "plan": {
+      "default_name": "计划",
+      "read_whole": "查看完整计划",
+      "read_whole_a11y": "查看完整计划：%{name}"
+    },
+    "rex": {
+      "active": "活跃",
+      "active_count": "活跃 (%{count})"
+    },
+    "search": {
+      "no_rex": "没有匹配的 Rex 会话",
+      "no_session": "没有匹配的会话",
+      "rex": "搜索 Rex",
+      "rex_sessions": "搜索 Rex 会话",
+      "sessions": "搜索会话"
+    },
+    "status": {
+      "in_background": "后台运行中",
+      "quiet": "静默",
+      "quiet_elapsed": "静默 %{elapsed}",
+      "retrying": "重试中",
+      "waiting_count": "%{count} 项等待处理",
+      "waits_for": "等待 %{name}",
+      "working_count": "%{count} 项进行中"
+    },
+    "title": "会话",
+    "turn": {
+      "act": {
+        "edit_about": "修改后发送。它将替换此消息及其后的所有内容。",
+        "fork_from_here": "从此处创建分支",
+        "fork_reply_about": "从此处继续开启新会话，当前会话保持不变。",
+        "fork_said_about": "从此处之前开启新会话，当前会话保持不变。",
+        "quote_in_main": "引用到主会话",
+        "quote_in_main_a11y": "在主会话输入框中引用此回复",
+        "quoted": "已引用",
+        "rewind_about": "从对话中移除此消息及其后的所有内容。",
+        "rewind_to_here": "回退到此处"
+      },
+      "canvas": {
+        "interactive": "交互式画布",
+        "open_a11y": "打开画布 %{title}",
+        "rev": "画布 · 修订 %{rev}"
+      },
+      "compaction": {
+        "compacted": "已压缩",
+        "fresh_handoff": "全新交接",
+        "hide_summary_a11y": "%{label}，隐藏摘要",
+        "manual": "手动",
+        "recover_handoff": "通过全新交接压缩",
+        "show_summary_a11y": "%{label}，显示摘要",
+        "summary_title": "压缩摘要"
+      },
+      "error": {
+        "request_failed": "Agent 请求失败"
+      },
+      "history": {
+        "show_earlier_chunk": "显示更早的 %{chunk} 项（另有 %{hidden} 项更早）",
+        "show_earlier_many": "显示更早的 %{count} 项",
+        "show_earlier_one": "显示更早的 1 项"
+      },
+      "look_at": "查看 %{name}",
+      "notice": {
+        "auto_woke": "已自动唤醒",
+        "computer_offline": "电脑已离线",
+        "computer_offline_named": "%{computer} 已离线",
+        "hide_prompt": "隐藏提示词",
+        "hide_prompt_a11y": "隐藏发送给 Agent 的提示词",
+        "needs_you": "需要处理",
+        "packing_context": "正在打包上下文 · %{computer}…",
+        "prompt": "提示词",
+        "read_only": "只读",
+        "sending": "发送中",
+        "sending_ellipsis": "正在发送…",
+        "show_prompt_a11y": "显示发送给 Agent 的提示词",
+        "still_reaching": "仍在连接 %{computer}…",
+        "still_sending": "仍在发送…",
+        "viewing": "查看中"
+      },
+      "pictures": "图片",
+      "prose": {
+        "quote": "引用",
+        "quote_a11y": "引用此内容并发表回复",
+        "quote_it": "引用",
+        "reply_a11y": "针对引用内容的回复",
+        "reply_placeholder": "针对此内容说点什么",
+        "run": "运行"
+      },
+      "said": {
+        "from_agent": "来自 %{from} 的 Agent",
+        "loading_named": "正在加载 %{name}",
+        "loading_picture": "正在加载图片",
+        "look_picture": "查看图片",
+        "quoted_picture": "查看引用的图片",
+        "quoted_picture_named": "查看引用的图片 %{name}",
+        "session": "会话",
+        "session_on": "会话 · %{on}",
+        "uploading_named": "正在上传 %{name}",
+        "uploading_picture": "正在上传图片"
+      },
+      "step": {
+        "exited_code": "已退出，退出码 %{code}",
+        "expired": "已过期",
+        "hide_changes": "隐藏更改",
+        "no_copy_kept": "未保留副本",
+        "no_output": "无输出",
+        "open_in_stage": "在舞台中打开",
+        "output_truncated": "输出已截断",
+        "running": "运行中…",
+        "show_changes": "显示更改"
+      },
+      "subagents": {
+        "brief": "任务简报",
+        "copy_result": "复制结果",
+        "done_count": "%{count} 个已完成",
+        "failed": "失败",
+        "failed_done": "%{failed} 个失败 · %{done} 个已完成",
+        "hide_a11y": "%{heading}，%{summary}。隐藏子 Agent",
+        "many": "子 Agent",
+        "one": "子 Agent",
+        "result": "结果",
+        "row_hide_a11y": "%{role}，%{state}。隐藏任务简报和结果",
+        "row_show_a11y": "%{role}，%{state}。显示任务简报和结果",
+        "running_count": "%{count} 个运行中",
+        "running_done": "%{running} 个运行中 · %{done} 个已完成",
+        "show_a11y": "%{heading}，%{summary}。显示子 Agent",
+        "truncated": "已截断"
+      },
+      "table": "表格",
+      "todos": {
+        "hide_a11y": "待办事项，已完成 %{done} / %{all}。隐藏待办事项",
+        "show_a11y": "待办事项，已完成 %{done} / %{all}。显示待办事项",
+        "tally": "%{done} / %{all}",
+        "title": "待办事项"
+      },
+      "work": {
+        "failed_count": "%{count} 项失败",
+        "hide_details_a11y": "%{subject}。隐藏详情",
+        "hide_steps_a11y": "%{summary}。隐藏步骤",
+        "show_details_a11y": "%{subject}。显示详情",
+        "show_steps_a11y": "%{summary}。显示步骤",
+        "steps_many": "%{head} · %{steps} 个步骤",
+        "steps_one": "%{head} · 1 个步骤",
+        "stopped_after": "运行 %{took} 后停止",
+        "worked": "已处理",
+        "worked_for": "已处理 %{took}",
+        "working": "处理中",
+        "working_ellipsis": "正在处理…"
+      }
+    },
+    "updates": {
+      "checking": "正在检查更新",
+      "installing": "正在安装 %{name}",
+      "updating": "正在更新 %{name}"
+    }
+  },
+  "settings": {
+    "about": {
+      "copy_debug_info": "复制调试信息",
+      "copy_logs": "复制日志",
+      "diagnostics": "诊断",
+      "files": "数据目录",
+      "host": "主机",
+      "host_none": "此设备尚未连接主机。",
+      "host_running": "%{name}：Icebow 主机 %{build}（%{system}）。",
+      "host_starting": "正在启动 Icebow 主机…",
+      "host_unheard": "暂时无法联系主机。",
+      "live_host_log": "实时主机日志",
+      "log_paused": "已暂停（host.log）",
+      "log_refreshing": "每 2 秒自动刷新（host.log）",
+      "no_log": "暂无主机日志输出。",
+      "open_file": "打开文件",
+      "status": "状态",
+      "this_device": "此设备",
+      "version": "版本 %{version}。"
+    },
+    "agents": {
+      "account": {
+        "sign_in_about": "登录流程在 Icebow 终端中运行，因此你也可以在手机上完成。",
+        "switch_about": "重新登录可切换账号，将在 Icebow 终端中运行。",
+        "title": "账号"
+      },
+      "another_agent": "其他 Agent",
+      "another_agent_about": "支持 Agent Client Protocol 的任意 Agent，通过你指定的命令启动。",
+      "asking_choices": "正在向 %{agent} 查询可选项…",
+      "auto_fleet_about": "自动路由会在已配对电脑中选择状态最健康、负载最低的 Agent。",
+      "auto_host_about": "%{host} 上的自动路由会选择状态最健康、负载最低且有余量的 Agent（当前为 %{name}）。",
+      "auto_host_readonly": "%{host} 上的自动路由当前优先使用该 Agent，并根据额度和活跃负载动态调整。",
+      "check_again": "重新检查",
+      "checked_ago": "检查于 %{ago}",
+      "checked_not_yet": "尚未检查",
+      "chosen_on_host_screen": "此项需在 %{host} 的屏幕上选择。",
+      "command_label": "Agent 命令",
+      "compact": {
+        "200k": "200K token",
+        "200k_about": "最频繁地压缩。长任务可能会丢失细节并更常暂停。",
+        "300k": "300K token",
+        "300k_about": "有助于节省额度，压缩频率更高。",
+        "500k": "500K token",
+        "500k_about": "仅限制超长会话。",
+        "about": "较长的 Claude Code、Codex 和 Antigravity 会话会很快消耗额度。Agent 自身或配置文件中的限制优先。将于下次启动 Agent 时生效。",
+        "default": "使用 Agent 默认值",
+        "default_about": "由各 Agent 自行决定，Icebow 不设限制。",
+        "title": "会话压缩阈值"
+      },
+      "computers": "电脑",
+      "confirm_uninstall": "确认卸载",
+      "custom_path_missing": "未找到自定义路径",
+      "default_settings": "默认设置",
+      "disabled_note": "将从新建会话和额度条中隐藏，现有会话会保留历史记录。",
+      "enable_on_a11y": "在 %{host} 上启用",
+      "enter_command_note": "在上方输入命令后，即可在新建会话中使用。",
+      "failover": {
+        "about": "当 Agent 达到使用限额或停止工作时触发。不足 5 分钟的重置将自动等待。",
+        "ask": "询问",
+        "ask_about": "暂停并提示是否切换到其他 Agent 继续。",
+        "automatic": "自动",
+        "automatic_about": "自动切换到下一个可用的 Agent 继续。",
+        "exclude": "从故障转移中排除",
+        "fallback_n": "备选 %{index}",
+        "first_choice": "首选",
+        "include": "加入 %{name}",
+        "move_down": "下移",
+        "move_up": "上移",
+        "order_title": "故障转移顺序",
+        "title": "额度故障转移"
+      },
+      "guardian": {
+        "about": "控制新会话无需确认即可运行的命令。合并、强制推送和删除操作始终会询问。",
+        "ask": "每次询问",
+        "ask_about": "对所有 Agent 尚未获准的命令进行确认。",
+        "auto_review": "自动审核",
+        "auto_review_about": "自动批准安全的本地构建、测试、读取和编辑，其余操作均会询问。",
+        "title": "守护审核"
+      },
+      "installing": "正在安装…",
+      "make_default": "设为默认",
+      "make_default_about": "如需在单个会话中切换，可在输入栏中选择其他 Agent。",
+      "managed": {
+        "installed_remove_hint": "版本 %{version}。将从此电脑移除 Icebow 托管副本。",
+        "kept_on_disk": "版本 %{version}。使用其他来源时仍保留在磁盘上。",
+        "needs_adapter": "未安装。请先安装 Icebow 的 %{id} 适配器以运行本地自行安装。",
+        "not_installed": "未安装。安装 Icebow 托管副本以直接使用或作为备选。",
+        "update_available": "版本 %{version}（可更新至 %{latest}）。"
+      },
+      "managed_not_installed": "未安装 Icebow 托管副本",
+      "merged": {
+        "installing_on": "正在 %{hosts} 上安装",
+        "off_on": "在 %{hosts} 上已关闭",
+        "only_on": "仅在 %{host} 上可用",
+        "ready": "就绪",
+        "ready_on": "已在 %{hosts} 上就绪",
+        "ready_on_count": "已在 %{count} 台电脑上就绪",
+        "sign_in_on": "请在 %{hosts} 上登录",
+        "turned_off_on": "已在 %{hosts} 上停用"
+      },
+      "needs_adapter": "需要 %{id}",
+      "new_sessions": "新建会话",
+      "no_custom_path": "未设置自定义路径",
+      "none_installed": "尚未安装任何 Agent。请在下方安装一个以开始使用。",
+      "not_installed": "未安装",
+      "not_on_path": "未在 PATH 中找到",
+      "not_signed_in": "未登录",
+      "own_copy": "Icebow 托管副本",
+      "own_copy_update": "Icebow 托管副本，%{version} 已发布",
+      "own_settings": "自身设置",
+      "pin": {
+        "default": "默认运行适配器内置的 Claude Code。填写具体版本号或 latest 可指定运行对应版本。",
+        "fetching": "正在从 Claude Agent SDK %{release} 获取 Claude Code…",
+        "label": "Claude Agent SDK 版本",
+        "placeholder": "latest 或 0.3.354",
+        "running": "正在运行来自 Claude Agent SDK %{release} 的 Claude Code。",
+        "waiting_source": "当安装来源切换为 Icebow 托管副本时生效。"
+      },
+      "pin_as_default": "固定为默认",
+      "pin_fleet_about": "将其设为所有已配对电脑同步使用的默认 Agent。单个会话仍可在输入栏中临时切换。",
+      "pinned_fleet_about": "已固定为所有已配对电脑的默认 Agent。切回“自动”即可按健康度、负载和额度自动路由。",
+      "pinned_host_about": "已固定为 %{host} 的默认 Agent。单个会话仍可在输入栏中临时切换。",
+      "priority": {
+        "about": "当此电脑上同时存在两种来源时，“自动”模式优先使用的版本。",
+        "global_about": "如果本地未安装，则使用 Icebow 托管副本。",
+        "managed_about": "如果未安装托管副本，则使用本地自行安装。",
+        "title": "安装优先级"
+      },
+      "quota": {
+        "load_error": "暂时无法加载额度，请重新检查以重试。",
+        "sign_in": "登录后将在此显示额度。",
+        "unsupported": "%{name} 暂不支持在此显示实时额度。"
+      },
+      "sign_out_a11y": "退出 %{name} 登录",
+      "signed_in": "已登录",
+      "source": {
+        "active_binary": "当前可执行文件",
+        "auto": "自动",
+        "auto_global_about": "遵循安装优先级（优先使用本地自行安装）。",
+        "auto_managed_about": "遵循安装优先级（优先使用 Icebow 托管副本）。",
+        "binary_path": "可执行文件路径",
+        "custom": "自定义路径",
+        "custom_about": "在此电脑上运行指定的可执行文件路径或包装命令。",
+        "custom_not_executable": "在 %{path} 未找到可执行文件，请检查路径或切换安装来源。",
+        "found_needs_adapter": "已找到 %{path}。请在下方安装 Icebow 的 %{id} 适配器以运行。",
+        "global": "本地自行安装",
+        "global_missing": "当前未在 PATH 中找到。",
+        "global_needs_adapter": "使用 %{path}（需要 Icebow 的 %{id} 适配器）。",
+        "global_not_found_hint": "未在 PATH 中找到。请全局安装或切换为“自动”。",
+        "global_on_path": "使用 PATH 中全局安装的可执行文件。",
+        "global_uses": "使用 %{path}",
+        "install_adapter": "请在下方安装 Icebow 的 %{id} 适配器以运行本地自行安装。",
+        "managed": "Icebow 托管副本",
+        "managed_missing": "尚未安装，请在下方安装 Icebow 托管副本。",
+        "managed_not_installed_hint": "尚未安装 Icebow 托管副本。",
+        "managed_version": "版本 %{version}，由 Icebow 托管。",
+        "summary_default": "选择本地自行安装、Icebow 托管副本或自定义路径。",
+        "title": "安装来源",
+        "using_custom": "正在使用自定义路径",
+        "using_global": "正在使用本地自行安装",
+        "using_managed": "正在使用 Icebow 托管副本"
+      },
+      "this_agent": "此 Agent",
+      "turned_off": "已停用",
+      "unheard_error": "%{agent} 未返回其可选项：%{why}。打开此页面时 Icebow 会重新查询。",
+      "unheard_full": "Icebow 收到 %{agent} 的响应后，将在此显示其可选项（例如模型以及执行前的询问频率）。打开此页面时 Icebow 会自动查询。",
+      "unheard_short": "Icebow 收到响应后，将在此显示模型等可选项。",
+      "unheard_sign_in": "登录后将在此显示模型等可选项。",
+      "uninstall": "卸载",
+      "uninstall_a11y": "卸载 %{name}",
+      "updating": "正在更新…",
+      "use_automatic": "使用自动",
+      "usual_host_note": "%{host} 上的新会话默认使用该 Agent。单个会话可在输入栏中临时切换。"
+    },
+    "appearance": {
+      "app_icon": "应用图标",
+      "cmd_key": {
+        "about": "在移动端终端工具栏中显示 ⌘ 修饰键。",
+        "title": "在终端栏显示 Command 键"
+      },
+      "cursor_blink": {
+        "about": "适用于终端和 Rex 窗格。",
+        "title": "终端光标闪烁"
+      },
+      "icon": {
+        "frost": "霜白",
+        "glacier": "冰川",
+        "midnight": "午夜",
+        "obsidian": "黑曜"
+      },
+      "interface": "界面",
+      "light_or_dark": "外观模式",
+      "notifications": {
+        "about": "当 Icebow 在后台运行且会话完成或需要处理时发送通知。",
+        "title": "显示通知"
+      },
+      "quota_strip": {
+        "about": "在会话列表下方显示各 Agent 的剩余额度。",
+        "title": "显示额度条"
+      },
+      "system_accent": {
+        "about": "用于焦点框、高亮和链接。",
+        "title": "使用系统强调色"
+      },
+      "text_size": {
+        "auto": "自动",
+        "default": "默认",
+        "large": "大",
+        "larger": "较大",
+        "small": "小",
+        "title": "字体大小"
+      },
+      "theme": {
+        "dark": "深色",
+        "group": "主题",
+        "light": "浅色",
+        "system": "跟随系统"
+      }
+    },
+    "connectors": {
+      "access_label": "权限",
+      "access_token": "访问令牌",
+      "access_token_from": "来自 %{name} 的访问令牌",
+      "account_disconnected": "此账号已断开连接。",
+      "add_another_account": "%{subtitle} · 添加其他账号",
+      "add_key": "添加密钥",
+      "add_row": "添加连接…",
+      "add_title": "添加连接",
+      "another_service": "其他服务",
+      "another_service_a11y": "连接其他服务",
+      "another_service_about": "支持浏览器登录的任意服务，例如公司单点登录",
+      "api_key_hint_default": "在 %{name} 中创建个人 API 密钥，然后粘贴到下方。",
+      "api_key_hint_replace": "在 %{name} 中创建个人 API 密钥，然后粘贴到此处。",
+      "api_key_short": "API 密钥",
+      "badge": {
+        "needs_key": "缺少密钥"
+      },
+      "browser_sign_in_note": "你将在 %{name} 网站上完成登录，然后返回此处。",
+      "checking": "正在检查连接器…",
+      "connect_a11y": "连接 %{name}",
+      "connect_gitlab_cli_a11y": "使用 GitLab CLI 连接 GitLab",
+      "connect_server_title": "连接自建服务器上的 %{name}",
+      "connect_title": "连接 %{name}",
+      "connected": "已连接",
+      "continue_as": "以 @%{account} 身份继续",
+      "continue_browser": "在浏览器中继续",
+      "custom": {
+        "about": "适用于支持浏览器登录的任意服务，例如公司单点登录。如需连接 Git 服务器，请从列表中选择 GitLab 或 Gitea。",
+        "auth_url": "登录页地址",
+        "find_details": "自动获取配置",
+        "looking": "正在查找…",
+        "more_options": "更多选项",
+        "name_placeholder": "公司 SSO",
+        "save_continue": "保存并继续",
+        "service_address": "服务地址",
+        "title": "连接其他服务",
+        "token_url": "授权码交换地址"
+      },
+      "disconnect_confirm_note": "这将从所有已配对电脑中移除此连接。",
+      "disconnect_ellipsis": "断开连接…",
+      "disconnect_everywhere": "在所有设备断开",
+      "disconnecting": "正在断开连接…",
+      "empty": "尚未添加连接器。可添加 GitHub、GitLab、Linear、Slack 等服务。",
+      "error": {
+        "disconnect_account_failed": "无法断开该账号的连接，请重试。",
+        "disconnect_service_failed": "无法断开该服务的连接，请重试。",
+        "discover_failed": "无法自动获取登录配置。",
+        "discover_manual": "无法自动获取登录配置，请在“更多选项”中手动填写。",
+        "enter_client_id": "请输入客户端 ID 以继续。",
+        "enter_domain": "请先输入服务域名。",
+        "enter_name": "请为此服务输入名称。",
+        "enter_server": "请先输入服务器地址。",
+        "enter_server_open": "请先输入服务器地址，以便 Icebow 打开对应页面。",
+        "fill_urls": "请点击“自动获取配置”，或在“更多选项”中填写两个地址。",
+        "finish_sign_in_failed": "无法完成登录，请重试。",
+        "github_code_expired": "验证码在 GitHub 确认前已过期，请重新开始以获取新验证码。",
+        "github_no_code": "GitHub 未返回登录验证码，请重试。",
+        "github_sign_out_failed": "无法退出 GitHub 登录，请重试。",
+        "github_start_failed": "无法启动 GitHub 登录，请重试。",
+        "import_cli_failed": "无法导入 CLI 登录状态，请重试。",
+        "no_host_online": "当前没有在线的已配对电脑。",
+        "paste_api_key": "请粘贴你的 API 密钥以继续。",
+        "paste_callback": "请粘贴浏览器中的确认链接或授权码。",
+        "paste_sign_in_key": "请粘贴你的登录密钥以继续。",
+        "save_connection_failed": "无法保存该连接，请重试。",
+        "save_key_failed": "无法保存该密钥，请重试。",
+        "start_sign_in_failed": "无法启动登录，请重试。"
+      },
+      "for_custom_plugins": "%{subtitle} · 用于自定义插件",
+      "forge": {
+        "code_host": "代码托管平台",
+        "gitea_or_forgejo": "Gitea 或 Forgejo"
+      },
+      "forge_hint": {
+        "bitbucket": "点击“Create API token”，勾选 Account（读取）、Repositories（读/写）和 Pull requests（读/写）权限范围，然后在下方以 your-email:api-token 格式粘贴。",
+        "default": "在 %{name} 中创建个人访问令牌，然后粘贴到下方。",
+        "gitea": "点击右上角的“New access token”（忽略下方的 OAuth2 应用表单）。将其命名为 Icebow，勾选 read:user、write:repository 和 write:issue，然后在下方粘贴令牌。",
+        "gitlab": "该链接已预填名称 Icebow 以及 api 和 read_user 权限范围。点击“Create personal access token”，然后在下方粘贴。"
+      },
+      "github": {
+        "cli_needed": "Icebow 通过 GitHub 官方免费工具 GitHub CLI 登录。请先在此电脑上安装，然后重新检查。",
+        "enter_code": "在刚打开的页面中输入此验证码（已自动复制）。",
+        "get_cli": "获取 GitHub CLI",
+        "open_again": "重新打开 GitHub",
+        "sign_in": "使用 GitHub 登录",
+        "sign_in_about": "你将在 GitHub 网站上登录并输入一段短验证码。",
+        "sign_out_confirm": "这将在此电脑上退出 GitHub CLI 登录，依赖它的 Git 及其他本地工具也会同时失去访问权限。",
+        "waiting": "正在等待 GitHub…"
+      },
+      "gitlab_cli_as": "GitLab CLI 已登录为 @%{account}",
+      "gitlab_cli_here": "GitLab CLI 已在此电脑上登录",
+      "gitlab_cli_one_click": "GitLab CLI 已登录 · 一键连接",
+      "gitlab_cli_ready": "GitLab CLI 已在此电脑上登录。",
+      "intro": "只需连接一次账号，即可在所有已配对电脑间保持同步。",
+      "key_hint": {
+        "atlassian": "点击“Create API token”，并以 email:token 格式粘贴（或直接粘贴 Data Center 个人访问令牌）。然后在“设置 → 插件 → Atlassian”中填写你的 Atlassian 站点 URL。",
+        "discord": "创建应用 → Bot → Reset Token 并启用 Message Content Intent。在 OAuth2 → URL Generator 中将机器人邀请至你的服务器，然后在下方粘贴机器人令牌。",
+        "figma": "打开 Security 标签页，点击“Generate new token”，勾选 file_content:read、file_comments:read 和 file_comments:write，然后在下方粘贴。",
+        "linear": "打开 Account → Security & Access → Personal API keys，创建名为 Icebow 的密钥，然后在下方粘贴。",
+        "notion": "点击“New integration”（Internal）并复制 Internal Integration Secret。在 Notion 中通过“••• → Connections”将需要访问的页面共享给它。",
+        "slack": "创建或打开应用 → OAuth & Permissions。添加机器人权限范围 channels:read、channels:history、groups:read 和 chat:write（如需搜索可添加用户权限范围 search:read），点击“Install to Workspace”，粘贴 xoxb- 或 xoxp- 令牌，并将机器人邀请至频道。"
+      },
+      "key_label": {
+        "default": "个人 API 密钥",
+        "discord": "机器人令牌",
+        "notion": "内部集成密钥",
+        "slack": "OAuth 令牌"
+      },
+      "key_placeholder": {
+        "access_token": "粘贴访问令牌",
+        "default": "粘贴 API 密钥",
+        "discord": "粘贴机器人令牌"
+      },
+      "manage_a11y": "管理 %{title} %{who}",
+      "manage_github_a11y": "管理 GitHub",
+      "missing_key": "此设备上缺少密钥，请重新添加以继续使用此连接。",
+      "needs_reauth": "%{name} 需要你重新登录。",
+      "new_access_token": "新访问令牌",
+      "new_api_key": "新 API 密钥",
+      "no_matches": "没有匹配的服务，你仍可在下方手动连接。",
+      "open_service": "打开 %{name}",
+      "opening": "正在打开…",
+      "or_paste_key": "或粘贴密钥",
+      "own_app": {
+        "callback_heading": "需在开发者网站填写的回调地址",
+        "callback_note": "Icebow 会在 127.0.0.1 的本地端口监听 /oauth/callback。",
+        "client_id": "客户端 ID",
+        "client_id_placeholder": "粘贴客户端 ID",
+        "client_secret": "客户端密钥",
+        "client_secret_placeholder": "如无请留空",
+        "open_dev_site": "打开 %{name} 开发者网站",
+        "setup_note": "首先，你或管理员需在 %{name} 的开发者网站上注册一个登录应用。只需配置一次，即可在所有电脑上使用。",
+        "use_builtin": "使用内置应用",
+        "use_mine": "使用我的登录应用"
+      },
+      "pair_first": "请先配对一台电脑，以连接并同步你的账号。",
+      "pending": {
+        "failed": "登录未完成。请关闭此窗口后重新连接。",
+        "finish": "完成",
+        "finishing": "正在完成…",
+        "input_label": "确认链接",
+        "input_placeholder": "粘贴确认链接或授权码",
+        "loopback": "请在浏览器中批准授权，此页面会自动更新。",
+        "open_browser": "重新打开浏览器",
+        "paste": "请在浏览器中批准授权，然后将确认链接或授权码粘贴到此处。",
+        "title": "完成 %{name} 登录"
+      },
+      "perm": {
+        "confluence_read": "读取 Confluence 页面",
+        "count_many": "%{count} 项权限",
+        "count_one": "1 项权限",
+        "draft_send_email": "以你的名义起草并发送邮件",
+        "edit_calendars": "创建、编辑和删除日历日程",
+        "jira_read": "查看 Jira 议题",
+        "jira_write": "创建和编辑 Jira 议题",
+        "linear_read": "查看议题和项目",
+        "linear_write": "创建和更新议题",
+        "read_email": "读取你的邮件",
+        "send_email": "以你的名义发送邮件",
+        "short": {
+          "calendar": "日历",
+          "channels": "频道",
+          "confluence": "Confluence",
+          "edit_calendar": "编辑日历",
+          "edit_jira": "编辑 Jira",
+          "email": "邮件",
+          "jira": "Jira",
+          "private_channels": "私密频道",
+          "read": "读取",
+          "read_messages": "读取消息",
+          "search": "搜索",
+          "send_email": "发送邮件",
+          "send_messages": "发送消息",
+          "write": "写入"
+        },
+        "slack_channels": "查看公开频道",
+        "slack_history": "读取公开频道中的消息",
+        "slack_private": "查看私密频道",
+        "slack_search": "搜索消息",
+        "slack_write": "发送消息",
+        "view_calendars": "查看你的日历"
+      },
+      "reconnect_ellipsis": "重新连接…",
+      "removed": "此连接已被移除。",
+      "replace_key": "更换密钥",
+      "save_key": "保存密钥",
+      "search_placeholder": "搜索服务",
+      "section": {
+        "apps": "应用",
+        "apps_setup": "需一次性配置的应用",
+        "code_hosts": "代码托管平台"
+      },
+      "server_address": "服务器地址",
+      "service": {
+        "atlassian_sub": "Jira 与 Confluence",
+        "bitbucket_sub": "拉取请求与仓库",
+        "codeberg_sub": "拉取请求与议题",
+        "discord_sub": "服务器与频道",
+        "figma_sub": "设计稿与评论",
+        "github_sub": "拉取请求、议题与检查",
+        "gitlab_server": "自建 GitLab 服务器",
+        "gitlab_server_sub": "使用服务器地址和密钥连接",
+        "gitlab_sub": "合并请求、议题与流水线",
+        "google_sub": "日历与 Gmail",
+        "linear_sub": "议题、周期与项目",
+        "microsoft_sub": "Outlook 邮件与日历",
+        "notion_sub": "页面与数据库",
+        "own_git_sub": "自建 Git 服务器",
+        "slack_sub": "频道与消息"
+      },
+      "service_default": "服务",
+      "sign_out_ellipsis": "退出登录…",
+      "suggested": "推荐",
+      "switch_api_key": "改用个人 API 密钥",
+      "switch_browser": "改用浏览器登录",
+      "switch_sign_in_app": "改用登录应用",
+      "syncing_key": "%{waiting}以同步密钥。",
+      "syncing_sign_in": "%{waiting}以同步登录状态。",
+      "use_gitlab_cli": "使用 GitLab CLI 登录",
+      "waiting_for": "正在等待 %{hosts} 上线",
+      "waiting_other": "正在等待另一台电脑上线",
+      "what_access": "Icebow 可访问的内容"
+    },
+    "general": {
+      "app": "应用",
+      "computer_name": {
+        "about": "显示给已配对的设备和 Agent。",
+        "placeholder": "此电脑的名称",
+        "title": "名称"
+      },
+      "downloads": {
+        "title": "下载目录"
+      },
+      "editor": {
+        "about": "如果在“%{section}”中设置了 SSH 主机，配对电脑上的文件将通过 SSH 打开；否则以本地副本打开。",
+        "about_antigravity": "通过 SSH 在 Antigravity 中打开远程文件和文件夹。",
+        "about_custom": "使用自定义 SSH URI 打开远程文件和文件夹。",
+        "about_devin": "通过 SSH 在 Devin 中打开远程文件和文件夹。",
+        "about_grok_build": "通过 SSH 在 Grok Build 中打开远程文件和文件夹。",
+        "about_local_copy": "在本地保存临时副本并使用默认应用打开。",
+        "about_vscode": "通过 SSH 在 VS Code 中打开远程文件和文件夹。",
+        "about_vscode_insiders": "通过 SSH 在 VS Code Insiders 中打开远程文件和文件夹。",
+        "about_zed": "通过 SSH 在 Zed 中打开远程文件和文件夹。",
+        "application": "应用程序",
+        "applications": "应用程序",
+        "choose_dialog_title": "选择本地编辑器",
+        "choose_manually": "手动选择…",
+        "choose_manually_about": "选择应用程序或输入自定义 SSH URI。",
+        "custom": "自定义编辑器",
+        "custom_about": "选择应用以自动检测其 URI 协议，或手动输入自定义 SSH URI 模板。",
+        "custom_title": "自定义本地编辑器",
+        "file_chooser_error": "无法打开文件选择器：%{reason}",
+        "local_copy": "本地副本",
+        "name_placeholder": "例如 VSCodium、Trae、Windsurf",
+        "no_uri": "尚未配置 SSH URI。",
+        "not_found_about": "未在此电脑上检测到已保存的编辑器。",
+        "not_found_name": "%{name}（未找到）",
+        "ssh_uri_hint": "可用占位符：{host}、{path}、{line}，或直接输入协议名（如 vscodium）。",
+        "ssh_uri_template": "SSH URI 模板",
+        "title": "本地编辑器",
+        "uri_error": "请输入 URI 协议名（如 vscodium）或包含 :// 的完整模板。"
+      },
+      "hardware": {
+        "about": "共享给 Agent，使其了解此电脑的硬件配置并决定在何处执行任务。",
+        "placeholder": "可选备注（例如 CUDA 编译机、便携笔记本）",
+        "title": "硬件与 Agent 备注"
+      },
+      "keep_awake": {
+        "about": "显示器仍可能休眠。",
+        "always": "始终",
+        "off": "关闭",
+        "status_always_on": "正在保持系统唤醒 · 始终开启。",
+        "status_always_waiting": "始终开启 · 正在等待主机唤醒声明。",
+        "status_busy": "任务运行期间保持系统唤醒。",
+        "status_busy_many": "正在保持系统唤醒 · %{count} 个活跃会话。",
+        "status_busy_one": "正在保持系统唤醒 · 1 个活跃会话。",
+        "status_idle": "空闲 · 会话运行期间保持系统唤醒。",
+        "status_off": "已关闭 · 系统正常休眠。",
+        "title": "保持唤醒",
+        "while_busy": "忙碌时"
+      },
+      "language": {
+        "about": "Icebow 的界面显示语言。",
+        "title": "语言"
+      },
+      "local_host": {
+        "not_running": "未运行：%{reason}",
+        "off_about": "仅客户端模式。会话在已配对的电脑上运行，本机不运行主机。",
+        "on_about": "在本机运行 Icebow 主机，以便同时处理本地文件夹。",
+        "title": "运行本地主机"
+      },
+      "spelling": {
+        "about": "在输入消息时检查。",
+        "title": "检查拼写和语法"
+      },
+      "this_computer": "此电脑",
+      "tray": {
+        "about": "显示会话状态、额度和保持唤醒开关。",
+        "macos": "在菜单栏中显示",
+        "windows": "在系统托盘中显示"
+      }
+    },
+    "group": {
+      "agents": "Agent",
+      "system": "系统",
+      "workspace": "工作区"
+    },
+    "guide": {
+      "all_set": "全部就绪",
+      "next": "下一步：%{title}",
+      "open_again": "重新打开设置",
+      "privacy_path": "隐私与安全性 › %{name}",
+      "waiting": "正在等待 macOS… 此页面会自动更新。"
+    },
+    "host_status": {
+      "host": "主机",
+      "not_running": "未运行",
+      "reconnecting": "正在重连…",
+      "running": "运行中",
+      "running_build": "运行中 · %{build}",
+      "starting": "正在启动…"
+    },
+    "instructions": {
+      "agents_md_fallback": "Icebow 文件夹中的 AGENTS.md",
+      "asking": "正在询问 %{host} 向 Agent 提供的指令…",
+      "file_multi": "附加在以上指令之后，其次为每台电脑 Icebow 文件夹中的 AGENTS.md（若存在）。",
+      "file_single": "附加在以上指令之后，其次为 %{file}（若存在）。",
+      "how_icebow_works": "Icebow 工作方式",
+      "own_words": "自定义指令",
+      "own_words_placeholder": "希望所有 Agent 都了解的内容，例如“请使用中文回复。”",
+      "summary": "在会话启动时附加到各 Agent 的指令中，共约 %{words} 词，并在已配对电脑间同步。",
+      "too_old": "%{host} 上的 Icebow 版本过旧，无法查看其 Agent 指令，请先更新。",
+      "use_icebows_words": "恢复 Icebow 默认文案",
+      "what_told": "向 Agent 提供的指令"
+    },
+    "nav": {
+      "about": "关于",
+      "agents": "Agent",
+      "appearance": "外观",
+      "computers": "电脑",
+      "connectors": "连接器",
+      "devices": "设备",
+      "general": "通用",
+      "instructions": "指令",
+      "network": "网络",
+      "permissions": "权限",
+      "plugins": "插件",
+      "projects": "项目",
+      "sessions": "会话",
+      "shortcuts": "快捷键"
+    },
+    "network": {
+      "allow_previews": {
+        "about": "允许预览本机运行的开发服务器（如 localhost:3000，端口 1024 及以上）。",
+        "title": "允许已配对电脑预览本机服务"
+      },
+      "computer_tailscale": "此电脑的 Tailscale",
+      "device_tailscale": "此设备的 Tailscale",
+      "localhost_previews": "本地服务预览",
+      "own_relay": {
+        "address_label": "中继地址",
+        "connected_ms": "已连接 · %{ms} ms",
+        "copy_command": "复制命令",
+        "copy_command_a11y": "复制中继部署命令",
+        "dns_note": "将 A/AAAA DNS 记录指向你的服务器（仅 DNS，不开启代理），开放 TCP 80/443 和 UDP 7842 端口，运行此命令后将输出的地址粘贴到上方。",
+        "domain_a11y": "中继域名",
+        "enter_first": "请先输入中继地址（https://<token>@relay.example.com）。",
+        "hide_setup": "隐藏服务器部署步骤",
+        "interrupted": "中继测试已中断。",
+        "method_a11y": "中继安装方式",
+        "method_vps": "Linux VPS",
+        "save_a11y": "保存中继地址",
+        "show_setup": "在你的服务器上部署中继",
+        "test": "测试",
+        "test_a11y": "测试中继连接",
+        "testing": "正在测试…",
+        "toggle_setup_a11y": "展开或收起自建中继部署说明",
+        "your_domain": "你的中继域名"
+      },
+      "preview_remote": {
+        "about": "在此电脑的浏览器中打开远程主机的 localhost 链接。",
+        "title": "在本地预览远程服务器"
+      },
+      "proxy": {
+        "a11y": "代理",
+        "about_custom_client": "通过自定义代理路由远程中继连接。",
+        "about_custom_host": "通过自定义代理路由中继、更新、GitHub 和 Agent 流量。",
+        "about_none": "直接连接，忽略系统和环境变量代理设置。",
+        "about_system": "跟随操作系统和环境变量的代理设置。",
+        "bypass_heading": "不使用代理的地址（可选）",
+        "bypass_label": "代理绕过列表",
+        "bypass_note": "以逗号分隔的主机、域名或 CIDR，将直接连接。回环地址始终绕过代理。",
+        "direct_connection": "直连。",
+        "edit_a11y": "编辑代理设置",
+        "enter_url": "请在下方输入代理 URL 并保存以生效。",
+        "mode_custom": "自定义",
+        "mode_none": "不使用代理",
+        "mode_system": "跟随系统",
+        "mode_title": "代理模式",
+        "no_system": "未设置系统代理。",
+        "pill_active": "已启用",
+        "pill_direct": "直连",
+        "pill_setup": "配置",
+        "routing_bypass": "%{base} · 绕过：%{bypass}",
+        "routing_through": "通过 %{url} 代理",
+        "socks_note": "SOCKS 代理适用于 HTTP 请求、下载、GitHub 和 Agent；中继连接需使用 http:// 或 https:// 代理。",
+        "title": "出站代理",
+        "url_label": "代理 URL",
+        "url_placeholder": "http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+        "using_system": "正在使用系统代理 · %{display}"
+      },
+      "reach": {
+        "group_a11y": "此电脑的连接方式",
+        "local_only": "仅限同一局域网",
+        "local_only_about": "设备离开当前网络后无法连接。",
+        "own": "通过自建中继",
+        "own_about": "使用 icebow-relay 自行部署的中继服务器。",
+        "own_editing": "粘贴 icebow-relay 输出的地址：",
+        "public": "通过公共中继",
+        "public_about": "可在任意网络下使用，条件允许时自动直连。由 iroh 团队运营的中继仅转发加密流量。",
+        "tailscale": "通过 Tailscale",
+        "ts_direct": "不使用公共中继。同一 tailnet 中的设备直接连接。",
+        "ts_embedded_approval": "不使用公共中继。请在 Tailscale 管理控制台中批准此电脑。",
+        "ts_embedded_login": "不使用公共中继。请在浏览器中完成 Tailscale 登录。",
+        "ts_embedded_running": "不使用公共中继。同一 tailnet 中的设备无需安装 Tailscale 应用即可直连。",
+        "ts_needs_install": "不使用公共中继。需要在此电脑和其他设备上安装 Tailscale。",
+        "ts_says_approval": "内置 · 等待批准",
+        "ts_says_error": "内置 · 错误",
+        "ts_says_login": "内置 · 需要登录",
+        "ts_says_starting": "内置 · 正在启动…",
+        "ts_says_stopped": "内置 · 已停止",
+        "ts_sign_in_below": "不使用公共中继。请在下方登录 Tailscale。",
+        "ts_start_below": "不使用公共中继。请启动 Tailscale 或在下方登录。"
+      },
+      "reachability": "连接方式",
+      "rex": {
+        "add_server": "添加 Rex 服务器",
+        "advanced_a11y": "展开或收起可选名称和端口字段",
+        "alerts_footnote": "点击已连接服务器上的铃铛图标，当 Rex 窗格需要批准、完成或出错时通知你的手机。",
+        "alerts_muted": "手机通知已静音",
+        "alerts_off_a11y": "已关闭 %{title} 的手机通知",
+        "alerts_on": "手机通知已开启",
+        "alerts_on_a11y": "已开启 %{title} 的手机通知",
+        "close_add_a11y": "关闭添加 Rex 服务器表单",
+        "computer": "电脑",
+        "connect_a11y": "添加并连接 Rex 服务器",
+        "connect_peer_a11y": "连接 Rex 服务器 %{name}",
+        "endpoint_via": "%{endpoint} · 经由 %{parent}",
+        "enter_host_heading": "或输入主机名 / ssh:// 端点",
+        "error": {
+          "enter_host": "请输入 Rex 的 Tailscale 主机名（例如 rex.your-tailnet.ts.net）或端点（例如 ssh://user@host）。",
+          "host_spaces": "Rex 主机名不能包含空格或控制字符。",
+          "invalid_port": "端口必须为 1 到 65535 之间的数字（默认 443）。"
+        },
+        "host_a11y": "Rex 主机名或端点",
+        "host_placeholder": "rex.your-tailnet.ts.net 或 ssh://user@host",
+        "looking_peers": "正在查找 tailnet 中的设备…",
+        "menu": {
+          "copy_cli": "复制 Agent CLI 命令",
+          "copy_mcp": "复制 MCP 服务器配置",
+          "more_a11y": "Rex 服务器 %{title} 的更多操作",
+          "remove_server": "移除服务器"
+        },
+        "name_a11y": "Rex 显示名称",
+        "name_and_port": "名称与端口",
+        "name_placeholder": "Linux 主机",
+        "no_peers": "暂未发现其他 tailnet 设备，请在下方手动输入主机名。",
+        "on_tailnet": "位于你的 tailnet（点击连接）",
+        "open_a11y": "打开 Rex 窗格检查器",
+        "peer_offline": "%{name}（离线）",
+        "port": "端口",
+        "port_a11y": "Rex HTTPS 端口",
+        "refresh_peers_a11y": "刷新 Tailscale 节点",
+        "refreshing": "正在刷新…",
+        "servers_title": "Rex 服务器",
+        "status": {
+          "could_not_connect": "无法连接到 Rex。",
+          "disconnected": "已断开",
+          "paused": "已暂停",
+          "sessions_many": "%{count} 个会话",
+          "sessions_one": "1 个会话",
+          "sessions_zero": "0 个会话",
+          "waiting_tailscale": "等待 Tailscale"
+        },
+        "subtitle": {
+          "connected": "通过内置 Tailscale 进行双向通信。",
+          "none": "尚未添加 Rex 服务器。",
+          "offline": "%{computer} 已离线 · 请重新连接以管理 Rex 服务器。",
+          "remote_connected": "通过此电脑的内置 Tailscale 进行双向通信。",
+          "remote_enable_ts": "请在 %{computer} 上启用内置 Tailscale，或添加 ssh:// Rex 服务器。",
+          "remote_waiting_ts": "正在等待 %{computer} 上的内置 Tailscale。",
+          "sign_in_ts": "请在上方登录内置 Tailscale，或添加 ssh:// Rex 服务器。",
+          "waiting_ts": "正在等待内置 Tailscale。"
+        }
+      },
+      "ts": {
+        "about": "无需安装 Tailscale 应用即可运行，并可与其他 VPN 共存。",
+        "advanced_a11y": "内置 Tailscale 高级选项",
+        "advanced_options": "高级选项",
+        "auth_key_heading": "授权密钥（可选）",
+        "auth_key_label": "授权密钥",
+        "auth_key_placeholder": "tskey-auth-...（可选，用于无界面登录）",
+        "built_in_tag": "内置",
+        "cancel_sign_in_a11y": "取消内置 Tailscale 登录",
+        "connect_options_a11y": "使用自定义选项连接内置 Tailscale",
+        "control_url_heading": "控制服务器 URL（可选，用于 Headscale）",
+        "control_url_label": "控制服务器 URL",
+        "control_url_placeholder": "https://headscale.example.com（使用 Tailscale 请留空）",
+        "copy_link": "复制链接",
+        "copy_link_a11y": "复制 Tailscale 登录链接",
+        "error_could_not_start": "无法启动内置 Tailscale。",
+        "failed_to_start": "内置 Tailscale 启动失败。",
+        "hide_options": "隐藏选项",
+        "hostname_heading": "节点主机名（可选）",
+        "hostname_label": "节点主机名",
+        "hostname_placeholder": "icebow-my-mac（可选）",
+        "needs_approval": "需要批准",
+        "not_included": "此版本未包含内置 Tailscale。",
+        "not_signed_in": "未登录 · 无需安装 Tailscale 应用即可连接。",
+        "note_embedded_approval": "你的 tailnet 需要设备审批，请在 Tailscale 管理控制台中批准此电脑。",
+        "note_embedded_error": "内置 Tailscale 错误：%{detail}",
+        "note_embedded_login": "请在浏览器中完成 Tailscale 登录，无需安装 Tailscale 应用即可连接此电脑。",
+        "note_embedded_running": "内置 Tailscale 已在 %{endpoint} 运行。同一 tailnet 上的已配对设备无需安装 Tailscale 应用即可直连。",
+        "note_not_found": "未在此电脑上检测到 Tailscale。安装并登录 Tailscale 后即可在外出时连接此电脑。",
+        "note_system_running": "Tailscale 已在 %{endpoint} 运行。同一 tailnet 上的已配对设备无需中继即可直连。",
+        "note_system_stopped": "此电脑已安装 Tailscale，但尚未运行。启动 Tailscale 后，外出设备即可连接。",
+        "open_sign_in": "打开登录页",
+        "open_sign_in_a11y": "打开 Tailscale 登录页面",
+        "pill_stopping": "正在停止…",
+        "preparing_link": "正在准备登录链接…",
+        "retry_a11y": "重试内置 Tailscale 登录",
+        "sign_in_a11y": "登录内置 Tailscale",
+        "sign_out_a11y": "退出内置 Tailscale 登录",
+        "signing_out": "正在退出登录…",
+        "starting": "正在启动内置 Tailscale…",
+        "stopped_dot": "已停止。",
+        "stopping": "正在停止内置 Tailscale…",
+        "title": "内置 Tailscale",
+        "use_built_in": "使用内置版",
+        "use_built_in_a11y": "使用内置 Tailscale",
+        "use_system_app": "使用系统应用",
+        "use_system_app_a11y": "切换回系统 Tailscale 应用",
+        "using_system": "已关闭 · 正在使用系统 Tailscale 应用。",
+        "waiting_approval": "正在等待 tailnet 管理员批准。",
+        "waiting_browser": "正在等待浏览器登录…"
+      }
+    },
+    "paired": {
+      "add_computer": "添加电脑…",
+      "add_help_code": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入其显示的配对码，若跨网络则粘贴长配对码。",
+      "add_help_own": "在另一台电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。在此输入配对码，若跨网络则粘贴长配对码。配对后两台电脑可互相查看会话。",
+      "add_help_scan": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入或扫描其配对码。此%{device}需处于同一 Wi‑Fi 下。",
+      "any_enabled": "任意已启用模型",
+      "ask_me_first": "先询问我",
+      "away": "离线",
+      "copied_long_code": "已复制。请粘贴到另一台电脑的 Icebow 中，5 分钟内单次有效。",
+      "defaults_only": "仅限我的默认设置",
+      "devices_group": "手机与其他设备",
+      "here_now": "在线",
+      "host_running": "Icebow 主机正在运行",
+      "model_choice": {
+        "about": "当 Agent 请求非默认模型或思考强度时，暂停并请求批准。",
+        "title": "Agent 模型选择"
+      },
+      "paired_with_device": "与此设备配对的电脑",
+      "phones_and_devices": "手机与其他设备",
+      "sees_this_computer": "可访问此电脑",
+      "team_live": {
+        "about": "单个团队可同时运行的最大活跃会话数。",
+        "title": "团队同时运行会话数"
+      },
+      "team_wakes": {
+        "about": "在你的两次输入之间允许的自动协作板唤醒与进度回报次数。",
+        "title": "团队自动唤醒次数"
+      },
+      "unasked_other": "此电脑上的 Agent 无需提前询问即可委派其执行任务。",
+      "unasked_own": "此电脑上的 Agent 无需提前询问即可在此启动和发送会话。"
+    },
+    "permissions": {
+      "allow": "允许…",
+      "apply": "适用于 %{host} 上的所有 Agent。",
+      "apply_macos": "适用于 %{host} 上的所有 Agent。macOS 将它们统一显示为“%{program}”。",
+      "asking": "正在向 %{host} 查询系统权限…",
+      "elsewhere_note": "这些权限需在 %{host} 的屏幕上授予。",
+      "macos_calls": "macOS 中称为“%{name}”",
+      "macos_hint": "你随时可以在“系统设置 › 隐私与安全性”中关闭这些权限。",
+      "nothing": "%{host} 无需额外授权。",
+      "set_up": "设置…",
+      "title": "允许 Agent 执行的操作"
+    },
+    "plugins": {
+      "add": {
+        "connector_label": "连接器",
+        "folder_note": "本地文件夹仅保留在此电脑上；GitHub 和 URL 插件会在各电脑间同步。",
+        "folder_or_url": "文件夹或 URL",
+        "folder_placeholder": "/path/to/plugin、github:owner/repo 或 https://.../release.json",
+        "mcp_command_a11y": "MCP 服务器命令",
+        "mcp_http_note_connectors": "通过 Streamable HTTP 连接并同步到你的其他电脑。关联的连接器凭据保留在每台电脑的 Keychain 中。",
+        "mcp_http_note_no_connectors": "通过 Streamable HTTP 连接并同步到你的其他电脑。在“设置 → 连接器”中添加账号即可认证私有服务器。",
+        "mcp_name_a11y": "MCP 插件名称",
+        "mcp_stdio_note": "在本地运行并同步到你的其他电脑。密钥保留在每台电脑的 Keychain 中。",
+        "mcp_transport_a11y": "MCP 传输方式",
+        "mcp_url_a11y": "远程 MCP 服务器 URL",
+        "name_linear_placeholder": "名称（例如 Linear）",
+        "name_sentry_placeholder": "名称（例如 Sentry）",
+        "remote_note": "在已配对电脑上添加 MCP 服务器、文件夹和密钥，它们会自动同步到你的其他电脑。",
+        "secret_env_a11y": "可选密钥环境变量",
+        "secret_env_placeholder": "密钥 ENV 变量名",
+        "select_folder_title": "选择插件文件夹",
+        "source_a11y": "添加插件来源",
+        "title": "添加已有插件",
+        "transport_command": "命令",
+        "transport_url": "远程 URL"
+      },
+      "asking": "正在向你的电脑查询插件…",
+      "available": "可用插件",
+      "badge": {
+        "bundled_available": "内置 v%{version} 可用",
+        "connected": "已连接 %{name}",
+        "needs": "需要 %{name}",
+        "needs_secret": "需要密钥",
+        "schedule_many": "%{count} 个定时任务",
+        "schedule_one": "%{count} 个定时任务",
+        "secret_set": "已设置密钥",
+        "skill_many": "%{count} 项技能",
+        "skill_one": "%{count} 项技能",
+        "stage": "Stage：%{name}",
+        "syncing": "正在同步 %{name}",
+        "tool_many": "%{count} 个工具",
+        "tool_one": "%{count} 个工具",
+        "update_version": "更新 v%{version}",
+        "uses_connector": "使用 %{name} 连接器"
+      },
+      "check_updates": "检查更新",
+      "connect_name": "连接 %{name}",
+      "connector": {
+        "connected_as": "已连接为 %{who}",
+        "needs_reconnect": "需要重新连接",
+        "none": "无连接器",
+        "none_about": "公开服务器或无需认证",
+        "not_connected": "未连接",
+        "row_title": "%{name} 连接器",
+        "syncing": "正在从另一台电脑同步"
+      },
+      "creator": {
+        "about": "描述你想要的功能，Agent 会为你编写、测试，并在安装前征求确认。",
+        "new_chat": "新建插件对话",
+        "title": "使用 Agent 创建插件"
+      },
+      "details": "详情",
+      "dock": {
+        "pin": "固定到 Dock：%{label}",
+        "pinned": "已固定到 Dock：%{label}"
+      },
+      "empty": "尚未安装任何插件。",
+      "enable_a11y": "启用 %{name}",
+      "enable_on_a11y": "在 %{host} 上启用 %{name}",
+      "fleet": {
+        "disabled": "已禁用",
+        "hash_mismatch": "哈希不匹配 — 请检查更新",
+        "hosts_more": "%{first} 等 %{count} 台电脑",
+        "hosts_two": "%{a} 和 %{b}",
+        "id_conflict": "存在同 ID 的不同本地插件",
+        "installed": "已安装",
+        "issue_on": "%{hosts} 上存在问题",
+        "local_conflict_on": "%{hosts} 上存在本地冲突",
+        "off_here": "此电脑上已关闭",
+        "on_locally": "%{base} · 本地已开启",
+        "platforms_only": "仅支持 %{platforms}",
+        "requires_newer": "需要更新版本的 Icebow",
+        "sync_failed": "同步失败",
+        "sync_failed_detail": "同步失败：%{message}",
+        "syncing": "正在同步…",
+        "syncing_secret": "正在同步密钥…",
+        "syncing_secret_to": "正在将密钥同步至 %{hosts}…",
+        "syncing_to": "正在同步至 %{hosts}…",
+        "unsupported_os": "不支持当前操作系统",
+        "waiting_hosts": "正在等待 %{hosts}",
+        "waiting_source": "正在等待来源电脑…",
+        "waiting_sync": "等待同步…"
+      },
+      "install_path_a11y": "插件文件夹路径或远程 URL",
+      "installed": "已安装插件",
+      "open_stage": "打开 Stage",
+      "open_stage_named": "打开 Stage：%{name}",
+      "reconnect_name": "重新连接 %{name}",
+      "reload": "重新加载",
+      "reload_plugin": "重新加载插件",
+      "requires_newer_app": "需要更新版本的 Icebow 应用。",
+      "schedule": {
+        "every_computer": "每台电脑",
+        "run_on": "定时任务运行于",
+        "run_on_about": "定时触发器仅在一台电脑上运行，避免重复触发。",
+        "scheduled": "已排程",
+        "summary": "定时任务 `%{id}` · %{cadence} · %{status}",
+        "warn_disabled": "由于此插件在 %{host} 上已关闭，定时任务不会在任何电脑上运行。",
+        "warn_unpaired": "由于指定的电脑已取消配对，定时任务不会在任何电脑上运行。请选择其他电脑。",
+        "warn_unsupported": "由于 %{host} 不支持此插件，定时任务不会在任何电脑上运行。"
+      },
+      "scorecard": {
+        "breaker_open": "连续发生 5 次错误后已停止。重新加载插件即可重试。",
+        "disabled": "已禁用 · 未运行",
+        "idle_stats": "空闲 · 成功 %{ok} · 错误 %{err} · p50 %{p50}ms / p95 %{p95}ms · 重启 %{restarts} 次",
+        "idle_zero": "空闲 · 首次使用时启动",
+        "running_stats": "运行中 · 成功 %{ok} · 错误 %{err} · p50 %{p50}ms / p95 %{p95}ms · 重启 %{restarts} 次",
+        "running_zero": "运行中（0 次调用）"
+      },
+      "secret": {
+        "done_editing_a11y": "完成编辑 %{name}",
+        "edit_a11y": "编辑 %{name}",
+        "not_set": "未设置",
+        "placeholder_saved": "粘贴新的密钥值…",
+        "placeholder_unset": "粘贴密钥值…",
+        "set": "已设置",
+        "set_a11y": "设置 %{name}",
+        "set_on": "已在 %{host} 上设置",
+        "set_on_screen": "请在 %{host} 的屏幕上设置",
+        "set_remote": "已设置 · 在已配对电脑上管理",
+        "title": "密钥",
+        "unset_remote": "未设置 · 请在已配对电脑上添加（将自动同步）"
+      },
+      "share_computers": "共享到其他电脑",
+      "share_note": "将其转为同步副本；之后对原文件夹的修改不会自动同步。",
+      "source": {
+        "built_in": "内置 · 跨电脑同步",
+        "custom": "自定义",
+        "custom_only_on": "自定义 · 仅位于 %{host}",
+        "custom_synced": "自定义 · 跨电脑同步",
+        "github": "GitHub · 跨电脑同步",
+        "github_path": "GitHub · %{path} · 跨电脑同步",
+        "local_dir": "本地文件夹（不同步）",
+        "local_dir_path": "%{host} 上的本地文件夹 · %{path}",
+        "mcp": "MCP 服务器 · 跨电脑同步",
+        "remote_url": "远程 URL · 跨电脑同步",
+        "url_path": "URL · %{path} · 跨电脑同步"
+      },
+      "starter": {
+        "deploy": "部署 Stage 画布",
+        "linear": "@linear: 议题查询",
+        "morning_ci": "每日早间 CI 定时任务",
+        "release_notes": "/release-notes"
+      },
+      "state": {
+        "stopped_errors": "出错后已停止"
+      },
+      "sync": {
+        "hash_mismatch": "同步的插件哈希不匹配。",
+        "requires_newer": "需要更新版本的 Icebow。"
+      },
+      "tier": {
+        "declarative": "无代码",
+        "mcp": "MCP 服务器",
+        "subprocess": "运行程序",
+        "unknown": "插件"
+      },
+      "too_old": "已连接电脑上的 Icebow 版本过旧，不支持插件功能，请先更新。",
+      "update": {
+        "available_heading": "有可用更新 · v%{current} → v%{next}",
+        "download_manual": "请从 %{url} 手动下载",
+        "modified_heading": "本地已修改 · 内置 v%{version} 可用",
+        "no_new_permissions": "未请求新权限。",
+        "permission_notice": "权限提示：%{warning}",
+        "preparing_review": "正在准备审查",
+        "review": "审查更新",
+        "review_reset": "审查重置",
+        "staged_many": "已暂存 v%{version}（%{count} 个文件）",
+        "staged_one": "已暂存 v%{version}（1 个文件）",
+        "update_to": "更新至 v%{version}",
+        "updating": "正在更新"
+      }
+    },
+    "projects": {
+      "checking_work": "正在检查本地更改…",
+      "delete_local_copy": "删除本地副本",
+      "folders": "文件夹",
+      "github_shown": "显示拉取请求、议题和检查状态",
+      "managed_repos": "托管仓库",
+      "pair_first": "请先配对电脑以管理其项目。",
+      "stop_active_first": "请先停止运行中的会话。"
+    },
+    "search_empty": "设置中未找到匹配项。",
+    "sessions": {
+      "archived_empty": "暂无已归档会话。你可以在已完成会话的菜单中将其归档，以保持侧边栏整洁。",
+      "archived_title": "已归档会话",
+      "bring_back": "恢复",
+      "import": "导入",
+      "import_automatic_group": "自动",
+      "import_done_many": "已导入 %{count} 个会话。该时间范围内没有其他未导入会话。",
+      "import_done_one": "已导入 1 个会话。该时间范围内没有其他未导入会话。",
+      "import_earlier_group": "更早的会话",
+      "import_folder_a11y": "导入 %{folder}",
+      "import_folder_meta": "%{by} · 最近活动 %{ago}",
+      "import_folders_group": "文件夹",
+      "import_found": "在 %{folders} 个文件夹中找到 %{sessions} 个来自 Claude Code 和 Codex 的会话。Icebow 会复制这些会话，你可以在这里使用同一 Agent 继续处理。",
+      "import_keep_about": "在 Icebow 之外发起的会话在空闲后会自动导入。",
+      "import_keep_title": "持续导入新会话",
+      "import_looking": "正在查找来自 Claude Code 和 Codex 的会话…",
+      "import_many": "导入 %{count} 个会话",
+      "import_none": "该时间范围内没有来自 Claude Code 或 Codex 的未导入会话。",
+      "import_none_selected": "未选择任何会话。",
+      "import_one": "导入 1 个会话",
+      "import_pair_first": "请先配对电脑，再从 Claude Code 和 Codex 导入会话。",
+      "import_range": {
+        "30d": "最近 30 天",
+        "7d": "最近 7 天",
+        "90d": "最近 90 天",
+        "all": "全部"
+      },
+      "import_time_range": "时间范围",
+      "importing": "正在导入…",
+      "importing_progress": "正在导入 %{done} / %{total}…",
+      "importing_starting": "正在开始导入…"
+    },
+    "shortcuts": {
+      "arrival_guard": {
+        "about": "新审批卡片出现后等待 300 毫秒再接受确认快捷键。",
+        "title": "到达误触保护"
+      },
+      "badges": {
+        "about": "使用快捷键或预设后，自动在卡片按钮上显示键帽提示。",
+        "title": "卡片按钮键帽"
+      },
+      "behavior": "行为",
+      "bind": "绑定",
+      "couch": {
+        "about": "审批卡片出现时自动取消空输入框的焦点，使单键快捷键立即生效。",
+        "title": "沙发 / 遥控器模式"
+      },
+      "custom": "自定义",
+      "filter_empty": "没有匹配的快捷键。",
+      "filter_placeholder": "筛选操作、卡片或按键…",
+      "preset": "预设",
+      "profile": "配置方案",
+      "reset_about": "将此方案中的所有操作恢复为默认快捷键。",
+      "reset_all": "全部重置",
+      "reset_title": "重置快捷键",
+      "tip": "提示：在 Icebow 任意位置右键点击卡片按钮或工具栏按钮，可直接绑定或修改其快捷键。"
+    },
+    "title": "设置",
+    "welcome": {
+      "agents": {
+        "about": "Icebow 会优先使用你在 %{host} 上全局安装的 Agent，也可一键安装托管副本。按终端中的方式登录即可，随时可在“设置”中调整安装来源。",
+        "install_claude_continue": "安装 Claude Code 并继续",
+        "start_with_it": "用它开始新会话",
+        "title": "你的 Agent",
+        "using_own": "正在使用本地安装：%{path}"
+      },
+      "history": {
+        "bring_in": "导入",
+        "bring_many": "导入 %{count} 个会话",
+        "bring_one": "导入 1 个会话",
+        "bringing_progress": "正在导入 %{done} / %{total}…",
+        "looking": "正在查找你在 Claude Code 和 Codex 中的会话…",
+        "none": "该时间范围内没有来自 Claude Code 或 Codex 的会话。之后新建的会话仍可自动导入。",
+        "title": "从上次离开的地方继续"
+      },
+      "permissions": {
+        "about": "以下均为可选项：Agent 现在即可编写代码和运行命令。如果先跳过，Agent 首次需要某项权限时会在本机或手机上向你请求。",
+        "title": "允许 Agent 使用此电脑"
+      },
+      "phone": {
+        "about": "在手机上打开 Icebow 并与此电脑配对：随时随地查看会话，并在需要你处理时收到提醒。",
+        "title": "随身携带"
+      },
+      "role": {
+        "about": "你可以随时在“设置 › 通用”中更改。",
+        "here": "在此电脑上",
+        "here_about": "Agent 在本机运行。你的手机和其他电脑可以远程查看并操控它们。",
+        "there": "在另一台电脑上",
+        "there_about": "此电脑仅作为客户端连接过去，就像手机一样，本机不运行 Agent。",
+        "title": "你的 Agent 将在哪里运行？"
+      },
+      "skip_for_now": "暂时跳过",
+      "step_of": "第 %{step} / %{total} 步"
+    },
+    "workspace": {
+      "this_computer": "此电脑",
+      "your_host": "你的主机"
+    }
+  },
+  "tray": {
+    "keep_awake": "保持唤醒：%{mode}",
+    "new_session": "新建会话…",
+    "open_icebow": "打开 Icebow",
+    "quit_icebow": "退出 Icebow",
+    "settings": "设置…",
+    "status": {
+      "checks_failed": "检查失败",
+      "needs_approval": "需要批准",
+      "pr_needs_you": "PR 需要处理",
+      "pr_ready": "PR 已就绪",
+      "ready": "就绪",
+      "running_count": "%{count} 项运行中",
+      "stopped": "已停止",
+      "waiting_and_running": "%{waiting} 项等待，%{running} 项运行中",
+      "watch_ci": "关注 CI？"
+    },
+    "untitled_session": "未命名会话"
+  },
+  "widgets": {
+    "quota": {
+      "title": "额度"
+    }
+  }
+}

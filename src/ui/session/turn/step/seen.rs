@@ -6,6 +6,7 @@ use nsh_base::{ButtonElement, HoverCardEvent, hover_card, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use crate::{
+    i18n::{tr, tr_args},
     timeline::Viewed,
     ui::{
         button::{NavFocusable, focus_ring},
@@ -73,7 +74,7 @@ pub(super) fn thumbnail_button(
         .rounded(|| tokens::corner(Corner::Small))
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
+        .accessibility_label(move || Some(tr_args("sessions.turn.look_at", &[("name", &name())])))
         .on_press(look)
         .nav_focus_in_scope(10, 23, false, move || {
             look();
@@ -157,7 +158,7 @@ fn card(
                 .rounded(|| tokens::corner(Corner::Medium))
                 .overflow_hidden()
                 .bg(|| theme().muted)
-                .accessibility_label("Open in the stage")
+                .accessibility_label(|| Some(tr("sessions.turn.step.open_in_stage")))
                 .on_press(move || on_look(untracked(address)))
                 .child(
                     image(move || ImageSrc::from(address())).w_full().h(px(CARD_HIGH)).object_fit(ResizeMode::Contain),

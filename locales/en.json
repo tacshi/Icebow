@@ -1,0 +1,1588 @@
+{
+  "common": {
+    "add": "Add",
+    "auto": "Auto",
+    "browse": "Browse…",
+    "browse_ellipsis": "Browse…",
+    "cancel": "Cancel",
+    "checking": "Checking…",
+    "choose": "Choose",
+    "clear": "Clear",
+    "close": "Close",
+    "connect": "Connect",
+    "connected": "Connected",
+    "connecting": "Connecting…",
+    "continue": "Continue",
+    "copied": "Copied",
+    "copy": "Copy",
+    "default": "Default",
+    "disconnect": "Disconnect",
+    "done": "Done",
+    "edit": "Edit",
+    "edit_ellipsis": "Edit…",
+    "error": "Error",
+    "hide": "Hide",
+    "host_did_not_hear": "The host did not hear that.",
+    "ignore": "Ignore",
+    "install": "Install",
+    "manage": "Manage",
+    "name": "Name",
+    "off": "Off",
+    "offline": "Offline",
+    "open": "Open",
+    "pause": "Pause",
+    "preview": "Preview",
+    "reconnect": "Reconnect",
+    "refresh": "Refresh",
+    "remove": "Remove",
+    "remove_ellipsis": "Remove…",
+    "required": "Required",
+    "reset": "Reset",
+    "resume": "Resume",
+    "retry": "Retry",
+    "running": "Running",
+    "save": "Save",
+    "saved": "Saved",
+    "saving": "Saving…",
+    "search": "Search",
+    "select": "Select",
+    "show": "Show",
+    "show_folder": "Show folder",
+    "sign_in": "Sign in",
+    "sign_out": "Sign out",
+    "size_of": "%{done} of %{total}",
+    "skip": "Skip",
+    "starting": "Starting…",
+    "stopped": "Stopped",
+    "try_again": "Try again",
+    "update": "Update"
+  },
+  "composer": {
+    "attach": "Attach",
+    "dictation": {
+      "sending": "Sending dictated prompt…"
+    },
+    "placeholder": {
+      "more": "Say more. Type @ to mention or / for commands",
+      "more_short": "Say more…",
+      "new": "Say what you want. Type @ to mention or / for commands",
+      "new_short": "Say what you want…",
+      "plan": "Describe how to revise the plan…",
+      "plan_short": "Say what to change in the plan…",
+      "quote": "Ask about this…",
+      "quote_plan": "Say what to change about this…",
+      "working": "Add instructions while the agent works…",
+      "working_short": "Say what to do next…"
+    },
+    "session_folders": "Session folders…"
+  },
+  "device": {
+    "computer": "computer",
+    "phone": "phone",
+    "tablet": "tablet"
+  },
+  "dock": {
+    "keep_awake": "Keep Awake",
+    "new_session": "New Session"
+  },
+  "github": {
+    "all_projects": "All projects",
+    "kind": {
+      "issues": "Issues",
+      "pull_requests": "Pull requests"
+    },
+    "state": {
+      "open": "Open"
+    }
+  },
+  "language": {
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "system": "System",
+    "system_about": "Follows your device language.",
+    "zh_hans": "Chinese (Simplified)",
+    "zh_hant": "Chinese (Traditional)"
+  },
+  "palette": {
+    "cmd": {
+      "bg": {
+        "title": "Open Background Tasks"
+      },
+      "changes": {
+        "title": "Open Changes"
+      },
+      "diag": {
+        "sub": "Inspect host.log and copy debug info",
+        "title": "Open Diagnostics & Live Logs"
+      },
+      "files": {
+        "title": "Open Handed Files"
+      },
+      "github": {
+        "sub": "Browse pull requests and issues",
+        "title": "Open GitHub"
+      },
+      "glance": {
+        "sub": "Overview of active and waiting sessions",
+        "title": "Toggle Glance"
+      },
+      "mute": {
+        "sub": "Silence notifications and badge for this session",
+        "title": "Mute session"
+      },
+      "new": {
+        "sub": "Start a fresh session in the Line",
+        "title": "New session"
+      },
+      "new_tab": {
+        "sub": "Open a new terminal tab or Rex window",
+        "title": "New Terminal Tab"
+      },
+      "pin": {
+        "sub": "Keep this session above Working",
+        "title": "Pin session"
+      },
+      "pr": {
+        "title": "Open Pull Request"
+      },
+      "preview": {
+        "sub": "Preview a local dev server in Right Stage",
+        "title": "Open Dev Preview"
+      },
+      "rex": {
+        "sub": "Inspect Rex panes and reply to blocked prompts",
+        "title": "Open Rex"
+      },
+      "settings": {
+        "sub": "Configure hosts, agents, and appearance",
+        "title": "Open Settings"
+      },
+      "shortcuts": {
+        "sub": "Define custom keys for buttons, cards, and TV remotes",
+        "title": "Customize Shortcuts"
+      },
+      "split": {
+        "sub": "Split the focused terminal or Rex pane side by side",
+        "title": "Split Terminal Right"
+      },
+      "split_down": {
+        "sub": "Split the focused terminal or Rex pane top to bottom",
+        "title": "Split Terminal Down"
+      },
+      "term": {
+        "sub": "Show or hide the terminal surface",
+        "title": "Toggle Terminal"
+      },
+      "theme_dark": {
+        "sub": "Switch to dark appearance",
+        "title": "Appearance: Dark"
+      },
+      "theme_light": {
+        "sub": "Switch to light appearance",
+        "title": "Appearance: Light"
+      },
+      "theme_system": {
+        "sub": "Match system light or dark appearance",
+        "sub_macos": "Match macOS light or dark appearance",
+        "title": "Appearance: System"
+      },
+      "unmute": {
+        "sub": "Resume notifications for this session",
+        "title": "Unmute session"
+      },
+      "unpin": {
+        "sub": "Remove this session from Pinned",
+        "title": "Unpin session"
+      },
+      "zoom": {
+        "sub": "Toggle full-tab zoom on the focused split pane",
+        "title": "Zoom / Restore Terminal Pane"
+      }
+    },
+    "footer": {
+      "hints": "↑↓ Navigate · ↩ Open · Tab Scope · Esc Close"
+    },
+    "placeholder": {
+      "all": "Search sessions or repos…",
+      "all_rex": "Search sessions, repos, or Rex…",
+      "commands": "Search commands…",
+      "repos": "Search repos…"
+    },
+    "scope": {
+      "all": "All",
+      "commands": "Commands",
+      "repos": "Repos"
+    }
+  },
+  "results": {
+    "attached": "Attached",
+    "background": "Background",
+    "canvas": "Canvas",
+    "checks": "Checks",
+    "dev_server": "Dev server",
+    "handed": "Handed",
+    "issue": "Issue",
+    "pr_auto_wake": "PR auto-wake",
+    "pull_request": "Pull request"
+  },
+  "sessions": {
+    "act": {
+      "archive": "Archive",
+      "beside_short": "Beside",
+      "copy_id": "Copy ID",
+      "mute": "Mute",
+      "open_beside": "Open beside",
+      "pin": "Pin",
+      "settle": "Settle",
+      "unmute": "Unmute",
+      "unpin": "Unpin"
+    },
+    "asks": {
+      "errand": {
+        "default_agent": "Default agent",
+        "hide_options_a11y": "%{spec}, hide provider and model options",
+        "model": "Model",
+        "provider": "Provider",
+        "quota_short": "quota",
+        "requested_override": "Requested by agent (overrides default %{default})",
+        "set_option_a11y": "Set %{option} to %{choice}",
+        "start": "Start",
+        "start_with": "Start with %{target}",
+        "swap_options_a11y": "%{spec}, swap provider or model",
+        "swapped_from": "Swapped from %{orig}",
+        "tap_to_swap": "Tap provider or model above to swap before starting",
+        "use_model_a11y": "Use model %{name}",
+        "use_provider_a11y": "Use provider %{name}"
+      },
+      "header_pick_any": "%{header} · pick any",
+      "hide_detail_a11y": "Hide %{title}",
+      "next_question": "Next question",
+      "ok_answer": "OK Answer",
+      "ok_next": "OK Next",
+      "ok_pick": "OK Pick",
+      "ok_unpick": "OK Unpick",
+      "option_picked_a11y": "%{name}, picked",
+      "own_answer_a11y": "Your own answer to %{about}",
+      "pick_any": "Pick any",
+      "prev_question": "Previous question",
+      "show_detail_a11y": "Show %{title}",
+      "skip_question_a11y": "Skip this question",
+      "write_own_answer": "Or write your own answer",
+      "your_answer": "Your answer"
+    },
+    "empty": {
+      "all_caught_up": "All caught up",
+      "no_sessions": "No sessions yet"
+    },
+    "error": {
+      "copied_details_a11y": "Copied error details",
+      "copy_details_a11y": "Copy error details",
+      "details": "Details",
+      "hide_details": "Hide details",
+      "hide_technical_a11y": "Hide technical details",
+      "raw_error": "Raw error",
+      "retrying": "Retrying",
+      "show_technical_a11y": "Show technical details"
+    },
+    "group": {
+      "done": "Done",
+      "found": "Found",
+      "needs_you": "Needs you",
+      "pinned": "Pinned",
+      "settled": "Settled",
+      "working": "Working"
+    },
+    "link": {
+      "and_others": "%{first} and %{count} others",
+      "connecting": "Connecting…",
+      "connecting_to": "Connecting to %{names}…",
+      "disconnected": "Disconnected",
+      "not_paired": "Not paired",
+      "offline": "Offline",
+      "peers_offline": "%{names} offline"
+    },
+    "new_rex_session": "New Rex session",
+    "new_session": "New session",
+    "plan": {
+      "default_name": "The plan",
+      "read_whole": "Read the whole plan",
+      "read_whole_a11y": "Read the whole plan: %{name}"
+    },
+    "rex": {
+      "active": "Active",
+      "active_count": "Active (%{count})"
+    },
+    "search": {
+      "no_rex": "No Rex session matches",
+      "no_session": "No session matches",
+      "rex": "Search Rex",
+      "rex_sessions": "Search Rex sessions",
+      "sessions": "Search sessions"
+    },
+    "status": {
+      "in_background": "In the background",
+      "quiet": "Quiet",
+      "quiet_elapsed": "Quiet %{elapsed}",
+      "retrying": "Retrying",
+      "waiting_count": "%{count} waiting",
+      "waits_for": "Waits for %{name}",
+      "working_count": "%{count} working"
+    },
+    "title": "Sessions",
+    "turn": {
+      "act": {
+        "edit_about": "Change it and send. It takes the place of this message and all after it.",
+        "fork_from_here": "Fork from here",
+        "fork_reply_about": "A new session goes on from here. This one stays as it is.",
+        "fork_said_about": "A new session goes on from just before this. This one stays as it is.",
+        "quote_in_main": "Quote in Main",
+        "quote_in_main_a11y": "Quote reply in Main composer",
+        "quoted": "Quoted",
+        "rewind_about": "Takes this message, and all that came after it, out of the conversation.",
+        "rewind_to_here": "Rewind to here"
+      },
+      "canvas": {
+        "interactive": "Interactive canvas",
+        "open_a11y": "Open canvas %{title}",
+        "rev": "Canvas · rev %{rev}"
+      },
+      "compaction": {
+        "compacted": "Compacted",
+        "fresh_handoff": "Fresh handoff",
+        "hide_summary_a11y": "%{label}, hide summary",
+        "manual": "Manual",
+        "recover_handoff": "Compact via fresh handoff",
+        "show_summary_a11y": "%{label}, show summary",
+        "summary_title": "Compaction summary"
+      },
+      "error": {
+        "request_failed": "Agent request failed"
+      },
+      "history": {
+        "show_earlier_chunk": "Show %{chunk} earlier items (%{hidden} older)",
+        "show_earlier_many": "Show %{count} earlier items",
+        "show_earlier_one": "Show 1 earlier item"
+      },
+      "look_at": "Look at %{name}",
+      "notice": {
+        "auto_woke": "Auto-woke",
+        "computer_offline": "Computer is offline",
+        "computer_offline_named": "%{computer} is offline",
+        "hide_prompt": "Hide prompt",
+        "hide_prompt_a11y": "Hide prompt sent to the agent",
+        "needs_you": "Needs you",
+        "packing_context": "Packing context · %{computer}…",
+        "prompt": "Prompt",
+        "read_only": "Read-only",
+        "sending": "Sending",
+        "sending_ellipsis": "Sending…",
+        "show_prompt_a11y": "Show prompt sent to the agent",
+        "still_reaching": "Still reaching %{computer}…",
+        "still_sending": "Still sending…",
+        "viewing": "Viewing"
+      },
+      "pictures": "Pictures",
+      "prose": {
+        "quote": "Quote",
+        "quote_a11y": "Quote this and say something about it",
+        "quote_it": "Quote it",
+        "reply_a11y": "What you say about the quoted words",
+        "reply_placeholder": "Say something about it",
+        "run": "Run"
+      },
+      "said": {
+        "from_agent": "From the agent of %{from}",
+        "loading_named": "Loading %{name}",
+        "loading_picture": "Loading picture",
+        "look_picture": "Look at picture",
+        "quoted_picture": "Look at the quoted picture",
+        "quoted_picture_named": "Look at the quoted picture %{name}",
+        "session": "Session",
+        "session_on": "Session · %{on}",
+        "uploading_named": "Uploading %{name}",
+        "uploading_picture": "Uploading picture"
+      },
+      "step": {
+        "exited_code": "Exited with code %{code}",
+        "expired": "Expired",
+        "hide_changes": "Hide changes",
+        "no_copy_kept": "no copy kept",
+        "no_output": "No output",
+        "open_in_stage": "Open in the stage",
+        "output_truncated": "Output truncated",
+        "running": "Running…",
+        "show_changes": "Show changes"
+      },
+      "subagents": {
+        "brief": "BRIEF",
+        "copy_result": "Copy result",
+        "done_count": "%{count} done",
+        "failed": "Failed",
+        "failed_done": "%{failed} failed · %{done} done",
+        "hide_a11y": "%{heading}, %{summary}. Hide subagents",
+        "many": "Subagents",
+        "one": "Subagent",
+        "result": "RESULT",
+        "row_hide_a11y": "%{role}, %{state}. Hide brief and result",
+        "row_show_a11y": "%{role}, %{state}. Show brief and result",
+        "running_count": "%{count} running",
+        "running_done": "%{running} running · %{done} done",
+        "show_a11y": "%{heading}, %{summary}. Show subagents",
+        "truncated": "Truncated"
+      },
+      "table": "Table",
+      "todos": {
+        "hide_a11y": "To-dos, %{done} of %{all} done. Hide the to-dos",
+        "show_a11y": "To-dos, %{done} of %{all} done. Show the to-dos",
+        "tally": "%{done} of %{all}",
+        "title": "To-dos"
+      },
+      "work": {
+        "failed_count": "%{count} failed",
+        "hide_details_a11y": "%{subject}. Hide details",
+        "hide_steps_a11y": "%{summary}. Hide the steps",
+        "show_details_a11y": "%{subject}. Show details",
+        "show_steps_a11y": "%{summary}. Show the steps",
+        "steps_many": "%{head} · %{steps} steps",
+        "steps_one": "%{head} · 1 step",
+        "stopped_after": "Stopped after %{took}",
+        "worked": "Worked",
+        "worked_for": "Worked for %{took}",
+        "working": "Working",
+        "working_ellipsis": "Working…"
+      }
+    },
+    "updates": {
+      "checking": "Checking for updates",
+      "installing": "Installing %{name}",
+      "updating": "Updating %{name}"
+    }
+  },
+  "settings": {
+    "about": {
+      "copy_debug_info": "Copy debug info",
+      "copy_logs": "Copy logs",
+      "diagnostics": "Diagnostics",
+      "files": "Files",
+      "host": "Host",
+      "host_none": "This device has no host yet.",
+      "host_running": "%{name}: Icebow’s host %{build} on %{system}.",
+      "host_starting": "Starting Icebow’s host…",
+      "host_unheard": "Not heard from just now.",
+      "live_host_log": "Live host log",
+      "log_paused": "Paused (host.log)",
+      "log_refreshing": "Auto-refreshing every 2s (host.log)",
+      "no_log": "No host log output yet.",
+      "open_file": "Open file",
+      "status": "Status",
+      "this_device": "This device",
+      "version": "Version %{version}."
+    },
+    "agents": {
+      "account": {
+        "sign_in_about": "Its own sign-in runs in Icebow’s terminal, so you can finish it from a phone.",
+        "switch_about": "Signing in again can switch its account. It runs in Icebow’s terminal.",
+        "title": "Account"
+      },
+      "another_agent": "Another agent",
+      "another_agent_about": "Any agent that speaks the Agent Client Protocol, started by a command you give.",
+      "asking_choices": "Asking %{agent} what it lets you choose…",
+      "auto_fleet_about": "Automatic routing picks the healthiest, least-loaded agent across paired computers.",
+      "auto_host_about": "Automatic routing on %{host} picks the healthiest, least-loaded agent with headroom (currently %{name}).",
+      "auto_host_readonly": "Automatic routing on %{host} currently starts with it, adjusting for quota and active load.",
+      "check_again": "Check again",
+      "checked_ago": "Checked %{ago}",
+      "checked_not_yet": "Checked not yet",
+      "chosen_on_host_screen": "This is chosen on the screen of %{host}.",
+      "command_label": "Agent command",
+      "compact": {
+        "200k": "200K tokens",
+        "200k_about": "Summarizes most often. Long tasks may lose detail and pause more.",
+        "300k": "300K tokens",
+        "300k_about": "Can use less quota. Summarizes more often.",
+        "500k": "500K tokens",
+        "500k_about": "Limits only very long sessions.",
+        "about": "Long Claude Code, Codex, and Antigravity sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
+        "default": "Agent’s default",
+        "default_about": "Each agent decides. Icebow sets no limit.",
+        "title": "Compact sessions at"
+      },
+      "computers": "Computers",
+      "confirm_uninstall": "Confirm uninstall",
+      "custom_path_missing": "Custom path not found",
+      "default_settings": "Default settings",
+      "disabled_note": "Hidden from new sessions and the quota bar. Existing sessions keep their history.",
+      "enable_on_a11y": "Enable on %{host}",
+      "enter_command_note": "Enter a command above to use it in new sessions.",
+      "failover": {
+        "about": "When an agent hits a usage limit or stops working. Resets under 5 minutes are waited out.",
+        "ask": "Ask",
+        "ask_about": "Pauses and offers to continue on another agent.",
+        "automatic": "Automatic",
+        "automatic_about": "Continues on the next working agent.",
+        "exclude": "Exclude from failover",
+        "fallback_n": "Fallback %{index}",
+        "first_choice": "First choice",
+        "include": "Include %{name}",
+        "move_down": "Move down",
+        "move_up": "Move up",
+        "order_title": "Failover order",
+        "title": "Quota failover"
+      },
+      "guardian": {
+        "about": "Which commands new sessions run without asking. Merges, force-pushes, and deletions always ask.",
+        "ask": "Ask",
+        "ask_about": "Asks for every command the agent has not allowed.",
+        "auto_review": "Auto-review",
+        "auto_review_about": "Approves safe local builds, tests, reads, and edits. Asks for everything else.",
+        "title": "Guardian"
+      },
+      "installing": "Installing…",
+      "make_default": "Make default",
+      "make_default_about": "For one session, pick another in the line.",
+      "managed": {
+        "installed_remove_hint": "Version %{version}. Removes Icebow’s copy from this computer.",
+        "kept_on_disk": "Version %{version}. Kept on disk while another source is active.",
+        "needs_adapter": "Not installed. Install Icebow’s %{id} adapter to run your own install.",
+        "not_installed": "Not installed. Install Icebow’s managed copy to use or keep as a fallback.",
+        "update_available": "Version %{version} (%{latest} is available)."
+      },
+      "managed_not_installed": "Icebow’s copy not installed",
+      "merged": {
+        "installing_on": "Installing on %{hosts}",
+        "off_on": "Off on %{hosts}",
+        "only_on": "Only on %{host}",
+        "ready": "Ready",
+        "ready_on": "Ready on %{hosts}",
+        "ready_on_count": "Ready on %{count} computers",
+        "sign_in_on": "Sign in on %{hosts}",
+        "turned_off_on": "Turned off on %{hosts}"
+      },
+      "needs_adapter": "Needs %{id}",
+      "new_sessions": "New sessions",
+      "no_custom_path": "No custom path set",
+      "none_installed": "No agent is installed yet. Install one below to start working.",
+      "not_installed": "Not installed",
+      "not_on_path": "Not found on PATH",
+      "not_signed_in": "Not signed in",
+      "own_copy": "Icebow’s own copy",
+      "own_copy_update": "Icebow’s own copy, %{version} is out",
+      "own_settings": "Its own settings",
+      "pin": {
+        "default": "Runs the Claude Code its adapter was built with. Name a release, or latest, to run that one instead.",
+        "fetching": "Getting Claude Code from Claude Agent SDK %{release}…",
+        "label": "Claude Agent SDK release",
+        "placeholder": "latest or 0.3.354",
+        "running": "Runs Claude Code from Claude Agent SDK %{release}.",
+        "waiting_source": "Runs once Icebow’s copy is the install source in use."
+      },
+      "pin_as_default": "Pin as default",
+      "pin_fleet_about": "Make this the synced default across paired computers. For one session, pick another in the line.",
+      "pinned_fleet_about": "Pinned as the default across paired computers. Switch back to Automatic to route by health, load, and quota.",
+      "pinned_host_about": "Pinned as the default on %{host}. For one session, pick another in the line.",
+      "priority": {
+        "about": "Which one Automatic uses on this computer when an agent has both.",
+        "global_about": "Icebow’s copy is used if there is none.",
+        "managed_about": "Your own install is used if there is none.",
+        "title": "Install priority"
+      },
+      "quota": {
+        "load_error": "Couldn’t load quota yet. Check again to retry.",
+        "sign_in": "Quota shows here once it is signed in.",
+        "unsupported": "%{name} does not share live quota here yet."
+      },
+      "sign_out_a11y": "Sign out of %{name}",
+      "signed_in": "Signed in",
+      "source": {
+        "active_binary": "Active binary",
+        "auto": "Automatic",
+        "auto_global_about": "Follows install priority (your own install first).",
+        "auto_managed_about": "Follows install priority (Icebow’s copy first).",
+        "binary_path": "Binary path",
+        "custom": "Custom path",
+        "custom_about": "Run a specific binary path or wrapper command on this computer.",
+        "custom_not_executable": "No executable found at %{path}. Check the path or switch source.",
+        "found_needs_adapter": "Found %{path}. Install Icebow’s %{id} adapter below to run it.",
+        "global": "Your own install",
+        "global_missing": "Not currently found on PATH.",
+        "global_needs_adapter": "Uses %{path} (needs Icebow’s %{id} adapter).",
+        "global_not_found_hint": "Not found on PATH. Install it globally or switch to Automatic.",
+        "global_on_path": "Uses your globally installed binary on PATH.",
+        "global_uses": "Uses %{path}",
+        "install_adapter": "Install Icebow’s %{id} adapter below to run your own install.",
+        "managed": "Icebow’s copy",
+        "managed_missing": "Not installed yet. Install Icebow’s copy below.",
+        "managed_not_installed_hint": "Icebow’s copy is not installed yet.",
+        "managed_version": "Version %{version}, managed by Icebow.",
+        "summary_default": "Your own install, Icebow’s copy, or a path you choose.",
+        "title": "Install source",
+        "using_custom": "Using custom path",
+        "using_global": "Using your own install",
+        "using_managed": "Using Icebow’s copy"
+      },
+      "this_agent": "This agent",
+      "turned_off": "Turned off",
+      "unheard_error": "%{agent} did not say what it lets you choose: %{why}. Icebow asks again when this page opens.",
+      "unheard_full": "What %{agent} lets you choose, such as its model and how much it asks before it acts, shows here once Icebow has heard from it. Icebow asks it when this page opens.",
+      "unheard_short": "What it lets you choose, such as its model, shows here once Icebow has heard from it.",
+      "unheard_sign_in": "What it lets you choose, such as its model, shows here once it is signed in.",
+      "uninstall": "Uninstall",
+      "uninstall_a11y": "Uninstall %{name}",
+      "updating": "Updating…",
+      "use_automatic": "Use automatic",
+      "usual_host_note": "New sessions on %{host} start with it. For one session, pick another in the line."
+    },
+    "appearance": {
+      "app_icon": "App icon",
+      "cmd_key": {
+        "about": "Show a ⌘ modifier key in the mobile terminal toolbar.",
+        "title": "Command key in terminal bar"
+      },
+      "cursor_blink": {
+        "about": "In Terminal and Rex panes.",
+        "title": "Blink terminal cursor"
+      },
+      "icon": {
+        "frost": "Frost",
+        "glacier": "Glacier",
+        "midnight": "Midnight",
+        "obsidian": "Obsidian"
+      },
+      "interface": "Interface",
+      "light_or_dark": "Light or dark",
+      "notifications": {
+        "about": "When a session finishes or needs you while Icebow is in the background.",
+        "title": "Show notifications"
+      },
+      "quota_strip": {
+        "about": "Agents’ remaining quota under the sessions list.",
+        "title": "Show quota strip"
+      },
+      "system_accent": {
+        "about": "For focus rings, highlights, and links.",
+        "title": "Use system accent color"
+      },
+      "text_size": {
+        "auto": "Auto",
+        "default": "Default",
+        "large": "Large",
+        "larger": "Larger",
+        "small": "Small",
+        "title": "Text size"
+      },
+      "theme": {
+        "dark": "Dark",
+        "group": "Theme",
+        "light": "Light",
+        "system": "System"
+      }
+    },
+    "connectors": {
+      "access_label": "Access",
+      "access_token": "Access token",
+      "access_token_from": "Access token from %{name}",
+      "account_disconnected": "This account has been disconnected.",
+      "add_another_account": "%{subtitle} · Add another account",
+      "add_key": "Add key",
+      "add_row": "Add connection…",
+      "add_title": "Add connection",
+      "another_service": "Another service",
+      "another_service_a11y": "Connect another service",
+      "another_service_about": "Anything with browser sign-in, like your company login",
+      "api_key_hint_default": "Create a personal API key in %{name}, then paste it below.",
+      "api_key_hint_replace": "Create a personal API key in %{name}, then paste it here.",
+      "api_key_short": "API key",
+      "badge": {
+        "needs_key": "Needs key"
+      },
+      "browser_sign_in_note": "You sign in on %{name}’s website, then come back here.",
+      "checking": "Checking connectors…",
+      "connect_a11y": "Connect %{name}",
+      "connect_gitlab_cli_a11y": "Connect GitLab using GitLab CLI",
+      "connect_server_title": "Connect %{name} on your server",
+      "connect_title": "Connect %{name}",
+      "connected": "Connected",
+      "continue_as": "Continue as @%{account}",
+      "continue_browser": "Continue in browser",
+      "custom": {
+        "about": "Works with any browser sign-in, like your company login. For a Git server, choose GitLab or Gitea from the list instead.",
+        "auth_url": "Sign-in page address",
+        "find_details": "Find details",
+        "looking": "Looking…",
+        "more_options": "More options",
+        "name_placeholder": "Company SSO",
+        "save_continue": "Save and continue",
+        "service_address": "Service address",
+        "title": "Connect another service",
+        "token_url": "Code exchange address"
+      },
+      "disconnect_confirm_note": "This removes the connection from all your paired computers.",
+      "disconnect_ellipsis": "Disconnect…",
+      "disconnect_everywhere": "Disconnect everywhere",
+      "disconnecting": "Disconnecting…",
+      "empty": "Nothing yet. Add GitHub, GitLab, Linear, Slack, and more.",
+      "error": {
+        "disconnect_account_failed": "Could not disconnect that account. Try again.",
+        "disconnect_service_failed": "Could not disconnect that service. Try again.",
+        "discover_failed": "Could not find sign-in details automatically.",
+        "discover_manual": "Could not find sign-in details automatically. Enter them under More options.",
+        "enter_client_id": "Enter the client ID to continue.",
+        "enter_domain": "Enter the service domain first.",
+        "enter_name": "Enter a name for this service.",
+        "enter_server": "Enter the server address first.",
+        "enter_server_open": "Enter the server address first so Icebow knows where to open.",
+        "fill_urls": "Use Find details, or fill in both addresses under More options.",
+        "finish_sign_in_failed": "Could not finish sign-in. Try again.",
+        "github_code_expired": "The sign-in code expired before GitHub confirmed it. Start again for a fresh code.",
+        "github_no_code": "GitHub did not send a sign-in code. Try again.",
+        "github_sign_out_failed": "Could not sign out of GitHub. Try again.",
+        "github_start_failed": "Could not start GitHub sign-in. Try again.",
+        "import_cli_failed": "Could not import the CLI sign-in. Try again.",
+        "no_host_online": "No paired computer is currently online.",
+        "paste_api_key": "Paste your API key to continue.",
+        "paste_callback": "Paste the confirmation link or code from your browser.",
+        "paste_sign_in_key": "Paste your sign-in key to continue.",
+        "save_connection_failed": "Could not save that connection. Try again.",
+        "save_key_failed": "Could not save that key. Try again.",
+        "start_sign_in_failed": "Could not start sign-in. Try again."
+      },
+      "for_custom_plugins": "%{subtitle} · For custom plugins",
+      "forge": {
+        "code_host": "Code host",
+        "gitea_or_forgejo": "Gitea or Forgejo"
+      },
+      "forge_hint": {
+        "bitbucket": "Click Create API token with scopes for Account (read), Repositories (read/write), and Pull requests (read/write), then paste your-email:api-token below.",
+        "default": "Create a personal access token in %{name}, then paste it below.",
+        "gitea": "Click New access token at the top right (ignore the OAuth2 application form below). Name it Icebow, enable read:user, write:repository, and write:issue, then paste the token below.",
+        "gitlab": "The link pre-fills Icebow with the api and read_user scopes. Click Create personal access token, then paste it below."
+      },
+      "github": {
+        "cli_needed": "Icebow signs in through GitHub CLI, a free tool from GitHub. Install it on this computer, then check again.",
+        "enter_code": "Enter this code on the page that just opened. It is already copied.",
+        "get_cli": "Get GitHub CLI",
+        "open_again": "Open GitHub again",
+        "sign_in": "Sign in with GitHub",
+        "sign_in_about": "You sign in on GitHub’s website and enter a short code there.",
+        "sign_out_confirm": "This signs GitHub CLI out on this computer, so Git and other tools here that use it lose access too.",
+        "waiting": "Waiting for GitHub…"
+      },
+      "gitlab_cli_as": "GitLab CLI is signed in as @%{account}",
+      "gitlab_cli_here": "GitLab CLI is signed in on this computer",
+      "gitlab_cli_one_click": "GitLab CLI is signed in · One click",
+      "gitlab_cli_ready": "GitLab CLI is already signed in on this computer.",
+      "intro": "Connect your accounts once. They stay in sync on all your paired computers.",
+      "key_hint": {
+        "atlassian": "Click Create API token and paste it as email:token (or paste a bare Data Center personal access token). Then set your Atlassian Site URL in Settings → Plugins → Atlassian.",
+        "discord": "Create an app → Bot → Reset Token and enable Message Content Intent. Invite the bot to your server under OAuth2 → URL Generator, then paste the bot token below.",
+        "figma": "Open the Security tab, click Generate new token, enable file_content:read, file_comments:read, and file_comments:write, then paste it below.",
+        "linear": "Open Account → Security & Access → Personal API keys, create a key named Icebow, and paste it below.",
+        "notion": "Click New integration (Internal) and copy the Internal Integration Secret. In Notion, share the pages you want with it via ••• → Connections.",
+        "slack": "Create or open an app → OAuth & Permissions. Add bot scopes channels:read, channels:history, groups:read, and chat:write (or user scope search:read for search), click Install to Workspace, paste the xoxb- or xoxp- token, and invite the bot to channels."
+      },
+      "key_label": {
+        "default": "Personal API key",
+        "discord": "Bot token",
+        "notion": "Internal integration secret",
+        "slack": "OAuth token"
+      },
+      "key_placeholder": {
+        "access_token": "Paste access token",
+        "default": "Paste API key",
+        "discord": "Paste bot token"
+      },
+      "manage_a11y": "Manage %{title} %{who}",
+      "manage_github_a11y": "Manage GitHub",
+      "missing_key": "The key is missing here. Add it again to keep using this connection.",
+      "needs_reauth": "%{name} needs you to sign in again.",
+      "new_access_token": "New access token",
+      "new_api_key": "New API key",
+      "no_matches": "No matching services. You can still connect it below.",
+      "open_service": "Open %{name}",
+      "opening": "Opening…",
+      "or_paste_key": "or paste a key",
+      "own_app": {
+        "callback_heading": "Callback address to enter on the developer site",
+        "callback_note": "Icebow binds a local port on 127.0.0.1 at /oauth/callback.",
+        "client_id": "Client ID",
+        "client_id_placeholder": "Paste client ID",
+        "client_secret": "Client secret",
+        "client_secret_placeholder": "Leave empty if there is none",
+        "open_dev_site": "Open %{name} developer site",
+        "setup_note": "First, you or your admin register a sign-in app on %{name}’s developer site. You only do this once for all your computers.",
+        "use_builtin": "Use the built-in app",
+        "use_mine": "Use my own sign-in app"
+      },
+      "pair_first": "Pair a computer first to connect and sync your accounts.",
+      "pending": {
+        "failed": "Sign-in did not finish. Close this and connect again.",
+        "finish": "Finish",
+        "finishing": "Finishing…",
+        "input_label": "Confirmation link",
+        "input_placeholder": "Paste confirmation link or code",
+        "loopback": "Approve it in your browser. This page updates by itself.",
+        "open_browser": "Open browser again",
+        "paste": "Approve it in your browser, then paste the confirmation link or code here.",
+        "title": "Finish signing in to %{name}"
+      },
+      "perm": {
+        "confluence_read": "Read Confluence pages",
+        "count_many": "%{count} permissions",
+        "count_one": "1 permission",
+        "draft_send_email": "Draft and send email as you",
+        "edit_calendars": "Create, edit, and delete calendar events",
+        "jira_read": "View Jira issues",
+        "jira_write": "Create and edit Jira issues",
+        "linear_read": "View issues and projects",
+        "linear_write": "Create and update issues",
+        "read_email": "Read your email",
+        "send_email": "Send email as you",
+        "short": {
+          "calendar": "Calendar",
+          "channels": "Channels",
+          "confluence": "Confluence",
+          "edit_calendar": "Edit calendar",
+          "edit_jira": "Edit Jira",
+          "email": "Email",
+          "jira": "Jira",
+          "private_channels": "Private channels",
+          "read": "Read",
+          "read_messages": "Read messages",
+          "search": "Search",
+          "send_email": "Send email",
+          "send_messages": "Send messages",
+          "write": "Write"
+        },
+        "slack_channels": "View public channels",
+        "slack_history": "Read messages in public channels",
+        "slack_private": "View private channels",
+        "slack_search": "Search messages",
+        "slack_write": "Send messages",
+        "view_calendars": "View your calendars"
+      },
+      "reconnect_ellipsis": "Reconnect…",
+      "removed": "This connection has been removed.",
+      "replace_key": "Replace key",
+      "save_key": "Save key",
+      "search_placeholder": "Search services",
+      "section": {
+        "apps": "Apps",
+        "apps_setup": "Apps that need a one-time setup",
+        "code_hosts": "Code hosts"
+      },
+      "server_address": "Server address",
+      "service": {
+        "atlassian_sub": "Jira and Confluence",
+        "bitbucket_sub": "Pull requests and repositories",
+        "codeberg_sub": "Pull requests and issues",
+        "discord_sub": "Servers and channels",
+        "figma_sub": "Designs and comments",
+        "github_sub": "Pull requests, issues, and checks",
+        "gitlab_server": "GitLab on your own server",
+        "gitlab_server_sub": "Connects with its address and a key",
+        "gitlab_sub": "Merge requests, issues, and pipelines",
+        "google_sub": "Calendar and Gmail",
+        "linear_sub": "Issues, cycles, and projects",
+        "microsoft_sub": "Outlook mail and calendar",
+        "notion_sub": "Pages and databases",
+        "own_git_sub": "Your own Git server",
+        "slack_sub": "Channels and messages"
+      },
+      "service_default": "Service",
+      "sign_out_ellipsis": "Sign out…",
+      "suggested": "Suggested",
+      "switch_api_key": "Use a personal API key instead",
+      "switch_browser": "Sign in with browser instead",
+      "switch_sign_in_app": "Use a sign-in app instead",
+      "syncing_key": "%{waiting} to sync the key.",
+      "syncing_sign_in": "%{waiting} to sync the sign-in.",
+      "use_gitlab_cli": "Use GitLab CLI sign-in",
+      "waiting_for": "Waiting for %{hosts} to come online",
+      "waiting_other": "Waiting for another computer to come online",
+      "what_access": "What Icebow can access"
+    },
+    "general": {
+      "app": "App",
+      "computer_name": {
+        "about": "Shown to paired devices and agents.",
+        "placeholder": "This computer’s name",
+        "title": "Name"
+      },
+      "downloads": {
+        "title": "Downloads"
+      },
+      "editor": {
+        "about": "Files on paired computers open over SSH if an SSH host is set in %{section}, or as a local copy.",
+        "about_antigravity": "Opens remote files and folders in Antigravity over SSH.",
+        "about_custom": "Opens remote files and folders with your custom SSH URI.",
+        "about_devin": "Opens remote files and folders in Devin over SSH.",
+        "about_grok_build": "Opens remote files and folders in Grok Build over SSH.",
+        "about_local_copy": "Saves a temporary copy locally and opens it in your default app.",
+        "about_vscode": "Opens remote files and folders in VS Code over SSH.",
+        "about_vscode_insiders": "Opens remote files and folders in VS Code Insiders over SSH.",
+        "about_zed": "Opens remote files and folders in Zed over SSH.",
+        "application": "Application",
+        "applications": "Applications",
+        "choose_dialog_title": "Choose local editor",
+        "choose_manually": "Choose manually…",
+        "choose_manually_about": "Pick an app or enter a custom SSH URI.",
+        "custom": "Custom editor",
+        "custom_about": "Pick an app to detect its URI scheme, or enter a custom SSH URI template.",
+        "custom_title": "Custom local editor",
+        "file_chooser_error": "Could not open file chooser: %{reason}",
+        "local_copy": "Local copy",
+        "name_placeholder": "e.g. VSCodium, Trae, Windsurf",
+        "no_uri": "No SSH URI configured.",
+        "not_found_about": "Saved editor was not detected on this computer.",
+        "not_found_name": "%{name} (not found)",
+        "ssh_uri_hint": "Tokens: {host}, {path}, {line}. Or enter a URI scheme like vscodium.",
+        "ssh_uri_template": "SSH URI template",
+        "title": "Local editor",
+        "uri_error": "Enter a URI scheme (like vscodium) or a full template containing ://."
+      },
+      "hardware": {
+        "about": "Shared with agents so they know this computer’s hardware and can choose where to run work.",
+        "placeholder": "Optional note (e.g. CUDA build box, travel laptop)",
+        "title": "Hardware & agent note"
+      },
+      "keep_awake": {
+        "about": "Display may still sleep.",
+        "always": "Always",
+        "off": "Off",
+        "status_always_on": "Holding system awake · Always on.",
+        "status_always_waiting": "Always on · Waiting for host wake assertion.",
+        "status_busy": "Holding system awake while work runs.",
+        "status_busy_many": "Holding system awake · %{count} sessions active.",
+        "status_busy_one": "Holding system awake · 1 session active.",
+        "status_idle": "Idle · Keeps awake while sessions are running.",
+        "status_off": "Off · System sleeps normally.",
+        "title": "Keep awake",
+        "while_busy": "While busy"
+      },
+      "language": {
+        "about": "Display language for Icebow.",
+        "title": "Language"
+      },
+      "local_host": {
+        "not_running": "Not running: %{reason}",
+        "off_about": "Client only. Sessions run on your paired computers; no local host runs here.",
+        "on_about": "Runs Icebow’s host here so you can work on local folders too.",
+        "title": "Run local host"
+      },
+      "spelling": {
+        "about": "While you type a message.",
+        "title": "Check spelling and grammar"
+      },
+      "this_computer": "This computer",
+      "tray": {
+        "about": "Session status, quota, and Keep awake.",
+        "macos": "Show in menu bar",
+        "windows": "Show in system tray"
+      }
+    },
+    "group": {
+      "agents": "Agents",
+      "system": "System",
+      "workspace": "Workspace"
+    },
+    "guide": {
+      "all_set": "All set",
+      "next": "Next: %{title}",
+      "open_again": "Open Settings again",
+      "privacy_path": "Privacy & Security › %{name}",
+      "waiting": "Waiting for macOS… this updates by itself."
+    },
+    "host_status": {
+      "host": "Host",
+      "not_running": "Not running",
+      "reconnecting": "Reconnecting…",
+      "running": "Running",
+      "running_build": "Running · %{build}",
+      "starting": "Starting…"
+    },
+    "instructions": {
+      "agents_md_fallback": "AGENTS.md in the Icebow folder",
+      "asking": "Asking %{host} what it tells its agents…",
+      "file_multi": "Added after the instructions above, then AGENTS.md in each computer’s Icebow folder if there is one.",
+      "file_single": "Added after the instructions above, then %{file} if there is one.",
+      "how_icebow_works": "How Icebow works",
+      "own_words": "Your own words",
+      "own_words_placeholder": "Anything every agent here should know, such as “Answer in French.”",
+      "summary": "Added to each agent’s own instructions when a session starts, up to %{words} words. Synced across your paired computers.",
+      "too_old": "Icebow on %{host} is too old to say what it tells its agents. Update it there.",
+      "use_icebows_words": "Use Icebow’s words",
+      "what_told": "What agents are told"
+    },
+    "nav": {
+      "about": "About",
+      "agents": "Agents",
+      "appearance": "Appearance",
+      "computers": "Computers",
+      "connectors": "Connectors",
+      "devices": "Devices",
+      "general": "General",
+      "instructions": "Instructions",
+      "network": "Network",
+      "permissions": "Permissions",
+      "plugins": "Plugins",
+      "projects": "Projects",
+      "sessions": "Sessions",
+      "shortcuts": "Shortcuts"
+    },
+    "network": {
+      "allow_previews": {
+        "about": "Dev servers running here, like localhost:3000. Ports 1024 and up.",
+        "title": "Allow paired computers to preview here"
+      },
+      "computer_tailscale": "This computer’s Tailscale",
+      "device_tailscale": "This device’s Tailscale",
+      "localhost_previews": "Localhost previews",
+      "own_relay": {
+        "address_label": "Relay address",
+        "connected_ms": "Connected · %{ms} ms",
+        "copy_command": "Copy command",
+        "copy_command_a11y": "Copy relay setup command",
+        "dns_note": "Point an A/AAAA DNS record (DNS only, not proxied) at your server, open TCP 80/443 and UDP 7842, run this command, then paste the printed address above.",
+        "domain_a11y": "Relay domain",
+        "enter_first": "Enter a relay address first (https://<token>@relay.example.com).",
+        "hide_setup": "Hide server setup",
+        "interrupted": "Relay test was interrupted.",
+        "method_a11y": "Relay install method",
+        "method_vps": "Linux VPS",
+        "save_a11y": "Save relay address",
+        "show_setup": "Set up a relay on your server",
+        "test": "Test",
+        "test_a11y": "Test relay connection",
+        "testing": "Testing…",
+        "toggle_setup_a11y": "Toggle self-hosted relay setup instructions",
+        "your_domain": "Your relay domain"
+      },
+      "preview_remote": {
+        "about": "Opens their localhost links in this computer’s browser.",
+        "title": "Preview remote servers locally"
+      },
+      "proxy": {
+        "a11y": "Proxy",
+        "about_custom_client": "Routes remote relay connections through a custom proxy.",
+        "about_custom_host": "Routes relays, updates, GitHub, and agents through a custom proxy.",
+        "about_none": "Connects directly, ignoring system and environment proxy settings.",
+        "about_system": "Follows your operating system and environment proxy settings.",
+        "bypass_heading": "Bypass proxy for (optional)",
+        "bypass_label": "Bypass proxy for",
+        "bypass_note": "Comma-separated hosts, domains, or CIDRs that connect directly. Loopback addresses are always bypassed.",
+        "direct_connection": "Direct connection.",
+        "edit_a11y": "Edit proxy settings",
+        "enter_url": "Enter a proxy URL below and save to apply.",
+        "mode_custom": "Custom",
+        "mode_none": "No proxy",
+        "mode_system": "System",
+        "mode_title": "Proxy mode",
+        "no_system": "No system proxy is set.",
+        "pill_active": "Active",
+        "pill_direct": "Direct",
+        "pill_setup": "Set up",
+        "routing_bypass": "%{base} · Bypass: %{bypass}",
+        "routing_through": "Routing through %{url}",
+        "socks_note": "SOCKS proxies apply to HTTP requests, downloads, GitHub, and agents. Relays require an http:// or https:// proxy.",
+        "title": "Outbound proxy",
+        "url_label": "Proxy URL",
+        "url_placeholder": "http://127.0.0.1:7890 or socks5://127.0.0.1:1080",
+        "using_system": "Using system proxy · %{display}"
+      },
+      "reach": {
+        "group_a11y": "How this computer is reached",
+        "local_only": "Only on the same network",
+        "local_only_about": "Devices can’t connect away from this network.",
+        "own": "Through a relay of your own",
+        "own_about": "A relay you run yourself, with icebow-relay.",
+        "own_editing": "Its address, as icebow-relay prints it:",
+        "public": "Through public relays",
+        "public_about": "Works from any network, and connects directly when it can. Relays, run by the makers of iroh, carry only encrypted traffic.",
+        "tailscale": "Through Tailscale",
+        "ts_direct": "No public relays. Devices on your tailnet connect directly.",
+        "ts_embedded_approval": "No public relays. Approve this computer in the Tailscale admin console.",
+        "ts_embedded_login": "No public relays. Finish signing in to Tailscale in your browser.",
+        "ts_embedded_running": "No public relays. Devices on your tailnet connect directly, without the Tailscale app.",
+        "ts_needs_install": "No public relays. Needs Tailscale on this computer and your other devices.",
+        "ts_says_approval": "Built-in · Approval needed",
+        "ts_says_error": "Built-in · Error",
+        "ts_says_login": "Built-in · Sign in required",
+        "ts_says_starting": "Built-in · Starting…",
+        "ts_says_stopped": "Built-in · Stopped",
+        "ts_sign_in_below": "No public relays. Sign in to Tailscale below.",
+        "ts_start_below": "No public relays. Start Tailscale, or sign in below."
+      },
+      "reachability": "Reachability",
+      "rex": {
+        "add_server": "Add a Rex server",
+        "advanced_a11y": "Toggle optional label and port fields",
+        "alerts_footnote": "Tap the bell on a connected server to notify your phone when a Rex pane needs approval, finishes, or errors.",
+        "alerts_muted": "Phone alerts muted",
+        "alerts_off_a11y": "Phone alerts off for %{title}",
+        "alerts_on": "Phone alerts on",
+        "alerts_on_a11y": "Phone alerts on for %{title}",
+        "close_add_a11y": "Close add Rex server form",
+        "computer": "Computer",
+        "connect_a11y": "Add and connect Rex server",
+        "connect_peer_a11y": "Connect Rex server %{name}",
+        "endpoint_via": "%{endpoint} · via %{parent}",
+        "enter_host_heading": "Or enter hostname or ssh:// endpoint",
+        "error": {
+          "enter_host": "Enter a Rex Tailscale hostname (e.g. rex.your-tailnet.ts.net) or endpoint (e.g. ssh://user@host).",
+          "host_spaces": "Rex hostname must not contain spaces or control characters.",
+          "invalid_port": "Port must be a number between 1 and 65535 (default 443)."
+        },
+        "host_a11y": "Rex hostname or endpoint",
+        "host_placeholder": "rex.your-tailnet.ts.net or ssh://user@host",
+        "looking_peers": "Looking for devices on your tailnet…",
+        "menu": {
+          "copy_cli": "Copy agent CLI command",
+          "copy_mcp": "Copy MCP server config",
+          "more_a11y": "More actions for Rex server %{title}",
+          "remove_server": "Remove server"
+        },
+        "name_a11y": "Rex display label",
+        "name_and_port": "Name and port",
+        "name_placeholder": "Linux Box",
+        "no_peers": "No other tailnet devices found yet. Enter a hostname below.",
+        "on_tailnet": "On your tailnet (tap to connect)",
+        "open_a11y": "Open Rex pane inspector",
+        "peer_offline": "%{name} (offline)",
+        "port": "Port",
+        "port_a11y": "Rex HTTPS port",
+        "refresh_peers_a11y": "Refresh Tailscale peers",
+        "refreshing": "Refreshing…",
+        "servers_title": "Rex servers",
+        "status": {
+          "could_not_connect": "Could not connect to Rex.",
+          "disconnected": "Disconnected",
+          "paused": "Paused",
+          "sessions_many": "%{count} sessions",
+          "sessions_one": "1 session",
+          "sessions_zero": "0 sessions",
+          "waiting_tailscale": "Waiting for Tailscale"
+        },
+        "subtitle": {
+          "connected": "Two-way messaging over built-in Tailscale.",
+          "none": "No Rex servers added yet.",
+          "offline": "%{computer} is offline · Reconnect to manage Rex servers.",
+          "remote_connected": "Two-way messaging through this computer’s built-in Tailscale.",
+          "remote_enable_ts": "Enable built-in Tailscale on %{computer} or add an ssh:// Rex server.",
+          "remote_waiting_ts": "Waiting for built-in Tailscale on %{computer}.",
+          "sign_in_ts": "Sign in to built-in Tailscale above or add an ssh:// Rex server.",
+          "waiting_ts": "Waiting for built-in Tailscale."
+        }
+      },
+      "ts": {
+        "about": "Works without the Tailscale app and alongside other VPNs.",
+        "advanced_a11y": "Advanced built-in Tailscale options",
+        "advanced_options": "Advanced options",
+        "auth_key_heading": "Auth key (optional)",
+        "auth_key_label": "Auth key",
+        "auth_key_placeholder": "tskey-auth-... (optional, for headless sign-in)",
+        "built_in_tag": "Built-in",
+        "cancel_sign_in_a11y": "Cancel built-in Tailscale sign-in",
+        "connect_options_a11y": "Connect built-in Tailscale with options",
+        "control_url_heading": "Control server URL (optional, for Headscale)",
+        "control_url_label": "Control server URL",
+        "control_url_placeholder": "https://headscale.example.com (leave empty for Tailscale)",
+        "copy_link": "Copy link",
+        "copy_link_a11y": "Copy Tailscale sign-in link",
+        "error_could_not_start": "Could not start built-in Tailscale.",
+        "failed_to_start": "Built-in Tailscale failed to start.",
+        "hide_options": "Hide options",
+        "hostname_heading": "Node hostname (optional)",
+        "hostname_label": "Node hostname",
+        "hostname_placeholder": "icebow-my-mac (optional)",
+        "needs_approval": "Needs approval",
+        "not_included": "Built-in Tailscale is not included in this build.",
+        "not_signed_in": "Not signed in · Connect without installing the Tailscale app.",
+        "note_embedded_approval": "Your tailnet requires device approval. Approve this computer in the Tailscale admin console.",
+        "note_embedded_error": "Built-in Tailscale error: %{detail}",
+        "note_embedded_login": "Finish signing in to Tailscale in your browser to connect this computer without the Tailscale app.",
+        "note_embedded_running": "Built-in Tailscale is active at %{endpoint}. Paired devices on your tailnet connect directly without the Tailscale app.",
+        "note_not_found": "Tailscale was not found on this computer. Install and sign in to Tailscale to reach this computer away from home.",
+        "note_system_running": "Tailscale is active at %{endpoint}. Paired devices on the same tailnet connect directly without a relay.",
+        "note_system_stopped": "Tailscale is installed on this computer, but stopped. Start Tailscale so devices away from home can reach it.",
+        "open_sign_in": "Open sign-in",
+        "open_sign_in_a11y": "Open Tailscale sign-in page",
+        "pill_stopping": "Stopping…",
+        "preparing_link": "Preparing sign-in link…",
+        "retry_a11y": "Retry built-in Tailscale sign-in",
+        "sign_in_a11y": "Sign in to built-in Tailscale",
+        "sign_out_a11y": "Sign out of built-in Tailscale",
+        "signing_out": "Signing out…",
+        "starting": "Starting built-in Tailscale…",
+        "stopped_dot": "Stopped.",
+        "stopping": "Stopping built-in Tailscale…",
+        "title": "Built-in Tailscale",
+        "use_built_in": "Use built-in",
+        "use_built_in_a11y": "Use built-in Tailscale",
+        "use_system_app": "Use system app",
+        "use_system_app_a11y": "Switch back to system Tailscale app",
+        "using_system": "Off · Using system Tailscale app.",
+        "waiting_approval": "Waiting for tailnet admin approval.",
+        "waiting_browser": "Waiting for browser sign-in…"
+      }
+    },
+    "paired": {
+      "add_computer": "Add a computer…",
+      "add_help_code": "On the computer, open Icebow’s Settings, then Devices, and choose Add a device. Type the code it shows, or paste its long code if it is on another network.",
+      "add_help_own": "On the other computer, open Icebow’s Settings, then Devices, and choose Add a device. Type the code it shows here, or paste its long code if it is on another network. Each computer then sees the other’s sessions.",
+      "add_help_scan": "On the computer, open Icebow’s Settings, then Devices, and choose Add a device. Type the code it shows, or scan it. This %{device} needs to be on the same Wi‑Fi.",
+      "any_enabled": "Any enabled",
+      "ask_me_first": "Ask me first",
+      "away": "Away",
+      "copied_long_code": "Copied. Paste it into Icebow on the other computer. It works once, for five minutes.",
+      "defaults_only": "My defaults only",
+      "devices_group": "Phones and other devices",
+      "here_now": "Here now",
+      "host_running": "Icebow’s host is running",
+      "model_choice": {
+        "about": "Pause for approval when an agent requests a non-default model or effort.",
+        "title": "Agent model choice"
+      },
+      "paired_with_device": "Paired with this device",
+      "phones_and_devices": "Phones and other devices",
+      "sees_this_computer": "sees this computer too",
+      "team_live": {
+        "about": "Maximum active sessions a single team can run at once.",
+        "title": "Team live sessions"
+      },
+      "team_wakes": {
+        "about": "Automatic board wakes and turn reports allowed between your inputs.",
+        "title": "Team auto-wakes"
+      },
+      "unasked_other": "Agents on this computer ask it to do work without asking you first.",
+      "unasked_own": "Agents on this computer start and message sessions here without asking you first."
+    },
+    "permissions": {
+      "allow": "Allow…",
+      "apply": "These apply to every agent on %{host}.",
+      "apply_macos": "These apply to every agent on %{host}. macOS lists them all as “%{program}”.",
+      "asking": "Asking %{host} what its system allows…",
+      "elsewhere_note": "These are allowed on the screen of %{host}.",
+      "macos_calls": "macOS calls this “%{name}”",
+      "macos_hint": "You can turn any of these off later in System Settings › Privacy & Security.",
+      "nothing": "Nothing to allow on %{host}.",
+      "set_up": "Set up…",
+      "title": "What agents may do"
+    },
+    "plugins": {
+      "add": {
+        "connector_label": "Connector",
+        "folder_note": "Local folders stay on this computer. GitHub and URL plugins sync across computers.",
+        "folder_or_url": "Folder or URL",
+        "folder_placeholder": "/path/to/plugin, github:owner/repo, or https://.../release.json",
+        "mcp_command_a11y": "MCP server command",
+        "mcp_http_note_connectors": "Connects over Streamable HTTP and syncs to your other computers. Attached connector credentials stay in each computer's Keychain.",
+        "mcp_http_note_no_connectors": "Connects over Streamable HTTP and syncs to your other computers. Add accounts in Settings → Connectors to authenticate private servers.",
+        "mcp_name_a11y": "MCP plugin name",
+        "mcp_stdio_note": "Runs locally and syncs to your other computers. Secrets stay in each computer's Keychain.",
+        "mcp_transport_a11y": "MCP transport",
+        "mcp_url_a11y": "Remote MCP server URL",
+        "name_linear_placeholder": "Name (e.g. Linear)",
+        "name_sentry_placeholder": "Name (e.g. Sentry)",
+        "remote_note": "Add MCP servers, folders, and secrets from a paired computer — they sync to your other computers automatically.",
+        "secret_env_a11y": "Optional secret environment variable",
+        "secret_env_placeholder": "Secret ENV key",
+        "select_folder_title": "Select plugin folder",
+        "source_a11y": "Add plugin source",
+        "title": "Add an existing plugin",
+        "transport_command": "Command",
+        "transport_url": "Remote URL"
+      },
+      "asking": "Asking your computers about their plugins…",
+      "available": "Available",
+      "badge": {
+        "bundled_available": "Bundled v%{version} available",
+        "connected": "%{name} connected",
+        "needs": "Needs %{name}",
+        "needs_secret": "Needs a secret",
+        "schedule_many": "%{count} schedules",
+        "schedule_one": "%{count} schedule",
+        "secret_set": "Secret set",
+        "skill_many": "%{count} skills",
+        "skill_one": "%{count} skill",
+        "stage": "Stage: %{name}",
+        "syncing": "%{name} syncing",
+        "tool_many": "%{count} tools",
+        "tool_one": "%{count} tool",
+        "update_version": "Update v%{version}",
+        "uses_connector": "Uses %{name} connector"
+      },
+      "check_updates": "Check for updates",
+      "connect_name": "Connect %{name}",
+      "connector": {
+        "connected_as": "Connected as %{who}",
+        "needs_reconnect": "Needs you to reconnect",
+        "none": "No connector",
+        "none_about": "Public server or no auth",
+        "not_connected": "Not connected",
+        "row_title": "%{name} connector",
+        "syncing": "Syncing from another computer"
+      },
+      "creator": {
+        "about": "Say what you want. The agent builds it, tests it, and asks you before installing.",
+        "new_chat": "New plugin chat",
+        "title": "Create a plugin with an agent"
+      },
+      "details": "Details",
+      "dock": {
+        "pin": "Pin to dock: %{label}",
+        "pinned": "Pinned to dock: %{label}"
+      },
+      "empty": "No plugins installed yet.",
+      "enable_a11y": "Enable %{name}",
+      "enable_on_a11y": "Enable %{name} on %{host}",
+      "fleet": {
+        "disabled": "Disabled",
+        "hash_mismatch": "Hash mismatch — check update",
+        "hosts_more": "%{first} and %{count} others",
+        "hosts_two": "%{a} and %{b}",
+        "id_conflict": "Different local plugin with same ID",
+        "installed": "Installed",
+        "issue_on": "Issue on %{hosts}",
+        "local_conflict_on": "Local conflict on %{hosts}",
+        "off_here": "Off on this computer",
+        "on_locally": "%{base} · On locally",
+        "platforms_only": "%{platforms} only",
+        "requires_newer": "Requires newer Icebow",
+        "sync_failed": "Sync failed",
+        "sync_failed_detail": "Sync failed: %{message}",
+        "syncing": "Syncing…",
+        "syncing_secret": "Syncing secret…",
+        "syncing_secret_to": "Syncing secret to %{hosts}…",
+        "syncing_to": "Syncing to %{hosts}…",
+        "unsupported_os": "Not available on this OS",
+        "waiting_hosts": "Waiting for %{hosts}",
+        "waiting_source": "Waiting for source computer…",
+        "waiting_sync": "Waiting to sync…"
+      },
+      "install_path_a11y": "Plugin folder path or remote URL",
+      "installed": "Installed plugins",
+      "open_stage": "Open Stage",
+      "open_stage_named": "Open Stage: %{name}",
+      "reconnect_name": "Reconnect %{name}",
+      "reload": "Reload",
+      "reload_plugin": "Reload plugin",
+      "requires_newer_app": "Requires a newer Icebow app.",
+      "schedule": {
+        "every_computer": "Every computer",
+        "run_on": "Run schedules on",
+        "run_on_about": "Only one computer runs scheduled triggers so they don't fire twice.",
+        "scheduled": "scheduled",
+        "summary": "Schedule `%{id}` · %{cadence} · %{status}",
+        "warn_disabled": "Schedules won't run anywhere because this plugin is turned off on %{host}.",
+        "warn_unpaired": "Schedules won't run anywhere because the assigned computer is no longer paired. Choose another computer.",
+        "warn_unsupported": "Schedules won't run anywhere because this plugin isn't supported on %{host}."
+      },
+      "scorecard": {
+        "breaker_open": "Stopped after 5 errors. Reload the plugin to try again.",
+        "disabled": "Disabled · Not running",
+        "idle_stats": "Idle · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} restarts",
+        "idle_zero": "Idle · Starts on first use",
+        "running_stats": "Running · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} restarts",
+        "running_zero": "Running (0 calls)"
+      },
+      "secret": {
+        "done_editing_a11y": "Done editing %{name}",
+        "edit_a11y": "Edit %{name}",
+        "not_set": "Not set",
+        "placeholder_saved": "Paste new secret value…",
+        "placeholder_unset": "Paste secret value…",
+        "set": "Set",
+        "set_a11y": "Set %{name}",
+        "set_on": "Set on %{host}",
+        "set_on_screen": "Set on %{host}'s own screen",
+        "set_remote": "Set · Manage from a paired computer",
+        "title": "Secret",
+        "unset_remote": "Not set · Add from a paired computer (syncs automatically)"
+      },
+      "share_computers": "Share to other computers",
+      "share_note": "Turns this into a synced copy; later edits in the original folder won't flow in.",
+      "source": {
+        "built_in": "Built-in · Syncs across computers",
+        "custom": "Custom",
+        "custom_only_on": "Custom · Only on %{host}",
+        "custom_synced": "Custom · Syncs across computers",
+        "github": "GitHub · Syncs across computers",
+        "github_path": "GitHub · %{path} · Syncs across computers",
+        "local_dir": "Local folder (not synced)",
+        "local_dir_path": "Local folder on %{host} · %{path}",
+        "mcp": "MCP server · Syncs across computers",
+        "remote_url": "Remote URL · Syncs across computers",
+        "url_path": "URL · %{path} · Syncs across computers"
+      },
+      "starter": {
+        "deploy": "Deploy Stage canvas",
+        "linear": "@linear: issue lookup",
+        "morning_ci": "Morning CI schedule",
+        "release_notes": "/release-notes"
+      },
+      "state": {
+        "stopped_errors": "Stopped after errors"
+      },
+      "sync": {
+        "hash_mismatch": "Synced plugin hash did not match.",
+        "requires_newer": "Requires a newer version of Icebow."
+      },
+      "tier": {
+        "declarative": "No code",
+        "mcp": "MCP server",
+        "subprocess": "Runs a program",
+        "unknown": "Plugin"
+      },
+      "too_old": "Icebow on your connected computers is too old for plugins. Update it there.",
+      "update": {
+        "available_heading": "Update available · v%{current} → v%{next}",
+        "download_manual": "Download manually from %{url}",
+        "modified_heading": "Modified locally · Bundled v%{version} available",
+        "no_new_permissions": "No new permissions requested.",
+        "permission_notice": "Permission notice: %{warning}",
+        "preparing_review": "Preparing review",
+        "review": "Review update",
+        "review_reset": "Review reset",
+        "staged_many": "Staged v%{version} (%{count} files)",
+        "staged_one": "Staged v%{version} (1 file)",
+        "update_to": "Update to v%{version}",
+        "updating": "Updating"
+      }
+    },
+    "projects": {
+      "checking_work": "Checking local work…",
+      "delete_local_copy": "Delete local copy",
+      "folders": "Folders",
+      "github_shown": "Show pull requests, issues, and checks",
+      "managed_repos": "Managed repos",
+      "pair_first": "Pair a computer first to manage its projects.",
+      "stop_active_first": "Stop active session first."
+    },
+    "search_empty": "Nothing in Settings goes by that.",
+    "sessions": {
+      "archived_empty": "No archived sessions. Archive a finished session from its menu to keep it out of the sidebar.",
+      "archived_title": "Archived sessions",
+      "bring_back": "Bring back",
+      "import": "Import",
+      "import_automatic_group": "Automatic",
+      "import_done_many": "Imported %{count} sessions. No other unimported sessions in that time.",
+      "import_done_one": "Imported 1 session. No other unimported sessions in that time.",
+      "import_earlier_group": "Earlier sessions",
+      "import_folder_a11y": "Bring in %{folder}",
+      "import_folder_meta": "%{by} · last %{ago}",
+      "import_folders_group": "Folders",
+      "import_found": "%{sessions} sessions in %{folders} folders, from Claude Code and Codex. Icebow copies them, and you can continue each one here with the same agent.",
+      "import_keep_about": "Sessions you start outside Icebow come in once they go idle.",
+      "import_keep_title": "Keep bringing in new ones",
+      "import_looking": "Looking for sessions from Claude Code and Codex…",
+      "import_many": "Import %{count} sessions",
+      "import_none": "No unimported sessions from Claude Code or Codex in that time.",
+      "import_none_selected": "No sessions selected.",
+      "import_one": "Import 1 session",
+      "import_pair_first": "Pair a computer first to import sessions from Claude Code and Codex.",
+      "import_range": {
+        "30d": "Last 30 days",
+        "7d": "Last 7 days",
+        "90d": "Last 90 days",
+        "all": "Everything"
+      },
+      "import_time_range": "Time range",
+      "importing": "Importing…",
+      "importing_progress": "Bringing in %{done} of %{total}…",
+      "importing_starting": "Starting import…"
+    },
+    "shortcuts": {
+      "arrival_guard": {
+        "about": "Wait 300 ms on new approval cards before accepting commit shortcuts.",
+        "title": "Arrival safety guard"
+      },
+      "badges": {
+        "about": "Auto shows inline keycaps on card buttons once a shortcut or preset is used.",
+        "title": "Card button badges"
+      },
+      "behavior": "Behavior",
+      "bind": "Bind",
+      "couch": {
+        "about": "Blur an empty composer when approval cards arrive so single-key shortcuts work immediately.",
+        "title": "Couch / remote mode"
+      },
+      "custom": "Custom",
+      "filter_empty": "No shortcuts match that filter.",
+      "filter_placeholder": "Filter actions, cards, or keys…",
+      "preset": "Preset",
+      "profile": "Profile",
+      "reset_about": "Puts every action in this profile back to its default.",
+      "reset_all": "Reset all",
+      "reset_title": "Reset shortcuts",
+      "tip": "Tip: Right-click any card button or toolbar button anywhere in Icebow to bind or change its key directly."
+    },
+    "title": "Settings",
+    "welcome": {
+      "agents": {
+        "about": "Icebow uses your globally installed agents on %{host} first, or installs its own copy in one tap. Sign in to each the way you would in a terminal, and adjust install sources anytime in Settings.",
+        "install_claude_continue": "Install Claude Code and continue",
+        "start_with_it": "Start new sessions with it",
+        "title": "Your agents",
+        "using_own": "Using your own install: %{path}"
+      },
+      "history": {
+        "bring_in": "Bring in",
+        "bring_many": "Bring in %{count} sessions",
+        "bring_one": "Bring in 1 session",
+        "bringing_progress": "Bringing in %{done} of %{total}…",
+        "looking": "Looking for the sessions you had in Claude Code and Codex…",
+        "none": "No sessions from Claude Code or Codex in that time. New ones can still come in.",
+        "title": "Pick up where you left off"
+      },
+      "permissions": {
+        "about": "All optional: agents can already write code and run commands. If you pass these by, an agent asks you, here or on your phone, the first time it needs one.",
+        "title": "Let agents use this computer"
+      },
+      "phone": {
+        "about": "Open Icebow on your phone and pair it with this computer: it sees your sessions from anywhere, and tells you when one needs you.",
+        "title": "Take it with you"
+      },
+      "role": {
+        "about": "You can change this any time in Settings › General.",
+        "here": "On this computer",
+        "here_about": "Agents run here. Your phone and other computers can watch and steer them.",
+        "there": "On another computer",
+        "there_about": "This computer only connects to it, like your phone. Nothing runs here.",
+        "title": "Where will your agents work?"
+      },
+      "skip_for_now": "Skip for now",
+      "step_of": "%{step} of %{total}"
+    },
+    "workspace": {
+      "this_computer": "this computer",
+      "your_host": "your host"
+    }
+  },
+  "tray": {
+    "keep_awake": "Keep awake: %{mode}",
+    "new_session": "New session…",
+    "open_icebow": "Open Icebow",
+    "quit_icebow": "Quit Icebow",
+    "settings": "Settings…",
+    "status": {
+      "checks_failed": "Checks failed",
+      "needs_approval": "Needs approval",
+      "pr_needs_you": "PR needs you",
+      "pr_ready": "PR ready",
+      "ready": "Ready",
+      "running_count": "%{count} running",
+      "stopped": "Stopped",
+      "waiting_and_running": "%{waiting} waiting, %{running} running",
+      "watch_ci": "Watch CI?"
+    },
+    "untitled_session": "Untitled session"
+  },
+  "widgets": {
+    "quota": {
+      "title": "Quota"
+    }
+  }
+}
