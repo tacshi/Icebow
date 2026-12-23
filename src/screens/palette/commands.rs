@@ -17,7 +17,8 @@ pub(super) fn command_action(cmd: CommandId) -> Option<ActionId> {
         CommandId::OpenFiles => Some(ActionId::SessionFiles),
         CommandId::TogglePin => Some(ActionId::SessionPin),
         CommandId::ToggleMute => Some(ActionId::SessionMute),
-        CommandId::OpenDevPreview
+        CommandId::BrowseCloudRepos
+        | CommandId::OpenDevPreview
         | CommandId::OpenShortcuts
         | CommandId::OpenDiagnostics
         | CommandId::OpenBackground
@@ -70,6 +71,14 @@ pub(super) fn build_commands(
     };
     let mut items = vec![
         cmd("new", t("palette.cmd.new.title"), t("palette.cmd.new.sub"), sc_new, Icon::Compose, CommandId::NewSession),
+        cmd(
+            "cloud-repos",
+            t("palette.cmd.cloud_repos.title"),
+            t("palette.cmd.cloud_repos.sub"),
+            "",
+            Icon::Cloud,
+            CommandId::BrowseCloudRepos,
+        ),
         cmd(
             "term",
             t("palette.cmd.term.title"),
