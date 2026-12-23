@@ -18,12 +18,11 @@ use crate::{
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarButton, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeFooterMetric, TreeStep, TreeStepStatus,
-        TreeTone, Type, Variant, auto_collapse_hold, branch_on_trunk, branch_status_mark, brief_text, button,
-        concise_outcome, corner, crisp_ring, disclosure_chevron, fingers, fork_header_row, format_elapsed_ms,
-        header_badge, icon, ink, is_own_worktree_branch, label, live_clock_ms, nested_step_row, outcome_row,
-        parallel_tree_card, parallel_tree_shell, pending_skeleton_row, pressable, small_icon_button, status_pill,
-        tool_button, touch_target, tree_footer, tree_meta_chip,
+        BarButton, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type,
+        Variant, auto_collapse_hold, branch_status_mark, brief_text, button, concise_outcome, corner, crisp_ring,
+        disclosure_chevron, fingers, format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms,
+        pressable, quiet_tree_card, small_icon_button, step_rail_list, tool_button, touch_target, tree_divider,
+        tree_header_glyph, tree_meta_text, tree_row_divider,
     },
 };
 
@@ -363,37 +362,15 @@ fn member_elapsed_ms(member: &TeamMember, now_ms: u64) -> Option<u64> {
     }
 }
 
-fn team_footer_metrics(members: &[TeamMember], now_ms: u64) -> Vec<TreeFooterMetric> {
-    let mut metrics = Vec::new();
-    let earliest = members.iter().filter(|m| m.created_ms > 0).map(|m| m.created_ms).min();
-    if let Some(start) = earliest {
-        let any_active = members.iter().any(|m| member_is_active(m.state));
-        let end = if any_active { now_ms } else { members.iter().map(|m| m.updated_ms).max().unwrap_or(start) };
-        metrics.push(TreeFooterMetric {
-            label: SharedString::from("Time"),
-            value: format_elapsed_ms(end.saturating_sub(start)),
-        });
-    }
-    let total_tasks: usize = members.iter().map(|m| m.tasks.len()).sum();
-    if total_tasks > 0 {
-        metrics.push(TreeFooterMetric {
-            label: SharedString::from("Tasks"),
-            value: SharedString::from(total_tasks.to_string()),
-        });
-    }
-    if !members.is_empty() {
-        let done =
-            members.iter().filter(|m| matches!(m.state, TeamMemberState::Stopped | TeamMemberState::Waiting)).count();
-        metrics.push(TreeFooterMetric {
-            label: SharedString::from("Members"),
-            value: SharedString::from(format!("{done}/{}", members.len())),
-        });
-    }
-    metrics
+fn team_elapsed_ms(members: &[TeamMember], now_ms: u64) -> Option<u64> {
+    let earliest = members.iter().filter(|m| m.created_ms > 0).map(|m| m.created_ms).min()?;
+    let any_active = members.iter().any(|m| member_is_active(m.state));
+    let end = if any_active { now_ms } else { members.iter().map(|m| m.updated_ms).max().unwrap_or(earliest) };
+    Some(end.saturating_sub(earliest))
 }
 
-fn member_meta_chips(member: &TeamMember) -> Vec<AnyElement> {
-    let mut chips = Vec::new();
+fn member_meta_items(member: &TeamMember) -> Vec<AnyElement> {
+    let mut parts: Vec<SharedString> = Vec::new();
     let provider_label = match (member.agent_name.trim(), member.model.as_deref().map(str::trim)) {
         ("", Some(model)) if !model.is_empty() => Some(model.to_owned()),
         (agent, Some(model)) if !agent.is_empty() && !model.is_empty() => Some(format!("{agent} \u{00b7} {model}")),
@@ -401,15 +378,22 @@ fn member_meta_chips(member: &TeamMember) -> Vec<AnyElement> {
         _ => None,
     };
     if let Some(p) = provider_label {
-        chips.push(tree_meta_chip(SharedString::from(p)).into_element());
+        parts.push(SharedString::from(p));
     }
     if let Some(branch) = member_custom_branch(member) {
-        chips.push(tree_meta_chip(SharedString::from(branch.to_owned())).into_element());
+        parts.push(SharedString::from(branch.to_owned()));
     }
     if !member.computer.trim().is_empty() {
-        chips.push(tree_meta_chip(SharedString::from(member.computer.clone())).into_element());
+        parts.push(SharedString::from(member.computer.clone()));
     }
-    chips
+    let mut els: Vec<AnyElement> = Vec::with_capacity(parts.len() * 2);
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            els.push(tree_meta_text(SharedString::from("\u{00b7}")).into_element());
+        }
+        els.push(tree_meta_text(part).into_element());
+    }
+    els
 }
 
 fn team_member_branch(
@@ -418,7 +402,6 @@ fn team_member_branch(
     root_host: Host,
     member: ReadSignal<TeamMember>,
     at: ReadSignal<usize>,
-    total: impl Fn() -> usize + Copy + 'static,
     clock: Signal<u64>,
     focused_member: Signal<Option<FocusedMember>>,
 ) -> View {
@@ -426,8 +409,7 @@ fn team_member_branch(
     let body_ref = element_ref();
     let tone = move || member.with(|m| member_tree_tone(m.state));
     let is_active = move || member.with(|m| member_is_active(m.state));
-    let is_last = move || at.get() + 1 >= total();
-    let holding_collapse = auto_collapse_hold(is_active, body_ref);
+    let (holding_collapse, settled_live) = auto_collapse_hold(is_active, body_ref);
     let show_steps = move || is_active() || holding_collapse.get();
 
     let sid = member.with_untracked(|m| m.session.clone());
@@ -437,12 +419,27 @@ fn team_member_branch(
 
     let mark = dynamic(move || {
         let t = tone();
-        untracked(|| branch_status_mark(t))
+        let animate = settled_live.get();
+        untracked(move || branch_status_mark(t, animate))
     });
 
-    let chips = dynamic(move || {
+    let subtitle = dynamic(move || {
         let m = member.get();
-        let items = member_meta_chips(&m);
+        if let Some(outcome) = member_outcome_line(&m) {
+            let is_failed = matches!(m.state, TeamMemberState::Failed | TeamMemberState::Unknown);
+            return label(outcome, Type::Micro)
+                .number_of_lines(1)
+                .min_w(px(0.0))
+                .style_with(move |s| {
+                    if is_failed {
+                        s.text_color(|| theme().destructive)
+                    } else {
+                        s.text_color(|| theme().muted_foreground)
+                    }
+                })
+                .into_element();
+        }
+        let items = member_meta_items(&m);
         if items.is_empty() {
             return view().into_element();
         }
@@ -460,15 +457,14 @@ fn team_member_branch(
         .flex_row()
         .items_start()
         .gap_2()
-        .px_1p5()
-        .py(px(if touch { 6.0 } else { 3.5 }))
-        .min_h(px(if touch { 44.0 } else { 30.0 }))
-        .rounded(|| corner(Corner::Small))
+        .px_3()
+        .py(px(if touch { 10.0 } else { 8.0 }))
+        .min_h(px(if touch { touch_target() } else { 36.0 }))
         .transition_colors()
         .duration(INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted.opacity(0.55)))
-        .active(|s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+        .active(|s| s.bg(|| theme().muted.opacity(0.75)))
         .test_id(&row_test_id)
         .accessibility_label(move || {
             let m = member.get();
@@ -489,29 +485,34 @@ fn team_member_branch(
         })
         .child(mark)
         .child(
-            view().flex_1().min_w(px(0.0)).gap_0p5().child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        label(move || SharedString::from(member.with(member_display_name)), Type::Step)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(|| theme().foreground)
-                            .min_w(px(0.0))
-                            .flex_shrink(1.0),
-                    )
-                    .child(label(sid_tag, Type::Micro).text_color(|| theme().muted_foreground))
-                    .child(chips),
-            ),
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            label(move || SharedString::from(member.with(member_display_name)), Type::Step)
+                                .line_height(px(20.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().foreground)
+                                .min_w(px(0.0))
+                                .flex_shrink(1.0),
+                        )
+                        .child(label(sid_tag, Type::Micro).text_color(|| theme().muted_foreground)),
+                )
+                .child(subtitle),
         )
         .child(
             view()
                 .h(px(20.0))
                 .flex_row()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .flex_shrink_0()
                 .child(when(
                     move || elapsed_text().is_some(),
@@ -532,45 +533,21 @@ fn team_member_branch(
                 let title = member.with(member_display_name);
                 SharedString::from(tr_args_string("app.sessions_team.stop_m_title", &[("m_title", &title)]))
             };
-            small_icon_button(Icon::Stop, stop_label).test_id(&stop_test_id).on_press(move || {
+            view().pr_2().child(small_icon_button(Icon::Stop, stop_label).test_id(&stop_test_id).on_press(move || {
                 root_host.stop(&stop_sid);
-            })
+            }))
         },
     );
 
-    let steps_list = when(show_steps, move || {
-        view().pl(px(6.0)).child(dynamic(move || {
-            let m = member.get();
-            let current_tone = member_tree_tone(m.state);
-            let steps = member_tree_steps(&m);
-            let has_outcome = member_outcome_line(&m).is_some();
-            untracked(move || {
-                if steps.is_empty() {
-                    if current_tone == TreeTone::Running {
-                        return pending_skeleton_row(current_tone);
-                    }
-                    return view().into_element();
-                }
-                let len = steps.len();
-                let rows: Vec<AnyElement> = steps
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, step)| nested_step_row(step, current_tone, i + 1 == len, has_outcome))
-                    .collect();
-                view().children(rows).into_element()
-            })
-        }))
-    });
-
-    let outcome = when(
-        move || member.with(|m| member_outcome_line(m).is_some()),
+    let steps_list = when(
+        move || show_steps() && !member.with(|m| member_tree_steps(m).is_empty()),
         move || {
-            view().pl(px(6.0)).child(dynamic(move || {
+            dynamic(move || {
                 let m = member.get();
                 let current_tone = member_tree_tone(m.state);
-                let line = member_outcome_line(&m).unwrap_or_default();
-                untracked(move || outcome_row(line, current_tone))
-            }))
+                let steps = member_tree_steps(&m);
+                untracked(move || step_rail_list(steps, current_tone))
+            })
         },
     );
 
@@ -579,7 +556,7 @@ fn team_member_branch(
         when(
             move || pulls.with(|pulls| !pulls.is_empty()),
             move || {
-                view().flex_row().flex_wrap().gap_1p5().pl(px(24.0)).pt_1().child(github::team_pull_chips(
+                view().flex_row().flex_wrap().gap_1p5().pl(px(36.0)).pr_3().pb_2().child(github::team_pull_chips(
                     gh,
                     pulls,
                     NavZone::Stage,
@@ -589,14 +566,12 @@ fn team_member_branch(
         )
     };
 
-    let content = view()
+    view()
         .element_ref(&body_ref)
-        .child(view().flex_row().items_center().gap_1().child(main_btn).child(stop_btn))
+        .child(when(move || at.get() > 0, tree_row_divider))
+        .child(view().flex_row().items_center().child(main_btn).child(stop_btn))
         .child(steps_list)
-        .child(outcome)
-        .child(made);
-
-    branch_on_trunk(tone, is_last, content)
+        .child(made)
 }
 
 /// The team's members. Keeps member nodes keyed by session ID so live state transitions,
@@ -721,75 +696,78 @@ fn render_team_roster(
         if s.title.trim().is_empty() { tr("app.sessions_team.team") } else { s.title.trim().to_owned().into() }
     };
     let count = move || members.with(Vec::len);
-    let subtitle = move || -> SharedString {
-        let n = count();
-        if n == 0 {
-            tr("app.sessions_team.no_members_yet")
-        } else if n == 1 {
-            SharedString::from("1 member")
-        } else {
-            SharedString::from(format!("{n} agents in parallel"))
-        }
+    let summary_text = move || members.with(|list| team_summary_line(list));
+    let summary_tone = move || members.with(|list| team_header_tone(list));
+    let cluster_elapsed = move || {
+        let now = if any_active() { clock.get() } else { 0 };
+        members.with(|list| team_elapsed_ms(list, now).map(format_elapsed_ms))
     };
-    let pill_text = move || members.with(|list| team_summary_line(list));
-    let pill_tone = move || members.with(|list| team_header_tone(list));
-    let fork_caption = move || SharedString::from(format!("Split into {} parallel sessions", count()));
 
     let header = view()
         .flex_row()
         .items_center()
-        .gap_2p5()
-        .px_1()
-        .py_0p5()
-        .child(header_badge(Icon::People))
+        .gap_2()
+        .px_3()
+        .py_2()
+        .min_h(px(if touch { touch_target() } else { 36.0 }))
+        .child(tree_header_glyph(Icon::People, summary_tone))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap(px(1.0))
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
                 .child(
-                    label(heading, Type::Step).font_weight(STRONG).number_of_lines(2).text_color(|| theme().foreground),
+                    label(heading, Type::Step)
+                        .font_weight(STRONG)
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .text_color(|| theme().foreground),
                 )
-                .child(label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                .child(
+                    label(summary_text, Type::Micro)
+                        .number_of_lines(1)
+                        .text_color(move || summary_tone().summary_color()),
+                ),
         )
-        .child(status_pill(pill_text, pill_tone));
+        .child(when(
+            move || cluster_elapsed().is_some(),
+            move || {
+                label(move || cluster_elapsed().unwrap_or_default(), Type::Micro)
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+            },
+        ));
 
-    let inner = parallel_tree_card(
-        view()
-            .child(when(
-                move || count() == 0,
-                || {
-                    view().py_2().child(
-                        label(Tr("app.sessions_team.no_child_sessions_started_yet"), Type::Meta)
-                            .text_pretty()
-                            .text_color(|| theme().muted_foreground),
-                    )
-                },
-            ))
-            .child(when(move || count() > 1, move || fork_header_row(fork_caption)))
-            .child(each(
-                move || members.get(),
-                |m: &TeamMember| m.session.clone(),
-                move |m, at| team_member_branch(desk, gh, root_host, m, at, count, clock, focused_member),
-            )),
-    );
-
-    let footer = tree_footer(move || {
-        let now = if any_active() { clock.get() } else { 0 };
-        members.with(|list| team_footer_metrics(list, now))
-    });
+    let body = view()
+        .child(header)
+        .child(tree_divider())
+        .child(when(
+            move || count() == 0,
+            || {
+                view().px_3().py_3().child(
+                    label(Tr("app.sessions_team.no_child_sessions_started_yet"), Type::Meta)
+                        .text_pretty()
+                        .text_color(|| theme().muted_foreground),
+                )
+            },
+        ))
+        .child(each(
+            move || members.get(),
+            |m: &TeamMember| m.session.clone(),
+            move |m, at| team_member_branch(desk, gh, root_host, m, at, clock, focused_member),
+        ));
 
     scroll()
         .flex_1()
         .min_h(px(0.0))
         .test_id("team-roster")
         .child(
-            view()
-                .p_3()
-                .gap_3()
-                .child(attention_strip)
-                .child(paused_banner)
-                .child(parallel_tree_shell(header, inner, footer)),
+            view().p_3().gap_3().child(attention_strip).child(paused_banner).child(quiet_tree_card(any_active, body)),
         )
         .into_element()
 }
@@ -1015,7 +993,7 @@ fn render_unpaired_remote_member(
     tab: Signal<TeamTab>,
     focused: Signal<Option<FocusedMember>>,
 ) -> AnyElement {
-    let chips = member_meta_chips(member);
+    let chips = member_meta_items(member);
     let name = member_display_name(member);
     let computer_name = if member.computer.trim().is_empty() {
         tr_string("app.sessions_team.another_computer")
@@ -1069,15 +1047,7 @@ fn render_unpaired_remote_member(
                 .children({
                     let steps = member_tree_steps(member);
                     let tone = member_tree_tone(member.state);
-                    let len = steps.len();
-                    (!steps.is_empty()).then(|| {
-                        let rows: Vec<AnyElement> = steps
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, step)| nested_step_row(step, tone, i + 1 == len, false))
-                            .collect();
-                        view().pl(px(4.0)).children(rows)
-                    })
+                    (!steps.is_empty()).then(|| step_rail_list(steps, tone))
                 })
                 .child(label(note, Type::Micro).text_pretty().text_color(|| theme().muted_foreground))
                 .child(

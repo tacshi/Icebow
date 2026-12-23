@@ -14,10 +14,9 @@ pub use asks::{Answers, ErrandSelection, asking_card, errand_request_body, offer
 pub use error_card::{stall_warning_strip, stopped_strip};
 pub use glance::{Glanced, Spot, glance, glanced, steps_aside};
 pub use parallel_tree::{
-    TreeFooterMetric, TreeStep, TreeStepStatus, TreeTone, auto_collapse_hold, branch_on_trunk, branch_status_mark,
-    concise_outcome, disclosure_chevron, fork_header_row, format_elapsed_ms, header_badge, live_clock_ms,
-    nested_step_row, outcome_row, parallel_tree_card, parallel_tree_shell, pending_skeleton_row, status_pill,
-    tree_footer, tree_meta_chip,
+    TreeStep, TreeStepStatus, TreeTone, auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron,
+    format_elapsed_ms, live_clock_ms, quiet_tree_card, step_rail_list, tree_divider, tree_header_glyph, tree_meta_text,
+    tree_row_divider,
 };
 pub use plan::{plan_name, plan_tile_bound};
 pub use row::{

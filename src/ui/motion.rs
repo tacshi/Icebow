@@ -800,23 +800,24 @@ pub fn line_comes_back() -> MotionSpec {
         .values(MotionChannel::TranslateY, [ASIDE, 0.0])
 }
 
-/// Parallel agent tree branch or sub-step arriving smoothly into the run tree.
+/// Parallel agent sub-step or outcome arriving smoothly into the run card.
 pub fn tree_row_arrives() -> MotionSpec {
     if reduced() {
         return instant_enter();
     }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
-        .values(MotionChannel::TranslateY, [6.0, 0.0])
+        .values(MotionChannel::TranslateY, [4.0, 0.0])
 }
 
-/// Calm breathing pulse for the live status dot inside a parallel-run status pill.
-pub fn status_dot_pulse() -> MotionSpec {
+/// Crisp status mark settle when a live agent transitions from running to done or failed.
+pub fn tree_mark_settles() -> MotionSpec {
     if reduced() {
-        return instant_idle(1.0);
+        return instant_enter();
     }
-    let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
-    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.45, 1.0]).values(MotionChannel::Scale, [0.85, 1.1])
+    MotionSpec::new(KeyframeTiming::new(200.0).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.76, 1.0])
 }
 
 /// Scoped layout glide for a parallel-agent branch auto-collapsing on completion or toggling open.

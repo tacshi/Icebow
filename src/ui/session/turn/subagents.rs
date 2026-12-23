@@ -1,8 +1,10 @@
-//! Inline timeline parallel-run tree card for delegated subagents and swarm workers: groups
-//! consecutive subagent steps into one framed tree card with a blur-crossfading live status pill,
-//! curved semantic connectors (blue while running, green on completion, red on failure),
-//! GPU-shimmering active sub-steps with pulsing skeleton placeholders, live elapsed timers,
-//! completion auto-collapse to a one-line outcome takeaway, and structured Brief / Result drawers.
+//! Inline timeline unified quiet card for delegated subagents and swarm workers: renders a
+//! single `theme().card` surface matching `todos_card` with a subtle `1.5px` top-edge live sheen
+//! while active. A single subagent promotes its own role directly to the card row without a
+//! redundant cluster header or footer; multiple parallel subagents share one hairline-divided
+//! card with a compact summary header, straight `1px` vertical rails for real streamed sub-steps,
+//! live `tabular_nums` elapsed timers, smooth auto-collapse to a 1-line outcome takeaway, and
+//! expandable Brief / Result drawers.
 
 use std::time::Duration;
 
@@ -19,17 +21,15 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         session::parallel_tree::{
-            TreeFooterMetric, TreeStep, TreeStepStatus, TreeTone, auto_collapse_hold, branch_on_trunk,
-            branch_status_mark, concise_outcome, disclosure_chevron, fork_header_row, format_elapsed_ms, header_badge,
-            live_clock_ms, nested_step_row, outcome_row, parallel_tree_card, parallel_tree_shell, pending_skeleton_row,
-            status_pill, tree_footer, tree_meta_chip,
+            ROW_LINE, TreeStep, TreeStepStatus, TreeTone, auto_collapse_hold, branch_status_mark, concise_outcome,
+            disclosure_chevron, format_elapsed_ms, live_clock_ms, quiet_tree_card, step_rail_list, tree_divider,
+            tree_header_glyph, tree_row_divider,
         },
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
     },
 };
 
-const ROW_LINE: f32 = 20.0;
 const BRIEF_MAX_H: f32 = 140.0;
 const RESULT_MAX_H: f32 = 200.0;
 const COPIED: Duration = Duration::from_millis(1500);
@@ -327,38 +327,40 @@ fn summarize_cluster(runs: &[SubagentRun], live: bool) -> (SharedString, TreeTon
     }
 }
 
-fn cluster_footer_metrics(runs: &[SubagentRun], live: bool, now_ms: u64) -> Vec<TreeFooterMetric> {
-    let mut metrics = Vec::new();
-    let earliest = runs.iter().filter_map(|r| r.started_ms).min();
-    if let Some(start) = earliest {
-        let any_running = runs.iter().any(|r| live && r.status == StepStatus::Running);
-        let end = if any_running { now_ms } else { runs.iter().filter_map(|r| r.finished_ms).max().unwrap_or(start) };
-        metrics.push(TreeFooterMetric {
-            label: SharedString::from("Time"),
-            value: format_elapsed_ms(end.saturating_sub(start)),
-        });
-    }
-    let total_steps: usize = runs.iter().map(|r| r.tree_steps(live).len()).sum();
-    if total_steps > 0 {
-        metrics.push(TreeFooterMetric {
-            label: SharedString::from("Steps"),
-            value: SharedString::from(total_steps.to_string()),
-        });
-    }
-    if runs.len() > 1 {
-        let settled = runs.iter().filter(|r| !live || r.status != StepStatus::Running).count();
-        metrics.push(TreeFooterMetric {
-            label: SharedString::from("Done"),
-            value: SharedString::from(format!("{settled}/{}", runs.len())),
-        });
-    }
-    metrics
+fn cluster_elapsed_ms(runs: &[SubagentRun], live: bool, now_ms: u64) -> Option<u64> {
+    let earliest = runs.iter().filter_map(|r| r.started_ms).min()?;
+    let any_running = runs.iter().any(|r| live && r.status == StepStatus::Running);
+    let end = if any_running { now_ms } else { runs.iter().filter_map(|r| r.finished_ms).max().unwrap_or(earliest) };
+    Some(end.saturating_sub(earliest))
 }
 
-fn subagent_branch(
+fn subagent_meta_summary(run: &SubagentRun, single: bool, is_running: bool, has_steps: bool) -> Option<SharedString> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(kind) = run.kind.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(kind.to_owned());
+    }
+    if let Some(ws) = run.workspace.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(ws.to_owned());
+    }
+    if let Some(model) = run.model.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(model.to_owned());
+    }
+    if let Some(count) = run.count.filter(|&n| n > 1) {
+        parts.push(format!("\u{00d7}{count}"));
+    }
+    if single && parts.is_empty() {
+        parts.push(tr_string("sessions.turn.subagents.one"));
+    }
+    if single && is_running && !has_steps {
+        parts.push(tr_string("common.running"));
+    }
+    if parts.is_empty() { None } else { Some(SharedString::from(parts.join(" \u{00b7} "))) }
+}
+
+fn subagent_row(
     run: ReadSignal<SubagentRun>,
     at: ReadSignal<usize>,
-    total: impl Fn() -> usize + Copy + 'static,
+    is_single: impl Fn() -> bool + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     clock: Signal<u64>,
     is_open: impl Fn(&StepKey) -> bool + Copy + 'static,
@@ -372,8 +374,7 @@ fn subagent_branch(
     let role = move || run.with(|r| r.role.clone());
     let tone = move || run.with(|r| r.tone(live()));
     let is_running = move || tone() == TreeTone::Running;
-    let is_last = move || at.get() + 1 >= total();
-    let holding_collapse = auto_collapse_hold(is_running, body_ref);
+    let (holding_collapse, settled_live) = auto_collapse_hold(is_running, body_ref);
     let show_steps = move || is_running() || holding_collapse.get() || expanded();
 
     let on_toggle = move || {
@@ -385,28 +386,8 @@ fn subagent_branch(
 
     let mark = dynamic(move || {
         let t = tone();
-        untracked(|| branch_status_mark(t))
-    });
-
-    let chips = dynamic(move || {
-        let r = run.get();
-        let mut items: Vec<AnyElement> = Vec::new();
-        if let Some(kind) = r.kind {
-            items.push(tree_meta_chip(kind).into_element());
-        }
-        if let Some(ws) = r.workspace {
-            items.push(tree_meta_chip(ws).into_element());
-        }
-        if let Some(model) = r.model {
-            items.push(tree_meta_chip(model).into_element());
-        }
-        if let Some(count) = r.count.filter(|&n| n > 1) {
-            items.push(tree_meta_chip(SharedString::from(format!("\u{00d7}{count}"))).into_element());
-        }
-        if items.is_empty() {
-            return view().into_element();
-        }
-        view().flex_row().flex_wrap().items_center().gap_1().children(items).into_element()
+        let animate = settled_live.get();
+        untracked(move || branch_status_mark(t, animate))
     });
 
     let status_text = move || -> SharedString {
@@ -421,6 +402,20 @@ fn subagent_branch(
         let is_live = live();
         let now = if is_live && status() == StepStatus::Running { clock.get() } else { 0 };
         run.with(|r| r.elapsed_ms(now, is_live).map(format_elapsed_ms))
+    };
+
+    let subtitle_info = move || -> Option<(SharedString, bool)> {
+        let is_live = live();
+        let open = expanded();
+        let single = is_single();
+        run.with(|r| {
+            if !open && let Some(line) = r.outcome_line(is_live) {
+                return Some((line, r.status == StepStatus::Failed));
+            }
+            let running = is_live && r.status == StepStatus::Running;
+            let has_steps = !r.tree_steps(is_live).is_empty();
+            subagent_meta_summary(r, single, running, has_steps).map(|s| (s, false))
+        })
     };
 
     let spoken = move || {
@@ -443,14 +438,14 @@ fn subagent_branch(
         .flex_row()
         .items_start()
         .gap_2()
-        .px_1p5()
-        .py(px(3.0))
-        .rounded(|| tokens::corner(Corner::Small))
+        .px_3()
+        .py(px(if tokens::fingers() { 10.0 } else { 8.0 }))
+        .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 36.0 }))
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted.opacity(0.55)))
-        .active(|s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+        .active(|s| s.bg(|| theme().muted.opacity(0.75)))
         .focus_visible(focus_ring)
         .disabled(move || !expandable())
         .accessibility_label(spoken)
@@ -464,33 +459,40 @@ fn subagent_branch(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
+                .gap(px(2.0))
                 .child(
                     label(role, Type::Step)
                         .line_height(px(ROW_LINE))
                         .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1)
                         .text_color(|| theme().foreground)
-                        .min_w(px(0.0))
-                        .flex_shrink(1.0),
+                        .min_w(px(0.0)),
                 )
-                .child(chips),
+                .child(when(
+                    move || subtitle_info().is_some(),
+                    move || {
+                        label(move || subtitle_info().map(|(s, _)| s).unwrap_or_default(), Type::Micro)
+                            .number_of_lines(1)
+                            .min_w(px(0.0))
+                            .style_with(move |s| {
+                                if subtitle_info().is_some_and(|(_, failed)| failed) {
+                                    s.text_color(|| theme().destructive)
+                                } else {
+                                    s.text_color(|| theme().muted_foreground)
+                                }
+                            })
+                    },
+                )),
         )
         .child(
             view()
                 .h(px(ROW_LINE))
                 .flex_row()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .flex_shrink_0()
                 .child(when(
-                    move || {
-                        elapsed_text().is_some()
-                            || (status() == StepStatus::Running && live())
-                            || status() == StepStatus::Failed
-                    },
+                    move || elapsed_text().is_some() || status() == StepStatus::Failed,
                     move || {
                         label(move || elapsed_text().unwrap_or_else(status_text), Type::Micro)
                             .tabular_nums()
@@ -506,37 +508,14 @@ fn subagent_branch(
                 .child(when(expandable, move || disclosure_chevron(expanded))),
         );
 
-    let steps_list = when(show_steps, move || {
-        view().pl(px(6.0)).child(dynamic(move || {
-            let current_tone = tone();
-            let steps = run.with(|r| r.tree_steps(live()));
-            let has_outcome = run.with(|r| r.outcome_line(live()).is_some());
-            untracked(move || {
-                if steps.is_empty() {
-                    if current_tone == TreeTone::Running {
-                        return pending_skeleton_row(current_tone);
-                    }
-                    return view().into_element();
-                }
-                let len = steps.len();
-                let rows: Vec<AnyElement> = steps
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, step)| nested_step_row(step, current_tone, i + 1 == len, has_outcome))
-                    .collect();
-                view().children(rows).into_element()
-            })
-        }))
-    });
-
-    let outcome = when(
-        move || !expanded() && run.with(|r| r.outcome_line(live()).is_some()),
+    let steps_list = when(
+        move || show_steps() && !run.with(|r| r.tree_steps(live()).is_empty()),
         move || {
-            view().pl(px(6.0)).child(dynamic(move || {
+            dynamic(move || {
                 let current_tone = tone();
-                let line = run.with(|r| r.outcome_line(live())).unwrap_or_default();
-                untracked(move || outcome_row(line, current_tone))
-            }))
+                let steps = run.with(|r| r.tree_steps(live()));
+                untracked(move || step_rail_list(steps, current_tone))
+            })
         },
     );
 
@@ -618,8 +597,10 @@ fn subagent_branch(
 
             view()
                 .bind_motion(&arrives)
-                .ml(px(22.0))
-                .mt_1p5()
+                .ml(px(36.0))
+                .mr_3()
+                .mb_2p5()
+                .mt_0p5()
                 .p_2p5()
                 .gap_2()
                 .rounded(|| tokens::corner(Corner::Small))
@@ -632,11 +613,15 @@ fn subagent_branch(
         },
     );
 
-    let content = view().element_ref(&body_ref).child(header_btn).child(steps_list).child(outcome).child(details);
-    branch_on_trunk(tone, is_last, content)
+    view()
+        .element_ref(&body_ref)
+        .child(when(move || at.get() > 0, tree_row_divider))
+        .child(header_btn)
+        .child(steps_list)
+        .child(details)
 }
 
-/// Collapsible inline parallel-run tree card grouping one or more consecutive delegated subagent
+/// Collapsible inline unified quiet card grouping one or more consecutive delegated subagent
 /// steps inside a turn's work stretch.
 pub(super) fn subagents_card(
     runs: impl Fn() -> Vec<SubagentRun> + Copy + 'static,
@@ -645,84 +630,105 @@ pub(super) fn subagents_card(
     on_toggle_key: impl Fn(StepKey) + Copy + 'static,
 ) -> View {
     let open = signal(true);
+    let card_ref = element_ref();
     let any_running = move || live() && runs().iter().any(|r| r.status == StepStatus::Running);
     let clock = live_clock_ms(any_running);
     let count = move || runs().len();
+    let is_single = move || count() <= 1;
     let heading = move || -> SharedString {
         if count() == 1 { tr("sessions.turn.subagents.one") } else { tr("sessions.turn.subagents.many") }
     };
-    let subtitle = move || -> SharedString {
-        let n = count();
-        if n <= 1 { SharedString::from("1 agent") } else { SharedString::from(format!("{n} agents in parallel")) }
-    };
-    let fork_caption = move || SharedString::from(format!("Split into {} parallel tasks", count()));
     let summary = move || summarize_cluster(&runs(), live());
     let summary_text = move || summary().0;
     let summary_tone = move || summary().1;
+    let cluster_elapsed = move || {
+        let now = if any_running() { clock.get() } else { 0 };
+        cluster_elapsed_ms(&runs(), live(), now).map(format_elapsed_ms)
+    };
 
-    let head = nsh_base::button()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_2p5()
-        .px_1()
-        .py_0p5()
-        .min_h(px(if tokens::fingers() { 40.0 } else { 34.0 }))
-        .rounded(|| tokens::corner(Corner::Small))
-        .transition_colors()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-        .active(|s| s.bg(|| theme().muted))
-        .focus_visible(focus_ring)
-        .accessibility_label(move || {
-            let key =
-                if open.get() { "sessions.turn.subagents.hide_a11y" } else { "sessions.turn.subagents.show_a11y" };
-            Some(tr_args(key, &[("heading", &heading()), ("summary", &summary_text())]))
-        })
-        .on_press(move || open.update(|v| *v = !*v))
-        .nav_focus_in_scope(10, 25, false, move || {
-            open.update(|v| *v = !*v);
-            true
-        })
-        .child(header_badge(Icon::Fork))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(1.0))
-                .child(
-                    label(heading, Type::Step).font_weight(STRONG).number_of_lines(1).text_color(|| theme().foreground),
-                )
-                .child(label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
-        )
-        .child(status_pill(summary_text, summary_tone))
-        .child(disclosure_chevron(move || open.get()));
-
-    let inner = when(
-        move || open.get(),
+    let cluster_head = when(
+        move || !is_single(),
         move || {
-            parallel_tree_card(view().child(when(move || count() > 1, move || fork_header_row(fork_caption))).child(
-                each(
-                    runs,
-                    |r: &SubagentRun| r.key.clone(),
-                    move |run, at| subagent_branch(run, at, count, live, clock, is_open, on_toggle_key),
-                ),
+            let toggle = move || {
+                motion::tree_branch_glides(card_ref);
+                open.update(|v| *v = !*v);
+            };
+            nsh_base::button()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 36.0 }))
+                .transition_colors()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
+                .active(|s| s.bg(|| theme().muted.opacity(0.75)))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || {
+                    let key = if open.get() {
+                        "sessions.turn.subagents.hide_a11y"
+                    } else {
+                        "sessions.turn.subagents.show_a11y"
+                    };
+                    Some(tr_args(key, &[("heading", &heading()), ("summary", &summary_text())]))
+                })
+                .on_press(toggle)
+                .nav_focus_in_scope(10, 25, false, move || {
+                    toggle();
+                    true
+                })
+                .child(tree_header_glyph(Icon::Fork, summary_tone))
+                .child(
+                    label(heading, Type::Step)
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1)
+                        .flex_shrink_0()
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    label(move || SharedString::from(format!("\u{00b7} {}", summary_text())), Type::Micro)
+                        .number_of_lines(1)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .transition_colors()
+                        .duration(motion::BASE)
+                        .text_color(move || summary_tone().summary_color()),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .child(when(
+                            move || cluster_elapsed().is_some(),
+                            move || {
+                                label(move || cluster_elapsed().unwrap_or_default(), Type::Micro)
+                                    .tabular_nums()
+                                    .text_color(|| theme().muted_foreground)
+                            },
+                        ))
+                        .child(disclosure_chevron(move || open.get())),
+                )
+        },
+    );
+
+    let rows = when(
+        move || is_single() || open.get(),
+        move || {
+            view().child(when(move || !is_single(), tree_divider)).child(each(
+                runs,
+                |r: &SubagentRun| r.key.clone(),
+                move |run, at| subagent_row(run, at, is_single, live, clock, is_open, on_toggle_key),
             ))
         },
     );
 
-    let footer = when(
-        move || open.get(),
-        move || {
-            tree_footer(move || {
-                let now = if any_running() { clock.get() } else { 0 };
-                cluster_footer_metrics(&runs(), live(), now)
-            })
-        },
-    );
-
-    parallel_tree_shell(head, inner, footer).test_id("subagents-card")
+    quiet_tree_card(any_running, view().element_ref(&card_ref).child(cluster_head).child(rows))
+        .test_id("subagents-card")
 }
 
 #[cfg(test)]
@@ -894,6 +900,59 @@ mod tests {
         // Tapping the cluster header collapses all rows cleanly.
         app.press("label:/Subagents, 1 running/")?;
         assert_eq!(app.screen().count("text:Settings Overflow Auditor")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn single_running_subagent_promotes_role_without_duplicate_header_or_footer_on_ios() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SingleSubagentBench() -> impl IntoElement {
+            let folds = signal(Folds::default());
+            let runs = stored(vec![SubagentRun {
+                key: StepKey::Id("sub-only".into()),
+                role: "Panel Host Watch Migrator".into(),
+                kind: None,
+                model: None,
+                workspace: None,
+                count: None,
+                status: StepStatus::Running,
+                activity: None,
+                steps: Vec::new(),
+                started_ms: Some(1_000),
+                finished_ms: None,
+                brief: Some("Migrate panel host watch listeners to MyGo v1.0.".into()),
+                result: None,
+                cut: false,
+            }]);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().w(px(343.0)).p_3().child(subagents_card(
+                    move || runs.get(),
+                    || true,
+                    move |k| folds.with(|f| f.step_open(k)),
+                    move |k| folds.update(|f| f.turn_step(k)),
+                ))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SingleSubagentBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size::new(Points(375.0), Points(812.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+
+        app.wait_for("text:Panel Host Watch Migrator")?;
+        app.wait_for("text:/Subagent \u{00b7} Running/")?;
+        assert_eq!(app.screen().count("text:1 agent")?, 0, "no hardcoded English '1 agent' subtitle");
+        assert_eq!(app.screen().count("text:Time")?, 0, "no duplicate Time footer");
+
+        let card = app.screen().layout("id:subagents-card")?.ok_or("missing subagents-card")?.bounds;
+        assert!(card.size.height.0 <= 72.0, "single running subagent without steps stays compact: {card:?}");
+
+        app.press("label:/Panel Host Watch Migrator/")?;
+        app.wait_for("text:BRIEF")?;
         Ok(())
     }
 }
