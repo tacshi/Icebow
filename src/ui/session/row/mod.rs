@@ -113,7 +113,7 @@ pub(super) fn project_line(folders: &[SharedString]) -> SharedString {
 }
 
 /// Whether `branch` is this session's own auto-created worktree branch (`<id>`).
-fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
+pub fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
     !id.is_empty() && branch == id
 }
 
