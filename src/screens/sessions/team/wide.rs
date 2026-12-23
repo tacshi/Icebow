@@ -369,7 +369,14 @@ impl Wide {
         };
         let under = move || -> SharedString {
             member.with(|member| match member {
-                Some((_, m)) => format!("@{} \u{00b7} {}", m.session.0, member_subtitle(m)).into(),
+                Some((_, m)) => {
+                    let sub = member_subtitle(m);
+                    if sub.is_empty() {
+                        format!("@{}", m.session.0).into()
+                    } else {
+                        format!("@{} \u{00b7} {sub}", m.session.0).into()
+                    }
+                }
                 None => tr("app.team_wide.everyone_on_the_team_sees_these_posts"),
             })
         };
@@ -477,7 +484,7 @@ mod tests {
 
         // The member that needs the person is beside the list from the start.
         app.wait_for("text:Needs you").unwrap();
-        app.wait_for("text:/^@w-fe /").unwrap();
+        app.wait_for("text:@w-fe \u{00b7} Codex \u{00b7} o3 \u{00b7} RockyMac").unwrap();
         assert_eq!(app.screen().layout("id:team-side").unwrap().unwrap().bounds.size.width, Points(SIDE));
 
         app.press("id:team-side-w-gpu").unwrap();
