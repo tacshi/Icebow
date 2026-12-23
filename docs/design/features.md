@@ -293,6 +293,22 @@ A send (`window.icebow.emit("send", ...)`) is confirmed once the host says it is
 | Confirmation strip (`canvas-sent-strip`) enter | Shared `words_rise()` (`BASE`, ease-out); words and `×N` update in place | Instant |
 | `Retry`, `Back to chat` & `Dismiss` | Shared button hover wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
 
+# Reply bar in the Stage
+
+A side session, a sidecar and a team member have the same bar under their feed (`composer/reply.rs`). It is the Line, with the same card, controls, attachments, paste and drop, and it holds a message of its own: what is written in the main Line stays there.
+
+- **Its hint** is always `Reply to this session…`. The task stays in the feed as the first message. A session's title is its task until it has a name, so a hint with the title in it reads as text that cannot be edited.
+- **The agent, model and effort** stand beside `+`, where the main Line has them, also when the Stage shows several tabs. They are only to be read: no chevron and no press. In a narrow Stage the model's name shortens and the effort stays. The header over the feed does not say them again.
+- **Room:** 16pt at the sides and below, and no rule above.
+- **What was not sent** goes back in the bar it was written in, words and files, with the reason said. Words and files wait for each session while the Stage shows another.
+- `Escape` gives the keyboard back.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Attachments, `Send` and `Stop` | As in the main Line | As in the main Line |
+
 # Team Panel
 
 Docked, the Team panel is one column: `Members` or `Board`, and a member opened over them. Filling the window (`Presentation::Full`) it is a list beside what is chosen, so the team stays in view while one member is read.

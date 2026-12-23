@@ -12,7 +12,7 @@ mod session_picker;
 mod sidecar;
 mod spell;
 
-pub use agent::{AgentMenu, Choosable, Taker};
+pub use agent::{AgentMenu, Choosable, Taker, agent_tag};
 pub use along::{
     Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, this_device_label, went_along,
 };
@@ -448,7 +448,6 @@ where
             chose_files,
             blank,
             handle,
-            label: tr("app.ui_line.say_what_you_want"),
             on_files: on_files.clone(),
             naming,
             spell_check,
@@ -648,6 +647,7 @@ where
                     let is_disabled = move || !ready() || (!stops() && !talks() && empty());
                     let btn =
                         if capsule { capsule_commit_icon_button(glyph, name) } else { commit_icon_button(glyph, name) }
+                            .test_id(&format!("{}-{}", handle.id, if is_stopping { "stop" } else { "send" }))
                             .disabled(is_disabled)
                             .on_press(move || do_commit_press())
                             .nav_focus_ring_scoped_when(

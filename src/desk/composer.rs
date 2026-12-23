@@ -17,9 +17,10 @@ use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
 use super::{Desk, Listed};
 use crate::{
+    drafts::{DraftAttachment, LineOf, RemoteAttachment, Reply},
     host::{Host, Pointed, off_thread},
     timeline::naming,
-    ui::Asked,
+    ui::{Asked, Given},
 };
 
 const OFFERED: usize = 6;
@@ -563,18 +564,12 @@ pub(crate) enum AttachKind {
     Photos,
 }
 
-/// A file or folder attached to go along with what is sent next (local or on the target host).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Along(pub crate::drafts::DraftAttachment);
-
-impl Along {
-    pub(crate) fn key(&self) -> String {
-        self.0.key()
-    }
-
-    pub(crate) fn name(&self) -> SharedString {
-        self.0.name()
-    }
+/// What files are attached to: the Line of the place it was in when they were asked for, or a reply
+/// written in the Stage.
+#[derive(Clone)]
+pub(crate) enum AttachTo {
+    Line(LineOf),
+    Reply(Reply),
 }
 
 impl Desk {
@@ -948,11 +943,26 @@ impl Desk {
         });
     }
 
-    pub(crate) fn along(&self) -> Vec<Along> {
-        self.drafts.attached().into_iter().map(Along).collect()
+    /// The Line as it is now, for files to go to it also once another session is open.
+    pub(crate) fn to_line(&self) -> AttachTo {
+        AttachTo::Line(untracked(|| self.current().line_of()))
     }
 
-    pub(crate) fn attach_remote(&self, items: Vec<crate::drafts::RemoteAttachment>) {
+    fn attached_to(&self, to: &AttachTo) -> Vec<DraftAttachment> {
+        untracked(|| match to {
+            AttachTo::Line(_) => self.drafts.attached(),
+            AttachTo::Reply(reply) => reply.attached(),
+        })
+    }
+
+    fn attach(&self, to: &AttachTo, files: Vec<PathBuf>) {
+        match to {
+            AttachTo::Line(line) => self.drafts.attach_to(line, files),
+            AttachTo::Reply(reply) => reply.attach(files.into_iter().map(DraftAttachment::Local)),
+        }
+    }
+
+    pub(crate) fn attach_remote(&self, items: Vec<RemoteAttachment>) {
         let first_home = items.first().map(|item| item.host.clone());
         self.drafts.attach_remote(items);
         if let Some(home) = first_home
@@ -966,10 +976,13 @@ impl Desk {
         }
     }
 
-    pub(crate) fn take_off(&self, key: &str) {
-        for Along(item) in self.along().into_iter().filter(|thing| thing.key() == key) {
-            self.drafts.detach(&item);
-            if let crate::drafts::DraftAttachment::Local(file) = item {
+    pub(crate) fn take_off(&self, from: &AttachTo, key: &str) {
+        for item in self.attached_to(from).into_iter().filter(|thing| thing.key() == key) {
+            match from {
+                AttachTo::Line(_) => self.drafts.detach(&item),
+                AttachTo::Reply(reply) => reply.detach(&item),
+            }
+            if let DraftAttachment::Local(file) = item {
                 self.forget_pasted(&file);
             }
         }
@@ -982,25 +995,27 @@ impl Desk {
         }
     }
 
-    fn names_taken(&self) -> Vec<String> {
-        self.drafts.attached().iter().map(|item| item.name().to_string()).collect()
+    fn names_taken(&self, by: &AttachTo) -> Vec<String> {
+        self.attached_to(by).iter().map(|item| item.name().to_string()).collect()
     }
 
-    pub(crate) fn paste(&self, made: Vec<PastedFile>, too_large: Vec<PastedFile>) {
+    /// Attaches to `to` what was dropped on it or pasted in it.
+    pub(crate) fn attach_given(&self, to: AttachTo, given: Given) {
+        let Given { found, made, too_large } = given;
+        self.attach(&to, found);
         if let Some(file) = too_large.first() {
-            let name = pasted_name(file, &self.names_taken());
+            let name = pasted_name(file, &self.names_taken(&to));
             self.current()
                 .say(tr_args_string("app.desk_composer.name_is_too_large_to_paste_attach_it_as", &[("name", &name)]));
         }
-        self.keep(made);
+        self.keep(to, made);
     }
 
-    fn keep(&self, made: Vec<PastedFile>) {
+    fn keep(&self, to: AttachTo, made: Vec<PastedFile>) {
         if made.is_empty() {
             return;
         }
-        let target_line = untracked(|| self.current().line_of());
-        let mut taken = self.names_taken();
+        let mut taken = self.names_taken(&to);
         let mut named = Vec::new();
         for file in made {
             let name = pasted_name(&file, &taken);
@@ -1010,7 +1025,7 @@ impl Desk {
         let (desk, folder) = (*self, self.home.with(|home| home.join(PASTED)));
         let keeps = async move {
             match off_thread(move || keep_pasted(&folder, named)).await {
-                Some(Ok(files)) => desk.drafts.attach_to(&target_line, files),
+                Some(Ok(files)) => desk.attach(&to, files),
                 Some(Err(why)) => desk.current().say(why),
                 None => desk.current().say(tr("app.desk_composer.what_was_added_could_not_be_kept_to_atta")),
             }
@@ -1018,12 +1033,11 @@ impl Desk {
         self.owner.run(|| drop(spawn(keeps)));
     }
 
-    fn choose(&self, asks: OpenDialog) {
+    fn choose(&self, to: AttachTo, asks: OpenDialog) {
         let desk = *self;
-        let target_line = untracked(|| self.current().line_of());
         let chooses = async move {
             match pick_paths(asks.multiple(true).button_label(tr_string("app.desk_composer.attach"))).await {
-                Ok(Some(files)) => desk.drafts.attach_to(&target_line, files),
+                Ok(Some(files)) => desk.attach(&to, files),
                 Ok(None) => {}
                 Err(why) => desk
                     .current()
@@ -1041,19 +1055,18 @@ impl Desk {
         choose_gallery(folder, Vec::new(), look).await
     }
 
-    pub(crate) fn choose_attachment(&self, kind: AttachKind) {
+    pub(crate) fn choose_attachment(&self, to: AttachTo, kind: AttachKind) {
         match kind {
-            AttachKind::Files => self.choose(OpenDialog::files().title("Attach files")),
-            AttachKind::Folder => self.choose(OpenDialog::folders().title("Attach folders")),
+            AttachKind::Files => self.choose(to, OpenDialog::files().title("Attach files")),
+            AttachKind::Folder => self.choose(to, OpenDialog::folders().title("Attach folders")),
             AttachKind::Photos => {
                 let desk = *self;
-                let target_line = untracked(|| self.current().line_of());
                 let folder = self.home.with(|home| home.join(PASTED));
-                let taken = self.names_taken();
+                let taken = self.names_taken(&to);
                 let look = self.prefs.look();
                 let chooses = async move {
                     match choose_gallery(folder, taken, look).await {
-                        Ok(Some(files)) => desk.drafts.attach_to(&target_line, files),
+                        Ok(Some(files)) => desk.attach(&to, files),
                         Ok(None) => {}
                         Err(why) => desk.current().say(why),
                     }

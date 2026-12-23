@@ -11,7 +11,7 @@ use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use super::super::github;
-use super::{beside::compact_reply_bar, feed::opened_feed};
+use super::{composer::reply_bar, feed::opened_feed};
 use crate::{
     desk::Desk,
     host::Host,
@@ -122,13 +122,16 @@ fn is_wide(ctx: SurfaceContext) -> bool {
 
 /// Who a member is: its agent, model, branch and computer.
 fn member_subtitle(member: &TeamMember) -> String {
-    let said = [
-        member.agent_name.as_str(),
-        member.model.as_deref().unwrap_or_default(),
-        member.branch.as_deref().unwrap_or_default(),
-        member.computer.as_str(),
-    ];
-    said.into_iter().map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ")
+    dotted([member.agent_name.as_str(), member.model.as_deref().unwrap_or_default(), &member_place(member)])
+}
+
+/// Where `member` works. Over its feed that is enough: the bar below says its model and effort.
+fn member_place(member: &TeamMember) -> String {
+    dotted([member.branch.as_deref().unwrap_or_default(), member.computer.as_str()])
+}
+
+fn dotted<const N: usize>(parts: [&str; N]) -> String {
+    parts.into_iter().map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ")
 }
 
 fn resolve_member_host(desk: Desk, root_host: Host, member_host_id: Option<&HostId>) -> Option<Host> {
@@ -1162,7 +1165,7 @@ impl Surface for TeamSurface {
                     let subtitle = computed(move || {
                         Self::active_team(desk)
                             .and_then(|(_, s)| s.members.into_iter().find(|m| m.session == lookup_sid))
-                            .map(|m| SharedString::from(member_subtitle(&m)))
+                            .map(|m| SharedString::from(member_place(&m)))
                             .unwrap_or_default()
                     });
                     return view()
@@ -1242,11 +1245,8 @@ impl Surface for TeamSurface {
                     )
                     .into_element(),
                 Shown::Member(host, fm) => {
-                    let title = stored(fm.title);
                     let feed = opened_feed(desk, host, fm.session.clone(), field, gh, true);
-                    let reply = compact_reply_bar(desk, host, fm.session, move || {
-                        tr_args_string("app.sessions_team.message_name", &[("name", &title.get())])
-                    });
+                    let reply = reply_bar(desk, host, fm.session);
                     view().flex_1().min_h(px(0.0)).test_id("team-member-feed").child(feed).child(reply).into_element()
                 }
                 Shown::Unpaired(session) => dynamic(move || {
@@ -1544,14 +1544,14 @@ pub(super) mod tests {
 
         // A running member offers Stop until there are words to send, which only this build of the
         // panel holds: were it built again, Stop would be back.
-        app.wait_for("id:stage-session-stop").unwrap();
-        app.type_text("id:stage-session-input", "Looks good").unwrap();
-        app.wait_for("id:stage-session-send").unwrap();
+        app.wait_for("id:stage-reply-stop").unwrap();
+        app.type_text("id:stage-reply", "Looks good").unwrap();
+        app.wait_for("id:stage-reply-send").unwrap();
 
         app.press("id:update").unwrap();
         app.wait_for("text:Now: Reading files").unwrap();
         assert!(app.screen().layout("id:team-member-feed").unwrap().is_some());
-        assert!(app.screen().layout("id:stage-session-stop").unwrap().is_none(), "the update rebuilt the feed");
+        assert!(app.screen().layout("id:stage-reply-stop").unwrap().is_none(), "the update rebuilt the feed");
     }
 
     #[test]
