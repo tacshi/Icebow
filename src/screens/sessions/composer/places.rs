@@ -128,7 +128,7 @@ pub(super) fn runs(desk: Desk) -> impl IntoElement {
     view().flex_row().flex_wrap().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(chip)
 }
 
-pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
+pub(super) fn where_to_work(desk: Desk, gh: github::Open) -> impl IntoElement {
     let build_computers = move |by_recent: bool| {
         let current = desk.current();
         let active_chosen = if current.open_session().is_none() && !current.chose_none() {
@@ -221,21 +221,38 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
         cloud: Some(crate::ui::CloudReposPicker {
             state: std::rc::Rc::new(move || {
                 let host = desk.current();
-                if !host.supports_managed_repos() || !host.has_any_forge_connected() {
-                    return crate::ui::CloudReposView::default();
+                let cache = host.forge_repos_state();
+                let status = if !host.connected() {
+                    if !cache.repos.is_empty() && host.supports_managed_repos() && host.has_any_forge_connected() {
+                        crate::ui::CloudReposStatus::Ready
+                    } else {
+                        crate::ui::CloudReposStatus::Offline
+                    }
+                } else if !host.supports_managed_repos() {
+                    crate::ui::CloudReposStatus::Unsupported
+                } else if !host.has_any_forge_connected() {
+                    crate::ui::CloudReposStatus::NoCodeHost
+                } else {
+                    crate::ui::CloudReposStatus::Ready
+                };
+                if status != crate::ui::CloudReposStatus::Ready {
+                    return crate::ui::CloudReposView { status, ..crate::ui::CloudReposView::default() };
                 }
                 let local_keys: std::collections::HashSet<String> =
                     host.projects_added().iter().filter_map(icebow_proto::Project::canonical_repo_key).collect();
-                let picked_key = host.chosen_cloud_repo().map(|r| crate::host::canonical_remote_key(&r.host, &r.repo));
-                let cache = host.forge_repos_state();
+                let chosen_local_keys: std::collections::HashSet<String> =
+                    host.chosen_projects().iter().filter_map(icebow_proto::Project::canonical_repo_key).collect();
+                let chosen_cloud = host.chosen_cloud_repo();
+                let picked_key = chosen_cloud.as_ref().map(|r| crate::host::canonical_remote_key(&r.host, &r.repo));
+                let chosen_name =
+                    chosen_cloud.as_ref().map(|r| SharedString::from(crate::host::remote_short_name(&r.repo)));
+                let hosts = host.connected_forge_hosts();
                 let repos = cache
                     .repos
                     .into_iter()
-                    .filter_map(|repo| {
+                    .map(|repo| {
                         let key = crate::host::canonical_remote_key(&repo.host, &repo.full_name);
-                        if local_keys.contains(&key) {
-                            return None;
-                        }
+                        let local = local_keys.contains(&key);
                         let name = crate::host::remote_short_name(&repo.full_name);
                         let owner = repo.full_name.rsplit_once('/').map(|(prefix, _)| prefix).unwrap_or("");
                         let subtitle = if owner.is_empty() {
@@ -243,8 +260,12 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                         } else {
                             format!("{owner} \u{00b7} {}", repo.host)
                         };
-                        let chosen = picked_key.as_deref() == Some(key.as_str());
-                        Some(crate::ui::CloudRepo {
+                        let chosen = if local {
+                            chosen_local_keys.contains(&key)
+                        } else {
+                            picked_key.as_deref() == Some(key.as_str())
+                        };
+                        crate::ui::CloudRepo {
                             key: key.into(),
                             kind: repo.kind,
                             host: repo.host.into(),
@@ -252,13 +273,16 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                             name: name.into(),
                             subtitle: subtitle.into(),
                             description: repo.description.into(),
+                            local,
                             chosen,
-                        })
+                        }
                     })
                     .collect();
                 crate::ui::CloudReposView {
-                    supported: true,
+                    status,
+                    hosts,
                     repos,
+                    chosen_name,
                     loading: cache.loading,
                     searching_remote: cache.searching_remote,
                     error: cache.error,
@@ -281,6 +305,9 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                     },
                 );
             }),
+            on_connect: Some(std::rc::Rc::new(move || {
+                gh.settings().open_connectors();
+            })),
         }),
     };
     let several_machines = computed(move || {

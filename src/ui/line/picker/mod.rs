@@ -4,13 +4,12 @@ use std::rc::Rc;
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
 use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelude::*};
 
+mod cloud;
+
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{
-            NavFocusable, TILE, focus_ring, forge_tile, glyph_tile, hint_on, picked_tile_row, small_icon_button,
-            tile_row,
-        },
+        button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on, picked_tile_row, tile_row},
         chip::machine_chip,
         icons::{Icon, icon, icon_of},
         layout::{BarButton, PageBar, keyed_search, stack, stacked},
@@ -21,8 +20,12 @@ use crate::{
         tokens::{self, Corner, Ink},
     },
 };
+use cloud::{
+    CLOUD_SECTIONS, cloud_entry_row, cloud_repos_view, should_schedule_cloud_remote_search, split_cloud_repos,
+};
+pub use cloud::{CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView};
 
-const SECTIONS: f32 = 420.0;
+const SECTIONS: f32 = CLOUD_SECTIONS;
 
 /// Synthetic `Computer.key` representing automatic fleet computer routing in `MachinePicker`.
 pub const AUTO_MACHINE_KEY: &str = "__auto__";
@@ -32,6 +35,7 @@ enum Mode {
     Folders,
     Devices,
     Browsing,
+    CloudRepos,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,35 +72,6 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CloudRepo {
-    pub key: SharedString,
-    pub kind: icebow_proto::ForgeKind,
-    pub host: SharedString,
-    pub full_name: SharedString,
-    pub name: SharedString,
-    pub subtitle: SharedString,
-    pub description: SharedString,
-    pub chosen: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CloudReposView {
-    pub supported: bool,
-    pub repos: Vec<CloudRepo>,
-    pub loading: bool,
-    pub searching_remote: bool,
-    pub error: Option<SharedString>,
-}
-
-#[derive(Clone)]
-pub struct CloudReposPicker {
-    pub state: Rc<dyn Fn() -> CloudReposView>,
-    pub on_open: Rc<dyn Fn(bool)>,
-    pub on_search_remote: Rc<dyn Fn(String)>,
-    pub on_pick: Rc<dyn Fn(&CloudRepo)>,
-}
-
 pub struct WherePicker<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, Take> {
     pub computers: Computers,
     pub on_choose: Choose,
@@ -110,8 +85,7 @@ pub struct WherePicker<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, T
     pub browser: FolderBrowser<Said, Open, Take>,
     /// Whether the list is open: its chip opens it, and so may what else offers it.
     pub listed: Signal<bool>,
-    /// Optional connected code-host repositories shown below local folders when the active host
-    /// supports managed repositories.
+    /// Optional connected code-host repository browser pinned alongside "Add a folder…".
     pub cloud: Option<CloudReposPicker>,
 }
 
@@ -507,78 +481,6 @@ fn entry_row(
         .child(accessory)
 }
 
-fn matches_cloud_repo(repo: &CloudRepo, query: &str) -> bool {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let name = repo.name.to_lowercase();
-    let full = repo.full_name.to_lowercase();
-    let host = repo.host.to_lowercase();
-    let desc = repo.description.to_lowercase();
-    trimmed.split_whitespace().all(|term| {
-        let term = term.to_lowercase();
-        name.contains(&term) || full.contains(&term) || host.contains(&term) || desc.contains(&term)
-    })
-}
-
-fn should_schedule_remote_search(
-    trimmed: &str,
-    supported: bool,
-    has_local: bool,
-    has_cloud: bool,
-    last_searched: &str,
-) -> bool {
-    !trimmed.is_empty() && supported && !has_local && !has_cloud && last_searched != trimmed
-}
-
-fn cloud_repo_row(
-    repo: ReadSignal<CloudRepo>,
-    focused: impl Fn() -> bool + Copy + 'static,
-    on_pick: impl Fn(&CloudRepo) + Copy + 'static,
-) -> View {
-    let reach = element_ref();
-    effect(move || {
-        if focused() {
-            reach.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest).animated(false));
-        }
-    });
-    let name = move || repo.with(|r| r.name.clone());
-    let subtitle = move || repo.with(|r| r.subtitle.clone());
-    let chosen = move || repo.with(|r| r.chosen);
-    let kind = repo.with_untracked(|r| r.kind);
-    let pick_press = move || {
-        let item = repo.get_untracked();
-        on_pick(&item);
-    };
-    let row = tile_row(forge_tile(kind), name, muted(subtitle, Type::Micro), tick(chosen))
-        .selected(chosen)
-        .accessibility_label(move || {
-            let item = repo.get();
-            Some(SharedString::from(format!(
-                "{}, {}{}",
-                item.name,
-                item.subtitle,
-                if item.chosen { ", selected" } else { "" }
-            )))
-        })
-        .on_press(pick_press)
-        .nav_focus_in_trap(30, 10, false, move || {
-            pick_press();
-            true
-        });
-    view()
-        .element_ref(&reach)
-        .rounded(|| tokens::corner(Corner::Small))
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .style_when(move || !focused() && chosen(), |s| s.bg(|| theme().muted.opacity(0.55)))
-        .style_when(focused, |s| s.bg(|| tokens::ink(Ink::Selection)))
-        .hover(|s| s.bg(|| theme().muted))
-        .child(row)
-}
-
 impl<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, Take>
     WherePicker<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, Take>
 where
@@ -594,17 +496,26 @@ where
 {
     pub fn build(self, button: ButtonElement) -> AnyElement {
         let Self { computers, on_choose, on_pick, on_toggle, on_chat, on_add, browser, listed, cloud } = self;
+        let has_cloud_picker = cloud.is_some();
         let mode = signal(Mode::Folders);
         let query = signal(String::new());
         let highlighted = signal(0usize);
         let navigated = signal(false);
-        // Escape cleared what was typed: the popover, which may hear the same key, stays open.
+        let cloud_query = signal(String::new());
+        let cloud_highlighted = signal(0usize);
+        let cloud_navigated = signal(false);
+        // Escape handled by an inner field or sub-view: suppress the popover's close for this key.
         let escaped = signal(false);
         let remote_search_seq = stored(0_u64);
         let last_remote_query = stored(String::new());
         let cloud = stored(cloud);
+        let cloud_view = computed(move || {
+            let state_fn = cloud.with(|c| c.as_ref().map(|p| p.state.clone()));
+            state_fn.map(|f| f()).unwrap_or_default()
+        });
         effect(move || {
             if listed.get()
+                && cloud_view.with_untracked(CloudReposView::ready)
                 && let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone()))
             {
                 on_open(false);
@@ -628,37 +539,27 @@ where
             let list = computers();
             query.with(|query| visible_entries(&list, query))
         });
-        let cloud_view = computed(move || {
-            let state_fn = cloud.with(|c| c.as_ref().map(|p| p.state.clone()));
-            state_fn.map(|f| f()).unwrap_or_default()
-        });
-        let cloud_filtered = computed(move || {
-            let q = query.get();
-            cloud_view.with(|view| {
-                if !view.supported {
-                    return Vec::new();
-                }
-                view.repos.iter().filter(|repo| matches_cloud_repo(repo, &q)).cloned().collect::<Vec<_>>()
-            })
-        });
-        let has_cloud_chosen = move || cloud_view.with(|v| v.repos.iter().any(|r| r.chosen));
+        let has_cloud_chosen = move || {
+            cloud_view.with(|v| v.ready() && (v.chosen_name.is_some() || v.repos.iter().any(|r| r.chosen && !r.local)))
+        };
         effect(move || {
-            if !listed.get() {
+            if !listed.get() || mode.get() != Mode::CloudRepos {
                 last_remote_query.with(String::clear);
                 return;
             }
-            let q = query.get();
+            let q = cloud_query.get();
             let trimmed = q.trim().to_owned();
             if trimmed.is_empty() {
                 last_remote_query.with(String::clear);
                 return;
             }
-            let has_local = filtered.with(|(a, o)| !a.is_empty() || !o.is_empty());
-            let has_cloud = cloud_filtered.with(|list| !list.is_empty());
-            let supported = cloud_view.with_untracked(|v| v.supported);
-            let already = last_remote_query
-                .with(|last| !should_schedule_remote_search(&trimmed, supported, has_local, has_cloud, last));
-            if already {
+            let (status, has_cached) = cloud_view.with(|v| {
+                let (remote, local) = split_cloud_repos(&v.repos, &trimmed);
+                (v.status, !remote.is_empty() || !local.is_empty())
+            });
+            let should_search =
+                last_remote_query.with(|last| should_schedule_cloud_remote_search(&trimmed, status, has_cached, last));
+            if !should_search {
                 return;
             }
             let Some(on_search_remote) = cloud.with(|c| c.as_ref().map(|p| p.on_search_remote.clone())) else {
@@ -670,25 +571,59 @@ where
                 *s
             });
             set_timeout(std::time::Duration::from_millis(300), move || {
-                if remote_search_seq.with(|s| *s == next_seq) && listed.get_untracked() {
+                if remote_search_seq.with(|s| *s == next_seq)
+                    && listed.get_untracked()
+                    && mode.get_untracked() == Mode::CloudRepos
+                {
                     on_search_remote(trimmed);
                 }
             });
         });
-        let total_len =
-            move || filtered.with(|(active, other)| active.len() + other.len()) + cloud_filtered.with(Vec::len);
+        let local_total_len = move || filtered.with(|(active, other)| active.len() + other.len());
         let clear_search = move || {
             query.set(String::new());
             highlighted.set(0);
             navigated.set(false);
         };
+        let clear_cloud_search = move || {
+            cloud_query.set(String::new());
+            cloud_highlighted.set(0);
+            cloud_navigated.set(false);
+        };
+        let leave_cloud = move || {
+            clear_cloud_search();
+            mode.set(Mode::Folders);
+        };
         let reset = move || {
             mode.set(Mode::Folders);
             clear_search();
+            clear_cloud_search();
         };
         let close = move || {
             listed.set(false);
             reset();
+        };
+        let mark_escaped = move || {
+            escaped.set(true);
+            set_timeout(std::time::Duration::from_millis(0), move || {
+                let _ = escaped.try_set(false);
+            });
+        };
+        let open_cloud = move || {
+            let status = cloud_view.with_untracked(|v| v.status);
+            if !matches!(status, CloudReposStatus::Ready | CloudReposStatus::NoCodeHost) {
+                return;
+            }
+            let carried = if status == CloudReposStatus::Ready { query.get_untracked() } else { String::new() };
+            cloud_query.set(carried);
+            cloud_highlighted.set(0);
+            cloud_navigated.set(false);
+            mode.set(Mode::CloudRepos);
+            if status == CloudReposStatus::Ready
+                && let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone()))
+            {
+                on_open(false);
+            }
         };
         let searching = move || !query.with(String::is_empty);
         // The highlight shows once something is typed or the arrow keys moved it; Enter takes it
@@ -747,7 +682,7 @@ where
         }
         let on_key = move |key: &str| match key {
             "ArrowDown" | "ArrowUp" => {
-                let len = total_len();
+                let len = local_total_len();
                 if len == 0 {
                     return;
                 }
@@ -763,35 +698,25 @@ where
             }
             "Enter" if show_highlight() => {
                 let at = highlighted.get_untracked();
-                let local_len = filtered.with_untracked(|(active, other)| active.len() + other.len());
-                if at < local_len {
-                    let picked = filtered.with_untracked(|(active, other)| active.iter().chain(other).nth(at).cloned());
-                    if let Some(entry) = picked {
-                        pick(&entry.computer_key, &entry.place.key);
-                    }
-                } else if let Some(on_pick) = cloud.with(|c| c.as_ref().map(|p| p.on_pick.clone()))
-                    && let Some(repo) = cloud_filtered.with_untracked(|list| list.get(at - local_len).cloned())
-                {
-                    on_pick(&repo);
-                    close();
+                let picked = filtered.with_untracked(|(active, other)| active.iter().chain(other).nth(at).cloned());
+                if let Some(entry) = picked {
+                    pick(&entry.computer_key, &entry.place.key);
+                } else if searching() && has_cloud_picker && cloud_view.with_untracked(CloudReposView::ready) {
+                    open_cloud();
                 }
             }
             "Escape" if searching() => {
                 clear_search();
-                escaped.set(true);
+                mark_escaped();
             }
             _ => {}
         };
 
         let folders_view = move || {
-            let has_any_places = move || {
-                computers().iter().any(|computer| !computer.places.is_empty())
-                    || cloud_view.with(|v| v.supported && (!v.repos.is_empty() || v.loading))
-            };
+            let has_any_places = move || computers().iter().any(|computer| !computer.places.is_empty());
             let active_entries = move || filtered.with(|(active, _)| active.clone());
             let other_entries = move || filtered.with(|(_, other)| other.clone());
             let active_len = move || filtered.with(|(active, _)| active.len());
-            let local_len = move || filtered.with(|(active, other)| active.len() + other.len());
 
             let active_name = move || chosen().map(|computer| computer.name).unwrap_or_default();
             let active_here = move || chosen().is_some_and(|computer| computer.here);
@@ -924,127 +849,27 @@ where
                 },
             );
 
-            let cloud_section = when(
-                move || {
-                    cloud_view.with(|v| {
-                        v.supported
-                            && (v.loading
-                                || v.searching_remote
-                                || v.error.is_some()
-                                || !cloud_filtered.with(Vec::is_empty))
-                    })
-                },
-                move || {
-                    let heading_row = view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px_1p5()
-                        .py_0p5()
-                        .child(
-                            muted(tr("app.line_picker.code_hosts"), Type::Micro)
-                                .font_weight(STRONG)
-                                .role(AccessibilityRole::Header),
-                        )
-                        .child(when(
-                            move || cloud_view.with(|v| !v.loading && !v.searching_remote),
-                            move || {
-                                small_icon_button(Icon::Refresh, || {
-                                    tr("app.line_picker.refresh_code_host_repositories")
-                                })
-                                .on_press(move || {
-                                    last_remote_query.with(String::clear);
-                                    if let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone())) {
-                                        on_open(true);
-                                    }
-                                })
-                            },
-                        ));
-                    let status_line = dynamic(move || {
-                        let view_state = cloud_view.get();
-                        if view_state.loading && view_state.repos.is_empty() {
-                            return muted(tr("app.line_picker.looking_up_repositories"), Type::Micro)
-                                .px_1p5()
-                                .py_1()
-                                .into_element();
-                        }
-                        if view_state.searching_remote {
-                            return muted(tr("app.line_picker.searching_code_hosts"), Type::Micro)
-                                .px_1p5()
-                                .py_1()
-                                .into_element();
-                        }
-                        if let Some(err) = view_state.error {
-                            return view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .px_1p5()
-                                .py_1()
-                                .child(muted(err, Type::Micro).flex_1().text_pretty())
-                                .child(
-                                    nsh_base::button()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(|| tokens::corner(Corner::Small))
-                                        .bg(|| theme().muted)
-                                        .text_color(|| theme().foreground)
-                                        .on_press(move || {
-                                            last_remote_query.with(String::clear);
-                                            if let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone()))
-                                            {
-                                                on_open(true);
-                                            }
-                                        })
-                                        .child(label(Tr("common.retry"), Type::Micro).font_weight(STRONG)),
-                                )
-                                .into_element();
-                        }
-                        view().into_element()
-                    });
-                    let rows = each(
-                        move || cloud_filtered.get(),
-                        |repo: &CloudRepo| repo.key.clone(),
-                        move |repo: ReadSignal<CloudRepo>, at: ReadSignal<usize>| {
-                            let focused = move || show_highlight() && highlighted.get() == local_len() + at.get();
-                            cloud_repo_row(repo, focused, move |picked| {
-                                if let Some(on_pick) = cloud.with(|c| c.as_ref().map(|p| p.on_pick.clone())) {
-                                    on_pick(picked);
-                                }
-                                close();
-                            })
-                        },
-                    );
-                    view()
-                        .gap_0p5()
-                        .child(when(move || local_len() > 0 || !searching(), rule))
-                        .child(heading_row)
-                        .child(status_line)
-                        .child(rows)
-                },
-            );
-
             let empty = when(
-                move || {
-                    total_len() == 0
-                        && !cloud_view.with(|v| v.supported && (v.loading || v.searching_remote || v.error.is_some()))
-                },
+                move || local_total_len() == 0,
                 move || {
                     let says = move || empty_says(searching(), several().then(active_name));
                     muted(says, Type::Step).px_1p5().py_1p5().text_pretty()
                 },
             );
 
+            let desktop = is_desktop();
             let on = when(several, move || muted(active_name, Type::Meta));
-            let adding = view().child(rule()).child(
-                tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), on, view())
-                    .on_press(add)
-                    .nav_focus_in_trap(200, 10, false, move || {
-                        add();
-                        true
-                    }),
-            );
+            let add_row = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), on, view())
+                .test_id("where-add-folder")
+                .when(!desktop, |b| b.min_h(px(tokens::touch_target())))
+                .on_press(add)
+                .nav_focus_in_trap(200, 10, false, move || {
+                    add();
+                    true
+                });
+            let cloud_row =
+                has_cloud_picker.then(|| cloud_entry_row(cloud_view, query, several, active_name, open_cloud));
+            let footer_actions = view().gap_0p5().child(rule()).child(cloud_row).child(add_row);
 
             view()
                 .gap_0p5()
@@ -1052,17 +877,12 @@ where
                 .child(search_bar)
                 .child(selected_strip)
                 .child(
-                    scroll().max_h(px(SECTIONS)).label(Tr("app.line_picker.where_to_work")).child(
-                        view()
-                            .gap_0p5()
-                            .child(just_chat)
-                            .child(empty)
-                            .child(active_list)
-                            .child(other_section)
-                            .child(cloud_section),
-                    ),
+                    scroll()
+                        .max_h(px(SECTIONS))
+                        .label(Tr("app.line_picker.where_to_work"))
+                        .child(view().gap_0p5().child(just_chat).child(empty).child(active_list).child(other_section)),
                 )
-                .child(adding)
+                .child(footer_actions)
         };
 
         let devices_view = move || {
@@ -1103,10 +923,25 @@ where
         };
 
         let shown = move || {
+            let active_name = move || chosen().map(|computer| computer.name).unwrap_or_default();
             dynamic(move || match mode.get() {
                 Mode::Folders => folders_view().into_element(),
                 Mode::Devices => devices_view().into_element(),
                 Mode::Browsing => browser.build(move || mode.set(Mode::Folders)).into_element(),
+                Mode::CloudRepos => cloud_repos_view(
+                    cloud,
+                    cloud_view,
+                    cloud_query,
+                    cloud_highlighted,
+                    cloud_navigated,
+                    last_remote_query,
+                    several,
+                    active_name,
+                    leave_cloud,
+                    close,
+                    mark_escaped,
+                )
+                .into_element(),
             })
         };
         if !is_desktop() {
@@ -1118,7 +953,9 @@ where
                 move || listed.get(),
                 true,
                 Some(Rc::new(move || {
-                    if mode.get_untracked() != Mode::Folders {
+                    if mode.get_untracked() == Mode::CloudRepos {
+                        leave_cloud();
+                    } else if mode.get_untracked() != Mode::Folders {
                         mode.set(Mode::Folders);
                     } else {
                         listed.set(false);
@@ -1141,11 +978,11 @@ where
                 },
             )
         };
-        super::motion::animate_popover(
+        motion::animate_popover(
             popover()
                 .open(move || Some(listed.get()))
-                // Escape clears what is typed first, and only then closes the popover.
-                .close_on_escape(move || !searching() && !escaped.get())
+                // Escape clears what is typed or leaves a sub-view first, and only then closes the popover.
+                .close_on_escape(move || mode.get() == Mode::Folders && !searching() && !escaped.get())
                 .on_open_change(move |event: &PopoverEvent| match event {
                     PopoverEvent::OpenChange(open, _) => {
                         listed.set(*open);
@@ -1154,10 +991,19 @@ where
                         }
                     }
                     PopoverEvent::Cancel => {
-                        if searching() {
+                        if escaped.get_untracked() {
+                            escaped.set(false);
+                        } else if mode.get_untracked() == Mode::CloudRepos {
+                            if !cloud_query.with_untracked(String::is_empty) {
+                                clear_cloud_search();
+                            } else {
+                                leave_cloud();
+                            }
+                        } else if mode.get_untracked() != Mode::Folders {
+                            mode.set(Mode::Folders);
+                        } else if searching() {
                             clear_search();
                         }
-                        escaped.set(false);
                     }
                     _ => {}
                 })
@@ -1207,9 +1053,9 @@ fn sheet<E: IntoElement>(
         listed.set(false);
         reset();
     };
-    // The list of devices has its own way back in the sheet, named Devices.
+    // The Devices and Cloud repos sub-views have their own back headers inside the sheet.
     let title = move || match mode.get() {
-        Mode::Folders | Mode::Devices => tr("app.line_picker.where_to_work"),
+        Mode::Folders | Mode::Devices | Mode::CloudRepos => tr("app.line_picker.where_to_work"),
         Mode::Browsing => tr("app.line_picker.add_a_folder_2"),
     };
     let sheet = move || {
@@ -1315,7 +1161,7 @@ where
                 },
             )
         };
-        super::motion::animate_popover(
+        motion::animate_popover(
             popover()
                 .open(move || Some(open.get()))
                 .close_on_escape(true)
@@ -1974,12 +1820,20 @@ mod tests {
     }
 
     #[test]
-    fn cloud_remote_search_deduplicates_queries_and_matches_descriptions() {
-        assert!(should_schedule_remote_search("legacy", true, false, false, ""));
-        assert!(!should_schedule_remote_search("legacy", true, false, false, "legacy"));
-        assert!(should_schedule_remote_search("legacy2", true, false, false, "legacy"));
-        assert!(!should_schedule_remote_search("legacy", true, false, true, ""));
-        assert!(!should_schedule_remote_search("", true, false, false, ""));
+    fn cloud_remote_search_fires_on_partial_matches_and_deduplicates_queries() {
+        use cloud::matches_cloud_repo;
+
+        // 2+ char queries fire even when cached matches exist so older repos outside the warm
+        // cache remain discoverable; identical queries are deduplicated.
+        assert!(should_schedule_cloud_remote_search("legacy", CloudReposStatus::Ready, false, ""));
+        assert!(should_schedule_cloud_remote_search("legacy", CloudReposStatus::Ready, true, ""));
+        assert!(!should_schedule_cloud_remote_search("legacy", CloudReposStatus::Ready, true, "legacy"));
+        assert!(should_schedule_cloud_remote_search("legacy2", CloudReposStatus::Ready, true, "legacy"));
+        // Single-char queries only hit remote when the cache has no matches.
+        assert!(!should_schedule_cloud_remote_search("a", CloudReposStatus::Ready, true, ""));
+        assert!(should_schedule_cloud_remote_search("z", CloudReposStatus::Ready, false, ""));
+        assert!(!should_schedule_cloud_remote_search("legacy", CloudReposStatus::NoCodeHost, false, ""));
+        assert!(!should_schedule_cloud_remote_search("", CloudReposStatus::Ready, false, ""));
         let repo = CloudRepo {
             key: "repo:github.com/acme/alpha".into(),
             kind: icebow_proto::ForgeKind::GitHub,
@@ -1988,6 +1842,7 @@ mod tests {
             name: "alpha".into(),
             subtitle: "acme \u{00b7} github.com".into(),
             description: "Payment webhook processor".into(),
+            local: false,
             chosen: false,
         };
         assert!(matches_cloud_repo(&repo, "webhook"));
