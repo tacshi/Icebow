@@ -8,7 +8,7 @@ use crate::i18n::tr_string;
 use crate::i18n::{tr, tr_args_string};
 use std::rc::Rc;
 
-use nsh_core::{element::desktop::MenuItem, file_dialog::OpenDialog, prelude::*};
+use nsh_core::{element::desktop::MenuItem, prelude::*};
 
 use crate::{
     desk::Desk,
@@ -84,8 +84,12 @@ pub(crate) fn upload_and_insert(
         let picked = match source {
             TerminalUploadSource::Photos => desk.pick_gallery_paths().await,
             TerminalUploadSource::Files => {
-                pick_paths(OpenDialog::files().multiple(true).title("Upload files to terminal").button_label("Upload"))
+                file_dialog()
+                    .title("Upload files to terminal")
+                    .button_label("Upload")
+                    .open_files()
                     .await
+                    .map(Some)
                     .map_err(|why| {
                         tr_args_string("app.terminal_upload.the_file_chooser_could_not_open_why", &[("why", &why)])
                     })

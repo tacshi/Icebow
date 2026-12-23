@@ -167,6 +167,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                 .caret_color(|| color(theme().ring))
                 .label(tr("app.settings_general.filter_shortcuts"))
                 .test_id("shortcuts-filter")
+                .auto_correct(false)
                 .flex_1()
                 .min_w(px(0.0))
                 .text_size(px(13.5)),

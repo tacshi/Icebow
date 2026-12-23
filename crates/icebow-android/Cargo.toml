@@ -11,8 +11,8 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 icebow = { path = "../.." }
-nsh = { package = "nsh-platform-android", version = "0.10.1", default-features = false, features = ["shader"] }
-nsh-base = { version = "0.10.1" }
-nsh-core = { version = "0.10.1" }
-nsh-extra = { version = "0.10.1", default-features = false, features = ["share"] }
+nsh = { package = "nsh-platform-android", version = "0.11.0", default-features = false, features = ["shader"] }
+nsh-base = { version = "0.11.0" }
+nsh-core = { version = "0.11.0" }
+nsh-extra = { version = "0.11.0", default-features = false, features = ["share"] }
 nsh-system-controls = { version = "0.3.0" }

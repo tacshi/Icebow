@@ -3,11 +3,7 @@
 
 use icebow_proto::{KeepAwake, SessionState};
 use nsh_base::{input, theme};
-use nsh_core::{
-    file_dialog::{FileFilter, OpenDialog},
-    platform::Os,
-    prelude::*,
-};
+use nsh_core::{file_dialog::FileFilter, platform::Os, prelude::*};
 
 use crate::{
     desk::Desk,
@@ -257,7 +253,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
 
     let browse_app = move || {
         browse_error.set(None);
-        let mut asks = OpenDialog::files()
+        let mut asks = file_dialog()
             .title(tr_string("settings.general.editor.choose_dialog_title"))
             .button_label(tr_string("common.choose"));
         match os() {
@@ -271,13 +267,11 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
             _ => {}
         }
         drop(spawn(async move {
-            match pick_paths(asks).await {
-                Ok(Some(paths)) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        let (name, uri) = inspect_editor_app(&path);
-                        draft_name.try_set(name);
-                        draft_uri.try_set(uri);
-                    }
+            match asks.open_file().await {
+                Ok(Some(path)) => {
+                    let (name, uri) = inspect_editor_app(&path);
+                    draft_name.try_set(name);
+                    draft_uri.try_set(uri);
                 }
                 Ok(None) => {}
                 Err(why) => {
@@ -311,6 +305,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
                 .label(tr("app.settings_general.editor_name"))
+                .auto_correct(false)
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(34.0))

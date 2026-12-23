@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use icebow_proto::RexHostState;
 use nsh_base::{input, theme};
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::prelude::*;
 
 use super::{Open, helpers::empty_state_with_action, host_icon};
 use crate::{
@@ -121,13 +121,11 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
         });
         let pick_local: Option<Rc<dyn Fn(Signal<String>)>> = (!use_remote_browser).then(|| {
             Rc::new(move |cwd_draft: Signal<String>| {
-                let dialog = OpenDialog::folders()
+                let dialog = file_dialog()
                     .title(tr_string("app.rex_create.choose_working_folder"))
                     .button_label(tr_string("app.rex_create.choose"));
                 drop(spawn(async move {
-                    if let Ok(Some(paths)) = pick_paths(dialog).await
-                        && let Some(path) = paths.into_iter().next()
-                    {
+                    if let Ok(Some(path)) = dialog.open_folder().await {
                         cwd_draft.try_set(path.to_string_lossy().into_owned());
                     }
                 }));
@@ -253,6 +251,7 @@ where
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
             .label(caption.clone())
+            .auto_correct(false)
             .on_change(move |text: &str| value.set(text.to_owned()))
             .text_size(px(14.0))
             .text_color(|| theme().foreground);
@@ -381,6 +380,7 @@ where
                             .placeholder_color(|| color(theme().muted_foreground))
                             .caret_color(|| color(theme().ring))
                             .label(Tr("app.rex_create.working_folder"))
+                            .auto_correct(false)
                             .on_change(move |text: &str| cwd_draft.set(text.to_owned()))
                             .text_size(px(14.0))
                             .text_color(|| theme().foreground),

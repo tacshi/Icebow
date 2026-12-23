@@ -881,6 +881,9 @@ impl Term {
         // Sent as it changes, the program echoes it: not drawn as well.
         self.composition
             .set((c.composing && !live).then(|| c.text.clone()));
+        if !self.read_only.get_untracked() && c.composing && !c.text.is_empty() {
+            self.scroll_to_active(false);
+        }
         let typed = {
             let mut sink = self.sink_text.borrow_mut();
             sink.live = live;
@@ -1208,8 +1211,10 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         effect(move || {
             if term.read_only.get() {
                 term.blur();
-                term.focused.set(false);
-                term.composition.set(None);
+                untracked(|| {
+                    term.focused.set(false);
+                    term.composition.set(None);
+                });
                 *term.sink_text.borrow_mut() = SinkText::default();
                 term.sink_value.set(String::new());
             }

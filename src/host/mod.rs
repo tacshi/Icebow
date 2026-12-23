@@ -20,7 +20,7 @@ use icebow_proto::{
     PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
     ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot,
 };
-use nsh_core::{element::create_root, file_dialog::OpenDialog, platform::Lifecycle, prelude::*, time::unix_ms};
+use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
 use crate::{
     drafts::{DraftAttachment, Drafts, LineOf, Reply, Unsent},

@@ -1026,6 +1026,7 @@ fn sidebar_session_block(
                                     input()
                                         .w_full()
                                         .test_id("rex-session-rename-input")
+                                        .auto_correct(false)
                                         .label(Tr("app.rex_sidebar.session_name"))
                                         .placeholder(tr_string("app.rex_sidebar.blank_restores_default"))
                                         .value(move || draft.get())

@@ -81,7 +81,8 @@ fn styled_input(placeholder: impl IntoReactive<String>, field_label: SharedStrin
         .focus(|s| s.border_color(|| theme().ring))
         .bg(|| if tokens::grouped() { theme().card } else { theme().background });
     if is_desktop() {
-        field
+        // Settings hold names and keys; Windows would rewrite them.
+        field.auto_correct(false)
     } else {
         let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
         field.hit_slop(EdgeInsets { top: px(reach), right: px(0.0), bottom: px(reach), left: px(0.0) })

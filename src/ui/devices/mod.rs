@@ -102,6 +102,7 @@ where
             let cancel_ref = input_ref;
             let name = input()
                 .element_ref(&input_ref)
+                .auto_correct(false)
                 .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
                 .on_change(move |text: &str| typed.set(Some(text.to_owned())))
                 .on_submit(move |_: &str| {
