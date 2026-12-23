@@ -41,21 +41,13 @@ impl Answers {
     }
 
     /// Picks `value`, or lets it go if it was picked: one of several for a question that takes
-    /// several, else in place of the one picked before. Returns whether `value` is now picked.
-    fn pick(&self, question: &str, many: bool, value: &str) -> bool {
-        let mut picked_now = false;
+    /// several, else in place of the one picked before.
+    fn pick(&self, question: &str, many: bool, value: &str) {
         self.change(question, |answer| match answer.picked.iter().position(|picked| picked == value) {
             Some(at) => drop(answer.picked.remove(at)),
-            None if many => {
-                answer.picked.push(value.to_owned());
-                picked_now = true;
-            }
-            None => {
-                answer.picked = vec![value.to_owned()];
-                picked_now = true;
-            }
+            None if many => answer.picked.push(value.to_owned()),
+            None => answer.picked = vec![value.to_owned()],
         });
-        picked_now
     }
 
     fn written(&self, question: &str) -> String {
@@ -293,7 +285,7 @@ impl QuestionNav {
     }
 
     /// Toggles the currently highlighted option. On single-choice questions, tapping OK on an
-    /// already-picked option returns `false` so OK falls through to submit the card.
+    /// already-picked option returns `false` so OK falls through to advance or submit the card.
     pub fn activate_focused_option(self) -> bool {
         let Some(opt_idx) = self.focused_option.get_untracked() else {
             return false;
@@ -331,21 +323,17 @@ impl QuestionNav {
         self.focused_option.set(initial);
     }
 
-    /// Picks or toggles `value` on `question_index`, advancing to the next question when a
-    /// single-choice option is picked on a non-last page.
+    /// Picks or toggles `value` on `question_index` without advancing pages, so the person can
+    /// also type their own words or change their pick before moving on.
     fn pick_option(self, question_index: usize, value: &str) -> bool {
         let target = self.questions.with(|qs| {
             let q = qs.get(question_index)?;
-            Some((q.id.clone(), q.many, qs.len()))
+            Some((q.id.clone(), q.many))
         });
-        let Some((qid, many, count)) = target else {
+        let Some((qid, many)) = target else {
             return false;
         };
-        let picked = self.answers.pick(&qid, many, value);
-        if picked && !many && question_index + 1 < count && self.at.get_untracked() == question_index {
-            self.at.set(question_index + 1);
-            self.reset_focus_for_page();
-        }
+        self.answers.pick(&qid, many, value);
         true
     }
 
@@ -553,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn picking_a_single_choice_auto_advances_except_on_deselect_multi_or_last() {
+    fn picking_options_stays_on_current_page_until_explicit_next() {
         let runtime = nsh_core::element::Runtime::default();
         let _entered = runtime.enter();
         let questions =
@@ -565,25 +553,30 @@ mod tests {
         assert!(!nav.is_last());
         assert!(!nav.current_answered());
 
-        // Picking a single-choice option on page 1 auto-advances to page 2.
+        // Picking a single-choice option on page 1 stays on page 1 so the user can also type.
         assert!(nav.pick_option(0, "Alpha"));
-        assert_eq!(nav.at.get_untracked(), 1);
+        assert_eq!(nav.at.get_untracked(), 0, "picking a single-choice option must not auto-advance");
         assert!(answers.picks("q1", "Alpha"));
-
-        // Going back and deselecting the already-picked option stays on page 1.
-        assert!(nav.prev_page());
-        assert_eq!(nav.at.get_untracked(), 0);
         assert!(nav.current_answered());
+
+        // Deselecting the picked option stays on page 1 and marks it unanswered again.
         assert!(nav.pick_option(0, "Alpha"));
-        assert_eq!(nav.at.get_untracked(), 0, "deselecting must not auto-advance");
+        assert_eq!(nav.at.get_untracked(), 0);
         assert!(!nav.current_answered());
 
-        // Picking via keyboard shortcut on a single-choice question auto-advances too.
+        // Picking via keyboard shortcut on a single-choice question also stays on page 1.
         assert!(nav.toggle_option(1));
-        assert_eq!(nav.at.get_untracked(), 1);
+        assert_eq!(nav.at.get_untracked(), 0, "keyboard toggle must not auto-advance");
         assert!(answers.picks("q1", "Beta"));
+        answers.write("q1", "with extra context");
+        assert_eq!(answers.written("q1"), "with extra context");
+        assert!(nav.current_answered());
 
-        // Multi-choice picks on a non-last page do not auto-advance, and enable Next.
+        // Explicit Next moves to page 2.
+        assert!(nav.next_page());
+        assert_eq!(nav.at.get_untracked(), 1);
+
+        // Multi-choice picks on a non-last page stay on page 2 and enable Next.
         assert!(!nav.current_answered());
         assert!(nav.toggle_option(0));
         assert_eq!(nav.at.get_untracked(), 1, "multi-choice must stay so more options can be picked");
@@ -645,13 +638,21 @@ mod tests {
         assert!(nav.step_option(-1));
         assert!(nav.is_option_focused(0, 1));
 
-        // Activating focused single-choice option picks "Beta" and auto-advances to q2, clearing cursor.
+        // Activating focused single-choice option picks "Beta" and stays on q1 so the user can
+        // edit or press OK again to advance.
         assert!(nav.activate_focused_option());
         assert!(answers.picks("q1", "Beta"));
+        assert_eq!(nav.at.get_untracked(), 0);
+        assert!(nav.is_option_focused(0, 1));
+
+        // Activating the already-picked option returns false so OK falls through to Next/submit.
+        assert!(!nav.activate_focused_option());
+
+        // Advancing to q2 clears the cursor; on multi-choice q2, stepping and activating toggles
+        // both options without advancing.
+        assert!(nav.next_page());
         assert_eq!(nav.at.get_untracked(), 1);
         assert!(!nav.is_option_focused(1, 0));
-
-        // On multi-choice q2, stepping and activating toggles both options without advancing.
         assert!(nav.step_option(1));
         assert!(nav.activate_focused_option());
         assert!(answers.picks("q2", "North"));
@@ -660,13 +661,7 @@ mod tests {
         assert!(answers.picks("q2", "South"));
         assert_eq!(nav.at.get_untracked(), 1);
 
-        // Going back to q1 and activating the already-picked option returns false so OK submits/advances.
-        assert!(nav.prev_page());
-        assert!(nav.step_option(-1)); // index 1 ("Beta", already picked)
-        assert!(!nav.activate_focused_option());
-
         // Free-text question with no options returns false on step_option so D-pad scrolls the feed.
-        assert!(nav.next_page());
         assert!(nav.next_page());
         assert!(!nav.step_option(1));
         assert!(!nav.activate_focused_option());
