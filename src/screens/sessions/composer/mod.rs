@@ -48,7 +48,7 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     let continuing = computed(move || desk.current().open_session().is_some());
     let shown = dynamic(move || {
         let continuing = continuing.get();
-        untracked(|| if continuing { runs(desk).into_element() } else { where_to_work(desk).into_element() })
+        untracked(|| if continuing { runs(desk).into_element() } else { where_to_work(desk, gh).into_element() })
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
@@ -86,7 +86,7 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
 
 /// Compact single-row workspace & branch chips shown above the phone capsule only while composing
 /// a new session; disappears (`0pt`) once in an open session.
-fn phone_new_session_scope(desk: Desk) -> impl IntoElement {
+fn phone_new_session_scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     let composing = computed(move || desk.current().open_session().is_none());
     when(
         move || composing.get(),
@@ -98,7 +98,7 @@ fn phone_new_session_scope(desk: Desk) -> impl IntoElement {
                 .overflow_hidden()
                 .items_center()
                 .gap(px(CHIP_GAP))
-                .child(where_to_work(desk))
+                .child(where_to_work(desk, gh))
                 .child(branching(desk))
         },
     )
@@ -1694,7 +1694,7 @@ pub(super) fn bar(
         let remote_files_open = signal(false);
         let remote_file_picker = remote_files(host, remote_files_open, move |items| desk.attach_remote(items));
         let composer_el = if phone {
-            built.build_capsule(Some(phone_menu(desk, remote_files_open)), Some(phone_new_session_scope(desk)))
+            built.build_capsule(Some(phone_menu(desk, remote_files_open)), Some(phone_new_session_scope(desk, gh)))
         } else {
             built.build(
                 Some(add_menu(

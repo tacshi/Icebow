@@ -85,6 +85,7 @@ pub(crate) struct Actions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandId {
     NewSession,
+    BrowseCloudRepos,
     ToggleTerminal,
     OpenDevPreview,
     NewTerminalTab,
@@ -612,6 +613,7 @@ fn build_entries_with_dock(
         query,
         projects,
         &[],
+        false,
         sessions,
         rex_panes,
         dock_items,
@@ -631,6 +633,7 @@ fn build_entries_with_cloud(
     query: &str,
     projects: &[ProjectEntry],
     cloud_repos: &[CloudRepoPaletteRow],
+    cloud_first: bool,
     sessions: &[SessionRow],
     rex_panes: &[RexPaletteRow],
     dock_items: &[DockPaletteRow],
@@ -666,12 +669,20 @@ fn build_entries_with_cloud(
     }
 
     // Repos mode (Tab from All): every matching repo uncapped, with ⌘1–⌘4 on top when empty,
-    // followed by matching uncloned connected-forge repositories.
+    // alongside matching uncloned connected-forge repositories (cloud first when opened via
+    // "Browse cloud repos").
     if mode == Mode::Repos {
-        let mut entries: Vec<Entry> = matched_repos.iter().map(|(_, p)| project_entry(p)).collect();
+        let local_entries: Vec<Entry> = matched_repos.iter().map(|(_, p)| project_entry(p)).collect();
         let cloud_entries: Vec<Entry> =
             cloud_repos.iter().filter(|row| cloud_repo_matches(trimmed, row)).map(cloud_repo_entry).collect();
-        entries.extend(cloud_entries);
+        let mut entries = Vec::with_capacity(local_entries.len() + cloud_entries.len());
+        if cloud_first {
+            entries.extend(cloud_entries);
+            entries.extend(local_entries);
+        } else {
+            entries.extend(local_entries);
+            entries.extend(cloud_entries);
+        }
         if trimmed.is_empty() {
             for (pos, entry) in entries.iter_mut().take(QUICK_KEYS).enumerate() {
                 entry.shortcut = quick_shortcut(pos);
@@ -858,6 +869,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
         }
         EntryKind::Command(cmd) => match cmd {
             CommandId::NewSession => fresh_line(desk, composing, rex_open, field, None),
+            CommandId::BrowseCloudRepos => settings_open.set(Some(settings::CONNECTORS)),
             CommandId::ToggleTerminal => {
                 if !desk.stage().toggle(SurfaceId::terminal()) && is_desktop() {
                     field.focus();
@@ -1242,6 +1254,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
     when(on_screen, move || {
         let query = signal(String::new());
         let selected = signal(0_usize);
+        let cloud_first = signal(false);
         let list_scroll = element_ref();
         let row_refs: Stored<Vec<(Option<ElementRef>, ElementRef)>> = stored(Vec::new());
         let mobile = !is_desktop();
@@ -1255,6 +1268,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
         let mode = move || open.get().unwrap_or_else(|| last_mode.get());
         let switch_mode = move |next: Mode| {
+            cloud_first.set(false);
             open.set(Some(next));
             selected.set(0);
             list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
@@ -1447,6 +1461,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 &q,
                 &projects,
                 &cloud_repos,
+                cloud_first.get(),
                 &rows,
                 &rex_panes,
                 &dock_items,
@@ -1521,6 +1536,33 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let execute = move |index: usize| {
             let (view, hosts) = snapshot.get_untracked();
             if let Some(entry) = view.entries.get(index) {
+                if matches!(entry.kind, EntryKind::Command(CommandId::BrowseCloudRepos)) {
+                    let current = actions.desk.current();
+                    if !current.supports_managed_repos() {
+                        close();
+                        let device = current.computer_name();
+                        let msg = if actions.desk.several() && !device.is_empty() {
+                            tr_args("app.line_picker.update_icebow_on_device_cloud", &[("device", &device)])
+                        } else {
+                            tr("app.line_picker.update_icebow_cloud")
+                        };
+                        current.say(msg);
+                    } else if !current.has_any_forge_connected() {
+                        if mobile {
+                            dismiss_keyboard();
+                        }
+                        close();
+                        actions.settings.set(Some(settings::CONNECTORS));
+                    } else {
+                        cloud_first.set(true);
+                        query.set(String::new());
+                        open.set(Some(Mode::Repos));
+                        selected.set(0);
+                        list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
+                        current.look_forge_repos(false);
+                    }
+                    return;
+                }
                 let keeps_keyboard = matches!(
                     entry.kind,
                     EntryKind::Project { .. } | EntryKind::CloudRepo { .. } | EntryKind::Command(CommandId::NewSession)
@@ -1718,8 +1760,11 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let query_empty = query.with(|q| q.trim().is_empty());
                 if palette_view.entries.is_empty() {
                     row_refs.replace(Vec::new());
+                    let cloud_busy = actions.desk.current().forge_repos_state();
                     let empty_copy = match current_mode {
                         Mode::Commands => tr("app.screens_palette.no_matching_commands"),
+                        Mode::Repos if cloud_busy.searching_remote => tr("app.line_picker.searching_code_hosts"),
+                        Mode::Repos if cloud_busy.loading => tr("app.line_picker.looking_up_repositories"),
                         Mode::Repos if palette_view.total_repos == 0 => tr("app.screens_palette.no_repos_added_yet"),
                         Mode::Repos => tr("app.screens_palette.no_matching_repos"),
                         Mode::All => tr("app.screens_palette.no_matching_sessions_or_repos"),
