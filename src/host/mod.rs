@@ -618,6 +618,19 @@ impl PartialEq for Host {
 impl Eq for Host {}
 
 impl Host {
+    pub(crate) fn elsewhere(&self) -> bool {
+        self.elsewhere
+    }
+
+    /// Whether GitHub integration is enabled on this host (on by default).
+    pub(crate) fn github_enabled(&self) -> bool {
+        !self.settings().is_some_and(|settings| settings.github_disabled)
+    }
+
+    pub(crate) fn asker(&self) -> icebow_client::Asker {
+        self.client.with(|client| client.asker())
+    }
+
     pub(crate) fn start(place: Place, shared: Shared) -> Self {
         let cache_enabled = matches!(place, Place::Elsewhere { .. });
         Self::start_inner(place, shared, true, cache_enabled)

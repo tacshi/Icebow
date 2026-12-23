@@ -8,8 +8,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use icebow_proto::{AGENT_AUTO, AgentOffer, OptionKind, SessionState, SessionSummary};
-use nsh_core::prelude::SharedString;
+use super::{Desk, FleetQuotaAgent, SwitchedTarget, projects, projects::resolve_switched_target, quota};
+use crate::host::Host;
+use icebow_proto::{
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, OptionKind, Project, ProjectId, SessionState, SessionSummary,
+};
+use nsh_core::prelude::*;
 
 const LOW_QUOTA_PCT: u8 = 15;
 
@@ -268,6 +272,280 @@ pub(crate) fn merge_project_agents(candidates: &[CandidateHost], current_home: &
         }
     }
     out
+}
+
+impl Desk {
+    /// Switches the active computer to `host` for composing a new session, preserving matching
+    /// projects on `host`, else keeping `host`'s last active or most recent project selection
+    /// rather than jumping to `No project` (unless `before` was explicitly in `No project`).
+    pub(crate) fn work_on(&self, host: &Host) {
+        if untracked(|| !host.connected()) {
+            self.pinned_offline.replace(Some(host.place().home().clone()));
+        } else {
+            self.pinned_offline.replace(None);
+        }
+        let before = untracked(|| self.current());
+        if before != *host {
+            let next = untracked(|| {
+                let chosen = before.chosen_projects();
+                let cloud = before.chosen_cloud_repo();
+                let explicit_none = chosen.is_empty() && cloud.is_none() && before.chose_none_explicit();
+                let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
+                let existing = host.chosen_ids();
+                resolve_switched_target(
+                    explicit_none,
+                    &chosen,
+                    cloud.as_ref(),
+                    &existing,
+                    &target,
+                    host.supports_managed_repos(),
+                    |forge_host| host.has_forge_host(forge_host),
+                )
+            });
+            batch(|| {
+                host.close_session();
+                match next {
+                    SwitchedTarget::NoFolder => host.work_in_no_folder(),
+                    SwitchedTarget::Projects(projects) => host.work_in_projects(projects),
+                    SwitchedTarget::CloudRepo(remote) => host.pick_cloud_repo(remote),
+                }
+                self.show(host);
+                self.reconcile_sidecars();
+            });
+            self.sync_draft_target();
+        }
+    }
+
+    /// Readies the Line for a folderless ("No project") session on `host`, closing whatever was open
+    /// there even when `host` is already the current computer.
+    pub(crate) fn chat_on(&self, host: &Host) {
+        if untracked(|| !host.connected()) {
+            self.pinned_offline.replace(Some(host.place().home().clone()));
+        } else {
+            self.pinned_offline.replace(None);
+        }
+        batch(|| {
+            host.close_session();
+            host.work_in_no_folder();
+            self.show(host);
+            self.reconcile_sidecars();
+        });
+        self.sync_draft_target();
+    }
+
+    /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
+    pub(crate) fn start_in(&self, host: &Host, project: &ProjectId) {
+        self.pinned_machine.set(None);
+        batch(|| {
+            host.close_session();
+            host.work_in(project);
+            self.show(host);
+            self.reconcile_sidecars();
+        });
+        self.sync_draft_target();
+    }
+
+    /// Readies the Line for a new session on a connected-forge cloud repository on `host`.
+    pub(crate) fn start_in_cloud_repo(&self, host: &Host, remote: icebow_proto::ForgeRemote) {
+        self.pinned_machine.set(None);
+        batch(|| {
+            host.close_session();
+            host.pick_cloud_repo(remote);
+            self.show(host);
+        });
+    }
+
+    /// Host home directory of the first host-local attachment in the composer, if any.
+    pub(crate) fn remote_attachment_host(&self) -> Option<PathBuf> {
+        self.drafts.attached().into_iter().find_map(|item| match item {
+            crate::drafts::DraftAttachment::Remote(remote) => Some(remote.host),
+            crate::drafts::DraftAttachment::Local(_) => None,
+        })
+    }
+
+    /// The host home currently pinning routing, or `None` when `No project` auto-routing is active.
+    pub(crate) fn effective_pinned_home(&self) -> Option<PathBuf> {
+        let current = self.current();
+        if current.open_session().is_some() || !current.chose_none() {
+            return Some(current.place().home().clone());
+        }
+        if let Some(home) = self.remote_attachment_host() {
+            return Some(home);
+        }
+        self.pinned_machine.get()
+    }
+
+    /// Whether the composer is currently in `No project` fleet auto-routing mode.
+    pub(crate) fn is_auto_routing(&self) -> bool {
+        let current = self.current();
+        if current.open_session().is_some() || !current.chose_none() || self.effective_pinned_home().is_some() {
+            return false;
+        }
+        self.hosts().into_iter().filter(|h| h.has_host() || *h == current).count() > 1
+    }
+
+    /// Synced concrete default agent id (`None` when automatic or unset).
+    pub(crate) fn synced_default_agent(&self) -> Option<String> {
+        let text = self.shared_config.get().agents.default_agent.text;
+        let trimmed = text.trim();
+        (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(AGENT_AUTO) && trimmed != AGENT_CUSTOM)
+            .then(|| trimmed.to_owned())
+    }
+
+    fn routing_candidates(&self) -> (Vec<Host>, Vec<CandidateHost>) {
+        let current = self.current();
+        let own_home = self.own().map(|h| h.place().home().clone());
+        let shared_order = self.shared_config.get().agents.failover_order;
+        let hosts: Vec<Host> = self.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
+        let candidates = hosts
+            .iter()
+            .map(|h| {
+                let settings = h.settings();
+                let failover_order = if shared_order.updated_ms > 0 {
+                    shared_order.items.clone()
+                } else {
+                    settings.as_ref().map(|s| s.failover_order.clone()).unwrap_or_default()
+                };
+                CandidateHost {
+                    home: h.place().home().clone(),
+                    name: h.computer_name(),
+                    is_own: own_home.as_ref() == Some(h.place().home()),
+                    connected: h.connected(),
+                    agents: settings.map(|s| s.agents).unwrap_or_default(),
+                    sessions: h.sessions(),
+                    failover_order,
+                }
+            })
+            .collect();
+        (hosts, candidates)
+    }
+
+    /// Resolves the best host for `requested_agent` under the current pin/auto-routing state.
+    pub(crate) fn routed_host_for(&self, requested_agent: Option<&str>) -> Option<Host> {
+        let current = self.current();
+        let pinned = self.effective_pinned_home();
+        let (hosts, candidates) = self.routing_candidates();
+        pick_host_for_agent(&candidates, requested_agent, pinned.as_deref(), Some(current.place().home()))
+            .and_then(|idx| hosts.get(idx).copied())
+    }
+
+    /// Merged enabled providers across all connected computers (used for `No project` auto-routing).
+    pub(crate) fn fleet_agents(&self) -> Vec<FleetAgent> {
+        let current = self.current();
+        let (_, candidates) = self.routing_candidates();
+        merge_fleet_agents(&candidates, Some(current.place().home()))
+    }
+
+    /// Deduplicated provider offers and quotas across all connected computers (falling back to
+    /// cached peers when every computer is offline). Reads only host connection/settings signals
+    /// so streaming session updates never recompute quota views.
+    pub(crate) fn fleet_quota_agents(&self) -> Vec<FleetQuotaAgent> {
+        let current = self.current();
+        let own_home = self.own().map(|h| h.place().home().clone());
+        let hosts: Vec<quota::QuotaHost> = self
+            .hosts()
+            .into_iter()
+            .filter(|h| h.has_host() || *h == current)
+            .map(|h| quota::QuotaHost {
+                name: h.computer_name(),
+                is_current: h == current,
+                is_own: own_home.as_ref() == Some(h.place().home()),
+                connected: h.connected(),
+                agents: h.settings().map(|s| s.agents).unwrap_or_default(),
+            })
+            .collect();
+        quota::merge_fleet_quota_agents(&hosts)
+    }
+
+    /// One `AgentOffer` per provider for presence surfaces (tray, iOS widgets), which key them by
+    /// provider: the current computer's account where there are several.
+    pub(crate) fn fleet_quota_offers(&self) -> Vec<icebow_proto::AgentOffer> {
+        let mut offers: Vec<icebow_proto::AgentOffer> = Vec::new();
+        for entry in self.fleet_quota_agents() {
+            match offers.iter_mut().find(|offer| offer.id == entry.offer.id) {
+                Some(offer) if entry.on_current_host => *offer = entry.offer,
+                Some(_) => {}
+                None => offers.push(entry.offer),
+            }
+        }
+        offers
+    }
+
+    /// True while any connected computer (or `current` when all are offline) is refreshing agents.
+    pub(crate) fn checking_fleet_agents(&self) -> bool {
+        let current = self.current();
+        let hosts: Vec<Host> = self.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
+        let any_connected = hosts.iter().any(Host::connected);
+        hosts.into_iter().filter(|h| !any_connected || h.connected()).any(|h| h.checking_agents())
+    }
+
+    /// Refreshes agents and quotas on every connected computer (or `current` when all are offline).
+    pub(crate) fn check_fleet_agents(&self) {
+        let current = self.current();
+        let hosts: Vec<Host> = self.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
+        let any_connected = hosts.iter().any(Host::connected);
+        for host in hosts.into_iter().filter(|h| !any_connected || h.connected()) {
+            host.check_agents();
+        }
+    }
+
+    /// Merged enabled providers across connected computers that have a matching checkout of the
+    /// currently chosen project(s) for a new session.
+    pub(crate) fn merged_project_fleet_agents(&self) -> Vec<FleetAgent> {
+        let current = self.current();
+        let chosen = current.chosen_projects();
+        if chosen.is_empty() {
+            return self.fleet_agents();
+        }
+        let (hosts, candidates) = self.routing_candidates();
+        let eligible: Vec<CandidateHost> = hosts
+            .into_iter()
+            .zip(candidates)
+            .filter(|(host, _)| {
+                if *host == current {
+                    return true;
+                }
+                if !host.connected() {
+                    return false;
+                }
+                let target: Vec<Project> = host.projects().into_iter().map(|(p, _)| p).collect();
+                !projects::matching_projects(&chosen, &target).is_empty()
+            })
+            .map(|(_, candidate)| candidate)
+            .collect();
+        merge_project_agents(&eligible, current.place().home())
+    }
+
+    /// Enters `No project` mode with automatic fleet routing (unless a remote attachment pins a host).
+    pub(crate) fn chat_auto(&self) {
+        self.pinned_machine.set(None);
+        let target = untracked(|| {
+            if let Some(remote_home) = self.remote_attachment_host()
+                && let Some(host) = self.hosts().into_iter().find(|h| h.place().home() == &remote_home)
+            {
+                return host;
+            }
+            let current = self.current();
+            let requested = current.next_agent().or_else(|| self.synced_default_agent());
+            let (hosts, candidates) = self.routing_candidates();
+            pick_host_for_agent(&candidates, requested.as_deref(), None, Some(current.place().home()))
+                .and_then(|idx| hosts.get(idx).copied())
+                .unwrap_or(current)
+        });
+        self.chat_on(&target);
+    }
+
+    /// Explicitly switches the composer to `host` and pins it while in `No project` mode.
+    pub(crate) fn pin_machine(&self, host: &Host) {
+        batch(|| {
+            self.work_on(host);
+            if untracked(|| self.current().chose_none() && self.current().open_session().is_none()) {
+                self.pinned_machine.set(Some(host.place().home().clone()));
+            } else {
+                self.pinned_machine.set(None);
+            }
+        });
+    }
 }
 
 #[cfg(test)]

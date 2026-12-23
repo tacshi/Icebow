@@ -1,4 +1,4 @@
-use nsh_base::{theme, Theme};
+use nsh_base::{Theme, theme};
 use nsh_core::{
     color::rgb,
     platform::{Idiom, Os},
@@ -258,51 +258,31 @@ pub fn across_width() -> f32 {
 }
 
 pub fn touch_target() -> f32 {
-    if os() == Os::Android {
-        48.0
-    } else {
-        44.0
-    }
+    if os() == Os::Android { 48.0 } else { 44.0 }
 }
 
 pub fn control() -> f32 {
     if !is_desktop() {
         return touch_target();
     }
-    if fingers() {
-        40.0
-    } else {
-        34.0
-    }
+    if fingers() { 40.0 } else { 34.0 }
 }
 
 pub fn small() -> f32 {
     if !is_desktop() {
         return touch_target();
     }
-    if fingers() {
-        34.0
-    } else {
-        28.0
-    }
+    if fingers() { 34.0 } else { 28.0 }
 }
 
 /// Visual height of sidebar section headers (`group`, `server_group`) and their inline trailing
 /// icon buttons so headers with or without actions share identical vertical rhythm.
 pub fn section_header_height() -> f32 {
-    if fingers() {
-        26.0
-    } else {
-        24.0
-    }
+    if fingers() { 26.0 } else { 24.0 }
 }
 
 pub fn prose() -> f32 {
-    if fingers() {
-        16.0
-    } else {
-        15.0
-    }
+    if fingers() { 16.0 } else { 15.0 }
 }
 
 pub fn prose_line() -> f32 {

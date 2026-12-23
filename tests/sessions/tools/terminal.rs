@@ -195,6 +195,8 @@ fn on_a_computer_reopening_a_hidden_terminal_or_pressing_its_controls_keeps_the_
 #[test]
 fn on_a_computer_closing_an_overlay_does_not_steal_the_keyboard_from_the_terminal() -> Result<(), String> {
     let bench = Bench::new("overlay-focus");
+    let gh = built("examples/fake_gh");
+    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;

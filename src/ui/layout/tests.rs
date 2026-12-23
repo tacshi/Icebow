@@ -1668,9 +1668,7 @@ fn page_bar_with_title_view_centers_header_on_android_and_plain_stays_start_alig
 
     let align_for = |root: Root| -> HeaderTitleAlign {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(400.0), Points(800.0)));
-        let mut env = Environment::default();
-        env.os = Os::Android;
-        core.set_environment(env);
+        core.set_environment(Environment { os: Os::Android, ..Default::default() });
         core.mount_root(&root);
         let batch = core.commit().expect("commit layout");
         batch

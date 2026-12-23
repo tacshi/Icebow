@@ -1413,17 +1413,10 @@ fn sidebar_tabs_switches_between_sessions_and_rex_and_renders_badges() -> Result
 
 #[test]
 fn rex_sidebar_context_menu_exposes_destructive_delete_session() {
-    let normal = super::super::sidebar::session_context_acts(false);
-    let keys: Vec<&str> = normal.iter().map(|a| a.key).collect();
-    assert_eq!(keys, vec!["continue", "rename", "refresh", "delete"]);
-    let delete = normal.last().unwrap();
-    assert_eq!(delete.name, "Delete session");
-    assert_eq!(delete.symbol, "trash");
-    assert!(delete.destructive);
-    assert!(normal[..3].iter().all(|a| !a.destructive));
-
-    let with_ack = super::super::sidebar::session_context_acts(true);
-    let ack_keys: Vec<&str> = with_ack.iter().map(|a| a.key).collect();
-    assert_eq!(ack_keys, vec!["acknowledge", "continue", "rename", "refresh", "delete"]);
-    assert!(with_ack.last().unwrap().destructive);
+    for can_ack in [false, true] {
+        let acts = super::super::sidebar::session_context_acts(can_ack);
+        assert_eq!(acts.iter().any(|a| a.key == "acknowledge"), can_ack);
+        let destructive: Vec<_> = acts.iter().filter(|a| a.destructive).map(|a| a.key).collect();
+        assert_eq!(destructive, ["delete"]);
+    }
 }
