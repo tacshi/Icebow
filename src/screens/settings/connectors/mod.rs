@@ -17,6 +17,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::off_thread,
+    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     ui::{
         Icon, Ink, NavFocusable, ProviderLogo, Size, Type, Variant, button, glyph_tile, group_of, icon,
         icon_text_button, ink, label, note, provider_tile, rule_inset, settings_input, spaced, tile_row,
@@ -61,7 +62,7 @@ enum BadgeTone {
 
 type ColorFn = fn() -> AdaptiveColor;
 
-fn status_badge(tone: BadgeTone, text: &'static str) -> View {
+fn status_badge(tone: BadgeTone, text: SharedString) -> View {
     let (bg, fg): (ColorFn, ColorFn) = match tone {
         BadgeTone::Live => (|| ink(Ink::LiveWash), || ink(Ink::Live)),
         BadgeTone::Attention => (|| ink(Ink::AttentionWash), || ink(Ink::AttentionText)),
@@ -85,7 +86,7 @@ struct NavRowSpec {
     lead: View,
     title: SharedString,
     subtitle: SharedString,
-    badge: Option<(BadgeTone, &'static str)>,
+    badge: Option<(BadgeTone, SharedString)>,
     spoken: String,
     test_id: String,
     focus: u16,
@@ -134,7 +135,7 @@ fn error_line(err: Signal<Option<String>>) -> impl IntoElement {
     )
 }
 
-fn labeled<M>(title: &'static str, field: impl nsh_core::element::IntoChild<M>) -> View {
+fn labeled<M>(title: impl IntoReactive<SharedString>, field: impl nsh_core::element::IntoChild<M>) -> View {
     view().gap_1().child(label(title, Type::Micro).font_weight(FontWeight::MEDIUM)).child(field)
 }
 
@@ -307,7 +308,12 @@ impl ConnectorsState {
     }
 
     /// The field where the user pastes a code host's sign-in key; Enter runs `submit`.
-    fn key_input(self, placeholder: &'static str, field_label: &'static str, submit: impl Fn() + 'static) -> Input {
+    fn key_input(
+        self,
+        placeholder: impl IntoReactive<String>,
+        field_label: impl Into<SharedString>,
+        submit: impl Fn() + 'static,
+    ) -> Input {
         settings_input(placeholder, field_label, true)
             .value(move || self.key_draft.get())
             .on_change(move |v: &str| self.key_draft.set(v.to_owned()))
@@ -502,11 +508,11 @@ impl ConnectorsState {
         }
         let key = self.key_draft.get_untracked().trim().to_owned();
         if key.is_empty() {
-            self.error.set(Some("Paste your API key to continue.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.paste_api_key")));
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -534,7 +540,7 @@ impl ConnectorsState {
                     }
                 }
                 Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some("Could not save that key. Try again.".to_owned())),
+                None => self.error.set(Some(tr_string("settings.connectors.error.save_key_failed"))),
             }
         });
     }
@@ -547,15 +553,15 @@ impl ConnectorsState {
         let host_text = raw_host.trim().to_owned();
         let key_text = self.key_draft.get_untracked().trim().to_owned();
         if host_text.is_empty() {
-            self.error.set(Some("Enter the server address first.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.enter_server")));
             return;
         }
         if key_text.is_empty() {
-            self.error.set(Some("Paste your sign-in key to continue.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.paste_sign_in_key")));
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -596,7 +602,7 @@ impl ConnectorsState {
                     }
                 }
                 Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some("Could not save that connection. Try again.".to_owned())),
+                None => self.error.set(Some(tr_string("settings.connectors.error.save_connection_failed"))),
             }
         });
     }
@@ -606,7 +612,7 @@ impl ConnectorsState {
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -629,7 +635,7 @@ impl ConnectorsState {
                     self.close_modal();
                 }
                 Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some("Could not import the CLI sign-in. Try again.".to_owned())),
+                None => self.error.set(Some(tr_string("settings.connectors.error.import_cli_failed"))),
             }
         });
     }
@@ -639,7 +645,7 @@ impl ConnectorsState {
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -662,7 +668,7 @@ impl ConnectorsState {
                     self.close_modal();
                 }
                 Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some("Could not disconnect that service. Try again.".to_owned())),
+                None => self.error.set(Some(tr_string("settings.connectors.error.disconnect_service_failed"))),
             }
         });
     }
@@ -672,7 +678,7 @@ impl ConnectorsState {
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let client_id = self.app_id_draft.get_untracked().trim().to_owned();
@@ -689,7 +695,7 @@ impl ConnectorsState {
             (!s.is_empty()).then_some(s)
         };
         if configure_app && client_id.is_empty() {
-            self.error.set(Some("Enter the client ID to continue.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.enter_client_id")));
             return;
         }
         let mobile_callback = !is_desktop() || host.elsewhere();
@@ -745,7 +751,7 @@ impl ConnectorsState {
                     drop(open_url(url));
                 }
                 Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some("Could not start sign-in. Try again.".to_owned())),
+                None => self.error.set(Some(tr_string("settings.connectors.error.start_sign_in_failed"))),
             }
         });
     }
@@ -754,7 +760,7 @@ impl ConnectorsState {
     fn finish_pending_auth(self) {
         let Some(started) = self.pending_auth.get_untracked() else { return };
         let Some((code, pasted_state)) = parse_oauth_callback_input(&self.callback_draft.get_untracked()) else {
-            self.callback_error.set(Some("Paste the confirmation link or code from your browser.".to_owned()));
+            self.callback_error.set(Some(tr_string("settings.connectors.error.paste_callback")));
             return;
         };
         self.finish_auth(code, pasted_state.unwrap_or(started.state));
@@ -774,7 +780,7 @@ impl ConnectorsState {
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.callback_error.set(Some("No paired computer is currently online.".to_owned()));
+            self.callback_error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -795,7 +801,7 @@ impl ConnectorsState {
                     host.look_settings();
                 }
                 Some(Err(why)) => self.callback_error.set(Some(why)),
-                None => self.callback_error.set(Some("Could not finish sign-in. Try again.".to_owned())),
+                None => self.callback_error.set(Some(tr_string("settings.connectors.error.finish_sign_in_failed"))),
             }
         });
     }
@@ -805,7 +811,7 @@ impl ConnectorsState {
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -831,7 +837,7 @@ impl ConnectorsState {
                     self.close_modal();
                 }
                 Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some("Could not disconnect that account. Try again.".to_owned())),
+                None => self.error.set(Some(tr_string("settings.connectors.error.disconnect_account_failed"))),
             }
         });
     }
@@ -842,11 +848,11 @@ impl ConnectorsState {
         }
         let issuer = self.issuer_draft.get_untracked().trim().to_owned();
         if issuer.is_empty() {
-            self.error.set(Some("Enter the service domain first.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.enter_domain")));
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -859,9 +865,7 @@ impl ConnectorsState {
                 let auth = raw.get("authorize_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
                 let token = raw.get("token_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
                 if auth.is_empty() || token.is_empty() {
-                    return Err(
-                        "Could not find sign-in details automatically. Enter them under More options.".to_owned()
-                    );
+                    return Err(tr_string("settings.connectors.error.discover_manual"));
                 }
                 Ok::<(String, String), String>((auth, token))
             })
@@ -880,7 +884,7 @@ impl ConnectorsState {
                     self.show_advanced_urls.set(true);
                     self.error.set(Some(why));
                 }
-                None => self.error.set(Some("Could not find sign-in details automatically.".to_owned())),
+                None => self.error.set(Some(tr_string("settings.connectors.error.discover_failed"))),
             }
         });
     }
@@ -891,7 +895,7 @@ impl ConnectorsState {
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -923,7 +927,7 @@ impl ConnectorsState {
                         let _ = self.error.try_set(Some(why));
                     }
                     None => {
-                        let _ = self.error.try_set(Some("Could not sign out of GitHub. Try again.".to_owned()));
+                        let _ = self.error.try_set(Some(tr_string("settings.connectors.error.github_sign_out_failed")));
                     }
                 }
             })
@@ -937,7 +941,7 @@ impl ConnectorsState {
             return;
         }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
-            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
         let asker = host.asker();
@@ -960,7 +964,7 @@ impl ConnectorsState {
                         .unwrap_or("https://github.com/login/device")
                         .to_owned();
                     if code.is_empty() {
-                        return Err("GitHub did not send a sign-in code. Try again.".to_owned());
+                        return Err(tr_string("settings.connectors.error.github_no_code"));
                     }
                     Ok::<(String, String), String>((code, url))
                 })
@@ -993,17 +997,15 @@ impl ConnectorsState {
                         }
                         if self.gh_seq.try_get() == Some(login_seq) {
                             let _ = self.gh_code.try_set(None);
-                            let _ = self.error.try_set(Some(
-                                "The sign-in code expired before GitHub confirmed it. Start again for a fresh code."
-                                    .to_owned(),
-                            ));
+                            let _ =
+                                self.error.try_set(Some(tr_string("settings.connectors.error.github_code_expired")));
                         }
                     }
                     Some(Err(why)) => {
                         let _ = self.error.try_set(Some(why));
                     }
                     None => {
-                        let _ = self.error.try_set(Some("Could not start GitHub sign-in. Try again.".to_owned()));
+                        let _ = self.error.try_set(Some(tr_string("settings.connectors.error.github_start_failed")));
                     }
                 }
             })
@@ -1068,12 +1070,8 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
     let has_host = move || desk.hosts().iter().any(|h| h.has_host());
 
     let main_content = move || {
-        let intro = view()
-            .mb_4()
-            .gap_1()
-            .px_1()
-            .child(note("Connect your accounts once. They stay in sync on all your paired computers."))
-            .child(offline_sync_note(desk));
+        let intro =
+            view().mb_4().gap_1().px_1().child(note(Tr("settings.connectors.intro"))).child(offline_sync_note(desk));
 
         view()
             .child(intro)
@@ -1100,7 +1098,7 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
 
     view()
         .test_id("connectors-page")
-        .child(when(move || !has_host(), || note("Pair a computer first to connect and sync your accounts.")))
+        .child(when(move || !has_host(), || note(Tr("settings.connectors.pair_first"))))
         .child(when(has_host, main_content))
         .child(overlay)
 }
@@ -1119,11 +1117,11 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                 let loopback = started.loopback;
                 let failed = st.loopback_sign_in_failed();
                 let mut body = view().gap_2p5().test_id("connectors-pending-auth").child(note(if failed {
-                    "Sign-in did not finish. Close this and connect again."
+                    Tr("settings.connectors.pending.failed")
                 } else if loopback {
-                    "Approve it in your browser. This page updates by itself."
+                    Tr("settings.connectors.pending.loopback")
                 } else {
-                    "Approve it in your browser, then paste the confirmation link or code here."
+                    Tr("settings.connectors.pending.paste")
                 }));
                 if loopback {
                     body = body.child(st.callback_error_line());
@@ -1131,11 +1129,15 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                 if !loopback {
                     body = body
                         .child(
-                            settings_input("Paste confirmation link or code", "Confirmation link", false)
-                                .test_id("connectors-callback-input")
-                                .value(move || st.callback_draft().get())
-                                .on_change(move |v: &str| st.callback_draft().set(v.to_owned()))
-                                .on_submit(move |_: &str| st.finish_pending_auth()),
+                            settings_input(
+                                Tr("settings.connectors.pending.input_placeholder"),
+                                tr("settings.connectors.pending.input_label"),
+                                false,
+                            )
+                            .test_id("connectors-callback-input")
+                            .value(move || st.callback_draft().get())
+                            .on_change(move |v: &str| st.callback_draft().set(v.to_owned()))
+                            .on_submit(move |_: &str| st.finish_pending_auth()),
                         )
                         .child(st.callback_error_line());
                 }
@@ -1143,7 +1145,11 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                 if !loopback {
                     actions = actions.child(
                         button(Variant::Primary, Size::Sm, move || {
-                            if st.callback_busy.get() { "Finishing\u{2026}" } else { "Finish" }
+                            if st.callback_busy.get() {
+                                tr("settings.connectors.pending.finishing")
+                            } else {
+                                tr("settings.connectors.pending.finish")
+                            }
                         })
                         .disabled(move || st.callback_busy.get())
                         .on_press(move || st.finish_pending_auth())
@@ -1156,25 +1162,34 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                 let cancel = move || st.cancel_pending_auth();
                 if !failed {
                     actions = actions.child(
-                        icon_text_button(Variant::Default, Size::Sm, Icon::External, "Open browser again")
-                            .on_press(move || {
-                                drop(open_url(url_again.clone()));
-                            })
-                            .nav_focus_in_scope(2, 61, false, move || {
-                                drop(open_url(url_nav.clone()));
-                                true
-                            }),
+                        icon_text_button(
+                            Variant::Default,
+                            Size::Sm,
+                            Icon::External,
+                            Tr("settings.connectors.pending.open_browser"),
+                        )
+                        .on_press(move || {
+                            drop(open_url(url_again.clone()));
+                        })
+                        .nav_focus_in_scope(2, 61, false, move || {
+                            drop(open_url(url_nav.clone()));
+                            true
+                        }),
                     );
                 }
                 actions = actions.child(
-                    button(Variant::Ghost, Size::Sm, if failed { "Close" } else { "Cancel" })
+                    button(Variant::Ghost, Size::Sm, if failed { Tr("common.close") } else { Tr("common.cancel") })
                         .on_press(cancel)
                         .nav_focus_in_scope(2, 62, false, move || {
                             cancel();
                             true
                         }),
                 );
-                group_of(format!("Finish signing in to {name}"), spaced(body.child(actions))).into_element()
+                group_of(
+                    move || tr_args("settings.connectors.pending.title", &[("name", &name)]),
+                    spaced(body.child(actions)),
+                )
+                .into_element()
             })
         },
     )
@@ -1206,7 +1221,7 @@ fn connected_public_forges(st: ConnectorsState) -> Vec<ForgeKind> {
 }
 
 fn add_row(st: ConnectorsState, focus: u16) -> View {
-    let row = tile_row(glyph_tile(Icon::Plus), "Add connection\u{2026}", None::<View>, view())
+    let row = tile_row(glyph_tile(Icon::Plus), Tr("settings.connectors.add_row"), None::<View>, view())
         .test_id("connectors-add")
         .on_press(move || st.open_modal(Modal::Add))
         .nav_focus_in_scope(2, focus, false, move || {
@@ -1253,14 +1268,15 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
 
     if let Some(cli) = gh_cli {
         let paused = !github_enabled(desk);
-        let who = if cli.account.is_empty() { "Signed in".to_owned() } else { format!("@{}", cli.account) };
+        let who =
+            if cli.account.is_empty() { tr_string("settings.agents.signed_in") } else { format!("@{}", cli.account) };
         let row = nav_row(
             NavRowSpec {
                 lead: provider_tile(ProviderLogo::GitHub),
                 title: "GitHub".into(),
                 subtitle: who.into(),
-                badge: paused.then_some((BadgeTone::Muted, "Off")),
-                spoken: "Manage GitHub".to_owned(),
+                badge: paused.then(|| (BadgeTone::Muted, tr("common.off"))),
+                spoken: tr_string("settings.connectors.manage_github_a11y"),
                 test_id: "connectors-manage-github".to_owned(),
                 focus: 100,
                 in_dialog: false,
@@ -1272,9 +1288,10 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
     for f in forges {
         let title = forge_label(f.kind);
         let who = forge_who(f.kind, &f.host, &f.account);
-        let spoken = format!("Manage {title} {who}");
+        let spoken = tr_args_string("settings.connectors.manage_a11y", &[("title", &title), ("who", &who)]);
         let sub = if f.syncing { format!("{who} \u{00b7} {}", waiting_text(desk)) } else { who };
-        let badge = (!f.syncing && !f.configured_on_primary).then_some((BadgeTone::Attention, "Needs key"));
+        let badge = (!f.syncing && !f.configured_on_primary)
+            .then(|| (BadgeTone::Attention, tr("settings.connectors.badge.needs_key")));
         let kind = f.kind;
         let host = f.host.clone();
         let row = nav_row(
@@ -1298,15 +1315,15 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
             format!("{} \u{00b7} {}", acc.label, waiting_text(desk))
         } else if acc.credential.is_api_key() {
             if acc.label.eq_ignore_ascii_case("API key") {
-                acc.label.clone()
+                tr_string("settings.connectors.api_key_short")
             } else {
-                format!("{} \u{00b7} API key", acc.label)
+                format!("{} \u{00b7} {}", acc.label, tr_string("settings.connectors.api_key_short"))
             }
         } else {
             let access = plain_scope_summary(&acc.provider, &acc.scopes);
             if access.is_empty() { acc.label.clone() } else { format!("{} \u{00b7} {access}", acc.label) }
         };
-        let badge = needs_sign_in(&acc).then_some((BadgeTone::Attention, "Reconnect"));
+        let badge = needs_sign_in(&acc).then(|| (BadgeTone::Attention, tr("common.reconnect")));
         let id = acc.id.clone();
         let row = nav_row(
             NavRowSpec {
@@ -1314,7 +1331,7 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
                 title: title.clone().into(),
                 subtitle: sub.into(),
                 badge,
-                spoken: format!("Manage {title} {}", acc.label),
+                spoken: tr_args_string("settings.connectors.manage_a11y", &[("title", &title), ("who", &acc.label)]),
                 test_id: format!("connectors-manage-account-{}", acc.id),
                 focus: 100 + count,
                 in_dialog: false,
@@ -1327,16 +1344,16 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
     let empty = count == 0;
     if empty {
         let message = if cli_loading {
-            "Checking connectors\u{2026}"
+            crate::i18n::Tr("settings.connectors.checking")
         } else {
-            "Nothing yet. Add GitHub, GitLab, Linear, Slack, and more."
+            crate::i18n::Tr("settings.connectors.empty")
         };
         rows = rows.child(view().py_2().child(note(message))).child(crate::ui::rule());
     } else {
         rows = rows.child(rule_inset());
     }
     rows = rows.child(add_row(st, 300));
-    group_of("Connected", rows).into_element()
+    group_of(crate::i18n::Tr("settings.connectors.connected"), rows).into_element()
 }
 
 /// Shortcuts for sign-ins Icebow already found on this computer.
@@ -1349,9 +1366,9 @@ fn suggested_group(st: ConnectorsState) -> AnyElement {
         return view().into_element();
     }
     let sub = if cli.account.is_empty() {
-        "GitLab CLI is signed in on this computer".to_owned()
+        tr_string("settings.connectors.gitlab_cli_here")
     } else {
-        format!("GitLab CLI is signed in as @{}", cli.account)
+        tr_args_string("settings.connectors.gitlab_cli_as", &[("account", &cli.account)])
     };
     let row = nav_row(
         NavRowSpec {
@@ -1359,12 +1376,12 @@ fn suggested_group(st: ConnectorsState) -> AnyElement {
             title: "GitLab".into(),
             subtitle: sub.into(),
             badge: None,
-            spoken: "Connect GitLab using GitLab CLI".to_owned(),
+            spoken: tr_string("settings.connectors.connect_gitlab_cli_a11y"),
             test_id: "connectors-suggest-gitlab".to_owned(),
             focus: 320,
             in_dialog: false,
         },
         move || st.open_modal(Modal::ConnectForge { kind: ForgeKind::GitLab, self_hosted: false }),
     );
-    group_of("Suggested", row).into_element()
+    group_of(crate::i18n::Tr("settings.connectors.suggested"), row).into_element()
 }

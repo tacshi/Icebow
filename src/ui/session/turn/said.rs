@@ -9,6 +9,7 @@ use super::{
     words,
 };
 use crate::{
+    i18n::{tr, tr_args, tr_args_string, tr_string},
     timeline::{PictureLoad, Said, SentFile, SentPicture, is_video},
     ui::{
         button::{NavFocusable, focus_ring},
@@ -85,11 +86,14 @@ pub(super) fn said(
         .child(when(
             move || from().is_some(),
             move || {
-                label(move || format!("From the agent of {}", from().unwrap_or_default()), Type::Meta)
-                    .text_pretty()
-                    .text_right()
-                    .max_w(relative(BUBBLE))
-                    .text_color(|| theme().muted_foreground)
+                label(
+                    move || tr_args("sessions.turn.said.from_agent", &[("from", &from().unwrap_or_default())]),
+                    Type::Meta,
+                )
+                .text_pretty()
+                .text_right()
+                .max_w(relative(BUBBLE))
+                .text_color(|| theme().muted_foreground)
             },
         ))
         .child(sent_pictures(move || of().pictures, on_look))
@@ -225,8 +229,8 @@ fn sent_file(idx: usize, file: &SentFile) -> Along {
 
 fn pointed_at(session: &Mention) -> Along {
     let under = match &session.on {
-        Some(on) => format!("Session \u{00b7} {on}"),
-        None => "Session".to_owned(),
+        Some(on) => tr_args_string("sessions.turn.said.session_on", &[("on", on)]),
+        None => tr_string("sessions.turn.said.session"),
     };
     let key = format!("{}\n{}", session.title, session.on.as_deref().unwrap_or_default());
     Along { key: key.into(), name: session.title.clone().into(), under: under.into(), shown: Shown::Session }
@@ -298,9 +302,9 @@ fn quoted_picture(
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             let label = if label_name.is_empty() {
-                SharedString::from("Look at the quoted picture")
+                tr("sessions.turn.said.quoted_picture")
             } else {
-                SharedString::from(format!("Look at the quoted picture {label_name}"))
+                tr_args("sessions.turn.said.quoted_picture_named", &[("name", &label_name)])
             };
             Some(label)
         })
@@ -317,23 +321,23 @@ fn sent_picture_label(name: &str, load: &PictureLoad) -> SharedString {
     match load {
         PictureLoad::Uploading { uploading: true, .. } => {
             if name.is_empty() {
-                "Uploading picture".into()
+                tr("sessions.turn.said.uploading_picture")
             } else {
-                format!("Uploading {name}").into()
+                tr_args("sessions.turn.said.uploading_named", &[("name", &name)])
             }
         }
         PictureLoad::Uploading { uploading: false, .. } | PictureLoad::Pending => {
             if name.is_empty() {
-                "Loading picture".into()
+                tr("sessions.turn.said.loading_picture")
             } else {
-                format!("Loading {name}").into()
+                tr_args("sessions.turn.said.loading_named", &[("name", &name)])
             }
         }
         PictureLoad::Ready(_) => {
             if name.is_empty() {
-                "Look at picture".into()
+                tr("sessions.turn.said.look_picture")
             } else {
-                format!("Look at {name}").into()
+                tr_args("sessions.turn.look_at", &[("name", &name)])
             }
         }
     }

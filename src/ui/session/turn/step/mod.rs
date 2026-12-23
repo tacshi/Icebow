@@ -18,6 +18,7 @@ pub(in crate::ui::session) use self::icon::{
     STEP_ICON_SLOT, StepGlyphKind, classify_doing, classify_step, compacting_glyph, running_glyph, step_glyph,
 };
 use crate::{
+    i18n::{Tr, tr, tr_args},
     timeline::{Going, StepKey, Viewed, is_picture},
     ui::{
         button::{NavFocusable, focus_ring, hint_on},
@@ -430,7 +431,7 @@ fn drawer_copy_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) 
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .active(|s| s.bg(|| theme().border.opacity(0.6)))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(if copied.get() { "Copied" } else { "Copy" })))
+        .accessibility_label(move || Some(if copied.get() { tr("common.copied") } else { tr("common.copy") }))
         .on_press(move || {
             let value = untracked(text_to_copy);
             if value.is_empty() {
@@ -499,20 +500,20 @@ pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'stat
     let empty_note = move || -> SharedString {
         let Some(d) = detail() else { return SharedString::default() };
         if d.status == StepStatus::Running {
-            return "Running\u{2026}".into();
+            return tr("sessions.turn.step.running");
         }
         if let Some(code) = d.exit_code.filter(|&c| c != 0) {
-            return format!("Exited with code {code}").into();
+            return tr_args("sessions.turn.step.exited_code", &[("code", &code)]);
         }
         if d.command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
-            return "No output".into();
+            return tr("sessions.turn.step.no_output");
         }
         SharedString::default()
     };
     let non_zero_exit = move || -> SharedString {
         let Some(d) = detail() else { return SharedString::default() };
         match d.exit_code {
-            Some(code) if code != 0 => format!("Exited with code {code}").into(),
+            Some(code) if code != 0 => tr_args("sessions.turn.step.exited_code", &[("code", &code)]),
             _ => SharedString::default(),
         }
     };
@@ -567,7 +568,8 @@ pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'stat
                         .border_color(|| theme().border.opacity(0.6))
                         .bg(|| theme().muted.opacity(0.25))
                         .child(when(is_cut, || {
-                            label("Output truncated", Type::Micro).text_color(|| theme().muted_foreground)
+                            label(Tr("sessions.turn.step.output_truncated"), Type::Micro)
+                                .text_color(|| theme().muted_foreground)
                         }))
                         .child(when(
                             move || !non_zero_exit().is_empty(),
@@ -612,7 +614,7 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
     let status_label = move || -> SharedString {
         let Some(p) = prompt() else { return SharedString::default() };
         if p.expired {
-            return "Expired".into();
+            return tr("sessions.turn.step.expired");
         }
         p.choice.map(SharedString::from).unwrap_or_default()
     };
@@ -829,7 +831,7 @@ pub(super) fn seen_step_row(
         let toggle_diff = when(expandable, move || {
             let spoken = move || {
                 let open = expanded();
-                Some(SharedString::from(if open { "Hide changes" } else { "Show changes" }))
+                Some(if open { tr("sessions.turn.step.hide_changes") } else { tr("sessions.turn.step.show_changes") })
             };
             nsh_base::button()
                 .flex_row()
@@ -885,7 +887,10 @@ pub(super) fn seen_step_row(
                     )
                     .child(when(
                         move || sight() == Sight::Missing,
-                        || label("no copy kept", Type::Meta).text_color(|| theme().muted_foreground),
+                        || {
+                            label(Tr("sessions.turn.step.no_copy_kept"), Type::Meta)
+                                .text_color(|| theme().muted_foreground)
+                        },
                     ))
                     .child(diff_badges(words))
                     .child(failure_badge(detail))

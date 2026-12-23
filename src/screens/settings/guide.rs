@@ -12,6 +12,7 @@ use nsh_core::{
 
 use crate::{
     host::Host,
+    i18n::{Tr, tr_args},
     ui::{Corner, Icon, Ink, Size, Type, Variant, button, corner, icon, ink, label, note, pressable},
 };
 
@@ -75,10 +76,11 @@ pub(super) fn guide(host: Host, guiding: Guiding) -> impl IntoElement {
 
 fn page(host: Host, guiding: Guiding, one: Permission) -> impl IntoElement {
     let done = one.allowed == Some(true);
+    let name = one.name;
     let head = view()
         .gap_0p5()
         .child(label(one.title, Type::Title))
-        .child(muted(format!("Privacy & Security \u{203a} {}", one.name)));
+        .child(muted(move || tr_args("settings.guide.privacy_path", &[("name", &name)])));
     let steps = one
         .steps
         .into_iter()
@@ -151,8 +153,8 @@ fn muted(words: impl IntoReactive<SharedString>) -> Text {
 }
 
 fn waiting(host: Host, permission: String) -> impl IntoElement {
-    view().gap_2().child(muted("Waiting for macOS\u{2026} this updates by itself.")).child(
-        button(Variant::Default, Size::Sm, "Open Settings again").on_press(move || {
+    view().gap_2().child(muted(Tr("settings.guide.waiting"))).child(
+        button(Variant::Default, Size::Sm, Tr("settings.guide.open_again")).on_press(move || {
             host.command(Call::Allow { permission: permission.clone() });
         }),
     )
@@ -167,9 +169,12 @@ fn after(host: Host, guiding: Guiding, permission: String) -> impl IntoElement {
             .find(|one| one.id != permission && one.askable && one.allowed != Some(true) && !one.steps.is_empty())
     });
     let go = match next {
-        Some(next) => button(Variant::Primary, Size::Sm, SharedString::from(format!("Next: {}", next.title)))
-            .on_press(move || guiding.start(host, &next.id)),
-        None => button(Variant::Primary, Size::Sm, "Done").on_press(move || guiding.permission.set(None)),
+        Some(next) => {
+            let next_title = next.title;
+            button(Variant::Primary, Size::Sm, move || tr_args("settings.guide.next", &[("title", &next_title)]))
+                .on_press(move || guiding.start(host, &next.id))
+        }
+        None => button(Variant::Primary, Size::Sm, Tr("common.done")).on_press(move || guiding.permission.set(None)),
     };
     let set = view()
         .flex_row()
@@ -177,6 +182,6 @@ fn after(host: Host, guiding: Guiding, permission: String) -> impl IntoElement {
         .gap_1()
         .text_color(|| ink(Ink::Live))
         .child(icon(Icon::Check, 14.0))
-        .child(label("All set", Type::Step).font_weight(FontWeight::MEDIUM));
+        .child(label(Tr("settings.guide.all_set"), Type::Step).font_weight(FontWeight::MEDIUM));
     view().flex_row().flex_wrap().items_center().justify_between().gap_2().child(set).child(go)
 }

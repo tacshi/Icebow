@@ -29,6 +29,7 @@ use workspace::{instructions, per_computer, permissions, projects};
 
 use crate::{
     desk::Desk,
+    i18n::{l, tr, tr_args_string, tr_string},
     keybindings::{NavZone, focus_scope},
     ui::{
         BarButton, HostStatus, Icon, PageBar, Part, compact, grouped_here, grouped_page, overlay_presence, panes,
@@ -64,8 +65,8 @@ pub(crate) fn first(desk: Desk) -> &'static str {
 }
 
 /// The part Settings shows first where there is room for one beside the list.
-fn opening(desk: Desk) -> &'static str {
-    if is_desktop() || desk.own().is_some() { GENERAL } else { APPEARANCE }
+fn opening(_desk: Desk) -> &'static str {
+    GENERAL
 }
 
 /// How wide the list of parts is beside the part shown (a wide tablet).
@@ -75,58 +76,62 @@ fn parts(desk: Desk) -> Vec<Part> {
     let own = desk.own().is_some();
     let part = |key, name, glyph, under, holds| Part { key, name, glyph, under, holds };
     let mut parts = Vec::new();
-    if is_desktop() || own {
-        parts.push(part(
-            GENERAL,
-            "General",
-            Icon::Sliders,
-            None,
-            "local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon spelling grammar writing local editor ssh downloads files saved folder",
-        ));
-    }
+    parts.push(part(
+        GENERAL,
+        "settings.nav.general",
+        Icon::Sliders,
+        None,
+        "general language locale i18n english chinese japanese korean french spanish 语言 語言 言語 언어 langue idioma local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon spelling grammar writing local editor ssh downloads files saved folder",
+    ));
     parts.push(part(
         APPEARANCE,
-        "Appearance",
+        "settings.nav.appearance",
         Icon::Contrast,
         None,
-        "theme light dark system app icon look colours notifications alerts push quota strip usage terminal cursor blink",
+        "appearance theme light dark system app icon look colours notifications alerts push quota strip usage terminal cursor blink text size",
     ));
     if is_desktop() {
         parts.push(part(
             SHORTCUTS,
-            "Shortcuts",
+            "settings.nav.shortcuts",
             Icon::Keyboard,
             None,
             "shortcuts keybindings hotkeys keys buttons cards tv remote couch",
         ));
     }
-    let agents = Some("Agents");
-    parts.push(part(AGENT, "Agents", Icon::Agent, agents, "model sign in account install update default command"));
+    let agents = Some("settings.group.agents");
+    parts.push(part(
+        AGENT,
+        "settings.nav.agents",
+        Icon::Agent,
+        agents,
+        "agents model sign in account install update default command",
+    ));
     parts.push(part(
         INSTRUCTIONS,
-        "Instructions",
+        "settings.nav.instructions",
         Icon::Scroll,
         agents,
-        "words told agents system prompt habits tests tidy github rex your own",
+        "instructions words told agents system prompt habits tests tidy github rex your own",
     ));
     parts.push(part(
         PERMISSIONS,
-        "Permissions",
+        "settings.nav.permissions",
         Icon::Shield,
         agents,
-        "allow screen recording accessibility full disk access mouse keyboard",
+        "permissions allow screen recording accessibility full disk access mouse keyboard",
     ));
-    let workspace = Some("Workspace");
+    let workspace = Some("settings.group.workspace");
     parts.push(part(
         PROJECTS,
-        "Projects",
+        "settings.nav.projects",
         Icon::Folder,
         workspace,
-        "folders add remove repositories github pull requests issues",
+        "projects folders add remove repositories github pull requests issues",
     ));
     parts.push(part(
         CONNECTORS,
-        "Connectors",
+        "settings.nav.connectors",
         Icon::Plug,
         workspace,
         "connectors accounts services sync github gitlab codeberg gitea forgejo bitbucket self-hosted google calendar gmail microsoft outlook linear slack notion atlassian jira figma discord oauth oidc sso token pat keychain",
@@ -134,7 +139,7 @@ fn parts(desk: Desk) -> Vec<Part> {
     if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.supports_plugins)) {
         parts.push(part(
             PLUGINS,
-            "Plugins",
+            "settings.nav.plugins",
             Icon::Plugin,
             workspace,
             "plugins extensions built-in builtin stage canvas spells @linear @notion @sentry keychain secrets linear notion figma slack discord atlassian jira confluence preview-tunnel mobile-ota ios-ota android-ota ipa apk ota tv-remote xiaomi remote",
@@ -142,28 +147,35 @@ fn parts(desk: Desk) -> Vec<Part> {
     }
     parts.push(part(
         SESSIONS,
-        "Sessions",
+        "settings.nav.sessions",
         Icon::Archive,
         workspace,
-        "archived sessions restore bring back hidden put away import bring in history claude code codex earlier past apps",
+        "sessions archived sessions restore bring back hidden put away import bring in history claude code codex earlier past apps",
     ));
-    let system = Some("System");
-    let (paired, glyph) = if own { ("Devices", Icon::Phone) } else { ("Computers", Icon::Computer) };
+    let system = Some("settings.group.system");
+    let (paired, glyph) =
+        if own { ("settings.nav.devices", Icon::Phone) } else { ("settings.nav.computers", Icon::Computer) };
     parts.push(part(
         PAIRED,
         paired,
         glyph,
         system,
-        "phones computers pair pairing code remove face id unlock password ssh host",
+        "devices computers phones pair pairing code remove face id unlock password ssh host",
     ));
     parts.push(part(
         NETWORK,
-        "Network",
+        "settings.nav.network",
         Icon::Globe,
         system,
         "network reachability relay tailscale tailnet tsnet headscale built-in away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom rex terminal",
     ));
-    parts.push(part(ABOUT, "About", Icon::About, system, "version host build folder diagnostics logs debug copy"));
+    parts.push(part(
+        ABOUT,
+        "settings.nav.about",
+        Icon::About,
+        system,
+        "about version host build folder diagnostics logs debug copy",
+    ));
     parts
 }
 
@@ -181,15 +193,17 @@ fn host_sidebar_detail(
 ) -> (bool, String) {
     if matches!(link, icebow_client::Link::Connected) {
         return match settings {
-            Some(settings) => (true, format!("Running \u{00b7} {}", settings.build)),
-            None => (true, "Running".to_owned()),
+            Some(settings) => {
+                (true, tr_args_string("settings.host_status.running_build", &[("build", &settings.build)]))
+            }
+            None => (true, tr_string("settings.host_status.running")),
         };
     }
     match (elsewhere, link) {
-        (false, icebow_client::Link::NoHost) if !start_failed => (false, "Starting\u{2026}".to_owned()),
-        (false, icebow_client::Link::NoHost) => (false, "Not running".to_owned()),
-        (_, icebow_client::Link::Unpaired) => (false, "Not running".to_owned()),
-        _ => (false, "Reconnecting\u{2026}".to_owned()),
+        (false, icebow_client::Link::NoHost) if !start_failed => (false, tr_string("settings.host_status.starting")),
+        (false, icebow_client::Link::NoHost) => (false, tr_string("settings.host_status.not_running")),
+        (_, icebow_client::Link::Unpaired) => (false, tr_string("settings.host_status.not_running")),
+        _ => (false, tr_string("settings.host_status.reconnecting")),
     }
 }
 
@@ -297,7 +311,7 @@ pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
                     let name = match settings {
                         Some(settings) => SharedString::from(settings.name),
                         None if host.has_host() => host.computer_name(),
-                        None => "Host".into(),
+                        None => tr("settings.host_status.host"),
                     };
                     HostStatus { name, detail: SharedString::from(detail), online }
                 };
@@ -323,20 +337,23 @@ pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
 /// over it as a page of its own.
 fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
     let close = move || open.set(None);
-    let done = move || BarButton::new("close-settings", Icon::Check, "checkmark", || "Done".into(), close);
-    let named = move |part: &'static str| {
-        parts(desk).into_iter().find(|one| one.key == part).map_or("Settings", |one| one.name)
+    let done = move || BarButton::new("close-settings", Icon::Check, "checkmark", l("common.done"), close);
+    let named = move |part: &'static str| -> SharedString {
+        parts(desk)
+            .into_iter()
+            .find(|one| one.key == part)
+            .map_or_else(|| tr("settings.title"), |one| one.display_name())
     };
     let beside = move || {
         grouped_here();
         let shown = move || open.get().filter(|part| *part != LIST).unwrap_or_else(|| opening(desk));
         let show = move |part| open.set(Some(part));
         let listed = grouped_page(settings_list(parts(desk), true, move || Some(shown()), show));
-        let list = stack(stacked(LIST, Some(PageBar::new(|| "Settings".into())), || {}, listed), None::<View>);
+        let list = stack(stacked(LIST, Some(PageBar::new(l("settings.title"))), || {}, listed), None::<View>);
         let part = dynamic(move || {
             let part = shown();
             untracked(|| {
-                let bar = PageBar::new(move || named(part).into()).trail([done()]);
+                let bar = PageBar::new(move || named(part)).trail([done()]);
                 stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part, connect))), None::<View>)
             })
         });
@@ -351,13 +368,13 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
         grouped_here();
         let done = done();
         let listed = grouped_page(settings_list(parts(desk), false, || None, move |part| open.set(Some(part))));
-        let first = stacked(LIST, Some(PageBar::new(|| "Settings".into()).trail([done])), || {}, listed);
+        let first = stacked(LIST, Some(PageBar::new(l("settings.title")).trail([done])), || {}, listed);
         let part = dynamic(move || {
             let shown = open.get().filter(|part| *part != LIST);
             untracked(|| {
                 shown.map(|part| {
                     let back = move || open.set(Some(LIST));
-                    let bar = PageBar::new(move || named(part).into());
+                    let bar = PageBar::new(move || named(part));
                     stacked(part, Some(bar), back, grouped_page(body(desk, open, part, connect)))
                 })
             })

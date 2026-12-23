@@ -352,3 +352,14 @@ A step that looked at a picture none was kept of says `no copy kept`, and pressi
 | --- | --- | --- |
 | Preview card opening and closing | None: it appears and goes at once after its delay | Same |
 | Thumbnail and stage picture loading | Image view's own load over the `muted` tile (stage: `fade_duration(180.0)`) | Instant |
+
+# Interface language (i18n)
+
+Icebow ships bundled locale catalogs in `locales/` (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `fr`, `es`) integrated with NSH's reactive `i18n` layer (`set_locale`, `Translations`, native menu localization, and CJK text-shaping locale). The `Language` picker sits at the top of `Settings → General → App` on every platform (desktop, tablet, and phone), showing each explicit language in its own native name alongside a localized subtitle when it differs, plus `System` to follow the OS language. Changing the language updates all reactive labels, segmented controls, tabs, tray/Dock menus, and native Edit/Window menus in place without losing state or restarting.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Language picker popover / native menu open & close | Shared `pick` (`PickStyle::Standard`: popover `BASE` ease-out enter, `INSTANT` ease-in exit on desktop; native system menu on touch) | Instant open/close |
+| Live text and control re-localization after selecting a language | Updates in place without remounting or shifting scroll position | Instant |

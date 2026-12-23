@@ -3,19 +3,19 @@
 
 use std::rc::Rc;
 
-use nsh_base::{popover, tab, tabs, theme, ButtonElement, MenuButtonItem, PopoverEvent};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, tab, tabs, theme};
 use nsh_core::{geometry::Axis, platform::Os, prelude::*};
-use nsh_system_controls::{segmented_control, SegmentedControlItem};
+use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
 use super::rows::{card, row_button, setting};
 use crate::{
-    keybindings::{current_focus_scope, focus_scope, NavZone},
+    keybindings::{NavZone, current_focus_scope, focus_scope},
     ui::{
-        button::{focus_ring, system_menu, NavFocusable, Size},
-        icons::{data_url, icon, Icon},
+        button::{NavFocusable, Size, focus_ring, system_menu},
+        icons::{Icon, data_url, icon},
         motion,
-        text::{label, Type},
-        tokens::{self, grouped, Corner, Ink},
+        text::{Type, label},
+        tokens::{self, Corner, Ink, grouped},
     },
 };
 
@@ -32,13 +32,15 @@ pub enum SegmentedStyle {
     Icons,
 }
 
-pub fn segmented(
+pub fn segmented<S: IntoReactive<SharedString> + 'static>(
     name: &'static str,
     style: SegmentedStyle,
-    ways: Vec<(&'static str, Option<Icon>, &'static str)>,
+    ways: Vec<(&'static str, Option<Icon>, S)>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> AnyElement {
+    let ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)> =
+        ways.into_iter().map(|(key, glyph, says)| (key, glyph, says.into_reactive())).collect();
     match style {
         SegmentedStyle::Icons => segmented_icon_bar(name, ways, chosen, on_choose),
         SegmentedStyle::Standard => segmented_text_bar(name, ways, chosen, on_choose, false, false),
@@ -49,16 +51,16 @@ pub fn segmented(
 
 fn segmented_icon_bar(
     name: &'static str,
-    ways: Vec<(&'static str, Option<Icon>, &'static str)>,
+    ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> AnyElement {
     let seg_h = if is_desktop() { 22.0 } else { tokens::control() - 6.0 };
-    let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
+    let way = move |(key, glyph, says): (&'static str, Option<Icon>, Reactive<SharedString>)| {
         let on = move || chosen() == key;
         tab()
             .selected(on)
-            .accessibility_label(says)
+            .accessibility_label(move || Some(says.get()))
             .on_press(move || on_choose(key))
             .flex_row()
             .items_center()
@@ -82,7 +84,7 @@ fn segmented_icon_bar(
     };
     tabs()
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label(name)
+        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .flex_row()
         .self_start()
         .flex_shrink_0()
@@ -96,7 +98,7 @@ fn segmented_icon_bar(
 
 fn segmented_text_bar(
     name: &'static str,
-    ways: Vec<(&'static str, Option<Icon>, &'static str)>,
+    ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
     fill: bool,
@@ -105,7 +107,8 @@ fn segmented_text_bar(
     if grouped() && os() == Os::Ios {
         let keys: Vec<&'static str> = ways.iter().map(|(key, ..)| *key).collect();
         let at = keys.clone();
-        let items: Vec<_> = ways.iter().map(|(_, _, says)| SegmentedControlItem::new(*says)).collect();
+        let labels: Vec<Reactive<SharedString>> = ways.into_iter().map(|(_, _, says)| says).collect();
+        let items = move || labels.iter().map(|says| SegmentedControlItem::new(says.get())).collect::<Vec<_>>();
         let control = segmented_control()
             .max_w(relative(1.0))
             .items(items)
@@ -113,31 +116,15 @@ fn segmented_text_bar(
             .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
         return if fill { control.w_full().into_element() } else { control.into_element() };
     }
-    let seg_h = if compact {
-        if is_desktop() {
-            24.0
-        } else {
-            28.0
-        }
-    } else {
-        tokens::control() - 6.0
-    };
-    let text_step = if compact {
-        if is_desktop() {
-            Type::Micro
-        } else {
-            Type::Meta
-        }
-    } else {
-        Type::Step
-    };
+    let seg_h = if compact { if is_desktop() { 24.0 } else { 28.0 } } else { tokens::control() - 6.0 };
+    let text_step = if compact { if is_desktop() { Type::Micro } else { Type::Meta } } else { Type::Step };
     let pad = if compact { 2.0 } else { 3.0 };
     let tab_hit_slop = (!is_desktop()).then(|| {
         let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
         EdgeInsets { top: px(reach_y), right: px(0.0), bottom: px(reach_y), left: px(0.0) }
     });
     let tab_min_w = if !is_desktop() && !fill { tokens::touch_target() } else { 0.0 };
-    let way = move |(key, glyph, says): (&'static str, Option<Icon>, &'static str)| {
+    let way = move |(key, glyph, says): (&'static str, Option<Icon>, Reactive<SharedString>)| {
         let on = move || chosen() == key;
         tab()
             .selected(on)
@@ -178,7 +165,7 @@ fn segmented_text_bar(
     };
     tabs()
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label(name)
+        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .flex_row()
         .max_w(relative(1.0))
         .when(tab_hit_slop.is_none(), |t| t.overflow_hidden())
@@ -205,8 +192,9 @@ pub fn scope_pick(
     let wide = computed(move || all().len() > if tokens::compact() { 3 } else { 4 });
     let control = dynamic(move || {
         if wide.get() {
-            let picker = pick(PickStyle::Standard, move || SharedString::from(name), all, chosen, || false, on_choose);
-            return card(setting(name, "", picker, false)).into_element();
+            let picker =
+                pick(PickStyle::Standard, move || crate::i18n::tr_or_literal(name), all, chosen, || false, on_choose);
+            return card(setting(move || crate::i18n::tr_or_literal(name), "", picker, false)).into_element();
         }
         if grouped() && os() == Os::Ios {
             let items = move || all().into_iter().map(|one| SegmentedControlItem::new(one.name)).collect::<Vec<_>>();
@@ -268,7 +256,7 @@ pub fn scope_pick(
         };
         tabs()
             .orientation(Some(Axis::Horizontal))
-            .accessibility_label(name)
+            .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
             .flex_row()
             .self_start()
             .max_w(relative(1.0))
@@ -279,11 +267,7 @@ pub fn scope_pick(
             .child(each(all, |one: &Pick| one.key.clone(), item))
             .into_element()
     });
-    if grouped() {
-        view().mt_2().mb_4().child(control)
-    } else {
-        view().mb_5().child(control)
-    }
+    if grouped() { view().mt_2().mb_4().child(control) } else { view().mb_5().child(control) }
 }
 
 const SWATCH: f32 = 52.0;
@@ -291,13 +275,15 @@ const ICON_CORNER: f32 = 0.2237;
 const RING_GAP: f32 = 3.0;
 const RING: f32 = 2.0;
 
-pub fn swatches(
+pub fn swatches<S: IntoReactive<SharedString> + 'static>(
     name: &'static str,
-    icons: Vec<(&'static str, &'static str, String)>,
+    icons: Vec<(&'static str, S, String)>,
     chosen: impl Fn() -> &'static str + Copy + 'static,
     on_choose: impl Fn(&'static str) + Copy + 'static,
 ) -> impl IntoElement {
-    let swatch = move |(key, says, markup): (&'static str, &'static str, String)| {
+    let swatch = move |(key, says, markup): (&'static str, S, String)| {
+        let says = says.into_reactive();
+        let says_spoken = says.clone();
         let on = computed(move || chosen() == key);
         let ring = view()
             .p(px(RING_GAP))
@@ -325,7 +311,10 @@ pub fn swatches(
                         .border_color(|| theme().border),
                 ),
             );
-        let spoken = move || Some(SharedString::from(if on.get() { format!("{says}, chosen") } else { says.into() }));
+        let spoken = move || {
+            let label_text = says_spoken.get();
+            Some(SharedString::from(if on.get() { format!("{label_text}, chosen") } else { label_text.to_string() }))
+        };
         nsh_base::button()
             .items_center()
             .gap_1()
@@ -347,7 +336,7 @@ pub fn swatches(
     };
     view()
         .accessible(true)
-        .label(name)
+        .label(move || crate::i18n::tr_or_literal(name))
         .flex_row()
         .flex_wrap()
         .gap_3()
@@ -395,11 +384,7 @@ pub fn ways(
             .rounded_full()
             .border(px(1.5))
             .style_with(move |s| {
-                if on.get() {
-                    s.border_color(|| tokens::ink(Ink::Live))
-                } else {
-                    s.border_color(|| theme().border)
-                }
+                if on.get() { s.border_color(|| tokens::ink(Ink::Live)) } else { s.border_color(|| theme().border) }
             })
             .child(
                 view()
@@ -492,7 +477,11 @@ pub fn ways(
             .child(says);
         view().flex_row().items_center().gap_2().mx(px(-10.0)).child(row).child(act)
     };
-    view().accessible(true).label(name).gap_0p5().child(each(all, |way: &Way| way.key.clone(), way))
+    view().accessible(true).label(move || crate::i18n::tr_or_literal(name)).gap_0p5().child(each(
+        all,
+        |way: &Way| way.key.clone(),
+        way,
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -607,15 +596,7 @@ fn pick_trigger(
         return if is_desktop() { trigger } else { trigger.min_w(px(tokens::touch_target())) };
     }
     let quiet = style == PickStyle::Quiet;
-    let trigger_h = if quiet {
-        if is_desktop() {
-            26.0
-        } else {
-            30.0
-        }
-    } else {
-        tokens::control()
-    };
+    let trigger_h = if quiet { if is_desktop() { 26.0 } else { 30.0 } } else { tokens::control() };
     nsh_base::button()
         .h(px(trigger_h))
         .max_w(px(240.0))

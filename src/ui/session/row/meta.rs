@@ -24,7 +24,9 @@ fn copy_id_button(key: &str, face: Memo<Face>, height: f32) -> impl IntoElement 
     when(has_id, move || {
         let copied = signal(false);
         let epoch = Rc::new(Cell::new(0u64));
-        let tip = move || SharedString::from(if copied.get() { "Copied" } else { "Copy ID" });
+        let tip = move || {
+            if copied.get() { crate::i18n::tr("common.copied") } else { crate::i18n::tr("sessions.act.copy_id") }
+        };
         let on_copy = move || {
             let value = untracked(move || face.with(|f| f.id.clone()));
             if value.is_empty() {

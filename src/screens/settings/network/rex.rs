@@ -2,21 +2,22 @@
 
 use std::rc::Rc;
 
-use icebow_proto::{EmbeddedTailscaleState, RexHostState, RexHostStatus, TailscalePeer, DEFAULT_REX_PORT};
-use nsh_base::{input, popover, theme, MenuButtonItem, PopoverEvent};
+use icebow_proto::{DEFAULT_REX_PORT, EmbeddedTailscaleState, RexHostState, RexHostStatus, TailscalePeer};
+use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
 
 use super::rex_section_visible;
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{focus_scope, NavZone},
+    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
+    keybindings::{NavZone, focus_scope},
     screens::rex_host_presentation,
     ui::{
-        animate_popover, button, corner, glides, group_footnote, group_of_with_footnote, hint_on, icon, ink, label,
-        pressable, rex_settings_header, rex_settings_icon_button, rex_settings_server_row, row_button, rule,
-        rule_inset, scope_pick, small_icon_button, system_menu, Corner, Icon, Ink, NavFocusable, Pick, RexSettingsTone,
-        Size, Type, Variant, STRONG,
+        Corner, Icon, Ink, NavFocusable, Pick, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button,
+        corner, glides, group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable,
+        rex_settings_header, rex_settings_icon_button, rex_settings_server_row, row_button, rule, rule_inset,
+        scope_pick, small_icon_button, system_menu,
     },
 };
 
@@ -25,27 +26,31 @@ pub(in crate::screens::settings) fn rex_host_compact_status(
     tsnet_running: bool,
 ) -> (RexSettingsTone, String, Option<SharedString>) {
     if !rex.enabled {
-        return (RexSettingsTone::Paused, "Paused".to_owned(), None);
+        return (RexSettingsTone::Paused, tr_string("settings.network.rex.status.paused"), None);
     }
     if !tsnet_running && icebow_proto::rex_host_requires_tailscale(&rex.host) {
-        return (RexSettingsTone::Paused, "Waiting for Tailscale".to_owned(), None);
+        return (RexSettingsTone::Paused, tr_string("settings.network.rex.status.waiting_tailscale"), None);
     }
     match rex.state {
         RexHostState::Connected => {
             let sessions = match rex.session_count {
-                0 => "0 sessions".to_owned(),
-                1 => "1 session".to_owned(),
-                n => format!("{n} sessions"),
+                0 => tr_string("settings.network.rex.status.sessions_zero"),
+                1 => tr_string("settings.network.rex.status.sessions_one"),
+                n => tr_args_string("settings.network.rex.status.sessions_many", &[("count", &n)]),
             };
             (RexSettingsTone::Connected, sessions, None)
         }
-        RexHostState::Connecting => (RexSettingsTone::Paused, "Connecting\u{2026}".to_owned(), None),
+        RexHostState::Connecting => (RexSettingsTone::Paused, tr_string("common.connecting"), None),
         RexHostState::Error => (
             RexSettingsTone::Error,
-            "Error".to_owned(),
-            Some(SharedString::from(rex.error.clone().unwrap_or_else(|| "Could not connect to Rex.".to_owned()))),
+            tr_string("common.error"),
+            Some(SharedString::from(
+                rex.error.clone().unwrap_or_else(|| tr_string("settings.network.rex.status.could_not_connect")),
+            )),
         ),
-        RexHostState::Disconnected => (RexSettingsTone::Paused, "Disconnected".to_owned(), None),
+        RexHostState::Disconnected => {
+            (RexSettingsTone::Paused, tr_string("settings.network.rex.status.disconnected"), None)
+        }
     }
 }
 
@@ -111,8 +116,8 @@ fn rex_server_menu(
     on_toggle_enabled: impl Fn(bool) + Copy + 'static,
     on_remove: impl Fn() + Copy + 'static,
 ) -> AnyElement {
-    let menu_a11y = format!("More actions for Rex server {title}");
-    let toggle_caption = if enabled { "Disconnect" } else { "Connect" };
+    let menu_a11y = tr_args_string("settings.network.rex.menu.more_a11y", &[("title", &title)]);
+    let toggle_key = if enabled { "common.disconnect" } else { "common.connect" };
     if !is_desktop() {
         let cli_for_items = cli_command.clone();
         let cli_for_select = cli_command;
@@ -131,15 +136,17 @@ fn rex_server_menu(
         return system_menu(
             move || SharedString::from(menu_a11y.clone()),
             move || {
-                let mut items = vec![MenuButtonItem::new("toggle", toggle_caption)];
+                let mut items = vec![MenuButtonItem::new("toggle", tr(toggle_key))];
                 if cli_for_items.is_some() {
-                    items.push(MenuButtonItem::new("copy-cli", "Copy agent CLI command"));
+                    items.push(MenuButtonItem::new("copy-cli", tr("settings.network.rex.menu.copy_cli")));
                 }
                 if mcp_for_items.is_some() {
-                    items.push(MenuButtonItem::new("copy-mcp", "Copy MCP server config"));
+                    items.push(MenuButtonItem::new("copy-mcp", tr("settings.network.rex.menu.copy_mcp")));
                 }
                 if can_remove {
-                    items.push(MenuButtonItem::new("remove", "Remove server").destructive(true));
+                    items.push(
+                        MenuButtonItem::new("remove", tr("settings.network.rex.menu.remove_server")).destructive(true),
+                    );
                 }
                 items
             },
@@ -203,7 +210,7 @@ fn rex_server_menu(
                     true
                 })
                 .child(icon(Icon::Plug, 14.0))
-                .child(label(toggle_caption, Type::Step));
+                .child(label(Tr(toggle_key), Type::Step));
 
             let copy_cli_item = cli_command.as_ref().map(|cmd| {
                 let cmd = cmd.clone();
@@ -229,7 +236,7 @@ fn rex_server_menu(
                         true
                     })
                     .child(icon(Icon::Copy, 14.0))
-                    .child(label("Copy agent CLI command", Type::Step))
+                    .child(label(Tr("settings.network.rex.menu.copy_cli"), Type::Step))
             });
 
             let copy_mcp_item = mcp_config.as_ref().map(|cfg| {
@@ -256,7 +263,7 @@ fn rex_server_menu(
                         true
                     })
                     .child(icon(Icon::Copy, 14.0))
-                    .child(label("Copy MCP server config", Type::Step))
+                    .child(label(Tr("settings.network.rex.menu.copy_mcp"), Type::Step))
             });
 
             let remove_section = can_remove.then(|| {
@@ -281,7 +288,7 @@ fn rex_server_menu(
                         true
                     })
                     .child(icon(Icon::Close, 14.0))
-                    .child(label("Remove server", Type::Step).font_weight(STRONG));
+                    .child(label(Tr("settings.network.rex.menu.remove_server"), Type::Step).font_weight(STRONG));
                 view().child(view().my_0p5().child(rule())).child(remove_item)
             });
 
@@ -352,14 +359,11 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let submit_add = move || {
         let raw_host = draft_host.get_untracked().trim().to_owned();
         if raw_host.is_empty() {
-            form_error.set(Some(
-                "Enter a Rex Tailscale hostname (e.g. rex.your-tailnet.ts.net) or endpoint (e.g. ssh://user@host)."
-                    .to_owned(),
-            ));
+            form_error.set(Some(tr_string("settings.network.rex.error.enter_host")));
             return;
         }
         if raw_host.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            form_error.set(Some("Rex hostname must not contain spaces or control characters.".to_owned()));
+            form_error.set(Some(tr_string("settings.network.rex.error.host_spaces")));
             return;
         }
         let raw_port = draft_port.get_untracked();
@@ -369,7 +373,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             match raw_port.trim().parse::<u16>() {
                 Ok(p) if p > 0 => Some(p),
                 _ => {
-                    form_error.set(Some("Port must be a number between 1 and 65535 (default 443).".to_owned()));
+                    form_error.set(Some(tr_string("settings.network.rex.error.invalid_port")));
                     return;
                 }
             }
@@ -395,33 +399,33 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         let hosts = rex_hosts();
         if remote_host && !own.connected() {
             let computer = own.computer_name();
-            return SharedString::from(format!("{computer} is offline \u{00b7} Reconnect to manage Rex servers."));
+            return tr_args("settings.network.rex.subtitle.offline", &[("computer", &computer)]);
         }
         let ts_on = tsnet_running();
         let all_need_ts = !hosts.is_empty() && hosts.iter().all(|h| icebow_proto::rex_host_requires_tailscale(&h.host));
         if !ts_on && (hosts.is_empty() || all_need_ts) {
             if remote_host {
                 let computer = own.computer_name();
-                return SharedString::from(if hosts.is_empty() {
-                    format!("Enable built-in Tailscale on {computer} or add an ssh:// Rex server.")
+                return if hosts.is_empty() {
+                    tr_args("settings.network.rex.subtitle.remote_enable_ts", &[("computer", &computer)])
                 } else {
-                    format!("Waiting for built-in Tailscale on {computer}.")
-                });
+                    tr_args("settings.network.rex.subtitle.remote_waiting_ts", &[("computer", &computer)])
+                };
             }
-            return SharedString::from(if hosts.is_empty() {
-                "Sign in to built-in Tailscale above or add an ssh:// Rex server."
+            return if hosts.is_empty() {
+                tr("settings.network.rex.subtitle.sign_in_ts")
             } else {
-                "Waiting for built-in Tailscale."
-            });
+                tr("settings.network.rex.subtitle.waiting_ts")
+            };
         }
         if hosts.is_empty() {
-            return SharedString::from("No Rex servers added yet.");
+            return tr("settings.network.rex.subtitle.none");
         }
-        SharedString::from(if remote_host {
-            "Two-way messaging through this computer\u{2019}s built-in Tailscale."
+        if remote_host {
+            tr("settings.network.rex.subtitle.remote_connected")
         } else {
-            "Two-way messaging over built-in Tailscale."
-        })
+            tr("settings.network.rex.subtitle.connected")
+        }
     };
 
     let header_row = {
@@ -440,10 +444,10 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         };
         let add_btn = dynamic(move || {
             if show_add.get() {
-                row_button("Close", false)
+                row_button(Tr("common.close"), false)
                     .test_id("rex-add-server")
                     .disabled(move || remote_host && !own.connected())
-                    .accessibility_label(|| Some("Close add Rex server form".into()))
+                    .accessibility_label(|| Some(tr("settings.network.rex.close_add_a11y")))
                     .on_press(toggle_add)
                     .nav_focus_in_trap_when(
                         2,
@@ -457,7 +461,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     )
                     .into_element()
             } else {
-                let plus = rex_settings_icon_button(|| Icon::Plus, || false, || SharedString::from("Add a Rex server"))
+                let plus = rex_settings_icon_button(|| Icon::Plus, || false, || tr("settings.network.rex.add_server"))
                     .test_id("rex-add-server")
                     .disabled(move || remote_host && !own.connected())
                     .on_press(toggle_add)
@@ -472,7 +476,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         },
                     );
                 if is_desktop() {
-                    plus.child(hint_on(|| SharedString::from("Add a Rex server"), Placement::Top)).into_element()
+                    plus.child(hint_on(|| tr("settings.network.rex.add_server"), Placement::Top)).into_element()
                 } else {
                     plus.into_element()
                 }
@@ -481,10 +485,10 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         let open_rex_btn = when(
             move || !rex_hosts().is_empty(),
             move || {
-                row_button("Open", false)
+                row_button(Tr("common.open"), false)
                     .test_id("rex-settings-open")
                     .disabled(move || remote_host && !own.connected())
-                    .accessibility_label(|| Some("Open Rex pane inspector".into()))
+                    .accessibility_label(|| Some(tr("settings.network.rex.open_a11y")))
                     .on_press(move || {
                         desk.request_rex(Some(own));
                     })
@@ -501,13 +505,13 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             },
         );
         let controls = view().flex_row().items_center().gap_1p5().child(open_rex_btn).child(add_btn);
-        rex_settings_header("Rex servers", header_subtitle, header_pill, controls)
+        rex_settings_header(Tr("settings.network.rex.servers_title"), header_subtitle, header_pill, controls)
     };
 
     let add_editor = when(
         move || show_add.get(),
         move || {
-            let make_input = move |val: Signal<String>, placeholder: String, field_label: &'static str| {
+            let make_input = move |val: Signal<String>, placeholder: SharedString, field_label: &'static str| {
                 let height = if crate::ui::fingers() { crate::ui::touch_target() } else { 36.0 };
                 let text_px = if crate::ui::fingers() { 16.0 } else { 14.0 };
                 input()
@@ -517,12 +521,12 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         val.set(text.to_owned());
                     })
                     .on_submit(move |_: &str| submit_add())
-                    .placeholder(placeholder)
+                    .placeholder(placeholder.to_string())
                     .placeholder_color(|| color(theme().muted_foreground))
                     .caret_color(|| color(theme().ring))
                     .auto_capitalize(AutoCapitalize::None)
                     .auto_correct(false)
-                    .label(field_label)
+                    .label(move || tr(field_label))
                     .w_full()
                     .h(px(height))
                     .px_3()
@@ -532,11 +536,8 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .border_color(|| theme().border)
                     .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
             };
-            let host_input = make_input(
-                draft_host,
-                "rex.your-tailnet.ts.net or ssh://user@host".to_owned(),
-                "Rex hostname or endpoint",
-            );
+            let host_input =
+                make_input(draft_host, tr("settings.network.rex.host_placeholder"), "settings.network.rex.host_a11y");
             let err_line = dynamic(move || {
                 form_error.get().map(|msg| {
                     label(SharedString::from(msg), Type::Micro).text_pretty().text_color(|| theme().destructive)
@@ -553,13 +554,13 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     let loading = own.rex_peers_loading();
                     if loading && suggestions.is_empty() {
                         return view().child(
-                            label("Looking for devices on your tailnet\u{2026}", Type::Micro)
+                            label(Tr("settings.network.rex.looking_peers"), Type::Micro)
                                 .text_color(|| theme().muted_foreground),
                         );
                     }
                     if suggestions.is_empty() {
                         return view().child(
-                            label("No other tailnet devices found yet. Enter a hostname below.", Type::Micro)
+                            label(Tr("settings.network.rex.no_peers"), Type::Micro)
                                 .text_color(|| theme().muted_foreground),
                         );
                     }
@@ -569,12 +570,12 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             peer.dns_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| peer.hostname.clone());
                         let peer_label = peer.hostname.clone();
                         let online = peer.online;
-                        let chip_text = SharedString::from(if online {
-                            peer.hostname.clone()
+                        let chip_text = if online {
+                            SharedString::from(peer.hostname.clone())
                         } else {
-                            format!("{} (offline)", peer.hostname)
-                        });
-                        let a11y = format!("Connect Rex server {peer_label}");
+                            tr_args("settings.network.rex.peer_offline", &[("name", &peer.hostname)])
+                        };
+                        let a11y = tr_args("settings.network.rex.connect_peer_a11y", &[("name", &peer_label)]);
                         let peer_label_nav = peer_label.clone();
                         let target_host_nav = target_host.clone();
                         chips =
@@ -590,7 +591,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                     .border_color(|| theme().border)
                                     .bg(|| theme().background)
                                     .hover(|s| s.bg(|| theme().muted))
-                                    .accessibility_label(move || Some(a11y.clone().into()))
+                                    .accessibility_label(move || Some(a11y.clone()))
                                     .on_press(move || {
                                         form_error.set(None);
                                         show_add.set(false);
@@ -605,21 +606,13 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                         true
                                     })
                                     .child(view().size(px(6.0)).rounded_full().bg(move || {
-                                        if online {
-                                            ink(Ink::Live)
-                                        } else {
-                                            theme().muted_foreground.opacity(0.45)
-                                        }
+                                        if online { ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
                                     }))
                                     .child(
                                         label(move || chip_text.clone(), Type::Micro)
                                             .font_weight(if online { STRONG } else { FontWeight::NORMAL })
                                             .text_color(move || {
-                                                if online {
-                                                    theme().foreground
-                                                } else {
-                                                    theme().muted_foreground
-                                                }
+                                                if online { theme().foreground } else { theme().muted_foreground }
                                             }),
                                     ),
                             );
@@ -634,20 +627,20 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .child(label("On your tailnet (tap to connect)", Type::Micro).font_weight(STRONG))
+                            .child(label(Tr("settings.network.rex.on_tailnet"), Type::Micro).font_weight(STRONG))
                             .child(
                                 row_button(
                                     move || {
-                                        SharedString::from(if own.rex_peers_loading() {
-                                            "Refreshing\u{2026}"
+                                        if own.rex_peers_loading() {
+                                            tr("settings.network.rex.refreshing")
                                         } else {
-                                            "Refresh"
-                                        })
+                                            tr("common.refresh")
+                                        }
                                     },
                                     false,
                                 )
                                 .disabled(move || own.rex_peers_loading())
-                                .accessibility_label(|| Some("Refresh Tailscale peers".into()))
+                                .accessibility_label(|| Some(tr("settings.network.rex.refresh_peers_a11y")))
                                 .on_press(move || own.refresh_rex_tailnet_peers())
                                 .nav_focus_in_trap_when(
                                     2,
@@ -664,9 +657,9 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .child(peers_view)
             });
 
-            let connect_btn = button(Variant::Primary, Size::Sm, "Connect")
+            let connect_btn = button(Variant::Primary, Size::Sm, Tr("common.connect"))
                 .test_id("rex-connect-submit")
-                .accessibility_label(|| Some("Add and connect Rex server".into()))
+                .accessibility_label(|| Some(tr("settings.network.rex.connect_a11y")))
                 .on_press(submit_add)
                 .nav_focus_in_trap(2, 56, false, move || {
                     submit_add();
@@ -692,7 +685,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                 .text_color(|| theme().muted_foreground)
                 .hover(|s| s.text_color(|| theme().foreground))
                 .test_id("rex-advanced-toggle")
-                .accessibility_label(|| Some("Toggle optional label and port fields".into()))
+                .accessibility_label(|| Some(tr("settings.network.rex.advanced_a11y")))
                 .on_press(move || show_advanced.set(!show_advanced.get_untracked()))
                 .nav_focus_in_trap(2, 57, false, move || {
                     show_advanced.set(!show_advanced.get_untracked());
@@ -701,18 +694,36 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                 .child(dynamic(move || {
                     icon(if show_advanced.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)
                 }))
-                .child(label("Name and port", Type::Micro).font_weight(FontWeight::MEDIUM));
+                .child(label(Tr("settings.network.rex.name_and_port"), Type::Micro).font_weight(FontWeight::MEDIUM));
 
             let advanced_fields = when(
                 move || show_advanced.get(),
                 move || {
-                    let label_input = make_input(draft_label, "Linux Box".to_owned(), "Rex display label");
-                    let port_input = make_input(draft_port, DEFAULT_REX_PORT.to_string(), "Rex HTTPS port");
+                    let label_input = make_input(
+                        draft_label,
+                        tr("settings.network.rex.name_placeholder"),
+                        "settings.network.rex.name_a11y",
+                    );
+                    let port_input = make_input(
+                        draft_port,
+                        SharedString::from(DEFAULT_REX_PORT.to_string()),
+                        "settings.network.rex.port_a11y",
+                    );
                     view()
                         .gap_2()
                         .pt_1()
-                        .child(view().gap_1().child(label("Name", Type::Micro).font_weight(STRONG)).child(label_input))
-                        .child(view().gap_1().child(label("Port", Type::Micro).font_weight(STRONG)).child(port_input))
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(label(Tr("common.name"), Type::Micro).font_weight(STRONG))
+                                .child(label_input),
+                        )
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(label(Tr("settings.network.rex.port"), Type::Micro).font_weight(STRONG))
+                                .child(port_input),
+                        )
                 },
             );
 
@@ -724,7 +735,9 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .child(
                         view()
                             .gap_1()
-                            .child(label("Or enter hostname or ssh:// endpoint", Type::Micro).font_weight(STRONG))
+                            .child(
+                                label(Tr("settings.network.rex.enter_host_heading"), Type::Micro).font_weight(STRONG),
+                            )
                             .child(host_row),
                     )
                     .child(advanced_toggle)
@@ -777,7 +790,10 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             Some(parent) => resolved_titles.with(|titles| {
                                 let parent_display =
                                     titles.get(&parent.to_ascii_lowercase()).map(String::as_str).unwrap_or(parent);
-                                format!("{base_endpoint} \u{00b7} via {parent_display}")
+                                tr_args_string(
+                                    "settings.network.rex.endpoint_via",
+                                    &[("endpoint", &base_endpoint), ("parent", &parent_display)],
+                                )
                             }),
                             None => base_endpoint,
                         };
@@ -805,11 +821,11 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             move || id_remove.with(|id| own.rex_remove_host(id)),
                         );
                         let bell = enabled.then(|| {
-                            let bell_spoken = SharedString::from(if notify_blocked {
-                                format!("Phone alerts on for {title}")
+                            let bell_spoken = if notify_blocked {
+                                tr_args("settings.network.rex.alerts_on_a11y", &[("title", &title)])
                             } else {
-                                format!("Phone alerts off for {title}")
-                            });
+                                tr_args("settings.network.rex.alerts_off_a11y", &[("title", &title)])
+                            };
                             let bell_test_id = format!("rex-alerts-{}", host_item.id);
                             let btn = rex_settings_icon_button(
                                 move || if notify_blocked { Icon::Bell } else { Icon::BellOff },
@@ -823,11 +839,11 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                 true
                             });
                             if is_desktop() {
-                                let tip = SharedString::from(if notify_blocked {
-                                    "Phone alerts on"
+                                let tip = if notify_blocked {
+                                    tr("settings.network.rex.alerts_on")
                                 } else {
-                                    "Phone alerts muted"
-                                });
+                                    tr("settings.network.rex.alerts_muted")
+                                };
                                 btn.child(hint_on(move || tip.clone(), Placement::Top)).into_element()
                             } else {
                                 btn.into_element()
@@ -859,12 +875,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     };
     let footnote = when(
         move || rex_hosts().iter().any(|h| h.enabled),
-        || {
-            group_footnote(
-                "Tap the bell on a connected server to notify your phone when a Rex pane needs approval, finishes, or \
-                 errors.",
-            )
-        },
+        || group_footnote(Tr("settings.network.rex.alerts_footnote")),
     );
     group_of_with_footnote(group_title, view().child(header_row).child(add_editor).child(host_list), footnote)
 }
@@ -890,11 +901,7 @@ pub(super) fn mobile_rex_section(desk: Desk) -> impl IntoElement {
             let effective = move || {
                 let hosts = ts_hosts();
                 let cur = shown.get();
-                if hosts.contains(&cur) {
-                    cur
-                } else {
-                    hosts.into_iter().next().unwrap_or(cur)
-                }
+                if hosts.contains(&cur) { cur } else { hosts.into_iter().next().unwrap_or(cur) }
             };
             let all = move || {
                 ts_hosts()
@@ -909,7 +916,9 @@ pub(super) fn mobile_rex_section(desk: Desk) -> impl IntoElement {
             };
             let which = when(
                 move || ts_hosts().len() > 1,
-                move || scope_pick("Computer", Icon::Computer, all, move || effective().key(), choose),
+                move || {
+                    scope_pick("settings.network.rex.computer", Icon::Computer, all, move || effective().key(), choose)
+                },
             );
             view().child(which).child(dynamic(move || {
                 let host = effective();

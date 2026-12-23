@@ -1,0 +1,1588 @@
+{
+  "common": {
+    "add": "追加",
+    "auto": "自動",
+    "browse": "参照…",
+    "browse_ellipsis": "参照…",
+    "cancel": "キャンセル",
+    "checking": "確認中…",
+    "choose": "選択",
+    "clear": "クリア",
+    "close": "閉じる",
+    "connect": "接続",
+    "connected": "接続済み",
+    "connecting": "接続中…",
+    "continue": "続ける",
+    "copied": "コピーしました",
+    "copy": "コピー",
+    "default": "デフォルト",
+    "disconnect": "切断",
+    "done": "完了",
+    "edit": "編集",
+    "edit_ellipsis": "編集…",
+    "error": "エラー",
+    "hide": "隠す",
+    "host_did_not_hear": "ホストから応答がありませんでした。",
+    "ignore": "無視",
+    "install": "インストール",
+    "manage": "管理",
+    "name": "名前",
+    "off": "オフ",
+    "offline": "オフライン",
+    "open": "開く",
+    "pause": "一時停止",
+    "preview": "プレビュー",
+    "reconnect": "再接続",
+    "refresh": "更新",
+    "remove": "削除",
+    "remove_ellipsis": "削除…",
+    "required": "必須",
+    "reset": "リセット",
+    "resume": "再開",
+    "retry": "再試行",
+    "running": "実行中",
+    "save": "保存",
+    "saved": "保存しました",
+    "saving": "保存中…",
+    "search": "検索",
+    "select": "選択",
+    "show": "表示",
+    "show_folder": "フォルダを開く",
+    "sign_in": "サインイン",
+    "sign_out": "サインアウト",
+    "size_of": "%{done} / %{total}",
+    "skip": "スキップ",
+    "starting": "起動中…",
+    "stopped": "停止中",
+    "try_again": "再試行",
+    "update": "アップデート"
+  },
+  "composer": {
+    "attach": "添付",
+    "dictation": {
+      "sending": "音声入力を送信中…"
+    },
+    "placeholder": {
+      "more": "続けて入力。@ でメンション、/ でコマンド",
+      "more_short": "続けて入力…",
+      "new": "指示を入力。@ でメンション、/ でコマンド",
+      "new_short": "指示を入力…",
+      "plan": "プランの修正内容を入力…",
+      "plan_short": "プランの変更点…",
+      "quote": "これについて質問…",
+      "quote_plan": "この部分の変更点…",
+      "working": "エージェントの作業中に追加指示を入力…",
+      "working_short": "次の指示を入力…"
+    },
+    "session_folders": "セッションフォルダ…"
+  },
+  "device": {
+    "computer": "コンピュータ",
+    "phone": "スマートフォン",
+    "tablet": "タブレット"
+  },
+  "dock": {
+    "keep_awake": "スリープを防止",
+    "new_session": "新規セッション"
+  },
+  "github": {
+    "all_projects": "すべてのプロジェクト",
+    "kind": {
+      "issues": "Issue",
+      "pull_requests": "プルリクエスト"
+    },
+    "state": {
+      "open": "オープン"
+    }
+  },
+  "language": {
+    "en": "英語",
+    "es": "スペイン語",
+    "fr": "フランス語",
+    "ja": "日本語",
+    "ko": "韓国語",
+    "system": "システム",
+    "system_about": "デバイスの言語設定に従います。",
+    "zh_hans": "中国語（簡体字）",
+    "zh_hant": "中国語（繁体字）"
+  },
+  "palette": {
+    "cmd": {
+      "bg": {
+        "title": "バックグラウンドタスクを開く"
+      },
+      "changes": {
+        "title": "変更点を開く"
+      },
+      "diag": {
+        "sub": "host.log を確認してデバッグ情報をコピー",
+        "title": "診断とライブログを開く"
+      },
+      "files": {
+        "title": "引き渡しファイルを開く"
+      },
+      "github": {
+        "sub": "プルリクエストと Issue を閲覧",
+        "title": "GitHub を開く"
+      },
+      "glance": {
+        "sub": "実行中および待機中のセッションを一覧表示",
+        "title": "グランスを切り替え"
+      },
+      "mute": {
+        "sub": "このセッションの通知とバッジを停止",
+        "title": "セッションをミュート"
+      },
+      "new": {
+        "sub": "入力欄で新しいセッションを開始",
+        "title": "新規セッション"
+      },
+      "new_tab": {
+        "sub": "新しいターミナルタブまたは Rex ウィンドウを開く",
+        "title": "新規ターミナルタブ"
+      },
+      "pin": {
+        "sub": "このセッションを実行中の上に固定",
+        "title": "セッションをピン留め"
+      },
+      "pr": {
+        "title": "プルリクエストを開く"
+      },
+      "preview": {
+        "sub": "右ステージでローカル開発サーバーをプレビュー",
+        "title": "開発プレビューを開く"
+      },
+      "rex": {
+        "sub": "Rex ペインを確認し、待機中のプロンプトに返信",
+        "title": "Rex を開く"
+      },
+      "settings": {
+        "sub": "ホスト、エージェント、外観を設定",
+        "title": "設定を開く"
+      },
+      "shortcuts": {
+        "sub": "ボタン、カード、TV リモコンのキーを設定",
+        "title": "ショートカットをカスタマイズ"
+      },
+      "split": {
+        "sub": "選択中のターミナルまたは Rex ペインを左右に分割",
+        "title": "ターミナルを右に分割"
+      },
+      "split_down": {
+        "sub": "選択中のターミナルまたは Rex ペインを上下に分割",
+        "title": "ターミナルを下に分割"
+      },
+      "term": {
+        "sub": "ターミナルの表示／非表示を切り替え",
+        "title": "ターミナルを切り替え"
+      },
+      "theme_dark": {
+        "sub": "ダーク外観に切り替え",
+        "title": "外観：ダーク"
+      },
+      "theme_light": {
+        "sub": "ライト外観に切り替え",
+        "title": "外観：ライト"
+      },
+      "theme_system": {
+        "sub": "システムのライト／ダーク外観に合わせる",
+        "sub_macos": "macOS のライト／ダーク外観に合わせる",
+        "title": "外観：システム"
+      },
+      "unmute": {
+        "sub": "このセッションの通知を再開",
+        "title": "ミュートを解除"
+      },
+      "unpin": {
+        "sub": "ピン留めからこのセッションを解除",
+        "title": "ピン留めを解除"
+      },
+      "zoom": {
+        "sub": "選択中の分割ペインを拡大／元に戻す",
+        "title": "ターミナルペインを拡大／復元"
+      }
+    },
+    "footer": {
+      "hints": "↑↓ 移動 · ↩ 開く · Tab 範囲 · Esc 閉じる"
+    },
+    "placeholder": {
+      "all": "セッションやリポジトリを検索…",
+      "all_rex": "セッション、リポジトリ、または Rex を検索…",
+      "commands": "コマンドを検索…",
+      "repos": "リポジトリを検索…"
+    },
+    "scope": {
+      "all": "すべて",
+      "commands": "コマンド",
+      "repos": "リポジトリ"
+    }
+  },
+  "results": {
+    "attached": "添付ファイル",
+    "background": "バックグラウンド",
+    "canvas": "キャンバス",
+    "checks": "チェック",
+    "dev_server": "開発サーバー",
+    "handed": "引き渡し",
+    "issue": "Issue",
+    "pr_auto_wake": "PR 自動再開",
+    "pull_request": "プルリクエスト"
+  },
+  "sessions": {
+    "act": {
+      "archive": "アーカイブ",
+      "beside_short": "並べて開く",
+      "copy_id": "ID をコピー",
+      "mute": "ミュート",
+      "open_beside": "並べて開く",
+      "pin": "ピン留め",
+      "settle": "完了にする",
+      "unmute": "ミュート解除",
+      "unpin": "ピン留め解除"
+    },
+    "asks": {
+      "errand": {
+        "default_agent": "デフォルトのエージェント",
+        "hide_options_a11y": "%{spec}、プロバイダとモデルのオプションを隠す",
+        "model": "モデル",
+        "provider": "プロバイダ",
+        "quota_short": "クォータ",
+        "requested_override": "エージェントからの指定（デフォルトの %{default} を上書き）",
+        "set_option_a11y": "%{option} を %{choice} に設定",
+        "start": "開始",
+        "start_with": "%{target} で開始",
+        "swap_options_a11y": "%{spec}、プロバイダまたはモデルを変更",
+        "swapped_from": "%{orig} から変更",
+        "tap_to_swap": "開始前に変更するには上のプロバイダまたはモデルをタップ",
+        "use_model_a11y": "モデル %{name} を使用",
+        "use_provider_a11y": "プロバイダ %{name} を使用"
+      },
+      "header_pick_any": "%{header} · 複数選択可",
+      "hide_detail_a11y": "%{title} を隠す",
+      "next_question": "次の質問",
+      "ok_answer": "OK 回答",
+      "ok_next": "OK 次へ",
+      "ok_pick": "OK 選択",
+      "ok_unpick": "OK 選択解除",
+      "option_picked_a11y": "%{name}、選択済み",
+      "own_answer_a11y": "%{about} に対する自由回答",
+      "pick_any": "複数選択可",
+      "prev_question": "前の質問",
+      "show_detail_a11y": "%{title} を表示",
+      "skip_question_a11y": "この質問をスキップ",
+      "write_own_answer": "または自由に入力",
+      "your_answer": "あなたの回答"
+    },
+    "empty": {
+      "all_caught_up": "未対応のセッションはありません",
+      "no_sessions": "セッションはまだありません"
+    },
+    "error": {
+      "copied_details_a11y": "エラー詳細をコピーしました",
+      "copy_details_a11y": "エラー詳細をコピー",
+      "details": "詳細",
+      "hide_details": "詳細を隠す",
+      "hide_technical_a11y": "技術的な詳細を隠す",
+      "raw_error": "生のエラー",
+      "retrying": "再試行中",
+      "show_technical_a11y": "技術的な詳細を表示"
+    },
+    "group": {
+      "done": "完了",
+      "found": "検索結果",
+      "needs_you": "要対応",
+      "pinned": "ピン留め",
+      "settled": "処理済み",
+      "working": "実行中"
+    },
+    "link": {
+      "and_others": "%{first} ほか %{count} 台",
+      "connecting": "接続中…",
+      "connecting_to": "%{names} に接続中…",
+      "disconnected": "切断済み",
+      "not_paired": "未ペアリング",
+      "offline": "オフライン",
+      "peers_offline": "%{names} はオフライン"
+    },
+    "new_rex_session": "新規 Rex セッション",
+    "new_session": "新規セッション",
+    "plan": {
+      "default_name": "プラン",
+      "read_whole": "プラン全文を読む",
+      "read_whole_a11y": "プラン全文を読む: %{name}"
+    },
+    "rex": {
+      "active": "アクティブ",
+      "active_count": "アクティブ (%{count})"
+    },
+    "search": {
+      "no_rex": "一致する Rex セッションはありません",
+      "no_session": "一致するセッションはありません",
+      "rex": "Rex を検索",
+      "rex_sessions": "Rex セッションを検索",
+      "sessions": "セッションを検索"
+    },
+    "status": {
+      "in_background": "バックグラウンド実行中",
+      "quiet": "静観中",
+      "quiet_elapsed": "静観 %{elapsed}",
+      "retrying": "再試行中",
+      "waiting_count": "%{count} 件待機中",
+      "waits_for": "%{name} を待機中",
+      "working_count": "%{count} 件実行中"
+    },
+    "title": "セッション",
+    "turn": {
+      "act": {
+        "edit_about": "内容を編集して送信します。このメッセージとそれ以降のやり取りが置き換わります。",
+        "fork_from_here": "ここから分岐",
+        "fork_reply_about": "ここから新しいセッションを続けます。このセッションはそのまま残ります。",
+        "fork_said_about": "この直前から新しいセッションを続けます。このセッションはそのまま残ります。",
+        "quote_in_main": "メインに引用",
+        "quote_in_main_a11y": "メインの入力欄に返信を引用",
+        "quoted": "引用済み",
+        "rewind_about": "このメッセージとそれ以降のやり取りを会話から取り除きます。",
+        "rewind_to_here": "ここまで巻き戻す"
+      },
+      "canvas": {
+        "interactive": "インタラクティブキャンバス",
+        "open_a11y": "キャンバス「%{title}」を開く",
+        "rev": "キャンバス · rev %{rev}"
+      },
+      "compaction": {
+        "compacted": "要約済み",
+        "fresh_handoff": "新規引き継ぎ",
+        "hide_summary_a11y": "%{label}、概要を隠す",
+        "manual": "手動",
+        "recover_handoff": "新規引き継ぎで要約",
+        "show_summary_a11y": "%{label}、概要を表示",
+        "summary_title": "要約の概要"
+      },
+      "error": {
+        "request_failed": "エージェントのリクエストに失敗しました"
+      },
+      "history": {
+        "show_earlier_chunk": "前の %{chunk} 件を表示（さらに古い %{hidden} 件）",
+        "show_earlier_many": "前の %{count} 件を表示",
+        "show_earlier_one": "前の 1 件を表示"
+      },
+      "look_at": "%{name} を表示",
+      "notice": {
+        "auto_woke": "自動起動",
+        "computer_offline": "コンピュータがオフラインです",
+        "computer_offline_named": "%{computer} はオフラインです",
+        "hide_prompt": "プロンプトを隠す",
+        "hide_prompt_a11y": "エージェントに送信されたプロンプトを隠す",
+        "needs_you": "要対応",
+        "packing_context": "コンテキストを準備中 · %{computer}…",
+        "prompt": "プロンプト",
+        "read_only": "読み取り専用",
+        "sending": "送信中",
+        "sending_ellipsis": "送信中…",
+        "show_prompt_a11y": "エージェントに送信されたプロンプトを表示",
+        "still_reaching": "%{computer} へ接続を続けています…",
+        "still_sending": "送信を続けています…",
+        "viewing": "閲覧中"
+      },
+      "pictures": "画像",
+      "prose": {
+        "quote": "引用",
+        "quote_a11y": "この部分を引用してコメントする",
+        "quote_it": "引用する",
+        "reply_a11y": "引用箇所に対するコメント",
+        "reply_placeholder": "コメントを入力",
+        "run": "実行"
+      },
+      "said": {
+        "from_agent": "%{from} のエージェントより",
+        "loading_named": "%{name} を読み込み中",
+        "loading_picture": "画像を読み込み中",
+        "look_picture": "画像を表示",
+        "quoted_picture": "引用された画像を表示",
+        "quoted_picture_named": "引用された画像 %{name} を表示",
+        "session": "セッション",
+        "session_on": "セッション · %{on}",
+        "uploading_named": "%{name} をアップロード中",
+        "uploading_picture": "画像をアップロード中"
+      },
+      "step": {
+        "exited_code": "終了コード %{code}",
+        "expired": "期限切れ",
+        "hide_changes": "変更を隠す",
+        "no_copy_kept": "コピーは保持されていません",
+        "no_output": "出力なし",
+        "open_in_stage": "ステージで開く",
+        "output_truncated": "出力が省略されました",
+        "running": "実行中…",
+        "show_changes": "変更を表示"
+      },
+      "subagents": {
+        "brief": "指示",
+        "copy_result": "結果をコピー",
+        "done_count": "%{count} 件完了",
+        "failed": "失敗",
+        "failed_done": "%{failed} 件失敗 · %{done} 件完了",
+        "hide_a11y": "%{heading}、%{summary}。サブエージェントを隠す",
+        "many": "サブエージェント",
+        "one": "サブエージェント",
+        "result": "結果",
+        "row_hide_a11y": "%{role}、%{state}。指示と結果を隠す",
+        "row_show_a11y": "%{role}、%{state}。指示と結果を表示",
+        "running_count": "%{count} 件実行中",
+        "running_done": "%{running} 件実行中 · %{done} 件完了",
+        "show_a11y": "%{heading}、%{summary}。サブエージェントを表示",
+        "truncated": "省略済み"
+      },
+      "table": "表",
+      "todos": {
+        "hide_a11y": "To-Do、%{all} 件中 %{done} 件完了。To-Do を隠す",
+        "show_a11y": "To-Do、%{all} 件中 %{done} 件完了。To-Do を表示",
+        "tally": "%{done} / %{all}",
+        "title": "To-Do"
+      },
+      "work": {
+        "failed_count": "%{count} 件失敗",
+        "hide_details_a11y": "%{subject}。詳細を隠す",
+        "hide_steps_a11y": "%{summary}。ステップを隠す",
+        "show_details_a11y": "%{subject}。詳細を表示",
+        "show_steps_a11y": "%{summary}。ステップを表示",
+        "steps_many": "%{head} · %{steps} ステップ",
+        "steps_one": "%{head} · 1 ステップ",
+        "stopped_after": "%{took} 後に停止",
+        "worked": "作業完了",
+        "worked_for": "作業時間 %{took}",
+        "working": "作業中",
+        "working_ellipsis": "作業中…"
+      }
+    },
+    "updates": {
+      "checking": "アップデートを確認中",
+      "installing": "%{name} をインストール中",
+      "updating": "%{name} をアップデート中"
+    }
+  },
+  "settings": {
+    "about": {
+      "copy_debug_info": "デバッグ情報をコピー",
+      "copy_logs": "ログをコピー",
+      "diagnostics": "診断",
+      "files": "データフォルダ",
+      "host": "ホスト",
+      "host_none": "このデバイスにはまだホストがありません。",
+      "host_running": "%{name}: Icebow ホスト %{build}（%{system}）。",
+      "host_starting": "Icebow ホストを起動中…",
+      "host_unheard": "ホストからの応答がありません。",
+      "live_host_log": "ライブホストログ",
+      "log_paused": "一時停止中（host.log）",
+      "log_refreshing": "2 秒ごとに自動更新（host.log）",
+      "no_log": "ホストログはまだありません。",
+      "open_file": "ファイルを開く",
+      "status": "ステータス",
+      "this_device": "このデバイス",
+      "version": "バージョン %{version}。"
+    },
+    "agents": {
+      "account": {
+        "sign_in_about": "サインインは Icebow のターミナルで実行されるため、スマートフォンからでも完了できます。",
+        "switch_about": "再度サインインするとアカウントを切り替えられます。Icebow のターミナルで実行されます。",
+        "title": "アカウント"
+      },
+      "another_agent": "別のエージェント",
+      "another_agent_about": "指定したコマンドで起動でき、Agent Client Protocol に対応する任意のエージェント。",
+      "asking_choices": "%{agent} で選択可能な設定を取得中…",
+      "auto_fleet_about": "自動ルーティングにより、ペアリング済みのコンピュータ全体から最も健全で負荷の低いエージェントを選びます。",
+      "auto_host_about": "%{host} の自動ルーティングにより、最も健全で余裕のあるエージェントを選びます（現在: %{name}）。",
+      "auto_host_readonly": "%{host} の自動ルーティングでは現在このエージェントから開始し、クォータと負荷に応じて調整します。",
+      "check_again": "再確認",
+      "checked_ago": "%{ago} に確認",
+      "checked_not_yet": "未確認",
+      "chosen_on_host_screen": "これは %{host} の画面上で選択します。",
+      "command_label": "エージェントコマンド",
+      "compact": {
+        "200k": "200K トークン",
+        "200k_about": "最も頻繁に要約します。長い作業では詳細が省かれたり一時停止が増える場合があります。",
+        "300k": "300K トークン",
+        "300k_about": "クォータ消費を抑えつつ、より頻繁に要約します。",
+        "500k": "500K トークン",
+        "500k_about": "非常に長いセッションのみ制限します。",
+        "about": "長時間の Claude Code、Codex、Antigravity セッションはクォータを速く消費します。エージェント側やプロファイルの上限が優先され、次回起動時から適用されます。",
+        "default": "エージェントのデフォルト",
+        "default_about": "各エージェントに任せます。Icebow は上限を設定しません。",
+        "title": "セッション要約の上限"
+      },
+      "computers": "コンピュータ",
+      "confirm_uninstall": "アンインストールを確認",
+      "custom_path_missing": "カスタムパスが見つかりません",
+      "default_settings": "デフォルト設定",
+      "disabled_note": "新規セッションとクォータバーに表示されなくなります。既存のセッション履歴は保持されます。",
+      "enable_on_a11y": "%{host} で有効にする",
+      "enter_command_note": "新規セッションで使用するには、上にコマンドを入力してください。",
+      "failover": {
+        "about": "エージェントが利用上限に達したか停止したときの動作。5 分以内のリセットは待機します。",
+        "ask": "毎回確認",
+        "ask_about": "一時停止し、別のエージェントで続行するか確認します。",
+        "automatic": "自動",
+        "automatic_about": "次に利用可能なエージェントで自動的に続行します。",
+        "exclude": "フェイルオーバーから除外",
+        "fallback_n": "フォールバック %{index}",
+        "first_choice": "第 1 候補",
+        "include": "%{name} を含める",
+        "move_down": "下に移動",
+        "move_up": "上に移動",
+        "order_title": "フェイルオーバー順",
+        "title": "クォータフェイルオーバー"
+      },
+      "guardian": {
+        "about": "新規セッションが確認なしで実行できるコマンド。マージ、強制プッシュ、削除は常に確認します。",
+        "ask": "確認する",
+        "ask_about": "許可されていないすべてのコマンドで確認を求めます。",
+        "auto_review": "自動レビュー",
+        "auto_review_about": "安全なローカルビルド、テスト、読み取り、編集を自動承認し、その他は確認します。",
+        "title": "ガーディアン"
+      },
+      "installing": "インストール中…",
+      "make_default": "デフォルトにする",
+      "make_default_about": "1 つのセッションだけ変更するには、入力欄で別のエージェントを選びます。",
+      "managed": {
+        "installed_remove_hint": "バージョン %{version}。このコンピュータから Icebow のコピーを削除します。",
+        "kept_on_disk": "バージョン %{version}。別のソースが有効な間もディスク上に保持されます。",
+        "needs_adapter": "未インストールです。ご自身のインストールを実行するには、Icebow の %{id} アダプタをインストールしてください。",
+        "not_installed": "未インストールです。利用するかフォールバックとして保持するには、Icebow 管理のコピーをインストールしてください。",
+        "update_available": "バージョン %{version}（%{latest} が利用可能）。"
+      },
+      "managed_not_installed": "Icebow のコピーが未インストール",
+      "merged": {
+        "installing_on": "%{hosts} にインストール中",
+        "off_on": "%{hosts} でオフ",
+        "only_on": "%{host} のみ",
+        "ready": "準備完了",
+        "ready_on": "%{hosts} で準備完了",
+        "ready_on_count": "%{count} 台のコンピュータで準備完了",
+        "sign_in_on": "%{hosts} でサインイン",
+        "turned_off_on": "%{hosts} で無効"
+      },
+      "needs_adapter": "%{id} が必要",
+      "new_sessions": "新規セッション",
+      "no_custom_path": "カスタムパス未設定",
+      "none_installed": "エージェントはまだインストールされていません。作業を始めるには下からインストールしてください。",
+      "not_installed": "未インストール",
+      "not_on_path": "PATH 上に見つかりません",
+      "not_signed_in": "未サインイン",
+      "own_copy": "Icebow のコピー",
+      "own_copy_update": "Icebow のコピー（%{version} が利用可能）",
+      "own_settings": "エージェント固有の設定",
+      "pin": {
+        "default": "アダプタのビルド時に組み込まれた Claude Code を実行します。別のバージョンを使うにはリリース番号または latest を指定してください。",
+        "fetching": "Claude Agent SDK %{release} から Claude Code を取得中…",
+        "label": "Claude Agent SDK リリース",
+        "placeholder": "latest または 0.3.354",
+        "running": "Claude Agent SDK %{release} の Claude Code を実行します。",
+        "waiting_source": "インストール元として Icebow のコピーが使用されると実行されます。"
+      },
+      "pin_as_default": "デフォルトに固定",
+      "pin_fleet_about": "ペアリング済みのコンピュータ全体で同期されるデフォルトにします。1 つのセッションだけ変更するには、入力欄で別のエージェントを選びます。",
+      "pinned_fleet_about": "ペアリング済みのコンピュータ全体でデフォルトに固定されています。状態・負荷・クォータに応じて自動選択するには「自動」に戻してください。",
+      "pinned_host_about": "%{host} のデフォルトに固定されています。1 つのセッションだけ変更するには、入力欄で別のエージェントを選びます。",
+      "priority": {
+        "about": "両方が存在するときに、このコンピュータの「自動」で優先するインストール元。",
+        "global_about": "見つからない場合は Icebow のコピーを使用します。",
+        "managed_about": "見つからない場合はご自身のインストールを使用します。",
+        "title": "インストールの優先順位"
+      },
+      "quota": {
+        "load_error": "クォータを読み込めませんでした。「再確認」で再試行してください。",
+        "sign_in": "サインインするとここにクォータが表示されます。",
+        "unsupported": "%{name} はまだリアルタイムのクォータ表示に対応していません。"
+      },
+      "sign_out_a11y": "%{name} からサインアウト",
+      "signed_in": "サインイン済み",
+      "source": {
+        "active_binary": "使用中のバイナリ",
+        "auto": "自動",
+        "auto_global_about": "インストールの優先順位に従います（ご自身のインストールを優先）。",
+        "auto_managed_about": "インストールの優先順位に従います（Icebow のコピーを優先）。",
+        "binary_path": "バイナリパス",
+        "custom": "カスタムパス",
+        "custom_about": "このコンピュータ上の特定のバイナリパスまたはラッパーコマンドを実行します。",
+        "custom_not_executable": "%{path} に実行可能ファイルが見つかりません。パスを確認するかインストール元を切り替えてください。",
+        "found_needs_adapter": "%{path} が見つかりました。実行するには下から Icebow の %{id} アダプタをインストールしてください。",
+        "global": "ご自身のインストール",
+        "global_missing": "現在 PATH 上に見つかりません。",
+        "global_needs_adapter": "%{path} を使用（Icebow の %{id} アダプタが必要）。",
+        "global_not_found_hint": "PATH 上に見つかりません。グローバルにインストールするか「自動」に切り替えてください。",
+        "global_on_path": "PATH 上のグローバルインストール済みバイナリを使用します。",
+        "global_uses": "%{path} を使用",
+        "install_adapter": "ご自身のインストールを実行するには、下から Icebow の %{id} アダプタをインストールしてください。",
+        "managed": "Icebow のコピー",
+        "managed_missing": "まだインストールされていません。下から Icebow のコピーをインストールしてください。",
+        "managed_not_installed_hint": "Icebow のコピーはまだインストールされていません。",
+        "managed_version": "バージョン %{version}（Icebow 管理）。",
+        "summary_default": "ご自身のインストール、Icebow のコピー、または任意のパス。",
+        "title": "インストール元",
+        "using_custom": "カスタムパスを使用中",
+        "using_global": "ご自身のインストールを使用中",
+        "using_managed": "Icebow のコピーを使用中"
+      },
+      "this_agent": "このエージェント",
+      "turned_off": "無効",
+      "unheard_error": "%{agent} から選択可能な設定を取得できませんでした: %{why}。このページを開いたときに Icebow が再度問い合わせます。",
+      "unheard_full": "モデルや確認頻度など %{agent} で選択可能な設定は、エージェントから応答があり次第ここに表示されます。このページを開いたときに Icebow が問い合わせます。",
+      "unheard_short": "モデルなどの選択可能な設定は、Icebow が応答を受け取り次第ここに表示されます。",
+      "unheard_sign_in": "モデルなどの選択可能な設定は、サインインするとここに表示されます。",
+      "uninstall": "アンインストール",
+      "uninstall_a11y": "%{name} をアンインストール",
+      "updating": "アップデート中…",
+      "use_automatic": "自動を使用",
+      "usual_host_note": "%{host} の新規セッションはこのエージェントで開始します。1 つのセッションだけ変更するには、入力欄で別のエージェントを選びます。"
+    },
+    "appearance": {
+      "app_icon": "アプリアイコン",
+      "cmd_key": {
+        "about": "モバイル端末のターミナルツールバーに ⌘ 修飾キーを表示します。",
+        "title": "ターミナルバーに Command キーを表示"
+      },
+      "cursor_blink": {
+        "about": "ターミナルおよび Rex ペインに適用されます。",
+        "title": "ターミナルカーソルを点滅"
+      },
+      "icon": {
+        "frost": "フロスト",
+        "glacier": "グレイシャー",
+        "midnight": "ミッドナイト",
+        "obsidian": "オブシディアン"
+      },
+      "interface": "インターフェース",
+      "light_or_dark": "ライト／ダーク",
+      "notifications": {
+        "about": "Icebow がバックグラウンドのときにセッションが完了または対応を必要とする場合に通知します。",
+        "title": "通知を表示"
+      },
+      "quota_strip": {
+        "about": "セッション一覧の下にエージェントの残りクォータを表示します。",
+        "title": "クォータバーを表示"
+      },
+      "system_accent": {
+        "about": "フォーカスリング、ハイライト、リンクに使用します。",
+        "title": "システムのアクセントカラーを使用"
+      },
+      "text_size": {
+        "auto": "自動",
+        "default": "デフォルト",
+        "large": "大",
+        "larger": "特大",
+        "small": "小",
+        "title": "文字サイズ"
+      },
+      "theme": {
+        "dark": "ダーク",
+        "group": "テーマ",
+        "light": "ライト",
+        "system": "システム"
+      }
+    },
+    "connectors": {
+      "access_label": "アクセス権限",
+      "access_token": "アクセストークン",
+      "access_token_from": "%{name} のアクセストークン",
+      "account_disconnected": "このアカウントは切断されました。",
+      "add_another_account": "%{subtitle} · 別のアカウントを追加",
+      "add_key": "キーを追加",
+      "add_row": "接続を追加…",
+      "add_title": "接続を追加",
+      "another_service": "その他のサービス",
+      "another_service_a11y": "その他のサービスを接続",
+      "another_service_about": "社内ログインなど、ブラウザでサインインする任意のサービス",
+      "api_key_hint_default": "%{name} で個人用 API キーを作成し、下に貼り付けてください。",
+      "api_key_hint_replace": "%{name} で個人用 API キーを作成し、ここに貼り付けてください。",
+      "api_key_short": "API キー",
+      "badge": {
+        "needs_key": "キーが必要"
+      },
+      "browser_sign_in_note": "%{name} のウェブサイトでサインインしたあと、ここに戻ってください。",
+      "checking": "コネクタを確認中…",
+      "connect_a11y": "%{name} を接続",
+      "connect_gitlab_cli_a11y": "GitLab CLI を使用して GitLab を接続",
+      "connect_server_title": "自社サーバーの %{name} を接続",
+      "connect_title": "%{name} を接続",
+      "connected": "接続済み",
+      "continue_as": "@%{account} として続行",
+      "continue_browser": "ブラウザで続行",
+      "custom": {
+        "about": "社内ログインなど、ブラウザサインイン対応のサービスで利用できます。Git サーバーの場合は一覧から GitLab または Gitea を選んでください。",
+        "auth_url": "サインインページのアドレス",
+        "find_details": "詳細を自動取得",
+        "looking": "検索中…",
+        "more_options": "詳細オプション",
+        "name_placeholder": "社内 SSO",
+        "save_continue": "保存して続ける",
+        "service_address": "サービスのアドレス",
+        "title": "その他のサービスを接続",
+        "token_url": "コード交換アドレス"
+      },
+      "disconnect_confirm_note": "ペアリング済みのすべてのコンピュータからこの接続が削除されます。",
+      "disconnect_ellipsis": "切断…",
+      "disconnect_everywhere": "すべてから切断",
+      "disconnecting": "切断中…",
+      "empty": "まだありません。GitHub、GitLab、Linear、Slack などを追加できます。",
+      "error": {
+        "disconnect_account_failed": "そのアカウントを切断できませんでした。もう一度お試しください。",
+        "disconnect_service_failed": "そのサービスを切断できませんでした。もう一度お試しください。",
+        "discover_failed": "サインイン情報を自動検出できませんでした。",
+        "discover_manual": "サインイン情報を自動検出できませんでした。「詳細オプション」から入力してください。",
+        "enter_client_id": "続行するにはクライアント ID を入力してください。",
+        "enter_domain": "先にサービスのドメインを入力してください。",
+        "enter_name": "このサービスの名前を入力してください。",
+        "enter_server": "先にサーバーアドレスを入力してください。",
+        "enter_server_open": "Icebow が開く先を特定できるよう、先にサーバーアドレスを入力してください。",
+        "fill_urls": "「詳細を自動取得」を使うか、「詳細オプション」で両方のアドレスを入力してください。",
+        "finish_sign_in_failed": "サインインを完了できませんでした。もう一度お試しください。",
+        "github_code_expired": "GitHub で確認される前にサインインコードの有効期限が切れました。最初からやり直して新しいコードを取得してください。",
+        "github_no_code": "GitHub からサインインコードが返されませんでした。もう一度お試しください。",
+        "github_sign_out_failed": "GitHub からサインアウトできませんでした。もう一度お試しください。",
+        "github_start_failed": "GitHub のサインインを開始できませんでした。もう一度お試しください。",
+        "import_cli_failed": "CLI のサインイン情報をインポートできませんでした。もう一度お試しください。",
+        "no_host_online": "現在オンラインのペアリング済みコンピュータがありません。",
+        "paste_api_key": "続行するには API キーを貼り付けてください。",
+        "paste_callback": "ブラウザの確認リンクまたはコードを貼り付けてください。",
+        "paste_sign_in_key": "続行するにはサインインキーを貼り付けてください。",
+        "save_connection_failed": "その接続を保存できませんでした。もう一度お試しください。",
+        "save_key_failed": "そのキーを保存できませんでした。もう一度お試しください。",
+        "start_sign_in_failed": "サインインを開始できませんでした。もう一度お試しください。"
+      },
+      "for_custom_plugins": "%{subtitle} · カスタムプラグイン用",
+      "forge": {
+        "code_host": "コードホスト",
+        "gitea_or_forgejo": "Gitea または Forgejo"
+      },
+      "forge_hint": {
+        "bitbucket": "「Create API token」をクリックし、Account（read）、Repositories（read/write）、Pull requests（read/write）のスコープを付与して、下に your-email:api-token の形式で貼り付けてください。",
+        "default": "%{name} で個人用アクセストークンを作成し、下に貼り付けてください。",
+        "gitea": "右上の「New access token」をクリックしてください（下の OAuth2 アプリケーションフォームは無視します）。名前を Icebow にして read:user、write:repository、write:issue を有効にし、トークンを下に貼り付けてください。",
+        "gitlab": "リンク先では Icebow 用に api と read_user スコープが自動入力されます。「Create personal access token」をクリックし、下に貼り付けてください。"
+      },
+      "github": {
+        "cli_needed": "Icebow は GitHub 公式の無料ツールである GitHub CLI 経由でサインインします。このコンピュータにインストールしてから再確認してください。",
+        "enter_code": "開いたページでこのコードを入力してください。すでにコピーされています。",
+        "get_cli": "GitHub CLI を入手",
+        "open_again": "GitHub をもう一度開く",
+        "sign_in": "GitHub でサインイン",
+        "sign_in_about": "GitHub のウェブサイトでサインインし、短いコードを入力します。",
+        "sign_out_confirm": "このコンピュータ上の GitHub CLI からサインアウトします。これを使用している Git やその他のツールもアクセスできなくなります。",
+        "waiting": "GitHub の応答を待機中…"
+      },
+      "gitlab_cli_as": "GitLab CLI は @%{account} としてサインイン済みです",
+      "gitlab_cli_here": "このコンピュータで GitLab CLI にサインイン済みです",
+      "gitlab_cli_one_click": "GitLab CLI にサインイン済み · ワンクリック",
+      "gitlab_cli_ready": "このコンピュータでは GitLab CLI がすでにサインイン済みです。",
+      "intro": "アカウントを一度接続すれば、ペアリング済みのすべてのコンピュータで同期されます。",
+      "key_hint": {
+        "atlassian": "「Create API token」をクリックし、email:token の形式で貼り付けてください（Data Center の場合は個人用アクセストークンをそのまま貼り付け）。その後、「設定 → プラグイン → Atlassian」で Atlassian Site URL を設定します。",
+        "discord": "アプリを作成 → Bot → Reset Token を実行し、Message Content Intent を有効にします。OAuth2 → URL Generator からサーバーにボットを招待し、ボットトークンを下に貼り付けてください。",
+        "figma": "Security タブを開いて「Generate new token」をクリックし、file_content:read、file_comments:read、file_comments:write を有効にして下に貼り付けてください。",
+        "linear": "Account → Security & Access → Personal API keys を開き、Icebow という名前でキーを作成して下に貼り付けてください。",
+        "notion": "「New integration（Internal）」をクリックし、Internal Integration Secret をコピーします。Notion 側で対象のページの ••• → Connections から連携を共有してください。",
+        "slack": "アプリを作成または開く → OAuth & Permissions でボットスコープ channels:read、channels:history、groups:read、chat:write（検索用にユーザースコープ search:read も可）を追加し、「Install to Workspace」をクリックして xoxb- または xoxp- トークンを貼り付け、ボットをチャンネルに招待してください。"
+      },
+      "key_label": {
+        "default": "個人用 API キー",
+        "discord": "ボットトークン",
+        "notion": "内部インテグレーションシークレット",
+        "slack": "OAuth トークン"
+      },
+      "key_placeholder": {
+        "access_token": "アクセストークンを貼り付け",
+        "default": "API キーを貼り付け",
+        "discord": "ボットトークンを貼り付け"
+      },
+      "manage_a11y": "%{title} %{who} を管理",
+      "manage_github_a11y": "GitHub を管理",
+      "missing_key": "ここではキーが未設定です。この接続を引き続き使うにはキーを再度追加してください。",
+      "needs_reauth": "%{name} で再サインインが必要です。",
+      "new_access_token": "新しいアクセストークン",
+      "new_api_key": "新しい API キー",
+      "no_matches": "一致するサービスはありません。下から手動で接続できます。",
+      "open_service": "%{name} を開く",
+      "opening": "開いています…",
+      "or_paste_key": "またはキーを貼り付け",
+      "own_app": {
+        "callback_heading": "開発者サイトに入力するコールバックアドレス",
+        "callback_note": "Icebow は 127.0.0.1 のローカルポート上の /oauth/callback にバインドします。",
+        "client_id": "クライアント ID",
+        "client_id_placeholder": "クライアント ID を貼り付け",
+        "client_secret": "クライアントシークレット",
+        "client_secret_placeholder": "ない場合は空欄のまま",
+        "open_dev_site": "%{name} の開発者サイトを開く",
+        "setup_note": "まず、ご自身または管理者が %{name} の開発者サイトでサインインアプリを登録してください。すべてのコンピュータ共通で一度だけの作業です。",
+        "use_builtin": "内蔵アプリを使用",
+        "use_mine": "独自のサインインアプリを使用"
+      },
+      "pair_first": "アカウントを接続・同期するには、まずコンピュータをペアリングしてください。",
+      "pending": {
+        "failed": "サインインが完了しませんでした。この画面を閉じて再度接続してください。",
+        "finish": "完了",
+        "finishing": "完了処理中…",
+        "input_label": "確認リンク",
+        "input_placeholder": "確認リンクまたはコードを貼り付け",
+        "loopback": "ブラウザで承認してください。この画面は自動的に更新されます。",
+        "open_browser": "ブラウザをもう一度開く",
+        "paste": "ブラウザで承認したあと、確認リンクまたはコードをここに貼り付けてください。",
+        "title": "%{name} へのサインインを完了"
+      },
+      "perm": {
+        "confluence_read": "Confluence ページを読み取る",
+        "count_many": "%{count} 件の権限",
+        "count_one": "1 件の権限",
+        "draft_send_email": "あなたの代理でメールの下書き・送信を行う",
+        "edit_calendars": "カレンダーの予定を作成・編集・削除する",
+        "jira_read": "Jira の課題を表示する",
+        "jira_write": "Jira の課題を作成・編集する",
+        "linear_read": "Issue とプロジェクトを表示する",
+        "linear_write": "Issue を作成・更新する",
+        "read_email": "メールを読み取る",
+        "send_email": "あなたの代理でメールを送信する",
+        "short": {
+          "calendar": "カレンダー",
+          "channels": "チャンネル",
+          "confluence": "Confluence",
+          "edit_calendar": "カレンダー編集",
+          "edit_jira": "Jira 編集",
+          "email": "メール",
+          "jira": "Jira",
+          "private_channels": "プライベートチャンネル",
+          "read": "読み取り",
+          "read_messages": "メッセージ読み取り",
+          "search": "検索",
+          "send_email": "メール送信",
+          "send_messages": "メッセージ送信",
+          "write": "書き込み"
+        },
+        "slack_channels": "パブリックチャンネルを表示する",
+        "slack_history": "パブリックチャンネルのメッセージを読む",
+        "slack_private": "プライベートチャンネルを表示する",
+        "slack_search": "メッセージを検索する",
+        "slack_write": "メッセージを送信する",
+        "view_calendars": "カレンダーを表示する"
+      },
+      "reconnect_ellipsis": "再接続…",
+      "removed": "この接続は削除されました。",
+      "replace_key": "キーを変更",
+      "save_key": "キーを保存",
+      "search_placeholder": "サービスを検索",
+      "section": {
+        "apps": "アプリ",
+        "apps_setup": "初回設定が必要なアプリ",
+        "code_hosts": "コードホスト"
+      },
+      "server_address": "サーバーアドレス",
+      "service": {
+        "atlassian_sub": "Jira と Confluence",
+        "bitbucket_sub": "プルリクエストとリポジトリ",
+        "codeberg_sub": "プルリクエストと Issue",
+        "discord_sub": "サーバーとチャンネル",
+        "figma_sub": "デザインとコメント",
+        "github_sub": "プルリクエスト、Issue、チェック",
+        "gitlab_server": "自社サーバーの GitLab",
+        "gitlab_server_sub": "アドレスとキーで接続",
+        "gitlab_sub": "マージリクエスト、Issue、パイプライン",
+        "google_sub": "カレンダーと Gmail",
+        "linear_sub": "Issue、サイクル、プロジェクト",
+        "microsoft_sub": "Outlook メールとカレンダー",
+        "notion_sub": "ページとデータベース",
+        "own_git_sub": "独自の Git サーバー",
+        "slack_sub": "チャンネルとメッセージ"
+      },
+      "service_default": "サービス",
+      "sign_out_ellipsis": "サインアウト…",
+      "suggested": "おすすめ",
+      "switch_api_key": "代わりに個人用 API キーを使用",
+      "switch_browser": "代わりにブラウザでサインイン",
+      "switch_sign_in_app": "代わりにサインインアプリを使用",
+      "syncing_key": "キーの同期のため%{waiting}。",
+      "syncing_sign_in": "サインインの同期のため%{waiting}。",
+      "use_gitlab_cli": "GitLab CLI のサインインを使用",
+      "waiting_for": "%{hosts} がオンラインになるのを待機中",
+      "waiting_other": "別のコンピュータがオンラインになるのを待機中",
+      "what_access": "Icebow がアクセスできる範囲"
+    },
+    "general": {
+      "app": "アプリ",
+      "computer_name": {
+        "about": "ペアリングされたデバイスやエージェントに表示されます。",
+        "placeholder": "このコンピュータの名前",
+        "title": "名前"
+      },
+      "downloads": {
+        "title": "ダウンロード"
+      },
+      "editor": {
+        "about": "「%{section}」で SSH ホストが設定されていれば SSH 経由で開き、未設定の場合はローカルコピーとして開きます。",
+        "about_antigravity": "SSH 経由でリモートファイルとフォルダを Antigravity で開きます。",
+        "about_custom": "カスタム SSH URI を使ってリモートファイルとフォルダを開きます。",
+        "about_devin": "SSH 経由でリモートファイルとフォルダを Devin で開きます。",
+        "about_grok_build": "SSH 経由でリモートファイルとフォルダを Grok Build で開きます。",
+        "about_local_copy": "一時コピーをローカルに保存し、デフォルトアプリで開きます。",
+        "about_vscode": "SSH 経由でリモートファイルとフォルダを VS Code で開きます。",
+        "about_vscode_insiders": "SSH 経由でリモートファイルとフォルダを VS Code Insiders で開きます。",
+        "about_zed": "SSH 経由でリモートファイルとフォルダを Zed で開きます。",
+        "application": "アプリケーション",
+        "applications": "アプリケーション",
+        "choose_dialog_title": "ローカルエディタを選択",
+        "choose_manually": "手動で選択…",
+        "choose_manually_about": "アプリを選ぶかカスタム SSH URI を入力します。",
+        "custom": "カスタムエディタ",
+        "custom_about": "アプリを選択して URI スキームを自動検出するか、SSH URI テンプレートを入力してください。",
+        "custom_title": "カスタムローカルエディタ",
+        "file_chooser_error": "ファイル選択画面を開けませんでした: %{reason}",
+        "local_copy": "ローカルコピー",
+        "name_placeholder": "例: VSCodium、Trae、Windsurf",
+        "no_uri": "SSH URI が未設定です。",
+        "not_found_about": "保存されたエディタはこのコンピュータで検出されませんでした。",
+        "not_found_name": "%{name}（見つかりません）",
+        "ssh_uri_hint": "トークン: {host}、{path}、{line}。または vscodium のようなスキーム名を入力。",
+        "ssh_uri_template": "SSH URI テンプレート",
+        "title": "ローカルエディタ",
+        "uri_error": "URI スキーム（例: vscodium）または :// を含む完全なテンプレートを入力してください。"
+      },
+      "hardware": {
+        "about": "エージェントと共有され、このコンピュータのハードウェアを踏まえて作業場所を選べます。",
+        "placeholder": "任意のメモ（例: CUDA ビルド機、持ち運び用ノート）",
+        "title": "ハードウェアとエージェント用メモ"
+      },
+      "keep_awake": {
+        "about": "ディスプレイは引き続きスリープする場合があります。",
+        "always": "常に",
+        "off": "オフ",
+        "status_always_on": "スリープ防止中 · 常にオン。",
+        "status_always_waiting": "常にオン · ホストのウェイク要求を待機中。",
+        "status_busy": "作業の実行中はスリープを防止します。",
+        "status_busy_many": "スリープ防止中 · %{count} 件のセッションが稼働中。",
+        "status_busy_one": "スリープ防止中 · 1 件のセッションが稼働中。",
+        "status_idle": "待機中 · セッション実行中はスリープを防止します。",
+        "status_off": "オフ · 通常通りスリープします。",
+        "title": "スリープを防止",
+        "while_busy": "実行中のみ"
+      },
+      "language": {
+        "about": "Icebow の表示言語。",
+        "title": "言語"
+      },
+      "local_host": {
+        "not_running": "停止中: %{reason}",
+        "off_about": "クライアント専用。セッションはペアリング先のコンピュータで実行され、ローカルホストは起動しません。",
+        "on_about": "このコンピュータで Icebow ホストを実行し、ローカルフォルダでも作業できるようにします。",
+        "title": "ローカルホストを実行"
+      },
+      "spelling": {
+        "about": "メッセージの入力中にチェックします。",
+        "title": "スペルと文法をチェック"
+      },
+      "this_computer": "このコンピュータ",
+      "tray": {
+        "about": "セッション状態、クォータ、スリープ防止を表示します。",
+        "macos": "メニューバーに表示",
+        "windows": "システムトレイに表示"
+      }
+    },
+    "group": {
+      "agents": "エージェント",
+      "system": "システム",
+      "workspace": "ワークスペース"
+    },
+    "guide": {
+      "all_set": "設定完了",
+      "next": "次へ: %{title}",
+      "open_again": "設定をもう一度開く",
+      "privacy_path": "プライバシーとセキュリティ › %{name}",
+      "waiting": "macOS を待機中… 自動的に更新されます。"
+    },
+    "host_status": {
+      "host": "ホスト",
+      "not_running": "停止中",
+      "reconnecting": "再接続中…",
+      "running": "実行中",
+      "running_build": "実行中 · %{build}",
+      "starting": "起動中…"
+    },
+    "instructions": {
+      "agents_md_fallback": "Icebow フォルダ内の AGENTS.md",
+      "asking": "%{host} のエージェント指示を取得中…",
+      "file_multi": "上記の指示のあとに、各コンピュータの Icebow フォルダ内の AGENTS.md（存在する場合）が追加されます。",
+      "file_single": "上記の指示のあとに %{file}（存在する場合）が追加されます。",
+      "how_icebow_works": "Icebow の仕組み",
+      "own_words": "カスタム指示",
+      "own_words_placeholder": "すべてのエージェントに伝えたいこと（例: 「日本語で回答してください。」）",
+      "summary": "セッション開始時に各エージェントの指示に追加されます（最大 %{words} 語）。ペアリングしたコンピュータ間で同期されます。",
+      "too_old": "%{host} の Icebow が古いためエージェント指示を表示できません。アップデートしてください。",
+      "use_icebows_words": "Icebow の既定文に戻す",
+      "what_told": "エージェントへの指示"
+    },
+    "nav": {
+      "about": "情報",
+      "agents": "エージェント",
+      "appearance": "外観",
+      "computers": "コンピュータ",
+      "connectors": "コネクタ",
+      "devices": "デバイス",
+      "general": "一般",
+      "instructions": "指示",
+      "network": "ネットワーク",
+      "permissions": "権限",
+      "plugins": "プラグイン",
+      "projects": "プロジェクト",
+      "sessions": "セッション",
+      "shortcuts": "ショートカット"
+    },
+    "network": {
+      "allow_previews": {
+        "about": "ここで稼働している開発サーバー（localhost:3000 など、ポート 1024 以上）をプレビューできます。",
+        "title": "ペアリング済みコンピュータからのプレビューを許可"
+      },
+      "computer_tailscale": "このコンピュータの Tailscale",
+      "device_tailscale": "このデバイスの Tailscale",
+      "localhost_previews": "ローカルホストプレビュー",
+      "own_relay": {
+        "address_label": "リレーアドレス",
+        "connected_ms": "接続済み · %{ms} ms",
+        "copy_command": "コマンドをコピー",
+        "copy_command_a11y": "リレー設定コマンドをコピー",
+        "dns_note": "A/AAAA の DNS レコード（プロキシなしの DNS のみ）をサーバーに向け、TCP 80/443 と UDP 7842 を開放してこのコマンドを実行し、出力されたアドレスを上に貼り付けてください。",
+        "domain_a11y": "リレードメイン",
+        "enter_first": "先にリレーアドレスを入力してください（https://<token>@relay.example.com）。",
+        "hide_setup": "サーバー設定を隠す",
+        "interrupted": "リレーテストが中断されました。",
+        "method_a11y": "リレーのインストール方法",
+        "method_vps": "Linux VPS",
+        "save_a11y": "リレーアドレスを保存",
+        "show_setup": "自分のサーバーにリレーを構築",
+        "test": "テスト",
+        "test_a11y": "リレー接続をテスト",
+        "testing": "テスト中…",
+        "toggle_setup_a11y": "セルフホストリレーの設定手順を表示／非表示",
+        "your_domain": "リレー用ドメイン"
+      },
+      "preview_remote": {
+        "about": "リモート側の localhost リンクをこのコンピュータのブラウザで開きます。",
+        "title": "リモートサーバーをローカルでプレビュー"
+      },
+      "proxy": {
+        "a11y": "プロキシ",
+        "about_custom_client": "リモートリレー接続をカスタムプロキシ経由でルーティングします。",
+        "about_custom_host": "リレー、アップデート、GitHub、エージェントの通信をカスタムプロキシ経由でルーティングします。",
+        "about_none": "システムおよび環境変数のプロキシ設定を無視して直接接続します。",
+        "about_system": "OS および環境変数のプロキシ設定に従います。",
+        "bypass_heading": "プロキシをバイパスする対象（任意）",
+        "bypass_label": "プロキシをバイパス",
+        "bypass_note": "直接接続するホスト、ドメイン、または CIDR をカンマ区切りで指定します。ループバックアドレスは常にバイパスされます。",
+        "direct_connection": "直接接続。",
+        "edit_a11y": "プロキシ設定を編集",
+        "enter_url": "下にプロキシ URL を入力し、保存して適用してください。",
+        "mode_custom": "カスタム",
+        "mode_none": "プロキシなし",
+        "mode_system": "システム",
+        "mode_title": "プロキシモード",
+        "no_system": "システムプロキシは設定されていません。",
+        "pill_active": "有効",
+        "pill_direct": "直接",
+        "pill_setup": "設定",
+        "routing_bypass": "%{base} · バイパス: %{bypass}",
+        "routing_through": "%{url} 経由で接続中",
+        "socks_note": "SOCKS プロキシは HTTP リクエスト、ダウンロード、GitHub、エージェントに適用されます。リレーには http:// または https:// プロキシが必要です。",
+        "title": "送信プロキシ",
+        "url_label": "プロキシ URL",
+        "url_placeholder": "http://127.0.0.1:7890 または socks5://127.0.0.1:1080",
+        "using_system": "システムプロキシを使用中 · %{display}"
+      },
+      "reach": {
+        "group_a11y": "このコンピュータへの接続方法",
+        "local_only": "同一ネットワーク内のみ",
+        "local_only_about": "このネットワーク外からはデバイスが接続できません。",
+        "own": "独自リレー経由",
+        "own_about": "icebow-relay を使って自分で運用するリレー。",
+        "own_editing": "icebow-relay が出力したアドレス:",
+        "public": "パブリックリレー経由",
+        "public_about": "どのネットワークからでも動作し、可能なら直接接続します。iroh 開発元が運用するリレーは暗号化された通信のみを中継します。",
+        "tailscale": "Tailscale 経由",
+        "ts_direct": "パブリックリレー不使用。tailnet 上のデバイスが直接接続します。",
+        "ts_embedded_approval": "パブリックリレー不使用。Tailscale 管理コンソールでこのコンピュータを承認してください。",
+        "ts_embedded_login": "パブリックリレー不使用。ブラウザで Tailscale へのサインインを完了してください。",
+        "ts_embedded_running": "パブリックリレー不使用。Tailscale アプリなしで tailnet 上のデバイスが直接接続します。",
+        "ts_needs_install": "パブリックリレー不使用。このコンピュータと他のデバイスに Tailscale が必要です。",
+        "ts_says_approval": "内蔵 · 承認待ち",
+        "ts_says_error": "内蔵 · エラー",
+        "ts_says_login": "内蔵 · サインインが必要",
+        "ts_says_starting": "内蔵 · 起動中…",
+        "ts_says_stopped": "内蔵 · 停止中",
+        "ts_sign_in_below": "パブリックリレー不使用。下から Tailscale にサインインしてください。",
+        "ts_start_below": "パブリックリレー不使用。Tailscale を起動するか、下からサインインしてください。"
+      },
+      "reachability": "接続方法",
+      "rex": {
+        "add_server": "Rex サーバーを追加",
+        "advanced_a11y": "任意のラベルとポート入力欄を表示／非表示",
+        "alerts_footnote": "接続済みサーバーのベルをタップすると、Rex ペインが承認待ち・完了・エラーになったときにスマートフォンへ通知します。",
+        "alerts_muted": "スマートフォン通知オフ",
+        "alerts_off_a11y": "%{title} のスマートフォン通知はオフ",
+        "alerts_on": "スマートフォン通知オン",
+        "alerts_on_a11y": "%{title} のスマートフォン通知はオン",
+        "close_add_a11y": "Rex サーバー追加フォームを閉じる",
+        "computer": "コンピュータ",
+        "connect_a11y": "Rex サーバーを追加して接続",
+        "connect_peer_a11y": "Rex サーバー %{name} に接続",
+        "endpoint_via": "%{endpoint} · %{parent} 経由",
+        "enter_host_heading": "またはホスト名や ssh:// エンドポイントを入力",
+        "error": {
+          "enter_host": "Rex の Tailscale ホスト名（例: rex.your-tailnet.ts.net）またはエンドポイント（例: ssh://user@host）を入力してください。",
+          "host_spaces": "Rex ホスト名にスペースや制御文字は含められません。",
+          "invalid_port": "ポートは 1〜65535 の数値で指定してください（デフォルト 443）。"
+        },
+        "host_a11y": "Rex ホスト名またはエンドポイント",
+        "host_placeholder": "rex.your-tailnet.ts.net または ssh://user@host",
+        "looking_peers": "tailnet 上のデバイスを検索中…",
+        "menu": {
+          "copy_cli": "エージェント CLI コマンドをコピー",
+          "copy_mcp": "MCP サーバー設定をコピー",
+          "more_a11y": "Rex サーバー %{title} のその他の操作",
+          "remove_server": "サーバーを削除"
+        },
+        "name_a11y": "Rex 表示ラベル",
+        "name_and_port": "名前とポート",
+        "name_placeholder": "Linux マシン",
+        "no_peers": "他の tailnet デバイスがまだ見つかりません。下にホスト名を入力してください。",
+        "on_tailnet": "tailnet 上のデバイス（タップして接続）",
+        "open_a11y": "Rex ペインインスペクタを開く",
+        "peer_offline": "%{name}（オフライン）",
+        "port": "ポート",
+        "port_a11y": "Rex HTTPS ポート",
+        "refresh_peers_a11y": "Tailscale ピアを更新",
+        "refreshing": "更新中…",
+        "servers_title": "Rex サーバー",
+        "status": {
+          "could_not_connect": "Rex に接続できませんでした。",
+          "disconnected": "切断済み",
+          "paused": "一時停止中",
+          "sessions_many": "%{count} 件のセッション",
+          "sessions_one": "1 件のセッション",
+          "sessions_zero": "0 件のセッション",
+          "waiting_tailscale": "Tailscale を待機中"
+        },
+        "subtitle": {
+          "connected": "内蔵 Tailscale 経由で双方向メッセージングを利用中。",
+          "none": "Rex サーバーはまだ追加されていません。",
+          "offline": "%{computer} はオフライン · 再接続して Rex サーバーを管理してください。",
+          "remote_connected": "このコンピュータの内蔵 Tailscale 経由で双方向メッセージングを利用中。",
+          "remote_enable_ts": "%{computer} で内蔵 Tailscale を有効にするか、ssh:// の Rex サーバーを追加してください。",
+          "remote_waiting_ts": "%{computer} の内蔵 Tailscale を待機中。",
+          "sign_in_ts": "上で内蔵 Tailscale にサインインするか、ssh:// の Rex サーバーを追加してください。",
+          "waiting_ts": "内蔵 Tailscale を待機中。"
+        }
+      },
+      "ts": {
+        "about": "Tailscale アプリなしで動作し、他の VPN と併用できます。",
+        "advanced_a11y": "内蔵 Tailscale の詳細オプション",
+        "advanced_options": "詳細オプション",
+        "auth_key_heading": "認証キー（任意）",
+        "auth_key_label": "認証キー",
+        "auth_key_placeholder": "tskey-auth-...（任意・ヘッドレスサインイン用）",
+        "built_in_tag": "内蔵",
+        "cancel_sign_in_a11y": "内蔵 Tailscale のサインインをキャンセル",
+        "connect_options_a11y": "オプションを指定して内蔵 Tailscale に接続",
+        "control_url_heading": "コントロールサーバー URL（任意・Headscale 用）",
+        "control_url_label": "コントロールサーバー URL",
+        "control_url_placeholder": "https://headscale.example.com（Tailscale の場合は空欄）",
+        "copy_link": "リンクをコピー",
+        "copy_link_a11y": "Tailscale サインインリンクをコピー",
+        "error_could_not_start": "内蔵 Tailscale を起動できませんでした。",
+        "failed_to_start": "内蔵 Tailscale の起動に失敗しました。",
+        "hide_options": "オプションを隠す",
+        "hostname_heading": "ノードホスト名（任意）",
+        "hostname_label": "ノードホスト名",
+        "hostname_placeholder": "icebow-my-mac（任意）",
+        "needs_approval": "承認待ち",
+        "not_included": "このビルドには内蔵 Tailscale が含まれていません。",
+        "not_signed_in": "未サインイン · Tailscale アプリをインストールせずに接続できます。",
+        "note_embedded_approval": "お使いの tailnet ではデバイスの承認が必要です。Tailscale 管理コンソールでこのコンピュータを承認してください。",
+        "note_embedded_error": "内蔵 Tailscale エラー: %{detail}",
+        "note_embedded_login": "Tailscale アプリなしでこのコンピュータを接続するには、ブラウザで Tailscale へのサインインを完了してください。",
+        "note_embedded_running": "内蔵 Tailscale が %{endpoint} で稼働中です。tailnet 上のペアリング済みデバイスは Tailscale アプリなしで直接接続します。",
+        "note_not_found": "このコンピュータに Tailscale が見つかりませんでした。外出先からこのコンピュータへ接続するには Tailscale をインストールしてサインインしてください。",
+        "note_system_running": "Tailscale が %{endpoint} で稼働中です。同じ tailnet 上のペアリング済みデバイスはリレーなしで直接接続します。",
+        "note_system_stopped": "このコンピュータに Tailscale はインストールされていますが停止中です。外出先のデバイスから接続できるよう Tailscale を起動してください。",
+        "open_sign_in": "サインインを開く",
+        "open_sign_in_a11y": "Tailscale サインインページを開く",
+        "pill_stopping": "停止中…",
+        "preparing_link": "サインインリンクを準備中…",
+        "retry_a11y": "内蔵 Tailscale のサインインを再試行",
+        "sign_in_a11y": "内蔵 Tailscale にサインイン",
+        "sign_out_a11y": "内蔵 Tailscale からサインアウト",
+        "signing_out": "サインアウト中…",
+        "starting": "内蔵 Tailscale を起動中…",
+        "stopped_dot": "停止中。",
+        "stopping": "内蔵 Tailscale を停止中…",
+        "title": "内蔵 Tailscale",
+        "use_built_in": "内蔵を使用",
+        "use_built_in_a11y": "内蔵 Tailscale を使用",
+        "use_system_app": "システムアプリを使用",
+        "use_system_app_a11y": "システムの Tailscale アプリに戻す",
+        "using_system": "オフ · システムの Tailscale アプリを使用中。",
+        "waiting_approval": "tailnet 管理者の承認を待機中。",
+        "waiting_browser": "ブラウザでのサインインを待機中…"
+      }
+    },
+    "paired": {
+      "add_computer": "コンピュータを追加…",
+      "add_help_code": "相手のコンピュータで Icebow の「設定 › デバイス」を開き、「デバイスを追加」を選びます。表示されたコードを入力するか、別ネットワークの場合は長いコードを貼り付けてください。",
+      "add_help_own": "もう一台のコンピュータで Icebow の「設定 › デバイス」を開き、「デバイスを追加」を選びます。表示されたコードを入力するか、別ネットワークの場合は長いコードを貼り付けてください。ペアリングするとお互いのセッションが表示されます。",
+      "add_help_scan": "コンピュータで Icebow の「設定 › デバイス」を開き、「デバイスを追加」を選びます。表示されたコードを入力またはスキャンしてください。この%{device}は同じ Wi‑Fi に接続している必要があります。",
+      "any_enabled": "有効なモデルすべて",
+      "ask_me_first": "事前に確認する",
+      "away": "オフライン",
+      "copied_long_code": "コピーしました。もう一台のコンピュータの Icebow に貼り付けてください。5 分間、1 回のみ有効です。",
+      "defaults_only": "デフォルトのみ",
+      "devices_group": "スマートフォンとその他のデバイス",
+      "here_now": "オンライン",
+      "host_running": "Icebow ホストは実行中",
+      "model_choice": {
+        "about": "エージェントが既定以外のモデルや推論強度を要求したときに一時停止して確認します。",
+        "title": "エージェントのモデル選択"
+      },
+      "paired_with_device": "このデバイスとペアリング済み",
+      "phones_and_devices": "スマートフォンとその他のデバイス",
+      "sees_this_computer": "このコンピュータも参照可能",
+      "team_live": {
+        "about": "1 つのチームが同時に実行できる最大アクティブセッション数。",
+        "title": "チームの同時実行セッション数"
+      },
+      "team_wakes": {
+        "about": "ユーザー入力の間に許可される自動ボード起動およびターン報告の回数。",
+        "title": "チームの自動起動回数"
+      },
+      "unasked_other": "このコンピュータのエージェントは確認なしで作業を依頼します。",
+      "unasked_own": "このコンピュータのエージェントは確認なしでセッションを開始・送信します。"
+    },
+    "permissions": {
+      "allow": "許可…",
+      "apply": "%{host} 上のすべてのエージェントに適用されます。",
+      "apply_macos": "%{host} 上のすべてのエージェントに適用されます。macOS ではすべて「%{program}」として表示されます。",
+      "asking": "%{host} のシステム権限を確認中…",
+      "elsewhere_note": "これらの権限は %{host} の画面上で許可します。",
+      "macos_calls": "macOS での名称: 「%{name}」",
+      "macos_hint": "これらは「システム設定 › プライバシーとセキュリティ」からいつでもオフにできます。",
+      "nothing": "%{host} で許可が必要な項目はありません。",
+      "set_up": "設定…",
+      "title": "エージェントに許可する操作"
+    },
+    "plugins": {
+      "add": {
+        "connector_label": "コネクタ",
+        "folder_note": "ローカルフォルダはこのコンピュータのみに残ります。GitHub および URL プラグインはコンピュータ間で同期されます。",
+        "folder_or_url": "フォルダまたは URL",
+        "folder_placeholder": "/path/to/plugin、github:owner/repo、または https://.../release.json",
+        "mcp_command_a11y": "MCP サーバーコマンド",
+        "mcp_http_note_connectors": "Streamable HTTP で接続し、他のコンピュータにも同期されます。紐付けたコネクタの認証情報は各コンピュータの Keychain に保持されます。",
+        "mcp_http_note_no_connectors": "Streamable HTTP で接続し、他のコンピュータにも同期されます。プライベートサーバーを認証するには「設定 → コネクタ」でアカウントを追加してください。",
+        "mcp_name_a11y": "MCP プラグイン名",
+        "mcp_stdio_note": "ローカルで実行され、他のコンピュータにも同期されます。シークレットは各コンピュータの Keychain に保持されます。",
+        "mcp_transport_a11y": "MCP トランスポート",
+        "mcp_url_a11y": "リモート MCP サーバー URL",
+        "name_linear_placeholder": "名前（例: Linear）",
+        "name_sentry_placeholder": "名前（例: Sentry）",
+        "remote_note": "ペアリング済みのコンピュータから MCP サーバー、フォルダ、シークレットを追加すると、他のコンピュータへ自動的に同期されます。",
+        "secret_env_a11y": "任意のシークレット環境変数",
+        "secret_env_placeholder": "シークレット ENV キー",
+        "select_folder_title": "プラグインフォルダを選択",
+        "source_a11y": "プラグインの追加元",
+        "title": "既存のプラグインを追加",
+        "transport_command": "コマンド",
+        "transport_url": "リモート URL"
+      },
+      "asking": "各コンピュータのプラグインを確認中…",
+      "available": "利用可能",
+      "badge": {
+        "bundled_available": "同梱 v%{version} が利用可能",
+        "connected": "%{name} 接続済み",
+        "needs": "%{name} が必要",
+        "needs_secret": "シークレットが必要",
+        "schedule_many": "スケジュール %{count} 件",
+        "schedule_one": "スケジュール %{count} 件",
+        "secret_set": "シークレット設定済み",
+        "skill_many": "スキル %{count} 件",
+        "skill_one": "スキル %{count} 件",
+        "stage": "ステージ: %{name}",
+        "syncing": "%{name} 同期中",
+        "tool_many": "ツール %{count} 件",
+        "tool_one": "ツール %{count} 件",
+        "update_version": "v%{version} に更新",
+        "uses_connector": "%{name} コネクタを使用"
+      },
+      "check_updates": "アップデートを確認",
+      "connect_name": "%{name} を接続",
+      "connector": {
+        "connected_as": "%{who} として接続済み",
+        "needs_reconnect": "再接続が必要です",
+        "none": "コネクタなし",
+        "none_about": "パブリックサーバーまたは認証不要",
+        "not_connected": "未接続",
+        "row_title": "%{name} コネクタ",
+        "syncing": "別のコンピュータから同期中"
+      },
+      "creator": {
+        "about": "作りたいものを伝えるだけで、エージェントが作成・テストし、インストール前に確認を求めます。",
+        "new_chat": "新規プラグインチャット",
+        "title": "エージェントとプラグインを作成"
+      },
+      "details": "詳細",
+      "dock": {
+        "pin": "ドックにピン留め: %{label}",
+        "pinned": "ドックにピン留め済み: %{label}"
+      },
+      "empty": "プラグインはまだインストールされていません。",
+      "enable_a11y": "%{name} を有効にする",
+      "enable_on_a11y": "%{host} で %{name} を有効にする",
+      "fleet": {
+        "disabled": "無効",
+        "hash_mismatch": "ハッシュ不一致 — アップデートを確認してください",
+        "hosts_more": "%{first} ほか %{count} 台",
+        "hosts_two": "%{a} と %{b}",
+        "id_conflict": "同じ ID の別ローカルプラグインが存在します",
+        "installed": "インストール済み",
+        "issue_on": "%{hosts} で問題が発生",
+        "local_conflict_on": "%{hosts} でローカル競合",
+        "off_here": "このコンピュータではオフ",
+        "on_locally": "%{base} · ローカルでオン",
+        "platforms_only": "%{platforms} のみ",
+        "requires_newer": "より新しい Icebow が必要",
+        "sync_failed": "同期に失敗しました",
+        "sync_failed_detail": "同期に失敗しました: %{message}",
+        "syncing": "同期中…",
+        "syncing_secret": "シークレットを同期中…",
+        "syncing_secret_to": "%{hosts} にシークレットを同期中…",
+        "syncing_to": "%{hosts} に同期中…",
+        "unsupported_os": "この OS では利用できません",
+        "waiting_hosts": "%{hosts} を待機中",
+        "waiting_source": "元のコンピュータを待機中…",
+        "waiting_sync": "同期待ち…"
+      },
+      "install_path_a11y": "プラグインのフォルダパスまたはリモート URL",
+      "installed": "インストール済みプラグイン",
+      "open_stage": "ステージを開く",
+      "open_stage_named": "ステージを開く: %{name}",
+      "reconnect_name": "%{name} に再接続",
+      "reload": "再読み込み",
+      "reload_plugin": "プラグインを再読み込み",
+      "requires_newer_app": "より新しい Icebow アプリが必要です。",
+      "schedule": {
+        "every_computer": "すべてのコンピュータ",
+        "run_on": "スケジュールの実行先",
+        "run_on_about": "二重実行を防ぐため、スケジュールされたトリガーは 1 台のコンピュータでのみ実行されます。",
+        "scheduled": "予定済み",
+        "summary": "スケジュール `%{id}` · %{cadence} · %{status}",
+        "warn_disabled": "%{host} でこのプラグインが無効になっているため、スケジュールは実行されません。",
+        "warn_unpaired": "割り当てられたコンピュータのペアリングが解除されたため、スケジュールは実行されません。別のコンピュータを選択してください。",
+        "warn_unsupported": "%{host} はこのプラグインに対応していないため、スケジュールは実行されません。"
+      },
+      "scorecard": {
+        "breaker_open": "5 回エラーが発生したため停止しました。再試行するにはプラグインを再読み込みしてください。",
+        "disabled": "無効 · 停止中",
+        "idle_stats": "待機中 · 成功 %{ok} · エラー %{err} · p50 %{p50}ms / p95 %{p95}ms · 再起動 %{restarts} 回",
+        "idle_zero": "待機中 · 初回使用時に起動",
+        "running_stats": "実行中 · 成功 %{ok} · エラー %{err} · p50 %{p50}ms / p95 %{p95}ms · 再起動 %{restarts} 回",
+        "running_zero": "実行中（呼び出し 0 回）"
+      },
+      "secret": {
+        "done_editing_a11y": "%{name} の編集を完了",
+        "edit_a11y": "%{name} を編集",
+        "not_set": "未設定",
+        "placeholder_saved": "新しいシークレット値を貼り付け…",
+        "placeholder_unset": "シークレット値を貼り付け…",
+        "set": "設定済み",
+        "set_a11y": "%{name} を設定",
+        "set_on": "%{host} で設定",
+        "set_on_screen": "%{host} の画面上で設定",
+        "set_remote": "設定済み · ペアリング済みのコンピュータから管理",
+        "title": "シークレット",
+        "unset_remote": "未設定 · ペアリング済みのコンピュータから追加（自動同期）"
+      },
+      "share_computers": "他のコンピュータに共有",
+      "share_note": "同期コピーに変換します。元のフォルダへの今後の変更は反映されなくなります。",
+      "source": {
+        "built_in": "内蔵 · コンピュータ間で同期",
+        "custom": "カスタム",
+        "custom_only_on": "カスタム · %{host} のみ",
+        "custom_synced": "カスタム · コンピュータ間で同期",
+        "github": "GitHub · コンピュータ間で同期",
+        "github_path": "GitHub · %{path} · コンピュータ間で同期",
+        "local_dir": "ローカルフォルダ（非同期）",
+        "local_dir_path": "%{host} のローカルフォルダ · %{path}",
+        "mcp": "MCP サーバー · コンピュータ間で同期",
+        "remote_url": "リモート URL · コンピュータ間で同期",
+        "url_path": "URL · %{path} · コンピュータ間で同期"
+      },
+      "starter": {
+        "deploy": "デプロイ用ステージキャンバス",
+        "linear": "@linear: Issue 検索",
+        "morning_ci": "朝の CI スケジュール",
+        "release_notes": "/release-notes"
+      },
+      "state": {
+        "stopped_errors": "エラーにより停止"
+      },
+      "sync": {
+        "hash_mismatch": "同期されたプラグインのハッシュが一致しませんでした。",
+        "requires_newer": "より新しいバージョンの Icebow が必要です。"
+      },
+      "tier": {
+        "declarative": "コード不要",
+        "mcp": "MCP サーバー",
+        "subprocess": "プログラム実行",
+        "unknown": "プラグイン"
+      },
+      "too_old": "接続先のコンピュータの Icebow が古いためプラグインに対応していません。そちらでアップデートしてください。",
+      "update": {
+        "available_heading": "アップデートあり · v%{current} → v%{next}",
+        "download_manual": "%{url} から手動でダウンロード",
+        "modified_heading": "ローカルで変更済み · 同梱 v%{version} が利用可能",
+        "no_new_permissions": "新しく要求される権限はありません。",
+        "permission_notice": "権限に関する注意: %{warning}",
+        "preparing_review": "確認内容を準備中",
+        "review": "アップデートを確認",
+        "review_reset": "リセットを確認",
+        "staged_many": "v%{version} をステージング済み（%{count} ファイル）",
+        "staged_one": "v%{version} をステージング済み（1 ファイル）",
+        "update_to": "v%{version} にアップデート",
+        "updating": "アップデート中"
+      }
+    },
+    "projects": {
+      "checking_work": "ローカルの作業状態を確認中…",
+      "delete_local_copy": "ローカルコピーを削除",
+      "folders": "フォルダ",
+      "github_shown": "プルリクエスト、Issue、チェックを表示",
+      "managed_repos": "管理リポジトリ",
+      "pair_first": "プロジェクトを管理するには、まずコンピュータをペアリングしてください。",
+      "stop_active_first": "先にアクティブなセッションを停止してください。"
+    },
+    "search_empty": "設定に一致する項目はありません。",
+    "sessions": {
+      "archived_empty": "アーカイブされたセッションはありません。完了したセッションをメニューからアーカイブするとサイドバーを整理できます。",
+      "archived_title": "アーカイブ済みセッション",
+      "bring_back": "復元",
+      "import": "インポート",
+      "import_automatic_group": "自動",
+      "import_done_many": "%{count} 件のセッションをインポートしました。この期間に未インポートのセッションは他にありません。",
+      "import_done_one": "1 件のセッションをインポートしました。この期間に未インポートのセッションは他にありません。",
+      "import_earlier_group": "過去のセッション",
+      "import_folder_a11y": "%{folder} を取り込む",
+      "import_folder_meta": "%{by} · 最終 %{ago}",
+      "import_folders_group": "フォルダ",
+      "import_found": "Claude Code および Codex の %{folders} 個のフォルダに %{sessions} 件のセッションがあります。Icebow にコピーされ、同じエージェントで続きから作業できます。",
+      "import_keep_about": "Icebow の外で開始したセッションが待機状態になると自動的に取り込みます。",
+      "import_keep_title": "新しいセッションを自動取り込み",
+      "import_looking": "Claude Code と Codex のセッションを検索中…",
+      "import_many": "%{count} 件のセッションをインポート",
+      "import_none": "この期間に Claude Code または Codex の未インポートセッションはありません。",
+      "import_none_selected": "セッションが選択されていません。",
+      "import_one": "1 件のセッションをインポート",
+      "import_pair_first": "Claude Code や Codex のセッションをインポートするには、まずコンピュータをペアリングしてください。",
+      "import_range": {
+        "30d": "過去 30 日間",
+        "7d": "過去 7 日間",
+        "90d": "過去 90 日間",
+        "all": "すべて"
+      },
+      "import_time_range": "期間",
+      "importing": "インポート中…",
+      "importing_progress": "%{done} / %{total} を取り込み中…",
+      "importing_starting": "インポートを開始中…"
+    },
+    "shortcuts": {
+      "arrival_guard": {
+        "about": "新しい承認カードが表示されてから 300 ミリ秒間は確定ショートカットを待機します。",
+        "title": "誤操作防止ガード"
+      },
+      "badges": {
+        "about": "ショートカットやプリセットを使用すると、カードボタン上にキーバッジを自動表示します。",
+        "title": "カードボタンのバッジ"
+      },
+      "behavior": "動作",
+      "bind": "割り当て",
+      "couch": {
+        "about": "承認カードが届いたときに空の入力欄からフォーカスを外し、単一キーショートカットをすぐ使えるようにします。",
+        "title": "カウチ／リモコンモード"
+      },
+      "custom": "カスタム",
+      "filter_empty": "条件に一致するショートカットはありません。",
+      "filter_placeholder": "操作、カード、キーで絞り込み…",
+      "preset": "プリセット",
+      "profile": "プロファイル",
+      "reset_about": "このプロファイルのすべての操作をデフォルトに戻します。",
+      "reset_all": "すべてリセット",
+      "reset_title": "ショートカットをリセット",
+      "tip": "ヒント: Icebow 内のカードボタンやツールバーボタンを右クリックすると、直接キーを割り当て・変更できます。"
+    },
+    "title": "設定",
+    "welcome": {
+      "agents": {
+        "about": "Icebow は %{host} にグローバルインストールされたエージェントを優先的に使用するか、ワンタップで独自のコピーをインストールします。ターミナルと同じようにサインインでき、インストール元は「設定」でいつでも変更できます。",
+        "install_claude_continue": "Claude Code をインストールして続ける",
+        "start_with_it": "新規セッションをこれで開始",
+        "title": "エージェント",
+        "using_own": "ご自身のインストールを使用中: %{path}"
+      },
+      "history": {
+        "bring_in": "取り込む",
+        "bring_many": "%{count} 件のセッションを取り込む",
+        "bring_one": "1 件のセッションを取り込む",
+        "bringing_progress": "%{done} / %{total} を取り込み中…",
+        "looking": "Claude Code と Codex のセッションを検索中…",
+        "none": "この期間に Claude Code または Codex のセッションはありません。新しいセッションは引き続き取り込めます。",
+        "title": "前回の続きから始める"
+      },
+      "permissions": {
+        "about": "すべて任意です。エージェントはすでにコードの記述やコマンドの実行が可能です。ここでスキップしても、最初に必要になったときにこの画面またはスマートフォンで確認を求めます。",
+        "title": "エージェントにこのコンピュータの利用を許可"
+      },
+      "phone": {
+        "about": "スマートフォンで Icebow を開き、このコンピュータとペアリングしてください。どこからでもセッションを確認でき、対応が必要なときに通知が届きます。",
+        "title": "どこへでも持ち歩く"
+      },
+      "role": {
+        "about": "「設定 › 一般」でいつでも変更できます。",
+        "here": "このコンピュータ上",
+        "here_about": "エージェントはここで動作します。スマートフォンや他のコンピュータから確認・操作できます。",
+        "there": "別のコンピュータ上",
+        "there_about": "このコンピュータはスマートフォンのように接続するだけです。ここでは何も実行されません。",
+        "title": "エージェントをどこで動かしますか？"
+      },
+      "skip_for_now": "今はスキップ",
+      "step_of": "ステップ %{step} / %{total}"
+    },
+    "workspace": {
+      "this_computer": "このコンピュータ",
+      "your_host": "ホスト"
+    }
+  },
+  "tray": {
+    "keep_awake": "スリープを防止: %{mode}",
+    "new_session": "新規セッション…",
+    "open_icebow": "Icebow を開く",
+    "quit_icebow": "Icebow を終了",
+    "settings": "設定…",
+    "status": {
+      "checks_failed": "チェック失敗",
+      "needs_approval": "承認待ち",
+      "pr_needs_you": "PR 要対応",
+      "pr_ready": "PR 準備完了",
+      "ready": "待機中",
+      "running_count": "%{count} 件実行中",
+      "stopped": "停止",
+      "waiting_and_running": "%{waiting} 件待機、%{running} 件実行中",
+      "watch_ci": "CI を監視しますか？"
+    },
+    "untitled_session": "無題のセッション"
+  },
+  "widgets": {
+    "quota": {
+      "title": "クォータ"
+    }
+  }
+}

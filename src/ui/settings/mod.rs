@@ -17,6 +17,8 @@ use super::{
     tokens::{self, Corner, Ink},
 };
 
+use crate::i18n::{Tr, tr, tr_or_literal};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Part {
     pub key: &'static str,
@@ -29,9 +31,19 @@ pub struct Part {
 }
 
 impl Part {
+    pub fn display_name(&self) -> SharedString {
+        tr_or_literal(self.name)
+    }
+
+    pub fn display_under(&self) -> Option<SharedString> {
+        self.under.map(tr_or_literal)
+    }
+
     /// Whether each word typed in the search of Settings is in its name or in what it holds.
     fn found(&self, typed: &str) -> bool {
-        let words = format!("{} {}", self.name, self.holds).to_lowercase();
+        let localized_name = self.display_name();
+        let localized_under = self.display_under().unwrap_or_default();
+        let words = format!("{localized_name} {localized_under} {}", self.holds).to_lowercase();
         typed.to_lowercase().split_whitespace().all(|word| words.contains(word))
     }
 }
@@ -72,7 +84,7 @@ pub fn settings_list(
             .items_center()
             .gap_3()
             .style_when(move || at < last, |s| s.border_b(px(0.5)).border_color(|| theme().border))
-            .child(label(part.name, Type::Body).flex_1().min_w(px(0.0)).number_of_lines(1))
+            .child(label(move || part.display_name(), Type::Body).flex_1().min_w(px(0.0)).number_of_lines(1))
             .child(opens);
         nsh_base::button()
             .flex_row()
@@ -86,7 +98,7 @@ pub fn settings_list(
             .active(|s| s.bg(|| theme().border))
             .selected(move || chosen() == Some(part.key))
             .style_when(move || chosen() == Some(part.key), |s| s.bg(|| tokens::ink(Ink::Selection)))
-            .accessibility_label(part.name)
+            .accessibility_label(move || Some(part.display_name()))
             .on_press(move || on_show(part.key))
             .child(glyph_tile(part.glyph))
             .child(named)
@@ -150,18 +162,19 @@ pub fn settings_frame<B>(
     // called that already.
     let sections: Vec<Part> = parts.clone();
     let section = move || {
-        let shown = sections.iter().find(|part| part.key == shown()).map_or("Settings", |part| part.name);
-        SharedString::from(shown)
+        sections
+            .iter()
+            .find(|part| part.key == shown())
+            .map_or_else(|| tr("settings.title"), |part| part.display_name())
     };
-    let quiet = |says: &'static str| label(says, Type::Body).text_color(|| theme().muted_foreground);
     let crumbs = view()
         .flex_1()
         .min_w(px(0.0))
         .flex_row()
         .items_center()
         .gap_2()
-        .child(quiet("Settings").flex_shrink_0())
-        .child(quiet("/").flex_shrink_0())
+        .child(label(Tr("settings.title"), Type::Body).text_color(|| theme().muted_foreground).flex_shrink_0())
+        .child(label("/", Type::Body).text_color(|| theme().muted_foreground).flex_shrink_0())
         .child(
             label(section.clone(), Type::Body)
                 .flex_1()
@@ -282,7 +295,7 @@ fn part_tab(
             true
         })
         .child(marked.then(|| icon(part.glyph, 16.0)))
-        .child(label(part.name, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(label(move || part.display_name(), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
 /// The parts of Settings beside the part shown, under their headings, and the search at their top
@@ -350,11 +363,12 @@ fn beside(
         .child(when(move || typed.with(String::is_empty), || key_hint("/")));
     let all = stored(parts);
     let listed = dynamic(move || {
+        let _ = nsh_core::element::locale();
         let found: Vec<Part> =
             all.with(|parts| typed.with(|typed| parts.iter().filter(|part| part.found(typed)).copied().collect()));
         untracked(|| {
             if found.is_empty() {
-                return view().px_2p5().py_2().child(note("Nothing in Settings goes by that.")).into_element();
+                return view().px_2p5().py_2().child(note(Tr("settings.search_empty"))).into_element();
             }
             let mut rows = Vec::new();
             let mut under = None;
@@ -385,7 +399,7 @@ fn beside(
 }
 
 fn part_heading(name: &'static str) -> Text {
-    label(name, Type::Meta)
+    label(move || tr_or_literal(name), Type::Meta)
         .font_weight(FontWeight::MEDIUM)
         .px_2p5()
         .pt_4()

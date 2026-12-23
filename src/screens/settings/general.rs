@@ -12,6 +12,7 @@ use nsh_core::{
 use crate::{
     desk::Desk,
     host::Host,
+    i18n::{AppLanguage, Tr, l, tr, tr_args, tr_args_string, tr_string},
     prefs::{
         AppIcon, RemoteEditor, TextSize, custom_ssh_uri, detected_remote_editors, inspect_editor_app,
         quota_strip_hideable,
@@ -26,15 +27,15 @@ use crate::{
 
 fn wake_status(mode: KeepAwake, awake_now: bool, active: usize) -> SharedString {
     match (mode, awake_now) {
-        (KeepAwake::Off, _) => "Off \u{b7} System sleeps normally.".into(),
-        (KeepAwake::Always, true) => "Holding system awake \u{b7} Always on.".into(),
-        (KeepAwake::Always, false) => "Always on \u{b7} Waiting for host wake assertion.".into(),
-        (KeepAwake::WhileBusy, true) if active == 1 => "Holding system awake \u{b7} 1 session active.".into(),
+        (KeepAwake::Off, _) => tr("settings.general.keep_awake.status_off"),
+        (KeepAwake::Always, true) => tr("settings.general.keep_awake.status_always_on"),
+        (KeepAwake::Always, false) => tr("settings.general.keep_awake.status_always_waiting"),
+        (KeepAwake::WhileBusy, true) if active == 1 => tr("settings.general.keep_awake.status_busy_one"),
         (KeepAwake::WhileBusy, true) if active > 1 => {
-            format!("Holding system awake \u{b7} {active} sessions active.").into()
+            tr_args("settings.general.keep_awake.status_busy_many", &[("count", &active)])
         }
-        (KeepAwake::WhileBusy, true) => "Holding system awake while work runs.".into(),
-        (KeepAwake::WhileBusy, false) => "Idle \u{b7} Keeps awake while sessions are running.".into(),
+        (KeepAwake::WhileBusy, true) => tr("settings.general.keep_awake.status_busy"),
+        (KeepAwake::WhileBusy, false) => tr("settings.general.keep_awake.status_idle"),
     }
 }
 
@@ -47,19 +48,19 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
         let about = move || -> SharedString {
             if desk.local_host_on() {
                 if let Some(why) = desk.start_failed() {
-                    format!("Not running: {why}").into()
+                    tr_args("settings.general.local_host.not_running", &[("reason", &why)])
                 } else {
-                    "Runs Icebow\u{2019}s host here so you can work on local folders too.".into()
+                    tr("settings.general.local_host.on_about")
                 }
             } else {
-                "Client only. Sessions run on your paired computers; no local host runs here.".into()
+                tr("settings.general.local_host.off_about")
             }
         };
         let retry = when(
             move || desk.own().is_some() && desk.start_failed().is_some(),
             move || {
                 view().pb_2().child(
-                    row_button("Try again", false)
+                    row_button(Tr("common.try_again"), false)
                         .accessibility_label(|| Some("Try starting local host again".into()))
                         .on_press(move || desk.start_host())
                         .nav_focus_in_trap(2, 10, false, move || {
@@ -71,9 +72,13 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
         );
         view()
             .child(setting(
-                "Run local host",
+                Tr("settings.general.local_host.title"),
                 about,
-                toggle("Run local host", move || desk.local_host_on(), move |on| desk.set_local_host(on)),
+                toggle(
+                    Tr("settings.general.local_host.title"),
+                    move || desk.local_host_on(),
+                    move |on| desk.set_local_host(on),
+                ),
                 false,
             ))
             .child(retry)
@@ -81,11 +86,22 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
 
     let host_rows = own.map(|own| {
         let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
-        let name_field = quiet_kept_field("Computer name", name, "This computer\u{2019}s name", false, move |name| {
-            own.set("name", &name);
-        });
+        let name_field = quiet_kept_field(
+            "Computer name",
+            name,
+            Tr("settings.general.computer_name.placeholder"),
+            false,
+            move |name| {
+                own.set("name", &name);
+            },
+        );
         let name_control = if crate::ui::compact() { name_field.w_full() } else { name_field.w(px(260.0)) };
-        let name_row = setting("Name", "Shown to paired devices and agents.", name_control, crate::ui::compact());
+        let name_row = setting(
+            Tr("settings.general.computer_name.title"),
+            Tr("settings.general.computer_name.about"),
+            name_control,
+            crate::ui::compact(),
+        );
 
         let machine_spec = move || -> SharedString {
             let Some(settings) = own.settings() else { return SharedString::default() };
@@ -101,7 +117,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
         let note_field = quiet_kept_field(
             "Note for agents",
             machine_note,
-            "Optional note (e.g. CUDA build box, travel laptop)",
+            Tr("settings.general.hardware.placeholder"),
             false,
             move |text| own.set("machine_note", &text),
         );
@@ -111,17 +127,14 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             .child(
                 view()
                     .gap_0p5()
-                    .child(label("Hardware & agent note", Type::Body).font_weight(FontWeight::MEDIUM))
+                    .child(label(Tr("settings.general.hardware.title"), Type::Body).font_weight(FontWeight::MEDIUM))
                     .child(mono(machine_spec, Type::Micro).text_pretty().text_color(|| theme().muted_foreground)),
             )
             .child(note_field)
             .child(
-                label(
-                    "Shared with agents so they know this computer\u{2019}s hardware and can choose where to run work.",
-                    Type::Micro,
-                )
-                .text_pretty()
-                .text_color(|| theme().muted_foreground),
+                label(Tr("settings.general.hardware.about"), Type::Micro)
+                    .text_pretty()
+                    .text_color(|| theme().muted_foreground),
             );
 
         let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
@@ -135,7 +148,11 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
                 })
                 .count()
         };
-        let modes = vec![("off", None, "Off"), ("while_busy", None, "While busy"), ("always", None, "Always")];
+        let modes = vec![
+            ("off", None, Tr("settings.general.keep_awake.off")),
+            ("while_busy", None, Tr("settings.general.keep_awake.while_busy")),
+            ("always", None, Tr("settings.general.keep_awake.always")),
+        ];
         let sleep_control = segmented(
             "Keep awake",
             SegmentedStyle::Standard,
@@ -144,8 +161,8 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             move |mode| own.set("keep_awake", mode),
         );
         let sleep_row = setting_with_status(
-            "Keep awake",
-            "Display may still sleep.",
+            Tr("settings.general.keep_awake.title"),
+            Tr("settings.general.keep_awake.about"),
             awake_now,
             move || wake_status(keep_awake(), awake_now(), active_sessions()),
             sleep_control,
@@ -161,7 +178,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             .child(sleep_row)
     });
 
-    Some(group_of("This computer", view().child(local_host_row).child(host_rows)))
+    Some(group_of(Tr("settings.general.this_computer"), view().child(local_host_row).child(host_rows)))
 }
 
 fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
@@ -183,7 +200,11 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
         let detected = detected_remote_editors();
         let mut items: Vec<Pick> = detected
             .iter()
-            .map(|editor| Pick { key: editor.key().into(), name: editor.name().into(), about: editor.about().into() })
+            .map(|editor| Pick {
+                key: editor.key().into(),
+                name: editor.localized_name(),
+                about: editor.localized_about(),
+            })
             .collect();
         if let Some(saved) = prefs.saved_remote_editor()
             && saved.is_builtin()
@@ -191,26 +212,34 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
         {
             items.push(Pick {
                 key: saved.key().into(),
-                name: format!("{} (not found)", saved.name()).into(),
-                about: "Saved editor was not detected on this computer.".into(),
+                name: tr_args("settings.general.editor.not_found_name", &[("name", &saved.name())]),
+                about: tr("settings.general.editor.not_found_about"),
             });
         }
         let custom_uri = prefs.custom_editor_uri();
         if prefs.remote_editor() == RemoteEditor::Custom || !custom_uri.trim().is_empty() {
             let custom_name = prefs.custom_editor_name();
-            let name = if custom_name.trim().is_empty() { RemoteEditor::Custom.name().to_owned() } else { custom_name };
-            let about = if custom_uri.trim().is_empty() { RemoteEditor::Custom.about().to_owned() } else { custom_uri };
-            items.push(Pick { key: RemoteEditor::Custom.key().into(), name: name.into(), about: about.into() });
+            let name = if custom_name.trim().is_empty() {
+                RemoteEditor::Custom.localized_name()
+            } else {
+                SharedString::from(custom_name)
+            };
+            let about = if custom_uri.trim().is_empty() {
+                RemoteEditor::Custom.localized_about()
+            } else {
+                SharedString::from(custom_uri)
+            };
+            items.push(Pick { key: RemoteEditor::Custom.key().into(), name, about });
         }
         items.push(Pick {
             key: RemoteEditor::LocalCopy.key().into(),
-            name: RemoteEditor::LocalCopy.name().into(),
-            about: RemoteEditor::LocalCopy.about().into(),
+            name: RemoteEditor::LocalCopy.localized_name(),
+            about: RemoteEditor::LocalCopy.localized_about(),
         });
         items.push(Pick {
             key: CHOOSE_MANUALLY.into(),
-            name: "Choose manually\u{2026}".into(),
-            about: "Pick an app or enter a custom SSH URI.".into(),
+            name: tr("settings.general.editor.choose_manually"),
+            about: tr("settings.general.editor.choose_manually_about"),
         });
         items
     };
@@ -228,13 +257,16 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
 
     let browse_app = move || {
         browse_error.set(None);
-        let mut asks = OpenDialog::files().title("Choose local editor").button_label("Choose");
+        let mut asks = OpenDialog::files()
+            .title(tr_string("settings.general.editor.choose_dialog_title"))
+            .button_label(tr_string("common.choose"));
         match os() {
             Os::MacOs => {
-                asks = asks.filter(FileFilter::new("Applications", ["app"]));
+                asks = asks.filter(FileFilter::new(tr_string("settings.general.editor.applications"), ["app"]));
             }
             Os::Windows => {
-                asks = asks.filter(FileFilter::new("Applications", ["exe", "cmd", "bat"]));
+                asks = asks
+                    .filter(FileFilter::new(tr_string("settings.general.editor.applications"), ["exe", "cmd", "bat"]));
             }
             _ => {}
         }
@@ -249,7 +281,10 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 }
                 Ok(None) => {}
                 Err(why) => {
-                    browse_error.try_set(Some(format!("Could not open file chooser: {why}")));
+                    browse_error.try_set(Some(tr_args_string(
+                        "settings.general.editor.file_chooser_error",
+                        &[("reason", &why)],
+                    )));
                 }
             }
         }));
@@ -272,7 +307,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
             let name_input = input()
                 .value(move || draft_name.get())
                 .on_change(move |text: &str| draft_name.set(text.to_owned()))
-                .placeholder("e.g. VSCodium, Trae, Windsurf")
+                .placeholder(Tr("settings.general.editor.name_placeholder"))
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
                 .label("Editor name")
@@ -319,18 +354,15 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                             .bg(|| theme().muted)
                             .gap_0p5()
                             .child(
-                                label("Preview", Type::Micro)
+                                label(Tr("common.preview"), Type::Micro)
                                     .font_weight(STRONG)
                                     .text_color(|| theme().muted_foreground),
                             )
                             .child(mono(SharedString::from(rendered), Type::Micro).text_color(|| theme().foreground)),
                     ),
-                    None => Some(
-                        view().child(
-                            label("Enter a URI scheme (like vscodium) or a full template containing ://.", Type::Micro)
-                                .text_color(|| theme().destructive),
-                        ),
-                    ),
+                    None => Some(view().child(
+                        label(Tr("settings.general.editor.uri_error"), Type::Micro).text_color(|| theme().destructive),
+                    )),
                 }
             });
 
@@ -347,31 +379,37 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .rounded(|| corner(Corner::Medium))
                 .bg(|| theme().muted)
                 .child(
-                    view().gap_0p5().child(label("Custom local editor", Type::Step).font_weight(STRONG)).child(
-                        label("Pick an app to detect its URI scheme, or enter a custom SSH URI template.", Type::Micro)
-                            .text_color(|| theme().muted_foreground),
-                    ),
-                )
-                .child(view().gap_1().child(label("Application", Type::Micro).font_weight(STRONG)).child(
-                    view().flex_row().items_center().gap_2().child(name_input).child(
-                        row_button("Browse\u{2026}", false).on_press(browse_app).nav_focus_in_trap(
-                            2,
-                            20,
-                            false,
-                            move || {
-                                browse_app();
-                                true
-                            },
+                    view()
+                        .gap_0p5()
+                        .child(label(Tr("settings.general.editor.custom_title"), Type::Step).font_weight(STRONG))
+                        .child(
+                            label(Tr("settings.general.editor.custom_about"), Type::Micro)
+                                .text_color(|| theme().muted_foreground),
                         ),
-                    ),
-                ))
+                )
                 .child(
                     view()
                         .gap_1()
-                        .child(label("SSH URI template", Type::Micro).font_weight(STRONG))
+                        .child(label(Tr("settings.general.editor.application"), Type::Micro).font_weight(STRONG))
+                        .child(view().flex_row().items_center().gap_2().child(name_input).child(
+                            row_button(Tr("common.browse_ellipsis"), false).on_press(browse_app).nav_focus_in_trap(
+                                2,
+                                20,
+                                false,
+                                move || {
+                                    browse_app();
+                                    true
+                                },
+                            ),
+                        )),
+                )
+                .child(
+                    view()
+                        .gap_1()
+                        .child(label(Tr("settings.general.editor.ssh_uri_template"), Type::Micro).font_weight(STRONG))
                         .child(uri_input)
                         .child(
-                            label("Tokens: {host}, {path}, {line}. Or enter a URI scheme like vscodium.", Type::Micro)
+                            label(Tr("settings.general.editor.ssh_uri_hint"), Type::Micro)
                                 .text_color(|| theme().muted_foreground),
                         ),
                 )
@@ -383,17 +421,16 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .items_center()
                         .justify_end()
                         .gap_2()
-                        .child(row_button("Cancel", false).on_press(move || manual_open.set(false)).nav_focus_in_trap(
-                            2,
-                            25,
-                            false,
-                            move || {
-                                manual_open.set(false);
-                                true
-                            },
-                        ))
                         .child(
-                            button(Variant::Primary, Size::Sm, "Save")
+                            row_button(Tr("common.cancel"), false)
+                                .on_press(move || manual_open.set(false))
+                                .nav_focus_in_trap(2, 25, false, move || {
+                                    manual_open.set(false);
+                                    true
+                                }),
+                        )
+                        .child(
+                            button(Variant::Primary, Size::Sm, Tr("common.save"))
                                 .disabled(move || !save_valid())
                                 .on_press(save_custom)
                                 .nav_focus_in_trap_when(2, 26, false, save_valid, move || {
@@ -410,7 +447,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
         move || {
             let uri = move || {
                 let u = prefs.custom_editor_uri();
-                if u.trim().is_empty() { SharedString::from("No SSH URI configured.") } else { SharedString::from(u) }
+                if u.trim().is_empty() { tr("settings.general.editor.no_uri") } else { SharedString::from(u) }
             };
             view()
                 .pb_2p5()
@@ -424,7 +461,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .number_of_lines(1)
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(row_button("Edit\u{2026}", false).on_press(open_manual).nav_focus_in_trap(
+                .child(row_button(Tr("common.edit_ellipsis"), false).on_press(open_manual).nav_focus_in_trap(
                     2,
                     20,
                     false,
@@ -436,18 +473,19 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
         },
     );
 
-    let where_ssh = if own.is_some() { "Devices" } else { "Computers" };
-    let about = SharedString::from(format!(
-        "Files on paired computers open over SSH if an SSH host is set in {where_ssh}, or as a local copy."
-    ));
+    let has_own = own.is_some();
+    let about = move || {
+        let where_ssh = if has_own { tr("settings.nav.devices") } else { tr("settings.nav.computers") };
+        tr_args("settings.general.editor.about", &[("section", &where_ssh)])
+    };
 
     view()
         .child(setting(
-            "Local editor",
+            Tr("settings.general.editor.title"),
             about,
             pick(
                 PickStyle::Standard,
-                || "Local editor".into(),
+                l("settings.general.editor.title"),
                 choices,
                 move || SharedString::from(prefs.remote_editor().key()),
                 || false,
@@ -457,6 +495,34 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
         ))
         .child(custom_summary)
         .child(manual_panel)
+}
+
+fn language_row(desk: Desk) -> impl IntoElement {
+    let prefs = desk.prefs();
+    let choices = move || {
+        AppLanguage::ALL
+            .into_iter()
+            .map(|lang| Pick { key: lang.key().into(), name: lang.picker_name(), about: lang.picker_about() })
+            .collect::<Vec<_>>()
+    };
+    let choose = move |key: &SharedString| {
+        if let Some(lang) = AppLanguage::from_key(key) {
+            prefs.set_language(lang);
+        }
+    };
+    setting(
+        Tr("settings.general.language.title"),
+        Tr("settings.general.language.about"),
+        pick(
+            PickStyle::Standard,
+            l("settings.general.language.title"),
+            choices,
+            move || SharedString::from(prefs.language().key()),
+            || false,
+            choose,
+        ),
+        false,
+    )
 }
 
 pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
@@ -473,13 +539,15 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         app_rows.push(el);
     };
 
+    push_row(language_row(desk).into_element());
+
     if has_tray {
-        let row_name = if os() == Os::MacOs { "Show in menu bar" } else { "Show in system tray" };
+        let row_key = if os() == Os::MacOs { "settings.general.tray.macos" } else { "settings.general.tray.windows" };
         push_row(
             setting(
-                row_name,
-                "Session status, quota, and Keep awake.",
-                toggle(row_name, move || prefs.tray_icon(), move |shown| prefs.set_tray_icon(shown)),
+                Tr(row_key),
+                Tr("settings.general.tray.about"),
+                toggle(Tr(row_key), move || prefs.tray_icon(), move |shown| prefs.set_tray_icon(shown)),
                 false,
             )
             .into_element(),
@@ -489,9 +557,13 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
     if has_writing {
         push_row(
             setting(
-                "Check spelling and grammar",
-                "While you type a message.",
-                toggle("Check spelling and grammar", move || prefs.spell_check(), move |on| prefs.set_spell_check(on)),
+                Tr("settings.general.spelling.title"),
+                Tr("settings.general.spelling.about"),
+                toggle(
+                    Tr("settings.general.spelling.title"),
+                    move || prefs.spell_check(),
+                    move |on| prefs.set_spell_check(on),
+                ),
                 false,
             )
             .into_element(),
@@ -502,23 +574,25 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         push_row(local_editor_row(desk, own).into_element());
     }
 
-    let downloads = row_button("Show folder", false)
-        .on_press(|| drop(open_path(crate::host::downloads())))
-        .nav_focus_in_trap(2, 40, false, || {
-            drop(open_path(crate::host::downloads()));
-            true
-        });
-    push_row(
-        setting(
-            "Downloads",
-            SharedString::from(crate::host::downloads().to_string_lossy().into_owned()),
-            downloads,
-            false,
-        )
-        .into_element(),
-    );
+    if is_desktop() {
+        let downloads = row_button(Tr("common.show_folder"), false)
+            .on_press(|| drop(open_path(crate::host::downloads())))
+            .nav_focus_in_trap(2, 40, false, || {
+                drop(open_path(crate::host::downloads()));
+                true
+            });
+        push_row(
+            setting(
+                Tr("settings.general.downloads.title"),
+                SharedString::from(crate::host::downloads().to_string_lossy().into_owned()),
+                downloads,
+                false,
+            )
+            .into_element(),
+        );
+    }
 
-    view().child(this_computer_group(desk, own)).child(group_of("App", view().children(app_rows)))
+    view().child(this_computer_group(desk, own)).child(group_of(Tr("settings.general.app"), view().children(app_rows)))
 }
 
 pub(super) fn appearance(desk: Desk) -> impl IntoElement {
@@ -536,12 +610,12 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         });
     };
     let looks = vec![
-        ("system", Some(Icon::Contrast), "System"),
-        ("light", Some(Icon::Sun), "Light"),
-        ("dark", Some(Icon::Moon), "Dark"),
+        ("system", Some(Icon::Contrast), Tr("settings.appearance.theme.system")),
+        ("light", Some(Icon::Sun), Tr("settings.appearance.theme.light")),
+        ("dark", Some(Icon::Moon), Tr("settings.appearance.theme.dark")),
     ];
     let theme_row = setting(
-        "Light or dark",
+        Tr("settings.appearance.light_or_dark"),
         "",
         segmented("Theme", SegmentedStyle::Standard, looks, chosen, choose),
         crate::ui::compact(),
@@ -550,17 +624,21 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         move || accent_color().is_some(),
         move || {
             view().child(rule()).child(setting(
-                "Use system accent color",
-                "For focus rings, highlights, and links.",
-                toggle("Use system accent color", move || prefs.system_accent(), move |on| prefs.set_system_accent(on)),
+                Tr("settings.appearance.system_accent.title"),
+                Tr("settings.appearance.system_accent.about"),
+                toggle(
+                    Tr("settings.appearance.system_accent.title"),
+                    move || prefs.system_accent(),
+                    move |on| prefs.set_system_accent(on),
+                ),
                 false,
             ))
         },
     );
-    let sizes: Vec<(&'static str, Option<Icon>, &'static str)> =
-        TextSize::ALL.into_iter().map(|size| (size.key(), None, size.name())).collect();
+    let sizes: Vec<(&'static str, Option<Icon>, Tr)> =
+        TextSize::ALL.into_iter().map(|size| (size.key(), None, Tr(size.label_key()))).collect();
     let text_size_row = view().child(rule()).child(setting(
-        "Text size",
+        Tr("settings.appearance.text_size.title"),
         "",
         segmented(
             "Text size",
@@ -572,36 +650,44 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         crate::ui::compact() || crate::ui::grouped(),
     ));
     let icon_row = presence::can_change_icon().then(|| {
-        let icons = AppIcon::ALL.map(|icon| (icon.key(), icon.name(), presence::icon_svg(icon))).to_vec();
+        let icons = AppIcon::ALL.map(|icon| (icon.key(), Tr(icon.label_key()), presence::icon_svg(icon))).to_vec();
         let choose = move |key: &str| prefs.set_icon(AppIcon::from_key(key).unwrap_or_default());
         view().child(rule()).child(
             view()
                 .py_3()
                 .gap_2p5()
-                .child(label("App icon", Type::Body).font_weight(FontWeight::MEDIUM))
+                .child(label(Tr("settings.appearance.app_icon"), Type::Body).font_weight(FontWeight::MEDIUM))
                 .child(swatches("App icon", icons, move || prefs.icon().key(), choose)),
         )
     });
 
     let notif_row = setting(
-        "Show notifications",
-        "When a session finishes or needs you while Icebow is in the background.",
-        toggle("Show notifications", move || prefs.notifications(), move |on| prefs.set_notifications(on)),
+        Tr("settings.appearance.notifications.title"),
+        Tr("settings.appearance.notifications.about"),
+        toggle(
+            Tr("settings.appearance.notifications.title"),
+            move || prefs.notifications(),
+            move |on| prefs.set_notifications(on),
+        ),
         false,
     );
     let quota_row = quota_strip_hideable().then(|| {
         view().child(rule()).child(setting(
-            "Show quota strip",
-            "Agents\u{2019} remaining quota under the sessions list.",
-            toggle("Show quota strip", move || prefs.quota_strip(), move |shown| prefs.set_quota_strip(shown)),
+            Tr("settings.appearance.quota_strip.title"),
+            Tr("settings.appearance.quota_strip.about"),
+            toggle(
+                Tr("settings.appearance.quota_strip.title"),
+                move || prefs.quota_strip(),
+                move |shown| prefs.set_quota_strip(shown),
+            ),
             false,
         ))
     });
     let cursor_blink_row = view().child(rule()).child(setting(
-        "Blink terminal cursor",
-        "In Terminal and Rex panes.",
+        Tr("settings.appearance.cursor_blink.title"),
+        Tr("settings.appearance.cursor_blink.about"),
         toggle(
-            "Blink terminal cursor",
+            Tr("settings.appearance.cursor_blink.title"),
             move || prefs.terminal_cursor_blink(),
             move |on| prefs.set_terminal_cursor_blink(on),
         ),
@@ -609,10 +695,10 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     ));
     let cmd_key_row = (!is_desktop()).then(|| {
         view().child(rule()).child(setting(
-            "Command key in terminal bar",
-            "Show a \u{2318} modifier key in the mobile terminal toolbar.",
+            Tr("settings.appearance.cmd_key.title"),
+            Tr("settings.appearance.cmd_key.about"),
             toggle(
-                "Command key in terminal bar",
+                Tr("settings.appearance.cmd_key.title"),
                 move || prefs.terminal_cmd_key(),
                 move |on| prefs.set_terminal_cmd_key(on),
             ),
@@ -621,9 +707,12 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     });
 
     view()
-        .child(group_of("Theme", view().child(theme_row).child(accent_row).child(text_size_row).child(icon_row)))
         .child(group_of(
-            "Interface",
+            Tr("settings.appearance.theme.group"),
+            view().child(theme_row).child(accent_row).child(text_size_row).child(icon_row),
+        ))
+        .child(group_of(
+            Tr("settings.appearance.interface"),
             view().child(notif_row).child(quota_row).child(cursor_blink_row).child(cmd_key_row),
         ))
 }

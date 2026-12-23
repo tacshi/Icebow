@@ -1,0 +1,603 @@
+//! Internationalization (i18n) for Icebow: bundled locale catalogs, locale selection,
+//! reactive translation helpers, and fallback resolution across platforms.
+
+use std::{
+    collections::HashMap,
+    fmt::Display,
+    rc::Rc,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
+};
+
+use nsh_core::{
+    element::{IntoReactive, Reactive},
+    i18n::Translations,
+    platform::Locale,
+    prelude::*,
+};
+
+const EN_JSON: &str = include_str!("../../locales/en.json");
+const ZH_HANS_JSON: &str = include_str!("../../locales/zh-Hans.json");
+const ZH_HANT_JSON: &str = include_str!("../../locales/zh-Hant.json");
+const JA_JSON: &str = include_str!("../../locales/ja.json");
+const KO_JSON: &str = include_str!("../../locales/ko.json");
+const FR_JSON: &str = include_str!("../../locales/fr.json");
+const ES_JSON: &str = include_str!("../../locales/es.json");
+
+/// Supported display language preference; `System` follows the OS language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub(crate) enum AppLanguage {
+    #[default]
+    System = 0,
+    En = 1,
+    ZhHans = 2,
+    ZhHant = 3,
+    Ja = 4,
+    Ko = 5,
+    Fr = 6,
+    Es = 7,
+}
+
+impl AppLanguage {
+    pub(crate) const ALL: [AppLanguage; 8] = [
+        AppLanguage::System,
+        AppLanguage::En,
+        AppLanguage::ZhHans,
+        AppLanguage::ZhHant,
+        AppLanguage::Ja,
+        AppLanguage::Ko,
+        AppLanguage::Fr,
+        AppLanguage::Es,
+    ];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            AppLanguage::System => "system",
+            AppLanguage::En => "en",
+            AppLanguage::ZhHans => "zh-Hans",
+            AppLanguage::ZhHant => "zh-Hant",
+            AppLanguage::Ja => "ja",
+            AppLanguage::Ko => "ko",
+            AppLanguage::Fr => "fr",
+            AppLanguage::Es => "es",
+        }
+    }
+
+    pub(crate) fn from_key(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().replace('_', "-").to_ascii_lowercase();
+        match normalized.as_str() {
+            "system" | "auto" => Some(AppLanguage::System),
+            "en" | "en-us" | "en-gb" => Some(AppLanguage::En),
+            "zh-hans" | "zh-hans-cn" | "zh-hans-sg" | "zh-cn" | "zh-sg" | "zh" => Some(AppLanguage::ZhHans),
+            "zh-hant" | "zh-hant-tw" | "zh-hant-hk" | "zh-hant-mo" | "zh-tw" | "zh-hk" | "zh-mo" => {
+                Some(AppLanguage::ZhHant)
+            }
+            "ja" | "ja-jp" => Some(AppLanguage::Ja),
+            "ko" | "ko-kr" => Some(AppLanguage::Ko),
+            "fr" | "fr-fr" | "fr-ca" => Some(AppLanguage::Fr),
+            "es" | "es-es" | "es-419" | "es-mx" => Some(AppLanguage::Es),
+            _ => None,
+        }
+    }
+
+    /// BCP 47 locale passed to `nsh_core::i18n::set_locale`; `None` follows the OS.
+    pub(crate) fn locale(self) -> Option<Locale> {
+        match self {
+            AppLanguage::System => None,
+            _ => Locale::parse(self.key()),
+        }
+    }
+
+    /// Language name shown in the language picker: native name for explicit languages so users can
+    /// always recognize their own language regardless of the current UI locale.
+    pub(crate) fn picker_name(self) -> SharedString {
+        match self {
+            AppLanguage::System => tr("language.system"),
+            AppLanguage::En => SharedString::from("English"),
+            AppLanguage::ZhHans => SharedString::from("简体中文"),
+            AppLanguage::ZhHant => SharedString::from("繁體中文"),
+            AppLanguage::Ja => SharedString::from("日本語"),
+            AppLanguage::Ko => SharedString::from("한국어"),
+            AppLanguage::Fr => SharedString::from("Français"),
+            AppLanguage::Es => SharedString::from("Español"),
+        }
+    }
+
+    /// Secondary description for the language picker; omitted when it would repeat the native name.
+    pub(crate) fn picker_about(self) -> SharedString {
+        if self == AppLanguage::System {
+            return tr("language.system_about");
+        }
+        let localized = match self {
+            AppLanguage::System => return SharedString::default(),
+            AppLanguage::En => tr("language.en"),
+            AppLanguage::ZhHans => tr("language.zh_hans"),
+            AppLanguage::ZhHant => tr("language.zh_hant"),
+            AppLanguage::Ja => tr("language.ja"),
+            AppLanguage::Ko => tr("language.ko"),
+            AppLanguage::Fr => tr("language.fr"),
+            AppLanguage::Es => tr("language.es"),
+        };
+        if localized.as_str() == self.picker_name().as_str() { SharedString::default() } else { localized }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => AppLanguage::En,
+            2 => AppLanguage::ZhHans,
+            3 => AppLanguage::ZhHant,
+            4 => AppLanguage::Ja,
+            5 => AppLanguage::Ko,
+            6 => AppLanguage::Fr,
+            7 => AppLanguage::Es,
+            _ => AppLanguage::System,
+        }
+    }
+}
+
+static ACTIVE_LANGUAGE: AtomicU8 = AtomicU8::new(AppLanguage::System as u8);
+
+fn flatten_json_object(prefix: &str, value: &serde_json::Value, out: &mut HashMap<String, String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+                flatten_json_object(&key, v, out);
+            }
+        }
+        serde_json::Value::String(text) if !prefix.is_empty() => {
+            out.insert(prefix.to_owned(), text.clone());
+        }
+        _ => {}
+    }
+}
+
+fn parse_catalog(json: &str) -> HashMap<String, String> {
+    let value: serde_json::Value = serde_json::from_str(json).expect("bundled locale catalog must be valid JSON");
+    let mut flat = HashMap::new();
+    flatten_json_object("", &value, &mut flat);
+    flat
+}
+
+fn bundled_map() -> HashMap<String, HashMap<String, String>> {
+    let en = parse_catalog(EN_JSON);
+    let zh_hans = parse_catalog(ZH_HANS_JSON);
+    let zh_hant = parse_catalog(ZH_HANT_JSON);
+    let ja = parse_catalog(JA_JSON);
+    let ko = parse_catalog(KO_JSON);
+    let fr = parse_catalog(FR_JSON);
+    let es = parse_catalog(ES_JSON);
+
+    let mut map = HashMap::with_capacity(11);
+    map.insert("en".to_owned(), en);
+    map.insert("zh-Hans".to_owned(), zh_hans.clone());
+    // Region-only Simplified Chinese tags (zh-CN, zh-SG, zh) fall back to `zh`.
+    map.insert("zh".to_owned(), zh_hans);
+    map.insert("zh-Hant".to_owned(), zh_hant.clone());
+    // Region-only Traditional Chinese tags (Windows/Linux/Android) resolve to Traditional instead of `zh`.
+    map.insert("zh-TW".to_owned(), zh_hant.clone());
+    map.insert("zh-HK".to_owned(), zh_hant.clone());
+    map.insert("zh-MO".to_owned(), zh_hant);
+    map.insert("ja".to_owned(), ja);
+    map.insert("ko".to_owned(), ko);
+    map.insert("fr".to_owned(), fr);
+    map.insert("es".to_owned(), es);
+    map
+}
+
+fn bundled() -> &'static Translations {
+    static BUNDLED: OnceLock<Translations> = OnceLock::new();
+    BUNDLED.get_or_init(|| Translations::from_map(bundled_map()))
+}
+
+/// Icebow's bundled translations for `Root::translations(...)`.
+pub fn translations() -> Translations {
+    bundled().clone()
+}
+
+/// Ensures Icebow's translations are registered in the active NSH surface even when launched
+/// without `Root::translations(...)` (for example in headless tests or packaged shells).
+pub(crate) fn ensure_registered() {
+    if try_global::<Translations>().is_some() && available_locales().is_empty() {
+        add_translations(bundled_map());
+    }
+}
+
+/// Applies the chosen language preference to the active NSH surface and non-reactive fallback.
+pub(crate) fn apply_language(language: AppLanguage) {
+    ACTIVE_LANGUAGE.store(language as u8, Ordering::Relaxed);
+    if try_global::<Translations>().is_some() {
+        set_locale(language.locale());
+    }
+}
+
+fn active_non_reactive_locale() -> &'static str {
+    match AppLanguage::from_u8(ACTIVE_LANGUAGE.load(Ordering::Relaxed)) {
+        AppLanguage::System => "en",
+        explicit => explicit.key(),
+    }
+}
+
+/// Active BCP 47 locale tag currently resolved for UI text.
+pub(crate) fn active_locale_tag() -> String {
+    if let Some(global_translations) = try_global::<Translations>() {
+        let current = global_translations.get();
+        let dict = if current.locales().is_empty() { bundled() } else { &current };
+        let env_locale = locale();
+        let langs = locale_settings().languages;
+        return dict.pick(langs.iter()).unwrap_or(env_locale).as_str().to_owned();
+    }
+    active_non_reactive_locale().to_owned()
+}
+
+fn translate_internal(key: &str, args: &[(&str, String)]) -> String {
+    if let Some(global_translations) = try_global::<Translations>() {
+        let current = global_translations.get();
+        let dict = if current.locales().is_empty() { bundled() } else { &current };
+        let env_locale = locale();
+        let langs = locale_settings().languages;
+        let shown = dict.pick(langs.iter()).unwrap_or(env_locale);
+        return dict.translate(shown.as_str(), key, args);
+    }
+    bundled().translate(active_non_reactive_locale(), key, args)
+}
+
+/// Translates `key` in the active locale. Reading this inside a reactive binding subscribes to
+/// locale and translation updates.
+pub(crate) fn tr(key: &str) -> SharedString {
+    SharedString::from(translate_internal(key, &[]))
+}
+
+/// Translates `key` in the active locale, returning an owned `String`.
+pub(crate) fn tr_string(key: &str) -> String {
+    translate_internal(key, &[])
+}
+
+/// Translates `key` with `%{name}` placeholder replacements.
+pub(crate) fn tr_args(key: &str, args: &[(&str, &dyn Display)]) -> SharedString {
+    let owned: Vec<(&str, String)> = args.iter().map(|(k, v)| (*k, v.to_string())).collect();
+    SharedString::from(translate_internal(key, &owned))
+}
+
+/// Translates `key` with `%{name}` placeholder replacements, returning an owned `String`.
+#[allow(dead_code)]
+pub(crate) fn tr_args_string(key: &str, args: &[(&str, &dyn Display)]) -> String {
+    let owned: Vec<(&str, String)> = args.iter().map(|(k, v)| (*k, v.to_string())).collect();
+    translate_internal(key, &owned)
+}
+
+/// Translates a counted phrase using `one_key` when `count == 1` and `other_key` otherwise,
+/// passing `count` as `%{count}`.
+#[allow(dead_code)]
+pub(crate) fn tr_count(one_key: &str, other_key: &str, count: usize) -> SharedString {
+    let key = if count == 1 { one_key } else { other_key };
+    tr_args(key, &[("count", &count)])
+}
+
+/// Translates a platform device noun returned by `crate::host::this_device()`.
+pub(crate) fn tr_device(device: &str) -> SharedString {
+    match device {
+        "phone" => tr("device.phone"),
+        "tablet" => tr("device.tablet"),
+        "computer" => tr("device.computer"),
+        other => SharedString::from(other.to_owned()),
+    }
+}
+
+/// Translates `key_or_literal` if it exists in the translation catalog, otherwise returns it
+/// unchanged. Useful for shared UI descriptors that accept either a translation key or a literal.
+pub(crate) fn tr_or_literal(key_or_literal: &str) -> SharedString {
+    if let Some(global_translations) = try_global::<Translations>() {
+        let current = global_translations.get();
+        let dict = if current.locales().is_empty() { bundled() } else { &current };
+        let env_locale = locale();
+        let langs = locale_settings().languages;
+        let shown = dict.pick(langs.iter()).unwrap_or(env_locale);
+        if let Some(found) = dict.lookup(shown.as_str(), key_or_literal) {
+            return SharedString::from(found.into_owned());
+        }
+        return SharedString::from(key_or_literal.to_owned());
+    }
+    if let Some(found) = bundled().lookup(active_non_reactive_locale(), key_or_literal) {
+        SharedString::from(found.into_owned())
+    } else {
+        SharedString::from(key_or_literal.to_owned())
+    }
+}
+
+/// Reactive translation key that implements [`IntoReactive<SharedString>`] and
+/// [`IntoReactive<String>`] so components can pass `Tr("some.key")` directly without closures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tr(pub &'static str);
+
+impl Tr {
+    #[allow(dead_code)]
+    pub(crate) fn get(self) -> SharedString {
+        tr(self.0)
+    }
+}
+
+impl IntoReactive<SharedString> for Tr {
+    fn into_reactive(self) -> Reactive<SharedString> {
+        let key = self.0;
+        Reactive::Bound(Rc::new(move || tr(key)))
+    }
+}
+
+impl IntoReactive<String> for Tr {
+    fn into_reactive(self) -> Reactive<String> {
+        let key = self.0;
+        Reactive::Bound(Rc::new(move || tr_string(key)))
+    }
+}
+
+/// Reactive `SharedString` closure for `label`, `button`, `setting`, `group_of`, `PageBar`, etc.
+pub(crate) fn l(key: &'static str) -> impl Fn() -> SharedString + Copy + 'static {
+    move || tr(key)
+}
+
+/// Reactive `String` closure for inputs' `placeholder(...)` and similar `String` properties.
+#[allow(dead_code)]
+pub(crate) fn ls(key: &'static str) -> impl Fn() -> String + Copy + 'static {
+    move || tr_string(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn extract_placeholders(text: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("%{") {
+            let after = &rest[start + 2..];
+            if let Some(end) = after.find('}') {
+                out.insert(after[..end].to_owned());
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn all_locale_catalogs_have_complete_key_and_placeholder_parity_with_english() {
+        let en = parse_catalog(EN_JSON);
+        assert!(!en.is_empty(), "English catalog must not be empty");
+        let en_keys: BTreeSet<&String> = en.keys().collect();
+
+        let others = [
+            ("zh-Hans", ZH_HANS_JSON),
+            ("zh-Hant", ZH_HANT_JSON),
+            ("ja", JA_JSON),
+            ("ko", KO_JSON),
+            ("fr", FR_JSON),
+            ("es", ES_JSON),
+        ];
+
+        for (tag, raw) in others {
+            let catalog = parse_catalog(raw);
+            let keys: BTreeSet<&String> = catalog.keys().collect();
+            let missing: Vec<_> = en_keys.difference(&keys).copied().collect();
+            let extra: Vec<_> = keys.difference(&en_keys).copied().collect();
+            assert!(missing.is_empty(), "{tag} is missing keys: {missing:?}");
+            assert!(extra.is_empty(), "{tag} has unknown extra keys: {extra:?}");
+            for (k, en_val) in &en {
+                let loc_val = &catalog[k];
+                assert!(!loc_val.trim().is_empty(), "{tag}.{k} must not be empty");
+                assert_eq!(
+                    extract_placeholders(en_val),
+                    extract_placeholders(loc_val),
+                    "placeholder mismatch for {tag}.{k}: en={en_val:?} vs {tag}={loc_val:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn regional_and_script_tags_resolve_to_expected_translations() {
+        let dict = translations();
+        assert_eq!(dict.translate("en-US", "language.system", &[]), "System");
+        assert_eq!(dict.translate("zh-Hans-CN", "language.system", &[]), "跟随系统");
+        assert_eq!(dict.translate("zh-CN", "language.system", &[]), "跟随系统");
+        assert_eq!(dict.translate("zh-SG", "language.system", &[]), "跟随系统");
+        assert_eq!(dict.translate("zh", "language.system", &[]), "跟随系统");
+        assert_eq!(dict.translate("zh-Hant-TW", "language.system", &[]), "跟隨系統");
+        assert_eq!(dict.translate("zh-TW", "language.system", &[]), "跟隨系統");
+        assert_eq!(dict.translate("zh-HK", "language.system", &[]), "跟隨系統");
+        assert_eq!(dict.translate("zh-MO", "language.system", &[]), "跟隨系統");
+        assert_eq!(dict.translate("ja-JP", "language.system", &[]), "システム");
+        assert_eq!(dict.translate("ko-KR", "language.system", &[]), "시스템");
+        assert_eq!(dict.translate("fr-CA", "language.system", &[]), "Système");
+        assert_eq!(dict.translate("es-419", "language.system", &[]), "Sistema");
+        assert_eq!(dict.translate("de-DE", "language.system", &[]), "System");
+    }
+
+    #[test]
+    fn app_language_round_trips_and_accepts_aliases() {
+        for lang in AppLanguage::ALL {
+            assert_eq!(AppLanguage::from_key(lang.key()), Some(lang));
+        }
+        assert_eq!(AppLanguage::from_key("zh_CN"), Some(AppLanguage::ZhHans));
+        assert_eq!(AppLanguage::from_key("zh-TW"), Some(AppLanguage::ZhHant));
+        assert_eq!(AppLanguage::from_key("ja_JP"), Some(AppLanguage::Ja));
+        assert_eq!(AppLanguage::from_key("ko_KR"), Some(AppLanguage::Ko));
+        assert_eq!(AppLanguage::from_key("fr-FR"), Some(AppLanguage::Fr));
+        assert_eq!(AppLanguage::from_key("es-MX"), Some(AppLanguage::Es));
+        assert_eq!(AppLanguage::from_key("unknown"), None);
+    }
+
+    #[test]
+    fn switching_language_updates_settings_controls_live_across_all_locales() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::{Pick, PickStyle, SegmentedStyle, Type, label, pick, segmented, setting};
+
+        #[component]
+        fn LanguageBench() -> impl IntoElement {
+            let body = || {
+                let lang = signal(AppLanguage::En);
+                let theme_mode = signal("system");
+                let choices = move || {
+                    AppLanguage::ALL
+                        .into_iter()
+                        .map(|l| Pick { key: l.key().into(), name: l.picker_name(), about: l.picker_about() })
+                        .collect::<Vec<_>>()
+                };
+                let choose = move |key: &SharedString| {
+                    if let Some(next) = AppLanguage::from_key(key) {
+                        lang.set(next);
+                        set_locale(next.locale());
+                    }
+                };
+                let looks = vec![
+                    ("system", None, Tr("settings.appearance.theme.system")),
+                    ("light", None, Tr("settings.appearance.theme.light")),
+                    ("dark", None, Tr("settings.appearance.theme.dark")),
+                ];
+                view()
+                    .flex_1()
+                    .p_4()
+                    .gap_3()
+                    .child(label(Tr("settings.title"), Type::Head))
+                    .child(setting(
+                        Tr("settings.general.language.title"),
+                        Tr("settings.general.language.about"),
+                        pick(
+                            PickStyle::Standard,
+                            l("settings.general.language.title"),
+                            choices,
+                            move || SharedString::from(lang.get().key()),
+                            || false,
+                            choose,
+                        ),
+                        false,
+                    ))
+                    .child(segmented(
+                        "Theme",
+                        SegmentedStyle::Standard,
+                        looks,
+                        move || theme_mode.get(),
+                        move |m| theme_mode.set(m),
+                    ))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<LanguageBench>().translations(translations()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(800.0), Points(640.0));
+        let mut app = Headless::start(config).expect("start headless i18n bench");
+
+        app.wait_for("Settings").expect("initial English title");
+        app.wait_for("Language").expect("initial English language row");
+        app.wait_for("Light").expect("initial English segmented control");
+
+        let cases = [
+            ("Language: English", "简体中文", "设置", "浅色"),
+            ("语言: 简体中文", "繁體中文", "設定", "淺色"),
+            ("語言: 繁體中文", "日本語", "設定", "ライト"),
+            ("言語: 日本語", "한국어", "설정", "라이트"),
+            ("언어: 한국어", "Français", "Réglages", "Clair"),
+            ("Langue: Français", "Español", "Ajustes", "Claro"),
+        ];
+
+        for (trigger_label, option_label, expected_title, expected_light) in cases {
+            app.press(&format!("label:{trigger_label} >> nth=0"))
+                .unwrap_or_else(|e| panic!("open picker {trigger_label}: {e}"));
+            app.wait_for(option_label).unwrap_or_else(|e| panic!("option {option_label}: {e}"));
+            app.press(&format!("{option_label} >> nth=0")).unwrap_or_else(|e| panic!("pick {option_label}: {e}"));
+            app.wait_for(expected_title).unwrap_or_else(|e| panic!("title {expected_title}: {e}"));
+            app.wait_for(expected_light).unwrap_or_else(|e| panic!("segment {expected_light}: {e}"));
+        }
+    }
+
+    #[test]
+    fn device_nouns_and_host_sentences_translate_cleanly_in_every_locale() {
+        let dict = bundled();
+        for lang in AppLanguage::ALL.iter().copied().filter(|l| *l != AppLanguage::System) {
+            let tag = lang.key();
+            let phone = dict.translate(tag, "device.phone", &[]);
+            let tablet = dict.translate(tag, "device.tablet", &[]);
+            let computer = dict.translate(tag, "device.computer", &[]);
+            assert!(!phone.is_empty(), "{tag}: device.phone empty");
+            assert!(!tablet.is_empty(), "{tag}: device.tablet empty");
+            assert!(!computer.is_empty(), "{tag}: device.computer empty");
+            if lang != AppLanguage::En {
+                assert_ne!(phone, "phone", "{tag}: device.phone left in English");
+                assert_ne!(computer, "computer", "{tag}: device.computer left in English");
+            }
+
+            let hint = dict.translate(tag, "settings.paired.add_help_scan", &[("device", phone.clone())]);
+            if lang == AppLanguage::ZhHans {
+                assert!(!hint.contains("phone"), "zh-Hans paired hint leaked English device noun: {hint}");
+            }
+
+            let this_host = dict.translate(tag, "common.this_computer", &[]);
+            let enable = dict.translate(tag, "settings.agents.enable_on_host", &[("host", this_host.clone())]);
+            let route = dict.translate(tag, "settings.agents.route_auto_host", &[("host", this_host)]);
+            if lang != AppLanguage::En {
+                assert!(!enable.contains("Enable on "), "{tag}: half-translated enable_on_host: {enable}");
+                assert!(!route.contains("Automatic routing on "), "{tag}: half-translated route_auto_host: {route}");
+            }
+        }
+    }
+
+    #[test]
+    fn fold_accessibility_label_and_tray_labels_follow_active_locale() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::presence::TrayLabels;
+
+        #[component]
+        fn FoldTrayBench() -> impl IntoElement {
+            let body = || {
+                view()
+                    .flex_1()
+                    .p_4()
+                    .gap_2()
+                    .child(crate::ui::fold("sessions.group.settled", || 2, || true, || {}, view()))
+                    .child(text(move || {
+                        SharedString::from(TrayLabels::current(icebow_proto::KeepAwake::WhileBusy).open_icebow)
+                    }))
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label("switch-zh")
+                            .on_press(|| set_locale(AppLanguage::ZhHans.locale()))
+                            .child(text("switch-zh")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label("switch-ja")
+                            .on_press(|| set_locale(AppLanguage::Ja.locale()))
+                            .child(text("switch-ja")),
+                    )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FoldTrayBench>().translations(translations()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(640.0), Points(480.0));
+        let mut app = Headless::start(config).expect("start headless fold/tray i18n bench");
+
+        app.wait_for("label:Settled: 2, shown").expect("English fold accessibility label");
+        app.wait_for("Open Icebow").expect("English tray label");
+
+        app.press("label:switch-zh >> nth=0").expect("switch to zh-Hans");
+        app.wait_for("label:已完结: 2, shown").expect("zh-Hans fold accessibility label");
+        app.wait_for("打开 Icebow").expect("zh-Hans tray label");
+
+        app.press("label:switch-ja >> nth=0").expect("switch to ja");
+        app.wait_for("label:処理済み: 2, shown").expect("ja fold accessibility label");
+        app.wait_for("Icebow を開く").expect("ja tray label");
+    }
+}

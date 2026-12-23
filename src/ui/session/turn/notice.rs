@@ -9,6 +9,7 @@ use super::{
     words,
 };
 use crate::{
+    i18n::{tr, tr_args, tr_string},
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     timeline::{RoleCard, SpawnedCard},
     ui::{
@@ -46,10 +47,10 @@ pub(super) enum CardAction {
 }
 
 impl CardAction {
-    pub(super) fn label(self) -> &'static str {
+    pub(super) fn label(self) -> SharedString {
         match self {
-            CardAction::Open => "Open",
-            CardAction::Viewing => "Viewing",
+            CardAction::Open => tr("common.open"),
+            CardAction::Viewing => tr("sessions.turn.notice.viewing"),
         }
     }
 }
@@ -85,7 +86,7 @@ impl AutomatedNotice {
             prompt: SharedString::default(),
             tone,
             icon: Icon::Eye,
-            tag: SharedString::from("Auto-woke"),
+            tag: tr("sessions.turn.notice.auto_woke"),
             action: None,
         }
     }
@@ -140,22 +141,23 @@ pub(super) fn role_notice(
         (!card.agent.is_empty() && !card.agent.eq_ignore_ascii_case(&card.handle)).then(|| card.agent.clone());
     let icon = if card.agent.is_empty() { Icon::At } else { Icon::of_agent(&card.agent) };
     if card.sending {
+        let ro = tr_string("sessions.turn.notice.read_only");
         let tag = match (card.read_only, computer) {
-            (true, Some(comp)) => SharedString::from(format!("Read-only \u{00b7} {comp}")),
-            (true, None) => SharedString::from("Read-only"),
+            (true, Some(comp)) => SharedString::from(format!("{ro} \u{00b7} {comp}")),
+            (true, None) => SharedString::from(ro),
             (false, Some(comp)) => SharedString::from(comp.to_owned()),
             (false, None) => SharedString::from(""),
         };
         let summary = match (computer, slow_sending) {
-            (Some(comp), false) => SharedString::from(format!("Packing context \u{00b7} {comp}\u{2026}")),
-            (Some(comp), true) => SharedString::from(format!("Still reaching {comp}\u{2026}")),
-            (None, false) => SharedString::from("Sending\u{2026}"),
-            (None, true) => SharedString::from("Still sending\u{2026}"),
+            (Some(comp), false) => tr_args("sessions.turn.notice.packing_context", &[("computer", &comp)]),
+            (Some(comp), true) => tr_args("sessions.turn.notice.still_reaching", &[("computer", &comp)]),
+            (None, false) => tr("sessions.turn.notice.sending_ellipsis"),
+            (None, true) => tr("sessions.turn.notice.still_sending"),
         };
         return AutomatedNotice {
             source: SharedString::from(format!("@{}", card.handle)),
             subject,
-            badge: Some(SharedString::from("Sending")),
+            badge: Some(tr("sessions.turn.notice.sending")),
             summary,
             prompt: card.asked.clone(),
             icon,
@@ -166,27 +168,28 @@ pub(super) fn role_notice(
     }
     let remote_offline = card.host.is_some() && !reachable;
     let (badge, tone) = if remote_offline {
-        (Some("Offline"), Tone::Quiet)
+        (Some(tr("common.offline")), Tone::Quiet)
     } else {
         match status.map(|status| status.state) {
-            Some(SessionState::Running) => (Some("Working"), Tone::Live),
-            Some(SessionState::Waiting) => (Some("Needs you"), Tone::Attention),
-            Some(SessionState::Stopped) => (Some("Stopped"), Tone::Destructive),
+            Some(SessionState::Running) => (Some(tr("sessions.turn.work.working")), Tone::Live),
+            Some(SessionState::Waiting) => (Some(tr("sessions.turn.notice.needs_you")), Tone::Attention),
+            Some(SessionState::Stopped) => (Some(tr("tray.status.stopped")), Tone::Destructive),
             _ => (None, Tone::Quiet),
         }
     };
     let says = if remote_offline {
-        Some(SharedString::from(match computer {
-            Some(comp) => format!("{comp} is offline"),
-            None => "Computer is offline".to_owned(),
-        }))
+        Some(match computer {
+            Some(comp) => tr_args("sessions.turn.notice.computer_offline_named", &[("computer", &comp)]),
+            None => tr("sessions.turn.notice.computer_offline"),
+        })
     } else {
         status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty())
     };
     let read_only = status.is_none_or(|status| status.read_only);
+    let ro = tr_string("sessions.turn.notice.read_only");
     let tag = match (read_only, computer) {
-        (true, Some(comp)) => SharedString::from(format!("Read-only \u{00b7} {comp}")),
-        (true, None) => SharedString::from("Read-only"),
+        (true, Some(comp)) => SharedString::from(format!("{ro} \u{00b7} {comp}")),
+        (true, None) => SharedString::from(ro),
         (false, Some(comp)) => SharedString::from(comp.to_owned()),
         (false, None) => SharedString::from(""),
     };
@@ -198,7 +201,7 @@ pub(super) fn role_notice(
     AutomatedNotice {
         source: SharedString::from(format!("@{}", card.handle)),
         subject,
-        badge: badge.map(SharedString::from),
+        badge,
         summary: says.unwrap_or_else(|| fallback_summary(&card.asked).into()),
         prompt: card.asked.clone(),
         icon,
@@ -212,10 +215,10 @@ pub(super) fn role_notice(
 /// provider/model metadata, status badge, optional swap attribution, and one-tap Open.
 pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>) -> AutomatedNotice {
     let (badge, tone) = match status.map(|status| status.state) {
-        Some(SessionState::Running) => (Some("Working"), Tone::Live),
-        Some(SessionState::Waiting) => (Some("Needs you"), Tone::Attention),
-        Some(SessionState::Stopped) => (Some("Stopped"), Tone::Destructive),
-        Some(SessionState::Done) => (Some("Done"), Tone::Quiet),
+        Some(SessionState::Running) => (Some(tr("sessions.turn.work.working")), Tone::Live),
+        Some(SessionState::Waiting) => (Some(tr("sessions.turn.notice.needs_you")), Tone::Attention),
+        Some(SessionState::Stopped) => (Some(tr("tray.status.stopped")), Tone::Destructive),
+        Some(SessionState::Done) => (Some(tr("common.done")), Tone::Quiet),
         None => (None, Tone::Quiet),
     };
     let source = if card.here || card.computer.is_empty() {
@@ -235,7 +238,7 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
     }
     let subject = (!spec.is_empty()).then(|| SharedString::from(spec.join(" \u{00b7} ")));
     let tag = if !card.swapped_from.is_empty() {
-        SharedString::from(format!("Swapped from {}", card.swapped_from))
+        tr_args("sessions.asks.errand.swapped_from", &[("orig", &card.swapped_from)])
     } else {
         SharedString::default()
     };
@@ -249,7 +252,7 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
     AutomatedNotice {
         source,
         subject,
-        badge: badge.map(SharedString::from),
+        badge,
         summary: says.unwrap_or_else(|| fallback_summary(&card.asked).into()),
         prompt: card.asked.clone(),
         icon,
@@ -560,9 +563,9 @@ fn card_action_button(
                 true
             })
             .child(lead)
-            .child(label(move || SharedString::from(action().label()), Type::Meta).number_of_lines(1).style_with(
-                move |s| s.font_weight(if action() == CardAction::Open { FontWeight::MEDIUM } else { STRONG }),
-            ))
+            .child(label(move || action().label(), Type::Meta).number_of_lines(1).style_with(move |s| {
+                s.font_weight(if action() == CardAction::Open { FontWeight::MEDIUM } else { STRONG })
+            }))
             .child(trail)
             .child(action_badge(ActionId::CardPrimary, false, active));
     bindable(ActionId::CardPrimary, btn)
@@ -754,11 +757,11 @@ pub(super) fn automated_card_with(
             .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
-                Some(SharedString::from(if open.get() {
-                    "Hide prompt sent to the agent"
+                Some(if open.get() {
+                    tr("sessions.turn.notice.hide_prompt_a11y")
                 } else {
-                    "Show prompt sent to the agent"
-                }))
+                    tr("sessions.turn.notice.show_prompt_a11y")
+                })
             })
             .on_press(move || open.update(|v| *v = !*v))
             .nav_focus_in_scope(10, 25, false, move || {
@@ -766,7 +769,12 @@ pub(super) fn automated_card_with(
                 true
             })
             .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
-            .child(label(move || SharedString::from(if open.get() { "Hide prompt" } else { "Prompt" }), Type::Micro))
+            .child(label(
+                move || {
+                    if open.get() { tr("sessions.turn.notice.hide_prompt") } else { tr("sessions.turn.notice.prompt") }
+                },
+                Type::Micro,
+            ))
             .child(action_badge(ActionId::CardInspect, false, active)),
     );
 

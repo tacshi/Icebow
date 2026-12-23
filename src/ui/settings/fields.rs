@@ -8,11 +8,14 @@ use super::rows::note;
 use super::rows::row_button;
 #[cfg(test)]
 use crate::ui::tokens::Ink;
-use crate::ui::{
-    button::{NavFocusable, Size, Variant, button},
-    motion,
-    text::{Type, label},
-    tokens::{self, Corner},
+use crate::{
+    i18n::Tr,
+    ui::{
+        button::{NavFocusable, Size, Variant, button},
+        motion,
+        text::{Type, label},
+        tokens::{self, Corner},
+    },
 };
 
 /// What the person types in place of words kept elsewhere, until they keep it or let it go.
@@ -86,8 +89,12 @@ fn styled_input(placeholder: impl IntoReactive<String>, field_label: SharedStrin
 }
 
 /// Reusable Settings text/secret input styled with Icebow's `ui` layer tokens and mobile hit-slop.
-pub fn settings_input(placeholder: impl IntoReactive<String>, field_label: &'static str, masked: bool) -> Input {
-    let mut field = styled_input(placeholder, SharedString::from(field_label)).min_w(px(160.0));
+pub fn settings_input(
+    placeholder: impl IntoReactive<String>,
+    field_label: impl Into<SharedString>,
+    masked: bool,
+) -> Input {
+    let mut field = styled_input(placeholder, field_label.into()).min_w(px(160.0));
     if masked {
         field = field.masked(true).auto_fill(AutoFill::Password);
     }
@@ -97,7 +104,7 @@ pub fn settings_input(placeholder: impl IntoReactive<String>, field_label: &'sta
 pub fn kept_field(
     name: impl Into<SharedString>,
     kept: impl Fn() -> SharedString + Copy + 'static,
-    invites: &'static str,
+    invites: impl IntoReactive<String>,
     plain: bool,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
@@ -107,7 +114,7 @@ pub fn kept_field(
         .on_change(move |text: &str| typing.type_in(text))
         .on_submit(move |_: &str| typing.keep());
     let field = if plain { field.auto_capitalize(AutoCapitalize::None).auto_correct(false) } else { field };
-    let save = button(Variant::Default, Size::Md, "Save")
+    let save = button(Variant::Default, Size::Md, Tr("common.save"))
         .disabled(move || !typing.differs())
         .on_press(move || typing.keep())
         .nav_focus_in_scope_when(
@@ -128,7 +135,7 @@ pub fn kept_field(
 pub fn quiet_kept_field(
     name: impl Into<SharedString>,
     kept: impl Fn() -> SharedString + Copy + 'static,
-    invites: &'static str,
+    invites: impl IntoReactive<String>,
     plain: bool,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
@@ -141,16 +148,18 @@ pub fn quiet_kept_field(
     let save = when(
         move || typing.differs(),
         move || {
-            button(Variant::Primary, Size::Md, "Save").on_press(move || typing.keep()).nav_focus_ring_in_scope_when(
-                2,
-                150,
-                false,
-                move || typing.differs(),
-                move || {
-                    typing.keep();
-                    true
-                },
-            )
+            button(Variant::Primary, Size::Md, Tr("common.save"))
+                .on_press(move || typing.keep())
+                .nav_focus_ring_in_scope_when(
+                    2,
+                    150,
+                    false,
+                    move || typing.differs(),
+                    move || {
+                        typing.keep();
+                        true
+                    },
+                )
         },
     );
     view().flex_row().items_center().gap_2().child(field).child(save)
@@ -300,14 +309,14 @@ fn drawer_header(
         .justify_between()
         .gap_2()
         .child(
-            label(title, Type::Meta)
+            label(move || crate::i18n::tr_or_literal(title), Type::Meta)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(|| theme().muted_foreground)
                 .flex_1()
                 .min_w(px(0.0)),
         )
         .child(
-            label(move || SharedString::from(if kept() { saved_hint } else { unset_hint }), Type::Micro)
+            label(move || crate::i18n::tr_or_literal(if kept() { saved_hint } else { unset_hint }), Type::Micro)
                 .text_color(|| theme().muted_foreground)
                 .flex_shrink_0(),
         )
@@ -368,7 +377,9 @@ pub(crate) fn secret_edit_box(
             };
             let header = drawer_header(title, kept, saved_hint, unset_hint);
             let mut field = styled_input(
-                move || (if kept() { placeholder_saved } else { placeholder_unset }).to_owned(),
+                move || {
+                    crate::i18n::tr_or_literal(if kept() { placeholder_saved } else { placeholder_unset }).to_string()
+                },
                 field_label(),
             )
             .w_full()
@@ -384,7 +395,7 @@ pub(crate) fn secret_edit_box(
             let can_save =
                 move || !busy() && typed.with(|s| !(if trim_input { s.trim().is_empty() } else { s.is_empty() }));
             let forget = when(kept, move || {
-                row_button(clear_lbl, true)
+                row_button(move || crate::i18n::tr_or_literal(clear_lbl), true)
                     .on_press(move || {
                         typed.set(String::new());
                         close();
@@ -397,7 +408,7 @@ pub(crate) fn secret_edit_box(
                         true
                     })
             });
-            let cancel = row_button("Cancel", false)
+            let cancel = row_button(Tr("common.cancel"), false)
                 .on_press(move || {
                     typed.set(String::new());
                     close();
@@ -407,7 +418,8 @@ pub(crate) fn secret_edit_box(
                     close();
                     true
                 });
-            let save_label = move || SharedString::from(if busy() { "Saving\u{2026}" } else { "Save" });
+            let save_label =
+                move || if busy() { crate::i18n::tr("common.saving") } else { crate::i18n::tr("common.save") };
             let save = button(Variant::Primary, Size::Sm, save_label)
                 .disabled(move || !can_save())
                 .on_press(commit)
@@ -509,11 +521,12 @@ pub(crate) fn text_edit_drawer(
                         true
                     })
             });
-            let cancel = row_button("Cancel", false).on_press(close).nav_focus_in_scope(2, 150, false, move || {
-                close();
-                true
-            });
-            let save = button(Variant::Primary, Size::Sm, "Save")
+            let cancel =
+                row_button(Tr("common.cancel"), false).on_press(close).nav_focus_in_scope(2, 150, false, move || {
+                    close();
+                    true
+                });
+            let save = button(Variant::Primary, Size::Sm, Tr("common.save"))
                 .disabled(move || !differs())
                 .on_press(commit)
                 .nav_focus_ring_in_scope_when(2, 160, false, differs, move || {
@@ -536,7 +549,7 @@ pub fn kept_words(
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
     icebows: impl Fn() -> SharedString + Copy + 'static,
-    invites: &'static str,
+    invites: impl IntoReactive<String>,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
     kept_words_with(name, kept, icebows, invites, on_keep, None::<View>)
@@ -546,7 +559,7 @@ pub(super) fn kept_words_with<E>(
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
     icebows: impl Fn() -> SharedString + Copy + 'static,
-    invites: &'static str,
+    invites: impl IntoReactive<String>,
     on_keep: impl Fn(String) + Copy + 'static,
     leading: impl IntoChild<E>,
 ) -> View {
@@ -573,7 +586,7 @@ pub(super) fn kept_words_with<E>(
     let back = when(
         move || theirs() && !typing.differs(),
         move || {
-            row_button("Use Icebow\u{2019}s words", false)
+            row_button(Tr("settings.instructions.use_icebows_words"), false)
                 .on_press(move || on_keep(icebows().to_string()))
                 .nav_focus_in_scope(2, 140, false, move || {
                     on_keep(icebows().to_string());
@@ -584,13 +597,18 @@ pub(super) fn kept_words_with<E>(
     let cancel = when(
         move || typing.differs(),
         move || {
-            row_button("Cancel", false).on_press(move || typing.let_go()).nav_focus_in_scope(2, 145, false, move || {
-                typing.let_go();
-                true
-            })
+            row_button(Tr("common.cancel"), false).on_press(move || typing.let_go()).nav_focus_in_scope(
+                2,
+                145,
+                false,
+                move || {
+                    typing.let_go();
+                    true
+                },
+            )
         },
     );
-    let save = button(Variant::Default, Size::Sm, "Save")
+    let save = button(Variant::Default, Size::Sm, Tr("common.save"))
         .disabled(move || !typing.differs())
         .on_press(move || typing.keep())
         .nav_focus_in_scope_when(

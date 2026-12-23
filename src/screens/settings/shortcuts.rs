@@ -6,6 +6,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
+    i18n::{Tr, tr},
     keybindings::{ActionGroup, ActionId, BadgeMode, Preset},
     plugins::DesktopPlugins,
     ui::{
@@ -33,10 +34,10 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             move || !kb.plugin_presets().is_empty(),
             move || {
                 let preset_control = dynamic(move || {
-                    let mut presets: Vec<(&'static str, Option<Icon>, &'static str)> =
-                        vec![("default", None, "Default")];
+                    let mut presets: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)> =
+                        vec![("default", None, Tr("common.default").into_reactive())];
                     for p in kb.plugin_presets() {
-                        presets.push((p.key, None, p.name));
+                        presets.push((p.key, None, SharedString::from(p.name).into_reactive()));
                     }
                     untracked(|| {
                         segmented(
@@ -60,7 +61,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                     })
                 });
                 let preset_about = move || SharedString::from(kb.effective_preset_about());
-                setting("Preset", preset_about, preset_control, false)
+                setting(Tr("settings.shortcuts.preset"), preset_about, preset_control, false)
             },
         );
 
@@ -71,9 +72,9 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             move || {
                 let has_above = move || !kb.plugin_presets().is_empty();
                 view().child(when(has_above, rule)).child(setting(
-                    "Reset shortcuts",
-                    "Puts every action in this profile back to its default.",
-                    row_button("Reset all", false)
+                    Tr("settings.shortcuts.reset_title"),
+                    Tr("settings.shortcuts.reset_about"),
+                    row_button(Tr("settings.shortcuts.reset_all"), false)
                         .test_id("shortcuts-reset-all")
                         .on_press(move || {
                             recording_action.set(None);
@@ -89,14 +90,14 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             },
         );
 
-        group_of("Profile", view().child(preset_row).child(plugin_status_rows).child(reset_all))
+        group_of(Tr("settings.shortcuts.profile"), view().child(preset_row).child(plugin_status_rows).child(reset_all))
     });
 
     // --- Behavior & badges -----------------------------------------------------------------
     let badge_options = vec![
-        (BadgeMode::Auto.key(), None, BadgeMode::Auto.label()),
-        (BadgeMode::Always.key(), None, BadgeMode::Always.label()),
-        (BadgeMode::Off.key(), None, BadgeMode::Off.label()),
+        (BadgeMode::Auto.key(), None, Tr("common.auto")),
+        (BadgeMode::Always.key(), None, Tr("settings.general.keep_awake.always")),
+        (BadgeMode::Off.key(), None, Tr("settings.general.keep_awake.off")),
     ];
     let badge_control = segmented(
         "Card button badges",
@@ -109,23 +110,27 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             }
         },
     );
-    let badge_about = "Auto shows inline keycaps on card buttons once a shortcut or preset is used.";
 
     let behavior_group = group_of(
-        "Behavior",
+        Tr("settings.shortcuts.behavior"),
         view()
-            .child(setting("Card button badges", badge_about, badge_control, false))
+            .child(setting(
+                Tr("settings.shortcuts.badges.title"),
+                Tr("settings.shortcuts.badges.about"),
+                badge_control,
+                false,
+            ))
             .child(rule())
             .child(setting(
-                "Couch / remote mode",
-                "Blur an empty composer when approval cards arrive so single-key shortcuts work immediately.",
+                Tr("settings.shortcuts.couch.title"),
+                Tr("settings.shortcuts.couch.about"),
                 toggle("Couch / remote mode", move || kb.couch_mode(), move |on| kb.set_couch_mode(on)),
                 false,
             ))
             .child(rule())
             .child(setting(
-                "Arrival safety guard",
-                "Wait 300 ms on new approval cards before accepting commit shortcuts.",
+                Tr("settings.shortcuts.arrival_guard.title"),
+                Tr("settings.shortcuts.arrival_guard.about"),
                 toggle(
                     "Arrival safety guard",
                     move || kb.arrival_guard_ms() > 0,
@@ -136,43 +141,42 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
     );
 
     // --- Filter bar ------------------------------------------------------------------------
-    let search_bar =
-        view()
-            .mb_2()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .h(px(36.0))
-            .px_3()
-            .rounded(|| corner(Corner::Medium))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
-            .child(
-                input()
-                    .value(move || filter.get())
-                    .on_change(move |text: &str| filter.set(text.to_owned()))
-                    .placeholder("Filter actions, cards, or keys\u{2026}")
-                    .placeholder_color(|| color(theme().muted_foreground))
-                    .caret_color(|| color(theme().ring))
-                    .label("Filter shortcuts")
-                    .test_id("shortcuts-filter")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(13.5)),
-            )
-            .child(when(
-                move || filter.with(|q| !q.is_empty()),
-                move || {
-                    button(Variant::Ghost, Size::Xs, "Clear")
-                        .on_press(move || filter.set(String::new()))
-                        .nav_focus_in_trap(2, 40, false, move || {
-                            filter.set(String::new());
-                            true
-                        })
-                },
-            ));
+    let search_bar = view()
+        .mb_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(36.0))
+        .px_3()
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
+        .child(
+            input()
+                .value(move || filter.get())
+                .on_change(move |text: &str| filter.set(text.to_owned()))
+                .placeholder(Tr("settings.shortcuts.filter_placeholder"))
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .label("Filter shortcuts")
+                .test_id("shortcuts-filter")
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(13.5)),
+        )
+        .child(when(
+            move || filter.with(|q| !q.is_empty()),
+            move || {
+                button(Variant::Ghost, Size::Xs, Tr("common.clear"))
+                    .on_press(move || filter.set(String::new()))
+                    .nav_focus_in_trap(2, 40, false, move || {
+                        filter.set(String::new());
+                        true
+                    })
+            },
+        ));
 
     // --- Grouped action rows ---------------------------------------------------------------
     let groups_view = dynamic(move || {
@@ -213,20 +217,16 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                 rendered.push(group_of(group.title(), view().children(rows)));
             }
             if rendered.is_empty() {
-                return view().py_4().child(note("No shortcuts match that filter.")).into_element();
+                return view().py_4().child(note(Tr("settings.shortcuts.filter_empty"))).into_element();
             }
             view().children(rendered).into_element()
         })
     });
 
-    let tip = view().mb_4().px_1().child(
-        label(
-            "Tip: Right-click any card button or toolbar button anywhere in Icebow to bind or change its key directly.",
-            Type::Meta,
-        )
-        .text_pretty()
-        .text_color(|| theme().muted_foreground),
-    );
+    let tip = view()
+        .mb_4()
+        .px_1()
+        .child(label(Tr("settings.shortcuts.tip"), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
 
     view()
         .test_id("settings-shortcuts")
@@ -265,7 +265,7 @@ fn action_row(
                             .rounded_full()
                             .bg(|| crate::ui::ink(crate::ui::Ink::LiveWash))
                             .child(
-                                label("Custom", Type::Micro)
+                                label(Tr("settings.shortcuts.custom"), Type::Micro)
                                     .font_weight(STRONG)
                                     .text_color(|| crate::ui::ink(crate::ui::Ink::Live)),
                             )
@@ -274,29 +274,30 @@ fn action_row(
         )
         .child(label(action.description(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
 
-    let record_btn =
-        button(Variant::Default, Size::Xs, move || SharedString::from(if is_recording() { "Cancel" } else { "Bind" }))
-            .test_id(&format!("bind-{}", action.id()))
-            .on_press(move || {
-                if recording_action.get_untracked() == Some(action) {
-                    recording_action.set(None);
-                } else {
-                    recording_action.set(Some(action));
-                }
-            })
-            .nav_focus_in_trap(2, 60, false, move || {
-                if recording_action.get_untracked() == Some(action) {
-                    recording_action.set(None);
-                } else {
-                    recording_action.set(Some(action));
-                }
-                true
-            });
+    let record_btn = button(Variant::Default, Size::Xs, move || {
+        if is_recording() { tr("common.cancel") } else { tr("settings.shortcuts.bind") }
+    })
+    .test_id(&format!("bind-{}", action.id()))
+    .on_press(move || {
+        if recording_action.get_untracked() == Some(action) {
+            recording_action.set(None);
+        } else {
+            recording_action.set(Some(action));
+        }
+    })
+    .nav_focus_in_trap(2, 60, false, move || {
+        if recording_action.get_untracked() == Some(action) {
+            recording_action.set(None);
+        } else {
+            recording_action.set(Some(action));
+        }
+        true
+    });
 
     let reset_btn = when(
         move || kb.is_customized(action),
         move || {
-            button(Variant::Ghost, Size::Xs, "Reset")
+            button(Variant::Ghost, Size::Xs, Tr("common.reset"))
                 .test_id(&format!("reset-{}", action.id()))
                 .on_press(move || kb.reset_action(action))
                 .nav_focus_in_trap(2, 61, false, move || {

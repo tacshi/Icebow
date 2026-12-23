@@ -8,6 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
+    i18n::{tr_args_string, tr_string},
     screens::settings::sync::{self, primary_connected_host, primary_host},
 };
 
@@ -240,11 +241,11 @@ pub(super) fn provider_ready(desk: Desk, provider: &str) -> bool {
 pub(super) fn waiting_text(desk: Desk) -> String {
     let names = sync::offline_computers(desk);
     match names.as_slice() {
-        [] => "Waiting for another computer to come online".to_owned(),
-        [one] => format!("Waiting for {one} to come online"),
+        [] => tr_string("settings.connectors.waiting_other"),
+        [one] => tr_args_string("settings.connectors.waiting_for", &[("hosts", one)]),
         many => {
             let list = many.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
-            format!("Waiting for {list} to come online")
+            tr_args_string("settings.connectors.waiting_for", &[("hosts", &list)])
         }
     }
 }

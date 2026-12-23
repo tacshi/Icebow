@@ -17,6 +17,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
+    i18n::{Tr, l, tr, tr_args, tr_args_string, tr_string},
     timeline,
     ui::{
         AgentRow, Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, corner,
@@ -42,8 +43,6 @@ pub(super) fn signs_in(agent: &AgentOffer) -> bool {
     agent.found && agent.signed_in == Some(false) && !agent.sign_ins.is_empty()
 }
 
-const SIGN_IN: &str = "Sign in";
-
 /// The model an agent runs, as it names it (`Gemini 4 Neon`), from its Model option.
 fn model_named(options: &[AgentOption]) -> SharedString {
     let Some(model) = options.iter().find(|option| option.category.eq_ignore_ascii_case("model")) else {
@@ -59,11 +58,11 @@ pub(super) fn custom_agent_row(settings: &HostSettings) -> AgentRow {
     AgentRow {
         key: AGENT_CUSTOM.into(),
         glyph: Icon::Terminal,
-        name: "Another agent".into(),
+        name: tr("settings.agents.another_agent"),
         version: SharedString::default(),
         says: match (settings.command.trim(), settings.taking.as_deref()) {
             ("", Some(taking)) if usual == AGENT_CUSTOM => taking.to_owned().into(),
-            ("", _) => "Any agent that speaks the Agent Client Protocol, started by a command you give.".into(),
+            ("", _) => tr("settings.agents.another_agent_about"),
             (command, _) => command.to_owned().into(),
         },
         usual: usual == AGENT_CUSTOM,
@@ -106,14 +105,14 @@ pub(super) fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow
             act: match () {
                 _ if agent.installing => SharedString::default(),
                 _ if agent.disabled => SharedString::default(),
-                _ if signs_in(agent) => SIGN_IN.into(),
+                _ if signs_in(agent) => tr("common.sign_in"),
                 _ if !changes || !agent.installable => SharedString::default(),
                 _ if !agent.found
                     && (agent.needs_adapter || matches!(agent.source, AgentSource::Auto | AgentSource::Managed)) =>
                 {
-                    "Install".into()
+                    tr("common.install")
                 }
-                _ if active == AgentSource::Managed && !agent.latest.is_empty() => "Update".into(),
+                _ if active == AgentSource::Managed && !agent.latest.is_empty() => tr("common.update"),
                 _ => SharedString::default(),
             },
             quota: if agent.disabled { None } else { agent.quota.clone() },
@@ -130,7 +129,7 @@ pub(in crate::screens) fn arrived(fetched: &Fetched) -> String {
     match (fetched.done, fetched.of) {
         (0, _) => String::new(),
         (done, 0) => file_size(done),
-        (done, of) => format!("{} of {}", file_size(done), file_size(of)),
+        (done, of) => tr_args_string("common.size_of", &[("done", &file_size(done)), ("total", &file_size(of))]),
     }
 }
 
@@ -138,45 +137,45 @@ pub(in crate::screens) fn arrived(fetched: &Fetched) -> String {
 /// comes from.
 fn agent_says(agent: &AgentOffer) -> String {
     let doing = match (agent.installing, agent.version.is_empty()) {
-        (true, false) => Some("Updating\u{2026}"),
-        (true, true) => Some("Installing\u{2026}"),
+        (true, false) => Some(tr_string("settings.agents.updating")),
+        (true, true) => Some(tr_string("settings.agents.installing")),
         _ => None,
     };
     if let Some(doing) = doing {
         let come = agent.fetched.as_ref().map(arrived).unwrap_or_default();
-        return if come.is_empty() { doing.to_owned() } else { format!("{doing} {come}") };
+        return if come.is_empty() { doing } else { format!("{doing} {come}") };
     }
     if !agent.trouble.is_empty() {
         return agent.trouble.clone();
     }
     if !agent.found {
         if agent.needs_adapter {
-            return format!("Needs {}", agent.id);
+            return tr_args_string("settings.agents.needs_adapter", &[("id", &agent.id)]);
         }
         return match agent.source {
-            AgentSource::Global => "Not found on PATH".to_owned(),
-            AgentSource::Managed => "Icebow\u{2019}s copy not installed".to_owned(),
-            AgentSource::Custom if agent.custom_path.trim().is_empty() => "No custom path set".to_owned(),
-            AgentSource::Custom => "Custom path not found".to_owned(),
-            AgentSource::Auto => "Not installed".to_owned(),
+            AgentSource::Global => tr_string("settings.agents.not_on_path"),
+            AgentSource::Managed => tr_string("settings.agents.managed_not_installed"),
+            AgentSource::Custom if agent.custom_path.trim().is_empty() => tr_string("settings.agents.no_custom_path"),
+            AgentSource::Custom => tr_string("settings.agents.custom_path_missing"),
+            AgentSource::Auto => tr_string("settings.agents.not_installed"),
         };
     }
     if agent.disabled {
-        return "Turned off".to_owned();
+        return tr_string("settings.agents.turned_off");
     }
     let signed = match agent.signed_in {
-        Some(false) => Some("Not signed in".to_owned()),
+        Some(false) => Some(tr_string("settings.agents.not_signed_in")),
         Some(true) if !agent.account.is_empty() => Some(agent.account.clone()),
-        Some(true) => Some("Signed in".to_owned()),
+        Some(true) => Some(tr_string("settings.agents.signed_in")),
         None => None,
     };
     let from = match effective_source(agent) {
-        AgentSource::Global => "Your own install".to_owned(),
-        AgentSource::Custom => "Custom path".to_owned(),
+        AgentSource::Global => tr_string("settings.agents.source.global"),
+        AgentSource::Custom => tr_string("settings.agents.source.custom"),
         AgentSource::Managed | AgentSource::Auto => match (agent.version.is_empty(), agent.latest.is_empty()) {
-            (false, false) => format!("Icebow\u{2019}s own copy, {} is out", agent.latest),
-            (false, true) => "Icebow\u{2019}s own copy".to_owned(),
-            (true, _) => "Your own install".to_owned(),
+            (false, false) => tr_args_string("settings.agents.own_copy_update", &[("version", &agent.latest)]),
+            (false, true) => tr_string("settings.agents.own_copy"),
+            (true, _) => tr_string("settings.agents.source.global"),
         },
     };
     signed.into_iter().chain([from]).collect::<Vec<_>>().join(" \u{b7} ")
@@ -247,32 +246,44 @@ fn merged_agent_says(entries: &[(String, bool, Option<&AgentOffer>)]) -> String 
         }
     }
     if !installing_names.is_empty() {
-        return format!("Installing on {}", installing_names.join(", "));
+        let hosts = installing_names.join(", ");
+        return tr_args_string("settings.agents.merged.installing_on", &[("hosts", &hosts)]);
     }
     if ready.len() == entries.len() && entries.len() > 1 {
-        return format!("Ready on {} computers", ready.len());
+        return tr_args_string("settings.agents.merged.ready_on_count", &[("count", &ready.len())]);
     }
     if !ready.is_empty() {
         let base = if ready.len() == 1 {
-            if entries.len() == 1 { "Ready".to_owned() } else { format!("Only on {}", ready[0]) }
+            if entries.len() == 1 {
+                tr_string("settings.agents.merged.ready")
+            } else {
+                tr_args_string("settings.agents.merged.only_on", &[("host", &ready[0])])
+            }
         } else {
-            format!("Ready on {}", ready.join(", "))
+            let hosts = ready.join(", ");
+            tr_args_string("settings.agents.merged.ready_on", &[("hosts", &hosts)])
         };
         if !sign_in_names.is_empty() {
-            return format!("{base} \u{00b7} Sign in on {}", sign_in_names.join(", "));
+            let hosts = sign_in_names.join(", ");
+            let extra = tr_args_string("settings.agents.merged.sign_in_on", &[("hosts", &hosts)]);
+            return format!("{base} \u{00b7} {extra}");
         }
         if !off_names.is_empty() {
-            return format!("{base} \u{00b7} Off on {}", off_names.join(", "));
+            let hosts = off_names.join(", ");
+            let extra = tr_args_string("settings.agents.merged.off_on", &[("hosts", &hosts)]);
+            return format!("{base} \u{00b7} {extra}");
         }
         return base;
     }
     if !sign_in_names.is_empty() {
-        return format!("Sign in on {}", sign_in_names.join(", "));
+        let hosts = sign_in_names.join(", ");
+        return tr_args_string("settings.agents.merged.sign_in_on", &[("hosts", &hosts)]);
     }
     if !off_names.is_empty() {
-        return format!("Turned off on {}", off_names.join(", "));
+        let hosts = off_names.join(", ");
+        return tr_args_string("settings.agents.merged.turned_off_on", &[("hosts", &hosts)]);
     }
-    "Not installed".to_owned()
+    tr_string("settings.agents.not_installed")
 }
 
 fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
@@ -372,16 +383,18 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                     h.settings().is_some_and(|s| s.agents.iter().all(|a| !a.found || a.disabled) && s.taking.is_none())
                 })
         },
-        || note("No agent is installed yet. Install one below to start working."),
+        || note(Tr("settings.agents.none_installed")),
     );
     let checked = move || {
         let list = hosts();
         let best = list.iter().filter_map(|h| h.settings().map(|s| (h.now_ms(), s.checked_ms))).max_by_key(|x| x.1);
-        let ago = match best {
-            Some((now, at)) if at > 0 => timeline::ago(now, at).to_lowercase(),
-            _ => "not yet".to_owned(),
-        };
-        SharedString::from(format!("Checked {ago}"))
+        match best {
+            Some((now, at)) if at > 0 => {
+                let ago = timeline::ago(now, at).to_lowercase();
+                tr_args("settings.agents.checked_ago", &[("ago", &ago)])
+            }
+            _ => tr("settings.agents.checked_not_yet"),
+        }
     };
     let check_all = move || {
         for h in untracked(hosts) {
@@ -395,30 +408,35 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
         .items_center()
         .gap_2()
         .child(view().flex_1().min_w(px(0.0)).child(note(checked).number_of_lines(1)))
-        .child(row_button("Check again", false).on_press(check_all).nav_focus_in_trap(2, 10, false, move || {
-            check_all();
-            true
-        }));
+        .child(row_button(Tr("settings.agents.check_again"), false).on_press(check_all).nav_focus_in_trap(
+            2,
+            10,
+            false,
+            move || {
+                check_all();
+                true
+            },
+        ));
     let guardian_choices = move || {
         vec![
             Pick {
                 key: "true".into(),
-                name: "Auto-review".into(),
-                about: "Approves safe local builds, tests, reads, and edits. Asks for everything else.".into(),
+                name: tr("settings.agents.guardian.auto_review"),
+                about: tr("settings.agents.guardian.auto_review_about"),
             },
             Pick {
                 key: "false".into(),
-                name: "Ask".into(),
-                about: "Asks for every command the agent has not allowed.".into(),
+                name: tr("settings.agents.guardian.ask"),
+                about: tr("settings.agents.guardian.ask_about"),
             },
         ]
     };
     let guardian = setting(
-        "Guardian",
-        "Which commands new sessions run without asking. Merges, force-pushes, and deletions always ask.",
+        Tr("settings.agents.guardian.title"),
+        Tr("settings.agents.guardian.about"),
         pick(
             PickStyle::Standard,
-            || "Guardian".into(),
+            l("settings.agents.guardian.title"),
             guardian_choices,
             move || {
                 SharedString::from(if effective_guardian(&prefs(), primary_settings().as_ref()) {
@@ -441,18 +459,22 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
         vec![
             Pick {
                 key: "false".into(),
-                name: "Ask".into(),
-                about: "Pauses and offers to continue on another agent.".into(),
+                name: tr("settings.agents.failover.ask"),
+                about: tr("settings.agents.failover.ask_about"),
             },
-            Pick { key: "true".into(), name: "Automatic".into(), about: "Continues on the next working agent.".into() },
+            Pick {
+                key: "true".into(),
+                name: tr("settings.agents.failover.automatic"),
+                about: tr("settings.agents.failover.automatic_about"),
+            },
         ]
     };
     let failover = setting(
-        "Quota failover",
-        "When an agent hits a usage limit or stops working. Resets under 5 minutes are waited out.",
+        Tr("settings.agents.failover.title"),
+        Tr("settings.agents.failover.about"),
         pick(
             PickStyle::Standard,
-            || "Quota failover".into(),
+            l("settings.agents.failover.title"),
             failover_choices,
             move || {
                 SharedString::from(if effective_auto_failover(&prefs(), primary_settings().as_ref()) {
@@ -473,20 +495,20 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
     );
     let compact_choices = move || {
         [
-            ("0", "Agent\u{2019}s default", "Each agent decides. Icebow sets no limit."),
-            ("500000", "500K tokens", "Limits only very long sessions."),
-            ("300000", "300K tokens", "Can use less quota. Summarizes more often."),
-            ("200000", "200K tokens", "Summarizes most often. Long tasks may lose detail and pause more."),
+            ("0", "settings.agents.compact.default", "settings.agents.compact.default_about"),
+            ("500000", "settings.agents.compact.500k", "settings.agents.compact.500k_about"),
+            ("300000", "settings.agents.compact.300k", "settings.agents.compact.300k_about"),
+            ("200000", "settings.agents.compact.200k", "settings.agents.compact.200k_about"),
         ]
-        .map(|(key, name, about)| Pick { key: key.into(), name: name.into(), about: about.into() })
+        .map(|(key, name, about)| Pick { key: key.into(), name: tr(name), about: tr(about) })
         .to_vec()
     };
     let compaction = setting(
-        "Compact sessions at",
-        "Long Claude Code, Codex, and Antigravity sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
+        Tr("settings.agents.compact.title"),
+        Tr("settings.agents.compact.about"),
         pick(
             PickStyle::Standard,
-            || "Compact sessions at".into(),
+            l("settings.agents.compact.title"),
             compact_choices,
             move || SharedString::from(effective_compact_at(&prefs(), primary_settings().as_ref()).to_string()),
             || false,
@@ -555,7 +577,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                             .items_center()
                             .gap_1()
                             .child((index > 0).then(|| {
-                                small_icon_button(Icon::ChevronUp, || "Move up".into())
+                                small_icon_button(Icon::ChevronUp, l("settings.agents.failover.move_up"))
                                     .on_press(move || set_order(move_in_order(&up_ids, index, -1)))
                                     .nav_focus_in_trap(2, 30, false, move || {
                                         set_order(move_in_order(&up_ids_nav, index, -1));
@@ -563,7 +585,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                                     })
                             }))
                             .child((index + 1 < count).then(|| {
-                                small_icon_button(Icon::ChevronDown, || "Move down".into())
+                                small_icon_button(Icon::ChevronDown, l("settings.agents.failover.move_down"))
                                     .on_press(move || set_order(move_in_order(&down_ids, index, 1)))
                                     .nav_focus_in_trap(2, 31, false, move || {
                                         set_order(move_in_order(&down_ids_nav, index, 1));
@@ -571,14 +593,18 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                                     })
                             }))
                             .child((count > 1).then(|| {
-                                small_icon_button(Icon::Close, || "Exclude from failover".into())
+                                small_icon_button(Icon::Close, l("settings.agents.failover.exclude"))
                                     .on_press(move || set_order(remove_from_order(&remove_ids, &remove_id)))
                                     .nav_focus_in_trap(2, 32, false, move || {
                                         set_order(remove_from_order(&remove_ids_nav, &remove_id_nav));
                                         true
                                     })
                             }));
-                        let under = if index == 0 { "First choice".to_owned() } else { format!("Fallback {index}") };
+                        let under = if index == 0 {
+                            tr("settings.agents.failover.first_choice")
+                        } else {
+                            tr_args("settings.agents.failover.fallback_n", &[("index", &index)])
+                        };
                         listed(Icon::Agent, agent.name, under, || false, controls).into_element()
                     })
                     .collect();
@@ -590,7 +616,8 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                             let id = agent.id.clone();
                             let ids_nav = ids.clone();
                             let id_nav = id.clone();
-                            row_button(format!("Include {}", agent.name), false)
+                            let name = agent.name;
+                            row_button(move || tr_args("settings.agents.failover.include", &[("name", &name)]), false)
                                 .on_press(move || set_order(add_to_order(&ids, &id)))
                                 .nav_focus_in_trap(2, 35, false, move || {
                                     set_order(add_to_order(&ids_nav, &id_nav));
@@ -601,7 +628,8 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                         .collect();
                     view().flex_row().flex_wrap().gap_2().pt_1().children(add_buttons)
                 });
-                group_of("Failover order", view().gap_1().children(rows).child(add_back)).into_element()
+                group_of(Tr("settings.agents.failover.order_title"), view().gap_1().children(rows).child(add_back))
+                    .into_element()
             })
         },
     );
@@ -612,22 +640,22 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                 vec![
                     Pick {
                         key: "true".into(),
-                        name: "Your own install".into(),
-                        about: "Icebow\u{2019}s copy is used if there is none.".into(),
+                        name: tr("settings.agents.source.global"),
+                        about: tr("settings.agents.priority.global_about"),
                     },
                     Pick {
                         key: "false".into(),
-                        name: "Icebow\u{2019}s copy".into(),
-                        about: "Your own install is used if there is none.".into(),
+                        name: tr("settings.agents.source.managed"),
+                        about: tr("settings.agents.priority.managed_about"),
                     },
                 ]
             };
             setting(
-                "Install priority",
-                "Which one Automatic uses on this computer when an agent has both.",
+                Tr("settings.agents.priority.title"),
+                Tr("settings.agents.priority.about"),
                 pick(
                     PickStyle::Standard,
-                    || "Install priority".into(),
+                    l("settings.agents.priority.title"),
                     priority_choices,
                     move || {
                         SharedString::from(
@@ -732,9 +760,9 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
         Some(untracked(move || {
             if is_pinned {
                 setting(
-                    "New sessions",
-                    "Pinned as the default across paired computers. Switch back to Automatic to route by health, load, and quota.",
-                    row_button("Use automatic", false)
+                    Tr("settings.agents.new_sessions"),
+                    Tr("settings.agents.pinned_fleet_about"),
+                    row_button(Tr("settings.agents.use_automatic"), false)
                         .on_press(move || set_default(AGENT_AUTO.to_owned()))
                         .nav_focus_in_trap(2, 70, false, move || {
                             set_default(AGENT_AUTO.to_owned());
@@ -745,14 +773,14 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
                 .into_element()
             } else {
                 let copy = if is_auto {
-                    "Automatic routing picks the healthiest, least-loaded agent across paired computers."
+                    Tr("settings.agents.auto_fleet_about")
                 } else {
-                    "Make this the synced default across paired computers. For one session, pick another in the line."
+                    Tr("settings.agents.pin_fleet_about")
                 };
                 setting(
-                    "New sessions",
+                    Tr("settings.agents.new_sessions"),
                     copy,
-                    row_button("Pin as default", false)
+                    row_button(Tr("settings.agents.pin_as_default"), false)
                         .on_press(move || set_default(key.get().to_string()))
                         .nav_focus_in_trap(2, 70, false, move || {
                             set_default(key.get().to_string());
@@ -808,15 +836,13 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
                 .pt_3()
                 .gap_1()
                 .child(
-                    label("Default settings", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                    label(Tr("settings.agents.default_settings"), Type::Meta)
+                        .font_weight(STRONG)
+                        .text_color(|| theme().muted_foreground),
                 )
                 .child(when(
                     move || options().is_empty(),
-                    || {
-                        view().pb_3().child(note(
-                            "What it lets you choose, such as its model, shows here once Icebow has heard from it.",
-                        ))
-                    },
+                    || view().pb_3().child(note(Tr("settings.agents.unheard_short"))),
                 ))
                 .child(view().child(each(options, |o: &AgentOption| o.id.clone(), option_row))),
         )
@@ -825,7 +851,11 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
         view()
             .style_when(startable_anywhere, |s| s.pt_3())
             .gap_2()
-            .child(label("Computers", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+            .child(
+                label(Tr("settings.agents.computers"), Type::Meta)
+                    .font_weight(STRONG)
+                    .text_color(|| theme().muted_foreground),
+            )
             .child(view().gap_2p5().child(each(
                 move || known_hosts(desk),
                 |h: &Host| h.key(),
@@ -845,16 +875,20 @@ fn host_agent_section(host: Host, open: Open, agent_key: SharedString) -> impl I
     let host_name = move || host.computer_name();
     let status = move || {
         if !host.connected() {
-            return SharedString::from("Offline");
+            return tr("common.offline");
         }
-        offer().map(|a| SharedString::from(agent_says(&a))).unwrap_or_else(|| SharedString::from("Not installed"))
+        offer().map(|a| SharedString::from(agent_says(&a))).unwrap_or_else(|| tr("settings.agents.not_installed"))
     };
     let can_toggle = move || host.connected() && offer().is_some_and(|a| a.found);
     let enabled = move || offer().is_some_and(|a| !a.disabled);
     let toggle_ctrl = when(can_toggle, move || {
-        toggle(format!("Enable on {}", called(host)), enabled, move |on| {
-            host.set(&format!("agent-disabled:{}", key.get()), if on { "false" } else { "true" });
-        })
+        toggle(
+            move || tr_args("settings.agents.enable_on_a11y", &[("host", &called(host))]),
+            enabled,
+            move |on| {
+                host.set(&format!("agent-disabled:{}", key.get()), if on { "false" } else { "true" });
+            },
+        )
     });
     let actions = dynamic(move || {
         if !host.connected() {
@@ -878,7 +912,7 @@ fn host_agent_section(host: Host, open: Open, agent_key: SharedString) -> impl I
             }
             if agent.can_sign_out && agent.signed_in != Some(false) {
                 buttons.push(
-                    row_button("Sign out", true)
+                    row_button(Tr("common.sign_out"), true)
                         .on_press(move || host.command(Call::SignOutAgent { agent: key.get().to_string() }))
                         .nav_focus_in_trap(2, 81, false, move || {
                             host.command(Call::SignOutAgent { agent: key.get().to_string() });
@@ -897,7 +931,7 @@ fn host_agent_section(host: Host, open: Open, agent_key: SharedString) -> impl I
             && agent.source == AgentSource::Auto
         {
             buttons.push(
-                row_button("Install", false)
+                row_button(Tr("common.install"), false)
                     .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
                     .nav_focus_in_trap(2, 82, false, move || {
                         host.command(Call::InstallAgent { agent: key.get().to_string() });
@@ -951,7 +985,7 @@ fn host_agent_section(host: Host, open: Open, agent_key: SharedString) -> impl I
 pub(super) fn sign_in(host: Host, open: Open, agent: &str, way: &str) {
     match host.connected() {
         true => host.shells().sign_in(agent.to_owned(), way.to_owned()),
-        false => host.say("The host did not hear that."),
+        false => host.say(tr_string("common.host_did_not_hear")),
     }
     open.set(None);
 }
@@ -997,16 +1031,13 @@ pub(super) fn add_to_order(ids: &[String], id: &str) -> String {
 
 pub(super) fn unheard(agent: &str, asking: bool, why: &str) -> String {
     if asking {
-        return format!("Asking {agent} what it lets you choose\u{2026}");
+        return tr_args_string("settings.agents.asking_choices", &[("agent", &agent)]);
     }
     if !why.is_empty() {
         let why = why.trim_end_matches('.');
-        return format!("{agent} did not say what it lets you choose: {why}. Icebow asks again when this page opens.");
+        return tr_args_string("settings.agents.unheard_error", &[("agent", &agent), ("why", &why)]);
     }
-    format!(
-        "What {agent} lets you choose, such as its model and how much it asks before it acts, shows here once Icebow \
-         has heard from it. Icebow asks it when this page opens."
-    )
+    tr_args_string("settings.agents.unheard_full", &[("agent", &agent)])
 }
 
 /// Wrapping row of sign-in / sign-out buttons placed below an agent's Account heading and note.
@@ -1027,42 +1058,49 @@ fn install_source_section(host: Host, key: Stored<SharedString>, changes: bool) 
             let s = settings();
             let agent = offer().unwrap_or_default();
             let auto_about = if s.prefers_global_agents() {
-                "Follows install priority (your own install first)."
+                tr("settings.agents.source.auto_global_about")
             } else {
-                "Follows install priority (Icebow\u{2019}s copy first)."
+                tr("settings.agents.source.auto_managed_about")
             };
             let global_about = if agent.global_found && !agent.global_path.is_empty() {
                 if agent.needs_adapter && agent.version.is_empty() {
-                    format!("Uses {} (needs Icebow\u{2019}s {} adapter).", agent.global_path, agent.id)
+                    tr_args(
+                        "settings.agents.source.global_needs_adapter",
+                        &[("path", &agent.global_path), ("id", &agent.id)],
+                    )
                 } else {
-                    format!("Uses {}", agent.global_path)
+                    tr_args("settings.agents.source.global_uses", &[("path", &agent.global_path)])
                 }
             } else if agent.global_found {
-                "Uses your globally installed binary on PATH.".to_owned()
+                tr("settings.agents.source.global_on_path")
             } else {
-                "Not currently found on PATH.".to_owned()
+                tr("settings.agents.source.global_missing")
             };
             let managed_about = if !agent.version.is_empty() {
-                format!("Version {}, managed by Icebow.", agent.version)
+                tr_args("settings.agents.source.managed_version", &[("version", &agent.version)])
             } else {
-                "Not installed yet. Install Icebow\u{2019}s copy below.".to_owned()
+                tr("settings.agents.source.managed_missing")
             };
             vec![
-                Pick { key: AgentSource::Auto.as_str().into(), name: "Automatic".into(), about: auto_about.into() },
+                Pick {
+                    key: AgentSource::Auto.as_str().into(),
+                    name: tr("settings.agents.source.auto"),
+                    about: auto_about,
+                },
                 Pick {
                     key: AgentSource::Global.as_str().into(),
-                    name: "Your own install".into(),
-                    about: global_about.into(),
+                    name: tr("settings.agents.source.global"),
+                    about: global_about,
                 },
                 Pick {
                     key: AgentSource::Managed.as_str().into(),
-                    name: "Icebow\u{2019}s copy".into(),
-                    about: managed_about.into(),
+                    name: tr("settings.agents.source.managed"),
+                    about: managed_about,
                 },
                 Pick {
                     key: AgentSource::Custom.as_str().into(),
-                    name: "Custom path".into(),
-                    about: "Run a specific binary path or wrapper command on this computer.".into(),
+                    name: tr("settings.agents.source.custom"),
+                    about: tr("settings.agents.source.custom_about"),
                 },
             ]
         };
@@ -1070,10 +1108,10 @@ fn install_source_section(host: Host, key: Stored<SharedString>, changes: bool) 
             let agent = offer().unwrap_or_default();
             if !agent.active_path.is_empty() {
                 let kind = match effective_source(&agent) {
-                    AgentSource::Global => "Using your own install",
-                    AgentSource::Managed => "Using Icebow\u{2019}s copy",
-                    AgentSource::Custom => "Using custom path",
-                    AgentSource::Auto => "Active binary",
+                    AgentSource::Global => tr_string("settings.agents.source.using_global"),
+                    AgentSource::Managed => tr_string("settings.agents.source.using_managed"),
+                    AgentSource::Custom => tr_string("settings.agents.source.using_custom"),
+                    AgentSource::Auto => tr_string("settings.agents.source.active_binary"),
                 };
                 SharedString::from(format!("{kind}: {}", agent.active_path))
             } else if agent.needs_adapter {
@@ -1083,38 +1121,30 @@ fn install_source_section(host: Host, key: Stored<SharedString>, changes: bool) 
                     agent.global_path.as_str()
                 };
                 if !found_path.is_empty() {
-                    SharedString::from(format!(
-                        "Found {found_path}. Install Icebow\u{2019}s {} adapter below to run it.",
-                        agent.id
-                    ))
+                    tr_args("settings.agents.source.found_needs_adapter", &[("path", &found_path), ("id", &agent.id)])
                 } else {
-                    SharedString::from(format!(
-                        "Install Icebow\u{2019}s {} adapter below to run your own install.",
-                        agent.id
-                    ))
+                    tr_args("settings.agents.source.install_adapter", &[("id", &agent.id)])
                 }
             } else if agent.source == AgentSource::Custom && !agent.custom_path.trim().is_empty() {
-                SharedString::from(format!(
-                    "No executable found at {}. Check the path or switch source.",
-                    agent.custom_path.trim()
-                ))
+                let path = agent.custom_path.trim();
+                tr_args("settings.agents.source.custom_not_executable", &[("path", &path)])
             } else if agent.source == AgentSource::Global {
-                SharedString::from("Not found on PATH. Install it globally or switch to Automatic.")
+                tr("settings.agents.source.global_not_found_hint")
             } else if agent.source == AgentSource::Managed {
-                SharedString::from("Icebow\u{2019}s copy is not installed yet.")
+                tr("settings.agents.source.managed_not_installed_hint")
             } else {
-                SharedString::from("Your own install, Icebow\u{2019}s copy, or a path you choose.")
+                tr("settings.agents.source.summary_default")
             }
         };
         let picker = when(
             move || changes,
             move || {
                 setting(
-                    "Install source",
+                    Tr("settings.agents.source.title"),
                     source_about,
                     pick(
                         PickStyle::Standard,
-                        || "Install source".into(),
+                        l("settings.agents.source.title"),
                         source_choices,
                         move || SharedString::from(offer().map_or(AgentSource::Auto, |a| a.source).as_str()),
                         || false,
@@ -1129,9 +1159,15 @@ fn install_source_section(host: Host, key: Stored<SharedString>, changes: bool) 
             move || changes && offer().is_some_and(|agent| agent.source == AgentSource::Custom),
             move || {
                 let current_path = move || SharedString::from(offer().map(|a| a.custom_path).unwrap_or_default());
-                view().pb_3().child(kept_field("Binary path", current_path, "/path/to/agent", true, move |path| {
-                    host.set(&format!("agent-path:{}", key.get()), &path);
-                }))
+                view().pb_3().child(kept_field(
+                    tr("settings.agents.source.binary_path"),
+                    current_path,
+                    "/path/to/agent",
+                    true,
+                    move |path| {
+                        host.set(&format!("agent-path:{}", key.get()), &path);
+                    },
+                ))
             },
         );
         view().child(rule()).child(picker).child(remote_note).child(custom_path_field)
@@ -1155,98 +1191,96 @@ fn managed_copy_section(host: Host, key: Stored<SharedString>, changes: bool) ->
                         || agent.source == AgentSource::Managed)
             })
     };
-    let managed_copy =
-        when(show_managed_copy, move || {
-            let about = move || {
-                let agent = offer().unwrap_or_default();
-                if agent.version.is_empty() {
-                    if agent.needs_adapter {
-                        return SharedString::from(format!(
-                            "Not installed. Install Icebow\u{2019}s {} adapter to run your own install.",
-                            agent.id
-                        ));
-                    }
-                    return SharedString::from(
-                        "Not installed. Install Icebow\u{2019}s managed copy to use or keep as a fallback.",
-                    );
+    let managed_copy = when(show_managed_copy, move || {
+        let about = move || {
+            let agent = offer().unwrap_or_default();
+            if agent.version.is_empty() {
+                if agent.needs_adapter {
+                    return tr_args("settings.agents.managed.needs_adapter", &[("id", &agent.id)]);
                 }
-                let ver = &agent.version;
-                if effective_source(&agent) != AgentSource::Managed {
-                    SharedString::from(format!("Version {ver}. Kept on disk while another source is active."))
-                } else if !agent.latest.is_empty() {
-                    SharedString::from(format!("Version {ver} ({} is available).", agent.latest))
-                } else {
-                    SharedString::from(format!("Version {ver}. Removes Icebow\u{2019}s copy from this computer."))
-                }
-            };
-            let is_missing = move || offer().is_some_and(|agent| agent.version.is_empty());
-            let has_installed = move || offer().is_some_and(|agent| !agent.version.is_empty());
-            let has_update = move || offer().is_some_and(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
-            let controls =
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(when(is_missing, move || {
-                        row_button("Install", false)
-                            .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
-                            .nav_focus_in_trap(2, 90, false, move || {
-                                host.command(Call::InstallAgent { agent: key.get().to_string() });
-                                true
-                            })
-                    }))
-                    .child(when(
-                        move || has_update() && !confirming_uninstall.get(),
-                        move || {
-                            row_button("Update", false)
-                                .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
-                                .nav_focus_in_trap(2, 91, false, move || {
-                                    host.command(Call::InstallAgent { agent: key.get().to_string() });
-                                    true
-                                })
-                        },
-                    ))
-                    .child(when(
-                        move || has_installed() && !confirming_uninstall.get(),
-                        move || {
-                            row_button("Uninstall", true)
-                                .accessibility_label(move || Some(SharedString::from(format!("Uninstall {}", named()))))
-                                .on_press(move || confirming_uninstall.set(true))
-                                .nav_focus_in_trap(2, 92, false, move || {
-                                    confirming_uninstall.set(true);
-                                    true
-                                })
-                        },
-                    ))
-                    .child(when(
-                        move || has_installed() && confirming_uninstall.get(),
-                        move || {
-                            row_button("Cancel", false)
-                                .on_press(move || confirming_uninstall.set(false))
-                                .nav_focus_in_trap(2, 92, false, move || {
-                                    confirming_uninstall.set(false);
-                                    true
-                                })
-                        },
-                    ))
-                    .child(when(
-                        move || has_installed() && confirming_uninstall.get(),
-                        move || {
-                            row_button("Confirm uninstall", true)
-                                .on_press(move || {
-                                    confirming_uninstall.set(false);
-                                    host.command(Call::UninstallAgent { agent: key.get().to_string() });
-                                })
-                                .nav_focus_in_trap(2, 93, false, move || {
-                                    confirming_uninstall.set(false);
-                                    host.command(Call::UninstallAgent { agent: key.get().to_string() });
-                                    true
-                                })
-                        },
-                    ));
-            view().child(rule()).child(setting("Icebow\u{2019}s copy", about, controls, true)).child(pin(host, key))
-        });
+                return tr("settings.agents.managed.not_installed");
+            }
+            let ver = &agent.version;
+            if effective_source(&agent) != AgentSource::Managed {
+                tr_args("settings.agents.managed.kept_on_disk", &[("version", &ver)])
+            } else if !agent.latest.is_empty() {
+                tr_args("settings.agents.managed.update_available", &[("version", &ver), ("latest", &agent.latest)])
+            } else {
+                tr_args("settings.agents.managed.installed_remove_hint", &[("version", &ver)])
+            }
+        };
+        let is_missing = move || offer().is_some_and(|agent| agent.version.is_empty());
+        let has_installed = move || offer().is_some_and(|agent| !agent.version.is_empty());
+        let has_update = move || offer().is_some_and(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
+        let controls = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(when(is_missing, move || {
+                row_button(Tr("common.install"), false)
+                    .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
+                    .nav_focus_in_trap(2, 90, false, move || {
+                        host.command(Call::InstallAgent { agent: key.get().to_string() });
+                        true
+                    })
+            }))
+            .child(when(
+                move || has_update() && !confirming_uninstall.get(),
+                move || {
+                    row_button(Tr("common.update"), false)
+                        .on_press(move || host.command(Call::InstallAgent { agent: key.get().to_string() }))
+                        .nav_focus_in_trap(2, 91, false, move || {
+                            host.command(Call::InstallAgent { agent: key.get().to_string() });
+                            true
+                        })
+                },
+            ))
+            .child(when(
+                move || has_installed() && !confirming_uninstall.get(),
+                move || {
+                    row_button(Tr("settings.agents.uninstall"), true)
+                        .accessibility_label(move || {
+                            Some(tr_args("settings.agents.uninstall_a11y", &[("name", &named())]))
+                        })
+                        .on_press(move || confirming_uninstall.set(true))
+                        .nav_focus_in_trap(2, 92, false, move || {
+                            confirming_uninstall.set(true);
+                            true
+                        })
+                },
+            ))
+            .child(when(
+                move || has_installed() && confirming_uninstall.get(),
+                move || {
+                    row_button(Tr("common.cancel"), false)
+                        .on_press(move || confirming_uninstall.set(false))
+                        .nav_focus_in_trap(2, 92, false, move || {
+                            confirming_uninstall.set(false);
+                            true
+                        })
+                },
+            ))
+            .child(when(
+                move || has_installed() && confirming_uninstall.get(),
+                move || {
+                    row_button(Tr("settings.agents.confirm_uninstall"), true)
+                        .on_press(move || {
+                            confirming_uninstall.set(false);
+                            host.command(Call::UninstallAgent { agent: key.get().to_string() });
+                        })
+                        .nav_focus_in_trap(2, 93, false, move || {
+                            confirming_uninstall.set(false);
+                            host.command(Call::UninstallAgent { agent: key.get().to_string() });
+                            true
+                        })
+                },
+            ));
+        view()
+            .child(rule())
+            .child(setting(Tr("settings.agents.source.managed"), about, controls, true))
+            .child(pin(host, key))
+    });
     managed_copy.into_element()
 }
 
@@ -1259,9 +1293,15 @@ fn pin(host: Host, key: Stored<SharedString>) -> AnyElement {
         let asked =
             move || SharedString::from(offer().and_then(|agent| agent.pinned).map(|pin| pin.asked).unwrap_or_default());
         let says = move || SharedString::from(pin_says(&offer().unwrap_or_default()));
-        let field = kept_field("Claude Agent SDK release", asked, "latest or 0.3.354", true, move |release| {
-            host.set(&format!("agent-pin:{}", key.get()), &release);
-        });
+        let field = kept_field(
+            tr("settings.agents.pin.label"),
+            asked,
+            Tr("settings.agents.pin.placeholder"),
+            true,
+            move |release| {
+                host.set(&format!("agent-pin:{}", key.get()), &release);
+            },
+        );
         view().pb_3().child(field).child(note(says))
     });
     pin.into_element()
@@ -1271,16 +1311,15 @@ fn pin(host: Host, key: Stored<SharedString>) -> AnyElement {
 fn pin_says(agent: &AgentOffer) -> String {
     let Some(pin) = &agent.pinned else { return String::new() };
     if pin.fetching {
-        format!("Getting Claude Code from Claude Agent SDK {}\u{2026}", pin.asked)
+        tr_args_string("settings.agents.pin.fetching", &[("release", &pin.asked)])
     } else if !pin.trouble.is_empty() {
         pin.trouble.clone()
     } else if pin.asked.is_empty() {
-        "Runs the Claude Code its adapter was built with. Name a release, or latest, to run that one instead."
-            .to_owned()
+        tr_string("settings.agents.pin.default")
     } else if !pin.running.is_empty() {
-        format!("Runs Claude Code from Claude Agent SDK {}.", pin.running)
+        tr_args_string("settings.agents.pin.running", &[("release", &pin.running)])
     } else {
-        "Runs once Icebow\u{2019}s copy is the install source in use.".to_owned()
+        tr_string("settings.agents.pin.waiting_source")
     }
 }
 
@@ -1311,32 +1350,25 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         move || custom && changes,
         move || {
             let command = move || SharedString::from(settings().command);
-            kept_field("Agent command", command, "node /path/to/agent.js", true, move |command| {
+            kept_field(tr("settings.agents.command_label"), command, "node /path/to/agent.js", true, move |command| {
                 host.set("command", &command);
             })
         },
     );
-    let disabled_note =
-        when(disabled, || note("Hidden from new sessions and the quota bar. Existing sessions keep their history."));
-    let start =
-        dynamic(move || {
-            let s = settings();
-            let (usual, startable, disabled) = (usual(), startable(), disabled());
-            let is_auto = s.agent == AGENT_AUTO;
-            let enabled_count = s.agents.iter().filter(|agent| agent.found && !agent.disabled).count();
-            let multi = enabled_count >= 2;
-            let can_return_auto = multi || (custom && enabled_count >= 1);
-            untracked(|| {
-                match () {
+    let disabled_note = when(disabled, || note(Tr("settings.agents.disabled_note")));
+    let start = dynamic(move || {
+        let s = settings();
+        let (usual, startable, disabled) = (usual(), startable(), disabled());
+        let is_auto = s.agent == AGENT_AUTO;
+        let enabled_count = s.agents.iter().filter(|agent| agent.found && !agent.disabled).count();
+        let multi = enabled_count >= 2;
+        let can_return_auto = multi || (custom && enabled_count >= 1);
+        untracked(|| match () {
             _ if disabled => view().into_element(),
             _ if usual && is_auto && multi && !custom && changes => setting(
-                "New sessions",
-                SharedString::from(format!(
-                    "Automatic routing on {} picks the healthiest, least-loaded agent with headroom (currently {}).",
-                    called(host),
-                    named()
-                )),
-                row_button("Pin as default", false)
+                Tr("settings.agents.new_sessions"),
+                move || tr_args("settings.agents.auto_host_about", &[("host", &called(host)), ("name", &named())]),
+                row_button(Tr("settings.agents.pin_as_default"), false)
                     .on_press(move || host.set("agent", &key.get()))
                     .nav_focus_in_trap(2, 70, false, move || {
                         host.set("agent", &key.get());
@@ -1345,18 +1377,13 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 false,
             )
             .into_element(),
-            _ if usual && is_auto && multi && !custom => note(SharedString::from(format!(
-                "Automatic routing on {} currently starts with it, adjusting for quota and active load.",
-                called(host)
-            )))
-            .into_element(),
+            _ if usual && is_auto && multi && !custom => {
+                note(move || tr_args("settings.agents.auto_host_readonly", &[("host", &called(host))])).into_element()
+            }
             _ if usual && !is_auto && can_return_auto && changes => setting(
-                "New sessions",
-                SharedString::from(format!(
-                    "Pinned as the default on {}. For one session, pick another in the line.",
-                    called(host)
-                )),
-                row_button("Use automatic", false)
+                Tr("settings.agents.new_sessions"),
+                move || tr_args("settings.agents.pinned_host_about", &[("host", &called(host))]),
+                row_button(Tr("settings.agents.use_automatic"), false)
                     .on_press(move || host.set("agent", AGENT_AUTO))
                     .nav_focus_in_trap(2, 70, false, move || {
                         host.set("agent", AGENT_AUTO);
@@ -1365,18 +1392,15 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 false,
             )
             .into_element(),
-            _ if usual => note(SharedString::from(format!(
-                "New sessions on {} start with it. For one session, pick another in the line.",
-                called(host)
-            )))
-            .into_element(),
-            _ if !changes => {
-                note(SharedString::from(format!("This is chosen on the screen of {}.", called(host)))).into_element()
+            _ if usual => {
+                note(move || tr_args("settings.agents.usual_host_note", &[("host", &called(host))])).into_element()
             }
+            _ if !changes => note(move || tr_args("settings.agents.chosen_on_host_screen", &[("host", &called(host))]))
+                .into_element(),
             _ if startable => setting(
-                "New sessions",
-                "For one session, pick another in the line.",
-                row_button("Make default", false)
+                Tr("settings.agents.new_sessions"),
+                Tr("settings.agents.make_default_about"),
+                row_button(Tr("settings.agents.make_default"), false)
                     .on_press(move || host.set("agent", &key.get()))
                     .nav_focus_in_trap(2, 70, false, move || {
                         host.set("agent", &key.get());
@@ -1385,11 +1409,10 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 false,
             )
             .into_element(),
-            _ if custom => note("Enter a command above to use it in new sessions.").into_element(),
+            _ if custom => note(Tr("settings.agents.enter_command_note")).into_element(),
             _ => view().into_element(),
-        }
-            })
-        });
+        })
+    });
     let ways =
         move || offer().filter(|agent| agent.found && !agent.disabled).map(|agent| agent.sign_ins).unwrap_or_default();
     let can_sign_out = move || {
@@ -1401,11 +1424,9 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     let signing = when(
         move || !ways().is_empty() || can_sign_out(),
         move || {
-            let about = move || {
-                SharedString::from(match offer().unwrap_or_default().signed_in {
-                    Some(true) => "Signing in again can switch its account. It runs in Icebow\u{2019}s terminal.",
-                    _ => "Its own sign-in runs in Icebow\u{2019}s terminal, so you can finish it from a phone.",
-                })
+            let about = move || match offer().unwrap_or_default().signed_in {
+                Some(true) => tr("settings.agents.account.switch_about"),
+                _ => tr("settings.agents.account.sign_in_about"),
             };
             let buttons =
                 each(
@@ -1423,8 +1444,8 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     },
                 );
             let sign_out = when(can_sign_out, move || {
-                row_button("Sign out", true)
-                    .accessibility_label(move || Some(SharedString::from(format!("Sign out of {}", named()))))
+                row_button(Tr("common.sign_out"), true)
+                    .accessibility_label(move || Some(tr_args("settings.agents.sign_out_a11y", &[("name", &named())])))
                     .on_press(move || host.command(Call::SignOutAgent { agent: key.get().to_string() }))
                     .nav_focus_in_trap(2, 81, false, move || {
                         host.command(Call::SignOutAgent { agent: key.get().to_string() });
@@ -1433,9 +1454,9 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             });
             let heading = move || -> SharedString {
                 if offer().is_some_and(|agent| agent.signed_in == Some(true)) {
-                    "Account".into()
+                    tr("settings.agents.account.title")
                 } else {
-                    SIGN_IN.into()
+                    tr("common.sign_in")
                 }
             };
             view().child(rule()).child(setting(heading, about, account_actions(buttons, sign_out), true))
@@ -1483,23 +1504,26 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 };
                 untracked(move || match &agent.quota {
                     Some(quota) => view().pt_1().child(quota_details_with(quota, now, Some(use_ticket))).into_element(),
-                    None if agent.signed_in == Some(false) => {
-                        note("Quota shows here once it is signed in.").into_element()
+                    None if agent.signed_in == Some(false) => note(Tr("settings.agents.quota.sign_in")).into_element(),
+                    None if agent.quota_supported => note(Tr("settings.agents.quota.load_error")).into_element(),
+                    None => {
+                        let name = if agent.name.is_empty() {
+                            tr_string("settings.agents.this_agent")
+                        } else {
+                            agent.name.clone()
+                        };
+                        note(move || tr_args("settings.agents.quota.unsupported", &[("name", &name)])).into_element()
                     }
-                    None if agent.quota_supported => {
-                        note("Couldn\u{2019}t load quota yet. Check again to retry.").into_element()
-                    }
-                    None => note(SharedString::from(format!(
-                        "{} does not share live quota here yet.",
-                        if agent.name.is_empty() { "This agent" } else { &agent.name }
-                    )))
-                    .into_element(),
                 })
             });
             view().gap_3().child(rule()).child(
                 view()
                     .gap_1p5()
-                    .child(label("Quota", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+                    .child(
+                        label(Tr("widgets.quota.title"), Type::Meta)
+                            .font_weight(STRONG)
+                            .text_color(|| theme().muted_foreground),
+                    )
                     .child(block),
             )
         },
@@ -1513,17 +1537,11 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     note(move || {
                         let settings = settings();
                         let agent = offer().unwrap_or_default();
-                        SharedString::from(match () {
-                            _ if agent.signed_in == Some(false) => {
-                                "What it lets you choose, such as its model, shows here once it is signed in."
-                                    .to_owned()
-                            }
-                            _ if usual() => unheard(&named(), settings.asking, &settings.unheard),
-                            _ => {
-                                "What it lets you choose, such as its model, shows here once Icebow has heard from it."
-                                    .to_owned()
-                            }
-                        })
+                        match () {
+                            _ if agent.signed_in == Some(false) => tr("settings.agents.unheard_sign_in"),
+                            _ if usual() => SharedString::from(unheard(&named(), settings.asking, &settings.unheard)),
+                            _ => tr("settings.agents.unheard_short"),
+                        }
                     })
                 },
             );
@@ -1531,7 +1549,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 view()
                     .gap_1()
                     .child(
-                        label("Its own settings", Type::Meta)
+                        label(Tr("settings.agents.own_settings"), Type::Meta)
                             .font_weight(STRONG)
                             .text_color(|| theme().muted_foreground),
                     )

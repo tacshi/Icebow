@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     desk::Desk,
+    i18n::{Tr, tr, tr_args, tr_string},
     stage::SurfaceId,
     ui::{
         Ink, NavFocusable, STRONG, Size, Type, Variant, button, group_of, ink, label, note, pressable, rule, spaced,
@@ -45,11 +46,7 @@ pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> i
     let status_note = move || {
         let hosts = desk.hosts();
         let any_loaded = hosts.iter().any(|h| h.connected() && h.settings().is_some());
-        if any_loaded {
-            SharedString::from("Icebow on your connected computers is too old for plugins. Update it there.")
-        } else {
-            SharedString::from("Asking your computers about their plugins\u{2026}")
-        }
+        if any_loaded { tr("settings.plugins.too_old") } else { tr("settings.plugins.asking") }
     };
     view()
         .child(offline_sync_note(desk))
@@ -128,22 +125,30 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             item.with(|m| {
                 let p = &m.canonical;
                 let tier = match p.tier {
-                    PluginTier::Declarative => "No code",
-                    PluginTier::Subprocess => "Runs a program",
-                    PluginTier::Mcp => "MCP server",
-                    PluginTier::Unknown => "Plugin",
+                    PluginTier::Declarative => tr_string("settings.plugins.tier.declarative"),
+                    PluginTier::Subprocess => tr_string("settings.plugins.tier.subprocess"),
+                    PluginTier::Mcp => tr_string("settings.plugins.tier.mcp"),
+                    PluginTier::Unknown => tr_string("settings.plugins.tier.unknown"),
                 };
-                let origin = if p.built_in { "Built-in \u{00b7} " } else { "" };
+                let origin = if p.built_in {
+                    format!("{} \u{00b7} ", tr_string("settings.network.ts.built_in_tag"))
+                } else {
+                    String::new()
+                };
                 let state = if !m.any_installed && m.any_installing {
-                    "Installing\u{2026}"
+                    tr_string("settings.agents.installing")
                 } else if !p.enabled {
                     return SharedString::from(format!("{origin}{tier}"));
                 } else if m.any_error && m.hosts.len() <= 1 {
-                    if p.scorecard.breaker_open { "Stopped after errors" } else { "Error" }
+                    if p.scorecard.breaker_open {
+                        tr_string("settings.plugins.state.stopped_errors")
+                    } else {
+                        tr_string("common.error")
+                    }
                 } else if p.scorecard.calls_ok > 0 {
                     return SharedString::from(format!("{origin}{tier} \u{00b7} {}ms", p.scorecard.p50_latency_ms));
                 } else if p.running {
-                    "Running"
+                    tr_string("common.running")
                 } else {
                     return SharedString::from(format!("{origin}{tier}"));
                 };
@@ -222,7 +227,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                 move || {
                     let p_id = pid_stage.get();
                     let p_id_nav = p_id.clone();
-                    button(Variant::Soft, Size::Xs, "Open Stage")
+                    button(Variant::Soft, Size::Xs, Tr("settings.plugins.open_stage"))
                         .on_press(move || open_primary_stage(&p_id))
                         .nav_focus_in_trap(2, 130, false, move || {
                             open_primary_stage(&p_id_nav);
@@ -242,9 +247,12 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     let status = connector_status(&auth.provider, &accounts);
                     match status {
                         ConnectorReadiness::NotConnected | ConnectorReadiness::NeedsReauth => {
-                            let verb =
-                                if matches!(status, ConnectorReadiness::NeedsReauth) { "Reconnect" } else { "Connect" };
-                            let caption = format!("{verb} {}", connector_display_label(auth));
+                            let label_name = connector_display_label(auth);
+                            let caption = if matches!(status, ConnectorReadiness::NeedsReauth) {
+                                tr_args("settings.plugins.reconnect_name", &[("name", &label_name)])
+                            } else {
+                                tr_args("settings.plugins.connect_name", &[("name", &label_name)])
+                            };
                             Some((m.id.clone(), auth.provider.clone(), caption))
                         }
                         ConnectorReadiness::Connected(_) | ConnectorReadiness::Syncing => None,
@@ -284,7 +292,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             move || item.with(|m| m.any_installed),
             move || {
                 toggle(
-                    format!("Enable {}", pid_toggle.get()),
+                    move || tr_args("settings.plugins.enable_a11y", &[("name", &pid_toggle.get())]),
                     move || item.with(|m| m.fleet_enabled),
                     move |on| {
                         let m = item.get_untracked();
@@ -310,9 +318,12 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                 .child((!narrow).then(make_quick_stage))
                 .child(
                     pressable().flex_shrink_0().px_1p5().py_1().on_press(toggle_open).child(
-                        label(move || if is_open() { "Hide" } else { "Details" }, Type::Meta)
-                            .number_of_lines(1)
-                            .text_color(|| theme().muted_foreground),
+                        label(
+                            move || if is_open() { tr("common.hide") } else { tr("settings.plugins.details") },
+                            Type::Meta,
+                        )
+                        .number_of_lines(1)
+                        .text_color(|| theme().muted_foreground),
                     ),
                 )
                 .child(enabled_switch),
@@ -350,8 +361,8 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     && let Some(ref st) = first.sync_state
                 {
                     match st {
-                        PluginSyncState::HashMismatch => SharedString::from("Synced plugin hash did not match."),
-                        PluginSyncState::Unsupported => SharedString::from("Requires a newer version of Icebow."),
+                        PluginSyncState::HashMismatch => tr("settings.plugins.sync.hash_mismatch"),
+                        PluginSyncState::Unsupported => tr("settings.plugins.sync.requires_newer"),
                         PluginSyncState::Failed { message } if !message.is_empty() => {
                             SharedString::from(message.clone())
                         }
@@ -392,13 +403,11 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         let id_stored = stored(id.clone());
         let title = move || item.with(|p| SharedString::from(format!("{} \u{00b7} v{}", p.name, p.version)));
         let tier_label = move || {
-            item.with(|p| {
-                SharedString::from(match p.tier {
-                    PluginTier::Declarative => "No code",
-                    PluginTier::Subprocess => "Runs a program",
-                    PluginTier::Mcp => "MCP server",
-                    PluginTier::Unknown => "Plugin",
-                })
+            item.with(|p| match p.tier {
+                PluginTier::Declarative => tr("settings.plugins.tier.declarative"),
+                PluginTier::Subprocess => tr("settings.plugins.tier.subprocess"),
+                PluginTier::Mcp => tr("settings.plugins.tier.mcp"),
+                PluginTier::Unknown => tr("settings.plugins.tier.unknown"),
             })
         };
         let desc = move || item.with(|p| SharedString::from(p.description.clone()));
@@ -415,7 +424,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
 
         let install_test_id = format!("settings-builtin-plugin-install-{id}");
         let caption = move || {
-            if is_installing() { SharedString::from("Installing\u{2026}") } else { SharedString::from("Install") }
+            if is_installing() { tr("settings.agents.installing") } else { tr("common.install") }
         };
         let do_install = move || {
             let pid = id_stored.get();
@@ -423,7 +432,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             if host.ask(Call::InstallBuiltInPlugin { plugin: pid.clone() }) {
                 installing.set(Some(pid));
             } else {
-                host.say("The host did not hear that.");
+                host.say(tr_string("common.host_did_not_hear"));
             }
         };
         let action = button(Variant::Soft, Size::Xs, caption)
@@ -475,7 +484,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         move || !available_built_ins().is_empty(),
         move || {
             group_of(
-                "Available",
+                crate::i18n::Tr("settings.plugins.available"),
                 spaced(view().child(each(available_built_ins, |p: &BuiltInPlugin| p.id.clone(), render_built_in))),
             )
         },
@@ -486,9 +495,9 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         move || {
             let caption = move || {
                 if checking_updates.get() {
-                    SharedString::from("Checking\u{2026}")
+                    crate::i18n::tr("common.checking")
                 } else {
-                    SharedString::from("Check for updates")
+                    crate::i18n::tr("settings.plugins.check_updates")
                 }
             };
             let check_updates = move || {
@@ -539,10 +548,10 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         .child(creator_card)
         .child(install_section)
         .child(group_of(
-            "Installed plugins",
+            crate::i18n::Tr("settings.plugins.installed"),
             spaced(
                 view()
-                    .child(when(move || plugins().is_empty(), move || note("No plugins installed yet.")))
+                    .child(when(move || plugins().is_empty(), move || note(crate::i18n::Tr("settings.plugins.empty"))))
                     .child(each(plugins, |p: &MergedPlugin| p.key.clone(), render_plugin))
                     .child(check_updates_bar),
             ),

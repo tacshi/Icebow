@@ -7,6 +7,7 @@ use nsh_core::prelude::*;
 
 use super::step::compacting_glyph;
 use crate::{
+    i18n::{Tr, tr, tr_args},
     timeline::{CompactionCard, Going},
     ui::{
         button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring},
@@ -17,19 +18,23 @@ use crate::{
     },
 };
 
-fn trigger_tag(trigger: CompactionTrigger) -> &'static str {
+fn trigger_tag(trigger: CompactionTrigger) -> SharedString {
     match trigger {
-        CompactionTrigger::Auto => "Automatic",
-        CompactionTrigger::Manual => "Manual",
-        CompactionTrigger::HostHandoff => "Fresh handoff",
-        CompactionTrigger::Unknown => "Compacted",
+        CompactionTrigger::Auto => tr("settings.agents.source.auto"),
+        CompactionTrigger::Manual => tr("sessions.turn.compaction.manual"),
+        CompactionTrigger::HostHandoff => tr("sessions.turn.compaction.fresh_handoff"),
+        CompactionTrigger::Unknown => tr("sessions.turn.compaction.compacted"),
     }
 }
 
 fn spoken_divider(card: &CompactionCard, expanded: bool) -> SharedString {
     if !card.summary.is_empty() {
-        let toggle = if expanded { "hide summary" } else { "show summary" };
-        format!("{}, {toggle}", card.label).into()
+        let key = if expanded {
+            "sessions.turn.compaction.hide_summary_a11y"
+        } else {
+            "sessions.turn.compaction.show_summary_a11y"
+        };
+        tr_args(key, &[("label", &card.label)])
     } else {
         card.label.clone()
     }
@@ -45,7 +50,7 @@ pub(super) fn compaction_divider(
     let is_running = move || shown().status == CompactionStatus::InProgress;
     let label_text = move || shown().label;
     let summary_text = move || shown().summary;
-    let trigger_text = move || SharedString::from(trigger_tag(shown().trigger));
+    let trigger_text = move || trigger_tag(shown().trigger);
 
     let lead = dynamic(move || match shown().status {
         CompactionStatus::InProgress => compacting_glyph(12.0),
@@ -129,7 +134,7 @@ pub(super) fn compaction_divider(
 
     let recovery = when(is_failed, move || {
         view().w_full().flex_row().justify_center().pt_0p5().child(
-            button(Variant::Default, ButtonSize::Sm, || SharedString::from("Compact via fresh handoff"))
+            button(Variant::Default, ButtonSize::Sm, Tr("sessions.turn.compaction.recover_handoff"))
                 .on_press(move || {
                     on_go(Going::Compact { instructions: None, mode: CompactMode::FreshHandoff });
                 })
@@ -159,7 +164,7 @@ pub(super) fn compaction_divider(
                         .justify_between()
                         .gap_2()
                         .child(
-                            label("Compaction summary", Type::Micro)
+                            label(Tr("sessions.turn.compaction.summary_title"), Type::Micro)
                                 .font_weight(STRONG)
                                 .text_color(|| theme().foreground),
                         )

@@ -36,7 +36,12 @@ fn main() -> ! {
         .map(platform::AssetBase::Directory);
     let options = platform::AppOptions { asset_base, ..Default::default() };
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<icebow::App>().tokens(theme.into_tokens()).app_id(app_id)),
+        platform::AppSource::Rust(
+            platform::Root::of::<icebow::App>()
+                .tokens(theme.into_tokens())
+                .translations(icebow::translations())
+                .app_id(app_id),
+        ),
         options,
     )
 }
@@ -83,7 +88,12 @@ fn main() -> impl std::process::Termination {
         ..Default::default()
     };
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<icebow::App>().tokens(theme.into_tokens()).app_id(app_id)),
+        platform::AppSource::Rust(
+            platform::Root::of::<icebow::App>()
+                .tokens(theme.into_tokens())
+                .translations(icebow::translations())
+                .app_id(app_id),
+        ),
         options,
     )
 }

@@ -1591,20 +1591,24 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 Mode::All => {
                     let has_rex = actions.desk.hosts().into_iter().any(|h| h.rex_shown());
                     if has_rex {
-                        "Search sessions, repos, or Rex\u{2026}".to_owned()
+                        crate::i18n::tr_string("palette.placeholder.all_rex")
                     } else {
-                        "Search sessions or repos\u{2026}".to_owned()
+                        crate::i18n::tr_string("palette.placeholder.all")
                     }
                 }
-                Mode::Repos => "Search repos\u{2026}".to_owned(),
-                Mode::Commands => "Search commands\u{2026}".to_owned(),
+                Mode::Repos => crate::i18n::tr_string("palette.placeholder.repos"),
+                Mode::Commands => crate::i18n::tr_string("palette.placeholder.commands"),
             }
         };
 
         let scope_bar = view().flex_shrink_0().test_id("palette-mode").child(segmented(
             "Palette scope",
             SegmentedStyle::Compact,
-            vec![("all", None, "All"), ("repos", None, "Repos"), ("commands", None, "Commands")],
+            vec![
+                ("all", None, crate::i18n::Tr("palette.scope.all")),
+                ("repos", None, crate::i18n::Tr("palette.scope.repos")),
+                ("commands", None, crate::i18n::Tr("palette.scope.commands")),
+            ],
             move || mode().key(),
             move |key| {
                 if let Some(next) = Mode::from_key(key) {
@@ -1838,11 +1842,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .border_color(|| theme().border)
                 .bg(|| theme().muted.opacity(0.35))
                 .child(
-                    label(
-                        "\u{2191}\u{2193} Navigate \u{00b7} \u{21a9} Open \u{00b7} Tab Scope \u{00b7} Esc Close",
-                        Type::Micro,
-                    )
-                    .text_color(|| theme().muted_foreground),
+                    label(crate::i18n::Tr("palette.footer.hints"), Type::Micro).text_color(|| theme().muted_foreground),
                 )
                 .child(
                     label(

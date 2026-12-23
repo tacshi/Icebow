@@ -323,7 +323,7 @@ fn section_label_type() -> Type {
 }
 
 pub fn group<M>(
-    name: &'static str,
+    name: impl IntoReactive<SharedString>,
     tone: Tone,
     count: impl Fn() -> usize + Copy + 'static,
     empty: Option<&'static str>,
@@ -524,7 +524,7 @@ fn build_sidebar_tabs(
         .focus_visible(focus_ring)
         .style_when(move || !selected.get(), |s| s.text_color(|| theme().foreground))
         .child(
-            label("Sessions", text_step)
+            label(crate::i18n::Tr("sessions.title"), text_step)
                 .number_of_lines(1_u32)
                 .style_with(move |s| s.font_weight(if !selected.get() { STRONG } else { FontWeight::MEDIUM })),
         );
@@ -679,7 +679,12 @@ fn group_with_action<A, M>(
     let none = empty.map(|words| {
         when(
             move || count() == 0,
-            move || label(words, Type::Step).px_3p5().pb_1p5().text_color(|| theme().muted_foreground),
+            move || {
+                label(move || crate::i18n::tr_or_literal(words), Type::Step)
+                    .px_3p5()
+                    .pb_1p5()
+                    .text_color(|| theme().muted_foreground)
+            },
         )
     });
     view().gap_0p5().child(head).child(content).child(none)
@@ -719,11 +724,12 @@ fn fold_with_action<A, M>(
         .active(|s| s.bg(|| theme().border))
         .focus_visible(focus_ring)
         .accessibility_label(move || {
-            Some(SharedString::from(format!("{name}: {}, {}", count(), if open() { "shown" } else { "folded" })))
+            let label_text = crate::i18n::tr_or_literal(name);
+            Some(SharedString::from(format!("{label_text}: {}, {}", count(), if open() { "shown" } else { "folded" })))
         })
         .on_press(on_toggle)
         .child(icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0))
-        .child(label(name, step).font_weight(STRONG))
+        .child(label(move || crate::i18n::tr_or_literal(name), step).font_weight(STRONG))
         .child(when(
             move || count() > 0,
             move || label(move || SharedString::from(count().to_string()), step).tabular_nums(),

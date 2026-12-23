@@ -31,7 +31,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-use super::{TrayAction, TrayState, TrayTone, emit, keep_awake_label};
+use super::{TrayAction, TrayState, TrayTone, emit};
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_UPDATE: u32 = WM_APP + 2;
@@ -232,7 +232,7 @@ fn show_menu(hwnd: HWND) {
 
         if !state.quotas.is_empty() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_info("Quota");
+            add_info(&state.labels.quota);
             for quota in &state.quotas {
                 let label = escape_mnemonic(&format!("{} \u{00b7} {}", quota.name, quota.summary));
                 add_item(menu, MENU_ITEM_FLAGS(0), &label, TrayAction::OpenSettings { section: Some("agent") });
@@ -244,9 +244,9 @@ fn show_menu(hwnd: HWND) {
             if let Ok(sub) = CreatePopupMenu() {
                 for mode in [KeepAwake::Off, KeepAwake::WhileBusy, KeepAwake::Always] {
                     let check = if state.keep_awake == mode { MF_CHECKED } else { MF_UNCHECKED };
-                    add_item(sub, check, keep_awake_label(mode), TrayAction::SetKeepAwake(mode));
+                    add_item(sub, check, state.labels.keep_awake_mode(mode), TrayAction::SetKeepAwake(mode));
                 }
-                let parent = wide(&format!("Keep awake: {}", keep_awake_label(state.keep_awake)));
+                let parent = wide(&state.labels.keep_awake_title);
                 if AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(parent.as_ptr())).is_err() {
                     let _ = DestroyMenu(sub);
                 }
@@ -254,11 +254,11 @@ fn show_menu(hwnd: HWND) {
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_item(menu, MENU_ITEM_FLAGS(0), "Open Icebow", TrayAction::OpenApp);
-        add_item(menu, MENU_ITEM_FLAGS(0), "New session\u{2026}", TrayAction::NewSession);
-        add_item(menu, MENU_ITEM_FLAGS(0), "Settings\u{2026}", TrayAction::OpenSettings { section: None });
+        add_item(menu, MENU_ITEM_FLAGS(0), &state.labels.open_icebow, TrayAction::OpenApp);
+        add_item(menu, MENU_ITEM_FLAGS(0), &state.labels.new_session, TrayAction::NewSession);
+        add_item(menu, MENU_ITEM_FLAGS(0), &state.labels.settings, TrayAction::OpenSettings { section: None });
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add_item(menu, MENU_ITEM_FLAGS(0), "Quit Icebow", TrayAction::Quit);
+        add_item(menu, MENU_ITEM_FLAGS(0), &state.labels.quit_icebow, TrayAction::Quit);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

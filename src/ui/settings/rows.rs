@@ -156,11 +156,11 @@ pub fn note(says: impl IntoReactive<SharedString>) -> Text {
 
 /// An inline toggle switch styled with Icebow's semantic tokens.
 pub fn toggle(
-    name: impl Into<SharedString>,
+    name: impl IntoReactive<SharedString>,
     checked: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(bool) + Copy + 'static,
 ) -> impl IntoElement {
-    let name: SharedString = name.into();
+    let name = name.into_reactive();
     let track = move || if checked() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.72) };
     let thumb = if is_desktop() { 16.0 } else { 22.0 };
     let travel = 18.0;
@@ -184,7 +184,7 @@ pub fn toggle(
                 true
             },
         )
-        .accessibility_label(move || Some(name.clone()))
+        .accessibility_label(move || Some(name.get()))
         .rounded_full()
         .focus_visible(focus_ring)
         .track_style(move |s| {

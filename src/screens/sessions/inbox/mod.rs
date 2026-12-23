@@ -29,6 +29,7 @@ use crate::{
         },
     },
     host::Host,
+    i18n::{Tr, tr, tr_args},
     keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
     timeline::brief,
     ui::{
@@ -114,7 +115,10 @@ impl SessionThread {
             let waiting =
                 self.children.iter().filter(|c| needs_you(&c.listed.session) || c.sidecars.has_waiting()).count();
             if waiting > 0 {
-                return Some((SharedString::from(format!("{waiting} waiting")), SessionFoldTone::Attention));
+                return Some((
+                    tr_args("sessions.status.waiting_count", &[("count", &waiting)]),
+                    SessionFoldTone::Attention,
+                ));
             }
             if self.sidecars.has_working() {
                 return None;
@@ -122,7 +126,7 @@ impl SessionThread {
             let working =
                 self.children.iter().filter(|c| at_work(&c.listed.session) || c.sidecars.has_working()).count();
             if working > 0 {
-                return Some((SharedString::from(format!("{working} working")), SessionFoldTone::Live));
+                return Some((tr_args("sessions.status.working_count", &[("count", &working)]), SessionFoldTone::Live));
             }
         }
         if let Some((text, _, _)) = team_summary {
@@ -608,11 +612,27 @@ fn build_inbox(
         .child(remote_new_row)
         .child(when(
             move || needs_total() > 0,
-            move || group("Needs you", Tone::Attention, needs_total, None, thread_rows(InboxBucket::NeedsYou, false)),
+            move || {
+                group(
+                    Tr("sessions.group.needs_you"),
+                    Tone::Attention,
+                    needs_total,
+                    None,
+                    thread_rows(InboxBucket::NeedsYou, false),
+                )
+            },
         ))
         .child(when(
             move || pinned_total() > 0,
-            move || group("Pinned", Tone::Neutral, pinned_total, None, thread_rows(InboxBucket::Pinned, true)),
+            move || {
+                group(
+                    Tr("sessions.group.pinned"),
+                    Tone::Neutral,
+                    pinned_total,
+                    None,
+                    thread_rows(InboxBucket::Pinned, true),
+                )
+            },
         ))
         .child(when(
             move || working_total() > 0,
@@ -622,23 +642,39 @@ fn build_inbox(
                     SessionThread::key,
                     threaded_row(desk, rex_open, open_row, fold_overrides, false, nav),
                 );
-                group("Working", Tone::Live, working_total, None, body)
+                group(Tr("sessions.group.working"), Tone::Live, working_total, None, body)
             },
         ))
         .child(when(
             move || done_total() > 0,
             move || {
                 let done_source: Rc<dyn Fn() -> Vec<SessionThread>> = Rc::new(threads_in(InboxBucket::Done));
-                group("Done", Tone::Neutral, done_total, None, capped_thread_rows(done_source, show_all_done))
+                group(
+                    Tr("sessions.group.done"),
+                    Tone::Neutral,
+                    done_total,
+                    None,
+                    capped_thread_rows(done_source, show_all_done),
+                )
             },
         ))
         .child(when(
             move || all_threads.with(Vec::is_empty),
-            move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
+            move || {
+                label(Tr("sessions.empty.no_sessions"), Type::Meta)
+                    .px_3p5()
+                    .py_2()
+                    .text_color(|| theme().muted_foreground)
+            },
         ))
         .child(when(
             move || !all_threads.with(Vec::is_empty) && active_icebow_total() == 0,
-            move || label("All caught up", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
+            move || {
+                label(Tr("sessions.empty.all_caught_up"), Type::Meta)
+                    .px_3p5()
+                    .py_2()
+                    .text_color(|| theme().muted_foreground)
+            },
         ));
     let rex_groups = view()
         .gap_3()
@@ -719,7 +755,13 @@ fn build_inbox(
             let open = move || desk.settled_open().get();
             let settled_source: Rc<dyn Fn() -> Vec<SessionThread>> = Rc::new(settled_shown);
             let body = view().child(capped_thread_rows(settled_source, show_all_settled));
-            fold("Settled", settled_total, open, move || desk.settled_open().update(|open| *open = !*open), body)
+            fold(
+                "sessions.group.settled",
+                settled_total,
+                open,
+                move || desk.settled_open().update(|open| *open = !*open),
+                body,
+            )
         },
     ));
     let found = computed(move || desk.found());
@@ -743,7 +785,14 @@ fn build_inbox(
                 untracked(|| {
                     let rex_rows =
                         each(move || found_rex.get().unwrap_or_default(), ListedRex::key, rex_row(show_host));
-                    group("Found", Tone::Neutral, rex_matches, Some("No Rex session matches"), rex_rows).into_element()
+                    group(
+                        Tr("sessions.group.found"),
+                        Tone::Neutral,
+                        rex_matches,
+                        Some("sessions.search.no_rex"),
+                        rex_rows,
+                    )
+                    .into_element()
                 })
             } else {
                 untracked(|| {
@@ -752,8 +801,14 @@ fn build_inbox(
                         Listed::key,
                         listed_row(desk, rex_open, open_row, false, nav),
                     );
-                    group("Found", Tone::Neutral, session_matches, Some("No session matches"), session_rows)
-                        .into_element()
+                    group(
+                        Tr("sessions.group.found"),
+                        Tone::Neutral,
+                        session_matches,
+                        Some("sessions.search.no_session"),
+                        session_rows,
+                    )
+                    .into_element()
                 })
             }
         })
@@ -1295,7 +1350,7 @@ fn listed_with_fold(
             if session.archived {
                 Some(SwipeAct {
                     key: RESTORE,
-                    label: "Bring back",
+                    label: "settings.sessions.bring_back",
                     glyph: Icon::Rewind,
                     tone: SwipeTone::Success,
                     on_press: Rc::new(move || host.command(Call::Archive { session: id(), archived: false })),
@@ -1303,7 +1358,7 @@ fn listed_with_fold(
             } else if ended(&session) && !desk.has_active_sidecars(host, &session.id) && !session.settled {
                 Some(SwipeAct {
                     key: SETTLE,
-                    label: "Settle",
+                    label: "sessions.act.settle",
                     glyph: Icon::Settle,
                     tone: SwipeTone::Success,
                     on_press: Rc::new(move || host.command(Call::Settle { session: id() })),
@@ -1324,7 +1379,7 @@ fn listed_with_fold(
             if can_beside {
                 items.push(SwipeAct {
                     key: BESIDE,
-                    label: "Beside",
+                    label: "sessions.act.beside_short",
                     glyph: Icon::SideBySide,
                     tone: SwipeTone::Neutral,
                     on_press: Rc::new(move || desk.stage().open_beside(untracked(|| desk.current()), &host, &id())),
@@ -1332,7 +1387,7 @@ fn listed_with_fold(
             }
             items.push(SwipeAct {
                 key: if muted { UNMUTE } else { MUTE },
-                label: if muted { "Unmute" } else { "Mute" },
+                label: if muted { "sessions.act.unmute" } else { "sessions.act.mute" },
                 glyph: Icon::BellOff,
                 tone: SwipeTone::Attention,
                 on_press: Rc::new(move || desk.toggle_mute(&host, &id())),
@@ -1340,7 +1395,7 @@ fn listed_with_fold(
             if ended(&session) && !desk.has_active_sidecars(host, &session.id) {
                 items.push(SwipeAct {
                     key: ARCHIVE,
-                    label: "Archive",
+                    label: "sessions.act.archive",
                     glyph: Icon::Archive,
                     tone: SwipeTone::Danger,
                     on_press: Rc::new(move || host.command(Call::Archive { session: id(), archived: true })),
@@ -1528,33 +1583,35 @@ const COPY_ID: &str = "copy-id";
 
 fn acts(session: &SessionSummary, muted: bool, can_beside: bool, has_active_sidecars: bool) -> Vec<Act> {
     let act = |key, name, symbol, glyph| Act::new(key, name, symbol).with_icon(glyph);
-    let archive = act(ARCHIVE, "Archive", "archivebox", Icon::Archive);
+    let archive = act(ARCHIVE, "sessions.act.archive", "archivebox", Icon::Archive);
     let mut items = Vec::new();
     if can_beside && !session.archived {
-        items.push(act(BESIDE, "Open beside", "rectangle.split.2x1", Icon::SideBySide));
+        items.push(act(BESIDE, "sessions.act.open_beside", "rectangle.split.2x1", Icon::SideBySide));
     }
     if !session.archived && session.role.is_none() {
         items.push(if session.pinned {
-            act(UNPIN, "Unpin", "pin.slash", Icon::Pin)
+            act(UNPIN, "sessions.act.unpin", "pin.slash", Icon::Pin)
         } else {
-            act(PIN, "Pin", "pin", Icon::Pin)
+            act(PIN, "sessions.act.pin", "pin", Icon::Pin)
         });
     }
     match (session.archived, ended(session) && !has_active_sidecars, session.settled) {
-        (true, ..) => items.push(act(RESTORE, "Bring back", "arrow.uturn.backward", Icon::Rewind)),
-        (false, true, false) => items.extend([act(SETTLE, "Settle", "checkmark.circle", Icon::Settle), archive]),
+        (true, ..) => items.push(act(RESTORE, "settings.sessions.bring_back", "arrow.uturn.backward", Icon::Rewind)),
+        (false, true, false) => {
+            items.extend([act(SETTLE, "sessions.act.settle", "checkmark.circle", Icon::Settle), archive])
+        }
         (false, true, true) => items.push(archive),
         (false, false, _) => {}
     }
     if !session.archived {
         items.push(if muted {
-            act(UNMUTE, "Unmute", "bell", Icon::Bell)
+            act(UNMUTE, "sessions.act.unmute", "bell", Icon::Bell)
         } else {
-            act(MUTE, "Mute", "bell.slash", Icon::BellOff)
+            act(MUTE, "sessions.act.mute", "bell.slash", Icon::BellOff)
         });
     }
     if !session.id.0.is_empty() {
-        items.push(act(COPY_ID, "Copy ID", "doc.on.doc", Icon::Copy));
+        items.push(act(COPY_ID, "sessions.act.copy_id", "doc.on.doc", Icon::Copy));
     }
     items
 }
@@ -1655,18 +1712,23 @@ pub(super) fn face(
 /// how long ago it finished.
 pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
     match shown_state(session) {
-        SessionState::Waiting => "Needs you".into(),
-        SessionState::Running if session.retrying() => "Retrying".into(),
-        SessionState::Running if ended(session) => "In the background".into(),
+        SessionState::Waiting => tr("sessions.group.needs_you"),
+        SessionState::Running if session.retrying() => tr("sessions.status.retrying"),
+        SessionState::Running if ended(session) => tr("sessions.status.in_background"),
         SessionState::Running if session.active_stall_warning().is_some() => {
             let warn = session.active_stall_warning().unwrap();
             let elapsed = brief(now_ms, warn.since_ms);
-            if elapsed.is_empty() || elapsed == "now" { "Quiet".into() } else { format!("Quiet {elapsed}").into() }
+            if elapsed.is_empty() || elapsed == "now" {
+                tr("sessions.status.quiet")
+            } else {
+                tr_args("sessions.status.quiet_elapsed", &[("elapsed", &elapsed)])
+            }
         }
         SessionState::Running if session.since_ms == 0 => SharedString::default(),
         SessionState::Running => brief(now_ms, session.since_ms).into(),
         SessionState::Stopped if session.paused.is_some() => {
-            format!("Waits for {}", session.paused.as_ref().map_or("", |paused| paused.name.as_str())).into()
+            let name = session.paused.as_ref().map_or("", |paused| paused.name.as_str());
+            tr_args("sessions.status.waits_for", &[("name", &name)])
         }
         SessionState::Done | SessionState::Stopped => brief(now_ms, session.updated_ms).into(),
     }

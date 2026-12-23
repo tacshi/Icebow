@@ -502,7 +502,9 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                             .bg(move || tone.bg())
                             .text_color(move || tone.fg())
                             .child(icon(glyph, 16.0))
-                            .child(label(text_label, Type::Micro).font_weight(STRONG)),
+                            .child(
+                                label(move || crate::i18n::tr_or_literal(text_label), Type::Micro).font_weight(STRONG),
+                            ),
                     )
                     .into_element()
             },
@@ -531,14 +533,14 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                         .text_color(move || tone.fg())
                         .focus_visible(focus_ring)
                         .test_id(&act_id)
-                        .accessibility_label(move || Some(SharedString::from(text_label)))
+                        .accessibility_label(move || Some(crate::i18n::tr_or_literal(text_label)))
                         .on_press(move || {
                             open_row.set(None);
                             drag_x.set(0.0);
                             press();
                         })
                         .child(icon(glyph, 16.0))
-                        .child(label(text_label, Type::Micro).font_weight(STRONG))
+                        .child(label(move || crate::i18n::tr_or_literal(text_label), Type::Micro).font_weight(STRONG))
                         .into_element()
                 })
                 .collect();
@@ -887,7 +889,10 @@ pub fn offering(
             .py_2()
             .rounded(|| tokens::corner(Corner::Small))
             .hover(|s| s.bg(|| theme().muted))
-            .child(label(name, Type::Step).style_when(move || destructive, |s| s.text_color(|| theme().destructive)))
+            .child(
+                label(move || crate::i18n::tr_or_literal(name), Type::Step)
+                    .style_when(move || destructive, |s| s.text_color(|| theme().destructive)),
+            )
     };
     nsh_base::context_menu()
         .popup_style(|s| {
@@ -904,7 +909,9 @@ pub fn offering(
             acts()
                 .iter()
                 .map(|act| {
-                    let item = MenuButtonItem::new(act.key, act.name).icon(act.symbol).destructive(act.destructive);
+                    let item = MenuButtonItem::new(act.key, crate::i18n::tr_or_literal(act.name))
+                        .icon(act.symbol)
+                        .destructive(act.destructive);
                     match act.glyph {
                         Some(glyph) => item.svg(glyph.bar_symbol()),
                         None => item,

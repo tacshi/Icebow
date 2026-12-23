@@ -311,7 +311,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
 impl<Predicts, Asks, Ready, Send> Line<Predicts, Asks, Ready, Send>
 where
     Predicts: Fn() -> Option<SharedString> + Copy + 'static,
-    Asks: Fn() -> &'static str + 'static,
+    Asks: IntoReactive<SharedString> + 'static,
     Ready: Fn() -> bool + Copy + 'static,
     Send: Fn(String) + Copy + 'static,
 {
@@ -433,10 +433,10 @@ where
                 untracked(choose);
             }
         });
-        let asks: Rc<dyn Fn() -> &'static str> = Rc::new(asks);
-        let editor_asks = Rc::clone(&asks);
+        let asks = asks.into_reactive();
+        let editor_asks = asks.clone();
         let placeholder = move || {
-            if capsule || ghost().is_some() { String::new() } else { editor_asks().to_owned() }
+            if capsule || ghost().is_some() { String::new() } else { editor_asks.get().to_string() }
         };
         let field = Composer {
             draft,
@@ -453,11 +453,11 @@ where
         }
         .build(placeholder, size, LINE, least, capsule);
         let capsule_placeholder = capsule.then(|| {
-            let asks = Rc::clone(&asks);
+            let asks = asks.clone();
             when(
                 move || blank.get() && ghost().is_none(),
                 move || {
-                    let asks = Rc::clone(&asks);
+                    let asks = asks.clone();
                     view()
                         .absolute()
                         .left_0()
@@ -471,7 +471,7 @@ where
                         .overflow_hidden()
                         .pointer_events(PointerEvents::None)
                         .child(
-                            text(move || SharedString::from(asks()))
+                            text(move || asks.get())
                                 .text_size(px(size))
                                 .number_of_lines(1_u32)
                                 .flex_shrink(1.0)

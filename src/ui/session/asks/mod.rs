@@ -5,12 +5,15 @@ use icebow_proto::RequestDetail;
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
-use crate::ui::{
-    button::{NavFocusable, focus_ring, small_icon_button},
-    icons::{Icon, icon_of},
-    motion,
-    text::{STRONG, Type, code_tile, label},
-    tokens::{self, Corner, Ink},
+use crate::{
+    i18n::{l, tr, tr_args},
+    ui::{
+        button::{NavFocusable, focus_ring, small_icon_button},
+        icons::{Icon, icon_of},
+        motion,
+        text::{STRONG, Type, code_tile, label},
+        tokens::{self, Corner, Ink},
+    },
 };
 
 mod asking;
@@ -65,8 +68,9 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                 .focus_visible(focus_ring)
                 .test_id(&format!("request-detail-{index}"))
                 .accessibility_label(move || {
-                    let verb = if open.get() { "Hide" } else { "Show" };
-                    Some(SharedString::from(format!("{verb} {}", title.get())))
+                    let key =
+                        if open.get() { "sessions.asks.hide_detail_a11y" } else { "sessions.asks.show_detail_a11y" };
+                    Some(tr_args(key, &[("title", &title.get())]))
                 })
                 .on_press(move || open.update(|v| *v = !*v))
                 .nav_focus_in_scope(10, (10 + index).min(u16::MAX as usize) as u16, false, move || {
@@ -93,7 +97,7 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                         ),
                 )
                 .child(
-                    label(move || SharedString::from(if open.get() { "Hide" } else { "Show" }), Type::Micro)
+                    label(move || if open.get() { tr("common.hide") } else { tr("common.show") }, Type::Micro)
                         .flex_shrink_0()
                         .text_color(|| theme().muted_foreground),
                 );
@@ -146,7 +150,7 @@ pub fn offer_card<M>(
     let on_ignore_nav = Rc::clone(&on_ignore);
     let ignore = crate::ui::button::bindable(
         crate::keybindings::ActionId::CardReject,
-        small_icon_button(Icon::Close, || "Ignore".into()).on_press(move || on_ignore()).nav_focus_in_scope(
+        small_icon_button(Icon::Close, l("common.ignore")).on_press(move || on_ignore()).nav_focus_in_scope(
             10,
             90,
             false,

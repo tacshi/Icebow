@@ -1,0 +1,1588 @@
+{
+  "common": {
+    "add": "추가",
+    "auto": "자동",
+    "browse": "찾아보기…",
+    "browse_ellipsis": "찾아보기…",
+    "cancel": "취소",
+    "checking": "확인 중…",
+    "choose": "선택",
+    "clear": "지우기",
+    "close": "닫기",
+    "connect": "연결",
+    "connected": "연결됨",
+    "connecting": "연결 중…",
+    "continue": "계속",
+    "copied": "복사됨",
+    "copy": "복사",
+    "default": "기본값",
+    "disconnect": "연결 해제",
+    "done": "완료",
+    "edit": "편집",
+    "edit_ellipsis": "편집…",
+    "error": "오류",
+    "hide": "숨기기",
+    "host_did_not_hear": "호스트가 요청을 받지 못했습니다.",
+    "ignore": "무시",
+    "install": "설치",
+    "manage": "관리",
+    "name": "이름",
+    "off": "꺼짐",
+    "offline": "오프라인",
+    "open": "열기",
+    "pause": "일시 정지",
+    "preview": "미리보기",
+    "reconnect": "다시 연결",
+    "refresh": "새로고침",
+    "remove": "제거",
+    "remove_ellipsis": "제거…",
+    "required": "필수",
+    "reset": "재설정",
+    "resume": "계속",
+    "retry": "다시 시도",
+    "running": "실행 중",
+    "save": "저장",
+    "saved": "저장됨",
+    "saving": "저장 중…",
+    "search": "검색",
+    "select": "선택",
+    "show": "보기",
+    "show_folder": "폴더 열기",
+    "sign_in": "로그인",
+    "sign_out": "로그아웃",
+    "size_of": "%{total} 중 %{done}",
+    "skip": "건너뛰기",
+    "starting": "시작 중…",
+    "stopped": "중지됨",
+    "try_again": "다시 시도",
+    "update": "업데이트"
+  },
+  "composer": {
+    "attach": "첨부",
+    "dictation": {
+      "sending": "음성 입력 전송 중…"
+    },
+    "placeholder": {
+      "more": "계속 입력하세요. @로 멘션하거나 /로 명령 입력",
+      "more_short": "계속 입력…",
+      "new": "원하는 작업을 입력하세요. @로 멘션하거나 /로 명령 입력",
+      "new_short": "원하는 작업을 입력…",
+      "plan": "계획을 어떻게 수정할지 설명하세요…",
+      "plan_short": "계획에서 바꿀 내용을 입력…",
+      "quote": "이 내용에 대해 질문…",
+      "quote_plan": "이 부분에서 변경할 내용을 입력…",
+      "working": "에이전트가 작업하는 동안 지시를 추가하세요…",
+      "working_short": "다음에 할 일을 입력…"
+    },
+    "session_folders": "세션 폴더…"
+  },
+  "device": {
+    "computer": "컴퓨터",
+    "phone": "휴대폰",
+    "tablet": "태블릿"
+  },
+  "dock": {
+    "keep_awake": "잠자기 방지",
+    "new_session": "새 세션"
+  },
+  "github": {
+    "all_projects": "모든 프로젝트",
+    "kind": {
+      "issues": "이슈",
+      "pull_requests": "풀 리퀘스트"
+    },
+    "state": {
+      "open": "열림"
+    }
+  },
+  "language": {
+    "en": "영어",
+    "es": "스페인어",
+    "fr": "프랑스어",
+    "ja": "일본어",
+    "ko": "한국어",
+    "system": "시스템",
+    "system_about": "기기 언어 설정을 따릅니다.",
+    "zh_hans": "중국어(간체)",
+    "zh_hant": "중국어(번체)"
+  },
+  "palette": {
+    "cmd": {
+      "bg": {
+        "title": "백그라운드 작업 열기"
+      },
+      "changes": {
+        "title": "변경 사항 열기"
+      },
+      "diag": {
+        "sub": "host.log 확인 및 디버그 정보 복사",
+        "title": "진단 및 실시간 로그 열기"
+      },
+      "files": {
+        "title": "전달된 파일 열기"
+      },
+      "github": {
+        "sub": "풀 리퀘스트와 이슈 탐색",
+        "title": "GitHub 열기"
+      },
+      "glance": {
+        "sub": "진행 중 및 대기 중인 세션 한눈에 보기",
+        "title": "한눈에 보기 전환"
+      },
+      "mute": {
+        "sub": "이 세션의 알림과 배지 끄기",
+        "title": "세션 음소거"
+      },
+      "new": {
+        "sub": "입력창에서 새 세션 시작",
+        "title": "새 세션"
+      },
+      "new_tab": {
+        "sub": "새 터미널 탭 또는 Rex 창 열기",
+        "title": "새 터미널 탭"
+      },
+      "pin": {
+        "sub": "이 세션을 작업 중 목록 위에 고정",
+        "title": "세션 고정"
+      },
+      "pr": {
+        "title": "풀 리퀘스트 열기"
+      },
+      "preview": {
+        "sub": "오른쪽 스테이지에서 로컬 개발 서버 미리보기",
+        "title": "개발 미리보기 열기"
+      },
+      "rex": {
+        "sub": "Rex 창을 확인하고 대기 중인 프롬프트에 응답",
+        "title": "Rex 열기"
+      },
+      "settings": {
+        "sub": "호스트, 에이전트, 외관 설정",
+        "title": "설정 열기"
+      },
+      "shortcuts": {
+        "sub": "버튼, 카드, TV 리모컨 키 사용자화",
+        "title": "단축키 사용자화"
+      },
+      "split": {
+        "sub": "선택한 터미널 또는 Rex 창을 좌우로 분할",
+        "title": "터미널 오른쪽으로 분할"
+      },
+      "split_down": {
+        "sub": "선택한 터미널 또는 Rex 창을 위아래로 분할",
+        "title": "터미널 아래로 분할"
+      },
+      "term": {
+        "sub": "터미널 영역 표시 또는 숨기기",
+        "title": "터미널 전환"
+      },
+      "theme_dark": {
+        "sub": "다크 모드로 전환",
+        "title": "화면 스타일: 다크"
+      },
+      "theme_light": {
+        "sub": "라이트 모드로 전환",
+        "title": "화면 스타일: 라이트"
+      },
+      "theme_system": {
+        "sub": "시스템 라이트/다크 설정 따르기",
+        "sub_macos": "macOS 라이트/다크 설정 따르기",
+        "title": "화면 스타일: 시스템"
+      },
+      "unmute": {
+        "sub": "이 세션의 알림 다시 받기",
+        "title": "음소거 해제"
+      },
+      "unpin": {
+        "sub": "고정 목록에서 이 세션 해제",
+        "title": "세션 고정 해제"
+      },
+      "zoom": {
+        "sub": "선택한 분할 창 전체 확대 또는 복원",
+        "title": "터미널 창 확대 / 복원"
+      }
+    },
+    "footer": {
+      "hints": "↑↓ 이동 · ↩ 열기 · Tab 범위 · Esc 닫기"
+    },
+    "placeholder": {
+      "all": "세션 또는 저장소 검색…",
+      "all_rex": "세션, 저장소 또는 Rex 검색…",
+      "commands": "명령 검색…",
+      "repos": "저장소 검색…"
+    },
+    "scope": {
+      "all": "전체",
+      "commands": "명령",
+      "repos": "저장소"
+    }
+  },
+  "results": {
+    "attached": "첨부 파일",
+    "background": "백그라운드",
+    "canvas": "캔버스",
+    "checks": "체크",
+    "dev_server": "개발 서버",
+    "handed": "전달된 파일",
+    "issue": "이슈",
+    "pr_auto_wake": "PR 자동 깨우기",
+    "pull_request": "풀 리퀘스트"
+  },
+  "sessions": {
+    "act": {
+      "archive": "보관",
+      "beside_short": "나란히",
+      "copy_id": "ID 복사",
+      "mute": "음소거",
+      "open_beside": "나란히 열기",
+      "pin": "고정",
+      "settle": "정리",
+      "unmute": "음소거 해제",
+      "unpin": "고정 해제"
+    },
+    "asks": {
+      "errand": {
+        "default_agent": "기본 에이전트",
+        "hide_options_a11y": "%{spec}, 공급자 및 모델 옵션 숨기기",
+        "model": "모델",
+        "provider": "공급자",
+        "quota_short": "할당량",
+        "requested_override": "에이전트가 요청함 (기본값 %{default} 재정의)",
+        "set_option_a11y": "%{option}을(를) %{choice}(으)로 설정",
+        "start": "시작",
+        "start_with": "%{target}(으)로 시작",
+        "swap_options_a11y": "%{spec}, 공급자 또는 모델 변경",
+        "swapped_from": "%{orig}에서 변경됨",
+        "tap_to_swap": "시작하기 전에 위의 공급자나 모델을 탭해 변경할 수 있습니다",
+        "use_model_a11y": "%{name} 모델 사용",
+        "use_provider_a11y": "%{name} 공급자 사용"
+      },
+      "header_pick_any": "%{header} · 복수 선택 가능",
+      "hide_detail_a11y": "%{title} 숨기기",
+      "next_question": "다음 질문",
+      "ok_answer": "OK 응답",
+      "ok_next": "OK 다음",
+      "ok_pick": "OK 선택",
+      "ok_unpick": "OK 선택 해제",
+      "option_picked_a11y": "%{name}, 선택됨",
+      "own_answer_a11y": "%{about}에 대한 직접 답변",
+      "pick_any": "복수 선택 가능",
+      "prev_question": "이전 질문",
+      "show_detail_a11y": "%{title} 보기",
+      "skip_question_a11y": "이 질문 건너뛰기",
+      "write_own_answer": "또는 직접 답변 입력",
+      "your_answer": "내 답변"
+    },
+    "empty": {
+      "all_caught_up": "모두 처리되었습니다",
+      "no_sessions": "아직 세션이 없습니다"
+    },
+    "error": {
+      "copied_details_a11y": "오류 세부 정보 복사됨",
+      "copy_details_a11y": "오류 세부 정보 복사",
+      "details": "세부 정보",
+      "hide_details": "세부 정보 숨기기",
+      "hide_technical_a11y": "기술 세부 정보 숨기기",
+      "raw_error": "원본 오류",
+      "retrying": "재시도 중",
+      "show_technical_a11y": "기술 세부 정보 보기"
+    },
+    "group": {
+      "done": "완료",
+      "found": "검색 결과",
+      "needs_you": "확인 필요",
+      "pinned": "고정됨",
+      "settled": "정리됨",
+      "working": "작업 중"
+    },
+    "link": {
+      "and_others": "%{first} 외 %{count}대",
+      "connecting": "연결 중…",
+      "connecting_to": "%{names}에 연결 중…",
+      "disconnected": "연결 끊김",
+      "not_paired": "페어링되지 않음",
+      "offline": "오프라인",
+      "peers_offline": "%{names} 오프라인"
+    },
+    "new_rex_session": "새 Rex 세션",
+    "new_session": "새 세션",
+    "plan": {
+      "default_name": "계획",
+      "read_whole": "전체 계획 읽기",
+      "read_whole_a11y": "전체 계획 읽기: %{name}"
+    },
+    "rex": {
+      "active": "활성",
+      "active_count": "활성 (%{count})"
+    },
+    "search": {
+      "no_rex": "일치하는 Rex 세션이 없습니다",
+      "no_session": "일치하는 세션이 없습니다",
+      "rex": "Rex 검색",
+      "rex_sessions": "Rex 세션 검색",
+      "sessions": "세션 검색"
+    },
+    "status": {
+      "in_background": "백그라운드 실행 중",
+      "quiet": "유휴",
+      "quiet_elapsed": "유휴 %{elapsed}",
+      "retrying": "재시도 중",
+      "waiting_count": "%{count}개 대기 중",
+      "waits_for": "%{name} 대기 중",
+      "working_count": "%{count}개 작업 중"
+    },
+    "title": "세션",
+    "turn": {
+      "act": {
+        "edit_about": "내용을 수정하고 전송합니다. 이 메시지와 이후 내용을 대체합니다.",
+        "fork_from_here": "여기서 분기",
+        "fork_reply_about": "여기서부터 새 세션이 이어집니다. 현재 세션은 그대로 유지됩니다.",
+        "fork_said_about": "이 메시지 직전부터 새 세션이 이어집니다. 현재 세션은 그대로 유지됩니다.",
+        "quote_in_main": "메인에 인용",
+        "quote_in_main_a11y": "메인 입력창에 답장 인용",
+        "quoted": "인용됨",
+        "rewind_about": "이 메시지와 그 이후의 모든 대화를 제거합니다.",
+        "rewind_to_here": "여기로 되감기"
+      },
+      "canvas": {
+        "interactive": "대화형 캔버스",
+        "open_a11y": "%{title} 캔버스 열기",
+        "rev": "캔버스 · 리비전 %{rev}"
+      },
+      "compaction": {
+        "compacted": "압축됨",
+        "fresh_handoff": "새 핸드오프",
+        "hide_summary_a11y": "%{label}, 요약 숨기기",
+        "manual": "수동",
+        "recover_handoff": "새 핸드오프로 압축",
+        "show_summary_a11y": "%{label}, 요약 보기",
+        "summary_title": "압축 요약"
+      },
+      "error": {
+        "request_failed": "에이전트 요청 실패"
+      },
+      "history": {
+        "show_earlier_chunk": "이전 항목 %{chunk}개 보기 (더 이전 %{hidden}개)",
+        "show_earlier_many": "이전 항목 %{count}개 보기",
+        "show_earlier_one": "이전 항목 1개 보기"
+      },
+      "look_at": "%{name} 보기",
+      "notice": {
+        "auto_woke": "자동 깨우기됨",
+        "computer_offline": "컴퓨터 오프라인",
+        "computer_offline_named": "%{computer} 오프라인",
+        "hide_prompt": "프롬프트 숨기기",
+        "hide_prompt_a11y": "에이전트에 보낸 프롬프트 숨기기",
+        "needs_you": "확인 필요",
+        "packing_context": "컨텍스트 준비 중 · %{computer}…",
+        "prompt": "프롬프트",
+        "read_only": "읽기 전용",
+        "sending": "전송 중",
+        "sending_ellipsis": "전송 중…",
+        "show_prompt_a11y": "에이전트에 보낸 프롬프트 보기",
+        "still_reaching": "%{computer}에 계속 연결 시도 중…",
+        "still_sending": "계속 전송 중…",
+        "viewing": "보는 중"
+      },
+      "pictures": "사진",
+      "prose": {
+        "quote": "인용",
+        "quote_a11y": "이 내용을 인용해 의견 남기기",
+        "quote_it": "인용하기",
+        "reply_a11y": "인용한 내용에 대한 답장",
+        "reply_placeholder": "이 내용에 대해 입력",
+        "run": "실행"
+      },
+      "said": {
+        "from_agent": "%{from}의 에이전트로부터",
+        "loading_named": "%{name} 불러오는 중",
+        "loading_picture": "사진 불러오는 중",
+        "look_picture": "사진 보기",
+        "quoted_picture": "인용된 사진 보기",
+        "quoted_picture_named": "인용된 사진 %{name} 보기",
+        "session": "세션",
+        "session_on": "세션 · %{on}",
+        "uploading_named": "%{name} 업로드 중",
+        "uploading_picture": "사진 업로드 중"
+      },
+      "step": {
+        "exited_code": "종료 코드 %{code}(으)로 종료됨",
+        "expired": "만료됨",
+        "hide_changes": "변경 사항 숨기기",
+        "no_copy_kept": "보관된 사본 없음",
+        "no_output": "출력 없음",
+        "open_in_stage": "스테이지에서 열기",
+        "output_truncated": "출력 일부 생략됨",
+        "running": "실행 중…",
+        "show_changes": "변경 사항 보기"
+      },
+      "subagents": {
+        "brief": "지시",
+        "copy_result": "결과 복사",
+        "done_count": "%{count}개 완료",
+        "failed": "실패",
+        "failed_done": "%{failed}개 실패 · %{done}개 완료",
+        "hide_a11y": "%{heading}, %{summary}. 서브에이전트 숨기기",
+        "many": "서브에이전트",
+        "one": "서브에이전트",
+        "result": "결과",
+        "row_hide_a11y": "%{role}, %{state}. 지시 및 결과 숨기기",
+        "row_show_a11y": "%{role}, %{state}. 지시 및 결과 보기",
+        "running_count": "%{count}개 실행 중",
+        "running_done": "%{running}개 실행 중 · %{done}개 완료",
+        "show_a11y": "%{heading}, %{summary}. 서브에이전트 보기",
+        "truncated": "일부 생략됨"
+      },
+      "table": "표",
+      "todos": {
+        "hide_a11y": "할 일 %{all}개 중 %{done}개 완료. 할 일 숨기기",
+        "show_a11y": "할 일 %{all}개 중 %{done}개 완료. 할 일 보기",
+        "tally": "%{all} 중 %{done}",
+        "title": "할 일"
+      },
+      "work": {
+        "failed_count": "%{count}개 실패",
+        "hide_details_a11y": "%{subject}. 세부 정보 숨기기",
+        "hide_steps_a11y": "%{summary}. 단계 숨기기",
+        "show_details_a11y": "%{subject}. 세부 정보 보기",
+        "show_steps_a11y": "%{summary}. 단계 보기",
+        "steps_many": "%{head} · %{steps}단계",
+        "steps_one": "%{head} · 1단계",
+        "stopped_after": "%{took} 후 중지됨",
+        "worked": "작업 완료",
+        "worked_for": "%{took} 동안 작업함",
+        "working": "작업 중",
+        "working_ellipsis": "작업 중…"
+      }
+    },
+    "updates": {
+      "checking": "업데이트 확인 중",
+      "installing": "%{name} 설치 중",
+      "updating": "%{name} 업데이트 중"
+    }
+  },
+  "settings": {
+    "about": {
+      "copy_debug_info": "디버그 정보 복사",
+      "copy_logs": "로그 복사",
+      "diagnostics": "진단",
+      "files": "파일",
+      "host": "호스트",
+      "host_none": "이 기기에 연결된 호스트가 없습니다.",
+      "host_running": "%{name}: Icebow 호스트 %{build} (%{system}).",
+      "host_starting": "Icebow 호스트 시작 중…",
+      "host_unheard": "지금은 호스트에 연결할 수 없습니다.",
+      "live_host_log": "실시간 호스트 로그",
+      "log_paused": "일시 정지됨 (host.log)",
+      "log_refreshing": "2초마다 자동 새로고침 (host.log)",
+      "no_log": "아직 호스트 로그가 없습니다.",
+      "open_file": "파일 열기",
+      "status": "상태",
+      "this_device": "이 기기",
+      "version": "버전 %{version}."
+    },
+    "agents": {
+      "account": {
+        "sign_in_about": "자체 로그인이 Icebow 터미널에서 실행되므로 휴대폰에서도 완료할 수 있습니다.",
+        "switch_about": "다시 로그인하면 계정을 전환할 수 있습니다. Icebow 터미널에서 실행됩니다.",
+        "title": "계정"
+      },
+      "another_agent": "다른 에이전트",
+      "another_agent_about": "지정한 명령으로 실행되며 Agent Client Protocol을 지원하는 모든 에이전트입니다.",
+      "asking_choices": "%{agent}에서 선택 가능한 옵션을 확인하는 중…",
+      "auto_fleet_about": "자동 라우팅은 페어링된 컴퓨터 전체에서 상태가 가장 양호하고 부하가 적은 에이전트를 선택합니다.",
+      "auto_host_about": "%{host}의 자동 라우팅은 여유가 있고 상태가 가장 양호하며 부하가 적은 에이전트를 선택합니다(현재 %{name}).",
+      "auto_host_readonly": "%{host}의 자동 라우팅은 현재 이 에이전트로 시작하며, 할당량과 활성 부하에 따라 조정됩니다.",
+      "check_again": "다시 확인",
+      "checked_ago": "%{ago}에 확인됨",
+      "checked_not_yet": "아직 확인되지 않음",
+      "chosen_on_host_screen": "이 항목은 %{host} 화면에서 선택합니다.",
+      "command_label": "에이전트 명령",
+      "compact": {
+        "200k": "200K 토큰",
+        "200k_about": "가장 자주 요약합니다. 긴 작업에서 세부 내용이 줄거나 더 자주 멈출 수 있습니다.",
+        "300k": "300K 토큰",
+        "300k_about": "할당량을 절약하며 더 자주 요약합니다.",
+        "500k": "500K 토큰",
+        "500k_about": "매우 긴 세션만 제한합니다.",
+        "about": "긴 Claude Code, Codex, Antigravity 세션은 할당량을 빠르게 소모합니다. 에이전트 자체 또는 프로필 제한이 우선 적용되며, 다음 에이전트 시작 시 반영됩니다.",
+        "default": "에이전트 기본값",
+        "default_about": "각 에이전트가 결정합니다. Icebow는 제한을 두지 않습니다.",
+        "title": "세션 압축 기준"
+      },
+      "computers": "컴퓨터",
+      "confirm_uninstall": "제거 확인",
+      "custom_path_missing": "사용자 지정 경로를 찾을 수 없음",
+      "default_settings": "기본 설정",
+      "disabled_note": "새 세션과 할당량 바에서 숨겨집니다. 기존 세션의 기록은 유지됩니다.",
+      "enable_on_a11y": "%{host}에서 활성화",
+      "enter_command_note": "새 세션에서 사용하려면 위에 명령을 입력하세요.",
+      "failover": {
+        "about": "에이전트가 사용량 한도에 도달하거나 중지되었을 때의 동작입니다. 5분 이내의 초기화는 자동으로 대기합니다.",
+        "ask": "묻기",
+        "ask_about": "일시 중지하고 다른 에이전트로 계속할지 묻습니다.",
+        "automatic": "자동",
+        "automatic_about": "다음 사용 가능한 에이전트로 자동으로 계속합니다.",
+        "exclude": "장애 조치에서 제외",
+        "fallback_n": "예비 %{index}",
+        "first_choice": "1순위",
+        "include": "%{name} 포함",
+        "move_down": "아래로 이동",
+        "move_up": "위로 이동",
+        "order_title": "장애 조치 순서",
+        "title": "할당량 장애 조치"
+      },
+      "guardian": {
+        "about": "새 세션이 확인 없이 실행할 수 있는 명령입니다. 병합, 강제 푸시, 삭제는 항상 확인합니다.",
+        "ask": "항상 묻기",
+        "ask_about": "에이전트가 허용하지 않은 모든 명령에 대해 확인을 요청합니다.",
+        "auto_review": "자동 검토",
+        "auto_review_about": "안전한 로컬 빌드, 테스트, 읽기, 편집은 자동 승인하고 나머지는 확인을 요청합니다.",
+        "title": "가디언"
+      },
+      "installing": "설치 중…",
+      "make_default": "기본값으로 설정",
+      "make_default_about": "단일 세션에서는 입력창에서 다른 에이전트를 선택할 수 있습니다.",
+      "managed": {
+        "installed_remove_hint": "버전 %{version}. 이 컴퓨터에서 Icebow 관리 사본을 제거합니다.",
+        "kept_on_disk": "버전 %{version}. 다른 설치 소스가 활성 상태인 동안 디스크에 유지됩니다.",
+        "needs_adapter": "설치되지 않음. 직접 설치한 버전을 실행하려면 Icebow의 %{id} 어댑터를 설치하세요.",
+        "not_installed": "설치되지 않음. 직접 사용하거나 예비용으로 두려면 Icebow 관리 사본을 설치하세요.",
+        "update_available": "버전 %{version} (%{latest} 사용 가능)."
+      },
+      "managed_not_installed": "Icebow 관리 사본 미설치",
+      "merged": {
+        "installing_on": "%{hosts}에서 설치 중",
+        "off_on": "%{hosts}에서 꺼짐",
+        "only_on": "%{host}에만 있음",
+        "ready": "준비됨",
+        "ready_on": "%{hosts}에서 준비됨",
+        "ready_on_count": "컴퓨터 %{count}대에서 준비됨",
+        "sign_in_on": "%{hosts}에서 로그인 필요",
+        "turned_off_on": "%{hosts}에서 꺼져 있음"
+      },
+      "needs_adapter": "%{id} 필요",
+      "new_sessions": "새 세션",
+      "no_custom_path": "사용자 지정 경로 미설정",
+      "none_installed": "아직 설치된 에이전트가 없습니다. 작업을 시작하려면 아래에서 설치하세요.",
+      "not_installed": "설치되지 않음",
+      "not_on_path": "PATH에서 찾을 수 없음",
+      "not_signed_in": "로그인되지 않음",
+      "own_copy": "Icebow 관리 사본",
+      "own_copy_update": "Icebow 관리 사본, %{version} 출시됨",
+      "own_settings": "자체 설정",
+      "pin": {
+        "default": "어댑터 빌드 시 포함된 Claude Code를 실행합니다. 다른 버전을 사용하려면 릴리스 버전이나 latest를 입력하세요.",
+        "fetching": "Claude Agent SDK %{release}에서 Claude Code 가져오는 중…",
+        "label": "Claude Agent SDK 릴리스",
+        "placeholder": "latest 또는 0.3.354",
+        "running": "Claude Agent SDK %{release}의 Claude Code를 실행합니다.",
+        "waiting_source": "설치 소스로 Icebow 관리 사본이 사용되면 실행됩니다."
+      },
+      "pin_as_default": "기본값으로 고정",
+      "pin_fleet_about": "페어링된 모든 컴퓨터의 동기화된 기본값으로 설정합니다. 단일 세션에서는 입력창에서 다른 에이전트를 선택할 수 있습니다.",
+      "pinned_fleet_about": "페어링된 컴퓨터 전체의 기본값으로 고정되었습니다. 상태, 부하, 할당량에 따라 라우팅하려면 자동으로 전환하세요.",
+      "pinned_host_about": "%{host}의 기본값으로 고정되었습니다. 단일 세션에서는 입력창에서 다른 에이전트를 선택할 수 있습니다.",
+      "priority": {
+        "about": "에이전트에 두 소스가 모두 있을 때 이 컴퓨터에서 자동 모드가 우선 사용하는 소스입니다.",
+        "global_about": "직접 설치한 버전이 없으면 Icebow 관리 사본을 사용합니다.",
+        "managed_about": "Icebow 관리 사본이 없으면 직접 설치한 버전을 사용합니다.",
+        "title": "설치 우선순위"
+      },
+      "quota": {
+        "load_error": "아직 할당량을 불러오지 못했습니다. 다시 확인해 재시도하세요.",
+        "sign_in": "로그인하면 여기에 할당량이 표시됩니다.",
+        "unsupported": "%{name}은(는) 아직 실시간 할당량 표시를 지원하지 않습니다."
+      },
+      "sign_out_a11y": "%{name}에서 로그아웃",
+      "signed_in": "로그인됨",
+      "source": {
+        "active_binary": "활성 바이너리",
+        "auto": "자동",
+        "auto_global_about": "설치 우선순위를 따릅니다(직접 설치한 버전 우선).",
+        "auto_managed_about": "설치 우선순위를 따릅니다(Icebow 관리 사본 우선).",
+        "binary_path": "바이너리 경로",
+        "custom": "사용자 지정 경로",
+        "custom_about": "이 컴퓨터의 특정 바이너리 경로 또는 래퍼 명령을 실행합니다.",
+        "custom_not_executable": "%{path}에서 실행 파일을 찾을 수 없습니다. 경로를 확인하거나 소스를 변경하세요.",
+        "found_needs_adapter": "%{path}을(를) 찾았습니다. 실행하려면 아래에서 Icebow의 %{id} 어댑터를 설치하세요.",
+        "global": "직접 설치한 버전",
+        "global_missing": "현재 PATH에서 찾을 수 없습니다.",
+        "global_needs_adapter": "%{path} 사용 (Icebow의 %{id} 어댑터 필요).",
+        "global_not_found_hint": "PATH에서 찾을 수 없습니다. 전역으로 설치하거나 자동으로 전환하세요.",
+        "global_on_path": "PATH에 전역 설치된 바이너리를 사용합니다.",
+        "global_uses": "%{path} 사용",
+        "install_adapter": "직접 설치한 버전을 실행하려면 아래에서 Icebow의 %{id} 어댑터를 설치하세요.",
+        "managed": "Icebow 관리 사본",
+        "managed_missing": "아직 설치되지 않았습니다. 아래에서 Icebow 관리 사본을 설치하세요.",
+        "managed_not_installed_hint": "Icebow 관리 사본이 아직 설치되지 않았습니다.",
+        "managed_version": "버전 %{version}, Icebow에서 관리함.",
+        "summary_default": "직접 설치한 버전, Icebow 관리 사본 또는 원하는 경로를 선택합니다.",
+        "title": "설치 소스",
+        "using_custom": "사용자 지정 경로 사용 중",
+        "using_global": "직접 설치한 버전 사용 중",
+        "using_managed": "Icebow 관리 사본 사용 중"
+      },
+      "this_agent": "이 에이전트",
+      "turned_off": "꺼짐",
+      "unheard_error": "%{agent}에서 선택 가능한 옵션을 받지 못했습니다: %{why}. 이 페이지를 열 때 Icebow가 다시 확인합니다.",
+      "unheard_full": "모델 선택이나 작업 전 확인 수준 등 %{agent}에서 설정할 수 있는 항목은 Icebow가 응답을 받으면 여기에 표시됩니다. 이 페이지를 열 때 자동으로 확인합니다.",
+      "unheard_short": "모델 등 설정 가능한 항목은 Icebow가 응답을 받으면 여기에 표시됩니다.",
+      "unheard_sign_in": "모델 등 설정 가능한 항목은 로그인한 뒤 여기에 표시됩니다.",
+      "uninstall": "제거",
+      "uninstall_a11y": "%{name} 제거",
+      "updating": "업데이트 중…",
+      "use_automatic": "자동 사용",
+      "usual_host_note": "%{host}의 새 세션은 이 에이전트로 시작합니다. 단일 세션에서는 입력창에서 다른 에이전트를 선택할 수 있습니다."
+    },
+    "appearance": {
+      "app_icon": "앱 아이콘",
+      "cmd_key": {
+        "about": "모바일 터미널 도구 모음에 ⌘ 보조 키를 표시합니다.",
+        "title": "터미널 바에 Command 키 표시"
+      },
+      "cursor_blink": {
+        "about": "터미널 및 Rex 창에 적용됩니다.",
+        "title": "터미널 커서 깜빡임"
+      },
+      "icon": {
+        "frost": "프로스트",
+        "glacier": "글래시어",
+        "midnight": "미드나이트",
+        "obsidian": "옵시디언"
+      },
+      "interface": "인터페이스",
+      "light_or_dark": "라이트 또는 다크",
+      "notifications": {
+        "about": "Icebow가 백그라운드에 있을 때 세션이 완료되거나 확인이 필요하면 알립니다.",
+        "title": "알림 표시"
+      },
+      "quota_strip": {
+        "about": "세션 목록 아래에 에이전트의 남은 할당량을 표시합니다.",
+        "title": "할당량 바 표시"
+      },
+      "system_accent": {
+        "about": "포커스 링, 강조 표시, 링크에 사용합니다.",
+        "title": "시스템 강조 색상 사용"
+      },
+      "text_size": {
+        "auto": "자동",
+        "default": "기본값",
+        "large": "크게",
+        "larger": "더 크게",
+        "small": "작게",
+        "title": "텍스트 크기"
+      },
+      "theme": {
+        "dark": "다크",
+        "group": "테마",
+        "light": "라이트",
+        "system": "시스템"
+      }
+    },
+    "connectors": {
+      "access_label": "접근 권한",
+      "access_token": "액세스 토큰",
+      "access_token_from": "%{name}의 액세스 토큰",
+      "account_disconnected": "이 계정의 연결이 해제되었습니다.",
+      "add_another_account": "%{subtitle} · 다른 계정 추가",
+      "add_key": "키 추가",
+      "add_row": "연결 추가…",
+      "add_title": "연결 추가",
+      "another_service": "다른 서비스",
+      "another_service_a11y": "다른 서비스 연결",
+      "another_service_about": "사내 로그인 등 브라우저 로그인을 지원하는 모든 서비스",
+      "api_key_hint_default": "%{name}에서 개인 API 키를 생성한 뒤 아래에 붙여넣으세요.",
+      "api_key_hint_replace": "%{name}에서 개인 API 키를 생성한 뒤 여기에 붙여넣으세요.",
+      "api_key_short": "API 키",
+      "badge": {
+        "needs_key": "키 필요"
+      },
+      "browser_sign_in_note": "%{name} 웹사이트에서 로그인한 뒤 여기로 돌아오세요.",
+      "checking": "커넥터 확인 중…",
+      "connect_a11y": "%{name} 연결",
+      "connect_gitlab_cli_a11y": "GitLab CLI를 사용해 GitLab 연결",
+      "connect_server_title": "직접 호스팅한 %{name} 연결",
+      "connect_title": "%{name} 연결",
+      "connected": "연결됨",
+      "continue_as": "@%{account}(으)로 계속",
+      "continue_browser": "브라우저에서 계속",
+      "custom": {
+        "about": "사내 로그인 등 브라우저 로그인을 지원하는 모든 서비스에서 작동합니다. Git 서버라면 대신 목록에서 GitLab이나 Gitea를 선택하세요.",
+        "auth_url": "로그인 페이지 주소",
+        "find_details": "정보 자동 찾기",
+        "looking": "찾는 중…",
+        "more_options": "추가 옵션",
+        "name_placeholder": "사내 SSO",
+        "save_continue": "저장하고 계속",
+        "service_address": "서비스 주소",
+        "title": "다른 서비스 연결",
+        "token_url": "코드 교환 주소"
+      },
+      "disconnect_confirm_note": "페어링된 모든 컴퓨터에서 이 연결이 제거됩니다.",
+      "disconnect_ellipsis": "연결 해제…",
+      "disconnect_everywhere": "모든 기기에서 연결 해제",
+      "disconnecting": "연결 해제 중…",
+      "empty": "아직 연결된 항목이 없습니다. GitHub, GitLab, Linear, Slack 등을 추가해 보세요.",
+      "error": {
+        "disconnect_account_failed": "해당 계정의 연결을 해제하지 못했습니다. 다시 시도하세요.",
+        "disconnect_service_failed": "해당 서비스의 연결을 해제하지 못했습니다. 다시 시도하세요.",
+        "discover_failed": "로그인 정보를 자동으로 찾지 못했습니다.",
+        "discover_manual": "로그인 정보를 자동으로 찾지 못했습니다. 추가 옵션에서 직접 입력하세요.",
+        "enter_client_id": "계속하려면 클라이언트 ID를 입력하세요.",
+        "enter_domain": "먼저 서비스 도메인을 입력하세요.",
+        "enter_name": "이 서비스의 이름을 입력하세요.",
+        "enter_server": "먼저 서버 주소를 입력하세요.",
+        "enter_server_open": "Icebow가 열 위치를 알 수 있도록 먼저 서버 주소를 입력하세요.",
+        "fill_urls": "정보 자동 찾기를 사용하거나 추가 옵션에서 두 주소를 모두 입력하세요.",
+        "finish_sign_in_failed": "로그인을 완료하지 못했습니다. 다시 시도하세요.",
+        "github_code_expired": "GitHub에서 확인되기 전에 로그인 코드가 만료되었습니다. 새 코드를 받으려면 다시 시작하세요.",
+        "github_no_code": "GitHub에서 로그인 코드를 보내지 않았습니다. 다시 시도하세요.",
+        "github_sign_out_failed": "GitHub에서 로그아웃하지 못했습니다. 다시 시도하세요.",
+        "github_start_failed": "GitHub 로그인을 시작하지 못했습니다. 다시 시도하세요.",
+        "import_cli_failed": "CLI 로그인 정보를 가져오지 못했습니다. 다시 시도하세요.",
+        "no_host_online": "현재 온라인 상태인 페어링된 컴퓨터가 없습니다.",
+        "paste_api_key": "계속하려면 API 키를 붙여넣으세요.",
+        "paste_callback": "브라우저에서 받은 확인 링크나 코드를 붙여넣으세요.",
+        "paste_sign_in_key": "계속하려면 로그인 키를 붙여넣으세요.",
+        "save_connection_failed": "연결을 저장하지 못했습니다. 다시 시도하세요.",
+        "save_key_failed": "키를 저장하지 못했습니다. 다시 시도하세요.",
+        "start_sign_in_failed": "로그인을 시작하지 못했습니다. 다시 시도하세요."
+      },
+      "for_custom_plugins": "%{subtitle} · 사용자 지정 플러그인용",
+      "forge": {
+        "code_host": "코드 호스트",
+        "gitea_or_forgejo": "Gitea 또는 Forgejo"
+      },
+      "forge_hint": {
+        "bitbucket": "Create API token을 클릭하고 Account(읽기), Repositories(읽기/쓰기), Pull requests(읽기/쓰기) 권한을 선택한 뒤 아래에 your-email:api-token 형식으로 붙여넣으세요.",
+        "default": "%{name}에서 개인 액세스 토큰을 생성한 뒤 아래에 붙여넣으세요.",
+        "gitea": "오른쪽 상단의 New access token을 클릭하세요(아래의 OAuth2 애플리케이션 양식은 무시하세요). 이름은 Icebow로 지정하고 read:user, write:repository, write:issue 권한을 활성화한 뒤 아래에 토큰을 붙여넣으세요.",
+        "gitlab": "링크를 열면 Icebow와 api, read_user 범위가 미리 채워집니다. Create personal access token을 클릭한 뒤 아래에 붙여넣으세요."
+      },
+      "github": {
+        "cli_needed": "Icebow는 GitHub에서 제공하는 무료 도구인 GitHub CLI를 통해 로그인합니다. 이 컴퓨터에 설치한 뒤 다시 확인하세요.",
+        "enter_code": "방금 열린 페이지에 이 코드를 입력하세요. 이미 클립보드에 복사되었습니다.",
+        "get_cli": "GitHub CLI 받기",
+        "open_again": "GitHub 다시 열기",
+        "sign_in": "GitHub로 로그인",
+        "sign_in_about": "GitHub 웹사이트에서 로그인하고 짧은 코드를 입력합니다.",
+        "sign_out_confirm": "이 컴퓨터의 GitHub CLI에서 로그아웃되므로 Git 및 이를 사용하는 다른 도구에서도 접근 권한이 해제됩니다.",
+        "waiting": "GitHub 응답 대기 중…"
+      },
+      "gitlab_cli_as": "GitLab CLI가 @%{account}(으)로 로그인되어 있음",
+      "gitlab_cli_here": "이 컴퓨터에서 GitLab CLI가 로그인되어 있음",
+      "gitlab_cli_one_click": "GitLab CLI 로그인됨 · 원클릭 연결",
+      "gitlab_cli_ready": "이 컴퓨터에 GitLab CLI가 이미 로그인되어 있습니다.",
+      "intro": "계정을 한 번만 연결하면 페어링된 모든 컴퓨터에서 동기화가 유지됩니다.",
+      "key_hint": {
+        "atlassian": "Create API token을 클릭해 email:token 형식으로 붙여넣으세요(또는 Data Center 개인 액세스 토큰만 그대로 붙여넣으세요). 그런 다음 설정 → 플러그인 → Atlassian에서 Atlassian 사이트 URL을 설정하세요.",
+        "discord": "앱 생성 → Bot → Reset Token으로 이동해 Message Content Intent를 활성화하세요. OAuth2 → URL Generator에서 봇을 서버에 초대한 뒤 아래에 봇 토큰을 붙여넣으세요.",
+        "figma": "Security 탭을 열고 Generate new token을 클릭해 file_content:read, file_comments:read, file_comments:write 권한을 활성화한 뒤 아래에 붙여넣으세요.",
+        "linear": "Account → Security & Access → Personal API keys를 열고 Icebow라는 이름으로 키를 만든 뒤 아래에 붙여넣으세요.",
+        "notion": "New integration(Internal)을 클릭하고 Internal Integration Secret을 복사하세요. Notion에서 원하는 페이지의 ••• → Connections 메뉴로 공유하세요.",
+        "slack": "앱을 만들거나 열고 OAuth & Permissions로 이동하세요. 봇 범위 channels:read, channels:history, groups:read, chat:write(또는 검색용 사용자 범위 search:read)를 추가하고 Install to Workspace를 클릭한 뒤, xoxb- 또는 xoxp- 토큰을 붙여넣고 봇을 채널에 초대하세요."
+      },
+      "key_label": {
+        "default": "개인 API 키",
+        "discord": "봇 토큰",
+        "notion": "내부 통합 시크릿",
+        "slack": "OAuth 토큰"
+      },
+      "key_placeholder": {
+        "access_token": "액세스 토큰 붙여넣기",
+        "default": "API 키 붙여넣기",
+        "discord": "봇 토큰 붙여넣기"
+      },
+      "manage_a11y": "%{title} %{who} 관리",
+      "manage_github_a11y": "GitHub 관리",
+      "missing_key": "이 기기에 키가 없습니다. 이 연결을 계속 사용하려면 키를 다시 추가하세요.",
+      "needs_reauth": "%{name}에 다시 로그인해야 합니다.",
+      "new_access_token": "새 액세스 토큰",
+      "new_api_key": "새 API 키",
+      "no_matches": "일치하는 서비스가 없습니다. 아래에서 직접 연결할 수 있습니다.",
+      "open_service": "%{name} 열기",
+      "opening": "여는 중…",
+      "or_paste_key": "또는 키 붙여넣기",
+      "own_app": {
+        "callback_heading": "개발자 사이트에 입력할 콜백 주소",
+        "callback_note": "Icebow는 127.0.0.1의 /oauth/callback 경로에 로컬 포트를 바인딩합니다.",
+        "client_id": "클라이언트 ID",
+        "client_id_placeholder": "클라이언트 ID 붙여넣기",
+        "client_secret": "클라이언트 시크릿",
+        "client_secret_placeholder": "없으면 비워 두세요",
+        "open_dev_site": "%{name} 개발자 사이트 열기",
+        "setup_note": "먼저 본인 또는 관리자가 %{name} 개발자 사이트에 로그인 앱을 등록해야 합니다. 모든 컴퓨터에 대해 한 번만 설정하면 됩니다.",
+        "use_builtin": "내장 앱 사용",
+        "use_mine": "내 로그인 앱 사용"
+      },
+      "pair_first": "계정을 연결하고 동기화하려면 먼저 컴퓨터를 페어링하세요.",
+      "pending": {
+        "failed": "로그인이 완료되지 않았습니다. 창을 닫고 다시 연결하세요.",
+        "finish": "완료",
+        "finishing": "완료하는 중…",
+        "input_label": "확인 링크",
+        "input_placeholder": "확인 링크 또는 코드 붙여넣기",
+        "loopback": "브라우저에서 승인하세요. 이 페이지는 자동으로 업데이트됩니다.",
+        "open_browser": "브라우저 다시 열기",
+        "paste": "브라우저에서 승인한 뒤 확인 링크나 코드를 여기에 붙여넣으세요.",
+        "title": "%{name} 로그인 완료"
+      },
+      "perm": {
+        "confluence_read": "Confluence 페이지 읽기",
+        "count_many": "권한 %{count}개",
+        "count_one": "권한 1개",
+        "draft_send_email": "사용자 명의로 이메일 작성 및 발송",
+        "edit_calendars": "캘린더 일정 생성, 편집 및 삭제",
+        "jira_read": "Jira 이슈 보기",
+        "jira_write": "Jira 이슈 생성 및 편집",
+        "linear_read": "이슈 및 프로젝트 보기",
+        "linear_write": "이슈 생성 및 업데이트",
+        "read_email": "이메일 읽기",
+        "send_email": "사용자 명의로 이메일 발송",
+        "short": {
+          "calendar": "캘린더",
+          "channels": "채널",
+          "confluence": "Confluence",
+          "edit_calendar": "캘린더 편집",
+          "edit_jira": "Jira 편집",
+          "email": "이메일",
+          "jira": "Jira",
+          "private_channels": "비공개 채널",
+          "read": "읽기",
+          "read_messages": "메시지 읽기",
+          "search": "검색",
+          "send_email": "이메일 발송",
+          "send_messages": "메시지 전송",
+          "write": "쓰기"
+        },
+        "slack_channels": "공개 채널 보기",
+        "slack_history": "공개 채널 메시지 읽기",
+        "slack_private": "비공개 채널 보기",
+        "slack_search": "메시지 검색",
+        "slack_write": "메시지 전송",
+        "view_calendars": "캘린더 보기"
+      },
+      "reconnect_ellipsis": "다시 연결…",
+      "removed": "이 연결이 제거되었습니다.",
+      "replace_key": "키 교체",
+      "save_key": "키 저장",
+      "search_placeholder": "서비스 검색",
+      "section": {
+        "apps": "앱",
+        "apps_setup": "초기 설정이 필요한 앱",
+        "code_hosts": "코드 호스트"
+      },
+      "server_address": "서버 주소",
+      "service": {
+        "atlassian_sub": "Jira 및 Confluence",
+        "bitbucket_sub": "풀 리퀘스트 및 저장소",
+        "codeberg_sub": "풀 리퀘스트 및 이슈",
+        "discord_sub": "서버 및 채널",
+        "figma_sub": "디자인 및 댓글",
+        "github_sub": "풀 리퀘스트, 이슈 및 체크",
+        "gitlab_server": "직접 호스팅한 GitLab",
+        "gitlab_server_sub": "서버 주소와 키로 연결",
+        "gitlab_sub": "병합 요청, 이슈 및 파이프라인",
+        "google_sub": "캘린더 및 Gmail",
+        "linear_sub": "이슈, 사이클 및 프로젝트",
+        "microsoft_sub": "Outlook 메일 및 캘린더",
+        "notion_sub": "페이지 및 데이터베이스",
+        "own_git_sub": "자체 Git 서버",
+        "slack_sub": "채널 및 메시지"
+      },
+      "service_default": "서비스",
+      "sign_out_ellipsis": "로그아웃…",
+      "suggested": "추천",
+      "switch_api_key": "대신 개인 API 키 사용",
+      "switch_browser": "대신 브라우저로 로그인",
+      "switch_sign_in_app": "대신 로그인 앱 사용",
+      "syncing_key": "키를 동기화하기 위해 %{waiting}.",
+      "syncing_sign_in": "로그인을 동기화하기 위해 %{waiting}.",
+      "use_gitlab_cli": "GitLab CLI 로그인 사용",
+      "waiting_for": "%{hosts}의 온라인 연결을 기다리는 중",
+      "waiting_other": "다른 컴퓨터의 온라인 연결을 기다리는 중",
+      "what_access": "Icebow 접근 허용 범위"
+    },
+    "general": {
+      "app": "앱",
+      "computer_name": {
+        "about": "페어링된 기기와 에이전트에 표시됩니다.",
+        "placeholder": "이 컴퓨터의 이름",
+        "title": "이름"
+      },
+      "downloads": {
+        "title": "다운로드"
+      },
+      "editor": {
+        "about": "%{section}에 SSH 호스트가 설정되어 있으면 SSH로 열고, 아니면 로컬 복사본으로 엽니다.",
+        "about_antigravity": "SSH를 통해 Antigravity에서 원격 파일과 폴더를 엽니다.",
+        "about_custom": "사용자 지정 SSH URI로 원격 파일과 폴더를 엽니다.",
+        "about_devin": "SSH를 통해 Devin에서 원격 파일과 폴더를 엽니다.",
+        "about_grok_build": "SSH를 통해 Grok Build에서 원격 파일과 폴더를 엽니다.",
+        "about_local_copy": "로컬에 임시 복사본을 저장하고 기본 앱에서 엽니다.",
+        "about_vscode": "SSH를 통해 VS Code에서 원격 파일과 폴더를 엽니다.",
+        "about_vscode_insiders": "SSH를 통해 VS Code Insiders에서 원격 파일과 폴더를 엽니다.",
+        "about_zed": "SSH를 통해 Zed에서 원격 파일과 폴더를 엽니다.",
+        "application": "애플리케이션",
+        "applications": "애플리케이션",
+        "choose_dialog_title": "로컬 편집기 선택",
+        "choose_manually": "직접 선택…",
+        "choose_manually_about": "앱을 선택하거나 사용자 지정 SSH URI를 입력합니다.",
+        "custom": "사용자 지정 편집기",
+        "custom_about": "앱을 선택해 URI 스킴을 자동 감지하거나 SSH URI 템플릿을 직접 입력하세요.",
+        "custom_title": "사용자 지정 로컬 편집기",
+        "file_chooser_error": "파일 선택기를 열 수 없습니다: %{reason}",
+        "local_copy": "로컬 복사본",
+        "name_placeholder": "예: VSCodium, Trae, Windsurf",
+        "no_uri": "설정된 SSH URI가 없습니다.",
+        "not_found_about": "저장된 편집기를 이 컴퓨터에서 찾을 수 없습니다.",
+        "not_found_name": "%{name} (찾을 수 없음)",
+        "ssh_uri_hint": "토큰: {host}, {path}, {line}. 또는 vscodium 같은 URI 스킴을 입력하세요.",
+        "ssh_uri_template": "SSH URI 템플릿",
+        "title": "로컬 편집기",
+        "uri_error": "URI 스킴(예: vscodium) 또는 ://가 포함된 전체 템플릿을 입력하세요."
+      },
+      "hardware": {
+        "about": "에이전트가 이 컴퓨터의 하드웨어를 파악하고 작업할 위치를 선택할 수 있도록 공유됩니다.",
+        "placeholder": "선택 메모 (예: CUDA 빌드 머신, 휴대용 노트북)",
+        "title": "하드웨어 및 에이전트 메모"
+      },
+      "keep_awake": {
+        "about": "디스플레이는 잠자기 상태가 될 수 있습니다.",
+        "always": "항상",
+        "off": "끄기",
+        "status_always_on": "시스템 잠자기 방지 중 · 항상 켜짐.",
+        "status_always_waiting": "항상 켜짐 · 호스트 잠자기 방지 요청 대기 중.",
+        "status_busy": "작업 실행 중 시스템 잠자기를 방지합니다.",
+        "status_busy_many": "시스템 잠자기 방지 중 · %{count}개 세션 활성.",
+        "status_busy_one": "시스템 잠자기 방지 중 · 1개 세션 활성.",
+        "status_idle": "유휴 · 세션이 실행 중일 때 잠자기를 방지합니다.",
+        "status_off": "꺼짐 · 시스템이 정상적으로 잠자기 상태가 됩니다.",
+        "title": "잠자기 방지",
+        "while_busy": "작업 중일 때"
+      },
+      "language": {
+        "about": "Icebow 표시 언어입니다.",
+        "title": "언어"
+      },
+      "local_host": {
+        "not_running": "실행 중이 아님: %{reason}",
+        "off_about": "클라이언트 전용입니다. 세션은 페어링된 컴퓨터에서 실행되며 로컬 호스트는 실행되지 않습니다.",
+        "on_about": "이 컴퓨터에서 Icebow 호스트를 실행해 로컬 폴더에서도 작업할 수 있습니다.",
+        "title": "로컬 호스트 실행"
+      },
+      "spelling": {
+        "about": "메시지를 입력하는 동안 검사합니다.",
+        "title": "맞춤법 및 문법 검사"
+      },
+      "this_computer": "이 컴퓨터",
+      "tray": {
+        "about": "세션 상태, 할당량 및 잠자기 방지를 표시합니다.",
+        "macos": "메뉴 막대에 표시",
+        "windows": "시스템 트레이에 표시"
+      }
+    },
+    "group": {
+      "agents": "에이전트",
+      "system": "시스템",
+      "workspace": "워크스페이스"
+    },
+    "guide": {
+      "all_set": "준비 완료",
+      "next": "다음: %{title}",
+      "open_again": "설정 다시 열기",
+      "privacy_path": "개인정보 보호 및 보안 › %{name}",
+      "waiting": "macOS 응답 대기 중… 자동으로 업데이트됩니다."
+    },
+    "host_status": {
+      "host": "호스트",
+      "not_running": "실행 중이 아님",
+      "reconnecting": "다시 연결 중…",
+      "running": "실행 중",
+      "running_build": "실행 중 · %{build}",
+      "starting": "시작 중…"
+    },
+    "instructions": {
+      "agents_md_fallback": "Icebow 폴더의 AGENTS.md",
+      "asking": "%{host}의 에이전트 지침을 불러오는 중…",
+      "file_multi": "위 지침 뒤에 각 컴퓨터의 Icebow 폴더에 있는 AGENTS.md가 추가됩니다(있는 경우).",
+      "file_single": "위 지침 뒤에 %{file} 파일이 추가됩니다(있는 경우).",
+      "how_icebow_works": "Icebow 작동 방식",
+      "own_words": "사용자 지침",
+      "own_words_placeholder": "모든 에이전트가 알아야 할 내용(예: \"한국어로 답변하세요.\")",
+      "summary": "세션이 시작될 때 각 에이전트 지침에 최대 %{words}단어가 추가되며, 페어링된 컴퓨터 간에 동기화됩니다.",
+      "too_old": "%{host}의 Icebow 버전이 오래되어 에이전트 지침을 확인할 수 없습니다. 업데이트해 주세요.",
+      "use_icebows_words": "Icebow 기본 문구 사용",
+      "what_told": "에이전트에 전달되는 지침"
+    },
+    "nav": {
+      "about": "정보",
+      "agents": "에이전트",
+      "appearance": "화면 스타일",
+      "computers": "컴퓨터",
+      "connectors": "커넥터",
+      "devices": "기기",
+      "general": "일반",
+      "instructions": "지침",
+      "network": "네트워크",
+      "permissions": "권한",
+      "plugins": "플러그인",
+      "projects": "프로젝트",
+      "sessions": "세션",
+      "shortcuts": "단축키"
+    },
+    "network": {
+      "allow_previews": {
+        "about": "여기서 실행 중인 개발 서버(예: localhost:3000, 1024번 이상 포트)를 미리 볼 수 있습니다.",
+        "title": "페어링된 컴퓨터의 로컬 미리보기 허용"
+      },
+      "computer_tailscale": "이 컴퓨터의 Tailscale",
+      "device_tailscale": "이 기기의 Tailscale",
+      "localhost_previews": "로컬호스트 미리보기",
+      "own_relay": {
+        "address_label": "릴레이 주소",
+        "connected_ms": "연결됨 · %{ms} ms",
+        "copy_command": "명령 복사",
+        "copy_command_a11y": "릴레이 설정 명령 복사",
+        "dns_note": "서버를 가리키는 A/AAAA DNS 레코드(프록시 없이 DNS 전용)를 설정하고 TCP 80/443과 UDP 7842 포트를 연 뒤 이 명령을 실행하고, 출력된 주소를 위에 붙여넣으세요.",
+        "domain_a11y": "릴레이 도메인",
+        "enter_first": "먼저 릴레이 주소를 입력하세요(https://<token>@relay.example.com).",
+        "hide_setup": "서버 설정 숨기기",
+        "interrupted": "릴레이 테스트가 중단되었습니다.",
+        "method_a11y": "릴레이 설치 방법",
+        "method_vps": "Linux VPS",
+        "save_a11y": "릴레이 주소 저장",
+        "show_setup": "내 서버에 릴레이 설정하기",
+        "test": "테스트",
+        "test_a11y": "릴레이 연결 테스트",
+        "testing": "테스트 중…",
+        "toggle_setup_a11y": "자체 호스팅 릴레이 설정 안내 전환",
+        "your_domain": "내 릴레이 도메인"
+      },
+      "preview_remote": {
+        "about": "원격 호스트의 localhost 링크를 이 컴퓨터의 브라우저에서 엽니다.",
+        "title": "원격 서버를 로컬에서 미리보기"
+      },
+      "proxy": {
+        "a11y": "프록시",
+        "about_custom_client": "원격 릴레이 연결을 사용자 지정 프록시로 라우팅합니다.",
+        "about_custom_host": "릴레이, 업데이트, GitHub 및 에이전트 트래픽을 사용자 지정 프록시로 라우팅합니다.",
+        "about_none": "시스템 및 환경 프록시 설정을 무시하고 직접 연결합니다.",
+        "about_system": "운영 체제 및 환경 변수의 프록시 설정을 따릅니다.",
+        "bypass_heading": "프록시 우회 대상 (선택)",
+        "bypass_label": "프록시 우회 대상",
+        "bypass_note": "직접 연결할 호스트, 도메인 또는 CIDR을 쉼표로 구분해 입력하세요. 루프백 주소는 항상 우회됩니다.",
+        "direct_connection": "직접 연결.",
+        "edit_a11y": "프록시 설정 편집",
+        "enter_url": "적용하려면 아래에 프록시 URL을 입력하고 저장하세요.",
+        "mode_custom": "사용자 지정",
+        "mode_none": "프록시 없음",
+        "mode_system": "시스템",
+        "mode_title": "프록시 모드",
+        "no_system": "설정된 시스템 프록시가 없습니다.",
+        "pill_active": "활성",
+        "pill_direct": "직접",
+        "pill_setup": "설정 필요",
+        "routing_bypass": "%{base} · 우회: %{bypass}",
+        "routing_through": "%{url} 경유 중",
+        "socks_note": "SOCKS 프록시는 HTTP 요청, 다운로드, GitHub 및 에이전트에 적용됩니다. 릴레이에는 http:// 또는 https:// 프록시가 필요합니다.",
+        "title": "아웃바운드 프록시",
+        "url_label": "프록시 URL",
+        "url_placeholder": "http://127.0.0.1:7890 또는 socks5://127.0.0.1:1080",
+        "using_system": "시스템 프록시 사용 중 · %{display}"
+      },
+      "reach": {
+        "group_a11y": "이 컴퓨터 연결 방식",
+        "local_only": "같은 네트워크에서만",
+        "local_only_about": "이 네트워크 밖에서는 기기가 연결할 수 없습니다.",
+        "own": "자체 릴레이 경유",
+        "own_about": "icebow-relay로 직접 운영하는 릴레이를 사용합니다.",
+        "own_editing": "icebow-relay가 출력한 주소:",
+        "public": "공개 릴레이 경유",
+        "public_about": "어느 네트워크에서나 작동하며 가능하면 직접 연결합니다. iroh 제작사가 운영하는 릴레이는 암호화된 트래픽만 전달합니다.",
+        "tailscale": "Tailscale 경유",
+        "ts_direct": "공개 릴레이를 사용하지 않습니다. tailnet의 기기가 직접 연결됩니다.",
+        "ts_embedded_approval": "공개 릴레이를 사용하지 않습니다. Tailscale 관리 콘솔에서 이 컴퓨터를 승인하세요.",
+        "ts_embedded_login": "공개 릴레이를 사용하지 않습니다. 브라우저에서 Tailscale 로그인을 완료하세요.",
+        "ts_embedded_running": "공개 릴레이를 사용하지 않습니다. Tailscale 앱 없이도 tailnet의 기기가 직접 연결됩니다.",
+        "ts_needs_install": "공개 릴레이를 사용하지 않습니다. 이 컴퓨터와 다른 기기에 Tailscale이 필요합니다.",
+        "ts_says_approval": "내장 · 승인 필요",
+        "ts_says_error": "내장 · 오류",
+        "ts_says_login": "내장 · 로그인 필요",
+        "ts_says_starting": "내장 · 시작 중…",
+        "ts_says_stopped": "내장 · 중지됨",
+        "ts_sign_in_below": "공개 릴레이를 사용하지 않습니다. 아래에서 Tailscale에 로그인하세요.",
+        "ts_start_below": "공개 릴레이를 사용하지 않습니다. Tailscale을 시작하거나 아래에서 로그인하세요."
+      },
+      "reachability": "연결 방식",
+      "rex": {
+        "add_server": "Rex 서버 추가",
+        "advanced_a11y": "선택 이름 및 포트 필드 전환",
+        "alerts_footnote": "연결된 서버의 종 아이콘을 탭하면 Rex 창에 승인이 필요하거나 완료·오류가 발생할 때 휴대폰으로 알림을 보냅니다.",
+        "alerts_muted": "휴대폰 알림 꺼짐",
+        "alerts_off_a11y": "%{title}의 휴대폰 알림 꺼짐",
+        "alerts_on": "휴대폰 알림 켜짐",
+        "alerts_on_a11y": "%{title}의 휴대폰 알림 켜짐",
+        "close_add_a11y": "Rex 서버 추가 양식 닫기",
+        "computer": "컴퓨터",
+        "connect_a11y": "Rex 서버 추가 및 연결",
+        "connect_peer_a11y": "Rex 서버 %{name} 연결",
+        "endpoint_via": "%{endpoint} · %{parent} 경유",
+        "enter_host_heading": "또는 호스트 이름이나 ssh:// 엔드포인트 입력",
+        "error": {
+          "enter_host": "Rex Tailscale 호스트 이름(예: rex.your-tailnet.ts.net) 또는 엔드포인트(예: ssh://user@host)를 입력하세요.",
+          "host_spaces": "Rex 호스트 이름에는 공백이나 제어 문자를 포함할 수 없습니다.",
+          "invalid_port": "포트는 1에서 65535 사이의 숫자여야 합니다(기본값 443)."
+        },
+        "host_a11y": "Rex 호스트 이름 또는 엔드포인트",
+        "host_placeholder": "rex.your-tailnet.ts.net 또는 ssh://user@host",
+        "looking_peers": "tailnet에서 기기 찾는 중…",
+        "menu": {
+          "copy_cli": "에이전트 CLI 명령 복사",
+          "copy_mcp": "MCP 서버 설정 복사",
+          "more_a11y": "Rex 서버 %{title} 추가 작업",
+          "remove_server": "서버 제거"
+        },
+        "name_a11y": "Rex 표시 이름",
+        "name_and_port": "이름 및 포트",
+        "name_placeholder": "Linux Box",
+        "no_peers": "다른 tailnet 기기를 아직 찾지 못했습니다. 아래에 호스트 이름을 입력하세요.",
+        "on_tailnet": "내 tailnet 기기 (탭해 연결)",
+        "open_a11y": "Rex 창 검사기 열기",
+        "peer_offline": "%{name} (오프라인)",
+        "port": "포트",
+        "port_a11y": "Rex HTTPS 포트",
+        "refresh_peers_a11y": "Tailscale 피어 새로고침",
+        "refreshing": "새로고침 중…",
+        "servers_title": "Rex 서버",
+        "status": {
+          "could_not_connect": "Rex에 연결할 수 없습니다.",
+          "disconnected": "연결 끊김",
+          "paused": "일시 정지됨",
+          "sessions_many": "세션 %{count}개",
+          "sessions_one": "세션 1개",
+          "sessions_zero": "세션 0개",
+          "waiting_tailscale": "Tailscale 대기 중"
+        },
+        "subtitle": {
+          "connected": "내장 Tailscale을 통한 양방향 메시징.",
+          "none": "추가된 Rex 서버가 아직 없습니다.",
+          "offline": "%{computer} 오프라인 · Rex 서버를 관리하려면 다시 연결하세요.",
+          "remote_connected": "이 컴퓨터의 내장 Tailscale을 통한 양방향 메시징.",
+          "remote_enable_ts": "%{computer}에서 내장 Tailscale을 활성화하거나 ssh:// Rex 서버를 추가하세요.",
+          "remote_waiting_ts": "%{computer}의 내장 Tailscale 대기 중.",
+          "sign_in_ts": "위에서 내장 Tailscale에 로그인하거나 ssh:// Rex 서버를 추가하세요.",
+          "waiting_ts": "내장 Tailscale 대기 중."
+        }
+      },
+      "ts": {
+        "about": "Tailscale 앱 없이도 작동하며 다른 VPN과 함께 사용할 수 있습니다.",
+        "advanced_a11y": "내장 Tailscale 고급 옵션",
+        "advanced_options": "고급 옵션",
+        "auth_key_heading": "인증 키 (선택)",
+        "auth_key_label": "인증 키",
+        "auth_key_placeholder": "tskey-auth-... (선택, 헤드리스 로그인용)",
+        "built_in_tag": "내장",
+        "cancel_sign_in_a11y": "내장 Tailscale 로그인 취소",
+        "connect_options_a11y": "옵션으로 내장 Tailscale 연결",
+        "control_url_heading": "제어 서버 URL (선택, Headscale용)",
+        "control_url_label": "제어 서버 URL",
+        "control_url_placeholder": "https://headscale.example.com (Tailscale 사용 시 비워 두세요)",
+        "copy_link": "링크 복사",
+        "copy_link_a11y": "Tailscale 로그인 링크 복사",
+        "error_could_not_start": "내장 Tailscale을 시작할 수 없습니다.",
+        "failed_to_start": "내장 Tailscale 시작에 실패했습니다.",
+        "hide_options": "옵션 숨기기",
+        "hostname_heading": "노드 호스트 이름 (선택)",
+        "hostname_label": "노드 호스트 이름",
+        "hostname_placeholder": "icebow-my-mac (선택)",
+        "needs_approval": "승인 필요",
+        "not_included": "이 빌드에는 내장 Tailscale이 포함되어 있지 않습니다.",
+        "not_signed_in": "로그인되지 않음 · Tailscale 앱을 설치하지 않고 연결합니다.",
+        "note_embedded_approval": "사용 중인 tailnet은 기기 승인이 필요합니다. Tailscale 관리 콘솔에서 이 컴퓨터를 승인하세요.",
+        "note_embedded_error": "내장 Tailscale 오류: %{detail}",
+        "note_embedded_login": "Tailscale 앱 없이 이 컴퓨터를 연결하려면 브라우저에서 Tailscale 로그인을 완료하세요.",
+        "note_embedded_running": "내장 Tailscale이 %{endpoint}에서 활성 상태입니다. tailnet의 페어링된 기기가 Tailscale 앱 없이 직접 연결됩니다.",
+        "note_not_found": "이 컴퓨터에서 Tailscale을 찾을 수 없습니다. 외부에서 이 컴퓨터에 연결하려면 Tailscale을 설치하고 로그인하세요.",
+        "note_system_running": "Tailscale이 %{endpoint}에서 활성 상태입니다. 같은 tailnet의 페어링된 기기가 릴레이 없이 직접 연결됩니다.",
+        "note_system_stopped": "이 컴퓨터에 Tailscale이 설치되어 있지만 중지된 상태입니다. 외부 기기에서 연결할 수 있도록 Tailscale을 시작하세요.",
+        "open_sign_in": "로그인 열기",
+        "open_sign_in_a11y": "Tailscale 로그인 페이지 열기",
+        "pill_stopping": "중지 중…",
+        "preparing_link": "로그인 링크 준비 중…",
+        "retry_a11y": "내장 Tailscale 로그인 다시 시도",
+        "sign_in_a11y": "내장 Tailscale 로그인",
+        "sign_out_a11y": "내장 Tailscale 로그아웃",
+        "signing_out": "로그아웃 중…",
+        "starting": "내장 Tailscale 시작 중…",
+        "stopped_dot": "중지됨.",
+        "stopping": "내장 Tailscale 중지 중…",
+        "title": "내장 Tailscale",
+        "use_built_in": "내장 사용",
+        "use_built_in_a11y": "내장 Tailscale 사용",
+        "use_system_app": "시스템 앱 사용",
+        "use_system_app_a11y": "시스템 Tailscale 앱으로 전환",
+        "using_system": "꺼짐 · 시스템 Tailscale 앱 사용 중.",
+        "waiting_approval": "tailnet 관리자 승인 대기 중.",
+        "waiting_browser": "브라우저 로그인 대기 중…"
+      }
+    },
+    "paired": {
+      "add_computer": "컴퓨터 추가…",
+      "add_help_code": "컴퓨터에서 Icebow의 설정 › 기기로 이동해 기기 추가를 선택하세요. 표시된 코드를 입력하거나, 다른 네트워크에 있는 경우 긴 코드를 붙여넣으세요.",
+      "add_help_own": "다른 컴퓨터에서 Icebow의 설정 › 기기로 이동해 기기 추가를 선택하세요. 표시된 코드를 입력하거나 다른 네트워크의 경우 긴 코드를 붙여넣으면 서로의 세션을 볼 수 있습니다.",
+      "add_help_scan": "컴퓨터에서 Icebow의 설정 › 기기로 이동해 기기 추가를 선택하세요. 표시된 코드를 입력하거나 스캔하세요. 이 %{device} 기기가 같은 Wi‑Fi에 연결되어 있어야 합니다.",
+      "any_enabled": "활성화된 모든 모델",
+      "ask_me_first": "먼저 묻기",
+      "away": "자리 비움",
+      "copied_long_code": "복사되었습니다. 다른 컴퓨터의 Icebow에 붙여넣으세요. 5분 동안 1회만 사용할 수 있습니다.",
+      "defaults_only": "내 기본값만",
+      "devices_group": "휴대폰 및 기타 기기",
+      "here_now": "연결됨",
+      "host_running": "Icebow 호스트가 실행 중입니다",
+      "model_choice": {
+        "about": "에이전트가 기본값이 아닌 모델이나 추론 수준을 요청할 때 승인을 기다립니다.",
+        "title": "에이전트 모델 선택"
+      },
+      "paired_with_device": "이 기기와 페어링됨",
+      "phones_and_devices": "휴대폰 및 기타 기기",
+      "sees_this_computer": "이 컴퓨터도 접근 가능",
+      "team_live": {
+        "about": "하나의 팀이 동시에 실행할 수 있는 최대 활성 세션 수입니다.",
+        "title": "팀 동시 실행 세션"
+      },
+      "team_wakes": {
+        "about": "사용자 입력 사이에 허용되는 자동 보드 깨우기 및 턴 보고 횟수입니다.",
+        "title": "팀 자동 깨우기"
+      },
+      "unasked_other": "이 컴퓨터의 에이전트가 사전 확인 없이 작업을 요청합니다.",
+      "unasked_own": "이 컴퓨터의 에이전트가 사전 확인 없이 여기서 세션을 시작하고 메시지를 보냅니다."
+    },
+    "permissions": {
+      "allow": "허용…",
+      "apply": "%{host}의 모든 에이전트에 적용됩니다.",
+      "apply_macos": "%{host}의 모든 에이전트에 적용됩니다. macOS에서는 모두 \"%{program}\"으로 표시됩니다.",
+      "asking": "%{host}의 시스템 권한을 확인하는 중…",
+      "elsewhere_note": "이 권한은 %{host} 화면에서 허용해야 합니다.",
+      "macos_calls": "macOS 표시 이름: \"%{name}\"",
+      "macos_hint": "나중에 시스템 설정 › 개인정보 보호 및 보안에서 언제든지 끌 수 있습니다.",
+      "nothing": "%{host}에서 허용할 항목이 없습니다.",
+      "set_up": "설정…",
+      "title": "에이전트 허용 권한"
+    },
+    "plugins": {
+      "add": {
+        "connector_label": "커넥터",
+        "folder_note": "로컬 폴더는 이 컴퓨터에만 유지됩니다. GitHub 및 URL 플러그인은 컴퓨터 간에 동기화됩니다.",
+        "folder_or_url": "폴더 또는 URL",
+        "folder_placeholder": "/path/to/plugin, github:owner/repo 또는 https://.../release.json",
+        "mcp_command_a11y": "MCP 서버 명령",
+        "mcp_http_note_connectors": "Streamable HTTP로 연결되며 다른 컴퓨터에 동기화됩니다. 연결된 커넥터 자격 증명은 각 컴퓨터의 Keychain에 보관됩니다.",
+        "mcp_http_note_no_connectors": "Streamable HTTP로 연결되며 다른 컴퓨터에 동기화됩니다. 비공개 서버를 인증하려면 설정 → 커넥터에서 계정을 추가하세요.",
+        "mcp_name_a11y": "MCP 플러그인 이름",
+        "mcp_stdio_note": "로컬에서 실행되며 다른 컴퓨터에 동기화됩니다. 시크릿은 각 컴퓨터의 Keychain에 보관됩니다.",
+        "mcp_transport_a11y": "MCP 전송 방식",
+        "mcp_url_a11y": "원격 MCP 서버 URL",
+        "name_linear_placeholder": "이름 (예: Linear)",
+        "name_sentry_placeholder": "이름 (예: Sentry)",
+        "remote_note": "페어링된 컴퓨터에서 MCP 서버, 폴더, 시크릿을 추가하면 다른 컴퓨터에 자동으로 동기화됩니다.",
+        "secret_env_a11y": "선택 시크릿 환경 변수",
+        "secret_env_placeholder": "시크릿 ENV 키",
+        "select_folder_title": "플러그인 폴더 선택",
+        "source_a11y": "플러그인 소스 추가",
+        "title": "기존 플러그인 추가",
+        "transport_command": "명령",
+        "transport_url": "원격 URL"
+      },
+      "asking": "컴퓨터들의 플러그인 정보를 확인하는 중…",
+      "available": "사용 가능",
+      "badge": {
+        "bundled_available": "내장 v%{version} 사용 가능",
+        "connected": "%{name} 연결됨",
+        "needs": "%{name} 필요",
+        "needs_secret": "시크릿 필요",
+        "schedule_many": "스케줄 %{count}개",
+        "schedule_one": "스케줄 %{count}개",
+        "secret_set": "시크릿 설정됨",
+        "skill_many": "스킬 %{count}개",
+        "skill_one": "스킬 %{count}개",
+        "stage": "스테이지: %{name}",
+        "syncing": "%{name} 동기화 중",
+        "tool_many": "도구 %{count}개",
+        "tool_one": "도구 %{count}개",
+        "update_version": "v%{version} 업데이트",
+        "uses_connector": "%{name} 커넥터 사용"
+      },
+      "check_updates": "업데이트 확인",
+      "connect_name": "%{name} 연결",
+      "connector": {
+        "connected_as": "%{who}(으)로 연결됨",
+        "needs_reconnect": "다시 연결해야 합니다",
+        "none": "커넥터 없음",
+        "none_about": "공개 서버 또는 인증 없음",
+        "not_connected": "연결되지 않음",
+        "row_title": "%{name} 커넥터",
+        "syncing": "다른 컴퓨터에서 동기화 중"
+      },
+      "creator": {
+        "about": "원하는 기능을 설명하세요. 에이전트가 직접 만들고 테스트한 뒤 설치 전에 확인을 요청합니다.",
+        "new_chat": "새 플러그인 채팅",
+        "title": "에이전트와 함께 플러그인 만들기"
+      },
+      "details": "세부 정보",
+      "dock": {
+        "pin": "Dock에 고정: %{label}",
+        "pinned": "Dock에 고정됨: %{label}"
+      },
+      "empty": "설치된 플러그인이 아직 없습니다.",
+      "enable_a11y": "%{name} 활성화",
+      "enable_on_a11y": "%{host}에서 %{name} 활성화",
+      "fleet": {
+        "disabled": "비활성화됨",
+        "hash_mismatch": "해시 불일치 — 업데이트 확인",
+        "hosts_more": "%{first} 외 %{count}대",
+        "hosts_two": "%{a} 및 %{b}",
+        "id_conflict": "같은 ID의 다른 로컬 플러그인 존재",
+        "installed": "설치됨",
+        "issue_on": "%{hosts}에서 문제 발생",
+        "local_conflict_on": "%{hosts}에서 로컬 충돌 발생",
+        "off_here": "이 컴퓨터에서 꺼짐",
+        "on_locally": "%{base} · 로컬에서 켜짐",
+        "platforms_only": "%{platforms} 전용",
+        "requires_newer": "더 새로운 Icebow 버전 필요",
+        "sync_failed": "동기화 실패",
+        "sync_failed_detail": "동기화 실패: %{message}",
+        "syncing": "동기화 중…",
+        "syncing_secret": "시크릿 동기화 중…",
+        "syncing_secret_to": "%{hosts}(으)로 시크릿 동기화 중…",
+        "syncing_to": "%{hosts}(으)로 동기화 중…",
+        "unsupported_os": "이 OS에서는 사용할 수 없음",
+        "waiting_hosts": "%{hosts} 대기 중",
+        "waiting_source": "소스 컴퓨터 대기 중…",
+        "waiting_sync": "동기화 대기 중…"
+      },
+      "install_path_a11y": "플러그인 폴더 경로 또는 원격 URL",
+      "installed": "설치된 플러그인",
+      "open_stage": "스테이지 열기",
+      "open_stage_named": "스테이지 열기: %{name}",
+      "reconnect_name": "%{name} 다시 연결",
+      "reload": "다시 불러오기",
+      "reload_plugin": "플러그인 다시 불러오기",
+      "requires_newer_app": "더 새로운 Icebow 앱이 필요합니다.",
+      "schedule": {
+        "every_computer": "모든 컴퓨터",
+        "run_on": "스케줄 실행 컴퓨터",
+        "run_on_about": "중복 실행을 방지하기 위해 지정된 한 대의 컴퓨터에서만 예약 트리거가 실행됩니다.",
+        "scheduled": "예약됨",
+        "summary": "스케줄 `%{id}` · %{cadence} · %{status}",
+        "warn_disabled": "%{host}에서 이 플러그인이 꺼져 있어 스케줄이 어느 컴퓨터에서도 실행되지 않습니다.",
+        "warn_unpaired": "지정된 컴퓨터의 페어링이 해제되어 스케줄이 어느 컴퓨터에서도 실행되지 않습니다. 다른 컴퓨터를 선택하세요.",
+        "warn_unsupported": "%{host}에서 이 플러그인을 지원하지 않아 스케줄이 어느 컴퓨터에서도 실행되지 않습니다."
+      },
+      "scorecard": {
+        "breaker_open": "오류가 5회 발생해 중지되었습니다. 다시 시도하려면 플러그인을 다시 불러오세요.",
+        "disabled": "비활성화됨 · 실행 중 아님",
+        "idle_stats": "유휴 · 성공 %{ok} · 오류 %{err} · p50 %{p50}ms / p95 %{p95}ms · 재시작 %{restarts}회",
+        "idle_zero": "유휴 · 처음 사용할 때 시작됨",
+        "running_stats": "실행 중 · 성공 %{ok} · 오류 %{err} · p50 %{p50}ms / p95 %{p95}ms · 재시작 %{restarts}회",
+        "running_zero": "실행 중 (호출 0회)"
+      },
+      "secret": {
+        "done_editing_a11y": "%{name} 편집 완료",
+        "edit_a11y": "%{name} 편집",
+        "not_set": "설정되지 않음",
+        "placeholder_saved": "새 시크릿 값 붙여넣기…",
+        "placeholder_unset": "시크릿 값 붙여넣기…",
+        "set": "설정됨",
+        "set_a11y": "%{name} 설정",
+        "set_on": "%{host}에서 설정됨",
+        "set_on_screen": "%{host} 화면에서 직접 설정하세요",
+        "set_remote": "설정됨 · 페어링된 컴퓨터에서 관리",
+        "title": "시크릿",
+        "unset_remote": "설정되지 않음 · 페어링된 컴퓨터에서 추가하세요(자동 동기화)"
+      },
+      "share_computers": "다른 컴퓨터와 공유",
+      "share_note": "동기화 사본으로 전환됩니다. 이후 원본 폴더의 수정 내용은 반영되지 않습니다.",
+      "source": {
+        "built_in": "내장 · 컴퓨터 간 동기화",
+        "custom": "사용자 지정",
+        "custom_only_on": "사용자 지정 · %{host}에만 있음",
+        "custom_synced": "사용자 지정 · 컴퓨터 간 동기화",
+        "github": "GitHub · 컴퓨터 간 동기화",
+        "github_path": "GitHub · %{path} · 컴퓨터 간 동기화",
+        "local_dir": "로컬 폴더 (동기화 안 됨)",
+        "local_dir_path": "%{host}의 로컬 폴더 · %{path}",
+        "mcp": "MCP 서버 · 컴퓨터 간 동기화",
+        "remote_url": "원격 URL · 컴퓨터 간 동기화",
+        "url_path": "URL · %{path} · 컴퓨터 간 동기화"
+      },
+      "starter": {
+        "deploy": "배포 스테이지 캔버스",
+        "linear": "@linear: 이슈 조회",
+        "morning_ci": "아침 CI 스케줄",
+        "release_notes": "/release-notes"
+      },
+      "state": {
+        "stopped_errors": "오류로 인해 중지됨"
+      },
+      "sync": {
+        "hash_mismatch": "동기화된 플러그인 해시가 일치하지 않습니다.",
+        "requires_newer": "더 새로운 버전의 Icebow가 필요합니다."
+      },
+      "tier": {
+        "declarative": "코드 없음",
+        "mcp": "MCP 서버",
+        "subprocess": "프로그램 실행",
+        "unknown": "플러그인"
+      },
+      "too_old": "연결된 컴퓨터의 Icebow 버전이 오래되어 플러그인을 지원하지 않습니다. 해당 컴퓨터에서 업데이트하세요.",
+      "update": {
+        "available_heading": "업데이트 가능 · v%{current} → v%{next}",
+        "download_manual": "%{url}에서 수동으로 다운로드",
+        "modified_heading": "로컬에서 수정됨 · 내장 v%{version} 사용 가능",
+        "no_new_permissions": "새로 요청된 권한이 없습니다.",
+        "permission_notice": "권한 안내: %{warning}",
+        "preparing_review": "검토 준비 중",
+        "review": "업데이트 검토",
+        "review_reset": "재설정 검토",
+        "staged_many": "v%{version} 스테이징됨 (파일 %{count}개)",
+        "staged_one": "v%{version} 스테이징됨 (파일 1개)",
+        "update_to": "v%{version}(으)로 업데이트",
+        "updating": "업데이트 중"
+      }
+    },
+    "projects": {
+      "checking_work": "로컬 작업 확인 중…",
+      "delete_local_copy": "로컬 복사본 삭제",
+      "folders": "폴더",
+      "github_shown": "풀 리퀘스트, 이슈 및 체크 표시",
+      "managed_repos": "관리되는 저장소",
+      "pair_first": "프로젝트를 관리하려면 먼저 컴퓨터를 페어링하세요.",
+      "stop_active_first": "먼저 활성 세션을 중지하세요."
+    },
+    "search_empty": "일치하는 설정 항목이 없습니다.",
+    "sessions": {
+      "archived_empty": "보관된 세션이 없습니다. 완료된 세션 메뉴에서 보관하면 사이드바를 깔끔하게 유지할 수 있습니다.",
+      "archived_title": "보관된 세션",
+      "bring_back": "복원",
+      "import": "가져오기",
+      "import_automatic_group": "자동",
+      "import_done_many": "세션 %{count}개를 가져왔습니다. 해당 기간에 아직 가져오지 않은 다른 세션은 없습니다.",
+      "import_done_one": "세션 1개를 가져왔습니다. 해당 기간에 아직 가져오지 않은 다른 세션은 없습니다.",
+      "import_earlier_group": "이전 세션",
+      "import_folder_a11y": "%{folder} 가져오기",
+      "import_folder_meta": "%{by} · 마지막 %{ago}",
+      "import_folders_group": "폴더",
+      "import_found": "Claude Code와 Codex의 폴더 %{folders}개에서 세션 %{sessions}개를 찾았습니다. Icebow가 이를 복사하며, 각 세션을 같은 에이전트로 여기서 이어서 진행할 수 있습니다.",
+      "import_keep_about": "Icebow 외부에서 시작한 세션이 유휴 상태가 되면 자동으로 가져옵니다.",
+      "import_keep_title": "새 세션 계속 가져오기",
+      "import_looking": "Claude Code와 Codex의 세션을 찾는 중…",
+      "import_many": "세션 %{count}개 가져오기",
+      "import_none": "해당 기간에 아직 가져오지 않은 Claude Code 또는 Codex 세션이 없습니다.",
+      "import_none_selected": "선택된 세션이 없습니다.",
+      "import_one": "세션 1개 가져오기",
+      "import_pair_first": "Claude Code와 Codex 세션을 가져오려면 먼저 컴퓨터를 페어링하세요.",
+      "import_range": {
+        "30d": "최근 30일",
+        "7d": "최근 7일",
+        "90d": "최근 90일",
+        "all": "전체"
+      },
+      "import_time_range": "기간",
+      "importing": "가져오는 중…",
+      "importing_progress": "%{total}개 중 %{done}개 가져오는 중…",
+      "importing_starting": "가져오기 시작 중…"
+    },
+    "shortcuts": {
+      "arrival_guard": {
+        "about": "새 승인 카드가 나타난 후 300ms 동안 실행 단축키 입력을 대기합니다.",
+        "title": "도착 오입력 방지"
+      },
+      "badges": {
+        "about": "단축키나 프리셋을 사용하면 카드 버튼에 키 배지를 자동으로 표시합니다.",
+        "title": "카드 버튼 배지"
+      },
+      "behavior": "동작",
+      "bind": "지정",
+      "couch": {
+        "about": "승인 카드가 도착하면 빈 입력창의 포커스를 해제해 단일 키 단축키가 바로 작동하게 합니다.",
+        "title": "소파 / 리모컨 모드"
+      },
+      "custom": "사용자 지정",
+      "filter_empty": "필터와 일치하는 단축키가 없습니다.",
+      "filter_placeholder": "작업, 카드 또는 키 필터링…",
+      "preset": "프리셋",
+      "profile": "프로필",
+      "reset_about": "이 프로필의 모든 작업을 기본 단축키로 되돌립니다.",
+      "reset_all": "모두 재설정",
+      "reset_title": "단축키 재설정",
+      "tip": "팁: Icebow 어디서나 카드 버튼이나 도구 모음 버튼을 오른쪽 클릭하면 단축키를 바로 지정하거나 변경할 수 있습니다."
+    },
+    "title": "설정",
+    "welcome": {
+      "agents": {
+        "about": "Icebow는 %{host}에 전역 설치된 에이전트를 먼저 사용하거나, 탭 한 번으로 자체 사본을 설치합니다. 터미널에서 하던 것처럼 각 에이전트에 로그인하면 되며, 설정에서 언제든지 설치 소스를 변경할 수 있습니다.",
+        "install_claude_continue": "Claude Code 설치하고 계속",
+        "start_with_it": "이 에이전트로 새 세션 시작",
+        "title": "내 에이전트",
+        "using_own": "직접 설치한 버전 사용 중: %{path}"
+      },
+      "history": {
+        "bring_in": "가져오기",
+        "bring_many": "세션 %{count}개 가져오기",
+        "bring_one": "세션 1개 가져오기",
+        "bringing_progress": "%{total}개 중 %{done}개 가져오는 중…",
+        "looking": "Claude Code와 Codex에 있던 세션을 찾는 중…",
+        "none": "해당 기간에 Claude Code 또는 Codex 세션이 없습니다. 새 세션은 계속 가져올 수 있습니다.",
+        "title": "하던 작업 이어서 하기"
+      },
+      "permissions": {
+        "about": "모두 선택 사항입니다. 에이전트는 이미 코드를 작성하고 명령을 실행할 수 있습니다. 지금 건너뛰더라도 권한이 처음 필요할 때 여기서나 휴대폰으로 확인을 요청합니다.",
+        "title": "에이전트가 이 컴퓨터를 사용하도록 허용"
+      },
+      "phone": {
+        "about": "휴대폰에서 Icebow를 열고 이 컴퓨터와 페어링하세요. 어디서나 세션을 확인할 수 있고, 확인이 필요할 때 알림을 받을 수 있습니다.",
+        "title": "어디서나 함께 사용하기"
+      },
+      "role": {
+        "about": "설정 › 일반에서 언제든지 변경할 수 있습니다.",
+        "here": "이 컴퓨터에서",
+        "here_about": "에이전트가 여기서 실행됩니다. 휴대폰과 다른 컴퓨터에서 세션을 보고 제어할 수 있습니다.",
+        "there": "다른 컴퓨터에서",
+        "there_about": "이 컴퓨터는 휴대폰처럼 원격 연결에만 사용됩니다. 여기서는 아무것도 실행되지 않습니다.",
+        "title": "에이전트가 어디에서 작업할까요?"
+      },
+      "skip_for_now": "지금은 건너뛰기",
+      "step_of": "%{total} 중 %{step}"
+    },
+    "workspace": {
+      "this_computer": "이 컴퓨터",
+      "your_host": "호스트"
+    }
+  },
+  "tray": {
+    "keep_awake": "잠자기 방지: %{mode}",
+    "new_session": "새 세션…",
+    "open_icebow": "Icebow 열기",
+    "quit_icebow": "Icebow 종료",
+    "settings": "설정…",
+    "status": {
+      "checks_failed": "체크 실패",
+      "needs_approval": "승인 필요",
+      "pr_needs_you": "PR 확인 필요",
+      "pr_ready": "PR 준비됨",
+      "ready": "준비됨",
+      "running_count": "%{count}개 실행 중",
+      "stopped": "중지됨",
+      "waiting_and_running": "%{waiting}개 대기, %{running}개 실행 중",
+      "watch_ci": "CI 주시할까요?"
+    },
+    "untitled_session": "제목 없는 세션"
+  },
+  "widgets": {
+    "quota": {
+      "title": "할당량"
+    }
+  }
+}

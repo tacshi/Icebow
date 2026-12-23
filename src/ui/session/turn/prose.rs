@@ -14,13 +14,16 @@ use nsh_core::{
     prelude::*,
 };
 
-use crate::ui::{
-    button::{LINE_BUTTON, commit_icon_button, focus_ring},
-    icons::{Icon, icon, icon_of},
-    layout::kept_in_view,
-    motion,
-    text::{Type, label, quoted},
-    tokens::{self, Corner},
+use crate::{
+    i18n::{Tr, l, tr, tr_string},
+    ui::{
+        button::{LINE_BUTTON, commit_icon_button, focus_ring},
+        icons::{Icon, icon, icon_of},
+        layout::kept_in_view,
+        motion,
+        text::{Type, label, quoted},
+        tokens::{self, Corner},
+    },
 };
 
 const SHELLS: [&str; 11] = ["sh", "bash", "zsh", "shell", "fish", "powershell", "pwsh", "ps1", "cmd", "bat", "batch"];
@@ -93,7 +96,7 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
     let copy_text = code.code.clone();
     let copy_btn = code_action_button(
         icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 14.0),
-        move || SharedString::from(if copied.get() { "Copied" } else { "Copy" }),
+        move || if copied.get() { tr("common.copied") } else { tr("common.copy") },
         move || {
             drop(set_clipboard_text(copy_text.clone()));
             copied.set(true);
@@ -105,7 +108,7 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
     );
     let run_btn = on_run.filter(|_| is_shell_language(code.language.as_deref())).map(|run| {
         let command: SharedString = code.code.clone().into();
-        code_action_button(icon(Icon::Run, 14.0), || SharedString::from("Run"), move || run(command.clone()))
+        code_action_button(icon(Icon::Run, 14.0), l("sessions.turn.prose.run"), move || run(command.clone()))
     });
     let header = view()
         .flex_row()
@@ -362,7 +365,7 @@ pub(super) fn quotable(
     let shown = if in_menu {
         view()
             .selectable(true)
-            .selection_menu(vec![MenuItem::new("Quote").on_select(quote)])
+            .selection_menu(vec![MenuItem::new(tr_string("sessions.turn.prose.quote")).on_select(quote)])
             .on_text_selection_change(move |event: &TextSelectionEvent| {
                 selected(&event.text, event.bounds, event.dragging)
             })
@@ -405,10 +408,14 @@ pub(super) fn quotable(
                 .duration(motion::INSTANT)
                 .hover(|s| s.bg(|| theme().muted))
                 .focus_visible(focus_ring)
-                .accessibility_label(|| Some(SharedString::from("Quote this and say something about it")))
+                .accessibility_label(|| Some(tr("sessions.turn.prose.quote_a11y")))
                 .on_press(quote)
                 .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Quote, 13.0)))
-                .child(label("Quote", Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)),
+                .child(
+                    label(Tr("sessions.turn.prose.quote"), Type::Step)
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1),
+                ),
         )
     });
     let reply = when(
@@ -491,16 +498,16 @@ pub(crate) fn reply_card(
             });
         })
         .auto_focus(true)
-        .placeholder("Say something about it")
+        .placeholder(Tr("sessions.turn.prose.reply_placeholder"))
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label("What you say about the quoted words")
+        .label(Tr("sessions.turn.prose.reply_a11y"))
         .flex_1()
         .min_w(px(0.0))
         .h(px(LINE_BUTTON))
         .px_0p5()
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
-    let send = commit_icon_button(|| Icon::Send, || "Quote it").on_press(keep);
+    let send = commit_icon_button(|| Icon::Send, l("sessions.turn.prose.quote_it")).on_press(keep);
     view()
         .w_full()
         .p_2()

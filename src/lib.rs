@@ -8,7 +8,8 @@ mod host;
 mod prefs;
 
 pub(crate) use desk::plugins;
-pub(crate) use prefs::keybindings;
+pub use prefs::i18n::translations;
+pub(crate) use prefs::{i18n, keybindings};
 mod presence;
 mod remote;
 mod scanner;
@@ -63,6 +64,7 @@ fn android_components(components: &nsh::Components) {
 #[component]
 pub fn App() -> impl IntoElement {
     let _engine_guard = stored(diagnostics::EngineUnwindGuard::desktop());
+    i18n::ensure_registered();
     ui::take_the_systems_colours();
     let shown = signal(true);
     let active = stored(None::<WindowRef>);

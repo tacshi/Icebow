@@ -3,6 +3,7 @@ use nsh_base::theme;
 use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
 
 use crate::{
+    i18n::{tr, tr_args},
     keybindings::NavZone,
     ui::{
         button::{NavFocusable, focus_ring},
@@ -97,11 +98,11 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
     let going = move || items().into_iter().find(|item| item.state == TodoState::Going).map(|item| item.text);
     let headline = move || {
         let now = (live && !open.get()).then(going).flatten();
-        SharedString::from(now.unwrap_or_else(|| "To-dos".to_owned()))
+        now.map(SharedString::from).unwrap_or_else(|| tr("sessions.turn.todos.title"))
     };
     let tally = move || {
         let (done, all) = counts();
-        SharedString::from(format!("{done} of {all}"))
+        tr_args("sessions.turn.todos.tally", &[("done", &done), ("all", &all)])
     };
     let chevron = move || match (docked, open.get()) {
         (_, true) => Icon::ChevronDown,
@@ -121,8 +122,8 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             let (done, all) = counts();
-            let toggles = if open.get() { "Hide the to-dos" } else { "Show the to-dos" };
-            Some(SharedString::from(format!("To-dos, {done} of {all} done. {toggles}")))
+            let key = if open.get() { "sessions.turn.todos.hide_a11y" } else { "sessions.turn.todos.show_a11y" };
+            Some(tr_args(key, &[("done", &done), ("all", &all)]))
         })
         .on_press(move || open.update(|open| *open = !*open))
         .nav_focus_scoped(NavZone::Session, if docked { 1 } else { 10 }, 50, false, move || {
@@ -139,7 +140,10 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
         move || {
             let rows =
                 each(keyed, |(at, item): &(usize, Todo)| (*at, item.text.clone()), move |item, _| row(item, live));
-            scroll().max_h(px(MOST)).label("To-dos").child(view().px_3().pt_0p5().pb_3().gap_2().child(rows))
+            scroll()
+                .max_h(px(MOST))
+                .label(crate::i18n::Tr("sessions.turn.todos.title"))
+                .child(view().px_3().pt_0p5().pb_3().gap_2().child(rows))
         },
     );
     view()

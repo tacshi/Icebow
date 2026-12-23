@@ -5,12 +5,13 @@ use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::{
-    keybindings::{current_keybindings, ActionId},
+    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
+    keybindings::{ActionId, current_keybindings},
     ui::{
-        button::{action_badge, bindable, focus_ring, small_icon_button, NavFocusable},
-        icons::{icon, Icon},
+        button::{NavFocusable, action_badge, bindable, focus_ring, small_icon_button},
+        icons::{Icon, icon},
         motion,
-        text::{label, mono, Type, STRONG},
+        text::{STRONG, Type, label, mono},
         tokens::{self, Corner},
     },
 };
@@ -157,11 +158,11 @@ fn option_row(
     let ok_hint = when(focused_opt, move || {
         let cue = move || -> SharedString {
             if !many && picked() {
-                SharedString::from(if nav.is_last() { "OK Answer" } else { "OK Next" })
+                if nav.is_last() { tr("sessions.asks.ok_answer") } else { tr("sessions.asks.ok_next") }
             } else if many && picked() {
-                SharedString::from("OK Unpick")
+                tr("sessions.asks.ok_unpick")
             } else {
-                SharedString::from("OK Pick")
+                tr("sessions.asks.ok_pick")
             }
         };
         let is_submit = move || !many && picked();
@@ -194,8 +195,11 @@ fn option_row(
         })
         .focus_visible(focus_ring)
         .accessibility_label(move || {
-            let state = if picked() { ", picked" } else { "" };
-            Some(SharedString::from(format!("{name}{state}")))
+            Some(if picked() {
+                tr_args("sessions.asks.option_picked_a11y", &[("name", &name)])
+            } else {
+                SharedString::from(name.clone())
+            })
         })
         .on_press(move || {
             let _ = nav.pick_option(question_index, &value.get());
@@ -229,8 +233,8 @@ const OWN_WORDS: f32 = 60.0;
 fn own_words(question: &Question, answers: Answers) -> impl IntoElement + use<> {
     let id = stored(question.id.clone());
     let alone = question.options.is_empty();
-    let placeholder = if alone { "Your answer" } else { "Or write your own answer" };
-    let about = if question.header.is_empty() { &question.text } else { &question.header };
+    let placeholder = if alone { Tr("sessions.asks.your_answer") } else { Tr("sessions.asks.write_own_answer") };
+    let about = if question.header.is_empty() { question.text.clone() } else { question.header.clone() };
     input()
         .multiline(true)
         .value(move || answers.written(&id.get()))
@@ -238,7 +242,7 @@ fn own_words(question: &Question, answers: Answers) -> impl IntoElement + use<> 
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(SharedString::from(format!("Your own answer to {about}")))
+        .label(move || tr_args("sessions.asks.own_answer_a11y", &[("about", &about)]))
         .min_h(px(OWN_WORDS))
         .max_h(px(160.0))
         .px_3()
@@ -407,9 +411,9 @@ fn question_block(
     let answers = nav.answers;
     let named = match (question.header.is_empty(), question.many) {
         (true, false) => None,
-        (true, true) => Some("Pick any".to_owned()),
+        (true, true) => Some(tr_string("sessions.asks.pick_any")),
         (false, false) => Some(question.header.clone()),
-        (false, true) => Some(format!("{} \u{00b7} pick any", question.header)),
+        (false, true) => Some(tr_args_string("sessions.asks.header_pick_any", &[("header", &question.header)])),
     };
     let header = named.map(|named| {
         label(SharedString::from(named), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground)
@@ -452,11 +456,7 @@ pub fn questions_form(
         .enumerate()
         .map(|(n, question)| {
             let block = question_block(question.clone(), n, nav, alone && question.text == title, active);
-            if alone {
-                block
-            } else {
-                block.style_when(move || at.get() != n, |s| s.hidden())
-            }
+            if alone { block } else { block.style_when(move || at.get() != n, |s| s.hidden()) }
         })
         .collect();
     let pager = (!alone).then(|| pager(questions, nav, active));
@@ -473,7 +473,7 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
     let step = |glyph: Icon, name: &'static str, action: ActionId, ends: fn(usize, usize) -> bool| {
         let stuck = move || ends(at.get(), count);
         let is_prev = action == ActionId::CardPrevPage;
-        let btn = small_icon_button(glyph, move || name.into())
+        let btn = small_icon_button(glyph, move || crate::i18n::tr_or_literal(name))
             .disabled(stuck)
             .style_when(stuck, |s| s.opacity(0.35))
             .on_press(move || {
@@ -488,8 +488,9 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
             );
         bindable(action, btn)
     };
-    let back = step(Icon::ChevronLeft, "Previous question", ActionId::CardPrevPage, |n, _| n == 0);
-    let next = step(Icon::ChevronRight, "Next question", ActionId::CardNextPage, |n, count| n + 1 == count);
+    let back = step(Icon::ChevronLeft, "sessions.asks.prev_question", ActionId::CardPrevPage, |n, _| n == 0);
+    let next =
+        step(Icon::ChevronRight, "sessions.asks.next_question", ActionId::CardNextPage, |n, count| n + 1 == count);
     let place = label(move || SharedString::from(format!("{}/{count}", at.get() + 1)), Type::Meta)
         .font_weight(FontWeight::MEDIUM)
         .text_color(|| theme().muted_foreground);
@@ -508,12 +509,12 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
             .ease_out()
             .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
             .focus_visible(focus_ring)
-            .accessibility_label("Skip this question")
+            .accessibility_label(|| Some(tr("sessions.asks.skip_question_a11y")))
             .on_press(move || {
                 let _ = nav.skip();
             })
             .nav_focus_in_scope(10, 8, false, move || nav.skip())
-            .child(label("Skip", Type::Step).font_weight(FontWeight::MEDIUM))
+            .child(label(Tr("common.skip"), Type::Step).font_weight(FontWeight::MEDIUM))
             .child(action_badge(ActionId::CardSkip, false, active));
         bindable(ActionId::CardSkip, btn)
     };

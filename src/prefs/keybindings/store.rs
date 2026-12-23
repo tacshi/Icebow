@@ -47,6 +47,7 @@ impl BadgeMode {
         Self::ALL.into_iter().find(|mode| mode.key() == key)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",

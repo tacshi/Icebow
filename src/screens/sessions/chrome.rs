@@ -14,6 +14,7 @@ use super::dock;
 use crate::{
     desk::Desk,
     host::Host,
+    i18n::{l, tr, tr_args, tr_args_string},
     keybindings::{ActionId, NavZone},
     ui::{
         BarTitle, Icon, LineField, NavFocusable, QuotaEntry, SidebarTabBadge, Tone, TunnelRow, Updates, Updating,
@@ -85,28 +86,28 @@ impl LinkBadge {
 }
 
 pub(super) fn link_badge(desk: Desk, link: &Link, settled: bool) -> Option<LinkBadge> {
-    let (text, loading) = match link {
+    let (key, loading) = match link {
         Link::Connected => return None,
-        Link::Unreachable if settled => ("Offline", false),
-        Link::Connecting | Link::Unreachable => ("Connecting\u{2026}", true),
-        Link::NoHost if desk.start_failed().is_none() => ("Starting\u{2026}", true),
-        Link::NoHost => ("Not running", false),
-        Link::Lost(_) => ("Disconnected", false),
-        Link::Unpaired => ("Not paired", false),
+        Link::Unreachable if settled => ("sessions.link.offline", false),
+        Link::Connecting | Link::Unreachable => ("sessions.link.connecting", true),
+        Link::NoHost if desk.start_failed().is_none() => ("settings.host_status.starting", true),
+        Link::NoHost => ("settings.host_status.not_running", false),
+        Link::Lost(_) => ("sessions.link.disconnected", false),
+        Link::Unpaired => ("sessions.link.not_paired", false),
     };
-    Some(LinkBadge { text: text.into(), loading })
+    Some(LinkBadge { text: tr(key), loading })
 }
 
-pub(super) fn link_note(desk: Desk, link: &Link, settled: bool) -> &'static str {
+pub(super) fn link_note(desk: Desk, link: &Link, settled: bool) -> SharedString {
     match link {
-        Link::Connected => "",
-        Link::Connecting => "Connecting\u{2026}",
-        Link::Unreachable if !settled => "Connecting\u{2026}",
-        Link::Unreachable => "Offline",
-        Link::NoHost if desk.start_failed().is_none() => "Starting\u{2026}",
-        Link::NoHost => "Not running",
-        Link::Lost(_) => "Disconnected",
-        Link::Unpaired => "Not paired",
+        Link::Connected => SharedString::default(),
+        Link::Connecting => tr("sessions.link.connecting"),
+        Link::Unreachable if !settled => tr("sessions.link.connecting"),
+        Link::Unreachable => tr("sessions.link.offline"),
+        Link::NoHost if desk.start_failed().is_none() => tr("settings.host_status.starting"),
+        Link::NoHost => tr("settings.host_status.not_running"),
+        Link::Lost(_) => tr("sessions.link.disconnected"),
+        Link::Unpaired => tr("sessions.link.not_paired"),
     }
 }
 
@@ -173,8 +174,18 @@ pub(super) fn list_away_badge(desk: Desk) -> Option<LinkBadge> {
     let hosts: Vec<Host> = desk.hosts().into_iter().filter(Host::has_host).collect();
     let links: Vec<Link> = hosts.iter().map(Host::shown_link).collect();
     let settled = !hosts.is_empty() && hosts.iter().all(Host::offline_settled);
-    list_away_for(&links, desk.start_failed().is_some(), settled)
-        .map(|(text, loading)| LinkBadge { text: text.into(), loading })
+    list_away_for(&links, desk.start_failed().is_some(), settled).map(|(text, loading)| {
+        let key = match text {
+            "Offline" => "sessions.link.offline",
+            "Connecting\u{2026}" => "sessions.link.connecting",
+            "Starting\u{2026}" => "settings.host_status.starting",
+            "Not running" => "settings.host_status.not_running",
+            "Disconnected" => "sessions.link.disconnected",
+            "Not paired" => "sessions.link.not_paired",
+            _ => return LinkBadge { text: text.into(), loading },
+        };
+        LinkBadge { text: tr(key), loading }
+    })
 }
 
 /// True while the full-page `connecting_notice` is taking the Sessions surface (no sessions or Rex
@@ -203,11 +214,17 @@ pub(super) fn format_offline_peers(peers: &[(&str, bool)]) -> Option<OfflinePeer
     let names = match peers {
         [(only, _)] => (*only).to_owned(),
         [(first, _), (second, _)] => format!("{first}, {second}"),
-        [(first, _), rest @ ..] => format!("{first} and {} others", rest.len()),
+        [(first, _), rest @ ..] => {
+            tr_args_string("sessions.link.and_others", &[("first", first), ("count", &rest.len())])
+        }
         [] => return None,
     };
-    let text = if settled { format!("{names} offline") } else { format!("Connecting to {names}\u{2026}") };
-    Some(OfflinePeersSummary { text: text.into(), settled })
+    let text = if settled {
+        tr_args("sessions.link.peers_offline", &[("names", &names)])
+    } else {
+        tr_args("sessions.link.connecting_to", &[("names", &names)])
+    };
+    Some(OfflinePeersSummary { text, settled })
 }
 
 /// Quiet tappable banner naming offline paired computer(s) while at least one paired computer is
@@ -361,7 +378,7 @@ pub(super) fn open_search(desk: Desk, finder: ElementRef) {
 }
 
 pub(super) fn new_session_label(_desk: Desk, _rex_open: rex::Open) -> SharedString {
-    "New session".into()
+    tr("sessions.new_session")
 }
 
 pub(super) fn start_new_rex(desk: Desk, rex_open: rex::Open) {
@@ -419,7 +436,7 @@ fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
     let open_settings = move || open.set(Some(settings::first(desk)));
     bindable(
         ActionId::NavSettings,
-        foot_icon_button(Icon::Settings, action_tooltip(|| "Settings".into(), ActionId::NavSettings))
+        foot_icon_button(Icon::Settings, action_tooltip(l("settings.title"), ActionId::NavSettings))
             .accessibility_label(|| Some("Settings".into()))
             .test_id("open-settings")
             .on_press(open_settings)
@@ -460,17 +477,21 @@ fn agents_update(desk: Desk) -> Option<impl IntoElement> {
 /// looking for them; updates waiting to be installed; or none heard of.
 pub(super) fn updates_of(settings: &HostSettings) -> Updates {
     if let Some(agent) = settings.agents.iter().find(|agent| agent.installing) {
-        let doing = if agent.version.is_empty() { "Installing" } else { "Updating" };
         let fetched = agent.fetched.unwrap_or_default();
         let share = fetched.share();
         let said = match share {
             Some(share) => format!("{}%", (share * 100.0).round()),
             None => settings::arrived(&fetched),
         };
-        return Updates::Busy(Updating { doing: format!("{doing} {}", agent.name).into(), share, said: said.into() });
+        let doing = if agent.version.is_empty() {
+            tr_args("sessions.updates.installing", &[("name", &agent.name)])
+        } else {
+            tr_args("sessions.updates.updating", &[("name", &agent.name)])
+        };
+        return Updates::Busy(Updating { doing, share, said: said.into() });
     }
     if settings.updating {
-        return Updates::Busy(Updating { doing: "Checking for updates".into(), ..Updating::default() });
+        return Updates::Busy(Updating { doing: tr("sessions.updates.checking"), ..Updating::default() });
     }
     let waiting = settings.agents.iter().any(|agent| !agent.version.is_empty() && !agent.latest.is_empty());
     if waiting { Updates::Waiting } else { Updates::Unheard }

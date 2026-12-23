@@ -9,6 +9,7 @@ use super::workspace::Open;
 use crate::{
     desk::Desk,
     host::{Host, off_thread},
+    i18n::{Tr, l, tr, tr_args, tr_string},
     scanner::scans,
     ui::{
         Devices, Icon, NavFocusable, Paired, SecretDrawerCopy, SegmentedStyle, TextDrawerCopy, Type, glides,
@@ -27,22 +28,24 @@ pub(super) fn computer_state(
 ) -> String {
     match (link, elsewhere) {
         (icebow_client::Link::Connected, true) => {
-            let mut parts = vec!["Here now"];
+            let mut parts = vec![tr_string("settings.paired.here_now")];
             if let Some(transport) = transport {
-                parts.push(transport.label());
+                parts.push(transport.label().to_owned());
             }
             if both {
-                parts.push("sees this computer too");
+                parts.push(tr_string("settings.paired.sees_this_computer"));
             }
             parts.join(" \u{00b7} ")
         }
-        (icebow_client::Link::Connected, false) => "Icebow\u{2019}s host is running".to_owned(),
-        (icebow_client::Link::NoHost, false) if !start_failed => "Starting\u{2026}".to_owned(),
-        (icebow_client::Link::NoHost, false) => "Not running".to_owned(),
-        (icebow_client::Link::Connecting | icebow_client::Link::Lost(_), false) => "Reconnecting\u{2026}".to_owned(),
-        (icebow_client::Link::Unpaired, true) => "Not paired".to_owned(),
-        (_, false) => "Not running".to_owned(),
-        (_, true) => "Away".to_owned(),
+        (icebow_client::Link::Connected, false) => tr_string("settings.paired.host_running"),
+        (icebow_client::Link::NoHost, false) if !start_failed => tr_string("settings.host_status.starting"),
+        (icebow_client::Link::NoHost, false) => tr_string("settings.host_status.not_running"),
+        (icebow_client::Link::Connecting | icebow_client::Link::Lost(_), false) => {
+            tr_string("settings.host_status.reconnecting")
+        }
+        (icebow_client::Link::Unpaired, true) => tr_string("sessions.link.not_paired"),
+        (_, false) => tr_string("settings.host_status.not_running"),
+        (_, true) => tr_string("settings.paired.away"),
     }
 }
 
@@ -100,7 +103,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             SharedString::from(summary)
         };
         let end = if host.elsewhere() {
-            let remove = row_button("Remove", true)
+            let remove = row_button(Tr("common.remove"), true)
                 .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
                 .on_press(move || desk.forget(&host))
                 .nav_focus_in_trap(2, 10, false, move || {
@@ -120,7 +123,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                             }
                         };
                         row_toggle_button(
-                            move || SharedString::from(if editing_row.get() { "Done" } else { "Edit" }),
+                            move || if editing_row.get() { tr("common.done") } else { tr("common.edit") },
                             move || editing_row.get(),
                         )
                         .accessibility_label(move || {
@@ -147,7 +150,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 when(
                     move || !host.connected() && desk.start_failed().is_some(),
                     move || {
-                        row_button("Try again", false)
+                        row_button(Tr("common.try_again"), false)
                             .accessibility_label(move || Some(SharedString::from(format!("Start {}", name()))))
                             .on_press(move || desk.start_host())
                             .nav_focus_in_trap(2, 10, false, move || {
@@ -180,7 +183,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 .is_some_and(|(host, id)| host.computers().iter().any(|known| known.id == id && known.unasked)),
         };
         let asks = when(unasked, move || {
-            let first = row_button("Ask me first", false)
+            let first = row_button(Tr("settings.paired.ask_me_first"), false)
                 .accessibility_label(move || Some(SharedString::from(format!("Ask me first before asking {}", name()))))
                 .on_press(move || {
                     if let Some((host, id)) = desk.own().zip(id.get()) {
@@ -195,23 +198,22 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     }
                     true
                 });
-            let says = note(if own {
-                "Agents on this computer start and message sessions here without asking you first."
-            } else {
-                "Agents on this computer ask it to do work without asking you first."
-            });
+            let says = note(if own { Tr("settings.paired.unasked_own") } else { Tr("settings.paired.unasked_other") });
             let guardrail = own.then(|| {
                 let defaults_only = move || host.settings().is_some_and(|s| s.errand_defaults_only);
                 let control = segmented(
                     "Agent model choice",
                     SegmentedStyle::Standard,
-                    vec![("any", None, "Any enabled"), ("defaults", None, "My defaults only")],
+                    vec![
+                        ("any", None, Tr("settings.paired.any_enabled")),
+                        ("defaults", None, Tr("settings.paired.defaults_only")),
+                    ],
                     move || if defaults_only() { "defaults" } else { "any" },
                     move |mode| host.set("errand-defaults-only", if mode == "defaults" { "true" } else { "false" }),
                 );
                 view().pl(px(40.0)).pb_2().child(setting(
-                    "Agent model choice",
-                    "Pause for approval when an agent requests a non-default model or effort.",
+                    Tr("settings.paired.model_choice.title"),
+                    Tr("settings.paired.model_choice.about"),
                     control,
                     crate::ui::compact(),
                 ))
@@ -338,14 +340,14 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                         .pb_2()
                         .gap_2()
                         .child(setting(
-                            "Team live sessions",
-                            "Maximum active sessions a single team can run at once.",
+                            Tr("settings.paired.team_live.title"),
+                            Tr("settings.paired.team_live.about"),
                             live_control,
                             crate::ui::compact(),
                         ))
                         .child(setting(
-                            "Team auto-wakes",
-                            "Automatic board wakes and turn reports allowed between your inputs.",
+                            Tr("settings.paired.team_wakes.title"),
+                            Tr("settings.paired.team_wakes.about"),
                             wakes_control,
                             crate::ui::compact(),
                         ))
@@ -370,7 +372,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
     let code = signal(String::new());
     dynamic(move || {
         if !adding.get() {
-            let add = tile_row(glyph_tile(Icon::Plus), "Add a computer\u{2026}", None::<View>, view());
+            let add = tile_row(glyph_tile(Icon::Plus), l("settings.paired.add_computer"), None::<View>, view());
             let start = move || {
                 desk.clear_pairing_error();
                 icebow_link::ask_leave_to_look();
@@ -416,22 +418,16 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
                     .text_color(|| theme().destructive)
             },
         );
-        let says = SharedString::from(if own {
-            "On the other computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the \
-             code it shows here, or paste its long code if it is on another network. Each computer then sees the \
-             other\u{2019}s sessions."
-                .to_owned()
-        } else if scans() {
-            format!(
-                "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
-                 it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
-                crate::host::this_device()
-            )
-        } else {
-            "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the code it \
-             shows, or paste its long code if it is on another network."
-                .to_owned()
-        });
+        let says = move || {
+            if own {
+                tr("settings.paired.add_help_own")
+            } else if scans() {
+                let device = crate::i18n::tr_device(crate::host::this_device());
+                tr_args("settings.paired.add_help_scan", &[("device", &device)])
+            } else {
+                tr("settings.paired.add_help_code")
+            }
+        };
         view()
             .gap_2()
             .max_w(px(360.0))
@@ -444,7 +440,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
 
 pub(super) fn copy_long(host: Host, long: &icebow_link::Ticket) {
     drop(set_clipboard_text(long.to_text()));
-    host.say("Copied. Paste it into Icebow on the other computer. It works once, for five minutes.");
+    host.say(tr_string("settings.paired.copied_long_code"));
 }
 
 pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {
@@ -465,10 +461,10 @@ pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement
         on_copy: move |long: &icebow_link::Ticket| copy_long(own, long),
     };
     view()
-        .child(group_of("Phones and other devices", spaced(view().mx(px(-6.0)).child(devices.rows()))))
-        .child(group_of("Computers", spaced(computers(desk, open))))
+        .child(group_of(Tr("settings.paired.phones_and_devices"), spaced(view().mx(px(-6.0)).child(devices.rows()))))
+        .child(group_of(Tr("settings.nav.computers"), spaced(computers(desk, open))))
 }
 
 pub(super) fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {
-    view().child(group_of("Paired with this device", spaced(computers(desk, open))))
+    view().child(group_of(Tr("settings.paired.paired_with_device"), spaced(computers(desk, open))))
 }

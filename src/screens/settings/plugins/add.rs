@@ -13,6 +13,7 @@ use crate::screens::settings::{
 };
 use crate::{
     desk::Desk,
+    i18n::{Tr, l, tr, tr_string},
     ui::{
         Corner, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers,
         label, note, pick, plugin_install_bar, plugin_source_card, segmented,
@@ -122,11 +123,11 @@ pub(super) fn connector_choices(accounts: &[MergedAccount]) -> Vec<Pick> {
             continue;
         }
         let (rank, about) = if acc.syncing {
-            (1, "Syncing from another computer".to_owned())
+            (1, tr_string("settings.plugins.connector.syncing"))
         } else if matches!(acc.status, ConnectorStatus::NeedsReauth | ConnectorStatus::Error) {
-            (2, "Needs you to reconnect".to_owned())
+            (2, tr_string("settings.plugins.connector.needs_reconnect"))
         } else if acc.label.trim().is_empty() {
-            (0, "Connected".to_owned())
+            (0, tr_string("common.connected"))
         } else {
             (0, acc.label.trim().to_owned())
         };
@@ -140,8 +141,8 @@ pub(super) fn connector_choices(accounts: &[MergedAccount]) -> Vec<Pick> {
     let mut choices = Vec::with_capacity(by_provider.len() + 1);
     choices.push(Pick {
         key: SharedString::new_static(""),
-        name: SharedString::new_static("No connector"),
-        about: SharedString::new_static("Public server or no auth"),
+        name: tr("settings.plugins.connector.none"),
+        about: tr("settings.plugins.connector.none_about"),
     });
     for (prov, (_, about)) in by_provider {
         choices.push(Pick {
@@ -185,7 +186,7 @@ pub(super) fn split_command_line(raw: &str) -> Vec<String> {
 
 pub(super) fn mcp_text_field(
     value: Signal<String>,
-    placeholder: &'static str,
+    placeholder: impl IntoReactive<String>,
     a11y: &'static str,
     code_font: bool,
 ) -> impl IntoElement {
@@ -198,7 +199,7 @@ pub(super) fn mcp_text_field(
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(a11y)
+        .label(move || crate::i18n::tr_or_literal(a11y))
         .w_full()
         .min_w_0()
         .h(px(34.0))
@@ -208,6 +209,13 @@ pub(super) fn mcp_text_field(
         .rounded(|| corner(Corner::Small))
         .bg(|| theme().muted.opacity(0.55))
 }
+
+const STARTER_CAPTION_KEYS: &[&str] = &[
+    "settings.plugins.starter.linear",
+    "settings.plugins.starter.deploy",
+    "settings.plugins.starter.morning_ci",
+    "settings.plugins.starter.release_notes",
+];
 
 /// Starts a chat in which an agent builds a new plugin with the user.
 pub(super) fn creator_card(desk: Desk, open: Open) -> View {
@@ -227,7 +235,8 @@ pub(super) fn creator_card(desk: Desk, open: Open) -> View {
         .copied()
         .enumerate()
         .map(|(idx, (caption, prompt))| {
-            button(Variant::Soft, Size::Xs, caption)
+            let label_key = STARTER_CAPTION_KEYS.get(idx).copied().unwrap_or(caption);
+            button(Variant::Soft, Size::Xs, move || crate::i18n::tr_or_literal(label_key))
                 .on_press(move || start_creator_chat(prompt))
                 .nav_focus_in_trap(2, (70 + idx * 5) as u16, false, move || {
                     start_creator_chat(prompt);
@@ -258,13 +267,11 @@ pub(super) fn creator_card(desk: Desk, open: Open) -> View {
                         .flex_1()
                         .min_w(px(200.0))
                         .gap_1()
-                        .child(label("Create a plugin with an agent", Type::Body).font_weight(STRONG))
-                        .child(note(
-                            "Say what you want. The agent builds it, tests it, and asks you before installing.",
-                        )),
+                        .child(label(Tr("settings.plugins.creator.title"), Type::Body).font_weight(STRONG))
+                        .child(note(Tr("settings.plugins.creator.about"))),
                 )
                 .child(
-                    button(Variant::Primary, Size::Sm, "New plugin chat")
+                    button(Variant::Primary, Size::Sm, Tr("settings.plugins.creator.new_chat"))
                         .test_id("plugins-new-chat")
                         .on_press(move || start_creator_chat(DEFAULT_CREATOR_PROMPT))
                         .nav_focus_ring_in_trap_when(
@@ -297,11 +304,8 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
             return view()
                 .mb_6()
                 .gap_2()
-                .child(label("Add an existing plugin", Type::Step).font_weight(STRONG))
-                .child(note(
-                    "Add MCP servers, folders, and secrets from a paired computer \u{2014} they sync to your other \
-                     computers automatically.",
-                ))
+                .child(label(Tr("settings.plugins.add.title"), Type::Step).font_weight(STRONG))
+                .child(note(Tr("settings.plugins.add.remote_note")))
                 .into_element();
         };
 
@@ -364,9 +368,12 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
         };
 
         let switcher = segmented(
-            "Add plugin source",
+            "settings.plugins.add.source_a11y",
             SegmentedStyle::Standard,
-            vec![(ADD_MCP, None, "MCP server"), (ADD_FOLDER, None, "Folder or URL")],
+            vec![
+                (ADD_MCP, None, Tr("settings.plugins.tier.mcp")),
+                (ADD_FOLDER, None, Tr("settings.plugins.add.folder_or_url")),
+            ],
             move || add_mode.get(),
             move |next| add_mode.set(next),
         );
@@ -375,9 +382,12 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
             move || add_mode.get() == ADD_MCP,
             move || {
                 let transport_switcher = segmented(
-                    "MCP transport",
+                    "settings.plugins.add.mcp_transport_a11y",
                     SegmentedStyle::Compact,
-                    vec![(MCP_STDIO, None, "Command"), (MCP_HTTP, None, "Remote URL")],
+                    vec![
+                        (MCP_STDIO, None, Tr("settings.plugins.add.transport_command")),
+                        (MCP_HTTP, None, Tr("settings.plugins.add.transport_url")),
+                    ],
                     move || mcp_transport.get(),
                     move |next| mcp_transport.set(next),
                 );
@@ -391,24 +401,24 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                             .gap_2()
                             .child(view().w(px(140.0)).flex_grow(1.0).child(mcp_text_field(
                                 mcp_name,
-                                "Name (e.g. Sentry)",
-                                "MCP plugin name",
+                                Tr("settings.plugins.add.name_sentry_placeholder"),
+                                "settings.plugins.add.mcp_name_a11y",
                                 false,
                             )))
                             .child(view().min_w(px(210.0)).flex_grow(2.0).child(mcp_text_field(
                                 mcp_command,
                                 "npx -y @sentry/mcp-server",
-                                "MCP server command",
+                                "settings.plugins.add.mcp_command_a11y",
                                 true,
                             )))
                             .child(view().w(px(148.0)).flex_grow(1.0).child(mcp_text_field(
                                 mcp_secret,
-                                "Secret ENV key",
-                                "Optional secret environment variable",
+                                Tr("settings.plugins.add.secret_env_placeholder"),
+                                "settings.plugins.add.secret_env_a11y",
                                 true,
                             )))
                             .child(
-                                button(Variant::Soft, Size::Md, "Add")
+                                button(Variant::Soft, Size::Md, Tr("common.add"))
                                     .test_id("plugins-add-mcp")
                                     .disabled(move || mcp_command.with(|s| s.trim().is_empty()))
                                     .on_press(submit_mcp)
@@ -437,26 +447,26 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                             .gap_2()
                             .child(view().w(px(140.0)).flex_grow(1.0).child(mcp_text_field(
                                 mcp_name,
-                                "Name (e.g. Linear)",
-                                "MCP plugin name",
+                                Tr("settings.plugins.add.name_linear_placeholder"),
+                                "settings.plugins.add.mcp_name_a11y",
                                 false,
                             )))
                             .child(view().min_w(px(210.0)).flex_grow(2.0).child(mcp_text_field(
                                 mcp_url,
                                 "https://mcp.example.com/mcp",
-                                "Remote MCP server URL",
+                                "settings.plugins.add.mcp_url_a11y",
                                 true,
                             )))
                             .child(pick(
                                 PickStyle::Standard,
-                                || SharedString::new_static("Connector"),
+                                l("settings.plugins.add.connector_label"),
                                 choices,
                                 move || mcp_auth.get(),
                                 no_connectors,
                                 move |chosen: &SharedString| mcp_auth.set(chosen.clone()),
                             ))
                             .child(
-                                button(Variant::Soft, Size::Md, "Add")
+                                button(Variant::Soft, Size::Md, Tr("common.add"))
                                     .test_id("plugins-add-mcp-http")
                                     .disabled(move || mcp_url.with(|s| s.trim().is_empty()))
                                     .on_press(submit_mcp)
@@ -476,21 +486,12 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                 let mcp_note = move || {
                     if mcp_transport.get() == MCP_HTTP {
                         if merged_accounts(desk).is_empty() {
-                            SharedString::new_static(
-                                "Connects over Streamable HTTP and syncs to your other computers. Add accounts in \
-                                 Settings \u{2192} Connectors to authenticate private servers.",
-                            )
+                            tr("settings.plugins.add.mcp_http_note_no_connectors")
                         } else {
-                            SharedString::new_static(
-                                "Connects over Streamable HTTP and syncs to your other computers. Attached connector \
-                                 credentials stay in each computer's Keychain.",
-                            )
+                            tr("settings.plugins.add.mcp_http_note_connectors")
                         }
                     } else {
-                        SharedString::new_static(
-                            "Runs locally and syncs to your other computers. Secrets stay in each computer's \
-                             Keychain.",
-                        )
+                        tr("settings.plugins.add.mcp_stdio_note")
                     }
                 };
                 view()
@@ -514,7 +515,9 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                 let browse_clone: Option<Box<dyn Fn()>> = is_desktop().then(|| {
                     Box::new(move || {
                         spawn(async move {
-                            let dialog = OpenDialog::folders().title("Select plugin folder").button_label("Select");
+                            let dialog = OpenDialog::folders()
+                                .title(tr_string("settings.plugins.add.select_folder_title"))
+                                .button_label(tr_string("common.select"));
                             if let Ok(Some(mut folders)) = pick_paths(dialog).await
                                 && let Some(chosen) = folders.pop()
                             {
@@ -526,11 +529,11 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                 plugin_source_card()
                     .child(plugin_install_bar(
                         install_path,
-                        "/path/to/plugin, github:owner/repo, or https://.../release.json",
+                        Tr("settings.plugins.add.folder_placeholder"),
                         submit_source,
                         browse_clone,
                     ))
-                    .child(note("Local folders stay on this computer. GitHub and URL plugins sync across computers."))
+                    .child(note(Tr("settings.plugins.add.folder_note")))
             },
         );
 
@@ -544,7 +547,7 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(label("Add an existing plugin", Type::Step).font_weight(STRONG))
+                    .child(label(Tr("settings.plugins.add.title"), Type::Step).font_weight(STRONG))
                     .child(switcher),
             )
             .child(mcp_box)

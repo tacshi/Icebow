@@ -3,7 +3,10 @@
 use icebow_proto::ForgeKind;
 use nsh_core::prelude::*;
 
-use crate::ui::{Icon, NavFocusable, Size, Variant, button, dialog_frame, icon_text_button, note, row_button};
+use crate::{
+    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
+    ui::{Icon, NavFocusable, Size, Variant, button, dialog_frame, icon_text_button, note, row_button},
+};
 
 use super::catalog::{
     api_key_hint, api_key_placeholder, api_key_url, forge_approval_url, forge_for_provider, forge_key_hint,
@@ -23,7 +26,7 @@ pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
             return view()
                 .flex_row()
                 .child(
-                    row_button("Sign out\u{2026}", true)
+                    row_button(Tr("settings.connectors.sign_out_ellipsis"), true)
                         .test_id("connectors-github-sign-out")
                         .on_press(ask)
                         .nav_focus_in_trap(0, 220, false, move || {
@@ -40,9 +43,7 @@ pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
         let confirm = move || st.sign_out_github();
         view()
             .gap_3()
-            .child(note(
-                "This signs GitHub CLI out on this computer, so Git and other tools here that use it lose access too.",
-            ))
+            .child(note(Tr("settings.connectors.github.sign_out_confirm")))
             .child(st.error_line())
             .child(
                 view()
@@ -50,7 +51,7 @@ pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
                     .justify_end()
                     .items_center()
                     .gap_2()
-                    .child(button(Variant::Default, Size::Sm, "Cancel").on_press(back).nav_focus_in_trap(
+                    .child(button(Variant::Default, Size::Sm, Tr("common.cancel")).on_press(back).nav_focus_in_trap(
                         0,
                         220,
                         false,
@@ -60,14 +61,23 @@ pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
                         },
                     ))
                     .child(
-                        row_button(move || if st.busy.get() { "Signing out\u{2026}" } else { "Sign out" }, true)
-                            .test_id("connectors-github-confirm-sign-out")
-                            .disabled(move || st.busy.get())
-                            .on_press(confirm)
-                            .nav_focus_in_trap(0, 230, false, move || {
-                                confirm();
-                                true
-                            }),
+                        row_button(
+                            move || {
+                                if st.busy.get() {
+                                    tr("settings.network.ts.signing_out")
+                                } else {
+                                    tr("common.sign_out")
+                                }
+                            },
+                            true,
+                        )
+                        .test_id("connectors-github-confirm-sign-out")
+                        .disabled(move || st.busy.get())
+                        .on_press(confirm)
+                        .nav_focus_in_trap(0, 230, false, move || {
+                            confirm();
+                            true
+                        }),
                     ),
             )
             .into_element()
@@ -82,43 +92,46 @@ pub(super) fn disconnect_confirm(st: ConnectorsState, on_confirm: impl Fn() + Cl
         st.set_confirming_disconnect(false);
         st.clear_error();
     };
-    view()
-        .gap_3()
-        .child(note("This removes the connection from all your paired computers."))
-        .child(st.error_line())
-        .child(
-            view()
-                .flex_row()
-                .justify_end()
-                .items_center()
-                .gap_2()
-                .child(button(Variant::Default, Size::Sm, "Cancel").on_press(back).nav_focus_in_trap(
-                    0,
-                    180,
-                    false,
+    view().gap_3().child(note(Tr("settings.connectors.disconnect_confirm_note"))).child(st.error_line()).child(
+        view()
+            .flex_row()
+            .justify_end()
+            .items_center()
+            .gap_2()
+            .child(button(Variant::Default, Size::Sm, Tr("common.cancel")).on_press(back).nav_focus_in_trap(
+                0,
+                180,
+                false,
+                move || {
+                    back();
+                    true
+                },
+            ))
+            .child(
+                row_button(
                     move || {
-                        back();
-                        true
+                        if st.busy.get() {
+                            tr("settings.connectors.disconnecting")
+                        } else {
+                            tr("settings.connectors.disconnect_everywhere")
+                        }
                     },
-                ))
-                .child(
-                    row_button(
-                        move || if st.busy.get() { "Disconnecting\u{2026}" } else { "Disconnect everywhere" },
-                        true,
-                    )
-                    .test_id("connectors-confirm-disconnect")
-                    .disabled(move || st.busy.get())
-                    .on_press(on_confirm)
-                    .nav_focus_in_trap(0, 190, false, move || {
-                        confirm_nav();
-                        true
-                    }),
-                ),
-        )
+                    true,
+                )
+                .test_id("connectors-confirm-disconnect")
+                .disabled(move || st.busy.get())
+                .on_press(on_confirm)
+                .nav_focus_in_trap(0, 190, false, move || {
+                    confirm_nav();
+                    true
+                }),
+            ),
+    )
 }
 
 pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: String) -> AnyElement {
     let title = forge_label(kind);
+    let title_for_body = title.clone();
     let entry_now = {
         let host = host.clone();
         move || merged_forges(st.desk).into_iter().find(|f| f.kind == kind && f.host == host)
@@ -130,8 +143,9 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
     let host_for_body = host;
     let body = dynamic(move || {
         let host = host_for_body.clone();
+        let title = title_for_body.clone();
         let Some(entry) = entry_now() else {
-            return view().p_4().child(note("This connection has been removed.")).into_element();
+            return view().p_4().child(note(Tr("settings.connectors.removed"))).into_element();
         };
         let needs_key = !entry.syncing && !entry.configured_on_primary;
         let mut col = view().p_4().gap_3();
@@ -156,37 +170,46 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
             };
             let open_nav = open.clone();
             let cancel = move || st.cancel_replacing_key();
+            let title_open = title.clone();
             return col
-                .child(note(forge_key_hint(kind, title)))
+                .child(note(forge_key_hint(kind, &title)))
                 .child(
                     view().flex_row().child(
-                        icon_text_button(Variant::Default, Size::Sm, Icon::External, format!("Open {title}"))
-                            .on_press(open)
-                            .nav_focus_in_trap(0, 150, false, move || {
-                                open_nav();
-                                true
-                            }),
+                        icon_text_button(Variant::Default, Size::Sm, Icon::External, move || {
+                            tr_args("settings.connectors.open_service", &[("name", &title_open)])
+                        })
+                        .on_press(open)
+                        .nav_focus_in_trap(0, 150, false, move || {
+                            open_nav();
+                            true
+                        }),
                     ),
                 )
-                .child(st.key_input(forge_key_placeholder(kind), "New access token", submit_enter))
+                .child(st.key_input(
+                    forge_key_placeholder(kind),
+                    tr("settings.connectors.new_access_token"),
+                    submit_enter,
+                ))
                 .child(st.error_line())
                 .child(
                     view()
                         .flex_row()
                         .justify_end()
                         .gap_2()
-                        .child(button(Variant::Default, Size::Sm, "Cancel").on_press(cancel).nav_focus_in_trap(
-                            0,
-                            200,
-                            false,
-                            move || {
-                                cancel();
-                                true
-                            },
-                        ))
+                        .child(
+                            button(Variant::Default, Size::Sm, Tr("common.cancel")).on_press(cancel).nav_focus_in_trap(
+                                0,
+                                200,
+                                false,
+                                move || {
+                                    cancel();
+                                    true
+                                },
+                            ),
+                        )
                         .child(
                             button(Variant::Primary, Size::Sm, move || {
-                                if st.busy.get() { "Checking\u{2026}" } else { "Save key" }
+                                if st.busy.get() { tr("common.checking") } else { tr("settings.connectors.save_key") }
                             })
                             .disabled(move || st.busy.get())
                             .on_press(submit)
@@ -200,9 +223,9 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
         }
 
         if entry.syncing {
-            col = col.child(note(format!("{} to sync the key.", waiting_text(st.desk))));
+            col = col.child(note(tr_args("settings.connectors.syncing_key", &[("waiting", &waiting_text(st.desk))])));
         } else if needs_key {
-            col = col.child(note("The key is missing here. Add it again to keep using this connection."));
+            col = col.child(note(Tr("settings.connectors.missing_key")));
         }
         let replace = move || {
             st.start_replacing_key();
@@ -218,20 +241,23 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(row_button("Disconnect\u{2026}", true).on_press(ask).nav_focus_in_trap(
-                        0,
-                        180,
-                        false,
-                        move || {
-                            ask();
-                            true
-                        },
-                    ))
+                    .child(
+                        row_button(Tr("settings.connectors.disconnect_ellipsis"), true)
+                            .on_press(ask)
+                            .nav_focus_in_trap(0, 180, false, move || {
+                                ask();
+                                true
+                            }),
+                    )
                     .child(
                         button(
                             if needs_key { Variant::Primary } else { Variant::Default },
                             Size::Sm,
-                            if needs_key { "Add key" } else { "Replace key" },
+                            if needs_key {
+                                Tr("settings.connectors.add_key")
+                            } else {
+                                Tr("settings.connectors.replace_key")
+                            },
                         )
                         .on_press(replace)
                         .nav_focus_in_trap(0, 190, false, move || {
@@ -249,12 +275,12 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
     let acc_now = untracked(|| merged_accounts(st.desk)).into_iter().find(|a| a.id == id);
     let (title, who) = acc_now
         .map(|a| (provider_display_name(&a.provider), SharedString::from(a.label)))
-        .unwrap_or_else(|| ("Account".to_owned(), SharedString::default()));
+        .unwrap_or_else(|| (tr_string("settings.agents.account.title"), SharedString::default()));
     let id_for_body = id;
     let body = dynamic(move || {
         let id = id_for_body.clone();
         let Some(acc) = merged_accounts(st.desk).into_iter().find(|a| a.id == id) else {
-            return view().p_4().child(note("This account has been disconnected.")).into_element();
+            return view().p_4().child(note(Tr("settings.connectors.account_disconnected"))).into_element();
         };
         let name = provider_display_name(&acc.provider);
         let mut col = view().p_4().gap_3();
@@ -269,45 +295,54 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
             let submit_enter = submit.clone();
             let key_page = api_key_url(&acc.provider);
             let cancel = move || st.cancel_replacing_key();
-            let mut form = col.child(note(
-                api_key_hint(&acc.provider)
-                    .map_or_else(|| format!("Create a personal API key in {name}, then paste it here."), str::to_owned),
-            ));
+            let name_open = name.clone();
+            let mut form = col
+                .child(note(api_key_hint(&acc.provider).unwrap_or_else(|| {
+                    tr_args_string("settings.connectors.api_key_hint_replace", &[("name", &name)])
+                })));
             if let Some(url) = key_page {
                 let open = move || {
                     drop(open_url(url.to_owned()));
                 };
                 form = form.child(
                     view().flex_row().child(
-                        icon_text_button(Variant::Default, Size::Sm, Icon::External, format!("Open {name}"))
-                            .on_press(open)
-                            .nav_focus_in_trap(0, 150, false, move || {
-                                open();
-                                true
-                            }),
+                        icon_text_button(Variant::Default, Size::Sm, Icon::External, move || {
+                            tr_args("settings.connectors.open_service", &[("name", &name_open)])
+                        })
+                        .on_press(open)
+                        .nav_focus_in_trap(0, 150, false, move || {
+                            open();
+                            true
+                        }),
                     ),
                 );
             }
             return form
-                .child(st.key_input(api_key_placeholder(&acc.provider), "New API key", submit_enter))
+                .child(st.key_input(
+                    api_key_placeholder(&acc.provider),
+                    tr("settings.connectors.new_api_key"),
+                    submit_enter,
+                ))
                 .child(st.error_line())
                 .child(
                     view()
                         .flex_row()
                         .justify_end()
                         .gap_2()
-                        .child(button(Variant::Default, Size::Sm, "Cancel").on_press(cancel).nav_focus_in_trap(
-                            0,
-                            200,
-                            false,
-                            move || {
-                                cancel();
-                                true
-                            },
-                        ))
+                        .child(
+                            button(Variant::Default, Size::Sm, Tr("common.cancel")).on_press(cancel).nav_focus_in_trap(
+                                0,
+                                200,
+                                false,
+                                move || {
+                                    cancel();
+                                    true
+                                },
+                            ),
+                        )
                         .child(
                             button(Variant::Primary, Size::Sm, move || {
-                                if st.busy.get() { "Checking\u{2026}" } else { "Save key" }
+                                if st.busy.get() { tr("common.checking") } else { tr("settings.connectors.save_key") }
                             })
                             .disabled(move || st.busy.get())
                             .on_press(submit)
@@ -322,17 +357,21 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
 
         let needs_reauth = needs_sign_in(&acc);
         if needs_reauth {
-            col = col.child(note(format!("{name} needs you to sign in again.")));
+            col = col.child(note(tr_args("settings.connectors.needs_reauth", &[("name", &name)])));
         } else if acc.syncing {
-            col = col.child(note(format!("{} to sync the sign-in.", waiting_text(st.desk))));
+            col =
+                col.child(note(tr_args("settings.connectors.syncing_sign_in", &[("waiting", &waiting_text(st.desk))])));
         }
         if acc.credential.is_api_key() {
-            col = col.child(labeled("Access", note("Personal API key")));
+            col = col.child(labeled(
+                Tr("settings.connectors.access_label"),
+                note(Tr("settings.connectors.key_label.default")),
+            ));
         } else {
             let summary = Some(plain_scope_summary(&acc.provider, &acc.scopes)).filter(|s| !s.is_empty());
             let access: Vec<_> = summary.into_iter().chain(acc.scope_warnings.clone()).map(note).collect();
             if !access.is_empty() {
-                col = col.child(labeled("Access", view().gap_1().children(access)));
+                col = col.child(labeled(Tr("settings.connectors.access_label"), view().gap_1().children(access)));
             }
         }
 
@@ -347,19 +386,27 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
             st.set_confirming_disconnect(true);
         };
         let primary_action = if is_key {
-            button(if needs_reauth { Variant::Primary } else { Variant::Default }, Size::Sm, "Replace key")
-                .on_press(move || st.start_replacing_key())
-                .nav_focus_in_trap(0, 190, false, move || {
-                    st.start_replacing_key();
-                    true
-                })
+            button(
+                if needs_reauth { Variant::Primary } else { Variant::Default },
+                Size::Sm,
+                Tr("settings.connectors.replace_key"),
+            )
+            .on_press(move || st.start_replacing_key())
+            .nav_focus_in_trap(0, 190, false, move || {
+                st.start_replacing_key();
+                true
+            })
         } else {
-            button(if needs_reauth { Variant::Primary } else { Variant::Default }, Size::Sm, "Reconnect\u{2026}")
-                .on_press(move || st.open_modal(reconnect_to.clone()))
-                .nav_focus_in_trap(0, 190, false, move || {
-                    st.open_modal(reconnect_nav.clone());
-                    true
-                })
+            button(
+                if needs_reauth { Variant::Primary } else { Variant::Default },
+                Size::Sm,
+                Tr("settings.connectors.reconnect_ellipsis"),
+            )
+            .on_press(move || st.open_modal(reconnect_to.clone()))
+            .nav_focus_in_trap(0, 190, false, move || {
+                st.open_modal(reconnect_nav.clone());
+                true
+            })
         };
         col.child(st.error_line())
             .child(
@@ -368,15 +415,14 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(row_button("Disconnect\u{2026}", true).on_press(ask).nav_focus_in_trap(
-                        0,
-                        180,
-                        false,
-                        move || {
-                            ask();
-                            true
-                        },
-                    ))
+                    .child(
+                        row_button(Tr("settings.connectors.disconnect_ellipsis"), true)
+                            .on_press(ask)
+                            .nav_focus_in_trap(0, 180, false, move || {
+                                ask();
+                                true
+                            }),
+                    )
                     .child(primary_action),
             )
             .into_element()

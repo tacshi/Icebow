@@ -5,6 +5,15 @@
   "build": 1,
   "icon": "src/presence/app_icon/midnight-square.png",
   "appearance": "system",
+  "locales": [
+    "en",
+    "zh-Hans",
+    "zh-Hant",
+    "ja",
+    "ko",
+    "fr",
+    "es"
+  ],
   "theme": "theme.json",
   "rust": ".",
   "root": "App",

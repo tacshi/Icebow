@@ -19,6 +19,7 @@ use super::{dock, files, team};
 use crate::{
     desk::Desk,
     host::Host,
+    i18n::{l, tr, tr_args},
     stage::SurfaceId,
     ui::{
         BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, nav_bar_title,
@@ -82,13 +83,9 @@ impl Bars {
 
     fn new_rex(self) -> BarButton {
         let Self { desk, rex, .. } = self;
-        BarButton::new(
-            "new-rex-pane",
-            Icon::RexNew,
-            &REX_NEW,
-            || "New Rex session".into(),
-            move || start_new_rex(desk, rex),
-        )
+        BarButton::new("new-rex-pane", Icon::RexNew, &REX_NEW, l("sessions.new_rex_session"), move || {
+            start_new_rex(desk, rex)
+        })
         .shown_when(move || any_rex_shown(desk))
     }
 
@@ -230,7 +227,7 @@ impl Bars {
     fn settings(self) -> BarButton {
         let Self { desk, open, .. } = self;
         let first = move || open.set(Some(settings::first(desk)));
-        BarButton::new("open-settings", Icon::Settings, "gearshape", || "Settings".into(), first)
+        BarButton::new("open-settings", Icon::Settings, "gearshape", l("settings.title"), first)
     }
 
     fn github(self) -> BarButton {
@@ -272,7 +269,7 @@ impl Bars {
             match list_away_badge(desk) {
                 Some(badge) => badge.into_bar_title(),
                 None if effective_sidebar_tab(desk, rex) == rex::SidebarTab::Rex => BarTitle::plain("Rex"),
-                None => BarTitle::plain("Sessions"),
+                None => BarTitle::plain(tr("sessions.title")),
             }
         }
     }
@@ -304,8 +301,8 @@ impl Bars {
             let active_only = rex.filter() == rex::RexFilter::Active;
             let hide_empty = rex.hide_empty();
             let active_name = match active_count {
-                0 => SharedString::from("Active"),
-                n => SharedString::from(format!("Active ({n})")),
+                0 => tr("sessions.rex.active"),
+                n => tr_args("sessions.rex.active_count", &[("count", &n)]),
             };
             let mut actions = vec![
                 BarAction {
@@ -401,7 +398,7 @@ impl Bars {
         let desk = self.desk;
         let title = move || match away_badge(desk) {
             Some(badge) => badge.into_bar_title(),
-            None => BarTitle::plain("New session"),
+            None => BarTitle::plain(tr("sessions.new_session")),
         };
         PageBar::titled(title).trail([self.computer()])
     }

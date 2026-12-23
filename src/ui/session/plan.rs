@@ -6,6 +6,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
+    i18n::{Tr, tr_args, tr_string},
     keybindings::ActionId,
     ui::{
         button::{NavFocusable, action_badge, bindable, focus_ring},
@@ -24,7 +25,7 @@ pub fn plan_name(plan: &str) -> String {
         Some(lead) if lead.eq_ignore_ascii_case("plan:") => plain[5..].trim().to_owned(),
         _ => plain,
     };
-    if plain.is_empty() { "The plan".to_owned() } else { plain }
+    if plain.is_empty() { tr_string("sessions.plan.default_name") } else { plain }
 }
 
 /// How a plan begins after its name, at a glance: the words of its next few lines, without the
@@ -73,7 +74,7 @@ pub fn plan_tile_bound(
         .items_center()
         .gap_1()
         .text_color(|| theme().foreground)
-        .child(label("Read the whole plan", Type::Step).font_weight(STRONG))
+        .child(label(Tr("sessions.plan.read_whole"), Type::Step).font_weight(STRONG))
         .child(icon(Icon::ChevronRight, 14.0))
         .child(action_badge(ActionId::CardInspect, false, active));
     let on_read = Rc::new(on_read);
@@ -91,7 +92,7 @@ pub fn plan_tile_bound(
         .ease_out()
         .hover(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Read the whole plan: {}", name()))))
+        .accessibility_label(move || Some(tr_args("sessions.plan.read_whole_a11y", &[("name", &name())])))
         .test_id("plan-tile")
         .on_press(move || on_read())
         .nav_focus_in_scope(10, 15, false, move || {

@@ -13,6 +13,8 @@ use std::time::Duration;
 use nsh_core::{element::desktop::set_dock_menu, platform::Os, prelude::*, time::unix_ms};
 
 use tray::TrayAction;
+#[cfg(test)]
+pub(crate) use tray::TrayLabels;
 
 /// Keeps the tray icon, Dock menu, and widgets showing what the desk holds, and answers their menus.
 pub(crate) fn watch(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
@@ -157,9 +159,13 @@ fn watch_dock(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
         return;
     }
     let snapshot = computed(move || {
+        let _ = desk.prefs().language();
+        let _ = locale();
         dock::DockSnapshot::from_tray(&gather_tray_state_with_limit(desk, true, dock::MAX_DOCK_SESSIONS))
     });
     effect(move || {
+        let _ = desk.prefs().language();
+        let _ = locale();
         let current = snapshot.get();
         let items = dock::build_menu(&current, move |action| match action {
             dock::DockAction::OpenSession { host_home, id } => {
@@ -200,6 +206,8 @@ fn watch_tray(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     });
     effect(move || {
         let _ = tick.get();
+        let _ = desk.prefs().language();
+        let _ = locale();
         let visible = desk.prefs().tray_icon();
         tray::update(gather_tray_state_with_limit(desk, visible, tray::MAX_MENU_SESSIONS));
     });
