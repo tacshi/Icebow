@@ -350,7 +350,11 @@ Name one in ICEBOW_IOS_SIGN_IDENTITY."
 
 write_ios_icon() {
   local png="$1" cache="$2"
-  if [[ -f "$cache/partial.plist" && -f "$cache/Assets.car" && ! "$png" -nt "$cache/partial.plist" ]]; then
+  local hash=""
+  if command -v shasum >/dev/null 2>&1; then
+    hash="$(shasum -a 256 "$png" | awk '{print $1}')"
+  fi
+  if [[ -n "$hash" && -f "$cache/partial.plist" && -f "$cache/Assets.car" && -f "$cache/icon.sha256" && "$(cat "$cache/icon.sha256")" == "$hash" ]]; then
     return 0
   fi
   local tmp stage rc=0
@@ -365,6 +369,7 @@ write_ios_icon() {
     --target-device iphone --target-device ipad --output-format human-readable-text \
     "$tmp/Assets.xcassets" || rc=$?
   if ((rc == 0)); then
+    [[ -n "$hash" ]] && printf '%s\n' "$hash" >"$stage/icon.sha256"
     mkdir -p "$(dirname "$cache")"
     rm -rf "$cache"
     mv "$stage" "$cache"
@@ -588,7 +593,7 @@ else
     write_ios_icon "$ICON_PNG" "$ICON_CACHE"
     ICON_PARTIAL="$ICON_CACHE/partial.plist"
     for f in "$ICON_CACHE"/*; do
-      [[ -f "$f" && "$(basename "$f")" != "partial.plist" ]] || continue
+      [[ -f "$f" && "$(basename "$f")" != "partial.plist" && "$(basename "$f")" != "icon.sha256" ]] || continue
       cp "$f" "$APP/"
     done
   fi

@@ -492,11 +492,16 @@ impl Sessions {
             .and_then(|s| s.role)
             .is_some_and(|r| r.access == icebow_proto::SidecarAccess::ReadOnly);
         if !read_only {
-            let (attached_files, agent_session) = {
+            let (attached_files, agent_session, items) = {
                 let store = self.store();
-                (store.attached(session).unwrap_or_default(), store.agent_session(session).ok().flatten())
+                (
+                    store.attached(session).unwrap_or_default(),
+                    store.agent_session(session).ok().flatten(),
+                    store.items_after(session, None).unwrap_or_default(),
+                )
             };
             let user_home = crate::projects::home_dir();
+            let viewed = results::session_viewed_images(&items, &roots);
             roots.extend(results::extra_readable_roots_scoped(
                 self.shared.home(),
                 user_home.as_deref(),
@@ -504,6 +509,7 @@ impl Sessions {
                 agent_session.as_deref(),
             ));
             roots.extend(results::session_attached_roots(self.shared.home(), &attached_files));
+            roots.extend(viewed);
         }
         roots
     }
@@ -511,6 +517,9 @@ impl Sessions {
     /// The agent's words with the pictures they show from this computer's files kept beside the
     /// session, so that each device shows them.
     pub(super) fn pictures_kept(&self, session: &SessionId, text: &str) -> String {
+        if !text.contains("![") {
+            return text.to_owned();
+        }
         let folders = self.folders(session).unwrap_or_default();
         let roots = self.session_picture_roots(session);
         attached::keep_pictures_in(self.shared.home(), session, folders.first().map(PathBuf::as_path), &roots, text)

@@ -277,6 +277,73 @@ fn a_picture_codex_views_by_its_path_is_taken_from_the_file_at_once_and_a_link_t
 }
 
 #[test]
+fn a_completed_read_of_an_image_captures_it_even_without_inline_content_blocks() {
+    let folder = std::env::temp_dir().join(format!("icebow-read-pic-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let shot = folder.join("av.png");
+    std::fs::write(&shot, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+    let notes = folder.join("notes.txt");
+    std::fs::write(&notes, "hello").unwrap();
+    let shot_path = shot.to_string_lossy().into_owned();
+
+    let mut turn = Turn::default();
+    let start = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "r1",
+        "name": "read_file",
+        "title": format!("Read {shot_path}"),
+        "kind": "read",
+        "status": "in_progress",
+        "rawInput": { "Path": shot_path }
+    });
+    assert!(
+        !turn.shown(&start).iter().any(|shown| matches!(shown, Shown::Picture(_))),
+        "in-progress read must not capture before completion"
+    );
+
+    let done = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "r1",
+        "status": "completed",
+        "content": [{ "type": "content", "content": { "type": "text", "text": "Showing binary file of type image/png" } }]
+    });
+    let expected = super::super::Picture {
+        kind: "image/png".to_owned(),
+        bytes: vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        read: Some(shot_path.clone()),
+        of: Some("r1".to_owned()),
+        confined: false,
+    };
+    let captured = turn.shown(&done);
+    assert!(captured.contains(&Shown::Picture(expected)), "completed Read must capture viewed image: {captured:?}");
+    assert!(!turn.shown(&done).iter().any(|shown| matches!(shown, Shown::Picture(_))), "must capture only once");
+
+    // Failed reads and non-image reads must not emit pictures.
+    let failed = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "r2",
+        "name": "read_file",
+        "title": format!("Read {shot_path}"),
+        "kind": "read",
+        "status": "failed",
+        "rawInput": { "Path": shot_path }
+    });
+    assert!(!turn.shown(&failed).iter().any(|shown| matches!(shown, Shown::Picture(_))));
+    let text_read = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "r3",
+        "name": "read_file",
+        "title": "Read notes.txt",
+        "kind": "read",
+        "status": "completed",
+        "rawInput": { "Path": notes.to_string_lossy().into_owned() }
+    });
+    assert!(!turn.shown(&text_read).iter().any(|shown| matches!(shown, Shown::Picture(_))));
+
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_picture_given_whole_is_not_shown_again_from_the_file_it_names() {
     let mut turn = Turn::default();
     let image =

@@ -83,16 +83,16 @@ pub(crate) use settings::{
     HostStatus, Part,
     choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways},
     fields::{
-        SecretDrawerCopy, TextDrawerCopy, draft_differs, kept_field, kept_words, quiet_kept_field, secret_edit_drawer,
-        settings_input, text_edit_drawer,
+        SecretDrawerCopy, TextDrawerCopy, draft_differs, kept_field, kept_words_with, quiet_kept_field,
+        secret_edit_drawer, settings_input, text_edit_drawer,
     },
     grouped_page,
     instructions::{habits, workings},
     projects::{FolderBrowser, Kept, Listing, Projects},
     rows::{
         Allowance, StatusPillTone, allowances, card_status_header, group_footnote, group_of, group_of_with_footnote,
-        listed, note, row_button, row_icon_button, row_toggle_button, rule, rule_inset, setting, setting_with_status,
-        spaced, status_note, toggle,
+        listed, note, preview_box, row_button, row_icon_button, row_toggle_button, rule, rule_inset, setting,
+        setting_with_status, soft_toggle_button, spaced, status_note, toggle,
     },
     settings_frame, settings_list,
 };

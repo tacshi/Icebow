@@ -7,7 +7,10 @@ use super::{agents::usual_agent, sync};
 use crate::{
     desk::Desk,
     i18n::{Tr, tr, tr_string},
-    ui::{Pick, PickStyle, draft_differs, kept_words, note, pick, row_button, setting},
+    ui::{
+        Icon, NavFocusable, Pick, PickStyle, draft_differs, glides, kept_words_with, pick, preview_box, setting,
+        soft_toggle_button,
+    },
 };
 
 fn choices(desk: Desk, provider: &str) -> Vec<Pick> {
@@ -113,7 +116,44 @@ pub(super) fn editor(desk: Desk) -> View {
             setting(Tr("settings.instructions.model"), SharedString::default(), menu, false)
         },
     );
-    let field = kept_words(
+    let combined = move || {
+        let id = provider.get();
+        let mut parts = Vec::new();
+        if !id.is_empty() {
+            parts.push(sync::synced_own_words(desk));
+            if !model.get().is_empty() {
+                parts.push(words(desk, &id, ""));
+            }
+        }
+        parts.push(draft.get().unwrap_or_else(|| saved().to_string()));
+        SharedString::from(parts.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"))
+    };
+    let toggle_preview = move || {
+        glides();
+        preview.set(!preview.get_untracked());
+    };
+    let preview_toggle = when(
+        move || !combined().is_empty(),
+        move || {
+            soft_toggle_button(
+                move || if preview.get() { Icon::EyeOff } else { Icon::Eye },
+                move || {
+                    if preview.get() {
+                        tr("settings.instructions.hide_preview")
+                    } else {
+                        tr("settings.instructions.preview")
+                    }
+                },
+                move || preview.get(),
+            )
+            .on_press(toggle_preview)
+            .nav_focus_in_scope(2, 135, false, move || {
+                toggle_preview();
+                true
+            })
+        },
+    );
+    let field = kept_words_with(
         draft,
         tr("app.settings_workspace.your_own_words"),
         saved,
@@ -137,43 +177,12 @@ pub(super) fn editor(desk: Desk) -> View {
                 });
             }
         },
+        preview_toggle,
     );
-    let combined = move || {
-        let id = provider.get();
-        let mut parts = Vec::new();
-        if !id.is_empty() {
-            parts.push(sync::synced_own_words(desk));
-            if !model.get().is_empty() {
-                parts.push(words(desk, &id, ""));
-            }
-        }
-        parts.push(draft.get().unwrap_or_else(|| saved().to_string()));
-        SharedString::from(parts.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"))
-    };
     view()
         .gap_2()
         .child(setting(Tr("settings.instructions.provider"), SharedString::default(), providers, false))
         .child(models)
         .child(field)
-        .child(when(
-            move || !combined().is_empty(),
-            move || {
-                view()
-                    .gap_2()
-                    .child(
-                        row_button(
-                            move || {
-                                if preview.get() {
-                                    tr("settings.instructions.hide_preview")
-                                } else {
-                                    tr("settings.instructions.preview")
-                                }
-                            },
-                            false,
-                        )
-                        .on_press(move || preview.set(!preview.get())),
-                    )
-                    .child(when(move || preview.get(), move || note(combined)))
-            },
-        ))
+        .child(when(move || preview.get() && !combined().is_empty(), move || preview_box(combined)))
 }

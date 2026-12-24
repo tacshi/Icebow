@@ -17,8 +17,8 @@ use crate::{
     i18n::{Tr, said, tr, tr_args, tr_args_string},
     ui::{
         Allowance, FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, allowances,
-        button, file_size, forge_tile, group_of, habits, label, note, row_button, scope_pick, setting, spaced, toggle,
-        workings,
+        button, file_size, forge_tile, group_of, grouped, habits, label, note, row_button, scope_pick, setting, spaced,
+        toggle, workings,
     },
 };
 
@@ -146,7 +146,7 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
             .child(group_of(Tr("settings.instructions.what_told"), habits(kind(true), keep, switch, delete, restore)))
             .child(group_of(
                 Tr("settings.instructions.own_words"),
-                spaced(view().gap_2().child(note(file)).child(own_words)),
+                spaced(view().style_when(grouped, |s| s.py_2()).gap_2().child(note(file)).child(own_words)),
             ))
             .child(group_of(Tr("settings.instructions.how_icebow_works"), workings(kind(false))))
     };

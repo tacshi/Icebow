@@ -182,7 +182,11 @@ PY
 
 write_macos_icon() {
   local png="$1" icns="$2"
-  if [[ -f "$icns" && ! "$png" -nt "$icns" ]]; then
+  local hash=""
+  if command -v shasum >/dev/null 2>&1; then
+    hash="$(shasum -a 256 "$png" | awk '{print $1}')"
+  fi
+  if [[ -n "$hash" && -f "$icns" && -f "$icns.sha256" && "$(cat "$icns.sha256")" == "$hash" ]]; then
     return 0
   fi
   local tmp iconset rc=0
@@ -209,6 +213,9 @@ write_macos_icon() {
   done
   if ((rc == 0)); then
     quiet iconutil -c icns "$iconset" -o "$icns" || rc=$?
+  fi
+  if ((rc == 0)) && [[ -n "$hash" ]]; then
+    printf '%s\n' "$hash" >"$icns.sha256"
   fi
   rm -rf "$tmp"
   return "$rc"
