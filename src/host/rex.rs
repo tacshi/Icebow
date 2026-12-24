@@ -1160,6 +1160,13 @@ impl Host {
         }
     }
 
+    /// Returns `true` when `host_id` is present in this host's Rex server list (or before the
+    /// host's first `HostSettings` snapshot has arrived).
+    pub(crate) fn rex_has_host(&self, host_id: &str) -> bool {
+        self.settings
+            .with(|s| s.as_ref().is_none_or(|st| st.rex_hosts.iter().any(|h| rex_status_matches_host(h, host_id))))
+    }
+
     /// Returns `true` when the Rex host matching `host_id` is configured/discovered on this Icebow
     /// host and currently intentionally disconnected (`enabled == false`).
     pub(crate) fn rex_host_disabled(&self, host_id: &str) -> bool {

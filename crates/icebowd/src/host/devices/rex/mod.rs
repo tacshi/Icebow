@@ -19,7 +19,7 @@ mod transport;
 mod watches;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, Weak, atomic::AtomicU64},
     time::{Duration, Instant},
 };
@@ -28,7 +28,8 @@ use anyhow::{Result, bail};
 use icebow_link::TsnetSupervisor;
 use icebow_proto::{
     ConsultSidecar, DEFAULT_REX_PORT, EmbeddedTailscaleState, JobShell, RexHostConfig, RexHostState, RexHostStatus,
-    Saying, SessionId, TailscalePeer, rex_endpoint_is_local, rex_endpoint_matches_machine,
+    Saying, SessionId, SyncedRexHost, TailscalePeer, canonical_rex_sync_key, rex_endpoint_is_local,
+    rex_endpoint_matches_machine,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
@@ -40,8 +41,9 @@ pub(crate) use self::hub::{
 use self::{
     client::{HostsChangedCallback, ListChangedCallback, RexClient},
     config::{
-        DiscoveredHostOverride, active_magic_dns_suffix, discovered_override_key, load_configs,
-        load_discovered_overrides, make_rex_id, make_rex_id_among, save_configs, save_discovered_overrides,
+        DiscoveredHostOverride, RexSyncMeta, active_magic_dns_suffix, discovered_override_key, load_configs,
+        load_discovered_overrides, load_sync_meta, make_rex_id, make_rex_id_among, save_configs,
+        save_discovered_overrides, save_sync_meta,
     },
     hub::{BoxFuture, OpenedStream, RexChunkStream, RexStreamBackend},
     query::fetch_rex_sessions,
@@ -368,6 +370,7 @@ pub(in crate::host) struct RexBridge {
     job_runner: std::sync::OnceLock<RexJobRunner>,
     pushes: std::sync::OnceLock<Weak<Pushes>>,
     configs: Mutex<Vec<RexHostConfig>>,
+    sync_meta: Mutex<RexSyncMeta>,
     discovered: Mutex<Vec<HostEntry>>,
     discovered_overrides: Mutex<HashMap<String, DiscoveredHostOverride>>,
     known_magic_dns_suffix: Mutex<Option<String>>,
@@ -392,6 +395,7 @@ pub(in crate::host) struct RexBridge {
 impl RexBridge {
     pub(in crate::host) fn new(shared: Arc<Shared>, pairing: Arc<Pairing>, tsnet: Arc<TsnetSupervisor>) -> Arc<Self> {
         let configs = load_configs(shared.home());
+        let sync_meta = load_sync_meta(shared.home());
         let discovered_overrides = load_discovered_overrides(shared.home());
         let initial_suffix = active_magic_dns_suffix(&tsnet.status());
         let mut runtimes = HashMap::new();
@@ -411,6 +415,7 @@ impl RexBridge {
             job_runner: std::sync::OnceLock::new(),
             pushes: std::sync::OnceLock::new(),
             configs: Mutex::new(configs),
+            sync_meta: Mutex::new(sync_meta),
             discovered: Mutex::new(Vec::new()),
             discovered_overrides: Mutex::new(discovered_overrides),
             known_magic_dns_suffix: Mutex::new(initial_suffix),
@@ -853,9 +858,11 @@ impl RexBridge {
             label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).unwrap_or(default_label);
         let explicit_icon = icon.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
 
-        let id = {
+        let (id, sync_key) = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = configs.iter_mut().find(|c| c.host.eq_ignore_ascii_case(&host) && c.port == port) {
+            let (id, saved_cfg) = if let Some(existing) =
+                configs.iter_mut().find(|c| c.host.eq_ignore_ascii_case(&host) && c.port == port)
+            {
                 existing.label = label;
                 existing.enabled = true;
                 if !normalized_extras.is_empty() {
@@ -865,11 +872,12 @@ impl RexBridge {
                     existing.icon = explicit_icon;
                 }
                 let id = existing.id.clone();
+                let snapshot = existing.clone();
                 save_configs(self.shared.home(), &configs)?;
-                id
+                (id, snapshot)
             } else {
                 let id = make_rex_id(&label, &configs);
-                configs.push(RexHostConfig {
+                let new_cfg = RexHostConfig {
                     id: id.clone(),
                     label,
                     host,
@@ -878,11 +886,20 @@ impl RexBridge {
                     enabled: true,
                     notify_blocked: true,
                     icon: explicit_icon,
-                });
+                };
+                configs.push(new_cfg.clone());
                 save_configs(self.shared.home(), &configs)?;
-                id
+                (id, new_cfg)
+            };
+            let key = portable_rex_spec(&saved_cfg, suffix.as_deref()).map(|(k, ..)| k);
+            if let Some(ref k) = key {
+                let mut meta = self.sync_meta.lock().unwrap_or_else(|e| e.into_inner());
+                meta.record_active(k.clone());
+                let _ = save_sync_meta(self.shared.home(), &meta);
             }
+            (id, key)
         };
+        let _ = sync_key;
 
         self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).entry(id.clone()).or_default();
         self.pairing.sync_allowed_tsnet_targets();
@@ -964,11 +981,25 @@ impl RexBridge {
                     need_restart = true;
                 }
             }
+            let old_key = portable_rex_spec(&configs[pos], suffix.as_deref()).map(|(k, ..)| k);
+            let new_key = portable_rex_spec(&candidate, suffix.as_deref()).map(|(k, ..)| k);
             let updated_id = candidate.id.clone();
             let mut next_configs = configs.clone();
             next_configs[pos] = candidate;
             save_configs(self.shared.home(), &next_configs)?;
             *configs = next_configs;
+            if old_key.is_some() || new_key.is_some() {
+                let mut meta = self.sync_meta.lock().unwrap_or_else(|e| e.into_inner());
+                if old_key != new_key
+                    && let Some(old_k) = old_key
+                {
+                    meta.record_deleted(old_k);
+                }
+                if let Some(new_k) = new_key {
+                    meta.record_active(new_k);
+                }
+                let _ = save_sync_meta(self.shared.home(), &meta);
+            }
             updated_id
         };
 
@@ -988,17 +1019,23 @@ impl RexBridge {
 
     pub(in crate::host) fn remove_host(self: &Arc<Self>, id: &str) -> Result<()> {
         let id = id.trim();
+        let suffix = self.effective_magic_dns_suffix();
         let removed_id = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
             let found = configs
                 .iter()
                 .find(|c| c.id == id || c.label.eq_ignore_ascii_case(id) || c.host.eq_ignore_ascii_case(id))
-                .map(|c| c.id.clone());
-            if let Some(ref rid) = found {
-                configs.retain(|c| &c.id != rid);
+                .cloned();
+            if let Some(ref removed_cfg) = found {
+                configs.retain(|c| c.id != removed_cfg.id);
                 save_configs(self.shared.home(), &configs)?;
+                if let Some((sync_key, ..)) = portable_rex_spec(removed_cfg, suffix.as_deref()) {
+                    let mut meta = self.sync_meta.lock().unwrap_or_else(|e| e.into_inner());
+                    meta.record_deleted(sync_key);
+                    let _ = save_sync_meta(self.shared.home(), &meta);
+                }
             }
-            found
+            found.map(|c| c.id)
         };
         let Some(removed_id) = removed_id else {
             bail!("Rex host `{id}` not found.");
@@ -1023,6 +1060,7 @@ impl RexBridge {
     }
 
     pub(in crate::host) fn set_enabled(self: &Arc<Self>, id: &str, enabled: bool) -> Result<RexHostStatus> {
+        let suffix = self.effective_magic_dns_suffix();
         let (resolved_id, is_configured) = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cfg) = configs
@@ -1031,7 +1069,13 @@ impl RexBridge {
             {
                 cfg.enabled = enabled;
                 let resolved_id = cfg.id.clone();
+                let sync_key = portable_rex_spec(cfg, suffix.as_deref()).map(|(k, ..)| k);
                 save_configs(self.shared.home(), &configs)?;
+                if let Some(k) = sync_key {
+                    let mut meta = self.sync_meta.lock().unwrap_or_else(|e| e.into_inner());
+                    meta.record_active(k);
+                    let _ = save_sync_meta(self.shared.home(), &meta);
+                }
                 (resolved_id, true)
             } else {
                 drop(configs);
@@ -1080,6 +1124,7 @@ impl RexBridge {
         id: &str,
         notify_blocked: bool,
     ) -> Result<RexHostStatus> {
+        let suffix = self.effective_magic_dns_suffix();
         let resolved_id = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cfg) = configs
@@ -1088,7 +1133,13 @@ impl RexBridge {
             {
                 cfg.notify_blocked = notify_blocked;
                 let resolved_id = cfg.id.clone();
+                let sync_key = portable_rex_spec(cfg, suffix.as_deref()).map(|(k, ..)| k);
                 save_configs(self.shared.home(), &configs)?;
+                if let Some(k) = sync_key {
+                    let mut meta = self.sync_meta.lock().unwrap_or_else(|e| e.into_inner());
+                    meta.record_active(k);
+                    let _ = save_sync_meta(self.shared.home(), &meta);
+                }
                 resolved_id
             } else {
                 drop(configs);
@@ -1118,6 +1169,253 @@ impl RexBridge {
             .into_iter()
             .find(|s| s.id == resolved_id)
             .ok_or_else(|| anyhow::anyhow!("Rex host `{resolved_id}` not found"))
+    }
+
+    /// Builds the portable cross-device LWW snapshot of user-configured routable Rex servers and
+    /// tombstones included in `SharedConfig`. Purely machine-local (`unix://`, loopback) servers
+    /// stay scoped to this host and are omitted.
+    pub(in crate::host) fn synced_snapshot(&self) -> BTreeMap<String, SyncedRexHost> {
+        let suffix = self.effective_magic_dns_suffix();
+        let configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+        let meta = self.sync_meta.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = BTreeMap::new();
+        for cfg in configs.iter() {
+            let Some((key, primary_host, primary_port, extra_endpoints)) = portable_rex_spec(cfg, suffix.as_deref())
+            else {
+                continue;
+            };
+            let updated_ms = meta.updated_ms.get(&key).copied().unwrap_or(1).max(1);
+            out.insert(
+                key,
+                SyncedRexHost {
+                    updated_ms,
+                    label: cfg.label.clone(),
+                    host: primary_host,
+                    endpoints: extra_endpoints,
+                    port: primary_port,
+                    enabled: cfg.enabled,
+                    notify_blocked: cfg.notify_blocked,
+                    icon: cfg.icon.clone(),
+                    deleted: false,
+                },
+            );
+        }
+        for (key, ts) in &meta.tombstones {
+            if !out.contains_key(key) && *ts > 0 {
+                out.insert(key.clone(), SyncedRexHost { updated_ms: *ts, deleted: true, ..Default::default() });
+            }
+        }
+        out
+    }
+
+    /// Applies incoming synced Rex servers and tombstones from `SharedConfig` using LWW rules.
+    /// Returns `true` when local configuration or sync metadata changed.
+    pub(in crate::host) fn apply_synced(self: &Arc<Self>, incoming: &BTreeMap<String, SyncedRexHost>) -> Result<bool> {
+        let suffix = self.effective_magic_dns_suffix();
+        let mut to_stop: Vec<(String, bool)> = Vec::new();
+        let mut to_clear_discovered: Vec<(String, bool)> = Vec::new();
+        let mut to_restart: Vec<String> = Vec::new();
+        let (configs_changed, meta_changed) = {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut meta = self.sync_meta.lock().unwrap_or_else(|e| e.into_inner());
+            let mut configs_changed = false;
+            let mut meta_changed = false;
+
+            for (raw_key, entry) in incoming {
+                if entry.updated_ms == 0 {
+                    continue;
+                }
+                let key = raw_key.trim().to_ascii_lowercase();
+                if key.is_empty() {
+                    continue;
+                }
+                let local_idx = configs.iter().position(|c| config_matches_sync_key(c, &key, suffix.as_deref()));
+                let local_key = local_idx
+                    .and_then(|i| portable_rex_spec(&configs[i], suffix.as_deref()).map(|(k, ..)| k))
+                    .unwrap_or_else(|| key.clone());
+                let local_ts =
+                    meta.prev_ts(&key).max(meta.prev_ts(&local_key)).max(if local_idx.is_some() { 1 } else { 0 });
+                if entry.updated_ms < local_ts {
+                    continue;
+                }
+
+                if entry.deleted {
+                    if let Some(idx) = local_idx {
+                        let removed = configs.remove(idx);
+                        to_stop.push((removed.id.clone(), true));
+                        to_clear_discovered.push((removed.id.clone(), true));
+                        configs_changed = true;
+                    }
+                    if meta.updated_ms.remove(&key).is_some() {
+                        meta_changed = true;
+                    }
+                    if local_key != key && meta.updated_ms.remove(&local_key).is_some() {
+                        meta_changed = true;
+                    }
+                    if meta.tombstones.get(&key).copied() != Some(entry.updated_ms) {
+                        meta.tombstones.insert(key.clone(), entry.updated_ms);
+                        meta_changed = true;
+                    }
+                    continue;
+                }
+
+                // Validate incoming endpoints and strictly reject machine-local transports so a
+                // remote peer can never inject a local unix:// socket or loopback URL here.
+                if entry.port == 0 {
+                    continue;
+                }
+                let Ok((norm_host, parsed_port)) = normalize_rex_endpoint_input(&entry.host) else {
+                    continue;
+                };
+                if rex_endpoint_is_local(&norm_host) {
+                    continue;
+                }
+                let next_port = parsed_port.unwrap_or(entry.port);
+                if let Ok(parsed) = parse_rex_endpoint(&norm_host, next_port, suffix.as_deref())
+                    && parsed.points_into_icebow_home(self.shared.home())
+                {
+                    continue;
+                }
+                let mut norm_fallbacks: Vec<String> = Vec::new();
+                for raw_ep in &entry.endpoints {
+                    let t = raw_ep.trim();
+                    if t.is_empty() || rex_endpoint_is_local(t) {
+                        continue;
+                    }
+                    let Ok((ep, ep_port)) = normalize_rex_endpoint_input(t) else { continue };
+                    let formatted = format_fallback_endpoint(ep, ep_port);
+                    if rex_endpoint_is_local(&formatted) {
+                        continue;
+                    }
+                    if let Ok(parsed) = parse_rex_endpoint(&formatted, next_port, suffix.as_deref())
+                        && parsed.points_into_icebow_home(self.shared.home())
+                    {
+                        continue;
+                    }
+                    if !formatted.eq_ignore_ascii_case(&norm_host)
+                        && !norm_fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(&formatted))
+                    {
+                        norm_fallbacks.push(formatted);
+                    }
+                }
+                let label = {
+                    let trimmed = entry.label.trim();
+                    if trimmed.is_empty() { default_label_for_endpoint(&norm_host) } else { trimmed.to_owned() }
+                };
+                let icon = entry.icon.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+
+                if let Some(idx) = local_idx {
+                    let existing = &mut configs[idx];
+                    let prev_cfg = existing.clone();
+                    if rex_endpoint_is_local(&existing.host) {
+                        // Preserve this computer's local primary endpoint (e.g. unix:// socket)
+                        // while syncing its routable fallback endpoints and metadata.
+                        let mut merged_eps: Vec<String> =
+                            existing.endpoints.iter().filter(|ep| rex_endpoint_is_local(ep)).cloned().collect();
+                        let primary_fb = format_fallback_endpoint(
+                            norm_host.clone(),
+                            (next_port != DEFAULT_REX_PORT).then_some(next_port),
+                        );
+                        if !merged_eps.iter().any(|e| e.eq_ignore_ascii_case(&primary_fb)) {
+                            merged_eps.push(primary_fb);
+                        }
+                        for fb in norm_fallbacks {
+                            if !merged_eps.iter().any(|e| e.eq_ignore_ascii_case(&fb)) {
+                                merged_eps.push(fb);
+                            }
+                        }
+                        existing.endpoints = merged_eps;
+                    } else {
+                        existing.host = norm_host;
+                        existing.port = next_port;
+                        existing.endpoints = norm_fallbacks;
+                    }
+                    existing.label = label;
+                    existing.icon = icon;
+                    existing.enabled = entry.enabled;
+                    existing.notify_blocked = entry.notify_blocked;
+
+                    let cfg_diff = *existing != prev_cfg;
+                    if cfg_diff {
+                        configs_changed = true;
+                        let endpoints_or_enable_changed = existing.host != prev_cfg.host
+                            || existing.port != prev_cfg.port
+                            || existing.endpoints != prev_cfg.endpoints
+                            || existing.enabled != prev_cfg.enabled;
+                        if endpoints_or_enable_changed {
+                            if !existing.enabled {
+                                to_stop.push((existing.id.clone(), false));
+                                to_clear_discovered.push((existing.id.clone(), false));
+                            } else {
+                                to_restart.push(existing.id.clone());
+                            }
+                        }
+                    }
+                } else {
+                    let id = make_rex_id(&label, &configs);
+                    let enabled = entry.enabled;
+                    configs.push(RexHostConfig {
+                        id: id.clone(),
+                        label,
+                        host: norm_host,
+                        endpoints: norm_fallbacks,
+                        port: next_port,
+                        enabled,
+                        notify_blocked: entry.notify_blocked,
+                        icon,
+                    });
+                    configs_changed = true;
+                    if enabled {
+                        to_restart.push(id);
+                    }
+                }
+
+                if meta.tombstones.remove(&key).is_some() {
+                    meta_changed = true;
+                }
+                if meta.updated_ms.get(&key).copied() != Some(entry.updated_ms) {
+                    meta.updated_ms.insert(key, entry.updated_ms);
+                    meta_changed = true;
+                }
+            }
+
+            if configs_changed {
+                save_configs(self.shared.home(), &configs)?;
+            }
+            if meta_changed {
+                let _ = save_sync_meta(self.shared.home(), &meta);
+            }
+            (configs_changed, meta_changed)
+        };
+
+        for (id, remove_runtime) in to_stop {
+            self.stop_host_task(&id);
+            if remove_runtime {
+                self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            }
+        }
+        for (id, purge_overrides) in to_clear_discovered {
+            self.clear_discovered_for_parent(&id);
+            if purge_overrides {
+                let prefix = format!("{id}::");
+                let mut overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner());
+                let before = overrides.len();
+                overrides.retain(|k, _| !k.starts_with(&prefix));
+                if overrides.len() != before {
+                    let _ = save_discovered_overrides(self.shared.home(), &overrides);
+                }
+            }
+        }
+        for id in to_restart {
+            self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).entry(id.clone()).or_default();
+            self.restart_host_task(&id);
+        }
+        if configs_changed {
+            self.pairing.sync_allowed_tsnet_targets();
+            self.config_notify.notify_one();
+            self.schedule_list_refresh();
+        }
+        Ok(configs_changed || meta_changed)
     }
 
     /// Queries peers currently visible on Icebow's built-in Tailscale tailnet.
@@ -1294,11 +1592,14 @@ impl RexBridge {
         raw_hosts: &[Value],
     ) {
         let configured = self.configs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Guard against an in-flight `hosts.list` RPC completing after the parent server was
+        // removed or paused, which would otherwise re-insert orphaned discovered children.
+        let Some(parent_cfg) = configured.iter().find(|c| c.id == parent_id && c.enabled) else {
+            return;
+        };
         let suffix = self.effective_magic_dns_suffix();
-        let parent_is_local = configured
-            .iter()
-            .find(|c| c.id == parent_id)
-            .and_then(|c| parse_rex_endpoint(&c.host, c.port, suffix.as_deref()).ok())
+        let parent_is_local = parse_rex_endpoint(&parent_cfg.host, parent_cfg.port, suffix.as_deref())
+            .ok()
             .is_some_and(|ep| ep.is_local_machine_endpoint());
         let saved_overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let configured_server_ids: HashSet<String> = {
@@ -1635,6 +1936,9 @@ impl RexBridge {
         welcome: Option<client::RexWelcome>,
         error: Option<String>,
     ) {
+        if !self.all_hosts().iter().any(|h| h.id == id) {
+            return;
+        }
         let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
         let rt = runtimes.entry(id.to_owned()).or_default();
         rt.state = state;
@@ -1699,6 +2003,54 @@ impl RexBridge {
         self.shared.tell(Change::Settings);
         self.schedule_list_refresh();
     }
+}
+
+fn portable_rex_spec(
+    cfg: &RexHostConfig,
+    magic_dns_suffix: Option<&str>,
+) -> Option<(String, String, u16, Vec<String>)> {
+    if !rex_endpoint_is_local(&cfg.host) {
+        let key = canonical_rex_sync_key(&cfg.host, cfg.port, magic_dns_suffix)?;
+        let extras: Vec<String> = cfg.endpoints.iter().filter(|ep| !rex_endpoint_is_local(ep)).cloned().collect();
+        return Some((key, cfg.host.clone(), cfg.port, extras));
+    }
+    let mut routable = cfg.endpoints.iter().filter(|ep| !rex_endpoint_is_local(ep));
+    let first = routable.next()?;
+    let (primary_host, parsed_port) = normalize_rex_endpoint_input(first).ok()?;
+    let primary_port = parsed_port.unwrap_or(cfg.port);
+    let key = canonical_rex_sync_key(&primary_host, primary_port, magic_dns_suffix)?;
+    let extras: Vec<String> = routable.cloned().collect();
+    Some((key, primary_host, primary_port, extras))
+}
+
+fn sync_keys_match(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let (Some((ha, pa)), Some((hb, pb))) = (a.rsplit_once(':'), b.rsplit_once(':')) else {
+        return false;
+    };
+    if pa != pb || ha.contains("://") || hb.contains("://") {
+        return false;
+    }
+    if !ha.contains('.') && hb.ends_with(".ts.net") {
+        return hb.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(ha));
+    }
+    if !hb.contains('.') && ha.ends_with(".ts.net") {
+        return ha.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(hb));
+    }
+    false
+}
+
+fn config_matches_sync_key(cfg: &RexHostConfig, key: &str, magic_dns_suffix: Option<&str>) -> bool {
+    if let Some((cfg_key, ..)) = portable_rex_spec(cfg, magic_dns_suffix)
+        && sync_keys_match(&cfg_key, key)
+    {
+        return true;
+    }
+    cfg.endpoints
+        .iter()
+        .any(|ep| canonical_rex_sync_key(ep, cfg.port, magic_dns_suffix).is_some_and(|k| sync_keys_match(&k, key)))
 }
 
 fn format_fallback_endpoint(ep: String, explicit_port: Option<u16>) -> String {

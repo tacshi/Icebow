@@ -1219,7 +1219,6 @@ impl Host {
                 Ok(json!({ "rex_host": status }))
             }
             Call::RexRemoveHost { id } => {
-                own_screen(screen, "Rex hosts are configured")?;
                 self.rex.remove_host(&id)?;
                 Ok(Value::Null)
             }

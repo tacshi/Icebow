@@ -144,6 +144,9 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
     for opt in config.agents.options.values_mut() {
         opt.updated_ms = opt.updated_ms.min(max_ms);
     }
+    for rex in config.rex_hosts.values_mut() {
+        rex.updated_ms = rex.updated_ms.min(max_ms);
+    }
 }
 
 const HOST_NAME: usize = 40;
@@ -652,6 +655,7 @@ impl Setup {
             plugins: self.plugins.get().map(|m| m.synced_snapshot()).unwrap_or_default(),
             pinned_dock,
             agents,
+            rex_hosts: self.rex.get().map(|r| r.synced_snapshot()).unwrap_or_default(),
         }
     }
 
@@ -774,6 +778,11 @@ impl Setup {
             && let Some(plugins) = self.plugins.get()
         {
             any_applied |= plugins.apply_synced(&merged.plugins)?;
+        }
+        if merged.rex_hosts != before.rex_hosts
+            && let Some(rex) = self.rex.get()
+        {
+            any_applied |= rex.apply_synced(&merged.rex_hosts)?;
         }
 
         if any_applied {

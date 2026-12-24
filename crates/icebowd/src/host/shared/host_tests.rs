@@ -132,8 +132,15 @@ async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_insta
         .expect("paired devices should be allowed to edit Rex hosts");
     assert_eq!(updated_rex["rex_host"]["label"], "Box Renamed");
 
+    host.answer_on(Call::RexRemoveHost { id: added_id.clone() }, None, Screen::Elsewhere)
+        .await
+        .expect("paired devices should be allowed to remove Rex hosts");
+    assert!(
+        !host.settings_for(Screen::Own).rex_hosts.iter().any(|h| h.id == added_id),
+        "removed Rex host should disappear from host settings"
+    );
+
     for blocked_call in [
-        Call::RexRemoveHost { id: added_id },
         Call::Set { key: "guardian".into(), value: "true".into() },
         Call::Set { key: "tailscale_embedded".into(), value: "on".into() },
         Call::Set { key: "tailscale_login".into(), value: String::new() },

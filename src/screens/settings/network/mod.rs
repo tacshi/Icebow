@@ -12,7 +12,7 @@ use icebow_proto::{
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
-use self::rex::{mobile_rex_section, rex_group};
+use self::rex::unified_rex_section;
 #[cfg(test)]
 pub(super) use self::rex::{rex_host_compact_status, rex_peer_suggestions};
 use crate::{
@@ -1364,13 +1364,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
 pub(super) fn network(desk: Desk, own: Option<Host>, _open: super::Open) -> impl IntoElement {
     let owning = signal(false);
     let client_ts = own.is_none().then(|| client_tailscale_group(desk));
-    let rex_section = match own {
-        Some(own) => {
-            when(move || rex_section_visible(own.settings().as_ref(), owning.get()), move || rex_group(desk, own))
-                .into_element()
-        }
-        None => mobile_rex_section(desk).into_element(),
-    };
+    let rex_section = unified_rex_section(desk, own, owning);
     view()
         .child(own.map(|own| reachability_group(own, owning)))
         .child(client_ts)
