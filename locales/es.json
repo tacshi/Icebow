@@ -3229,6 +3229,7 @@
         "sign_in": "Iniciar sesión con GitHub",
         "sign_in_about": "Inicias sesión en el sitio web de GitHub e introduces allí un código corto.",
         "sign_out_confirm": "Esto cierra la sesión de GitHub CLI en este equipo, por lo que Git y otras herramientas que la usan aquí también perderán acceso.",
+        "unchecked": "No se pudo comprobar el inicio de sesión",
         "waiting": "Esperando a GitHub…"
       },
       "gitlab_cli_as": "GitLab CLI tiene sesión iniciada como @%{account}",

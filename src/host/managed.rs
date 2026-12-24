@@ -164,13 +164,7 @@ impl Host {
     pub(crate) fn github_signed_in(&self) -> Option<bool> {
         let clis = self.forge_clis()?;
         let gh = clis.iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))?;
-        if gh.authenticated {
-            Some(true)
-        } else if !gh.installed || gh.signed_out {
-            Some(false)
-        } else {
-            None
-        }
+        gh.signed_in()
     }
 
     pub(crate) fn forge_clis_untracked(&self) -> Option<Vec<ForgeCliStatus>> {
@@ -217,7 +211,7 @@ impl Host {
         let asker = self.asker();
         self.task(async move {
             let outcome = off_thread(move || {
-                let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(6))?;
+                let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(14))?;
                 let val = raw.get("clis").cloned().unwrap_or(raw);
                 serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
             })

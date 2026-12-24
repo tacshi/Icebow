@@ -200,7 +200,9 @@ pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
         let installed = cli.as_ref().is_some_and(|c| c.installed);
         let col = view().p_4().gap_3();
 
-        if cli.as_ref().is_some_and(|c| c.authenticated) {
+        // While a sign-in waits, its code stays up until GitHub CLI says it went through.
+        let signed_in = cli.as_ref().is_some_and(|c| c.authenticated);
+        if signed_in || (st.gh_code().is_none() && st.github_cli().is_some()) {
             let shown_row = setting(
                 GITHUB_SHOWN,
                 "",
@@ -329,8 +331,8 @@ pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
             .into_element()
     });
     let account = move || {
-        st.cli_for(ForgeKind::GitHub, "github.com")
-            .filter(|c| c.authenticated && !c.account.is_empty())
+        st.github_cli()
+            .filter(|c| !c.account.is_empty())
             .map(|c| SharedString::from(format!("@{}", c.account)))
             .unwrap_or_default()
     };

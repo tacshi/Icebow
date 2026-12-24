@@ -3229,6 +3229,7 @@
         "sign_in": "Sign in with GitHub",
         "sign_in_about": "You sign in on GitHub’s website and enter a short code there.",
         "sign_out_confirm": "This signs GitHub CLI out on this computer, so Git and other tools here that use it lose access too.",
+        "unchecked": "Couldn’t check sign-in",
         "waiting": "Waiting for GitHub…"
       },
       "gitlab_cli_as": "GitLab CLI is signed in as @%{account}",

@@ -292,6 +292,12 @@ impl ConnectorsState {
             .and_then(|list| list.into_iter().find(|c| c.kind == kind && c.host.eq_ignore_ascii_case(host)))
     }
 
+    /// GitHub CLI's status while an account is signed in, or was when a check last finished: one
+    /// that could not finish (a slow or missing network) does not take GitHub off the page.
+    fn github_cli(self) -> Option<ForgeCliStatus> {
+        self.cli_for(ForgeKind::GitHub, "github.com").filter(|c| c.signed_in() != Some(false))
+    }
+
     fn probe_clis_now(self) {
         refresh_primary_forge_clis(self.desk);
     }
@@ -910,7 +916,7 @@ impl ConnectorsState {
         self.owner.run(|| {
             spawn(async move {
                 let outcome = off_thread(move || {
-                    let raw = asker.ask(Call::ForgeCliLogout { kind: ForgeKind::GitHub }, Duration::from_secs(20))?;
+                    let raw = asker.ask(Call::ForgeCliLogout { kind: ForgeKind::GitHub }, Duration::from_secs(30))?;
                     let val = raw.get("clis").cloned().unwrap_or(raw);
                     serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
                 })
@@ -1217,7 +1223,7 @@ fn connected_public_forges(st: ConnectorsState) -> Vec<ForgeKind> {
             add(kind);
         }
     }
-    if st.cli_for(ForgeKind::GitHub, "github.com").is_some_and(|c| c.authenticated) {
+    if st.github_cli().is_some() {
         add(ForgeKind::GitHub);
     }
     out
@@ -1259,20 +1265,19 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
     let forges = merged_forges(desk);
     let accounts = merged_accounts(desk);
     let primary = primary_connected_host(desk);
-    let cli_statuses = primary.and_then(|h| h.forge_clis());
-    let cli_loading = primary.is_some() && cli_statuses.is_none();
-    let gh_cli = cli_statuses
-        .and_then(|list| {
-            list.into_iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))
-        })
-        .filter(|c| c.authenticated);
+    let cli_loading = primary.is_some() && st.cli_statuses().is_none();
     let mut rows = view().test_id("connectors-connected-list");
     let mut count = 0u16;
 
-    if let Some(cli) = gh_cli {
+    if let Some(cli) = st.github_cli() {
         let paused = !github_enabled(desk);
-        let who =
-            if cli.account.is_empty() { tr_string("settings.agents.signed_in") } else { format!("@{}", cli.account) };
+        let unchecked = || tr_string("settings.connectors.github.unchecked");
+        let who = match (cli.authenticated, cli.account.as_str()) {
+            (true, "") => tr_string("settings.agents.signed_in"),
+            (true, account) => format!("@{account}"),
+            (false, "") => unchecked(),
+            (false, account) => format!("@{account} \u{00b7} {}", unchecked()),
+        };
         let row = nav_row(
             NavRowSpec {
                 lead: provider_tile(ProviderLogo::GitHub),

@@ -26,7 +26,9 @@ use crate::machine::vault::SecretVault;
 
 const CONNECTIONS_FILE: &str = "connections.json";
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(12);
-const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// `gh auth status` asks GitHub, and may first renew its token: seconds through a slow proxy.
+/// Apps wait a little longer than this for the answer.
+const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const CLI_IMPORT_TIMEOUT: Duration = Duration::from_secs(5);
 const CLI_LOGIN_CODE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLI_LOGIN_WAIT: Duration = Duration::from_secs(15 * 60);
@@ -148,6 +150,8 @@ pub(crate) struct ForgeConnectors {
     state: Mutex<ForgeRegistry>,
     oauth: std::sync::OnceLock<Arc<dyn ForgeOAuthSource>>,
     cli_login: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Who each forge CLI last said is signed in, for when a check cannot finish.
+    cli_accounts: Mutex<BTreeMap<String, String>>,
 }
 
 impl ForgeConnectors {
@@ -176,6 +180,7 @@ impl ForgeConnectors {
             state: Mutex::new(registry),
             oauth: std::sync::OnceLock::new(),
             cli_login: Mutex::new(None),
+            cli_accounts: Mutex::default(),
         }))
     }
 
@@ -326,20 +331,33 @@ impl ForgeConnectors {
     }
 
     pub(crate) async fn github_status(&self) -> ForgeCliStatus {
-        probe_one_cli(ForgeKind::GitHub, "github.com", "gh").await
+        self.remembering_account(probe_one_cli(ForgeKind::GitHub, "github.com", "gh").await)
+    }
+
+    /// Notes who `status` says is signed in, or says who last was when its check could not finish.
+    fn remembering_account(&self, mut status: ForgeCliStatus) -> ForgeCliStatus {
+        let mut known = self.cli_accounts.lock().unwrap_or_else(|p| p.into_inner());
+        match status.signed_in() {
+            Some(true) => {
+                known.insert(status.cli.clone(), status.account.clone());
+            }
+            Some(false) => {
+                known.remove(&status.cli);
+            }
+            None if status.account.is_empty() => {
+                status.account = known.get(&status.cli).cloned().unwrap_or_default();
+            }
+            None => {}
+        }
+        status
     }
 
     /// GitHub, which is signed in to through its CLI, unless that is missing or says no one is.
     pub(crate) async fn github(&self) -> Option<ForgeConnectionSummary> {
         let gh = self.github_status().await;
-        let ForgeCliStatus { kind, host, account, installed, signed_out, .. } = gh;
-        (installed && !signed_out).then_some(ForgeConnectionSummary {
-            kind,
-            host,
-            configured: true,
-            account,
-            secret_version: 0,
-        })
+        let signed_in = gh.signed_in() != Some(false);
+        let ForgeCliStatus { kind, host, account, .. } = gh;
+        signed_in.then_some(ForgeConnectionSummary { kind, host, configured: true, account, secret_version: 0 })
     }
 
     /// Reads the token for `(kind, host)` from the OS Keychain, falling back to environment vars.
@@ -580,8 +598,8 @@ impl ForgeConnectors {
 
     /// Probes locally installed forge CLIs (`gh`, `glab`) and reports whether they are signed in.
     pub(crate) async fn probe_cli(&self) -> Vec<ForgeCliStatus> {
-        let (gh, glab) = tokio::join!(self.github_status(), probe_one_cli(ForgeKind::GitLab, "gitlab.com", "glab"),);
-        vec![gh, glab]
+        let (gh, glab) = tokio::join!(self.github_status(), probe_one_cli(ForgeKind::GitLab, "gitlab.com", "glab"));
+        vec![gh, self.remembering_account(glab)]
     }
 
     /// Imports an authenticated CLI login (currently `glab auth token`) into the forge vault.
@@ -704,7 +722,7 @@ impl ForgeConnectors {
             prev.abort();
         }
         let status = self.github_status().await;
-        if !status.authenticated {
+        if status.signed_in() == Some(false) {
             return Ok(());
         }
         let mut cmd = cli_command("gh");
@@ -827,8 +845,8 @@ async fn probe_one_cli(kind: ForgeKind, host: &str, cli: &str) -> ForgeCliStatus
             let combined =
                 format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             let authenticated = out.status.success();
-            let account = if authenticated { parse_cli_account(&combined) } else { String::new() };
             let signed_out = !authenticated && says_signed_out(&combined);
+            let account = if signed_out { String::new() } else { parse_cli_account(&combined) };
             status(true, authenticated, signed_out, account)
         }
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => status(false, false, false, String::new()),
@@ -839,12 +857,20 @@ async fn probe_one_cli(kind: ForgeKind, host: &str, cli: &str) -> ForgeCliStatus
 }
 
 /// Whether failed `auth status` output says no account is signed in or the forge refused the
-/// token, rather than that the check itself failed (no network, a timeout, a proxy error).
+/// token, rather than that the check itself failed (no network, a timeout, a proxy error). `gh`
+/// says "The token in keyring is invalid" for all of these, so only the reason it gives counts.
 fn says_signed_out(output: &str) -> bool {
     let told = output.to_ascii_lowercase();
-    ["not logged in", "no token found", "token in keyring is invalid", "token is invalid", "bad credentials"]
-        .iter()
-        .any(|says| told.contains(says))
+    [
+        "not logged in",
+        "no token found",
+        "bad credentials",
+        "401 unauthorized",
+        "refresh token is no longer valid",
+        "refresh token is invalid or expired",
+    ]
+    .iter()
+    .any(|says| told.contains(says))
 }
 
 /// Finds a GitHub device code such as `ABCD-1234` in a line of `gh auth login --web` output.
@@ -859,12 +885,12 @@ fn parse_device_code(line: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Extracts the signed-in username from `gh auth status` (`Logged in to ... account <user>`)
-/// or `glab auth status` (`Logged in to ... as <user>`).
+/// Extracts the username from `gh auth status` (`Logged in to ... account <user>`, or `Failed to
+/// log in to ... account <user>`) or `glab auth status` (`Logged in to ... as <user>`).
 fn parse_cli_account(output: &str) -> String {
     for line in output.lines() {
         let lower = line.to_ascii_lowercase();
-        if !lower.contains("logged in to") {
+        if !lower.contains("logged in to") && !lower.contains("log in to") {
             continue;
         }
         for marker in [" account ", " as "] {
@@ -1084,13 +1110,45 @@ mod tests {
     #[test]
     fn auth_status_tells_signed_out_from_a_check_that_could_not_finish() {
         assert!(says_signed_out("You are not logged into any GitHub hosts. To log in, run: gh auth login"));
-        assert!(says_signed_out(
-            "github.com\n  X Failed to log in to github.com account ada (keyring)\n  - The token in keyring is invalid."
-        ));
+        // What gh 2.108 says of a token GitHub refused, and of a proxy that is not running.
+        let failed = "github.com\n  X Failed to log in to github.com account ada (keyring)\n  - Active account: true\n  \
+                      - The token in keyring is invalid.\n  - Error: ";
+        assert!(says_signed_out(&format!(
+            "{failed}non-200 OK status code: 401 Unauthorized body: \"Bad credentials\""
+        )));
+        let offline = format!(
+            "{failed}Get \"https://api.github.com/\": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused"
+        );
+        assert!(!says_signed_out(&offline));
+        assert_eq!(parse_cli_account(&offline), "ada");
         assert!(!says_signed_out(
             "github.com\n  X Timeout trying to log in to github.com account ada (keyring)\n  - Active account: true"
         ));
         assert!(!says_signed_out("error connecting to api.github.com\ncheck your internet connection"));
+    }
+
+    #[test]
+    fn a_check_that_could_not_finish_still_says_who_was_signed_in_until_signed_out() {
+        let home = std::env::temp_dir().join(format!("icebow-forge-cli-account-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        let status = |authenticated, signed_out, account: &str| ForgeCliStatus {
+            kind: ForgeKind::GitHub,
+            host: "github.com".into(),
+            cli: "gh".into(),
+            installed: true,
+            authenticated,
+            signed_out,
+            account: account.into(),
+        };
+        let timed_out = || conns.remembering_account(status(false, false, ""));
+        assert_eq!(timed_out().account, "");
+        conns.remembering_account(status(true, false, "ada"));
+        assert_eq!(timed_out().account, "ada");
+        assert_eq!(timed_out().signed_in(), None);
+        conns.remembering_account(status(false, true, ""));
+        assert_eq!(timed_out().account, "");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
