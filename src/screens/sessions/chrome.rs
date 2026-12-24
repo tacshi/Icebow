@@ -251,7 +251,7 @@ pub(super) fn beside(desk: Desk) -> bool {
 }
 
 pub(super) fn any_rex_shown(desk: Desk) -> bool {
-    desk.hosts().into_iter().any(|h| h.rex_shown())
+    desk.any_rex_shown()
 }
 
 pub(super) fn rex_total_blocked_count(desk: Desk) -> usize {

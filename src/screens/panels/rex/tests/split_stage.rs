@@ -1646,3 +1646,91 @@ fn pane_error_strip_can_be_dismissed_and_hides_when_host_is_disconnected() -> Re
 
     Ok(())
 }
+
+#[test]
+fn removing_last_rex_server_closes_active_pane_and_resets_sidebar_tab() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::Update;
+    use icebow_proto::{HostSettings, RexHostStatus};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn RemoveServerSyncBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(bench_content)
+    }
+
+    fn bench_content() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-rex-remove-sync-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::super::Open::new();
+        super::super::sync(desk, rex_open);
+
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            rex_hosts: vec![RexHostStatus {
+                id: "rockymac-rex".into(),
+                label: "rockymac-rex".into(),
+                host: "rockymac-rex.tail.ts.net".into(),
+                enabled: true,
+                state: RexHostState::Connected,
+                session_count: 1,
+                ..RexHostStatus::default()
+            }],
+            ..HostSettings::default()
+        })));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "rockymac-rex".into(),
+                host_label: "This Mac".into(),
+                session_id: "sess:1".into(),
+                session_label: "Local".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        let status = move || {
+            let tab = match rex_open.sidebar_tab() {
+                super::super::SidebarTab::Sessions => "sessions",
+                super::super::SidebarTab::Rex => "rex",
+            };
+            format!("active={} tab={tab}", rex_open.is_active())
+        };
+
+        view().gap_2().child(text(status)).child(
+            nsh_base::button()
+                .test_id("remove-last-rex")
+                .on_press(move || {
+                    host.hear_for_test(Update::Settings(Box::default()));
+                })
+                .child(text("Remove last")),
+        )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RemoveServerSyncBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.idiom = Idiom::Desktop;
+    cfg.viewport = nsh_core::Size::new(Points(800.0), Points(600.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("text:active=true tab=rex")?;
+    app.press("id:remove-last-rex")?;
+    app.wait_for("text:active=false tab=sessions")?;
+    Ok(())
+}
