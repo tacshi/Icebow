@@ -245,12 +245,19 @@ impl Sessions {
         self.stage.list(session)
     }
 
+    pub(in crate::host) async fn canvas_share_accounts(&self) -> Result<Value> {
+        let connectors = self.plugins.connectors();
+        let accounts = share::list_cloudflare_accounts(&connectors).await?;
+        Ok(serde_json::to_value(accounts)?)
+    }
+
     pub(in crate::host) async fn canvas_share(
         &self,
         session: Option<&SessionId>,
         producer: &str,
         id: &str,
         theme: Option<Value>,
+        account_id: Option<&str>,
     ) -> Result<Value> {
         let producer = producer.trim();
         let id = id.trim();
@@ -265,7 +272,8 @@ impl Sessions {
             .stage
             .get(&scope, producer, id)?
             .ok_or_else(|| anyhow::anyhow!("No canvas `{id}` exists in this scope."))?;
-        let shared = share::publish_canvas(&canvas, theme.as_ref()).await?;
+        let connectors = self.plugins.connectors();
+        let shared = share::publish_canvas(&connectors, &canvas, theme.as_ref(), account_id).await?;
         Ok(serde_json::to_value(shared)?)
     }
 }

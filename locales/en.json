@@ -15,29 +15,35 @@
       "there_was_nothing_in_it_to_send": "There was nothing in it to send."
     },
     "canvas_share": {
-      "claim_on_cloudflare": "Claim on Cloudflare",
+      "choose_cloudflare_account": "Choose Cloudflare account",
       "close_share_panel": "Close share panel",
+      "connect_cloudflare": "Connect Cloudflare",
+      "connect_cloudflare_hint": "Connect your Cloudflare account to publish live links directly, with no CLI needed.",
       "copy_link": "Copy link",
+      "could_not_load_cloudflare_accounts": "Could not load Cloudflare accounts.",
       "could_not_save_canvas_html": "Could not save canvas HTML.",
       "could_not_save_canvas_html_why": "Could not save canvas HTML: %{why}",
       "export_open_cloudflare_drop": "Export & open Cloudflare Drop",
       "export_standalone_html": "Export standalone HTML",
-      "live_for_60_minutes": "Live for ~60 minutes",
-      "live_for_60_minutes_via_via": "Live for ~60 minutes · via %{via}",
-      "no_cli_needed": "No Cloudflare CLI or Node.js needed — drag the exported HTML file onto cloudflare.com/drop.",
-      "no_cloudflare_cli_or_node_js_needed_drag": "No Cloudflare CLI or Node.js needed — drag the exported HTML file onto cloudflare.com/drop",
+      "loading_cloudflare_accounts": "Loading Cloudflare accounts…",
+      "no_cli_needed": "No account or CLI needed — drag the exported HTML file onto cloudflare.com/drop.",
+      "no_cloudflare_accounts": "No Cloudflare accounts are accessible with this connection.",
       "plugin_canvas_live_host_actions_are_disa": "Plugin canvas: live host actions are disabled in shared snapshots.",
       "publish_again": "Publish again",
-      "publish_temporary_link": "Publish temporary link",
-      "publishes_a_standalone_snapshot_public_t": "Publishes a standalone snapshot. Public to anyone with the link for 60 minutes.",
+      "publish_to_cloudflare": "Publish to Cloudflare",
+      "published_to_account_permanent": "Live on %{account} until deleted in Cloudflare",
+      "published_to_cloudflare_account": "Live on your Cloudflare account until deleted in Cloudflare",
+      "publishes_a_standalone_snapshot_public_t": "Publishes a permanent public snapshot (including canvas state). Stays live until you delete the Worker in Cloudflare.",
+      "publishes_to_account_permanent": "Publishes to %{account}. Stays live until you delete the Worker in Cloudflare.",
       "publishing": "Publishing…",
       "publishing_the_canvas_did_not_complete": "Publishing the canvas did not complete.",
       "saved_file_name_drag_it_onto_cloudflare": "Saved %{file_name} — drag it onto Cloudflare Drop.",
       "saved_file_name_to_folder": "Saved %{file_name} to %{folder}.",
       "saved_name": "Saved %{name}",
+      "select_account_to_publish": "Choose which Cloudflare account to publish to.",
       "unexpected_response_from_host_why": "Unexpected response from host: %{why}",
-      "uploading_standalone_snapshot_first_publ": "Uploading standalone snapshot. First publish may fetch the cf CLI.",
-      "uses_cloudflare_drop_via_the_cf_cli_auto": "Uses Cloudflare Drop via the cf CLI (auto-runs via bunx/npx if not installed)."
+      "uploading_standalone_snapshot_first_publ": "Uploading standalone snapshot to Cloudflare Workers…",
+      "uses_connected_cloudflare_account": "Publishes to your connected Cloudflare account. Stays live until you delete the Worker in Cloudflare."
     },
     "composer_places": {
       "a_new_branch_from_name": "A new branch from %{name}",
@@ -1072,7 +1078,7 @@
       "hide_name": "Hide %{name}",
       "open_in_browser": "Open in browser",
       "open_in_side_panel": "Open in side panel",
-      "published_temporary_link_copied_to_clipb": "Published temporary link (copied to clipboard).",
+      "published_temporary_link_copied_to_clipb": "Published link (copied to clipboard).",
       "reload_canvas": "Reload canvas",
       "reload_card": "Reload card",
       "return_inline": "Return inline",
@@ -3228,6 +3234,7 @@
       "intro": "Connect your accounts once. They stay in sync on all your paired computers.",
       "key_hint": {
         "atlassian": "Click Create API token and paste it as email:token (or paste a bare Data Center personal access token). Then set your Atlassian Site URL in Settings → Plugins → Atlassian.",
+        "cloudflare": "Click Create Token, choose the \"Edit Cloudflare Workers\" template (Account Settings: Read and Workers Scripts: Edit), and paste it below. You can also paste account_id:token to pin a specific account.",
         "discord": "Create an app → Bot → Reset Token and enable Message Content Intent. Invite the bot to your server under OAuth2 → URL Generator, then paste the bot token below.",
         "figma": "Open the Security tab, click Generate new token, enable file_content:read, file_comments:read, and file_comments:write, then paste it below.",
         "linear": "Open Account → Security & Access → Personal API keys, create a key named Icebow, and paste it below.",
@@ -3235,6 +3242,7 @@
         "slack": "Create or open an app → OAuth & Permissions. Add bot scopes channels:read, channels:history, groups:read, and chat:write (or user scope search:read for search), click Install to Workspace, paste the xoxb- or xoxp- token, and invite the bot to channels."
       },
       "key_label": {
+        "cloudflare": "API token",
         "default": "Personal API key",
         "discord": "Bot token",
         "notion": "Internal integration secret",
@@ -3242,6 +3250,7 @@
       },
       "key_placeholder": {
         "access_token": "Paste access token",
+        "cloudflare": "Paste API token (or account_id:token)",
         "default": "Paste API key",
         "discord": "Paste bot token"
       },
@@ -3280,6 +3289,8 @@
         "title": "Finish signing in to %{name}"
       },
       "perm": {
+        "cloudflare_accounts": "View your Cloudflare accounts",
+        "cloudflare_workers": "Publish and update Cloudflare Workers",
         "confluence_read": "Read Confluence pages",
         "count_many": "%{count} permissions",
         "count_one": "1 permission",
@@ -3292,6 +3303,7 @@
         "read_email": "Read your email",
         "send_email": "Send email as you",
         "short": {
+          "accounts": "Accounts",
           "calendar": "Calendar",
           "channels": "Channels",
           "confluence": "Confluence",
@@ -3305,6 +3317,7 @@
           "search": "Search",
           "send_email": "Send email",
           "send_messages": "Send messages",
+          "workers": "Workers",
           "write": "Write"
         },
         "slack_channels": "View public channels",
@@ -3328,6 +3341,7 @@
       "service": {
         "atlassian_sub": "Jira and Confluence",
         "bitbucket_sub": "Pull requests and repositories",
+        "cloudflare_sub": "Workers and shared canvases",
         "codeberg_sub": "Pull requests and issues",
         "discord_sub": "Servers and channels",
         "figma_sub": "Designs and comments",

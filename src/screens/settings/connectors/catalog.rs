@@ -98,7 +98,7 @@ pub(super) struct AppService {
     /// Whether Icebow can use browser OAuth for this service (Discord only supports Bot tokens for
     /// reading and posting channel messages).
     pub(super) supports_oauth: bool,
-    /// Whether a bundled plugin in `plugins/` uses this connector today.
+    /// Whether Icebow or a bundled plugin in `plugins/` uses this connector today.
     pub(super) has_plugin: bool,
 }
 
@@ -183,6 +183,16 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         supports_oauth: false,
         has_plugin: true,
     },
+    AppService {
+        id: "cloudflare",
+        name: "Cloudflare",
+        subtitle: "Workers and shared canvases",
+        logo: ProviderLogo::Cloudflare,
+        console: "https://dash.cloudflare.com/",
+        api_key_url: Some("https://dash.cloudflare.com/profile/api-tokens"),
+        supports_oauth: true,
+        has_plugin: true,
+    },
 ];
 
 /// Public code hosts that can sign in through the browser once Icebow has a sign-in app for them.
@@ -252,6 +262,7 @@ pub(super) fn app_service_subtitle(svc: &AppService) -> String {
         "atlassian" => tr_string("settings.connectors.service.atlassian_sub"),
         "figma" => tr_string("settings.connectors.service.figma_sub"),
         "discord" => tr_string("settings.connectors.service.discord_sub"),
+        "cloudflare" => tr_string("settings.connectors.service.cloudflare_sub"),
         _ => svc.subtitle.to_owned(),
     }
 }
@@ -261,6 +272,7 @@ pub(super) fn api_key_label(provider: &str) -> String {
         "discord" => tr_string("settings.connectors.key_label.discord"),
         "slack" => tr_string("settings.connectors.key_label.slack"),
         "notion" => tr_string("settings.connectors.key_label.notion"),
+        "cloudflare" => tr_string("settings.connectors.key_label.cloudflare"),
         _ => tr_string("settings.connectors.key_label.default"),
     }
 }
@@ -271,6 +283,7 @@ pub(super) fn api_key_placeholder(provider: &str) -> String {
         "slack" => "xoxb-\u{2026} or xoxp-\u{2026}".to_owned(),
         "atlassian" => "your-email:api-token".to_owned(),
         "notion" => "ntn_\u{2026} or secret_\u{2026}".to_owned(),
+        "cloudflare" => tr_string("settings.connectors.key_placeholder.cloudflare"),
         _ => tr_string("settings.connectors.key_placeholder.default"),
     }
 }
@@ -283,6 +296,7 @@ pub(super) fn api_key_hint(provider: &str) -> Option<String> {
         "slack" => Some(tr_string("settings.connectors.key_hint.slack")),
         "atlassian" => Some(tr_string("settings.connectors.key_hint.atlassian")),
         "discord" => Some(tr_string("settings.connectors.key_hint.discord")),
+        "cloudflare" => Some(tr_string("settings.connectors.key_hint.cloudflare")),
         _ => None,
     }
 }
@@ -441,6 +455,21 @@ pub(super) const ATLASSIAN_PERMISSIONS: &[PermissionOption] = &[
     },
 ];
 
+pub(super) const CLOUDFLARE_PERMISSIONS: &[PermissionOption] = &[
+    PermissionOption {
+        scope: "account.read",
+        label: "settings.connectors.perm.cloudflare_accounts",
+        short: "settings.connectors.perm.short.accounts",
+        default_on: true,
+    },
+    PermissionOption {
+        scope: "workers-scripts.write",
+        label: "settings.connectors.perm.cloudflare_workers",
+        short: "settings.connectors.perm.short.workers",
+        default_on: true,
+    },
+];
+
 pub(super) fn permissions_for_provider(provider: &str) -> &'static [PermissionOption] {
     match provider.trim().to_ascii_lowercase().as_str() {
         "google" => GOOGLE_PERMISSIONS,
@@ -448,6 +477,7 @@ pub(super) fn permissions_for_provider(provider: &str) -> &'static [PermissionOp
         "linear" => LINEAR_PERMISSIONS,
         "slack" => SLACK_PERMISSIONS,
         "atlassian" => ATLASSIAN_PERMISSIONS,
+        "cloudflare" => CLOUDFLARE_PERMISSIONS,
         _ => &[],
     }
 }
@@ -718,14 +748,18 @@ mod tests {
         assert!(api_key_url("slack").is_some_and(|u| u.starts_with("https://")));
         assert!(api_key_url("atlassian").is_some_and(|u| u.starts_with("https://")));
         assert!(api_key_url("discord").is_some_and(|u| u.starts_with("https://")));
+        assert!(api_key_url("cloudflare").is_some_and(|u| u.starts_with("https://")));
         assert!(api_key_hint("slack").is_some());
         assert!(api_key_hint("atlassian").is_some_and(|h| h.contains("email:token")));
         assert!(api_key_hint("discord").is_some_and(|h| h.contains("Message Content Intent")));
+        assert!(api_key_hint("cloudflare").is_some());
         assert!(api_key_hint("linear").is_some());
         assert!(api_key_hint("notion").is_some());
         assert!(api_key_hint("figma").is_some());
         assert!(!oauth_supported("discord"));
         assert!(oauth_supported("google"));
+        assert!(oauth_supported("cloudflare"));
+        assert_eq!(default_scopes_for_provider("cloudflare"), vec!["account.read", "workers-scripts.write"]);
         assert!(api_key_url("linear").is_some_and(|u| u.ends_with("/settings/account/security")));
         assert!(forge_approval_url(ForgeKind::Bitbucket, "").is_some_and(|u| u.contains("id.atlassian.com")));
         assert_eq!(LOCAL_CALLBACK, "http://127.0.0.1/oauth/callback");

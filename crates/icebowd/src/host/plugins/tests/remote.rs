@@ -685,6 +685,33 @@ async fn identify_key_verifies_and_labels_linear_notion_and_figma() {
     assert!(identify_key_at("discord", Some(&url), "bad").await.is_err());
     task.await.unwrap();
 
+    // Cloudflare: GET with Bearer; supports bare token (accounts array) and account_id:token (single account).
+    let (url, req, task) =
+        serve_once("200 OK", r#"{"success":true,"result":[{"id":"acc123","name":"Ada's Account"}]}"#).await;
+    assert_eq!(identify_key_at("cloudflare", Some(&url), "cf_tok").await.unwrap().as_deref(), Some("Ada's Account"));
+    task.await.unwrap();
+    let r = req.lock().unwrap().to_ascii_lowercase();
+    assert!(r.starts_with("get ") && r.contains("authorization: bearer cf_tok"), "{r}");
+
+    let (url, req, task) =
+        serve_once("200 OK", r#"{"success":true,"result":{"id":"acc123","name":"Pinned Org"}}"#).await;
+    assert_eq!(
+        identify_key_at("cloudflare", Some(&url), "acc123:cf_tok").await.unwrap().as_deref(),
+        Some("Pinned Org")
+    );
+    task.await.unwrap();
+    let r = req.lock().unwrap().to_ascii_lowercase();
+    assert!(r.starts_with("get ") && r.contains("authorization: bearer cf_tok") && !r.contains("acc123:"), "{r}");
+
+    let (url, _, task) = serve_once("200 OK", r#"{"success":true,"result":[]}"#).await;
+    assert!(identify_key_at("cloudflare", Some(&url), "cf_no_accounts").await.is_err());
+    task.await.unwrap();
+
+    let (url, _, task) =
+        serve_once("401 Unauthorized", r#"{"success":false,"errors":[{"message":"Invalid token"}]}"#).await;
+    assert!(identify_key_at("cloudflare", Some(&url), "bad").await.is_err());
+    task.await.unwrap();
+
     // Atlassian: email:token extracts email without network; malformed rejected; bare PAT returns None.
     assert_eq!(
         identify_key_at("atlassian", None, "ada@acme.com:ATATT123").await.unwrap().as_deref(),

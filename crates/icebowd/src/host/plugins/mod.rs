@@ -50,7 +50,7 @@ use crate::{
 pub(crate) use self::runtime::forge::enabled_plugin_forge_for_host;
 
 pub(crate) use self::{
-    connectors::{HostConnectors, discover_oauth, identify_key},
+    connectors::{HostConnectors, discover_oauth, identify_key, parse_cloudflare_api_key},
     extensions::{McpSpec, PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
     intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
     runtime::subprocess::{
@@ -653,6 +653,10 @@ impl PluginManager {
         mgr.discover_installed();
         mgr.migrate_legacy_sync_state();
         Ok(mgr)
+    }
+
+    pub(in crate::host) fn connectors(&self) -> Arc<HostConnectors> {
+        self.connectors.clone()
     }
 
     pub(crate) fn is_plugin_peer_pid(&self, peer_pid: u32) -> bool {

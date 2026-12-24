@@ -15,29 +15,35 @@
       "there_was_nothing_in_it_to_send": "No había nada que enviar."
     },
     "canvas_share": {
-      "claim_on_cloudflare": "Reclamar en Cloudflare",
+      "choose_cloudflare_account": "Elige una cuenta de Cloudflare",
       "close_share_panel": "Cerrar el panel de compartir",
+      "connect_cloudflare": "Conectar Cloudflare",
+      "connect_cloudflare_hint": "Conecta tu cuenta de Cloudflare para publicar enlaces directamente, sin CLI.",
       "copy_link": "Copiar enlace",
+      "could_not_load_cloudflare_accounts": "No se pudieron cargar las cuentas de Cloudflare.",
       "could_not_save_canvas_html": "No se pudo guardar el HTML de Canvas.",
       "could_not_save_canvas_html_why": "No se pudo guardar el HTML de Canvas: %{why}",
       "export_open_cloudflare_drop": "Exportar y abrir Cloudflare Drop",
       "export_standalone_html": "Exportar HTML independiente",
-      "live_for_60_minutes": "Activo ~60 minutos",
-      "live_for_60_minutes_via_via": "Activo ~60 minutos · vía %{via}",
-      "no_cli_needed": "No necesitas la CLI de Cloudflare ni Node.js: arrastra el HTML exportado a cloudflare.com/drop.",
-      "no_cloudflare_cli_or_node_js_needed_drag": "No necesitas la CLI de Cloudflare ni Node.js: arrastra el HTML exportado a cloudflare.com/drop",
+      "loading_cloudflare_accounts": "Cargando cuentas de Cloudflare…",
+      "no_cli_needed": "Sin cuenta ni CLI: arrastra el HTML exportado a cloudflare.com/drop.",
+      "no_cloudflare_accounts": "No hay cuentas de Cloudflare accesibles con esta conexión.",
       "plugin_canvas_live_host_actions_are_disa": "Canvas de plugin: las acciones en vivo del host están desactivadas en las instantáneas compartidas.",
       "publish_again": "Volver a publicar",
-      "publish_temporary_link": "Publicar enlace temporal",
-      "publishes_a_standalone_snapshot_public_t": "Publica una instantánea independiente. Visible para cualquiera con el enlace durante 60 minutos.",
+      "publish_to_cloudflare": "Publicar en Cloudflare",
+      "published_to_account_permanent": "Activo en %{account} hasta que lo elimines en Cloudflare",
+      "published_to_cloudflare_account": "Activo en tu cuenta de Cloudflare hasta que lo elimines en Cloudflare",
+      "publishes_a_standalone_snapshot_public_t": "Publica una instantánea pública permanente (incluido el estado del canvas). Permanece activa hasta que elimines el Worker en Cloudflare.",
+      "publishes_to_account_permanent": "Se publica en %{account}. Permanece activo hasta que elimines el Worker en Cloudflare.",
       "publishing": "Publicando…",
       "publishing_the_canvas_did_not_complete": "La publicación del Canvas no se completó.",
       "saved_file_name_drag_it_onto_cloudflare": "%{file_name} guardado: arrástralo a Cloudflare Drop.",
       "saved_file_name_to_folder": "%{file_name} guardado en %{folder}.",
       "saved_name": "%{name} guardado",
+      "select_account_to_publish": "Elige en qué cuenta de Cloudflare publicar.",
       "unexpected_response_from_host_why": "Respuesta inesperada del host: %{why}",
-      "uploading_standalone_snapshot_first_publ": "Subiendo la instantánea. La primera publicación puede descargar la CLI cf.",
-      "uses_cloudflare_drop_via_the_cf_cli_auto": "Usa Cloudflare Drop mediante la CLI cf (se ejecuta con bunx/npx si no está instalada)."
+      "uploading_standalone_snapshot_first_publ": "Subiendo instantánea independiente a Cloudflare Workers…",
+      "uses_connected_cloudflare_account": "Se publica en tu cuenta conectada de Cloudflare. Permanece activo hasta que elimines el Worker en Cloudflare."
     },
     "composer_places": {
       "a_new_branch_from_name": "Rama nueva desde %{name}",
@@ -1072,7 +1078,7 @@
       "hide_name": "Ocultar %{name}",
       "open_in_browser": "Abrir en el navegador",
       "open_in_side_panel": "Abrir en el panel lateral",
-      "published_temporary_link_copied_to_clipb": "Enlace temporal publicado (copiado al portapapeles).",
+      "published_temporary_link_copied_to_clipb": "Enlace publicado (copiado al portapapeles).",
       "reload_canvas": "Recargar Canvas",
       "reload_card": "Recargar tarjeta",
       "return_inline": "Volver a la conversación",
@@ -3228,6 +3234,7 @@
       "intro": "Conecta tus cuentas una sola vez. Se mantienen sincronizadas en todos tus equipos vinculados.",
       "key_hint": {
         "atlassian": "Haz clic en Create API token y pégalo como email:token (o pega directamente un token de acceso personal de Data Center). Luego define la URL de tu sitio de Atlassian en Ajustes → Complementos → Atlassian.",
+        "cloudflare": "Haz clic en Crear token, elige la plantilla \"Edit Cloudflare Workers\" (Account Settings: Read y Workers Scripts: Edit) y pégalo abajo. También puedes pegar account_id:token para fijar una cuenta concreta.",
         "discord": "Crea una app → Bot → Reset Token y activa Message Content Intent. Invita al bot a tu servidor en OAuth2 → URL Generator y pega abajo el token del bot.",
         "figma": "Abre la pestaña Security, haz clic en Generate new token, activa file_content:read, file_comments:read y file_comments:write, y pégalo abajo.",
         "linear": "Abre Account → Security & Access → Personal API keys, crea una clave llamada Icebow y pégala abajo.",
@@ -3235,6 +3242,7 @@
         "slack": "Crea o abre una app → OAuth & Permissions. Añade los ámbitos de bot channels:read, channels:history, groups:read y chat:write (o el ámbito de usuario search:read para buscar), haz clic en Install to Workspace, pega el token xoxb- o xoxp- e invita al bot a los canales."
       },
       "key_label": {
+        "cloudflare": "Token de API",
         "default": "Clave de API personal",
         "discord": "Token del bot",
         "notion": "Secreto de integración interna",
@@ -3242,6 +3250,7 @@
       },
       "key_placeholder": {
         "access_token": "Pega el token de acceso",
+        "cloudflare": "Pega el token de API (o account_id:token)",
         "default": "Pega la clave de API",
         "discord": "Pega el token del bot"
       },
@@ -3280,6 +3289,8 @@
         "title": "Termina de iniciar sesión en %{name}"
       },
       "perm": {
+        "cloudflare_accounts": "Ver tus cuentas de Cloudflare",
+        "cloudflare_workers": "Publicar y actualizar Cloudflare Workers",
         "confluence_read": "Leer páginas de Confluence",
         "count_many": "%{count} permisos",
         "count_one": "1 permiso",
@@ -3292,6 +3303,7 @@
         "read_email": "Leer tu correo",
         "send_email": "Enviar correo en tu nombre",
         "short": {
+          "accounts": "Cuentas",
           "calendar": "Calendario",
           "channels": "Canales",
           "confluence": "Confluence",
@@ -3305,6 +3317,7 @@
           "search": "Buscar",
           "send_email": "Enviar correo",
           "send_messages": "Enviar mensajes",
+          "workers": "Workers",
           "write": "Escritura"
         },
         "slack_channels": "Ver canales públicos",
@@ -3328,6 +3341,7 @@
       "service": {
         "atlassian_sub": "Jira y Confluence",
         "bitbucket_sub": "Pull requests y repositorios",
+        "cloudflare_sub": "Workers y canvas compartidos",
         "codeberg_sub": "Pull requests e issues",
         "discord_sub": "Servidores y canales",
         "figma_sub": "Diseños y comentarios",

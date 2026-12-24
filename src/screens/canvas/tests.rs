@@ -172,7 +172,7 @@ fn share_drawer_publish_survives_dynamic_rebuild_drawer_toggle_and_retry() {
 
     type OutcomeTx = oneshot::Sender<Result<CanvasShareResult, String>>;
 
-    static PENDING: OnceLock<Mutex<VecDeque<OutcomeTx>>> = OnceLock::new();
+    static PENDING: OnceLock<Mutex<VecDeque<(Option<String>, OutcomeTx)>>> = OnceLock::new();
     let queue = PENDING.get_or_init(|| Mutex::new(VecDeque::new()));
     queue.lock().unwrap().clear();
 
@@ -184,10 +184,13 @@ fn share_drawer_publish_survives_dynamic_rebuild_drawer_toggle_and_retry() {
             let state = signal(ShareState::Idle);
             let exported = signal(None);
             let copied_url = signal(false);
+            let cf_connected = signal(false);
+            let accounts = signal(AccountsState::Idle);
+            let selected_account = signal(None);
 
-            let publish: PublishRunner = Rc::new(move |on_done| {
+            let publish: PublishRunner = Rc::new(move |account_id, on_done| {
                 let (tx, rx) = oneshot::channel();
-                PENDING.get().unwrap().lock().unwrap().push_back(tx);
+                PENDING.get().unwrap().lock().unwrap().push_back((account_id, tx));
                 spawn(async move {
                     if let Ok(outcome) = rx.await {
                         on_done(outcome);
@@ -213,6 +216,17 @@ fn share_drawer_publish_survives_dynamic_rebuild_drawer_toggle_and_retry() {
                     copied_url,
                     copied_flash: Duration::from_millis(40),
                     is_plugin_canvas: false,
+                    cloudflare_connected: Rc::new(move || cf_connected.get()),
+                    accounts,
+                    selected_account,
+                    reload_accounts: Rc::new(|| {}),
+                    connect_cloudflare: Some(Rc::new(move || {
+                        cf_connected.set(true);
+                        accounts.set(AccountsState::Loaded(vec![
+                            CloudflareAccount { id: "acc_work".to_owned(), name: "Acme Work".to_owned() },
+                            CloudflareAccount { id: "acc_personal".to_owned(), name: "Ada Personal".to_owned() },
+                        ]));
+                    })),
                     publish,
                     on_published: Rc::new(|_| {}),
                     export: Rc::new(|_| {}),
@@ -225,44 +239,51 @@ fn share_drawer_publish_survives_dynamic_rebuild_drawer_toggle_and_retry() {
     config.viewport = nsh_core::geometry::Size::new(Points(800.0), Points(600.0));
     let mut app = Headless::start(config).unwrap();
 
-    // 1. Idle -> Publishing -> Failed: must not be cancelled when `dynamic` disposes the Idle branch.
-    app.wait_for("text:Publish temporary link").unwrap();
-    app.press("text:Publish temporary link").unwrap();
+    // 0. Disconnected: prompts "Connect Cloudflare". Connecting loads 2 accounts and requires choosing one.
+    app.wait_for("text:Connect Cloudflare").unwrap();
+    app.press("text:Connect Cloudflare").unwrap();
+    app.wait_for("text:Choose Cloudflare account").unwrap();
+    app.wait_for("text:Ada Personal").unwrap();
+    app.press("text:Ada Personal").unwrap();
+
+    // 1. Idle -> Publishing -> Failed: passes selected account id and survives dynamic rebuild.
+    app.wait_for("text:Publish to Cloudflare").unwrap();
+    app.press("text:Publish to Cloudflare").unwrap();
     app.wait_for("text:Publishing\u{2026}").unwrap();
-    let tx1 = queue.lock().unwrap().pop_front().expect("first publish started");
-    tx1.send(Err("temporary publish failure".to_owned())).unwrap();
-    app.wait_for("text:temporary publish failure").unwrap();
+    let (acc1, tx1) = queue.lock().unwrap().pop_front().expect("first publish started");
+    assert_eq!(acc1.as_deref(), Some("acc_personal"));
+    tx1.send(Err("cloudflare publish failure".to_owned())).unwrap();
+    app.wait_for("text:cloudflare publish failure").unwrap();
     app.wait_for("text:Try again").unwrap();
 
-    // 2. Failed -> Publishing -> close & reopen drawer -> Published + Copied flash resets to Copy link.
+    // 2. Failed -> Publishing -> close & reopen drawer -> Published + permanent account notice.
     app.press("text:Try again").unwrap();
     app.wait_for("text:Publishing\u{2026}").unwrap();
     app.press("id:toggle-share-drawer").unwrap();
     app.press("id:toggle-share-drawer").unwrap();
     app.wait_for("text:Publishing\u{2026}").unwrap();
-    let tx2 = queue.lock().unwrap().pop_front().expect("retry publish started");
+    let (acc2, tx2) = queue.lock().unwrap().pop_front().expect("retry publish started");
+    assert_eq!(acc2.as_deref(), Some("acc_personal"));
     tx2.send(Ok(CanvasShareResult {
-        url: "https://icebow-first.example.workers.dev".to_owned(),
-        claim_url: None,
-        expires_at: None,
-        runner: "bunx".to_owned(),
+        url: "https://icebow-canvas-first-0123456789.example.workers.dev".to_owned(),
+        account_name: "Ada Personal".to_owned(),
     }))
     .unwrap();
-    app.wait_for("text:https://icebow-first.example.workers.dev").unwrap();
+    app.wait_for("text:https://icebow-canvas-first-0123456789.example.workers.dev").unwrap();
+    app.wait_for("text:Live on Ada Personal until deleted in Cloudflare").unwrap();
     app.wait_for("text:Copy link").unwrap();
 
     // 3. Published -> Publishing -> Published via "Publish again".
     app.press("label:Publish again").unwrap();
     app.wait_for("text:Publishing\u{2026}").unwrap();
-    let tx3 = queue.lock().unwrap().pop_front().expect("republish started");
+    let (acc3, tx3) = queue.lock().unwrap().pop_front().expect("republish started");
+    assert_eq!(acc3.as_deref(), Some("acc_personal"));
     tx3.send(Ok(CanvasShareResult {
-        url: "https://icebow-second.example.workers.dev".to_owned(),
-        claim_url: None,
-        expires_at: None,
-        runner: "bunx".to_owned(),
+        url: "https://icebow-canvas-second-0123456789.example.workers.dev".to_owned(),
+        account_name: "Ada Personal".to_owned(),
     }))
     .unwrap();
-    app.wait_for("text:https://icebow-second.example.workers.dev").unwrap();
+    app.wait_for("text:https://icebow-canvas-second-0123456789.example.workers.dev").unwrap();
 }
 
 #[test]

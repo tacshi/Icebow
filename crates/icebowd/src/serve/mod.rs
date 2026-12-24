@@ -1277,6 +1277,7 @@ impl Connection {
                 | Call::PluginCardAction { .. }
                 | Call::PluginCall { .. }
                 | Call::PluginToolCall { .. }
+                | Call::CanvasShareAccounts {}
                 | Call::CanvasShare { .. }
                 | Call::PreviewCommand { .. }
                 | Call::UninstallAgent { .. }

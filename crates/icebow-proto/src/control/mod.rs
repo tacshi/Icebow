@@ -840,7 +840,10 @@ pub enum Call {
         producer: String,
         id: String,
     },
-    /// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `cf deploy ./public --temporary-account`.
+    /// Lists Cloudflare accounts accessible to the host's connected Cloudflare credential.
+    #[serde(rename = "canvas.shareAccounts")]
+    CanvasShareAccounts {},
+    /// Publishes a standalone snapshot of a Canvas to the host's connected Cloudflare account.
     #[serde(rename = "canvas.share")]
     CanvasShare {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -851,6 +854,10 @@ pub enum Call {
         /// Current UI theme token map (`dark`, `bg`, `fg`, ...) baked into the exported snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<Value>,
+        /// Target Cloudflare account ID (required when the connected credential can access more
+        /// than one Cloudflare account).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<String>,
     },
     #[serde(rename = "preview.command")]
     PreviewCommand { session: SessionId, command: PreviewCommand },

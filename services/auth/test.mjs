@@ -10,6 +10,8 @@ const ENV = {
   NOTION_CLIENT_SECRET: "n-secret",
   FIGMA_CLIENT_ID: "f-id",
   FIGMA_CLIENT_SECRET: "f-secret",
+  CLOUDFLARE_CLIENT_ID: "cf-id",
+  CLOUDFLARE_CLIENT_SECRET: "cf-secret",
 };
 
 test("isValidReturnTo accepts only loopback /oauth/callback and icebow1 scheme", () => {
@@ -28,7 +30,7 @@ test("GET /v1/providers lists only configured providers and requires STATE_SECRE
   const res = await worker.fetch(new Request("https://auth.icebow.dev/v1/providers"), ENV);
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.deepEqual(body.providers, ["google", "notion", "figma"]);
+  assert.deepEqual(body.providers, ["google", "notion", "figma", "cloudflare"]);
 
   const noSecret = await worker.fetch(new Request("https://auth.icebow.dev/v1/providers"), {
     GOOGLE_CLIENT_ID: "g-id",
@@ -117,6 +119,18 @@ test("POST /v1/token injects credentials using provider-specific format and disa
   assert.equal(fRes.status, 200);
   assert.equal(calls[2].init.headers.authorization, `Basic ${btoa("f-id:f-secret")}`);
   assert.equal(calls[2].init.headers["content-type"], "application/x-www-form-urlencoded");
+
+  const cfRes = await worker.fetch(
+    new Request("https://auth.icebow.dev/v1/token/cloudflare", {
+      method: "POST",
+      body: JSON.stringify({ grant_type: "authorization_code", code: "c3", code_verifier: "v3" }),
+    }),
+    ENV,
+  );
+  assert.equal(cfRes.status, 200);
+  assert.equal(calls[3].url, "https://dash.cloudflare.com/oauth2/token");
+  assert.equal(calls[3].init.headers.authorization, `Basic ${btoa("cf-id:cf-secret")}`);
+  assert.equal(calls[3].init.headers["content-type"], "application/x-www-form-urlencoded");
 });
 
 test("AUTH_TOKEN protects /v1/providers and /v1/token when set", async () => {

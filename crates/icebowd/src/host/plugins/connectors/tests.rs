@@ -237,6 +237,7 @@ fn builtin_providers_cover_popular_services() {
         "atlassian",
         "figma",
         "discord",
+        "cloudflare",
     ] {
         assert!(builtin_provider_endpoints(id).is_some(), "missing built-in endpoints for {id}");
     }
