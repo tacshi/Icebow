@@ -57,7 +57,6 @@ pub(crate) enum RemoteEditor {
     Devin,
     Antigravity,
     Custom,
-    LocalCopy,
 }
 
 impl RemoteEditor {
@@ -71,7 +70,7 @@ impl RemoteEditor {
         RemoteEditor::Antigravity,
     ];
 
-    pub(crate) const ALL: [RemoteEditor; 8] = [
+    pub(crate) const ALL: [RemoteEditor; 7] = [
         RemoteEditor::GrokBuild,
         RemoteEditor::VsCode,
         RemoteEditor::VsCodeInsiders,
@@ -79,7 +78,6 @@ impl RemoteEditor {
         RemoteEditor::Devin,
         RemoteEditor::Antigravity,
         RemoteEditor::Custom,
-        RemoteEditor::LocalCopy,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -91,7 +89,6 @@ impl RemoteEditor {
             RemoteEditor::Devin => "devin",
             RemoteEditor::Antigravity => "antigravity",
             RemoteEditor::Custom => "custom",
-            RemoteEditor::LocalCopy => "local_copy",
         }
     }
 
@@ -116,42 +113,13 @@ impl RemoteEditor {
             RemoteEditor::Devin => "Devin",
             RemoteEditor::Antigravity => "Antigravity",
             RemoteEditor::Custom => "Custom editor",
-            RemoteEditor::LocalCopy => "Local copy",
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn about(self) -> &'static str {
-        match self {
-            RemoteEditor::GrokBuild => "Opens remote files and folders in Grok Build over SSH.",
-            RemoteEditor::VsCode => "Opens remote files and folders in VS Code over SSH.",
-            RemoteEditor::VsCodeInsiders => "Opens remote files and folders in VS Code Insiders over SSH.",
-            RemoteEditor::Zed => "Opens remote files and folders in Zed over SSH.",
-            RemoteEditor::Devin => "Opens remote files and folders in Devin over SSH.",
-            RemoteEditor::Antigravity => "Opens remote files and folders in Antigravity over SSH.",
-            RemoteEditor::Custom => "Opens remote files and folders with your custom SSH URI.",
-            RemoteEditor::LocalCopy => "Saves a temporary copy locally and opens it in your default app.",
         }
     }
 
     pub(crate) fn localized_name(self) -> SharedString {
         match self {
             RemoteEditor::Custom => crate::i18n::tr("settings.general.editor.custom"),
-            RemoteEditor::LocalCopy => crate::i18n::tr("settings.general.editor.local_copy"),
             _ => SharedString::from(self.name()),
-        }
-    }
-
-    pub(crate) fn localized_about(self) -> SharedString {
-        match self {
-            RemoteEditor::GrokBuild => crate::i18n::tr("settings.general.editor.about_grok_build"),
-            RemoteEditor::VsCode => crate::i18n::tr("settings.general.editor.about_vscode"),
-            RemoteEditor::VsCodeInsiders => crate::i18n::tr("settings.general.editor.about_vscode_insiders"),
-            RemoteEditor::Zed => crate::i18n::tr("settings.general.editor.about_zed"),
-            RemoteEditor::Devin => crate::i18n::tr("settings.general.editor.about_devin"),
-            RemoteEditor::Antigravity => crate::i18n::tr("settings.general.editor.about_antigravity"),
-            RemoteEditor::Custom => crate::i18n::tr("settings.general.editor.about_custom"),
-            RemoteEditor::LocalCopy => crate::i18n::tr("settings.general.editor.about_local_copy"),
         }
     }
 
@@ -182,7 +150,7 @@ impl RemoteEditor {
             RemoteEditor::Antigravity => {
                 Some(format!("antigravity://vscode-remote/ssh-remote+{}{encoded_path}{suffix}", encode_uri_host(host)))
             }
-            RemoteEditor::Custom | RemoteEditor::LocalCopy => None,
+            RemoteEditor::Custom => None,
         }
     }
 }
@@ -250,7 +218,7 @@ fn is_editor_installed(editor: RemoteEditor) -> bool {
             RemoteEditor::Zed => (&["Zed.app", "Zed Preview.app"], &["zed"]),
             RemoteEditor::Devin => (&["Devin.app", "Devin Desktop.app", "Windsurf.app"], &["devin", "windsurf"]),
             RemoteEditor::Antigravity => (&["Antigravity.app"], &["antigravity"]),
-            RemoteEditor::Custom | RemoteEditor::LocalCopy => return false,
+            RemoteEditor::Custom => return false,
         };
         let home_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
         for app in apps {
@@ -280,7 +248,7 @@ fn is_editor_installed(editor: RemoteEditor) -> bool {
                 &["devin", "windsurf"],
             ),
             RemoteEditor::Antigravity => (&["Antigravity\\Antigravity.exe"], &["antigravity"]),
-            RemoteEditor::Custom | RemoteEditor::LocalCopy => return false,
+            RemoteEditor::Custom => return false,
         };
         let mut roots = Vec::new();
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -310,7 +278,7 @@ fn is_editor_installed(editor: RemoteEditor) -> bool {
             RemoteEditor::Zed => (&["zed", "zeditor"], &["dev.zed.Zed.desktop", "zed.desktop"]),
             RemoteEditor::Devin => (&["devin", "windsurf"], &["devin.desktop", "windsurf.desktop"]),
             RemoteEditor::Antigravity => (&["antigravity"], &["antigravity.desktop"]),
-            RemoteEditor::Custom | RemoteEditor::LocalCopy => return false,
+            RemoteEditor::Custom => return false,
         };
         if bins.iter().any(|bin| command_in_path(bin)) {
             return true;
@@ -1085,12 +1053,8 @@ impl Prefs {
         self.keep(|chosen| chosen.local_host = Some(on));
     }
 
-    pub(crate) fn remote_editor(&self) -> RemoteEditor {
-        self.chosen.with(|chosen| {
-            chosen
-                .remote_editor
-                .unwrap_or_else(|| detected_remote_editors().first().copied().unwrap_or(RemoteEditor::LocalCopy))
-        })
+    pub(crate) fn remote_editor(&self) -> Option<RemoteEditor> {
+        self.chosen.with(|chosen| chosen.remote_editor.or_else(|| detected_remote_editors().first().copied()))
     }
 
     pub(crate) fn saved_remote_editor(&self) -> Option<RemoteEditor> {
@@ -1120,23 +1084,26 @@ impl Prefs {
     }
 
     pub(crate) fn remote_editor_name(&self) -> String {
-        let editor = self.remote_editor();
-        if editor == RemoteEditor::Custom {
-            let custom = self.custom_editor_name();
-            if !custom.trim().is_empty() {
-                return custom;
+        match self.remote_editor() {
+            Some(RemoteEditor::Custom) => {
+                let custom = self.custom_editor_name();
+                if !custom.trim().is_empty() {
+                    return custom;
+                }
+                RemoteEditor::Custom.name().to_owned()
             }
+            Some(editor) => editor.name().to_owned(),
+            None => String::new(),
         }
-        editor.name().to_owned()
     }
 
     pub(crate) fn remote_editor_ssh_uri(&self, ssh_host: &str, remote_path: &str, line: Option<u32>) -> Option<String> {
-        let editor = self.remote_editor();
-        if editor == RemoteEditor::Custom {
-            let template = self.custom_editor_uri();
-            custom_ssh_uri(&template, ssh_host, remote_path, line)
-        } else {
-            editor.ssh_uri(ssh_host, remote_path, line)
+        match self.remote_editor()? {
+            RemoteEditor::Custom => {
+                let template = self.custom_editor_uri();
+                custom_ssh_uri(&template, ssh_host, remote_path, line)
+            }
+            editor => editor.ssh_uri(ssh_host, remote_path, line),
         }
     }
 
@@ -1474,7 +1441,7 @@ mod tests {
             RemoteEditor::Antigravity.ssh_uri("mac-studio", "/Users/me/app", None).as_deref(),
             Some("antigravity://vscode-remote/ssh-remote+mac-studio/Users/me/app")
         );
-        assert_eq!(RemoteEditor::LocalCopy.ssh_uri("mac-studio", "/Users/me/app", None), None);
+        assert_eq!(RemoteEditor::from_key("local_copy"), None);
         assert_eq!(RemoteEditor::Custom.ssh_uri("mac-studio", "/Users/me/app", None), None);
         assert_eq!(RemoteEditor::GrokBuild.ssh_uri("", "/Users/me/app", None), None);
         assert_eq!(RemoteEditor::GrokBuild.ssh_uri("mac-studio", "relative/path.rs", None), None);
