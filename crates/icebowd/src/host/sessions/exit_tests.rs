@@ -601,6 +601,35 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
         other => panic!("expected Ask::Steer from nudge_quiet, got {other:?}"),
     }
 
+    // 1b2. Sending a new mid-turn message dismisses the stall warning immediately and records a pending steer.
+    sessions.keep_stall_warning(
+        &quiet,
+        Some(&icebow_proto::StallWarning {
+            since_ms: 1_000,
+            retry_at_ms: 0,
+            step: "Run single hung CI test".into(),
+            steered: false,
+            checked_in: false,
+            can_nudge: true,
+        }),
+    );
+    assert!(sessions.store().summary(&quiet).unwrap().unwrap().active_stall_warning().is_some());
+    sessions
+        .send(
+            &Saying { session: Some(quiet.clone()), text: "Stop the tests".into(), ..Saying::default() },
+            crate::host::Screen::Own,
+        )
+        .unwrap();
+    assert!(
+        sessions.store().summary(&quiet).unwrap().unwrap().stall_warning.is_none(),
+        "sending a new mid-turn message must dismiss the stall warning immediately"
+    );
+    assert!(sessions.live().get(&quiet).and_then(|l| l.quiet.pending_steer).is_some());
+    match old_rx.try_recv() {
+        Ok(Ask::Steer { turn: 1, text, .. }) => assert_eq!(text, "Stop the tests"),
+        other => panic!("expected Ask::Steer from send, got {other:?}"),
+    }
+
     // 1c. `recover_now` evicts the quiet runner, clears `stall_warning`, and starts a fresh turn immediately.
     sessions.keep_stall_warning(
         &quiet,

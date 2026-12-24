@@ -845,9 +845,25 @@ impl Sessions {
             asked = format!("{}\n\nUser request:\n{asked}", sync.addon);
         }
         if let Some(turn) = steering {
-            let steered = self.live().get(&session).is_some_and(|live| {
-                live.asks.send(Ask::Steer { turn, text: asked.clone(), files: files.clone() }).is_ok()
-            });
+            let steered = {
+                let mut live_map = self.live();
+                if let Some(live) = live_map.get_mut(&session) {
+                    let now = Instant::now();
+                    let now_ms = recover::now_ms();
+                    live.quiet.snooze_until = None;
+                    live.quiet.pending_check_in = None;
+                    live.quiet.pending_steer = Some((now, now_ms));
+                    live.last_progress = now;
+                    if live.asks.send(Ask::Steer { turn, text: asked.clone(), files: files.clone() }).is_ok() {
+                        true
+                    } else {
+                        live.quiet.pending_steer = None;
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
             if steered {
                 if let Some(ref sync) = sidecar_sync {
                     self.commit_sidecar_sync(sync);
