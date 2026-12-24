@@ -467,6 +467,10 @@ impl Host {
         self.rex.read_vt_fallback(host, session, block).await
     }
 
+    pub(crate) fn rex_is_host_paused(&self, host: &str) -> bool {
+        self.rex.is_host_paused(host)
+    }
+
     pub(crate) fn is_plugin_peer_pid(&self, pid: u32) -> bool {
         self.plugins.is_plugin_peer_pid(pid)
     }

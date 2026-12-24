@@ -454,23 +454,28 @@ impl Following {
                                 true
                             }
                             Err(err) => {
-                                let msg = format!("{err:#}");
-                                if last_error.as_deref() != Some(msg.as_str()) {
-                                    last_error = Some(msg.clone());
-                                    if output
-                                        .send(Frame::RexError {
-                                            host_id: rex_host.clone(),
-                                            session_id: session.clone(),
-                                            block_id: block.clone().unwrap_or_default(),
-                                            error: msg,
-                                        })
-                                        .await
-                                        .is_err()
-                                    {
-                                        return;
+                                if host.rex_is_host_paused(&rex_host) {
+                                    last_error = None;
+                                    false
+                                } else {
+                                    let msg = format!("{err:#}");
+                                    if last_error.as_deref() != Some(msg.as_str()) {
+                                        last_error = Some(msg.clone());
+                                        if output
+                                            .send(Frame::RexError {
+                                                host_id: rex_host.clone(),
+                                                session_id: session.clone(),
+                                                block_id: block.clone().unwrap_or_default(),
+                                                error: msg,
+                                            })
+                                            .await
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
                                     }
+                                    false
                                 }
-                                false
                             }
                         };
 

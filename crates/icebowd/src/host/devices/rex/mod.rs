@@ -170,6 +170,13 @@ impl RexStreamBackend for BridgeStreamBackend {
         };
         bridge.resize(&key.0, &key.1, &key.2, cols, rows)
     }
+
+    fn is_host_paused(&self, host: &str) -> bool {
+        let Some(bridge) = self.bridge.upgrade() else {
+            return true;
+        };
+        bridge.is_host_paused(host)
+    }
 }
 
 const REX_CLIENT_LABEL: &str = "icebow";
@@ -429,6 +436,17 @@ impl RexBridge {
 
     pub(in crate::host) fn stream_hub(&self) -> Arc<RexStreamHub> {
         self.stream_hub.get().expect("RexStreamHub initialized in RexBridge::new").clone()
+    }
+
+    /// Returns `true` when `host_query` refers to a Rex host that was intentionally
+    /// disconnected/paused (`enabled == false`) or removed, so stream watchers park cleanly
+    /// instead of emitting "not connected yet" error banners.
+    pub(in crate::host) fn is_host_paused(&self, host_query: &str) -> bool {
+        let query = host_query.trim();
+        if query.is_empty() {
+            return false;
+        }
+        self.all_hosts().into_iter().find(|h| h.matches(query)).is_none_or(|h| !h.enabled)
     }
 
     /// Resolves a host query (`id`, `label`, or MagicDNS host) plus `(session, block)` into the
@@ -1042,6 +1060,9 @@ impl RexBridge {
             if is_configured {
                 self.clear_discovered_for_parent(&resolved_id);
             }
+        } else if let Some(hub) = self.stream_hub.get() {
+            let label = self.all_hosts().into_iter().find(|h| h.id == resolved_id).map(|h| h.label);
+            hub.wake_host(&resolved_id, label.as_deref());
         }
         self.pairing.sync_allowed_tsnet_targets();
         self.config_notify.notify_one();
@@ -1186,6 +1207,10 @@ impl RexBridge {
             handle.abort();
         }
         self.clear_watches_for_host(id);
+        if let Some(hub) = self.stream_hub.get() {
+            let label = self.all_hosts().into_iter().find(|h| h.id == id).map(|h| h.label);
+            hub.wake_host(id, label.as_deref());
+        }
         let mut changed = false;
         if let Some(rt) = self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
             if let Some(client) = rt.client.take() {

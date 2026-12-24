@@ -1166,7 +1166,11 @@ impl Open {
             let cur = self.active();
             let mobile_backgrounded = !is_desktop() && lifecycle() == Lifecycle::Background;
             let connected = cur.as_ref().is_some_and(|a| a.host().connected());
-            let should_watch = connected && !mobile_backgrounded;
+            let rex_host_disabled = cur.as_ref().is_some_and(|a| match a {
+                ActiveRex::Pane { host, target } => host.rex_host_disabled(&target.host_id),
+                ActiveRex::Creating { .. } => false,
+            });
+            let should_watch = connected && !mobile_backgrounded && !rex_host_disabled;
             let visible_blocks = match &cur {
                 Some(ActiveRex::Pane { host, target }) if should_watch => host.rex_list().with(|list| {
                     list.as_ref()

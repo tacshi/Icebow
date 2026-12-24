@@ -44,6 +44,7 @@ use crate::{
             pane_floating_resizers, pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
             terminal_viewport_padding,
         },
+        small_icon_button_sized,
     },
 };
 
@@ -602,7 +603,7 @@ fn rex_split_pane(
     // Per-pane loading / reconnect overlay.
     let overlay_key = pane_key.clone();
     let status_overlay = dynamic(move || {
-        if host.rex_stream_ready_for(&overlay_key) {
+        if host.rex_stream_ready_for(&overlay_key) || host.rex_host_disabled(&overlay_key.0) {
             return None;
         }
         let pane_error = host.rex_cache().with(|c| {
@@ -648,12 +649,17 @@ fn rex_split_pane(
 
     let err_key = pane_key.clone();
     let pane_error_strip = dynamic(move || {
+        if host.rex_host_disabled(&err_key.0) {
+            return None;
+        }
         let err = host.rex_cache().with(|c| c.pane_errors.get(&err_key).cloned()).filter(|e| !e.trim().is_empty())?;
         if !host.rex_stream_ready_for(&err_key) && snapshot_memo.with(Option::is_none) {
             return None;
         }
         let retry_key = err_key.clone();
+        let dismiss_key = err_key.clone();
         let msg = SharedString::from(err);
+        let dismiss_side = if is_desktop() { 24.0 } else { 32.0 };
         Some(
             view()
                 .flex_shrink_0()
@@ -666,6 +672,7 @@ fn rex_split_pane(
                 .border_b_1()
                 .border_color(|| theme().destructive.opacity(0.35))
                 .bg(|| ink(Ink::DangerWash))
+                .test_id(&format!("rex-pane-error-strip-{}", err_key.2))
                 .child(
                     label(move || msg.clone(), Type::Micro)
                         .flex_1()
@@ -673,27 +680,51 @@ fn rex_split_pane(
                         .number_of_lines(1_u32)
                         .text_color(|| theme().destructive),
                 )
-                .child({
-                    let retry_key_nav = retry_key.clone();
-                    button(Variant::Default, if is_desktop() { Size::Xs } else { Size::Sm }, tr("common.reconnect"))
-                        .on_press(move || {
-                            host.rex_refresh_stream(
-                                retry_key.0.clone(),
-                                retry_key.1.clone(),
-                                retry_key.2.clone(),
-                                Some(DEFAULT_READ_LINES),
-                            );
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child({
+                            let retry_key_nav = retry_key.clone();
+                            button(
+                                Variant::Default,
+                                if is_desktop() { Size::Xs } else { Size::Sm },
+                                tr("common.reconnect"),
+                            )
+                            .test_id(&format!("rex-pane-error-reconnect-{}", err_key.2))
+                            .on_press(move || {
+                                host.rex_refresh_stream(
+                                    retry_key.0.clone(),
+                                    retry_key.1.clone(),
+                                    retry_key.2.clone(),
+                                    Some(DEFAULT_READ_LINES),
+                                );
+                            })
+                            .nav_focus_in_scope(1, 20, false, move || {
+                                host.rex_refresh_stream(
+                                    retry_key_nav.0.clone(),
+                                    retry_key_nav.1.clone(),
+                                    retry_key_nav.2.clone(),
+                                    Some(DEFAULT_READ_LINES),
+                                );
+                                true
+                            })
                         })
-                        .nav_focus_in_scope(1, 20, false, move || {
-                            host.rex_refresh_stream(
-                                retry_key_nav.0.clone(),
-                                retry_key_nav.1.clone(),
-                                retry_key_nav.2.clone(),
-                                Some(DEFAULT_READ_LINES),
-                            );
-                            true
-                        })
-                }),
+                        .child({
+                            let dismiss_key_nav = dismiss_key.clone();
+                            small_icon_button_sized(Icon::Close, dismiss_side, || tr("common.close"))
+                                .test_id(&format!("rex-pane-error-dismiss-{}", err_key.2))
+                                .on_press(move || {
+                                    host.rex_dismiss_pane_error(&dismiss_key);
+                                })
+                                .nav_focus_in_scope(1, 21, false, move || {
+                                    host.rex_dismiss_pane_error(&dismiss_key_nav);
+                                    true
+                                })
+                        }),
+                ),
         )
     });
 

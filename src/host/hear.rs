@@ -963,6 +963,26 @@ impl Host {
                     st.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect()
                 })
             });
+        let prev_rex_identities: Vec<(String, String, String)> = self.settings.with_untracked(|cur| {
+            cur.as_ref()
+                .map(|st| st.rex_hosts.iter().map(|h| (h.id.clone(), h.label.clone(), h.host.clone())).collect())
+                .unwrap_or_default()
+        });
+        let mut paused_or_removed_rex_hosts: Vec<String> = Vec::new();
+        for h in &settings.rex_hosts {
+            if !h.enabled {
+                paused_or_removed_rex_hosts.push(h.id.clone());
+                paused_or_removed_rex_hosts.push(h.label.clone());
+                paused_or_removed_rex_hosts.push(h.host.clone());
+            }
+        }
+        for (pid, plabel, phost) in prev_rex_identities {
+            if !settings.rex_hosts.iter().any(|h| h.id == pid) {
+                paused_or_removed_rex_hosts.push(pid);
+                paused_or_removed_rex_hosts.push(plabel);
+                paused_or_removed_rex_hosts.push(phost);
+            }
+        }
         let next_rex: Vec<(String, icebow_proto::RexHostState, usize, usize)> =
             settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
         let has_connected_rex =
@@ -1001,6 +1021,7 @@ impl Host {
         let new_session_options = self.new_session_options_of(&settings);
         self.drafts.clear_preferred_matching(self.place().home(), &new_session_options);
         self.settings.set(Some(settings));
+        self.rex_clear_errors_for_hosts(&paused_or_removed_rex_hosts);
         if prev_forges.is_some() && prev_forges.as_ref() != Some(&next_forges) {
             self.invalidate_forge_repos();
         }
@@ -1416,6 +1437,10 @@ impl Host {
     }
 
     fn hear_rex_error(&self, host_id: String, session_id: String, block_id: String, error: String) {
+        if self.rex_host_disabled_untracked(&host_id) {
+            self.rex_clear_host_errors(&host_id);
+            return;
+        }
         self.rex.update(|r| {
             let gone = r.pane_live && super::rex::pane_gone(&error, &session_id, &block_id);
             if !block_id.is_empty() {
