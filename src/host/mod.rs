@@ -1134,6 +1134,7 @@ impl Host {
     }
 
     fn heard_projects(&self, projects: Vec<Project>) {
+        let prev_repo = self.first_repository_id_untracked();
         if self.adding.get_untracked() {
             let known = self.projects.get_untracked();
             let new = projects.iter().find(|project| !known.iter().any(|known| known.id == project.id));
@@ -1163,6 +1164,7 @@ impl Host {
         self.managed_statuses.update(|map| map.retain(|id, _| projects.iter().any(|p| p.id == *id)));
         self.managed_errors.update(|map| map.retain(|id, _| projects.iter().any(|p| p.id == *id)));
         self.projects.set(projects);
+        self.drop_repo_specific_branching_if_repo_changed(prev_repo);
         self.mark_cache_dirty();
     }
 

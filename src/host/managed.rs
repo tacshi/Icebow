@@ -22,6 +22,7 @@ impl Host {
             all.iter().find(|p| p.canonical_repo_key().as_deref() == Some(key.as_str())).map(|p| p.id.clone())
         });
         batch(|| {
+            let prev_repo = self.first_repository_id_untracked();
             if let Some(id) = local_match {
                 self.chosen_cloud_repo.set(None);
                 self.chosen.set(vec![id]);
@@ -30,6 +31,7 @@ impl Host {
                 self.chosen_cloud_repo.set(Some(remote));
             }
             self.chose_none_explicit.set(false);
+            self.drop_repo_specific_branching_if_repo_changed(prev_repo);
         });
     }
 

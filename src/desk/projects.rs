@@ -42,17 +42,20 @@ fn repos_compatible(from: &Project, candidate: &Project) -> bool {
     }
 }
 
+fn match_canonical_project(from: &Project, target: &[Project]) -> Option<ProjectId> {
+    let repo = canonical_repo(from)?;
+    let same_repo: Vec<&Project> = target.iter().filter(|p| canonical_repo(p).as_ref() == Some(&repo)).collect();
+    same_repo
+        .iter()
+        .find(|p| p.name == from.name)
+        .or_else(|| same_repo.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name)))
+        .or_else(|| same_repo.first())
+        .map(|p| p.id.clone())
+}
+
 fn match_project(from: &Project, target: &[Project]) -> Option<ProjectId> {
-    if let Some(repo) = canonical_repo(from) {
-        let same_repo: Vec<&Project> = target.iter().filter(|p| canonical_repo(p).as_ref() == Some(&repo)).collect();
-        if let Some(found) = same_repo
-            .iter()
-            .find(|p| p.name == from.name)
-            .or_else(|| same_repo.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name)))
-            .or_else(|| same_repo.first())
-        {
-            return Some(found.id.clone());
-        }
+    if let Some(id) = match_canonical_project(from, target) {
+        return Some(id);
     }
     if from.name.is_empty() {
         return None;
@@ -62,6 +65,26 @@ fn match_project(from: &Project, target: &[Project]) -> Option<ProjectId> {
         .find(|p| p.name == from.name && repos_compatible(from, p))
         .or_else(|| target.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name) && repos_compatible(from, p)))
         .map(|p| p.id.clone())
+}
+
+/// Maps every project in `chosen` onto a distinct matching checkout in `target` strictly by
+/// canonical git repository identity. Returns `None` if `chosen` is empty, any chosen project is
+/// a local-only folder without a canonical remote, or `target` lacks a distinct match for any
+/// chosen project — ensuring automatic model routing never drops a repo or jumps to an unrelated
+/// local folder that happens to share a name.
+pub(crate) fn matching_canonical_projects(chosen: &[Project], target: &[Project]) -> Option<Vec<ProjectId>> {
+    if chosen.is_empty() {
+        return None;
+    }
+    let mut matched = Vec::with_capacity(chosen.len());
+    for project in chosen {
+        let id = match_canonical_project(project, target)?;
+        if matched.contains(&id) {
+            return None;
+        }
+        matched.push(id);
+    }
+    Some(matched)
 }
 
 /// Maps `chosen` projects from the previous computer onto matching projects on the target computer
@@ -131,9 +154,43 @@ fn remote_of_project(project: &Project) -> Option<ForgeRemote> {
     Some(ForgeRemote { kind, host, repo })
 }
 
-fn match_remote_project(remote: &ForgeRemote, target: &[Project]) -> Option<ProjectId> {
+pub(crate) fn match_remote_project(remote: &ForgeRemote, target: &[Project]) -> Option<ProjectId> {
     let key = canonical_remote_key(&remote.host, &remote.repo);
     target.iter().find(|p| p.canonical_repo_key().as_deref() == Some(key.as_str())).map(|p| p.id.clone())
+}
+
+/// Whether `target` computer can host cloud repository `remote` without dropping it: either via
+/// an existing local/managed checkout or lazily via `Feature::ManagedRepos` + connected forge.
+pub(crate) fn host_can_host_cloud_repo(
+    remote: &ForgeRemote,
+    target: &[Project],
+    target_supports_managed: bool,
+    target_has_forge: impl Fn(&str) -> bool,
+) -> bool {
+    match_remote_project(remote, target).is_some() || (target_supports_managed && target_has_forge(&remote.host))
+}
+
+/// Whether two composer targets share the same primary repository across hosts, so repo-specific
+/// branch selections (`Existing`, `PullRequest`, `New { from: Current }`) remain meaningful.
+pub(crate) fn same_primary_project(
+    from: Option<&Project>,
+    from_cloud: Option<&ForgeRemote>,
+    to: Option<&Project>,
+    to_cloud: Option<&ForgeRemote>,
+) -> bool {
+    let from_key = from_cloud
+        .map(|r| canonical_remote_key(&r.host, &r.repo))
+        .or_else(|| from.and_then(Project::canonical_repo_key));
+    let to_key =
+        to_cloud.map(|r| canonical_remote_key(&r.host, &r.repo)).or_else(|| to.and_then(Project::canonical_repo_key));
+    match (from_key, to_key) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => match (from, to) {
+            (Some(a), Some(b)) => !a.name.is_empty() && a.name.eq_ignore_ascii_case(&b.name),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Short subtitle describing whether `target` holds a local/managed copy of the active draft
@@ -637,5 +694,33 @@ mod tests {
                 == "github.com",),
             None
         );
+    }
+
+    #[test]
+    fn matching_canonical_projects_requires_every_selected_repo_and_rejects_local_folders() {
+        let mac_115 = make_project("p1", "115Lab", Some(ForgeKind::GitHub), Some("github.com"), Some("u/115Lab"));
+        let mac_115_go = make_project("p2", "115Lab (go)", None, None, None);
+        let mac_icebow = make_project("p3", "Icebow", Some(ForgeKind::GitHub), Some("github.com"), Some("u/Icebow"));
+        let pc_115 = make_project("r1", "115Lab", Some(ForgeKind::GitHub), Some("github.com"), Some("u/115Lab"));
+        let pc_icebow = make_project("r2", "Icebow", Some(ForgeKind::GitHub), Some("github.com"), Some("u/Icebow"));
+        let pc_notes = make_project("r3", "115Lab (go)", None, None, None);
+
+        // Single shared canonical repo matches cleanly.
+        assert_eq!(
+            matching_canonical_projects(std::slice::from_ref(&mac_115), &[pc_115.clone(), pc_icebow.clone()]),
+            Some(vec![ProjectId("r1".into())])
+        );
+        // Multi-project selection where the peer matches all repos succeeds.
+        assert_eq!(
+            matching_canonical_projects(&[mac_115.clone(), mac_icebow], &[pc_115.clone(), pc_icebow.clone()]),
+            Some(vec![ProjectId("r1".into()), ProjectId("r2".into())])
+        );
+        // Multi-project selection where the peer lacks one repo returns None instead of dropping it.
+        assert_eq!(
+            matching_canonical_projects(&[mac_115, mac_115_go.clone()], &[pc_115, pc_icebow, pc_notes.clone()]),
+            None
+        );
+        // Unrelated local non-git folders with the same name never auto-match across hosts.
+        assert_eq!(matching_canonical_projects(&[mac_115_go], &[pc_notes]), None);
     }
 }
