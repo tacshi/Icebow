@@ -17,8 +17,9 @@ use std::{
 use icebow_proto::prepare_canvas_html;
 use icebow_proto::{
     CANVAS_INLINE_DEFAULT_HEIGHT, CANVAS_INLINE_MIN_HEIGHT, CANVAS_PRODUCER_AGENT, Call, Canvas, CanvasCsp,
-    CanvasDisplay, CanvasMcpApp, CanvasScope, CanvasShareResult, SessionId, build_standalone_canvas_html,
-    canvas_mobile_fit_script, clamp_canvas_height, parse_loopback_http_url, prepare_canvas_html_with_csp,
+    CanvasDisplay, CanvasMcpApp, CanvasScope, CanvasShareResult, CloudflareAccount, SessionId,
+    build_standalone_canvas_html, canvas_mobile_fit_script, clamp_canvas_height, parse_loopback_http_url,
+    prepare_canvas_html_with_csp,
 };
 use nsh_base::theme;
 use nsh_core::{
@@ -822,12 +823,76 @@ impl Surface for CanvasSurface {
         let share_state = self.share_state;
         let exported = self.exported;
         let copied_url = signal(false);
+        let cf_accounts = signal(AccountsState::Idle);
+        let selected_cf_account: Signal<Option<String>> = signal(None);
         let is_plugin_canvas = producer != CANVAS_PRODUCER_AGENT;
+
+        let cloudflare_connected: Rc<dyn Fn() -> bool> = Rc::new(move || {
+            host.settings().is_some_and(|settings| {
+                settings.connectors.iter().any(|acc| {
+                    acc.provider.eq_ignore_ascii_case("cloudflare")
+                        && acc.secret_version > 0
+                        && matches!(
+                            acc.status,
+                            icebow_proto::ConnectorStatus::Connected | icebow_proto::ConnectorStatus::Expiring
+                        )
+                })
+            })
+        });
+
+        let load_accounts: Rc<dyn Fn()> = Rc::new(move || {
+            if matches!(untracked(|| cf_accounts.try_get()), None | Some(AccountsState::Loading)) {
+                return;
+            }
+            if !cf_accounts.try_set(AccountsState::Loading) {
+                return;
+            }
+            surface_owner.run(move || {
+                fetch_cloudflare_accounts(host, move |outcome| match outcome {
+                    Ok(list) => {
+                        let next_sel = match list.as_slice() {
+                            [only] => Some(only.id.clone()),
+                            many => untracked(|| selected_cf_account.try_get())
+                                .flatten()
+                                .filter(|id| many.iter().any(|acc| acc.id == *id)),
+                        };
+                        let _ = selected_cf_account.try_set(next_sel);
+                        let _ = cf_accounts.try_set(AccountsState::Loaded(list));
+                    }
+                    Err(why) => {
+                        let _ = cf_accounts.try_set(AccountsState::Failed(why));
+                    }
+                });
+            });
+        });
+
+        let cf_connected_for_effect = Rc::clone(&cloudflare_connected);
+        let load_accounts_for_effect = Rc::clone(&load_accounts);
+        effect(move || {
+            if share_open.get() {
+                host.look_settings();
+                if cf_connected_for_effect() {
+                    if matches!(untracked(|| cf_accounts.try_get()), Some(AccountsState::Idle)) {
+                        load_accounts_for_effect();
+                    }
+                } else {
+                    let _ = cf_accounts.try_set(AccountsState::Idle);
+                    let _ = selected_cf_account.try_set(None);
+                }
+            }
+        });
+
+        let settings_opener = use_context::<crate::screens::settings::Opener>();
+        let connect_cloudflare: Option<Rc<dyn Fn()>> = settings_opener.map(|opener| {
+            Rc::new(move || {
+                opener.connect("cloudflare");
+            }) as Rc<dyn Fn()>
+        });
 
         let publish_scope = scope.clone();
         let publish_producer = producer.clone();
         let publish_id = id.clone();
-        let publish_work: PublishRunner = Rc::new(move |on_done| {
+        let publish_work: PublishRunner = Rc::new(move |account_id, on_done| {
             let theme_json = untracked(current_theme_json);
             share_canvas(
                 host,
@@ -835,6 +900,7 @@ impl Surface for CanvasSurface {
                 publish_producer.clone(),
                 publish_id.clone(),
                 theme_json,
+                account_id,
                 on_done,
             );
         });
@@ -868,6 +934,11 @@ impl Surface for CanvasSurface {
             copied_url,
             copied_flash: COPIED_FLASH,
             is_plugin_canvas,
+            cloudflare_connected,
+            accounts: cf_accounts,
+            selected_account: selected_cf_account,
+            reload_accounts: load_accounts,
+            connect_cloudflare,
             publish: publish_work,
             on_published,
             export: export_work,

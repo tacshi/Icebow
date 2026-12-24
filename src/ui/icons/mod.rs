@@ -877,6 +877,7 @@ mod tests {
                     | ProviderLogo::Notion
                     | ProviderLogo::Figma
                     | ProviderLogo::Discord
+                    | ProviderLogo::Cloudflare
             );
             let corner_alpha = raster.pixels[3];
             if has_tile {
@@ -896,7 +897,8 @@ mod tests {
                     | ProviderLogo::Gitea
                     | ProviderLogo::Forgejo
                     | ProviderLogo::Linear
-                    | ProviderLogo::Discord => r > 210 && g > 210 && b > 210,
+                    | ProviderLogo::Discord
+                    | ProviderLogo::Cloudflare => r > 210 && g > 210 && b > 210,
                     ProviderLogo::GitLab => r > 200 && g < 185 && b < 95,
                     ProviderLogo::Google => r < 110 && g > 120 && b < 130,
                     ProviderLogo::Microsoft => r > 200 && g < 115 && b < 95,

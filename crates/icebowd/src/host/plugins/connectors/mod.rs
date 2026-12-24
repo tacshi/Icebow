@@ -33,9 +33,9 @@ use crate::{http, machine::vault::SecretVault};
 
 mod keys;
 pub(super) use keys::auth_header_for;
-pub(crate) use keys::identify_key;
 #[cfg(test)]
 pub(super) use keys::identify_key_at;
+pub(crate) use keys::{identify_key, parse_cloudflare_api_key};
 
 const STATE_FILE: &str = "state.json";
 const VAULT_NAMESPACE: &str = "host_connectors";
@@ -107,6 +107,8 @@ pub(crate) fn describe_scope_warnings(provider: &str, scopes: &[String]) -> Vec<
             push_unique("Can read and make changes to your GitLab repositories.");
         } else if prov == "linear" && s == "write" {
             push_unique("Can create and update issues in Linear.");
+        } else if prov == "cloudflare" && s.contains("workers") && s.contains("write") {
+            push_unique("Can publish and modify Cloudflare Workers on your account.");
         } else if prov != "google"
             && (s == "write"
                 || s.ends_with(":write")
@@ -132,7 +134,7 @@ enum TokenAuthStyle {
 fn provider_token_auth_style(provider: &str) -> TokenAuthStyle {
     match provider {
         "notion" => TokenAuthStyle::BasicJson,
-        "figma" => TokenAuthStyle::BasicForm,
+        "figma" | "cloudflare" => TokenAuthStyle::BasicForm,
         _ => TokenAuthStyle::FormBody,
     }
 }
@@ -160,6 +162,7 @@ const BUILTIN_PROVIDERS: &[&str] = &[
     "atlassian",
     "figma",
     "discord",
+    "cloudflare",
 ];
 
 pub(super) fn is_builtin_provider(provider: &str) -> bool {
@@ -187,6 +190,7 @@ fn builtin_provider_client_id(provider: &str) -> Option<String> {
         "atlassian" => option_env!("ICEBOW_OAUTH_ATLASSIAN_CLIENT_ID"),
         "figma" => option_env!("ICEBOW_OAUTH_FIGMA_CLIENT_ID"),
         "discord" => option_env!("ICEBOW_OAUTH_DISCORD_CLIENT_ID"),
+        "cloudflare" => option_env!("ICEBOW_OAUTH_CLOUDFLARE_CLIENT_ID"),
         _ => None,
     };
     if let Some(id) = compile_time.map(str::trim).filter(|s| !s.is_empty()) {
@@ -281,6 +285,13 @@ fn builtin_provider_endpoints(provider: &str) -> Option<ProviderEndpoints> {
             userinfo_url: Some("https://discord.com/api/users/@me".to_owned()),
             extra_authorize_params: &[],
             identity_scopes: &["identify"],
+        }),
+        "cloudflare" => Some(ProviderEndpoints {
+            authorize_url: "https://dash.cloudflare.com/oauth2/auth".to_owned(),
+            token_url: "https://dash.cloudflare.com/oauth2/token".to_owned(),
+            userinfo_url: Some("https://dash.cloudflare.com/oauth2/userinfo".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["openid", "offline_access"],
         }),
         _ => None,
     }

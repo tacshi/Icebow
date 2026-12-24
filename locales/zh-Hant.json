@@ -15,29 +15,35 @@
       "there_was_nothing_in_it_to_send": "裡面沒有可傳送的內容。"
     },
     "canvas_share": {
-      "claim_on_cloudflare": "在 Cloudflare 上認領",
+      "choose_cloudflare_account": "選擇 Cloudflare 帳號",
       "close_share_panel": "關閉分享面板",
+      "connect_cloudflare": "連接 Cloudflare",
+      "connect_cloudflare_hint": "連接你的 Cloudflare 帳號即可直接發布線上連結，無需安裝 CLI。",
       "copy_link": "複製連結",
+      "could_not_load_cloudflare_accounts": "無法載入 Cloudflare 帳號。",
       "could_not_save_canvas_html": "無法儲存 Canvas HTML。",
       "could_not_save_canvas_html_why": "無法儲存 Canvas HTML：%{why}",
       "export_open_cloudflare_drop": "匯出並開啟 Cloudflare Drop",
       "export_standalone_html": "匯出獨立 HTML",
-      "live_for_60_minutes": "約 60 分鐘內有效",
-      "live_for_60_minutes_via_via": "約 60 分鐘內有效 · 經由 %{via}",
-      "no_cli_needed": "無需 Cloudflare CLI 或 Node.js，將匯出的 HTML 檔案拖到 cloudflare.com/drop 即可。",
-      "no_cloudflare_cli_or_node_js_needed_drag": "無需 Cloudflare CLI 或 Node.js，將匯出的 HTML 檔案拖到 cloudflare.com/drop 即可",
+      "loading_cloudflare_accounts": "正在載入 Cloudflare 帳號…",
+      "no_cli_needed": "無需帳號或 CLI，將匯出的 HTML 檔案拖到 cloudflare.com/drop 即可。",
+      "no_cloudflare_accounts": "此連線無法存取任何 Cloudflare 帳號。",
       "plugin_canvas_live_host_actions_are_disa": "外掛 Canvas：分享的快照中無法執行即時主機操作。",
       "publish_again": "重新發布",
-      "publish_temporary_link": "發布暫時連結",
-      "publishes_a_standalone_snapshot_public_t": "發布一份獨立快照。60 分鐘內任何取得連結的人都能查看。",
+      "publish_to_cloudflare": "發布到 Cloudflare",
+      "published_to_account_permanent": "已在 %{account} 上線，直到你在 Cloudflare 中刪除該 Worker",
+      "published_to_cloudflare_account": "已在你的 Cloudflare 帳號上線，直到你在 Cloudflare 中刪除該 Worker",
+      "publishes_a_standalone_snapshot_public_t": "發布永久公開快照（包含 Canvas 狀態）。在你在 Cloudflare 中刪除對應 Worker 前會持續保持線上。",
+      "publishes_to_account_permanent": "將發布至 %{account}。在你在 Cloudflare 中刪除對應 Worker 前會持續保持線上。",
       "publishing": "正在發布…",
       "publishing_the_canvas_did_not_complete": "Canvas 發布未完成。",
       "saved_file_name_drag_it_onto_cloudflare": "已儲存 %{file_name}，請拖到 Cloudflare Drop。",
       "saved_file_name_to_folder": "已將 %{file_name} 儲存到 %{folder}。",
       "saved_name": "已儲存 %{name}",
+      "select_account_to_publish": "請選擇要發布的 Cloudflare 帳號。",
       "unexpected_response_from_host_why": "主機回傳了非預期回應：%{why}",
-      "uploading_standalone_snapshot_first_publ": "正在上傳獨立快照。首次發布時可能需要下載 cf CLI。",
-      "uses_cloudflare_drop_via_the_cf_cli_auto": "透過 cf CLI 使用 Cloudflare Drop（未安裝時自動用 bunx/npx 執行）。"
+      "uploading_standalone_snapshot_first_publ": "正在將獨立快照上傳至 Cloudflare Workers…",
+      "uses_connected_cloudflare_account": "將發布至已連接的 Cloudflare 帳號。在你在 Cloudflare 中刪除對應 Worker 前會持續保持線上。"
     },
     "composer_places": {
       "a_new_branch_from_name": "從 %{name} 建立新分支",
@@ -1072,7 +1078,7 @@
       "hide_name": "隱藏 %{name}",
       "open_in_browser": "在瀏覽器中開啟",
       "open_in_side_panel": "在側邊欄開啟",
-      "published_temporary_link_copied_to_clipb": "已發布暫時連結（已複製到剪貼簿）。",
+      "published_temporary_link_copied_to_clipb": "已發布連結（已複製到剪貼簿）。",
       "reload_canvas": "重新載入 Canvas",
       "reload_card": "重新載入卡片",
       "return_inline": "放回對話中",
@@ -3228,6 +3234,7 @@
       "intro": "只需連線帳號一次，即可在你所有已配對的電腦間保持同步。",
       "key_hint": {
         "atlassian": "點擊 Create API token 並以 email:token 格式貼上（或直接貼上 Data Center 個人存取權杖），接著到「設定 → 外掛 → Atlassian」填寫你的 Atlassian 網站網址。",
+        "cloudflare": "點選「建立權杖」，選擇「編輯 Cloudflare Workers」範本（Account Settings: Read 與 Workers Scripts: Edit），再貼到下方。也可貼上 account_id:token 指定特定帳號。",
         "discord": "建立應用程式 → Bot → Reset Token 並啟用 Message Content Intent。前往 OAuth2 → URL Generator 將機器人邀請至伺服器，再將機器人權杖貼在下方。",
         "figma": "開啟 Security 分頁，點擊 Generate new token，啟用 file_content:read、file_comments:read 與 file_comments:write，然後貼在下方。",
         "linear": "開啟 Account → Security & Access → Personal API keys，建立名稱為 Icebow 的金鑰並貼在下方。",
@@ -3235,6 +3242,7 @@
         "slack": "建立或開啟應用程式 → OAuth & Permissions。新增機器人權限 channels:read、channels:history、groups:read 與 chat:write（若需搜尋請另加使用者權限 search:read），點擊 Install to Workspace，貼上 xoxb- 或 xoxp- 權杖，並將機器人邀請至頻道。"
       },
       "key_label": {
+        "cloudflare": "API 權杖",
         "default": "個人 API 金鑰",
         "discord": "機器人權杖",
         "notion": "內部整合密鑰",
@@ -3242,6 +3250,7 @@
       },
       "key_placeholder": {
         "access_token": "貼上存取權杖",
+        "cloudflare": "貼上 API 權杖（或 account_id:token）",
         "default": "貼上 API 金鑰",
         "discord": "貼上機器人權杖"
       },
@@ -3280,6 +3289,8 @@
         "title": "完成登入 %{name}"
       },
       "perm": {
+        "cloudflare_accounts": "檢視你的 Cloudflare 帳號",
+        "cloudflare_workers": "發布與更新 Cloudflare Workers",
         "confluence_read": "讀取 Confluence 頁面",
         "count_many": "%{count} 項權限",
         "count_one": "1 項權限",
@@ -3292,6 +3303,7 @@
         "read_email": "讀取你的電子郵件",
         "send_email": "以你的名義寄送電子郵件",
         "short": {
+          "accounts": "帳號",
           "calendar": "行事曆",
           "channels": "頻道",
           "confluence": "Confluence",
@@ -3305,6 +3317,7 @@
           "search": "搜尋",
           "send_email": "寄送郵件",
           "send_messages": "傳送訊息",
+          "workers": "Workers",
           "write": "寫入"
         },
         "slack_channels": "檢視公開頻道",
@@ -3328,6 +3341,7 @@
       "service": {
         "atlassian_sub": "Jira 與 Confluence",
         "bitbucket_sub": "拉取請求與儲存庫",
+        "cloudflare_sub": "Workers 與分享的 Canvas",
         "codeberg_sub": "拉取請求與議題",
         "discord_sub": "伺服器與頻道",
         "figma_sub": "設計稿與留言",

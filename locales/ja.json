@@ -15,29 +15,35 @@
       "there_was_nothing_in_it_to_send": "送信する内容がありませんでした。"
     },
     "canvas_share": {
-      "claim_on_cloudflare": "Cloudflare で引き取る",
+      "choose_cloudflare_account": "Cloudflare アカウントを選択",
       "close_share_panel": "共有パネルを閉じる",
+      "connect_cloudflare": "Cloudflare を接続",
+      "connect_cloudflare_hint": "Cloudflare アカウントを接続すると、CLI なしで公開リンクを直接発行できます。",
       "copy_link": "リンクをコピー",
+      "could_not_load_cloudflare_accounts": "Cloudflare アカウントを読み込めませんでした。",
       "could_not_save_canvas_html": "Canvas の HTML を保存できませんでした。",
       "could_not_save_canvas_html_why": "Canvas の HTML を保存できませんでした：%{why}",
       "export_open_cloudflare_drop": "書き出して Cloudflare Drop を開く",
       "export_standalone_html": "単体 HTML を書き出す",
-      "live_for_60_minutes": "約60分間公開",
-      "live_for_60_minutes_via_via": "約60分間公開 · %{via} 経由",
-      "no_cli_needed": "Cloudflare CLI も Node.js も不要です。書き出した HTML を cloudflare.com/drop にドラッグしてください。",
-      "no_cloudflare_cli_or_node_js_needed_drag": "Cloudflare CLI も Node.js も不要です。書き出した HTML を cloudflare.com/drop にドラッグしてください",
+      "loading_cloudflare_accounts": "Cloudflare アカウントを読み込み中…",
+      "no_cli_needed": "アカウントも CLI も不要です。書き出した HTML を cloudflare.com/drop にドラッグしてください。",
+      "no_cloudflare_accounts": "この接続からアクセスできる Cloudflare アカウントがありません。",
       "plugin_canvas_live_host_actions_are_disa": "プラグインの Canvas：共有スナップショットではホストのライブ操作は無効です。",
       "publish_again": "もう一度公開",
-      "publish_temporary_link": "一時リンクを公開",
-      "publishes_a_standalone_snapshot_public_t": "単体のスナップショットを公開します。60分間、リンクを知る人は誰でも閲覧できます。",
+      "publish_to_cloudflare": "Cloudflare に公開",
+      "published_to_account_permanent": "Cloudflare で削除するまで %{account} で公開されます",
+      "published_to_cloudflare_account": "Cloudflare で削除するまでアカウント上で公開されます",
+      "publishes_a_standalone_snapshot_public_t": "Canvas の状態を含む永続的な公開スナップショットを発行します。Cloudflare で Worker を削除するまで公開され続けます。",
+      "publishes_to_account_permanent": "%{account} に公開します。Cloudflare で Worker を削除するまで公開され続けます。",
       "publishing": "公開中…",
       "publishing_the_canvas_did_not_complete": "Canvas の公開が完了しませんでした。",
       "saved_file_name_drag_it_onto_cloudflare": "%{file_name} を保存しました。Cloudflare Drop にドラッグしてください。",
       "saved_file_name_to_folder": "%{file_name} を %{folder} に保存しました。",
       "saved_name": "%{name} を保存しました",
+      "select_account_to_publish": "公開先の Cloudflare アカウントを選択してください。",
       "unexpected_response_from_host_why": "ホストから予期しない応答：%{why}",
-      "uploading_standalone_snapshot_first_publ": "スナップショットをアップロード中。初回は cf CLI を取得する場合があります。",
-      "uses_cloudflare_drop_via_the_cf_cli_auto": "cf CLI 経由で Cloudflare Drop を使います（未インストール時は bunx/npx で自動実行）。"
+      "uploading_standalone_snapshot_first_publ": "スタンドアロンのスナップショットを Cloudflare Workers にアップロード中…",
+      "uses_connected_cloudflare_account": "接続済みの Cloudflare アカウントに公開します。Cloudflare で Worker を削除するまで公開され続けます。"
     },
     "composer_places": {
       "a_new_branch_from_name": "%{name} から新規ブランチ",
@@ -1072,7 +1078,7 @@
       "hide_name": "%{name} を隠す",
       "open_in_browser": "ブラウザーで開く",
       "open_in_side_panel": "サイドパネルで開く",
-      "published_temporary_link_copied_to_clipb": "一時リンクを公開しました（クリップボードにコピー済み）。",
+      "published_temporary_link_copied_to_clipb": "リンクを公開しました（クリップボードにコピー済み）。",
       "reload_canvas": "Canvas を再読み込み",
       "reload_card": "カードを再読み込み",
       "return_inline": "チャット内に戻す",
@@ -3228,6 +3234,7 @@
       "intro": "アカウントを一度接続すれば、ペアリング済みのすべてのコンピュータで同期されます。",
       "key_hint": {
         "atlassian": "「Create API token」をクリックし、email:token の形式で貼り付けてください（Data Center の場合は個人用アクセストークンをそのまま貼り付け）。その後、「設定 → プラグイン → Atlassian」で Atlassian Site URL を設定します。",
+        "cloudflare": "「トークンを作成」をクリックし、「Edit Cloudflare Workers」テンプレート（Account Settings: Read と Workers Scripts: Edit）を選んで下に貼り付けてください。特定のアカウントを指定するには account_id:token 形式で貼り付けられます。",
         "discord": "アプリを作成 → Bot → Reset Token を実行し、Message Content Intent を有効にします。OAuth2 → URL Generator からサーバーにボットを招待し、ボットトークンを下に貼り付けてください。",
         "figma": "Security タブを開いて「Generate new token」をクリックし、file_content:read、file_comments:read、file_comments:write を有効にして下に貼り付けてください。",
         "linear": "Account → Security & Access → Personal API keys を開き、Icebow という名前でキーを作成して下に貼り付けてください。",
@@ -3235,6 +3242,7 @@
         "slack": "アプリを作成または開く → OAuth & Permissions でボットスコープ channels:read、channels:history、groups:read、chat:write（検索用にユーザースコープ search:read も可）を追加し、「Install to Workspace」をクリックして xoxb- または xoxp- トークンを貼り付け、ボットをチャンネルに招待してください。"
       },
       "key_label": {
+        "cloudflare": "API トークン",
         "default": "個人用 API キー",
         "discord": "ボットトークン",
         "notion": "内部インテグレーションシークレット",
@@ -3242,6 +3250,7 @@
       },
       "key_placeholder": {
         "access_token": "アクセストークンを貼り付け",
+        "cloudflare": "API トークン（または account_id:token）を貼り付け",
         "default": "API キーを貼り付け",
         "discord": "ボットトークンを貼り付け"
       },
@@ -3280,6 +3289,8 @@
         "title": "%{name} へのサインインを完了"
       },
       "perm": {
+        "cloudflare_accounts": "Cloudflare アカウントを表示",
+        "cloudflare_workers": "Cloudflare Workers を公開・更新",
         "confluence_read": "Confluence ページを読み取る",
         "count_many": "%{count} 件の権限",
         "count_one": "1 件の権限",
@@ -3292,6 +3303,7 @@
         "read_email": "メールを読み取る",
         "send_email": "あなたの代理でメールを送信する",
         "short": {
+          "accounts": "アカウント",
           "calendar": "カレンダー",
           "channels": "チャンネル",
           "confluence": "Confluence",
@@ -3305,6 +3317,7 @@
           "search": "検索",
           "send_email": "メール送信",
           "send_messages": "メッセージ送信",
+          "workers": "Workers",
           "write": "書き込み"
         },
         "slack_channels": "パブリックチャンネルを表示する",
@@ -3328,6 +3341,7 @@
       "service": {
         "atlassian_sub": "Jira と Confluence",
         "bitbucket_sub": "プルリクエストとリポジトリ",
+        "cloudflare_sub": "Workers と共有 Canvas",
         "codeberg_sub": "プルリクエストと Issue",
         "discord_sub": "サーバーとチャンネル",
         "figma_sub": "デザインとコメント",

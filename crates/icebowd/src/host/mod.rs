@@ -657,12 +657,16 @@ impl Host {
                 sessions.canvas_set_state(session.as_ref(), &producer, &id, patch)
             }
             Call::CanvasClose { session, producer, id } => sessions.canvas_close(session.as_ref(), &producer, &id),
-            Call::CanvasShare { session, producer, id, theme } => {
+            Call::CanvasShareAccounts {} => {
+                own_screen(screen, "Canvases are shared")?;
+                sessions.canvas_share_accounts().await
+            }
+            Call::CanvasShare { session, producer, id, theme, account_id } => {
                 own_screen(screen, "Canvases are shared")?;
                 if let Some(ref s) = session {
                     self.reject_if_read_only_role(s, "canvas_share")?;
                 }
-                sessions.canvas_share(session.as_ref(), &producer, &id, theme).await
+                sessions.canvas_share(session.as_ref(), &producer, &id, theme, account_id.as_deref()).await
             }
             Call::PreviewCommand { session, command } => {
                 if matches!(

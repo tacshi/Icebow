@@ -190,20 +190,21 @@ pub struct CanvasEvent {
     pub at: u64,
 }
 
-/// Result of publishing a standalone Canvas snapshot to Cloudflare Drop / temporary Workers.
+/// A Cloudflare account accessible to the host's connected Cloudflare credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudflareAccount {
+    pub id: String,
+    pub name: String,
+}
+
+/// Result of publishing a standalone Canvas snapshot to Cloudflare Workers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanvasShareResult {
-    /// Live public temporary URL (e.g. `https://<slug>.<account>.workers.dev`).
+    /// Live public URL (e.g. `https://<slug>.<subdomain>.workers.dev`).
     pub url: String,
-    /// Optional Cloudflare dashboard claim URL to keep the deployment beyond 60 minutes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claim_url: Option<String>,
-    /// Estimated Unix timestamp (milliseconds) when the temporary deployment expires (~60 min).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
-    /// CLI runner used to publish (`cloudflare`, `cf`, `bunx`, `npx`, or `pnpm`).
+    /// Cloudflare account name the Worker was published to.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub runner: String,
+    pub account_name: String,
 }
 
 /// Strict offline CSP used by both live Canvases and exported standalone HTML snapshots.

@@ -87,6 +87,13 @@ export const PROVIDERS = Object.freeze({
     tokenAuth: "basic_form",
     extraAuthorize: [],
   },
+  cloudflare: {
+    envPrefix: "CLOUDFLARE",
+    authorizeUrl: "https://dash.cloudflare.com/oauth2/auth",
+    tokenUrl: "https://dash.cloudflare.com/oauth2/token",
+    tokenAuth: "basic_form",
+    extraAuthorize: [],
+  },
 });
 
 const encoder = new TextEncoder();

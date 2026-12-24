@@ -12,6 +12,15 @@ pub(super) enum ShareState {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) enum AccountsState {
+    #[default]
+    Idle,
+    Loading,
+    Loaded(Vec<CloudflareAccount>),
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ExportedSnapshot {
     pub(super) path: PathBuf,
@@ -136,18 +145,40 @@ pub(super) fn write_canvas_html(folder: &Path, preferred_name: &str, html: &str)
     Ok((place, file_name))
 }
 
-/// Publishes a standalone snapshot of a Canvas to Cloudflare Drop via `icebowd`
-/// (`cf deploy ./public --temporary-account`), invoking `on_done` on the UI thread when finished.
+/// Lists Cloudflare accounts accessible to the host's connected Cloudflare credential.
+pub(super) fn fetch_cloudflare_accounts(
+    host: Host,
+    on_done: impl FnOnce(Result<Vec<CloudflareAccount>, String>) + 'static,
+) {
+    let asker = host.asker();
+    spawn(async move {
+        let reply = off_thread(move || {
+            let raw = asker.ask(Call::CanvasShareAccounts {}, Duration::from_secs(20))?;
+            serde_json::from_value::<Vec<CloudflareAccount>>(raw)
+                .map_err(|why| tr_args_string("app.canvas_share.unexpected_response_from_host_why", &[("why", &why)]))
+        })
+        .await;
+        let outcome = match reply {
+            Some(result) => result,
+            None => Err(tr_string("app.canvas_share.could_not_load_cloudflare_accounts")),
+        };
+        on_done(outcome);
+    });
+}
+
+/// Publishes a standalone snapshot of a Canvas to the host's connected Cloudflare account via
+/// `icebowd`, invoking `on_done` on the UI thread when finished.
 pub(super) fn share_canvas(
     host: Host,
     scope: CanvasScope,
     producer: String,
     id: String,
     theme: Value,
+    account_id: Option<String>,
     on_done: impl FnOnce(Result<CanvasShareResult, String>) + 'static,
 ) {
     let asker = host.asker();
-    let call = Call::CanvasShare { session: scope.session_id().cloned(), producer, id, theme: Some(theme) };
+    let call = Call::CanvasShare { session: scope.session_id().cloned(), producer, id, theme: Some(theme), account_id };
     spawn(async move {
         let reply = off_thread(move || {
             let raw = asker.ask(call, Duration::from_secs(95))?;
@@ -214,7 +245,7 @@ pub(super) fn export_canvas_html(
     });
 }
 
-pub(super) type PublishRunner = Rc<dyn Fn(Box<dyn FnOnce(Result<CanvasShareResult, String>)>)>;
+pub(super) type PublishRunner = Rc<dyn Fn(Option<String>, Box<dyn FnOnce(Result<CanvasShareResult, String>)>)>;
 
 pub(super) struct ShareDrawerProps {
     pub(super) owner: Owner,
@@ -224,6 +255,11 @@ pub(super) struct ShareDrawerProps {
     pub(super) copied_url: Signal<bool>,
     pub(super) copied_flash: Duration,
     pub(super) is_plugin_canvas: bool,
+    pub(super) cloudflare_connected: Rc<dyn Fn() -> bool>,
+    pub(super) accounts: Signal<AccountsState>,
+    pub(super) selected_account: Signal<Option<String>>,
+    pub(super) reload_accounts: Rc<dyn Fn()>,
+    pub(super) connect_cloudflare: Option<Rc<dyn Fn()>>,
     pub(super) publish: PublishRunner,
     pub(super) on_published: Rc<dyn Fn(&CanvasShareResult)>,
     pub(super) export: Rc<dyn Fn(bool)>,
@@ -238,6 +274,11 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
         copied_url,
         copied_flash,
         is_plugin_canvas,
+        cloudflare_connected,
+        accounts,
+        selected_account,
+        reload_accounts,
+        connect_cloudflare,
         publish,
         on_published,
         export,
@@ -252,6 +293,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
         if matches!(untracked(|| state.try_get()), None | Some(ShareState::Publishing)) {
             return;
         }
+        let chosen_account = untracked(|| selected_account.try_get()).flatten();
         if !state.try_set(ShareState::Publishing) {
             return;
         }
@@ -259,20 +301,23 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
         let publish = Rc::clone(&publish);
         let on_published = Rc::clone(&on_published);
         owner.run(move || {
-            publish(Box::new(move |outcome| match outcome {
-                Ok(shared) => {
-                    on_published(&shared);
-                    let _ = state.try_set(ShareState::Published(shared));
-                    let _ = copied_url.try_set(true);
-                    spawn(async move {
-                        timer(copied_flash).await;
-                        let _ = copied_url.try_set(false);
-                    });
-                }
-                Err(why) => {
-                    let _ = state.try_set(ShareState::Failed(why));
-                }
-            }));
+            publish(
+                chosen_account,
+                Box::new(move |outcome| match outcome {
+                    Ok(shared) => {
+                        on_published(&shared);
+                        let _ = state.try_set(ShareState::Published(shared));
+                        let _ = copied_url.try_set(true);
+                        spawn(async move {
+                            timer(copied_flash).await;
+                            let _ = copied_url.try_set(false);
+                        });
+                    }
+                    Err(why) => {
+                        let _ = state.try_set(ShareState::Failed(why));
+                    }
+                }),
+            );
         });
     });
 
@@ -285,6 +330,9 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
         move || open.try_get().unwrap_or(false),
         move || {
             let publish_action = Rc::clone(&trigger_publish);
+            let cf_connected = Rc::clone(&cloudflare_connected);
+            let reload_cf_accounts = Rc::clone(&reload_accounts);
+            let connect_cf = connect_cloudflare.clone();
             let save_html_action = Rc::clone(&trigger_export);
             let open_drop_action = Rc::clone(&trigger_export);
             focus_scope(
@@ -297,6 +345,9 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                 })),
                 move || {
                     let publish_action = Rc::clone(&publish_action);
+                    let cf_connected = Rc::clone(&cf_connected);
+                    let reload_cf_accounts = Rc::clone(&reload_cf_accounts);
+                    let connect_cf = connect_cf.clone();
                     let save_html_press = Rc::clone(&save_html_action);
                     let save_html_nav = Rc::clone(&save_html_action);
                     let open_drop_press = Rc::clone(&open_drop_action);
@@ -357,37 +408,263 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                             let retry_nav = Rc::clone(&publish_action);
                             let republish_now = Rc::clone(&publish_action);
                             let republish_nav = Rc::clone(&publish_action);
+                            let reload_now = Rc::clone(&reload_cf_accounts);
+                            let reload_nav = Rc::clone(&reload_cf_accounts);
+                            let connected = cf_connected();
+                            let connect_idle = connect_cf.clone();
+                            let connect_failed = connect_cf.clone();
                             match state.try_get().unwrap_or(ShareState::Idle) {
-                                ShareState::Idle => view()
-                                    .gap_1()
-                                    .child(
-                                        view().flex_row().flex_wrap().items_center().gap_1p5().child(
-                                            icon_text_button(
-                                                Variant::Primary,
-                                                Size::Sm,
-                                                Icon::Globe,
-                                                tr("app.canvas_share.publish_temporary_link"),
+                                ShareState::Idle if connected => {
+                                    let acc_state = accounts.try_get().unwrap_or(AccountsState::Idle);
+                                    let chosen_id = selected_account.try_get().flatten();
+                                    match acc_state {
+                                        AccountsState::Loading => view()
+                                            .gap_1()
+                                            .child(
+                                                view().flex_row().flex_wrap().items_center().gap_1p5().child(
+                                                    icon_text_button(
+                                                        Variant::Primary,
+                                                        Size::Sm,
+                                                        Icon::Globe,
+                                                        tr("app.canvas_share.publish_to_cloudflare"),
+                                                    )
+                                                    .disabled(|| true),
+                                                ),
                                             )
-                                            .on_press(move || publish_now())
-                                            .nav_focus_in_trap(
-                                                1,
-                                                10,
-                                                true,
-                                                move || {
-                                                    publish_nav();
-                                                    true
-                                                },
+                                            .child(
+                                                label(Tr("app.canvas_share.loading_cloudflare_accounts"), Type::Micro)
+                                                    .text_color(|| theme().muted_foreground),
+                                            )
+                                            .into_element(),
+                                        AccountsState::Failed(why) => {
+                                            let connect_btn =
+                                                connect_idle.map(|open_cf| {
+                                                    let open_nav = Rc::clone(&open_cf);
+                                                    button(
+                                                        Variant::Soft,
+                                                        Size::Xs,
+                                                        Tr("app.canvas_share.connect_cloudflare"),
+                                                    )
+                                                    .on_press(move || open_cf())
+                                                    .nav_focus_in_trap(1, 20, false, move || {
+                                                        open_nav();
+                                                        true
+                                                    })
+                                                });
+                                            view()
+                                                .gap_1p5()
+                                                .p_2()
+                                                .rounded(|| corner(Corner::Small))
+                                                .border_1()
+                                                .border_color(|| theme().destructive.opacity(0.35))
+                                                .bg(|| theme().destructive.opacity(0.06))
+                                                .child(label(why, Type::Meta).text_color(|| theme().destructive))
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            button(Variant::Default, Size::Xs, Tr("common.try_again"))
+                                                                .on_press(move || reload_now())
+                                                                .nav_focus_in_trap(1, 10, true, move || {
+                                                                    reload_nav();
+                                                                    true
+                                                                }),
+                                                        )
+                                                        .child(connect_btn),
+                                                )
+                                                .into_element()
+                                        }
+                                        AccountsState::Loaded(list) if list.is_empty() => {
+                                            let connect_btn =
+                                                connect_idle.map(|open_cf| {
+                                                    let open_nav = Rc::clone(&open_cf);
+                                                    button(
+                                                        Variant::Primary,
+                                                        Size::Sm,
+                                                        Tr("app.canvas_share.connect_cloudflare"),
+                                                    )
+                                                    .on_press(move || open_cf())
+                                                    .nav_focus_in_trap(1, 10, true, move || {
+                                                        open_nav();
+                                                        true
+                                                    })
+                                                });
+                                            view()
+                                                .gap_1p5()
+                                                .child(
+                                                    label(Tr("app.canvas_share.no_cloudflare_accounts"), Type::Meta)
+                                                        .text_color(|| theme().muted_foreground),
+                                                )
+                                                .child(connect_btn)
+                                                .into_element()
+                                        }
+                                        AccountsState::Loaded(list) => {
+                                            let multi = list.len() > 1;
+                                            let chosen_name = chosen_id.as_deref().and_then(|id| {
+                                                list.iter().find(|a| a.id == id).map(|a| a.name.clone())
+                                            });
+                                            let can_publish = !multi || chosen_name.is_some();
+                                            let mut box_view = view().gap_1p5();
+                                            if multi {
+                                                let mut picker = view().flex_row().flex_wrap().items_center().gap_1();
+                                                for (idx, acc) in list.iter().enumerate() {
+                                                    let is_picked = chosen_id.as_deref() == Some(acc.id.as_str());
+                                                    let id_press = acc.id.clone();
+                                                    let id_nav = acc.id.clone();
+                                                    let btn = if is_picked {
+                                                        icon_text_button(
+                                                            Variant::Primary,
+                                                            Size::Xs,
+                                                            Icon::Check,
+                                                            SharedString::from(acc.name.clone()),
+                                                        )
+                                                    } else {
+                                                        button(
+                                                            Variant::Default,
+                                                            Size::Xs,
+                                                            SharedString::from(acc.name.clone()),
+                                                        )
+                                                    }
+                                                    .on_press(move || {
+                                                        let _ = selected_account.try_set(Some(id_press.clone()));
+                                                    })
+                                                    .nav_focus_in_trap(
+                                                        1,
+                                                        10 + idx as u16,
+                                                        idx == 0 && chosen_id.is_none(),
+                                                        move || {
+                                                            let _ = selected_account.try_set(Some(id_nav.clone()));
+                                                            true
+                                                        },
+                                                    );
+                                                    picker = picker.child(btn);
+                                                }
+                                                box_view = box_view.child(
+                                                    view()
+                                                        .gap_1()
+                                                        .child(
+                                                            label(
+                                                                Tr("app.canvas_share.choose_cloudflare_account"),
+                                                                Type::Micro,
+                                                            )
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(|| theme().muted_foreground),
+                                                        )
+                                                        .child(picker),
+                                                );
+                                            }
+                                            let note_text = match chosen_name
+                                                .or_else(|| (list.len() == 1).then(|| list[0].name.clone()))
+                                            {
+                                                Some(name) => tr_args_string(
+                                                    "app.canvas_share.publishes_to_account_permanent",
+                                                    &[("account", &name)],
+                                                ),
+                                                None => tr_string("app.canvas_share.select_account_to_publish"),
+                                            };
+                                            box_view
+                                                .child(
+                                                    view().flex_row().flex_wrap().items_center().gap_1p5().child(
+                                                        icon_text_button(
+                                                            Variant::Primary,
+                                                            Size::Sm,
+                                                            Icon::Globe,
+                                                            tr("app.canvas_share.publish_to_cloudflare"),
+                                                        )
+                                                        .disabled(move || !can_publish)
+                                                        .on_press(move || {
+                                                            if can_publish {
+                                                                publish_now();
+                                                            }
+                                                        })
+                                                        .nav_focus_in_trap(
+                                                            1,
+                                                            50,
+                                                            !multi || chosen_id.is_some(),
+                                                            move || {
+                                                                if can_publish {
+                                                                    publish_nav();
+                                                                }
+                                                                true
+                                                            },
+                                                        ),
+                                                    ),
+                                                )
+                                                .child(
+                                                    label(note_text, Type::Micro)
+                                                        .text_color(|| theme().muted_foreground),
+                                                )
+                                                .into_element()
+                                        }
+                                        AccountsState::Idle => view()
+                                            .gap_1()
+                                            .child(
+                                                view().flex_row().flex_wrap().items_center().gap_1p5().child(
+                                                    icon_text_button(
+                                                        Variant::Primary,
+                                                        Size::Sm,
+                                                        Icon::Globe,
+                                                        tr("app.canvas_share.publish_to_cloudflare"),
+                                                    )
+                                                    .on_press(move || publish_now())
+                                                    .nav_focus_in_trap(1, 10, true, move || {
+                                                        publish_nav();
+                                                        true
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                label(
+                                                    Tr("app.canvas_share.uses_connected_cloudflare_account"),
+                                                    Type::Micro,
+                                                )
+                                                .text_color(|| theme().muted_foreground),
+                                            )
+                                            .into_element(),
+                                    }
+                                }
+                                ShareState::Idle => {
+                                    let connect_press = connect_idle.clone();
+                                    let connect_nav = connect_idle.clone();
+                                    let can_connect = connect_idle.is_some();
+                                    view()
+                                        .gap_1()
+                                        .child(
+                                            view().flex_row().flex_wrap().items_center().gap_1p5().child(
+                                                icon_text_button(
+                                                    Variant::Primary,
+                                                    Size::Sm,
+                                                    Icon::Globe,
+                                                    tr("app.canvas_share.connect_cloudflare"),
+                                                )
+                                                .disabled(move || !can_connect)
+                                                .on_press(move || {
+                                                    if let Some(open_cf) = &connect_press {
+                                                        open_cf();
+                                                    }
+                                                })
+                                                .nav_focus_in_trap(
+                                                    1,
+                                                    10,
+                                                    true,
+                                                    move || {
+                                                        if let Some(open_cf) = &connect_nav {
+                                                            open_cf();
+                                                        }
+                                                        true
+                                                    },
+                                                ),
                                             ),
-                                        ),
-                                    )
-                                    .child(
-                                        label(
-                                            Tr("app.canvas_share.uses_cloudflare_drop_via_the_cf_cli_auto"),
-                                            Type::Micro,
                                         )
-                                        .text_color(|| theme().muted_foreground),
-                                    )
-                                    .into_element(),
+                                        .child(
+                                            label(Tr("app.canvas_share.connect_cloudflare_hint"), Type::Micro)
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                        .into_element()
+                                }
                                 ShareState::Publishing => view()
                                     .gap_1()
                                     .child(
@@ -415,40 +692,14 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                     let copy_live_nav = shared.url.clone();
                                     let open_live = shared.url.clone();
                                     let open_live_nav = shared.url.clone();
-                                    let claim = shared.claim_url.clone();
-                                    let meta = if shared.runner.is_empty() {
-                                        tr_string("app.canvas_share.live_for_60_minutes")
+                                    let meta = if shared.account_name.is_empty() {
+                                        tr_string("app.canvas_share.published_to_cloudflare_account")
                                     } else {
                                         tr_args_string(
-                                            "app.canvas_share.live_for_60_minutes_via_via",
-                                            &[("via", &shared.runner)],
+                                            "app.canvas_share.published_to_account_permanent",
+                                            &[("account", &shared.account_name)],
                                         )
                                     };
-                                    let claim_btn = claim.filter(|u| crate::ui::is_safe_http_url(u)).map(|claim_url| {
-                                        let claim_nav = claim_url.clone();
-                                        icon_text_button(
-                                            Variant::Soft,
-                                            Size::Xs,
-                                            Icon::External,
-                                            tr("app.canvas_share.claim_on_cloudflare"),
-                                        )
-                                        .on_press(move || {
-                                            if crate::ui::is_safe_http_url(&claim_url) {
-                                                drop(open_url(claim_url.clone()));
-                                            }
-                                        })
-                                        .nav_focus_in_trap(
-                                            1,
-                                            30,
-                                            false,
-                                            move || {
-                                                if crate::ui::is_safe_http_url(&claim_nav) {
-                                                    drop(open_url(claim_nav.clone()));
-                                                }
-                                                true
-                                            },
-                                        )
-                                    });
                                     view()
                                         .gap_1p5()
                                         .p_2()
@@ -519,7 +770,6 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                         true
                                                     }),
                                                 )
-                                                .child(claim_btn)
                                                 .child(
                                                     small_icon_button(Icon::Refresh, || {
                                                         tr("app.canvas_share.publish_again")
@@ -534,25 +784,42 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                         .child(label(meta, Type::Micro).text_color(|| theme().muted_foreground))
                                         .into_element()
                                 }
-                                ShareState::Failed(why) => view()
-                                    .gap_1p5()
-                                    .p_2()
-                                    .rounded(|| corner(Corner::Small))
-                                    .border_1()
-                                    .border_color(|| theme().destructive.opacity(0.35))
-                                    .bg(|| theme().destructive.opacity(0.06))
-                                    .child(label(why, Type::Meta).text_color(|| theme().destructive))
-                                    .child(
-                                        view().flex_row().items_center().gap_1p5().child(
-                                            button(Variant::Default, Size::Xs, Tr("common.try_again"))
-                                                .on_press(move || retry_now())
-                                                .nav_focus_in_trap(1, 10, true, move || {
-                                                    retry_nav();
-                                                    true
-                                                }),
-                                        ),
-                                    )
-                                    .into_element(),
+                                ShareState::Failed(why) => {
+                                    let reconnect_btn = connect_failed.map(|open_cf| {
+                                        let open_nav = Rc::clone(&open_cf);
+                                        button(Variant::Soft, Size::Xs, Tr("app.canvas_share.connect_cloudflare"))
+                                            .on_press(move || open_cf())
+                                            .nav_focus_in_trap(1, 20, false, move || {
+                                                open_nav();
+                                                true
+                                            })
+                                    });
+                                    view()
+                                        .gap_1p5()
+                                        .p_2()
+                                        .rounded(|| corner(Corner::Small))
+                                        .border_1()
+                                        .border_color(|| theme().destructive.opacity(0.35))
+                                        .bg(|| theme().destructive.opacity(0.06))
+                                        .child(label(why, Type::Meta).text_color(|| theme().destructive))
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    button(Variant::Default, Size::Xs, Tr("common.try_again"))
+                                                        .on_press(move || retry_now())
+                                                        .nav_focus_in_trap(1, 10, true, move || {
+                                                            retry_nav();
+                                                            true
+                                                        }),
+                                                )
+                                                .child(reconnect_btn),
+                                        )
+                                        .into_element()
+                                }
                             }
                         }))
                         .child(view().h(px(1.0)).w_full().bg(|| theme().border))

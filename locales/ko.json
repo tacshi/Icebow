@@ -15,29 +15,35 @@
       "there_was_nothing_in_it_to_send": "보낼 내용이 없습니다."
     },
     "canvas_share": {
-      "claim_on_cloudflare": "Cloudflare에서 소유권 가져오기",
+      "choose_cloudflare_account": "Cloudflare 계정 선택",
       "close_share_panel": "공유 패널 닫기",
+      "connect_cloudflare": "Cloudflare 연결",
+      "connect_cloudflare_hint": "Cloudflare 계정을 연결하면 CLI 없이 바로 공개 링크를 게시할 수 있습니다.",
       "copy_link": "링크 복사",
+      "could_not_load_cloudflare_accounts": "Cloudflare 계정을 불러오지 못했습니다.",
       "could_not_save_canvas_html": "Canvas HTML을 저장하지 못했습니다.",
       "could_not_save_canvas_html_why": "Canvas HTML을 저장하지 못했습니다: %{why}",
       "export_open_cloudflare_drop": "내보내고 Cloudflare Drop 열기",
       "export_standalone_html": "독립 실행형 HTML 내보내기",
-      "live_for_60_minutes": "약 60분간 유효",
-      "live_for_60_minutes_via_via": "약 60분간 유효 · %{via} 사용",
-      "no_cli_needed": "Cloudflare CLI나 Node.js 없이, 내보낸 HTML 파일을 cloudflare.com/drop에 끌어다 놓으세요.",
-      "no_cloudflare_cli_or_node_js_needed_drag": "Cloudflare CLI나 Node.js 없이, 내보낸 HTML 파일을 cloudflare.com/drop에 끌어다 놓으세요",
+      "loading_cloudflare_accounts": "Cloudflare 계정 불러오는 중…",
+      "no_cli_needed": "계정이나 CLI 없이 내보낸 HTML 파일을 cloudflare.com/drop에 끌어다 놓으세요.",
+      "no_cloudflare_accounts": "이 연결로 접근할 수 있는 Cloudflare 계정이 없습니다.",
       "plugin_canvas_live_host_actions_are_disa": "플러그인 Canvas: 공유 스냅샷에서는 실시간 호스트 작업이 비활성화됩니다.",
       "publish_again": "다시 게시",
-      "publish_temporary_link": "임시 링크 게시",
-      "publishes_a_standalone_snapshot_public_t": "독립 실행형 스냅샷을 게시합니다. 60분 동안 링크가 있는 누구나 볼 수 있습니다.",
+      "publish_to_cloudflare": "Cloudflare에 게시",
+      "published_to_account_permanent": "Cloudflare에서 삭제할 때까지 %{account}에 게시됩니다",
+      "published_to_cloudflare_account": "Cloudflare에서 삭제할 때까지 계정에 게시됩니다",
+      "publishes_a_standalone_snapshot_public_t": "Canvas 상태를 포함한 영구 공개 스냅샷을 게시합니다. Cloudflare에서 Worker를 삭제할 때까지 유지됩니다.",
+      "publishes_to_account_permanent": "%{account}에 게시합니다. Cloudflare에서 Worker를 삭제할 때까지 유지됩니다.",
       "publishing": "게시 중…",
       "publishing_the_canvas_did_not_complete": "Canvas 게시가 완료되지 않았습니다.",
       "saved_file_name_drag_it_onto_cloudflare": "%{file_name} 저장됨 — Cloudflare Drop에 끌어다 놓으세요.",
       "saved_file_name_to_folder": "%{file_name}을(를) %{folder}에 저장했습니다.",
       "saved_name": "%{name} 저장됨",
+      "select_account_to_publish": "게시할 Cloudflare 계정을 선택하세요.",
       "unexpected_response_from_host_why": "호스트의 예기치 않은 응답: %{why}",
-      "uploading_standalone_snapshot_first_publ": "스냅샷 업로드 중. 첫 게시 때는 cf CLI를 내려받을 수 있습니다.",
-      "uses_cloudflare_drop_via_the_cf_cli_auto": "cf CLI를 통해 Cloudflare Drop을 사용합니다(설치되어 있지 않으면 bunx/npx로 자동 실행)."
+      "uploading_standalone_snapshot_first_publ": "독립 실행형 스냅샷을 Cloudflare Workers에 업로드하는 중…",
+      "uses_connected_cloudflare_account": "연결된 Cloudflare 계정에 게시합니다. Cloudflare에서 Worker를 삭제할 때까지 유지됩니다."
     },
     "composer_places": {
       "a_new_branch_from_name": "%{name}에서 새 브랜치",
@@ -1072,7 +1078,7 @@
       "hide_name": "%{name} 숨기기",
       "open_in_browser": "브라우저에서 열기",
       "open_in_side_panel": "측면 패널에서 열기",
-      "published_temporary_link_copied_to_clipb": "임시 링크를 게시했습니다(클립보드에 복사됨).",
+      "published_temporary_link_copied_to_clipb": "링크를 게시했습니다(클립보드에 복사됨).",
       "reload_canvas": "Canvas 새로 고침",
       "reload_card": "카드 새로 고침",
       "return_inline": "대화 안으로 되돌리기",
@@ -3228,6 +3234,7 @@
       "intro": "계정을 한 번만 연결하면 페어링된 모든 컴퓨터에서 동기화가 유지됩니다.",
       "key_hint": {
         "atlassian": "Create API token을 클릭해 email:token 형식으로 붙여넣으세요(또는 Data Center 개인 액세스 토큰만 그대로 붙여넣으세요). 그런 다음 설정 → 플러그인 → Atlassian에서 Atlassian 사이트 URL을 설정하세요.",
+        "cloudflare": "Create Token을 클릭하고 \"Edit Cloudflare Workers\" 템플릿(Account Settings: Read 및 Workers Scripts: Edit)을 선택한 뒤 아래에 붙여 넣으세요. 특정 계정을 지정하려면 account_id:token 형식으로 붙여 넣을 수 있습니다.",
         "discord": "앱 생성 → Bot → Reset Token으로 이동해 Message Content Intent를 활성화하세요. OAuth2 → URL Generator에서 봇을 서버에 초대한 뒤 아래에 봇 토큰을 붙여넣으세요.",
         "figma": "Security 탭을 열고 Generate new token을 클릭해 file_content:read, file_comments:read, file_comments:write 권한을 활성화한 뒤 아래에 붙여넣으세요.",
         "linear": "Account → Security & Access → Personal API keys를 열고 Icebow라는 이름으로 키를 만든 뒤 아래에 붙여넣으세요.",
@@ -3235,6 +3242,7 @@
         "slack": "앱을 만들거나 열고 OAuth & Permissions로 이동하세요. 봇 범위 channels:read, channels:history, groups:read, chat:write(또는 검색용 사용자 범위 search:read)를 추가하고 Install to Workspace를 클릭한 뒤, xoxb- 또는 xoxp- 토큰을 붙여넣고 봇을 채널에 초대하세요."
       },
       "key_label": {
+        "cloudflare": "API 토큰",
         "default": "개인 API 키",
         "discord": "봇 토큰",
         "notion": "내부 통합 시크릿",
@@ -3242,6 +3250,7 @@
       },
       "key_placeholder": {
         "access_token": "액세스 토큰 붙여넣기",
+        "cloudflare": "API 토큰 붙여넣기 (또는 account_id:token)",
         "default": "API 키 붙여넣기",
         "discord": "봇 토큰 붙여넣기"
       },
@@ -3280,6 +3289,8 @@
         "title": "%{name} 로그인 완료"
       },
       "perm": {
+        "cloudflare_accounts": "Cloudflare 계정 보기",
+        "cloudflare_workers": "Cloudflare Workers 게시 및 업데이트",
         "confluence_read": "Confluence 페이지 읽기",
         "count_many": "권한 %{count}개",
         "count_one": "권한 1개",
@@ -3292,6 +3303,7 @@
         "read_email": "이메일 읽기",
         "send_email": "사용자 명의로 이메일 발송",
         "short": {
+          "accounts": "계정",
           "calendar": "캘린더",
           "channels": "채널",
           "confluence": "Confluence",
@@ -3305,6 +3317,7 @@
           "search": "검색",
           "send_email": "이메일 발송",
           "send_messages": "메시지 전송",
+          "workers": "Workers",
           "write": "쓰기"
         },
         "slack_channels": "공개 채널 보기",
@@ -3328,6 +3341,7 @@
       "service": {
         "atlassian_sub": "Jira 및 Confluence",
         "bitbucket_sub": "풀 리퀘스트 및 저장소",
+        "cloudflare_sub": "Workers 및 공유 Canvas",
         "codeberg_sub": "풀 리퀘스트 및 이슈",
         "discord_sub": "서버 및 채널",
         "figma_sub": "디자인 및 댓글",

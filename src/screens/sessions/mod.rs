@@ -1268,6 +1268,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
     let opener = settings::Opener::new(open);
+    provide_context(opener);
     let gh = github::Open::new(desk, opener);
     let rex_open = rex::Open::new();
     let kb = desk.keybindings();
