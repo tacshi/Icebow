@@ -4,7 +4,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
   cat <<'HELP'
-Builds Icebow for this Mac, with a Mac's icon (src/presence/app_icon/midnight.png, on Apple's grid like the
+Builds Icebow for this Mac, with a Mac's icon (src/presence/app_icon/glacier.png, on Apple's grid like the
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
   scripts/build-macos.sh debug     build/Icebow-<arch>-debug.app, fast unoptimized dev build
@@ -232,14 +232,14 @@ if [[ "$MODE" == debug ]]; then
     cp -cR "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@icebow/" 2>/dev/null ||
       cp -R "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@icebow/"
   fi
-  ICON_PNG="$ROOT/src/presence/app_icon/midnight.png"
+  ICON_PNG="$ROOT/src/presence/app_icon/glacier.png"
   if [[ -f "$ICON_PNG" ]]; then
     ICON_CACHE="$OUT/macos-icon.icns"
     write_macos_icon "$ICON_PNG" "$ICON_CACHE"
     fast_copy "$ICON_CACHE" "$APP/Contents/Resources/AppIcon.icns"
   fi
 else
-  nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/midnight.png"
+  nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/glacier.png"
   [[ -d "$APP" ]] || die "nsh package made no $APP"
   echo "Building its host, icebowd"
   quiet cargo build --release -p icebowd --manifest-path "$ROOT/Cargo.toml"

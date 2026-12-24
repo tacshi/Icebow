@@ -1,206 +1,204 @@
-import math
-import os
-import subprocess
+"""Draws every picture of Icebow's icon: an agent under its icebow, at its bench.
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "src", "presence", "app_icon")
-IOS = os.path.join(ROOT, "packaging", "ios", "icons")
+    pip install numpy scipy pillow
+    python docs/brand/icons.py            # all four colourways, about ten minutes
+    python docs/brand/icons.py frost      # only the ones named
+"""
 
+import multiprocessing
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+import glass as g
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "src" / "presence" / "app_icon"
+IOS = ROOT / "packaging" / "ios" / "icons"
+
+DEFAULT = "glacier"
 IOS_SIZES = {"60x60@2x": 120, "60x60@3x": 180, "76x76@2x~ipad": 152, "83.5x83.5@2x~ipad": 167}
 
-# Exact Polar geometry in 1024x1024 coordinates:
-# Shared inner arch circle, offset left/right outer arcs, exact 45-deg tangential bevel cut,
-# and symmetric +/-21-deg architectural base terminals.
-CYAN_PATH = (
-    "M 578.33,356.49 A 338.12,338.12 0 0,1 846.83,735.12 "
-    "L 711.78,683.76 A 201.16,201.16 0 0,0 369.76,565.06 Z"
-)
-SHADOW_PATH = "M 677.45,257.36 L 712.26,292.17 L 324.56,679.86 L 289.76,645.06 Z"
-BEVEL_PATH = (
-    "M 637.45,297.36 L 637.45,316.28 L 430.22,523.52 "
-    "A 201.16,201.16 0 0,0 369.76,565.06 Z"
-)
-WHITE_PATH = (
-    "M 175.02,735.12 A 383.06,383.06 0 0,1 637.45,297.36 "
-    "L 369.76,565.06 A 201.16,201.16 0 0,0 312.22,683.76 Z"
-)
+# The scene, shared with src/presence/app_icon.rs and packaging/ios/widgets/IcebowMark.swift.
+CENTRE_X, CENTRE_Y = 512, 620
+BOW, BODY = 400, 284
+BENCH, BENCH_LIP = 724, 34
+EYES, EYE_Y, EYE_W, EYE_H = (472, 602), 554, 34, 59
+HANDS, HAND_Y, HAND_W, HAND_H = (316, 708), 746, 68, 55
 
+SPECTRUM = [(0, "#2FB4FF"), (0.2, "#5CE4FF"), (0.42, "#A2FAE0"), (0.6, "#FFF5BC"), (0.78, "#FFB98C"), (1, "#FF66AA")]
+ICE = ["#FFFFFF", "#EEF4FF", "#9DC0FF"]
+
+# sky: scattered points of a mesh gradient; aura: the glow round the bow, and how strong it is;
+# body, bench: top to bottom; density: how much of its own colour the bench has.
 ICONS = {
+    "glacier": {
+        "sky": ["#2413A8", "#4417C4", "#8A45FF", "#0F4CF2", "#2A35EA", "#08A8FF", "#1FB6FF", "#C46DFF"],
+        "aura": ("#5FA8FF", 0.36),
+        "bow": SPECTRUM,
+        "body": ICE,
+        "bench": ["#C9EEFF", "#6CD3FF", "#1FA2FF"],
+        "lip": ("#FFFFFF", "#D6F3FF"),
+        "density": 0.62,
+        "shade": "#14087A",
+        "eye": ("#1B0E57", "#4A2FB8"),
+    },
     "midnight": {
-        "bg0": "#0E2444",
-        "bg1": "#081730",
-        "bg2": "#050E1E",
-        "glow": "#22579A",
-        "glow_op": "0.24",
-        "wl0": "#FFFFFF",
-        "wl1": "#EEF5FB",
-        "wr0": "#67DBFF",
-        "wr1": "#36B8EB",
-        "shadow": "#10679E",
-        "shadow_op": "0.34",
-        "bev0": "#6EE2FF",
-        "bev1": "#F7C59E",
-        "bev2": "#BEEBFF",
-        "rim": "rgba(255,255,255,0.12)",
+        "sky": ["#060B22", "#0B1033", "#1C2A6E", "#0A2350", "#0F1F57", "#0C4C86", "#14508F", "#3B3596"],
+        "aura": ("#2F74D8", 0.42),
+        "bow": SPECTRUM,
+        "body": ICE,
+        "bench": ["#5F9BD8", "#245C9E", "#0F2F66"],
+        "lip": ("#E8F7FF", "#8FC8F5"),
+        "density": 0.66,
+        "shade": "#02051A",
+        "eye": ("#0A1033", "#27408F"),
     },
     "frost": {
-        "bg0": "#F8FBFF",
-        "bg1": "#EEF4FA",
-        "bg2": "#E3ECF6",
-        "glow": "#B8DCFA",
-        "glow_op": "0.32",
-        "wl0": "#122B4F",
-        "wl1": "#0A1B35",
-        "wr0": "#3BC3F3",
-        "wr1": "#1C97D8",
-        "shadow": "#094270",
-        "shadow_op": "0.28",
-        "bev0": "#7CE4FF",
-        "bev1": "#F6B483",
-        "bev2": "#6AD3F8",
-        "rim": "rgba(15,28,52,0.10)",
-    },
-    "glacier": {
-        "bg0": "#1876C9",
-        "bg1": "#0E5296",
-        "bg2": "#09376B",
-        "glow": "#64D2FF",
-        "glow_op": "0.24",
-        "wl0": "#FFFFFF",
-        "wl1": "#EDF7FF",
-        "wr0": "#8CE8FF",
-        "wr1": "#4CC7F4",
-        "shadow": "#0B588C",
-        "shadow_op": "0.32",
-        "bev0": "#B2F2FF",
-        "bev1": "#FFD0A8",
-        "bev2": "#A8ECFF",
-        "rim": "rgba(255,255,255,0.16)",
+        "sky": ["#DDEBFF", "#E8E2FF", "#E3D6FF", "#C3E0FF", "#D4E6FF", "#AEE4FF", "#BFE8FF", "#F0D3FF"],
+        "aura": ("#FFFFFF", 0.55),
+        "bow": SPECTRUM,
+        "body": ["#FFFFFF", "#F6FAFF", "#C3D9FF"],
+        "bench": ["#FFFFFF", "#E3F4FF", "#A9DDFF"],
+        "lip": ("#FFFFFF", "#F2FAFF"),
+        "density": 0.62,
+        "shade": "#5B7FD0",
+        "eye": ("#1B1E57", "#3F55C4"),
     },
     "obsidian": {
-        "bg0": "#191C24",
-        "bg1": "#11131A",
-        "bg2": "#0B0C11",
-        "glow": "#3C465E",
-        "glow_op": "0.20",
-        "wl0": "#FFFFFF",
-        "wl1": "#E8EDF5",
-        "wr0": "#9AA8BE",
-        "wr1": "#738299",
-        "shadow": "#242B38",
-        "shadow_op": "0.42",
-        "bev0": "#D2E2FA",
-        "bev1": "#F0CBAE",
-        "bev2": "#BCCCE2",
-        "rim": "rgba(255,255,255,0.12)",
+        "sky": ["#17181D", "#1D1E25", "#33353F", "#22242B", "#26282F", "#3A3D47", "#3C3F49", "#4A4C57"],
+        "aura": ("#7C8496", 0.34),
+        "bow": [(0, "#5E6675"), (0.35, "#A7AFBD"), (0.65, "#E9ECF2"), (1, "#AEB5C2")],
+        "body": ["#FFFFFF", "#EDEFF4", "#A9B0BE"],
+        "bench": ["#8A909D", "#565B67", "#2C2F37"],
+        "lip": ("#FFFFFF", "#C3C8D2"),
+        "density": 0.66,
+        "shade": "#050507",
+        "eye": ("#0E0F13", "#3A3D47"),
     },
 }
 
+SKY_POINTS = [
+    (60, 0, 1.1),
+    (960, 0, 1),
+    (1010, 420, 0.9),
+    (20, 470, 1),
+    (512, 330, 0.9),
+    (80, 1000, 1),
+    (512, 900, 0.8),
+    (1000, 980, 1),
+]
+
 MAC_INSET = 100
-WINDOWS_INSET = 0
-
 # macOS draws its own apps' tiles with corners that ease out of the straight edges, each a
-# quarter superellipse a third of the tile wide. These two numbers, and the shadow, were
-# measured from the icons the Dock shows beside Icebow's, so its tile reads as one of them.
-MAC_CORNER = 1 / 3
-MAC_CORNER_POWER = 2.7
-MAC_SHADOW = '<feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#000" flood-opacity="0.24"/>'
+# quarter superellipse a third of the tile wide. These two numbers were measured from the icons
+# the Dock shows beside Icebow's, so its tile reads as one of them.
+MAC_CORNER, MAC_CORNER_POWER = 1 / 3, 2.7
+WINDOWS_CORNER, WINDOWS_CORNER_POWER = 0.27, 2.4
 
 
-def polar_defs(c):
-    return (
-        f'<linearGradient id="bg" x1="0.2" y1="0" x2="0.6" y2="1">'
-        f'<stop offset="0" stop-color="{c["bg0"]}"/>'
-        f'<stop offset="0.52" stop-color="{c["bg1"]}"/>'
-        f'<stop offset="1" stop-color="{c["bg2"]}"/></linearGradient>'
-        f'<radialGradient id="glow" cx="0.5" cy="0.34" r="0.62">'
-        f'<stop offset="0" stop-color="{c["glow"]}" stop-opacity="{c["glow_op"]}"/>'
-        f'<stop offset="1" stop-color="{c["glow"]}" stop-opacity="0"/></radialGradient>'
-        f'<linearGradient id="wingL" x1="0.15" y1="0.1" x2="0.85" y2="0.95">'
-        f'<stop offset="0" stop-color="{c["wl0"]}"/>'
-        f'<stop offset="1" stop-color="{c["wl1"]}"/></linearGradient>'
-        f'<linearGradient id="wingR" x1="0.25" y1="0.1" x2="0.85" y2="0.95">'
-        f'<stop offset="0" stop-color="{c["wr0"]}"/>'
-        f'<stop offset="1" stop-color="{c["wr1"]}"/></linearGradient>'
-        f'<linearGradient id="bevel" x1="637.5" y1="297.4" x2="430.2" y2="523.5" gradientUnits="userSpaceOnUse">'
-        f'<stop offset="0" stop-color="{c["bev0"]}"/>'
-        f'<stop offset="0.22" stop-color="{c["bev0"]}"/>'
-        f'<stop offset="0.58" stop-color="{c["bev1"]}"/>'
-        f'<stop offset="0.92" stop-color="{c["bev2"]}"/>'
-        f'<stop offset="1" stop-color="{c["bev2"]}"/></linearGradient>'
-        f'<clipPath id="clipR"><path d="{CYAN_PATH}"/></clipPath>'
-    )
+def down(colours):
+    return list(zip((0, 0.5, 1), colours))
 
 
-def polar_scene(c):
-    return (
-        '<rect width="1024" height="1024" fill="url(#bg)"/>'
-        '<rect width="1024" height="1024" fill="url(#glow)"/>'
-        f'<path d="{CYAN_PATH}" fill="url(#wingR)"/>'
-        f'<path d="{SHADOW_PATH}" fill="{c["shadow"]}" opacity="{c["shadow_op"]}" clip-path="url(#clipR)"/>'
-        f'<path d="{BEVEL_PATH}" fill="url(#bevel)"/>'
-        f'<path d="{WHITE_PATH}" fill="url(#wingL)"/>'
-    )
+def sky(grid, c):
+    img = g.blur(grid, g.mesh(grid, [(*point, code) for point, code in zip(SKY_POINTS, c["sky"])]), 50)
+    code, strength = c["aura"]
+    beyond = np.maximum(np.hypot(grid.x - CENTRE_X, grid.y - CENTRE_Y) - BOW, 0)
+    glow = np.exp(-((beyond / 80) ** 1.2)) * strength
+    return 1 - (1 - np.clip(img, 0, 1)) * (1 - glow[..., None] * g.colour(code))
 
 
-def full_bleed(c):
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
-        f"<defs>{polar_defs(c)}</defs>{polar_scene(c)}</svg>"
-    )
+def agent(grid, img, c):
+    """The icebow, and the agent of ice under it."""
+    bow = g.dome(grid, CENTRE_X, CENTRE_Y, BOW)
+    spectrum = g.ramp((bow + BOW - BODY) / (BOW - BODY), c["bow"])
+    img = g.shadow(grid, img, bow, 14, 44, c["shade"], 0.42)
+    img = g.glass(grid, img, bow, spectrum, 0.95, edge=44)
+
+    body = g.dome(grid, CENTRE_X, CENTRE_Y, BODY)
+    fall = (grid.y - CENTRE_Y + BODY) / (BODY * 1.42) + (grid.x - CENTRE_X) / BODY * 0.10
+    img = g.shadow(grid, img, body, 2, 20, c["shade"], 0.42)
+    img = g.glass(grid, img, body, g.ramp(np.clip(fall, 0, 1), down(c["body"])), 0.98, edge=90)
+
+    ink = g.ramp((grid.y - EYE_Y + EYE_H) / (2 * EYE_H), list(zip((0, 1), c["eye"])))
+    for x in EYES:
+        eye = g.ellipse(grid, x, EYE_Y, EYE_W, EYE_H, 3)
+        img = g.paint(grid, img, eye - 4, g.WHITE, 0.5)
+        img = g.paint(grid, img, eye, ink)
+    return img
 
 
-def mac_tile_path(inset, side, steps=64):
-    body = side - 2 * inset
-    reach = body * MAC_CORNER
-    near, far = inset + reach, inset + body - reach
-    points = []
-    for cx, cy, sx, sy in [(far, near, 1, -1), (far, far, 1, 1), (near, far, -1, 1), (near, near, -1, -1)]:
-        quarter = [(i / steps) * math.pi / 2 for i in range(steps + 1)]
-        if sx != sy:
-            quarter.reverse()
-        for t in quarter:
-            x = reach * math.cos(t) ** (2 / MAC_CORNER_POWER)
-            y = reach * math.sin(t) ** (2 / MAC_CORNER_POWER)
-            points.append(f"{cx + sx * x:.2f} {cy + sy * y:.2f}")
-    return f'M {" L ".join(points)} Z'
+def bench(grid, img, c):
+    """The bench across the tile: a lit top, and a clear front the bow shows through."""
+    front = g.box(grid, CENTRE_X, BENCH + 400, 800, 400, 10)
+    behind = g.vivid(g.blur(grid, img, 12), 1.45)
+    img = g.mix(g.shadow(grid, img, front, -16, 26, c["shade"], 0.50), behind, g.coverage(grid, front))
+    tint = g.ramp((grid.y - BENCH) / (g.SIDE - BENCH) + (grid.x - CENTRE_X) / g.SIDE * 0.1, down(c["bench"]))
+    img = g.glass(grid, img, front, tint, c["density"], frost=22, bend=0, edge=50, rim=0.8, lift=0.05, shade=0)
+
+    below = grid.y - BENCH - BENCH_LIP
+    img = g.mix(img, g.colour(c["shade"]), np.exp(-np.maximum(below, 0) / 26) * (below > 0) * 0.34)
+    lit, dim = c["lip"]
+    top = g.ramp((grid.x - 60) / 904, [(0, dim), (0.42, lit), (1, dim)])
+    img = g.paint(grid, img, g.box(grid, CENTRE_X, BENCH + BENCH_LIP / 2, 800, BENCH_LIP / 2, 6), top, 0.90)
+    return g.paint(grid, img, g.box(grid, CENTRE_X, BENCH + 2.5, 800, 2.5, 2), g.WHITE, 0.9)
 
 
-def desktop(c, inset):
-    side = 1024
-    body = side - 2 * inset
-    scale = body / 1024.0
+def hands(grid, img, c):
+    ice = g.ramp(np.clip((grid.y - HAND_Y + HAND_H) / (2 * HAND_H), 0, 1), list(zip((0, 0.55, 1), c["body"])))
+    for x in HANDS:
+        hand = g.ellipse(grid, x, HAND_Y, HAND_W, HAND_H, 7 if x > CENTRE_X else -7)
+        img = g.shadow(grid, img, hand, 20, 17, c["shade"], 0.55)
+        img = g.glass(grid, img, hand, ice, 0.98, edge=48, rim_width=5)
+    return img
+
+
+def tile(grid, scene, inset, corner, power):
+    """The scene cut to a system's tile, its edge catching light; inset, it casts a shadow too."""
+    body = g.SIDE - 2 * inset
+    edge = round(inset * grid.scale)
+    small = scene.resize((grid.px - 2 * edge,) * 2, Image.LANCZOS)
+    canvas = np.zeros((grid.px, grid.px, 3), np.float32)
+    canvas[edge : grid.px - edge, edge : grid.px - edge] = g.to_linear(np.asarray(small, np.float32) / 255)
+
+    d = g.squircle(grid, body / 2, body * corner, power)
+    _, ny = g.normals(grid, d, 2)
+    s = body / g.SIDE
+    line = np.exp(-(((d + 2.6 * s) / (2.6 * s)) ** 2)) + np.exp(np.minimum(d, 0) / (11 * s)) * 0.32
+    strength = 0.30 + 0.55 * np.clip(-ny, 0, 1) ** 1.5 + 0.40 * np.clip(ny, 0, 1) ** 2
+    rgb = g.to_srgb(g.mix(canvas, g.WHITE, np.clip(line * strength, 0, 1)))
+    alpha = g.coverage(grid, d)
     if inset:
-        tile_d = mac_tile_path(inset, side)
-        defs = (
-            f'<defs>{polar_defs(c)}'
-            f'<filter id="s" x="-20%" y="-20%" width="140%" height="140%">{MAC_SHADOW}</filter>'
-            f'<clipPath id="tile"><path d="{tile_d}"/></clipPath></defs>'
-        )
-        shadow = f'<path d="{tile_d}" fill="{c["bg1"]}" filter="url(#s)"/>'
-        rim = f'<path d="{tile_d}" fill="none" stroke="{c["rim"]}" stroke-width="2"/>'
+        cast = np.roll(g.blur(grid, alpha, 17), round(11 * grid.scale), 0) * 0.30
+        whole = alpha + cast * (1 - alpha)
+        rgb, alpha = rgb * (alpha / np.maximum(whole, 1e-6))[..., None], whole
+    return Image.fromarray((np.dstack([np.clip(rgb, 0, 1), alpha]) * 255 + 0.5).astype(np.uint8))
+
+
+def save(img, path, px=g.SIDE):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.resize((px, px), Image.LANCZOS).save(path, optimize=True)
+
+
+def draw(name):
+    c = ICONS[name]
+    grid = g.Grid(2 * g.SIDE)
+    scene = g.picture(hands(grid, bench(grid, agent(grid, sky(grid, c), c), c), c))
+    save(tile(grid, scene, MAC_INSET, MAC_CORNER, MAC_CORNER_POWER), OUT / f"{name}.png")
+    if name == DEFAULT:
+        save(tile(grid, scene, 0, WINDOWS_CORNER, WINDOWS_CORNER_POWER), OUT / f"{name}-windows.png")
+        save(scene, OUT / f"{name}-square.png")
     else:
-        r = f"{side * 0.2237:.1f}"
-        defs = f'<defs>{polar_defs(c)}<clipPath id="tile"><rect width="{side}" height="{side}" rx="{r}"/></clipPath></defs>'
-        shadow = ""
-        rim = ""
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">{defs}{shadow}'
-        f'<g clip-path="url(#tile)"><g transform="translate({inset} {inset}) scale({scale:.6f})">'
-        f'{polar_scene(c)}</g></g>{rim}</svg>'
-    )
-
-
-def render(svg, out, px=1024):
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    subprocess.run(["rsvg-convert", "-w", str(px), "-h", str(px), "-o", out], input=svg.encode(), check=True)
+        for size, px in IOS_SIZES.items():
+            save(scene, IOS / f"{name}{size}.png", px)
+    return name
 
 
 if __name__ == "__main__":
-    for name, colours in ICONS.items():
-        render(desktop(colours, MAC_INSET), os.path.join(OUT, f"{name}.png"))
-        if name != "midnight":
-            for size, px in IOS_SIZES.items():
-                render(full_bleed(colours), os.path.join(IOS, f"{name}{size}.png"), px)
-    render(desktop(ICONS["midnight"], WINDOWS_INSET), os.path.join(OUT, "midnight-windows.png"))
-    render(full_bleed(ICONS["midnight"]), os.path.join(OUT, "midnight-square.png"))
+    # Each in a process of its own: one at this size takes gigabytes, given back when it ends.
+    with multiprocessing.get_context("spawn").Pool(1, maxtasksperchild=1) as pool:
+        for done in pool.imap(draw, sys.argv[1:] or list(ICONS)):
+            print(done, flush=True)

@@ -1,4 +1,4 @@
-//! macOS menu bar icon (`NSStatusBar` + `NSMenu`) rendering the Polar mark.
+//! macOS menu bar icon (`NSStatusBar` + `NSMenu`) rendering the Icebow mark.
 
 use std::cell::RefCell;
 
@@ -19,6 +19,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSInteger, NSString};
 
 use super::{TrayAction, TrayState, TrayTone, emit};
+use crate::presence::app_icon::{Contour, glyph};
 
 struct TargetIvars {
     actions: RefCell<Vec<TrayAction>>,
@@ -73,11 +74,12 @@ thread_local! {
     static CONTROLLER: RefCell<Option<Controller>> = const { RefCell::new(None) };
 }
 
-fn polygon_path(points: &[(f64, f64)]) -> Retained<NSBezierPath> {
+fn polygon_path(contours: &[Contour]) -> Retained<NSBezierPath> {
     let path = NSBezierPath::bezierPath();
-    if let Some(&(x0, y0)) = points.first() {
+    for contour in contours {
+        let Some((&(x0, y0), rest)) = contour.split_first() else { continue };
         path.moveToPoint(CGPoint::new(x0, y0));
-        for &(x, y) in &points[1..] {
+        for &(x, y) in rest {
             path.lineToPoint(CGPoint::new(x, y));
         }
         path.closePath();
@@ -88,34 +90,33 @@ fn polygon_path(points: &[(f64, f64)]) -> Retained<NSBezierPath> {
 fn mark_image(tone: TrayTone) -> Retained<NSImage> {
     let size = CGSize::new(18.0, 18.0);
     let block = RcBlock::new(move |_rect: CGRect| -> Bool {
-        // Polar two-wing mark scaled for 18x18pt menu bar clarity.
-        let (left_pts, right_pts) = crate::presence::app_icon::macos_tray_wings();
-        let left = polygon_path(&left_pts);
-        let right = polygon_path(&right_pts);
+        let glyph = glyph(18.0);
+        let bow = polygon_path(&glyph.bow);
+        let agent = polygon_path(&glyph.agent);
         match tone {
             TrayTone::Idle => {
                 NSColor::blackColor().setFill();
-                left.fill();
-                right.fill();
+                agent.fill();
+                bow.fill();
             }
             TrayTone::Offline => {
                 NSColor::blackColor().colorWithAlphaComponent(0.38).setFill();
-                left.fill();
-                right.fill();
+                agent.fill();
+                bow.fill();
             }
             TrayTone::Running => {
                 NSColor::labelColor().setFill();
-                left.fill();
+                agent.fill();
                 // Crisp glacier-cyan legible on both light and dark menu bars.
                 NSColor::colorWithSRGBRed_green_blue_alpha(0.15, 0.71, 0.88, 1.0).setFill();
-                right.fill();
+                bow.fill();
             }
             TrayTone::Attention => {
                 NSColor::labelColor().setFill();
-                left.fill();
+                agent.fill();
                 // Attention amber (#EFC52E).
                 NSColor::colorWithSRGBRed_green_blue_alpha(0.937, 0.773, 0.180, 1.0).setFill();
-                right.fill();
+                bow.fill();
             }
         }
         Bool::YES

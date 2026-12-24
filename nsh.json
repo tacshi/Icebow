@@ -3,7 +3,7 @@
   "id": "dev.icebow.app",
   "version": "0.1.0",
   "build": 1,
-  "icon": "src/presence/app_icon/midnight-square.png",
+  "icon": "src/presence/app_icon/glacier-square.png",
   "appearance": "system",
   "locales": [
     "en",

@@ -37,7 +37,7 @@ cache="$OUT/ios-cache/$sdk-$sdk_build-$arch"
 bin="$cache/$name"
 widget_sources=(
   "$widgets/IcebowQuotaWidget.swift"
-  "$widgets/PolarMark.swift"
+  "$widgets/IcebowMark.swift"
   "$widgets/ProviderMarks.swift"
 )
 needs_build=false

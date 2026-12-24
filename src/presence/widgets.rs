@@ -12,6 +12,7 @@ use icebow_proto::HostSettings;
 use icebow_proto::{AgentOffer, AgentQuota, OptionKind, QuotaWindow, SessionState, SessionSummary};
 use serde::Serialize;
 
+use crate::prefs::AppIcon;
 use crate::timeline;
 
 const MAX_WINDOWS_PER_AGENT: usize = 6;
@@ -316,7 +317,7 @@ pub(crate) fn snapshot_from_agents(
         }
     }
     let (active_sessions, waiting_sessions) = session_counts(context.sessions);
-    let app_icon = if context.app_icon.trim().is_empty() { "midnight" } else { context.app_icon.trim() };
+    let app_icon = if context.app_icon.trim().is_empty() { AppIcon::default().key() } else { context.app_icon.trim() };
     QuotaSnapshot {
         host_name: name.to_owned(),
         updated_ms: now_ms,
@@ -345,7 +346,7 @@ pub(crate) fn snapshot_from(host_name: &str, settings: &HostSettings, now_ms: u6
     snapshot_from_context(
         host_name,
         settings,
-        WidgetContext { connected: true, app_icon: "midnight", sessions: &[] },
+        WidgetContext { connected: true, app_icon: AppIcon::default().key(), sessions: &[] },
         now_ms,
     )
 }

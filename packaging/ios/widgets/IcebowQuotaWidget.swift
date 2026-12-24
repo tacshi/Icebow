@@ -1,6 +1,6 @@
 // Icebow's iOS Widget extension. Reads the compact JSON snapshot Icebow writes into the
 // shared App Group (`group.dev.icebow.app/quota.json`) and renders Home Screen (Small,
-// Medium, Large) and Lock Screen (Circular, Rectangular, Inline) widgets with the Polar
+// Medium, Large) and Lock Screen (Circular, Rectangular, Inline) widgets with the Icebow
 // brand mark, per-provider vector glyphs, multi-window/pool breakdowns, and live countdowns.
 
 import Foundation
@@ -38,7 +38,7 @@ struct QuotaSnapshot: Codable, Equatable {
         hostName: String,
         updatedMs: UInt64,
         connected: Bool = true,
-        appIcon: String = "midnight",
+        appIcon: String = "glacier",
         activeSessions: Int = 0,
         waitingSessions: Int = 0,
         agents: [WidgetAgent],
@@ -59,15 +59,15 @@ struct QuotaSnapshot: Codable, Equatable {
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? "Icebow"
         updatedMs = try c.decodeIfPresent(UInt64.self, forKey: .updatedMs) ?? 0
         connected = try c.decodeIfPresent(Bool.self, forKey: .connected) ?? true
-        appIcon = try c.decodeIfPresent(String.self, forKey: .appIcon) ?? "midnight"
+        appIcon = try c.decodeIfPresent(String.self, forKey: .appIcon) ?? "glacier"
         activeSessions = try c.decodeIfPresent(Int.self, forKey: .activeSessions) ?? 0
         waitingSessions = try c.decodeIfPresent(Int.self, forKey: .waitingSessions) ?? 0
         agents = try c.decodeIfPresent([WidgetAgent].self, forKey: .agents) ?? []
         readyProviders = try c.decodeIfPresent([ReadyProvider].self, forKey: .readyProviders) ?? []
     }
 
-    var polarTheme: PolarTheme {
-        PolarTheme(key: appIcon)
+    var iconTheme: IcebowTheme {
+        IcebowTheme(key: appIcon)
     }
 
     static func load() -> QuotaSnapshot? {
@@ -86,7 +86,7 @@ struct QuotaSnapshot: Codable, Equatable {
             hostName: "Studio Mac",
             updatedMs: now - 120_000,
             connected: true,
-            appIcon: "midnight",
+            appIcon: "glacier",
             activeSessions: 2,
             waitingSessions: 0,
             agents: [
@@ -919,13 +919,13 @@ struct SmallQuotaView: View {
         } else if let snap = entry.snapshot, !snap.readyProviders.isEmpty {
             ReadyProvidersView(snapshot: snap, compact: true)
         } else {
-            EmptyQuotaView(theme: entry.snapshot?.polarTheme ?? .midnight)
+            EmptyQuotaView(theme: entry.snapshot?.iconTheme ?? .glacier)
         }
     }
 
     private func smallHeader(_ snap: QuotaSnapshot) -> some View {
         HStack(spacing: 6) {
-            PolarBadgeView(theme: snap.polarTheme, size: 18)
+            IcebowBadgeView(theme: snap.iconTheme, size: 18)
             Text(snap.hostName)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.secondary)
@@ -1136,13 +1136,13 @@ struct MediumQuotaView: View {
         } else if let snap = entry.snapshot, !snap.readyProviders.isEmpty {
             ReadyProvidersView(snapshot: snap, compact: false)
         } else {
-            EmptyQuotaView(theme: entry.snapshot?.polarTheme ?? .midnight)
+            EmptyQuotaView(theme: entry.snapshot?.iconTheme ?? .glacier)
         }
     }
 
     private func mediumHeader(_ snap: QuotaSnapshot) -> some View {
         HStack(spacing: 7) {
-            PolarBadgeView(theme: snap.polarTheme, size: 19)
+            IcebowBadgeView(theme: snap.iconTheme, size: 19)
             Text(snap.hostName)
                 .font(.system(size: 12.5, weight: .semibold))
                 .lineLimit(1)
@@ -1506,13 +1506,13 @@ struct LargeQuotaView: View {
         } else if let snap = entry.snapshot, !snap.readyProviders.isEmpty {
             ReadyProvidersView(snapshot: snap, compact: false)
         } else {
-            EmptyQuotaView(theme: entry.snapshot?.polarTheme ?? .midnight)
+            EmptyQuotaView(theme: entry.snapshot?.iconTheme ?? .glacier)
         }
     }
 
     private func largeHeader(_ snap: QuotaSnapshot) -> some View {
         HStack(spacing: 8) {
-            PolarBadgeView(theme: snap.polarTheme, size: 24)
+            IcebowBadgeView(theme: snap.iconTheme, size: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(snap.hostName)
                     .font(.system(size: 13.5, weight: .semibold))
@@ -1704,8 +1704,8 @@ struct CircularQuotaView: View {
             if let agent {
                 ProviderMarkView(provider: agent.agentProvider, size: 10, monochrome: true)
             } else {
-                PolarGlyphView(leftColor: .primary, rightColor: .primary.opacity(0.6))
-                    .frame(width: 12, height: 8)
+                IcebowGlyphView(agentColor: .primary, bowColor: .primary.opacity(0.6))
+                    .frame(width: 12, height: 9)
             }
         } currentValueLabel: {
             Text(agent?.valueText ?? "—")
@@ -1726,8 +1726,8 @@ struct RectangularQuotaView: View {
             let visible = Array(snap.agents.prefix(showThree ? 3 : 2))
             VStack(alignment: .leading, spacing: showThree ? 1.5 : 3) {
                 HStack(spacing: 4) {
-                    PolarGlyphView(leftColor: .primary, rightColor: .primary.opacity(0.55))
-                        .frame(width: 12, height: 8)
+                    IcebowGlyphView(agentColor: .primary, bowColor: .primary.opacity(0.55))
+                        .frame(width: 12, height: 9)
                     Text(snap.hostName.uppercased())
                         .font(.system(size: 9.5, weight: .bold))
                         .tracking(0.4)
@@ -1767,8 +1767,8 @@ struct RectangularQuotaView: View {
         } else {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
-                    PolarGlyphView(leftColor: .primary, rightColor: .primary.opacity(0.55))
-                        .frame(width: 12, height: 8)
+                    IcebowGlyphView(agentColor: .primary, bowColor: .primary.opacity(0.55))
+                        .frame(width: 12, height: 9)
                     Text("ICEBOW")
                         .font(.system(size: 9.5, weight: .bold))
                         .tracking(0.4)
@@ -1814,7 +1814,7 @@ struct ReadyProvidersView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                PolarBadgeView(theme: snapshot.polarTheme, size: 19)
+                IcebowBadgeView(theme: snapshot.iconTheme, size: 19)
                 Text(snapshot.hostName)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -1854,11 +1854,11 @@ struct ReadyProvidersView: View {
 }
 
 struct EmptyQuotaView: View {
-    var theme: PolarTheme = .midnight
+    var theme: IcebowTheme = .glacier
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            PolarBadgeView(theme: theme, size: 24)
+            IcebowBadgeView(theme: theme, size: 24)
             Spacer(minLength: 4)
             Text("Icebow")
                 .font(.system(size: 14, weight: .semibold))
