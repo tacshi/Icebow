@@ -1,6 +1,6 @@
 //! What a device that comes back after its connection dropped is told, on raw connections.
 
-mod common;
+use crate::common;
 
 use std::{io::Read, path::Path};
 

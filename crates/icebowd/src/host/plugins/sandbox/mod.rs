@@ -224,9 +224,10 @@ pub(in crate::host::plugins) struct SpawnedChild {
 }
 
 pub(in crate::host::plugins) fn sandbox_disabled_by_env() -> bool {
-    let disabled = std::env::var(SANDBOX_ENV)
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "none"));
+    let disabled = crate::current_host_overrides().is_some_and(|o| o.plugin_sandbox_off)
+        || std::env::var(SANDBOX_ENV)
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "none"));
     if disabled {
         static LOGGED: OnceLock<()> = OnceLock::new();
         LOGGED.get_or_init(|| {

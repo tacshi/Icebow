@@ -17,7 +17,7 @@ use crate::{
             rows::toggle,
         },
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
         widgets::dictation::{Heard, held_mic},
     },
     voice,
@@ -200,8 +200,8 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
         row.mx(px(-6.0))
             .px_1p5()
             .py_0p5()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .style_when(move || self.cursor.get() == Some(block.get().0), |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .rounded(crate::ui::paint::CORNER_MD)
+            .style_when(move || self.cursor.get() == Some(block.get().0), |s| s.bg(crate::ui::paint::SELECTION))
     }
 
     pub(super) fn blocks(self) -> impl IntoElement {
@@ -272,14 +272,14 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
             .max_h(px(160.0))
             .px_3()
             .py_1p5()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().background)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::BACKGROUND)
             .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
         let required = when(
             move || self.missing(&block.get().1),
-            || label(crate::i18n::Tr("common.required"), Type::Micro).text_color(|| theme().muted_foreground),
+            || label(crate::i18n::Tr("common.required"), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
         );
         view()
             .gap_1()
@@ -349,14 +349,14 @@ fn list_block(items: Vec<PluginCardListItem>) -> View {
         let dot = (!matches!(tone, PluginCardTone::Neutral | PluginCardTone::Unknown))
             .then(|| view().size(px(6.0)).rounded_full().flex_shrink_0().bg(move || tone_dot_color(tone)));
         let subtitle = (!item.subtitle.is_empty()).then(|| {
-            label(SharedString::from(item.subtitle), Type::Micro).text_pretty().text_color(|| theme().muted_foreground)
+            label(SharedString::from(item.subtitle), Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG)
         });
         let detail = (!item.detail.is_empty()).then(|| {
             label(SharedString::from(item.detail), Type::Meta)
                 .flex_shrink_0()
                 .max_w(px(140.0))
                 .number_of_lines(1)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         });
         let words = view()
             .flex_1()
@@ -365,7 +365,7 @@ fn list_block(items: Vec<PluginCardListItem>) -> View {
             .child(label(SharedString::from(item.title), Type::Step).text_pretty())
             .child(subtitle);
         let row = view().flex_row().items_center().gap_2p5().py_1p5().child(dot).child(words).child(detail);
-        if at == 0 { row } else { row.border_t_1().border_color(|| theme().border) }
+        if at == 0 { row } else { row.border_t_1().border_color(crate::ui::paint::BORDER) }
     });
     view().children(rows.collect::<Vec<_>>())
 }
@@ -383,11 +383,11 @@ fn table_block(columns: Vec<PluginCardColumn>, rows: Vec<Vec<String>>) -> View {
     let heads = columns.into_iter().zip(&widths).map(|(column, &(width, numeric))| {
         let says = label(SharedString::from(column.label), Type::Meta)
             .font_weight(STRONG)
-            .text_color(|| theme().muted_foreground);
+            .text_color(crate::ui::paint::MUTED_FG);
         let cell = table_head().w(px(width)).flex_shrink_0().px_2().py_1().child(says);
         if numeric { cell.items_end() } else { cell }
     });
-    let heads = table_row().border_b_1().border_color(|| theme().border).children(heads.collect::<Vec<_>>());
+    let heads = table_row().border_b_1().border_color(crate::ui::paint::BORDER).children(heads.collect::<Vec<_>>());
     let body = rows.into_iter().map(|row| {
         let cells = row.into_iter().zip(&widths).map(|(text, &(width, numeric))| {
             let says = label(SharedString::from(text), Type::Step).text_pretty();

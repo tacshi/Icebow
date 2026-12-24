@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use icebow_proto::PluginCardAction;
-use nsh_base::{text_view, theme};
+use nsh_base::text_view;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
         button::{NavFocusable, Size as ButtonSize, Variant, action_button, bindable},
         icons::{Icon, ProviderLogo, icon, provider_badge},
         text::{STRONG, Type, label},
-        tokens::{self, Corner},
+        tokens::{self},
     },
 };
 
@@ -56,11 +56,11 @@ pub(super) fn plugin_card(
                 .size(px(18.0))
                 .flex_shrink_0()
                 .overflow_hidden()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .child(provider_badge(logo, 18.0))
                 .into_element()
         } else {
-            view().text_color(|| theme().muted_foreground).child(icon(Icon::Plugin, 15.0)).into_element()
+            view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Plugin, 15.0)).into_element()
         }
     });
 
@@ -76,14 +76,14 @@ pub(super) fn plugin_card(
                 .min_w_0()
                 .gap_0p5()
                 .child(label(title, Type::Step).font_weight(STRONG))
-                .child(label(subtitle, Type::Micro).text_color(|| theme().muted_foreground)),
+                .child(label(subtitle, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
         );
 
     let prose_body = when(has_body, move || {
         text_view()
             .text_size(px(tokens::prose() - 1.0))
             .line_height(px(tokens::prose_line() - 2.0))
-            .text_color(|| theme().foreground)
+            .text_color(crate::ui::paint::FOREGROUND)
             .markdown(move || Some(body()))
     });
 
@@ -179,10 +179,10 @@ pub(super) fn plugin_card(
         .px_3p5()
         .py_3()
         .gap_2()
-        .rounded(|| tokens::corner(Corner::Large))
-        .bg(|| theme().card)
+        .rounded(crate::ui::paint::CORNER_LG)
+        .bg(crate::ui::paint::CARD)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(header)
         .child(prose_body)
         .child(form.blocks())

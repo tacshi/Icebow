@@ -7,7 +7,7 @@ use std::{path::Path, rc::Rc, time::Duration};
 
 use icebow_proto::{HandedFile, Quote, ShownFile};
 use nsh_base::{
-    Editor, EditorApi, EditorDecoration, EditorPosition, EditorRange, EditorScrollBeyond, EditorStyles, editor, theme,
+    Editor, EditorApi, EditorDecoration, EditorPosition, EditorRange, EditorScrollBeyond, EditorStyles, editor,
 };
 use nsh_core::{
     ResizeMode,
@@ -22,9 +22,9 @@ use crate::{
     prefs::{Prefs, RemoteEditor},
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, corner, file_size, icon_of, icon_text_button,
-        ink, is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button,
-        small_icon_button_of, waiting,
+        Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, file_size, icon_of, icon_text_button, ink,
+        is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button, small_icon_button_of,
+        waiting,
     },
 };
 
@@ -523,10 +523,10 @@ fn binary_file_view(
         .size(px(56.0))
         .items_center()
         .justify_center()
-        .rounded(|| corner(Corner::Large))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_LG)
+        .bg(crate::ui::paint::MUTED)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(icon_of(move || Icon::of_file(&name()), 28.0));
     let actions = dynamic(move || {
         let state = saved();
@@ -736,14 +736,12 @@ fn binary_file_view(
                 .child(label(name, Type::Title).text_center().selectable(true))
                 .child(when(
                     move || !meta().is_empty(),
-                    move || {
-                        label(meta, Type::Meta).tabular_nums().text_center().text_color(|| theme().muted_foreground)
-                    },
+                    move || label(meta, Type::Meta).tabular_nums().text_center().text_color(crate::ui::paint::MUTED_FG),
                 )),
         )
         .child(when(
             move || !place().is_empty(),
-            move || mono(place, Type::Micro).text_center().selectable(true).text_color(|| theme().muted_foreground),
+            move || mono(place, Type::Micro).text_center().selectable(true).text_color(crate::ui::paint::MUTED_FG),
         ))
         .child(actions)
         .child(when(move || status().is_some(), move || note(move || status().unwrap_or_default()).text_center()));
@@ -949,7 +947,7 @@ impl Surface for FileSurface {
                 .child(
                     view()
                         .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .child(icon_of(move || Icon::of_file(&name()), 13.0)),
                 )
                 .child(
@@ -963,7 +961,7 @@ impl Surface for FileSurface {
                             .flex_shrink(2.0)
                             .min_w(px(0.0))
                             .tabular_nums()
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                     },
                 ))
                 .into_element(),
@@ -1401,7 +1399,7 @@ impl Surface for FileSurface {
                                 .px_3()
                                 .py_2()
                                 .border_t(px(1.0))
-                                .border_color(|| theme().border)
+                                .border_color(crate::ui::paint::BORDER)
                                 .child(quote)
                                 .child(reply)
                         });
@@ -1437,7 +1435,14 @@ impl Surface for FileSurface {
                             .min_h(px(0.0));
                         let cut_bar = when(
                             move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.cut),
-                            move || view().px_3().py_2().border_b(px(1.0)).border_color(|| theme().border).child(cut()),
+                            move || {
+                                view()
+                                    .px_3()
+                                    .py_2()
+                                    .border_b(px(1.0))
+                                    .border_color(crate::ui::paint::BORDER)
+                                    .child(cut())
+                            },
                         );
                         let editor_frame =
                             view().flex_1().min_h(px(0.0)).overflow_hidden().on_layout(reveal).child(code);

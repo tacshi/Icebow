@@ -17,7 +17,7 @@ use crate::{
             rows::{note, row_toggle_button},
         },
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -38,7 +38,7 @@ pub(crate) fn plugin_secret_field(
             dismiss_keyboard();
         }
     };
-    let dot = when(configured, || view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Success)));
+    let dot = when(configured, || view().size(px(7.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::SUCCESS));
     let summary = note(move || if configured() { tr("common.saved") } else { tr("settings.plugins.secret.not_set") })
         .flex_1()
         .min_w(px(100.0));
@@ -141,16 +141,16 @@ pub(crate) fn plugin_scorecard_strip(
         move || {
             label(Tr("settings.plugins.scorecard.breaker_open"), Type::Micro)
                 .font_weight(STRONG)
-                .text_color(|| theme().destructive)
+                .text_color(crate::ui::paint::DESTRUCTIVE)
         },
     );
     view()
         .gap_1()
         .px_3()
         .py_2()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().muted)
-        .child(label(summary_line, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground))
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::MUTED)
+        .child(label(summary_line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
         .child(breaker)
 }
 
@@ -177,10 +177,10 @@ pub(crate) fn plugin_install_bar(
         .h(px(tokens::control()))
         .px_3()
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card);
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD);
 
     let mut row = view().flex_row().flex_wrap().items_center().gap_2().child(field);
     if let Some(browse) = on_browse {
@@ -213,7 +213,7 @@ pub(crate) fn plugin_install_bar(
 /// Reusable quiet surface box for inline plugin update status and permission review inside a
 /// plugin row's details section (no nested heavy border).
 pub(crate) fn plugin_update_box(test_id: &str) -> View {
-    view().gap_2().px_3().py_2p5().rounded(|| tokens::corner(Corner::Medium)).bg(|| theme().muted).test_id(test_id)
+    view().gap_2().px_3().py_2p5().rounded(crate::ui::paint::CORNER_MD).bg(crate::ui::paint::MUTED).test_id(test_id)
 }
 
 /// Reusable card container for plugin source installation forms (`Settings → Plugins`).
@@ -221,10 +221,10 @@ pub(crate) fn plugin_source_card() -> View {
     view()
         .gap_2()
         .p_3()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(|| theme().border.opacity(0.6))
-        .bg(|| theme().card)
+        .bg(crate::ui::paint::CARD)
 }
 
 #[cfg(test)]

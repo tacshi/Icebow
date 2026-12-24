@@ -5,7 +5,6 @@ use crate::i18n::tr_string;
 use std::time::Duration;
 
 use icebow_proto::{Call, ForgeKind, ManagedProjectStatus, Permissions, Project, ProjectId};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
@@ -94,7 +93,7 @@ pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
                 };
                 SharedString::from(joined)
             };
-            label(text, Type::Micro).text_color(|| theme().muted_foreground)
+            label(text, Type::Micro).text_color(crate::ui::paint::MUTED_FG)
         },
     )
 }
@@ -367,25 +366,25 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
     let warning = dynamic(move || {
         let err = host.managed_project_error(&id_for_err);
         if let Some(err) = err {
-            return label(err, Type::Micro).text_pretty().text_color(|| theme().destructive).into_element();
+            return label(err, Type::Micro).text_pretty().text_color(crate::ui::paint::DESTRUCTIVE).into_element();
         }
         if !confirming.get() {
             return view().into_element();
         }
         let Some(status) = host.managed_project_status(&id_for_err) else {
             return label(Tr("settings.projects.checking_work"), Type::Micro)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .into_element();
         };
         if status.active_sessions > 0 {
             return label(Tr("settings.projects.stop_active_first"), Type::Micro)
-                .text_color(|| theme().destructive)
+                .text_color(crate::ui::paint::DESTRUCTIVE)
                 .into_element();
         }
         if status.has_unsaved_work() {
             return label(managed_loss_summary(&status), Type::Micro)
                 .text_pretty()
-                .text_color(|| theme().destructive)
+                .text_color(crate::ui::paint::DESTRUCTIVE)
                 .into_element();
         }
         view().into_element()
@@ -406,7 +405,7 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
                         .min_w(px(0.0))
                         .gap_0p5()
                         .child(label(name, Type::Step).number_of_lines(1))
-                        .child(label(detail, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                        .child(label(detail, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)),
                 )
                 .child(trail),
         )

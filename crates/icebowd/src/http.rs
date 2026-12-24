@@ -5,6 +5,14 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Result;
 use icebow_proto::{ProxyMode, ProxySettings};
 
+/// Updates the process-wide `icebow_link` proxy unless this host is running in an isolated test bench.
+pub(crate) fn sync_process_proxy(previous: Option<&ProxySettings>, next: ProxySettings) -> bool {
+    if crate::current_host_overrides().is_some_and(|o| o.isolate_process_proxy) {
+        return previous.is_some_and(|prev| *prev != next);
+    }
+    icebow_link::set_proxy(next)
+}
+
 /// Builds a `reqwest::Client` configured with `ring` + `webpki-roots` and the currently active
 /// host proxy settings.
 pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client> {

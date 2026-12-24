@@ -7,8 +7,8 @@ fn result_tile(glyph: Reactive<Icon>) -> View {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
         .child(icon_of(move || glyph.get(), 15.0))
 }
 
@@ -27,9 +27,7 @@ fn result_bar<L, M, T>(
     let named = if between { view().flex_shrink_0().max_w(px(220.0)) } else { view().flex_1() };
     let named = named.min_w(px(0.0)).child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1)).child(when(
         move || !has_of.get().is_empty(),
-        move || {
-            label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground)
-        },
+        move || label(of.clone(), Type::Micro).number_of_lines(1).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
     ));
     view()
         .flex_row()
@@ -39,7 +37,7 @@ fn result_bar<L, M, T>(
         .px_2p5()
         .py_1p5()
         .border_b(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(lead)
         .child(glyph.map(result_tile))
         .child(named)
@@ -125,7 +123,7 @@ pub fn result_frame_with<M, T, B>(
         .absolute()
         .inset(px(0.0))
         .bind_motion(&opens)
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .test_id("result")
         .child(bar)
         .child(view().flex_1().min_h(px(0.0)).child(body))
@@ -200,7 +198,7 @@ where
                     .min_w(px(0.0))
                     .number_of_lines(1)
                     .tabular_nums()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         );
         let left = match lead {
@@ -221,8 +219,12 @@ where
         .child(head)
         .child(middle)
         .child(view().flex_1().min_h(px(0.0)).child(body));
-    let content =
-        view().flex_1().min_h(px(0.0)).pb_keyboard().when(full_screen, |v| v.bg(|| theme().background)).child(inner);
+    let content = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .pb_keyboard()
+        .when(full_screen, |v| v.bg(crate::ui::paint::BACKGROUND))
+        .child(inner);
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
     let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
     nsh_base::dialog()
@@ -308,10 +310,10 @@ pub fn dialog_frame_with<T, B>(
                 .w(|| px(tokens::floating(DIALOG)))
                 .max_h(|| relative(if tokens::compact() { 0.85 } else { 0.8 }))
                 .overflow_hidden()
-                .rounded(|| tokens::corner(Corner::Large))
+                .rounded(crate::ui::paint::CORNER_LG)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .shadow_xl()
                 .test_id("dialog")
                 .child(

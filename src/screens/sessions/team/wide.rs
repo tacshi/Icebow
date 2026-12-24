@@ -16,10 +16,7 @@ use crate::{
     keybindings::NavZone,
     screens::{github, stage::dragged},
     stage::Stage,
-    ui::{
-        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, fingers, icon, ink,
-        label, pressable,
-    },
+    ui::{INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, fingers, icon, ink, label, pressable},
 };
 
 pub(super) const SIDE: f32 = 300.0;
@@ -189,7 +186,7 @@ impl Wide {
             .flex_shrink_0()
             .style_with(move |s| s.w(px(self.width.get())))
             .border_r(px(1.0))
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .test_id("team-side")
             .child(
                 scroll()
@@ -218,7 +215,7 @@ impl Wide {
                 view().flex_shrink_0().px_1p5().rounded_full().bg(|| ink(Ink::LiveWash)).child(
                     label(move || SharedString::from(format!("{} new", unread.get())), Type::Micro)
                         .font_weight(STRONG)
-                        .text_color(|| ink(Ink::Live)),
+                        .text_color(crate::ui::paint::LIVE),
                 )
             },
         );
@@ -228,7 +225,7 @@ impl Wide {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .child(icon(Icon::Comment, 13.0));
         let words = view()
             .flex_1()
@@ -243,7 +240,7 @@ impl Wide {
                     .child(label(Tr("app.sessions_team.board"), Type::Step).font_weight(FontWeight::MEDIUM))
                     .child(count),
             )
-            .child(label(newest, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground));
+            .child(label(newest, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG));
         let row = self
             .row(
                 "team-side-board".into(),
@@ -268,9 +265,7 @@ impl Wide {
                 .gap_1p5()
                 .child(label(standing.name(), Type::Micro).font_weight(STRONG).text_color(move || standing.color()))
                 .child(
-                    label(members.len().to_string(), Type::Micro)
-                        .tabular_nums()
-                        .text_color(|| theme().muted_foreground),
+                    label(members.len().to_string(), Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
                 );
             let rows: Vec<View> = members
                 .into_iter()
@@ -289,7 +284,7 @@ impl Wide {
         let asked = member.request_title.as_deref().filter(|title| !title.trim().is_empty());
         let doing = asked.or(Some(member.activity.as_str()).filter(|line| !line.trim().is_empty()));
         let doing = doing.map_or_else(|| member_state_label(member.state).to_string(), str::to_owned);
-        let quiet = |line: String| label(line, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
+        let quiet = |line: String| label(line, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
         let title = member_display_name(member);
         let spoken = SharedString::from(format!("{title}, {}", member_state_label(member.state)));
         let session = member.session.clone();
@@ -333,12 +328,12 @@ impl Wide {
             .px_2()
             .py_1p5()
             .min_h(px(if fingers() { 48.0 } else { 38.0 }))
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .transition_colors()
             .duration(INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
-            .style_when(shown, |s| s.bg(|| ink(Ink::Selection)))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .style_when(shown, |s| s.bg(crate::ui::paint::SELECTION))
             .selected(chosen)
             .test_id(&test_id)
             .accessibility_label(move || Some(spoken.clone()))
@@ -398,7 +393,7 @@ impl Wide {
             .h(px(if fingers() { 52.0 } else { 42.0 }))
             .px_4()
             .border_b(px(0.5))
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .test_id("team-side-heading")
             .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
             .child(
@@ -406,7 +401,7 @@ impl Wide {
                     .number_of_lines(1)
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
             .child(github::team_pull_chips(self.gh, pulls, NavZone::Stage, || true))
             .child(state)

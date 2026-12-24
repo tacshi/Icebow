@@ -8,7 +8,7 @@ use crate::i18n::{said, tr_args_string, verb};
 pub(super) use command::command_summary;
 use seen::Sight;
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{StepDetail, StepFile, StepKind, StepPromptAnswer, StepStatus};
 use nsh_base::{ButtonElement, theme};
@@ -26,7 +26,7 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         text::{STRONG, Type, label, mono},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -101,11 +101,11 @@ pub(super) fn diff_badges(words: impl Fn() -> SharedString + Copy + 'static) -> 
                 .gap_1()
                 .child(when(
                     move || !added().is_empty(),
-                    move || label(added, Type::Meta).tabular_nums().text_color(|| tokens::ink(Ink::Success)),
+                    move || label(added, Type::Meta).tabular_nums().text_color(crate::ui::paint::SUCCESS),
                 ))
                 .child(when(
                     move || !removed().is_empty(),
-                    move || label(removed, Type::Meta).tabular_nums().text_color(|| theme().destructive),
+                    move || label(removed, Type::Meta).tabular_nums().text_color(crate::ui::paint::DESTRUCTIVE),
                 ))
         },
     )
@@ -321,11 +321,11 @@ pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'st
                 .gap_1()
                 .px_1p5()
                 .py_0p5()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .bg(|| theme().muted.opacity(0.65))
                 .border_1()
                 .border_color(|| theme().border.opacity(0.75))
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon_of(|| Icon::Computer, 11.5))
                 .child(label(host, Type::Micro).font_weight(STRONG).number_of_lines(1_u32))
         },
@@ -362,34 +362,34 @@ fn failure_status_note(detail: Option<&StepDetail>) -> SharedString {
 
 /// The chip of a row's file: pressed, it opens the picture its step saw, or else the file.
 fn file_chip_button(
-    parts: impl Fn() -> Option<StepFileParts> + Copy + 'static,
-    sight: impl Fn() -> Sight + Copy + 'static,
-    failed: impl Fn() -> SharedString + Copy + 'static,
-    on_go: impl Fn(Going) + Copy + 'static,
-    on_look: impl Fn(SharedString) + Copy + 'static,
+    parts: Memo<Option<StepFileParts>>,
+    sight: Memo<Sight>,
+    failed: Memo<SharedString>,
+    on_go: Stored<Rc<dyn Fn(Going)>>,
+    on_look: Stored<Rc<dyn Fn(SharedString)>>,
 ) -> ButtonElement {
-    let display = move || parts().map(|p| p.display).unwrap_or_default();
-    let lines = move || parts().and_then(|p| p.lines);
-    let full_path = move || parts().map(|p| p.full_path).unwrap_or_default();
+    let display = move || parts.with(|p| p.as_ref().map(|p| p.display.clone()).unwrap_or_default());
+    let lines = move || parts.with(|p| p.as_ref().and_then(|p| p.lines.clone()));
+    let full_path = move || parts.with(|p| p.as_ref().map(|p| p.full_path.clone()).unwrap_or_default());
     let spoken = move || -> Option<SharedString> {
-        let p = parts()?;
-        let does = if matches!(sight(), Sight::Seen(..)) { tr("app.turn_step.look_at") } else { tr("common.open") };
+        let p = parts.get()?;
+        let does = if matches!(sight.get(), Sight::Seen(..)) { tr("app.turn_step.look_at") } else { tr("common.open") };
         let base = match p.lines {
             Some(lines) => format!("{does} {} {}", p.display, lines),
             None => format!("{does} {}", p.display),
         };
-        let note = failed();
+        let note = failed.get();
         Some(SharedString::from(if note.is_empty() { base } else { format!("{base}, {note}") }))
     };
-    let go = move || match untracked(sight).picture() {
-        Some(picture) => on_look(picture.address),
+    let go = move || match sight.get_untracked().picture() {
+        Some(picture) => on_look.get()(picture.address),
         None => {
-            if let Some(p) = untracked(parts) {
-                on_go(Going::File(p.target));
+            if let Some(p) = parts.get_untracked() {
+                on_go.get()(Going::File(p.target));
             }
         }
     };
-    let address = move || sight().picture().map(|picture| picture.address).unwrap_or_default();
+    let address = computed(move || sight.get().picture().map(|picture| picture.address).unwrap_or_default());
     nsh_base::button()
         .flex_row()
         .items_center()
@@ -398,12 +398,12 @@ fn file_chip_button(
         .py_0p5()
         .min_h(px(step_row_height()))
         .max_w(relative(1.0))
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-        .active(|s| s.bg(|| theme().muted))
+        .active(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .accessibility_label(spoken)
         .on_press(go)
@@ -411,11 +411,11 @@ fn file_chip_button(
             go();
             true
         })
-        .child(when(move || matches!(sight(), Sight::Seen(..)), move || seen::thumbnail(address)).otherwise(
+        .child(when(move || matches!(sight.get(), Sight::Seen(..)), move || seen::thumbnail(address)).otherwise(
             move || {
                 view()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon_of(move || Icon::of_file(&full_path()), 13.0))
             },
         ))
@@ -425,7 +425,7 @@ fn file_chip_button(
                 .number_of_lines(1_u32)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .text_color(|| theme().foreground),
+                .text_color(crate::ui::paint::FOREGROUND),
         )
         .child(when(
             move || lines().is_some(),
@@ -433,7 +433,7 @@ fn file_chip_button(
                 label(move || lines().unwrap_or_default(), Type::Meta)
                     .tabular_nums()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
 }
@@ -445,12 +445,12 @@ fn drawer_copy_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) 
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
         .active(|s| s.bg(|| theme().border.opacity(0.6)))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(if copied.get() { tr("common.copied") } else { tr("common.copy") }))
@@ -554,75 +554,81 @@ pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'stat
                 move || has_output() || !empty_note().is_empty(),
                 |s| s.border_b_1().border_color(|| theme().border.opacity(0.7)),
             )
-            .child(mono(prompt, Type::Micro).selectable(true).flex_1().min_w(px(0.0)).text_color(|| theme().foreground))
+            .child(
+                mono(prompt, Type::Micro)
+                    .selectable(true)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_color(crate::ui::paint::FOREGROUND),
+            )
             .child(drawer_copy_button(copy_target))
     });
 
-    let body = when(has_output, move || {
-        let copy_out = when(
-            move || !has_command(),
-            move || view().flex_row().justify_end().pb_1().child(drawer_copy_button(copy_target)),
-        );
-        view()
-            .w_full()
-            .child(
-                scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
-                    view()
-                        .w_full()
-                        .px_3()
-                        .py_2p5()
-                        .child(copy_out)
-                        .child(mono(output_text, Type::Micro).selectable(true).text_color(|| theme().foreground)),
-                ),
-            )
-            .child(when(
-                move || is_cut() || !non_zero_exit().is_empty(),
+    let body =
+        when(has_output, move || {
+            let copy_out = when(
+                move || !has_command(),
+                move || view().flex_row().justify_end().pb_1().child(drawer_copy_button(copy_target)),
+            );
+            view()
+                .w_full()
+                .child(scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
+                    view().w_full().px_3().py_2p5().child(copy_out).child(
+                        mono(output_text, Type::Micro).selectable(true).text_color(crate::ui::paint::FOREGROUND),
+                    ),
+                ))
+                .child(when(
+                    move || is_cut() || !non_zero_exit().is_empty(),
+                    move || {
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_3()
+                            .py_1p5()
+                            .border_t_1()
+                            .border_color(|| theme().border.opacity(0.6))
+                            .bg(|| theme().muted.opacity(0.25))
+                            .child(when(is_cut, || {
+                                label(Tr("sessions.turn.step.output_truncated"), Type::Micro)
+                                    .text_color(crate::ui::paint::MUTED_FG)
+                            }))
+                            .child(when(
+                                move || !non_zero_exit().is_empty(),
+                                move || {
+                                    label(non_zero_exit, Type::Micro)
+                                        .tabular_nums()
+                                        .text_color(crate::ui::paint::DESTRUCTIVE)
+                                },
+                            ))
+                    },
+                ))
+        })
+        .otherwise(move || {
+            when(
+                move || !empty_note().is_empty(),
                 move || {
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
-                        .py_1p5()
-                        .border_t_1()
-                        .border_color(|| theme().border.opacity(0.6))
-                        .bg(|| theme().muted.opacity(0.25))
-                        .child(when(is_cut, || {
-                            label(Tr("sessions.turn.step.output_truncated"), Type::Micro)
-                                .text_color(|| theme().muted_foreground)
-                        }))
-                        .child(when(
-                            move || !non_zero_exit().is_empty(),
-                            move || label(non_zero_exit, Type::Micro).tabular_nums().text_color(|| theme().destructive),
-                        ))
+                    let failed = move || detail().is_some_and(|d| d.exit_code.is_some_and(|c| c != 0));
+                    view().w_full().px_3().py_2().child(label(empty_note, Type::Micro).style_with(move |s| {
+                        if failed() {
+                            s.text_color(crate::ui::paint::DESTRUCTIVE)
+                        } else {
+                            s.text_color(crate::ui::paint::MUTED_FG)
+                        }
+                    }))
                 },
-            ))
-    })
-    .otherwise(move || {
-        when(
-            move || !empty_note().is_empty(),
-            move || {
-                let failed = move || detail().is_some_and(|d| d.exit_code.is_some_and(|c| c != 0));
-                view().w_full().px_3().py_2().child(label(empty_note, Type::Micro).style_with(move |s| {
-                    if failed() {
-                        s.text_color(|| theme().destructive)
-                    } else {
-                        s.text_color(|| theme().muted_foreground)
-                    }
-                }))
-            },
-        )
-    });
+            )
+        });
 
     view().bind_motion(&arrives).w_full().pl(px(DOT_SLOT + 6.0)).pt_1().pb_0p5().child(
         view()
             .w_full()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .bg(|| theme().card)
+            .rounded(crate::ui::paint::CORNER_MD)
+            .bg(crate::ui::paint::CARD)
             .border_1()
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .overflow_hidden()
             .child(header)
             .child(body),
@@ -680,7 +686,7 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
                         .selectable(true)
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                 },
             ))
             .child(when(
@@ -688,9 +694,9 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
                 move || {
                     label(status_label, Type::Micro).flex_shrink_0().style_with(move |s| {
                         if is_expired() {
-                            s.text_color(|| theme().destructive)
+                            s.text_color(crate::ui::paint::DESTRUCTIVE)
                         } else {
-                            s.text_color(|| theme().muted_foreground)
+                            s.text_color(crate::ui::paint::MUTED_FG)
                         }
                     })
                 },
@@ -713,7 +719,7 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
                             .selectable(true)
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_color(|| theme().foreground),
+                            .text_color(crate::ui::paint::FOREGROUND),
                     )
                     .child(drawer_copy_button(what)),
             ),
@@ -737,19 +743,22 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
                 .style_when(move || idx > 0, |s| s.pt_2().border_t_1().border_color(|| theme().border.opacity(0.55)))
                 .child(when(
                     move || !header_text().is_empty(),
-                    move || label(header_text, Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                    move || label(header_text, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG),
                 ))
                 .child(
                     label(question_text, Type::Meta)
                         .text_pretty()
                         .selectable(true)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .child(
                     when(has_ans, move || {
-                        label(answer_text, Type::Step).text_pretty().selectable(true).text_color(|| theme().foreground)
+                        label(answer_text, Type::Step)
+                            .text_pretty()
+                            .selectable(true)
+                            .text_color(crate::ui::paint::FOREGROUND)
                     })
-                    .otherwise(move || label(empty_ans, Type::Meta).text_color(|| theme().muted_foreground)),
+                    .otherwise(move || label(empty_ans, Type::Meta).text_color(crate::ui::paint::MUTED_FG)),
                 )
         };
         view().w_full().child(scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
@@ -764,10 +773,10 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
     view().bind_motion(&arrives).w_full().pl(px(DOT_SLOT + 6.0)).pt_1().pb_0p5().child(
         view()
             .w_full()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .bg(|| theme().card)
+            .rounded(crate::ui::paint::CORNER_MD)
+            .bg(crate::ui::paint::CARD)
             .border_1()
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .overflow_hidden()
             .child(header)
             .child(what_body)
@@ -788,6 +797,20 @@ fn step_row(
     seen_step_row(words, detail, times, is_moment, expanded, on_toggle, on_go, Vec::new, |_| {}, signal(0))
 }
 
+#[derive(Clone, Copy)]
+struct StepRow {
+    words: Stored<Rc<dyn Fn() -> SharedString>>,
+    detail: Stored<Rc<dyn Fn() -> Option<StepDetail>>>,
+    times: Stored<Rc<dyn Fn() -> SharedString>>,
+    is_moment: bool,
+    expanded: Stored<Rc<dyn Fn() -> bool>>,
+    on_toggle: Stored<Rc<dyn Fn()>>,
+    on_go: Stored<Rc<dyn Fn(Going)>>,
+    pictures: Stored<Rc<dyn Fn() -> Vec<Viewed>>>,
+    on_look: Stored<Rc<dyn Fn(SharedString)>>,
+    warm: Signal<u32>,
+}
+
 /// Renders one timeline step (or moment): clickable file chip when referencing a file, expandable
 /// drawer when carrying command/output/diff details, or a quiet plain row otherwise. `pictures` are
 /// those it looked at, opened by `on_look`; `warm` is shared by the rows' preview cards.
@@ -804,6 +827,31 @@ pub(super) fn seen_step_row(
     on_look: impl Fn(SharedString) + Copy + 'static,
     warm: Signal<u32>,
 ) -> View {
+    seen_step_row_inner(StepRow {
+        words: stored(Rc::new(words)),
+        detail: stored(Rc::new(detail)),
+        times: stored(Rc::new(times)),
+        is_moment,
+        expanded: stored(Rc::new(expanded)),
+        on_toggle: stored(Rc::new(on_toggle)),
+        on_go: stored(Rc::new(on_go)),
+        pictures: stored(Rc::new(pictures)),
+        on_look: stored(Rc::new(on_look)),
+        warm,
+    })
+}
+
+fn seen_step_row_inner(row: StepRow) -> View {
+    let words = move || row.words.get()();
+    let detail = move || row.detail.get()();
+    let times = move || row.times.get()();
+    let is_moment = row.is_moment;
+    let expanded = move || row.expanded.get()();
+    let on_toggle = move || row.on_toggle.get()();
+    let pictures = move || row.pictures.get()();
+    let on_go = row.on_go;
+    let on_look = row.on_look;
+    let warm = row.warm;
     let arrives = motion().entering(motion::line_arrives());
     let file_parts = computed(move || {
         if is_moment {
@@ -829,9 +877,9 @@ pub(super) fn seen_step_row(
         });
         if looked && status() == StepStatus::Done { Sight::Missing } else { Sight::Nothing }
     });
-    let sight = move || sight.get();
-    let previews = move || sight() != Sight::Nothing;
-    let full_path = move || file_parts.get().map(|p| p.full_path).unwrap_or_default();
+    let previews = move || sight.get() != Sight::Nothing;
+    let full_path = computed(move || file_parts.with(|p| p.as_ref().map(|p| p.full_path.clone()).unwrap_or_default()));
+    let failed_note = computed(move || failure_status_note(detail().as_ref()));
     let summary = computed(move || if is_moment { None } else { command_summary(&words(), detail().as_ref()) });
     let kind = move || {
         if let Some((kind, _)) = summary.get() {
@@ -863,12 +911,12 @@ pub(super) fn seen_step_row(
                 .items_center()
                 .justify_center()
                 .size(px(if tokens::fingers() { 28.0 } else { 20.0 }))
-                .rounded(|| tokens::corner(Corner::Small))
-                .text_color(|| theme().muted_foreground)
+                .rounded(crate::ui::paint::CORNER_SM)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
                 .active(|s| s.bg(|| theme().border.opacity(0.6)))
                 .focus_visible(focus_ring)
                 .accessibility_label(spoken)
@@ -898,35 +946,23 @@ pub(super) fn seen_step_row(
                             .h(px(row_h))
                             .justify_center()
                             .flex_shrink_0()
-                            .child(label(verb, Type::Step).text_color(|| theme().muted_foreground)),
+                            .child(label(verb, Type::Step).text_color(crate::ui::paint::MUTED_FG)),
                     )
                     .child(
                         when(previews, move || {
-                            let chip = file_chip_button(
-                                move || file_parts.get(),
-                                sight,
-                                move || failure_status_note(detail().as_ref()),
-                                on_go,
-                                on_look,
-                            );
-                            seen::previewed(chip, sight, full_path, on_look, warm)
+                            let chip = file_chip_button(file_parts, sight, failed_note, on_go, on_look);
+                            seen::previewed(chip, sight, Some(full_path), on_look, warm)
                         })
                         .otherwise(move || {
-                            file_chip_button(
-                                move || file_parts.get(),
-                                sight,
-                                move || failure_status_note(detail().as_ref()),
-                                on_go,
-                                on_look,
-                            )
-                            .child(hint_on(full_path, Placement::Top))
+                            file_chip_button(file_parts, sight, failed_note, on_go, on_look)
+                                .child(hint_on(move || full_path.get(), Placement::Top))
                         }),
                     )
                     .child(when(
-                        move || sight() == Sight::Missing,
+                        move || sight.get() == Sight::Missing,
                         || {
                             label(Tr("sessions.turn.step.no_copy_kept"), Type::Meta)
-                                .text_color(|| theme().muted_foreground)
+                                .text_color(crate::ui::paint::MUTED_FG)
                         },
                     ))
                     .child(diff_badges(words))
@@ -939,7 +975,7 @@ pub(super) fn seen_step_row(
                         .h(px(row_h))
                         .justify_center()
                         .flex_shrink_0()
-                        .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
+                        .child(label(times, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
                 },
             ))
     })
@@ -974,12 +1010,12 @@ pub(super) fn seen_step_row(
                 .min_h(px(row_h))
                 .w_full()
                 .max_w(relative(1.0))
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
                 .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-                .active(|s| s.bg(|| theme().muted))
+                .active(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .accessibility_label(spoken)
                 .on_press(on_toggle)
@@ -997,23 +1033,23 @@ pub(super) fn seen_step_row(
                         .min_w(px(0.0))
                         .style_with(move |s| {
                             if expanded() {
-                                s.text_color(|| theme().foreground)
+                                s.text_color(crate::ui::paint::FOREGROUND)
                             } else {
-                                s.text_color(|| theme().muted_foreground)
+                                s.text_color(crate::ui::paint::MUTED_FG)
                             }
                         }),
                 )
                 .child(diff_badges(words))
                 .child(when(
                     move || !times().is_empty(),
-                    move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+                    move || label(times, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
                 ))
                 .child(
                     view()
                         .h(px(if is_moment { STEP_LINE } else { row_h }))
                         .justify_center()
                         .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
                 )
         })
@@ -1037,7 +1073,7 @@ pub(super) fn seen_step_row(
                                 .line_height(px(STEP_LINE))
                                 .flex_shrink(1.0)
                                 .min_w(px(0.0))
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .child(diff_badges(words)),
                 )
@@ -1048,18 +1084,18 @@ pub(super) fn seen_step_row(
                             .h(px(STEP_LINE))
                             .justify_center()
                             .flex_shrink_0()
-                            .child(label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
+                            .child(label(times, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
                     },
                 ))
         })
     });
 
-    let plain_sight = move || !has_file() && matches!(sight(), Sight::Seen(..));
+    let plain_sight = move || !has_file() && matches!(sight.get(), Sight::Seen(..));
     let row = view().flex_row().items_start().child(view().flex_1().min_w(px(0.0)).child(row_body)).child(when(
         plain_sight,
         move || {
             let thumb = seen::thumbnail_button(sight, on_look);
-            seen::previewed(thumb, sight, SharedString::default, on_look, warm)
+            seen::previewed(thumb, sight, None, on_look, warm)
         },
     ));
 

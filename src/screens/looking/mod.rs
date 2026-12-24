@@ -3,7 +3,7 @@ use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, Key};
-use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_base::{MenuButtonItem, PopoverEvent, popover};
 use nsh_core::{Haptic, desktop::WindowMode, element::desktop::current_window, prelude::*};
 
 use crate::{
@@ -12,10 +12,9 @@ use crate::{
     keybindings::{NavMode, NavZone, focus_scope},
     looking::Looking,
     ui::{
-        Corner, Icon, Ink, NavFocusable, ScreenAction, Size, Type, Variant, animate_popover, button, check_option,
-        corner, filling, icon_button, icon_of, ink, label, picker_button, result_frame_with, screen_picture,
-        secret_field, secret_field_with_focus, small_icon_button, system_menu, waiting_foot_icon_button,
-        waiting_icon_button,
+        Icon, NavFocusable, ScreenAction, Size, Type, Variant, animate_popover, button, check_option, filling,
+        icon_button, icon_of, label, picker_button, result_frame_with, screen_picture, secret_field,
+        secret_field_with_focus, small_icon_button, system_menu, waiting_foot_icon_button, waiting_icon_button,
     },
     unlock,
 };
@@ -120,8 +119,8 @@ fn host_list(
                 .gap_2()
                 .px_2()
                 .h(px(ROW_HEIGHT))
-                .rounded(|| corner(Corner::Small))
-                .hover(|s| s.bg(|| theme().muted))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .test_id(&format!("look-at-screen-{}", host.key()))
                 .accessibility_label(move || Some(spoken()))
                 .on_press(pick_host)
@@ -132,19 +131,22 @@ fn host_list(
                     }
                     true
                 })
-                .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Screen, 13.0)))
+                .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Screen, 13.0)))
                 .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
                 .child(when(asking, move || {
                     view()
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention)))
-                        .child(label(Tr("app.screens_looking.asking"), Type::Micro).text_color(|| ink(Ink::Attention)))
+                        .child(view().size(px(6.0)).rounded_full().bg(crate::ui::paint::ATTENTION))
+                        .child(
+                            label(Tr("app.screens_looking.asking"), Type::Micro)
+                                .text_color(crate::ui::paint::ATTENTION),
+                        )
                 }))
                 .child(when(
                     move || chosen,
-                    || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
+                    || view().text_color(crate::ui::paint::FOREGROUND).child(icon_of(|| Icon::Check, 13.0)),
                 ))
         };
         focus_scope(
@@ -160,17 +162,17 @@ fn host_list(
                     .w(px(236.0))
                     .p_1p5()
                     .gap_0p5()
-                    .rounded(|| corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().popover)
-                    .text_color(|| theme().popover_foreground)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::POPOVER)
+                    .text_color(crate::ui::paint::POPOVER_FG)
                     .shadow_lg()
                     .child(
                         label(Tr("app.screens_looking.screen"), Type::Meta)
                             .px_2()
                             .py_1()
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(each(computers, |host: &Host| host.key(), row))
             },
@@ -253,10 +255,10 @@ fn host_glyph(active: Host) -> impl IntoElement {
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .child(when(active_asking, || view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention))))
+        .child(when(active_asking, || view().size(px(6.0)).rounded_full().bg(crate::ui::paint::ATTENTION)))
         .child(when(
             move || !active_asking(),
-            || view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Computer, 14.0)),
+            || view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Computer, 14.0)),
         ))
 }
 
@@ -282,7 +284,7 @@ fn host_control(desk: Desk, active: Host) -> impl IntoElement {
                         .min_w(px(0.0))
                         .flex_shrink(1.0)
                         .number_of_lines(1)
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                 );
             if is_desktop() { badge.max_w(px(220.0)) } else { badge }
         },
@@ -305,7 +307,7 @@ fn host_control(desk: Desk, active: Host) -> impl IntoElement {
             .child(
                 view()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon_of(|| Icon::ChevronDown, 13.0)),
             );
         let trigger = if is_desktop() { trigger.max_w(px(220.0)) } else { trigger };
@@ -366,14 +368,14 @@ fn screen_status(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> 
                 .justify_center()
                 .gap_2()
                 .p_4()
-                .bg(|| theme().muted)
+                .bg(crate::ui::paint::MUTED)
                 .test_id("screen-status")
                 .child(
                     label(words, Type::Meta)
                         .max_w(px(360.0))
                         .text_center()
                         .text_pretty()
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .child(when(refused, move || {
                     button(Variant::Default, Size::Sm, Tr("common.try_again"))
@@ -529,7 +531,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .relative()
-                .bg(|| theme().muted)
+                .bg(crate::ui::paint::MUTED)
                 .child(picture)
                 .child(zoom_reset_pill(host, remote_controls))
                 .child(clipboard_status_pill(host))
@@ -772,7 +774,7 @@ fn typed_in(
                         tr("app.screens_looking.click_drag_right_click_scroll_pinch_to_z")
                     }
                 };
-                label(text, Type::Micro).text_center().text_color(|| theme().muted_foreground)
+                label(text, Type::Micro).text_center().text_color(crate::ui::paint::MUTED_FG)
             },
         );
         let face_id = when(
@@ -898,10 +900,10 @@ fn full_screen(
                             .px_3()
                             .pt_2p5()
                             .pb_1p5()
-                            .rounded(|| corner(Corner::Large))
+                            .rounded(crate::ui::paint::CORNER_LG)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::CARD)
                             .shadow_lg()
                             .child(typed_in(
                                 host,
@@ -925,10 +927,10 @@ fn full_screen(
                             .w_full()
                             .px_2p5()
                             .py_1p5()
-                            .rounded(|| corner(Corner::Large))
+                            .rounded(crate::ui::paint::CORNER_LG)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::CARD)
                             .shadow_lg()
                             .child(mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field))
                     },

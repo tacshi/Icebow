@@ -80,6 +80,9 @@ fn should_make_project(folder: &Path, canonical: &Path, home: &Path) -> bool {
 /// The home folder the agents' own apps keep their sessions under: the person's, or
 /// `ICEBOW_AGENT_HISTORY` when given.
 fn apps_home() -> Option<PathBuf> {
+    if let Some(explicit) = crate::current_host_overrides().and_then(|o| o.agent_history.clone()) {
+        return Some(explicit);
+    }
     std::env::var_os("ICEBOW_AGENT_HISTORY")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)

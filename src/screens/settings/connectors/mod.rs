@@ -105,7 +105,7 @@ fn nav_row(spec: NavRowSpec, on_press: impl Fn() + 'static) -> View {
     if let Some((tone, text)) = badge {
         end = end.child(status_badge(tone, text));
     }
-    end = end.child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)));
+    end = end.child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 14.0)));
     let row = tile_row(lead, title, note(subtitle).number_of_lines(1), end)
         .accessibility_label(move || Some(spoken.clone()))
         .test_id(&test_id)
@@ -130,7 +130,7 @@ fn error_line(err: Signal<Option<String>>) -> impl IntoElement {
         move || {
             label(move || SharedString::from(err.get().unwrap_or_default()), Type::Micro)
                 .text_pretty()
-                .text_color(|| theme().destructive)
+                .text_color(crate::ui::paint::DESTRUCTIVE)
                 .test_id("connectors-error")
         },
     )

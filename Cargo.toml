@@ -34,8 +34,18 @@ members = [
 ]
 
 [workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+getrandom = "0.3"
+iroh-relay = { version = "1.5", features = ["server"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [dependencies]
 shell-words = "1.1"
@@ -44,7 +54,7 @@ icebow-haptics = { path = "crates/icebow-haptics" }
 icebow-link = { path = "crates/icebow-link" }
 icebow-proto = { path = "crates/icebow-proto" }
 icebow-tv-remote = { path = "crates/icebow-tv-remote" }
-tokio = { version = "1", default-features = false, features = ["sync"] }
+tokio = { workspace = true }
 nsh-core = { version = "0.11.0", features = ["svg", "shader"] }
 nsh-base = { version = "0.11.0" }
 nsh-extra = { version = "0.11.0", default-features = false, features = ["share"] }
@@ -59,6 +69,7 @@ serde_json = { workspace = true }
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 nsh-engine = { version = "0.11.0", default-features = false }
 portable-pty = "0.9"
+tokio = { workspace = true, features = ["process", "signal"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))'.dependencies]
 ghostty-vt = { version = "0.9.0", default-features = false }
@@ -134,7 +145,7 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "ios")'.dependencies]
 nsh-platform-ios = { version = "0.11.0", default-features = false, features = ["shader"] }
-getrandom = "0.3"
+getrandom = { workspace = true }
 nsh-platform-apple = { version = "0.11.0" }
 block2 = "0.6"
 dispatch2 = "0.3"
@@ -197,6 +208,11 @@ rqrr = "0.11.0"
 # UI engine, ObjC bridge, layout, rendering, codec, diff, syntax, and crypto crates.
 [profile.dev]
 debug = "line-tables-only"
+
+# Test binaries still report panic file:line locations without DWARF tables,
+# while avoiding hundreds of megabytes of `__debug_str` emission per test build.
+[profile.test]
+debug = false
 
 [profile.dev.package."*"]
 debug = false

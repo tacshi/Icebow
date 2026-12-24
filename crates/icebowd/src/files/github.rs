@@ -28,6 +28,9 @@ const MAX_TAIL_LINES: u32 = 2000;
 const REPOS_PAGE: usize = 100;
 
 fn gh() -> std::ffi::OsString {
+    if let Some(explicit) = crate::current_host_overrides().and_then(|o| o.gh.clone()) {
+        return explicit.into_os_string();
+    }
     if let Some(explicit) = std::env::var_os("ICEBOW_GH").filter(|v| !v.is_empty()) {
         return explicit;
     }
@@ -65,6 +68,9 @@ fn gh() -> std::ffi::OsString {
 fn gh_command(folder: &Path, args: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(gh());
     crate::http::apply_proxy_env(&mut cmd);
+    if let Some(fake_ci) = crate::current_host_overrides().and_then(|o| o.fake_ci.clone()) {
+        cmd.env("ICEBOW_FAKE_CI", fake_ci);
+    }
     cmd.args(args)
         .current_dir(folder)
         .env("GH_PROMPT_DISABLED", "1")

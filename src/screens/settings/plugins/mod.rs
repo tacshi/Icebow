@@ -208,7 +208,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     .items_baseline()
                     .gap_1p5()
                     .child(label(title, Type::Step).font_weight(STRONG))
-                    .child(label(summary, Type::Micro).text_color(|| theme().muted_foreground)),
+                    .child(label(summary, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
             );
 
         let pid_stage = stored(id.clone());
@@ -324,7 +324,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                             Type::Meta,
                         )
                         .number_of_lines(1)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                     ),
                 )
                 .child(enabled_switch),
@@ -376,7 +376,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         };
         let has_trouble = move || !trouble().is_empty();
         let trouble_banner = when(has_trouble, move || {
-            view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(|| theme().destructive))
+            view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
         });
 
         let id_for_rule = stored(id.clone());
@@ -475,7 +475,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                             .items_baseline()
                             .gap_2()
                             .child(label(title, Type::Step).font_weight(STRONG))
-                            .child(label(tier_label, Type::Micro).text_color(|| theme().muted_foreground)),
+                            .child(label(tier_label, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
                     )
                     .child(when(has_desc, move || note(desc)))
                     .child(badges),

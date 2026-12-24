@@ -15,9 +15,11 @@ mod vouch;
 pub(crate) use machine::time;
 
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     fmt,
-    path::PathBuf,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -50,6 +52,61 @@ pub use machine::{
     },
     service::{start as keep_running, stop as stop_running},
 };
+
+/// Per-host runtime test overrides scoped to an [`icebowd::start`] instance and its worker
+/// threads, allowing parallel integration tests to inject mock binaries and directories without
+/// mutating process-wide environment variables or statics.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default)]
+pub struct HostOverrides {
+    /// Overrides the `gh` executable path (`ICEBOW_GH`).
+    pub gh: Option<PathBuf>,
+    /// Passes `ICEBOW_FAKE_CI` directly to `gh` child processes.
+    pub fake_ci: Option<String>,
+    /// Overrides the external agent history search root (`ICEBOW_AGENT_HISTORY`).
+    pub agent_history: Option<PathBuf>,
+    /// Overrides the ADB server TCP port (`ANDROID_ADB_SERVER_PORT`).
+    pub adb_server_port: Option<u16>,
+    /// Disables OS plugin subprocess sandboxing (`ICEBOW_PLUGIN_SANDBOX=off`) for this host.
+    pub plugin_sandbox_off: bool,
+    /// Skips mutating process-wide `icebow_link::set_proxy` when this host loads or saves proxy settings.
+    pub isolate_process_proxy: bool,
+}
+
+impl HostOverrides {
+    /// Creates an empty override set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+static HOST_OVERRIDES_BY_HOME: OnceLock<Mutex<HashMap<PathBuf, Arc<HostOverrides>>>> = OnceLock::new();
+
+thread_local! {
+    static CURRENT_HOST_OVERRIDES: RefCell<Option<Arc<HostOverrides>>> = const { RefCell::new(None) };
+}
+
+fn overrides_map() -> &'static Mutex<HashMap<PathBuf, Arc<HostOverrides>>> {
+    HOST_OVERRIDES_BY_HOME.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers per-host runtime overrides for a host serving `home`.
+pub fn set_host_overrides(home: &Path, overrides: HostOverrides) {
+    overrides_map().lock().unwrap_or_else(|e| e.into_inner()).insert(home.to_path_buf(), Arc::new(overrides));
+}
+
+/// Clears any registered per-host runtime overrides for `home`.
+pub fn clear_host_overrides(home: &Path) {
+    overrides_map().lock().unwrap_or_else(|e| e.into_inner()).remove(home);
+}
+
+pub(crate) fn current_host_overrides() -> Option<Arc<HostOverrides>> {
+    CURRENT_HOST_OVERRIDES.with(|slot| slot.borrow().clone())
+}
+
+pub(crate) fn install_host_overrides(overrides: Option<Arc<HostOverrides>>) {
+    CURRENT_HOST_OVERRIDES.with(|slot| *slot.borrow_mut() = overrides);
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -472,10 +529,12 @@ pub struct Running {
 
 pub fn start(config: Config) -> Result<Running> {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let overrides = overrides_map().lock().unwrap_or_else(|e| e.into_inner()).get(&config.home).cloned();
     let local_lock = icebow_link::LocalLock::acquire(&config.home)?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (ready, is_ready) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
+        install_host_overrides(overrides.clone());
         let mut runtime = if config.link {
             let mut several = tokio::runtime::Builder::new_multi_thread();
             several.worker_threads(2);
@@ -483,6 +542,11 @@ pub fn start(config: Config) -> Result<Running> {
         } else {
             tokio::runtime::Builder::new_current_thread()
         };
+        if let Some(worker_overrides) = overrides.clone() {
+            runtime.on_thread_start(move || {
+                install_host_overrides(Some(worker_overrides.clone()));
+            });
+        }
         let runtime = runtime.enable_all().build().expect("a runtime");
         runtime.block_on(async move {
             let (agents, editors) = (config.agents, config.editors);

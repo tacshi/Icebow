@@ -765,7 +765,7 @@ fn secret_field_does_not_reconfigure_input_on_unrelated_looking_updates_and_acce
             .gap_3()
             .px_2p5()
             .py_2()
-            .child(view().flex_1().min_h(px(0.0)).bg(|| theme().muted))
+            .child(view().flex_1().min_h(px(0.0)).bg(crate::ui::paint::MUTED))
             .child(typed);
         crate::ui::result_frame_with(Icon::Screen, "Screen", "", None::<View>, || {}, view(), Vec::new(), body)
     }

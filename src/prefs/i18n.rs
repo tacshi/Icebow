@@ -220,9 +220,12 @@ pub(crate) fn ensure_registered() {
     }
 }
 
-/// Applies the chosen language preference to the active NSH surface and non-reactive fallback.
-pub(crate) fn apply_language(language: AppLanguage) {
-    ACTIVE_LANGUAGE.store(language as u8, Ordering::Relaxed);
+/// Applies the chosen language preference to the active NSH surface and, unless running in an
+/// isolated headless bench, updates the process-wide non-reactive fallback.
+pub(crate) fn apply_language(language: AppLanguage, isolated: bool) {
+    if !isolated {
+        ACTIVE_LANGUAGE.store(language as u8, Ordering::Relaxed);
+    }
     if try_global::<Translations>().is_some() {
         set_locale(language.locale());
     }

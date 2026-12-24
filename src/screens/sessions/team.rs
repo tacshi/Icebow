@@ -18,11 +18,11 @@ use crate::{
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarButton, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type,
-        Variant, auto_collapse_hold, branch_status_mark, brief_text, button, concise_outcome, corner, crisp_ring,
-        disclosure_chevron, fingers, format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms,
-        pressable, quiet_tree_card, small_icon_button, step_rail_list, tool_button, touch_target, tree_divider,
-        tree_header_glyph, tree_meta_text, tree_row_divider,
+        BarButton, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type, Variant,
+        auto_collapse_hold, branch_status_mark, brief_text, button, concise_outcome, crisp_ring, disclosure_chevron,
+        fingers, format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms, pressable,
+        quiet_tree_card, small_icon_button, step_rail_list, tool_button, touch_target, tree_divider, tree_header_glyph,
+        tree_meta_text, tree_row_divider,
     },
 };
 
@@ -198,12 +198,12 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
             .transition_colors()
             .duration(INSTANT)
             .ease_out()
-            .hover(|h| h.text_color(|| theme().foreground))
+            .hover(|h| h.text_color(crate::ui::paint::FOREGROUND))
             .style_with(move |s| {
                 if active() {
-                    s.bg(|| ink(Ink::SegmentActive)).text_color(|| theme().foreground)
+                    s.bg(|| ink(Ink::SegmentActive)).text_color(crate::ui::paint::FOREGROUND)
                 } else {
-                    s.text_color(|| theme().muted_foreground)
+                    s.text_color(crate::ui::paint::MUTED_FG)
                 }
             })
             .test_id(if which == TeamTab::Members { "team-tab-roster" } else { "team-tab-board" })
@@ -227,7 +227,7 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
                 move || {
                     label(move || SharedString::from(post_count.get().to_string()), Type::Micro)
                         .tabular_nums()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                 },
             ))
     };
@@ -237,8 +237,8 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
         .items_center()
         .gap(px(2.0))
         .p(px(2.0))
-        .rounded(|| corner(Corner::Small))
-        .bg(|| ink(Ink::Selection))
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::SELECTION)
         .child(seg(TeamTab::Members, tr("app.sessions_team.team"), Icon::People, 0))
         .child(seg(TeamTab::Board, tr("app.sessions_team.board"), Icon::Comment, 1))
         .into_element()
@@ -249,14 +249,16 @@ fn member_status_mark(state: TeamMemberState) -> AnyElement {
     match state {
         TeamMemberState::Starting | TeamMemberState::Working => slot.child(crisp_ring(Ink::Live, 12.0)).into_element(),
         TeamMemberState::NeedsYou => {
-            slot.child(view().size(px(8.0)).rounded_full().bg(|| ink(Ink::Attention))).into_element()
+            slot.child(view().size(px(8.0)).rounded_full().bg(crate::ui::paint::ATTENTION)).into_element()
         }
         TeamMemberState::Waiting => {
             slot.child(view().size(px(7.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.45))).into_element()
         }
-        TeamMemberState::Stopped => slot.text_color(|| ink(Ink::Success)).child(icon(Icon::Check, 13.0)).into_element(),
+        TeamMemberState::Stopped => {
+            slot.text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 13.0)).into_element()
+        }
         TeamMemberState::Failed | TeamMemberState::Unknown => {
-            slot.text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)).into_element()
+            slot.text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 13.0)).into_element()
         }
     }
 }
@@ -266,9 +268,9 @@ fn chip(text_val: SharedString) -> View {
         .flex_shrink_0()
         .px_1p5()
         .py(px(1.5))
-        .rounded(|| corner(Corner::Small))
-        .bg(|| theme().muted)
-        .child(label(text_val, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .child(label(text_val, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
 }
 
 fn member_tree_tone(state: TeamMemberState) -> TreeTone {
@@ -432,9 +434,9 @@ fn team_member_branch(
                 .min_w(px(0.0))
                 .style_with(move |s| {
                     if is_failed {
-                        s.text_color(|| theme().destructive)
+                        s.text_color(crate::ui::paint::DESTRUCTIVE)
                     } else {
-                        s.text_color(|| theme().muted_foreground)
+                        s.text_color(crate::ui::paint::MUTED_FG)
                     }
                 })
                 .into_element();
@@ -499,11 +501,11 @@ fn team_member_branch(
                             label(move || SharedString::from(member.with(member_display_name)), Type::Step)
                                 .line_height(px(20.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(|| theme().foreground)
+                                .text_color(crate::ui::paint::FOREGROUND)
                                 .min_w(px(0.0))
                                 .flex_shrink(1.0),
                         )
-                        .child(label(sid_tag, Type::Micro).text_color(|| theme().muted_foreground)),
+                        .child(label(sid_tag, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
                 )
                 .child(subtitle),
         )
@@ -519,7 +521,7 @@ fn team_member_branch(
                     move || {
                         label(move || elapsed_text().unwrap_or_default(), Type::Micro)
                             .tabular_nums()
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                     },
                 ))
                 .child(disclosure_chevron(|| false)),
@@ -622,8 +624,8 @@ fn render_team_roster(
                         .px_3()
                         .py_2()
                         .min_h(px(if touch { touch_target() } else { 36.0 }))
-                        .rounded(|| corner(Corner::Small))
-                        .bg(|| ink(Ink::AttentionWash))
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .bg(crate::ui::paint::ATTENTION_WASH)
                         .border_1()
                         .border_color(|| ink(Ink::Attention).opacity(0.35))
                         .transition_colors()
@@ -648,7 +650,7 @@ fn render_team_roster(
                                 host: m_host.clone(),
                             }));
                         })
-                        .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(|| ink(Ink::Attention)))
+                        .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(crate::ui::paint::ATTENTION))
                         .child(
                             view()
                                 .flex_1()
@@ -658,13 +660,13 @@ fn render_team_roster(
                                 .child(
                                     label(activity, Type::Micro)
                                         .number_of_lines(1)
-                                        .text_color(|| theme().muted_foreground),
+                                        .text_color(crate::ui::paint::MUTED_FG),
                                 ),
                         )
                         .child(
                             label(Tr("app.sessions_team.inspect"), Type::Micro)
                                 .font_weight(STRONG)
-                                .text_color(|| ink(Ink::AttentionText)),
+                                .text_color(crate::ui::paint::ATTENTION_TEXT),
                         )
                         .child(icon(Icon::ChevronRight, 13.0))
                         .into_element()
@@ -679,14 +681,14 @@ fn render_team_roster(
         || {
             view()
                 .p_2p5()
-                .rounded(|| corner(Corner::Small))
-                .bg(|| ink(Ink::AttentionWash))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(crate::ui::paint::ATTENTION_WASH)
                 .border_1()
                 .border_color(|| ink(Ink::Attention).opacity(0.35))
                 .child(
                     label(Tr("app.sessions_team.automatic_board_wakes_paused_at_the_host_2"), Type::Micro)
                         .text_pretty()
-                        .text_color(|| ink(Ink::AttentionText)),
+                        .text_color(crate::ui::paint::ATTENTION_TEXT),
                 )
         },
     );
@@ -725,7 +727,7 @@ fn render_team_roster(
                         .number_of_lines(1)
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                 )
                 .child(
                     label(summary_text, Type::Micro)
@@ -739,7 +741,7 @@ fn render_team_roster(
                 label(move || cluster_elapsed().unwrap_or_default(), Type::Micro)
                     .tabular_nums()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         ));
 
@@ -752,7 +754,7 @@ fn render_team_roster(
                 view().px_3().py_3().child(
                     label(Tr("app.sessions_team.no_child_sessions_started_yet"), Type::Meta)
                         .text_pretty()
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
             },
         ))
@@ -788,14 +790,14 @@ fn render_board(
                 .mx_3()
                 .mt_2()
                 .p_2p5()
-                .rounded(|| corner(Corner::Small))
-                .bg(|| ink(Ink::AttentionWash))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(crate::ui::paint::ATTENTION_WASH)
                 .border_1()
                 .border_color(|| ink(Ink::Attention).opacity(0.35))
                 .child(
                     label(Tr("app.sessions_team.automatic_wakes_paused_at_limit_posting"), Type::Micro)
                         .text_pretty()
-                        .text_color(|| ink(Ink::AttentionText)),
+                        .text_color(crate::ui::paint::ATTENTION_TEXT),
                 )
         },
     );
@@ -822,12 +824,12 @@ fn render_board(
             pressable()
                 .px_2()
                 .py(px(if touch { 5.0 } else { 2.0 }))
-                .rounded(|| corner(Corner::Small))
-                .bg(|| theme().muted)
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(crate::ui::paint::MUTED)
                 .transition_colors()
                 .duration(INSTANT)
                 .ease_out()
-                .hover(|s| s.bg(|| ink(Ink::Selection)))
+                .hover(|s| s.bg(crate::ui::paint::SELECTION))
                 .on_press(move || {
                     draft.update(|cur| {
                         if !cur.is_empty() && !cur.ends_with(' ') {
@@ -837,7 +839,7 @@ fn render_board(
                         cur.push(' ');
                     });
                 })
-                .child(label(tag, Type::Micro).text_color(|| theme().foreground))
+                .child(label(tag, Type::Micro).text_color(crate::ui::paint::FOREGROUND))
         },
     );
 
@@ -850,8 +852,12 @@ fn render_board(
         root_host.board_post(&untracked(snap).root, body);
     };
 
-    let composer =
-        view().border_t(px(0.5)).border_color(|| theme().border).bg(|| theme().background).items_center().child(
+    let composer = view()
+        .border_t(px(0.5))
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::BACKGROUND)
+        .items_center()
+        .child(
             view()
                 .w_full()
                 .max_w(px(BOARD_COLUMN))
@@ -869,11 +875,11 @@ fn render_board(
                                 .min_w(px(0.0))
                                 .h(px(if touch { 40.0 } else { 32.0 }))
                                 .px_2p5()
-                                .rounded(|| corner(Corner::Small))
+                                .rounded(crate::ui::paint::CORNER_SM)
                                 .bg(|| theme().muted.opacity(0.65))
                                 .border_1()
-                                .border_color(|| theme().border)
-                                .text_color(|| theme().foreground)
+                                .border_color(crate::ui::paint::BORDER)
+                                .text_color(crate::ui::paint::FOREGROUND)
                                 .placeholder(tr_string("app.sessions_team.post_to_board_session_or_all"))
                                 .placeholder_color(|| color(theme().muted_foreground))
                                 .caret_color(|| color(theme().ring))
@@ -931,7 +937,7 @@ fn board_posts(posts: &[BoardPost]) -> AnyElement {
 
             view()
                 .p_2p5()
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .bg(move || {
                     if is_system {
                         ink(Ink::AttentionWash)
@@ -950,13 +956,17 @@ fn board_posts(posts: &[BoardPost]) -> AnyElement {
                         .flex_wrap()
                         .items_center()
                         .gap_1p5()
-                        .child(label(author_label, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
+                        .child(
+                            label(author_label, Type::Micro)
+                                .font_weight(STRONG)
+                                .text_color(crate::ui::paint::FOREGROUND),
+                        )
                         .children(mention_chips)
                         .child(view().flex_1().min_w(px(0.0)))
                         .child(
                             label(format!("#{}", post.seq), Type::Micro)
                                 .tabular_nums()
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         ),
                 )
                 .child(brief_text(
@@ -977,7 +987,7 @@ fn board_posts(posts: &[BoardPost]) -> AnyElement {
             .child(
                 label(Tr("app.sessions_team.team_board_is_empty_turn_reports_mention"), Type::Meta)
                     .text_pretty()
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
             .into_element()
     } else {
@@ -1024,10 +1034,10 @@ fn render_unpaired_remote_member(
         .child(
             view()
                 .p_3()
-                .rounded(|| corner(Corner::Medium))
-                .bg(|| theme().card)
+                .rounded(crate::ui::paint::CORNER_MD)
+                .bg(crate::ui::paint::CARD)
                 .border_1()
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
                 .gap_2()
                 .child(
                     view()
@@ -1038,18 +1048,17 @@ fn render_unpaired_remote_member(
                         .child(member_status_mark(member.state))
                         .child(label(name, Type::Step).font_weight(STRONG))
                         .child(
-                            label(format!("@{}", member.session.0), Type::Micro)
-                                .text_color(|| theme().muted_foreground),
+                            label(format!("@{}", member.session.0), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
                         )
                         .children(chips),
                 )
-                .child(label(latest, Type::Meta).text_pretty().text_color(|| theme().foreground))
+                .child(label(latest, Type::Meta).text_pretty().text_color(crate::ui::paint::FOREGROUND))
                 .children({
                     let steps = member_tree_steps(member);
                     let tone = member_tree_tone(member.state);
                     (!steps.is_empty()).then(|| step_rail_list(steps, tone))
                 })
-                .child(label(note, Type::Micro).text_pretty().text_color(|| theme().muted_foreground))
+                .child(label(note, Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG))
                 .child(
                     view().flex_row().pt_1().child(
                         button(Variant::Default, Size::Sm, Tr("app.sessions_team.open_board_to_mention"))
@@ -1082,7 +1091,7 @@ fn team_title(desk: Desk) -> AnyElement {
         .gap_2()
         .pl_1p5()
         .child(label(title, Type::Meta).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-        .child(label(summary, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+        .child(label(summary, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
         .into_element()
 }
 
@@ -1161,7 +1170,7 @@ impl Surface for TeamSurface {
                                 .number_of_lines(1)
                                 .flex_shrink(1.0)
                                 .min_w(px(0.0))
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .into_element();
                 }
@@ -1217,7 +1226,7 @@ impl Surface for TeamSurface {
                     .items_center()
                     .justify_center()
                     .child(
-                        label(Tr("app.sessions_team.loading_team"), Type::Meta).text_color(|| theme().muted_foreground),
+                        label(Tr("app.sessions_team.loading_team"), Type::Meta).text_color(crate::ui::paint::MUTED_FG),
                     )
                     .into_element(),
                 Shown::Member(host, fm) => {

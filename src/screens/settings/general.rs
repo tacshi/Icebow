@@ -15,9 +15,8 @@ use crate::{
     },
     presence, timeline,
     ui::{
-        Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
-        group_of, label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status,
-        swatches, toggle,
+        Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, group_of, label,
+        mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status, swatches, toggle,
     },
 };
 
@@ -124,13 +123,13 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
                 view()
                     .gap_0p5()
                     .child(label(Tr("settings.general.hardware.title"), Type::Body).font_weight(FontWeight::MEDIUM))
-                    .child(mono(machine_spec, Type::Micro).text_pretty().text_color(|| theme().muted_foreground)),
+                    .child(mono(machine_spec, Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG)),
             )
             .child(note_field)
             .child(
                 label(Tr("settings.general.hardware.about"), Type::Micro)
                     .text_pretty()
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             );
 
         let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
@@ -301,10 +300,10 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .h(px(34.0))
                 .px_3()
                 .text_size(px(13.5))
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card);
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD);
 
             let uri_input = input()
                 .value(move || draft_uri.get())
@@ -320,10 +319,10 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .h(px(34.0))
                 .px_3()
                 .text_size(px(13.0))
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card);
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD);
 
             let preview = dynamic(move || {
                 let raw = draft_uri.get();
@@ -335,41 +334,47 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         view()
                             .px_2p5()
                             .py_1p5()
-                            .rounded(|| corner(Corner::Small))
-                            .bg(|| theme().muted)
+                            .rounded(crate::ui::paint::CORNER_SM)
+                            .bg(crate::ui::paint::MUTED)
                             .gap_0p5()
                             .child(
                                 label(Tr("common.preview"), Type::Micro)
                                     .font_weight(STRONG)
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
-                            .child(mono(SharedString::from(rendered), Type::Micro).text_color(|| theme().foreground)),
+                            .child(
+                                mono(SharedString::from(rendered), Type::Micro)
+                                    .text_color(crate::ui::paint::FOREGROUND),
+                            ),
                     ),
-                    None => Some(view().child(
-                        label(Tr("settings.general.editor.uri_error"), Type::Micro).text_color(|| theme().destructive),
-                    )),
+                    None => Some(
+                        view().child(
+                            label(Tr("settings.general.editor.uri_error"), Type::Micro)
+                                .text_color(crate::ui::paint::DESTRUCTIVE),
+                        ),
+                    ),
                 }
             });
 
             let error_note = dynamic(move || {
                 browse_error
                     .get()
-                    .map(|err| label(SharedString::from(err), Type::Micro).text_color(|| theme().destructive))
+                    .map(|err| label(SharedString::from(err), Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
             });
 
             view()
                 .mb_3()
                 .p_3()
                 .gap_2p5()
-                .rounded(|| corner(Corner::Medium))
-                .bg(|| theme().muted)
+                .rounded(crate::ui::paint::CORNER_MD)
+                .bg(crate::ui::paint::MUTED)
                 .child(
                     view()
                         .gap_0p5()
                         .child(label(Tr("settings.general.editor.custom_title"), Type::Step).font_weight(STRONG))
                         .child(
                             label(Tr("settings.general.editor.custom_about"), Type::Micro)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         ),
                 )
                 .child(
@@ -395,7 +400,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .child(uri_input)
                         .child(
                             label(Tr("settings.general.editor.ssh_uri_hint"), Type::Micro)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         ),
                 )
                 .child(preview)
@@ -444,7 +449,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .child(row_button(Tr("common.edit_ellipsis"), false).on_press(open_manual).nav_focus_in_trap(
                     2,

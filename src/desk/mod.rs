@@ -41,7 +41,7 @@ pub(crate) use self::projects::{
 pub(crate) use self::quota::FleetQuotaAgent;
 use self::{
     composer::{PASTED, clear_pasted},
-    hosts::{KEPT, LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index},
+    hosts::{LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index, record_kept_home},
     plugins::DesktopPlugins,
 };
 use crate::{
@@ -204,6 +204,8 @@ pub(crate) struct Desk {
     glancing: Signal<bool>,
     searched: Signal<Option<String>>,
     home: Stored<PathBuf>,
+    home_override: Stored<Option<PathBuf>>,
+    daemon: Stored<crate::LocalDaemon>,
     own: Signal<bool>,
     own_host: Signal<Option<Host>>,
     pairing: Signal<bool>,
@@ -278,6 +280,8 @@ impl Desk {
             glancing,
             searched: signal(None),
             home: stored(homes[0].clone()),
+            home_override: stored(None),
+            daemon: stored(crate::LocalDaemon::Disabled),
             own: signal(true),
             own_host: signal(own_host),
             pairing: signal(false),
@@ -345,6 +349,8 @@ impl Desk {
             glancing,
             searched: signal(None),
             home: stored(home),
+            home_override: stored(None),
+            daemon: stored(crate::LocalDaemon::Disabled),
             own: signal(false),
             own_host: signal(None),
             pairing: signal(false),
@@ -375,13 +381,16 @@ impl Desk {
         }
     }
 
-    pub(crate) fn start() -> Self {
+    pub(crate) fn start_with(options: crate::StartOptions) -> Self {
+        let crate::StartOptions { home: home_override, daemon, downloads } = options;
+        let isolated = home_override.is_some();
+        crate::host::provide_downloads_override(downloads);
         let phone = cfg!(any(target_os = "ios", target_os = "android"));
-        let home = keeps(phone);
-        drop(KEPT.set(home.clone()));
+        let home = home_override.clone().unwrap_or_else(|| keeps(phone));
+        record_kept_home(&home, isolated);
         let shown = signal(PathBuf::new());
         let shared = Shared::new(shown);
-        let prefs = Prefs::start(home.clone());
+        let prefs = Prefs::start_with(home.clone(), isolated);
         let keybindings = Keybindings::start(home.clone());
         let plugins = DesktopPlugins::new(keybindings);
         let own_now = prefs.local_host() == LocalHost::On;
@@ -409,6 +418,8 @@ impl Desk {
             glancing,
             searched: signal(None),
             home: stored(home.clone()),
+            home_override: stored(home_override),
+            daemon: stored(daemon),
             own: signal(own_now),
             own_host: signal(own_host),
             pairing: signal(false),

@@ -1,7 +1,7 @@
 use nsh_base::theme;
 use nsh_core::{element::FontAsset, prelude::*};
 
-use super::tokens::{self, Corner};
+use super::tokens::{self};
 
 const DISPLAY: FontAsset = asset!("fonts/archivo/Archivo.ttf");
 const MONO: FontAsset = asset!("fonts/jetbrains-mono/JetBrainsMono.ttf");
@@ -32,7 +32,7 @@ impl Type {
 }
 
 pub fn path_line(path: impl IntoReactive<SharedString>) -> Text {
-    mono(path, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+    mono(path, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
 }
 
 pub fn label(content: impl IntoReactive<SharedString>, step: Type) -> Text {
@@ -48,17 +48,17 @@ pub fn code_tile(content: impl IntoReactive<SharedString>) -> View {
     view()
         .px_2p5()
         .py_2()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
         .child(mono(content, Type::Meta).selectable(true))
 }
 
 pub fn quoted(content: impl IntoReactive<SharedString>) -> View {
     view()
         .border_l(px(3.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .pl_2p5()
-        .child(label(content, Type::Step).number_of_lines(2_u32).text_color(|| theme().muted_foreground))
+        .child(label(content, Type::Step).number_of_lines(2_u32).text_color(crate::ui::paint::MUTED_FG))
 }
 
 pub fn heading(content: impl IntoReactive<SharedString>) -> Text {
@@ -72,9 +72,9 @@ pub fn heading(content: impl IntoReactive<SharedString>) -> Text {
 pub fn printout(text: impl Fn() -> SharedString + 'static) -> impl IntoElement {
     scroll()
         .max_h(px(320.0))
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .child(view().p_2p5().child(mono(text, Type::Micro).selectable(true).text_color(|| theme().foreground)))
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .child(view().p_2p5().child(mono(text, Type::Micro).selectable(true).text_color(crate::ui::paint::FOREGROUND)))
 }
 
 #[cfg(test)]

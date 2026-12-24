@@ -15,8 +15,8 @@ use crate::{
     desk::Desk,
     i18n::{Tr, l, tr, tr_string},
     ui::{
-        Corner, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers,
-        label, note, pick, plugin_install_bar, plugin_source_card, segmented,
+        NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, label, note, pick,
+        plugin_install_bar, plugin_source_card, segmented,
     },
 };
 
@@ -206,7 +206,7 @@ pub(super) fn mcp_text_field(
         .px_2p5()
         .text_size(px(size))
         .style_when(move || code_font, |s| s.font_family("ui-monospace"))
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(|| theme().muted.opacity(0.55))
 }
 
@@ -250,7 +250,7 @@ pub(super) fn creator_card(desk: Desk, open: Open) -> View {
         .mb_6()
         .p_4()
         .gap_3()
-        .rounded(|| corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
         .border_color(|| theme().border.opacity(0.65))
         .bg(|| theme().muted.opacity(0.28))
@@ -497,10 +497,10 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                 view()
                     .gap_2()
                     .p_3()
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
                     .border_color(|| theme().border.opacity(0.6))
-                    .bg(|| theme().card)
+                    .bg(crate::ui::paint::CARD)
                     .test_id("plugins-mcp-form")
                     .child(view().flex_row().items_center().child(transport_switcher))
                     .child(stdio_row)

@@ -1,10 +1,7 @@
 use nsh_core::prelude::*;
 use qrcodegen::{QrCode, QrCodeEcc};
 
-use crate::ui::{
-    icons::data_url,
-    tokens::{self, Corner},
-};
+use crate::ui::icons::data_url;
 
 const QUIET: i32 = 4;
 
@@ -36,7 +33,7 @@ pub fn qr_code(text: &str, side: f32, says: impl IntoReactive<SharedString>) -> 
         view()
             .size(px(side))
             .flex_shrink_0()
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .overflow_hidden()
             .accessible(true)
             .label(says)

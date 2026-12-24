@@ -115,7 +115,7 @@ pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static)
                         move || desk.glancing(),
                         move |s| {
                             s.bg(move || if on_sidebar() { ink(Ink::SidebarAccent) } else { theme().muted })
-                                .text_color(|| theme().foreground)
+                                .text_color(crate::ui::paint::FOREGROUND)
                         },
                     )
                     .on_press(toggle_glance)

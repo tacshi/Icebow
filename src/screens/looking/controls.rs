@@ -13,9 +13,9 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     looking::{Looking, ZoomView},
     ui::{
-        Corner, INSTANT, Icon, Ink, NavFocusable, RemoteKey, ScreenAction, ScreenInputMode, Size, Type, Variant,
-        animate_popover, button, corner, corner_icon_button_of, icon_of, ink, key_bar_divider, key_button,
-        key_toggle_button, label, live_text_field, small, small_icon_button, small_icon_button_sized, system_menu,
+        INSTANT, Icon, Ink, NavFocusable, RemoteKey, ScreenAction, ScreenInputMode, Size, Type, Variant,
+        animate_popover, button, corner_icon_button_of, icon_of, ink, key_bar_divider, key_button, key_toggle_button,
+        label, live_text_field, small, small_icon_button, small_icon_button_sized, system_menu,
     },
 };
 
@@ -382,13 +382,13 @@ pub(super) fn zoom_reset_pill(host: Host, controls: RemoteControls) -> impl Into
             .h(px(if is_desktop() { 26.0 } else { 34.0 }))
             .rounded_full()
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
             .shadow_sm()
             .transition_all()
             .duration(INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .test_id("screen-zoom-reset")
             .accessibility_label(move || Some(tr_args("app.looking_controls.reset_zoom_zoom", &[("zoom", &caption())])))
             .on_press(move || controls.reset_zoom(host))
@@ -396,7 +396,9 @@ pub(super) fn zoom_reset_pill(host: Host, controls: RemoteControls) -> impl Into
                 controls.reset_zoom(host);
                 true
             })
-            .child(label(caption, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground));
+            .child(
+                label(caption, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::FOREGROUND),
+            );
         let pill = if is_desktop() {
             pill
         } else {
@@ -418,12 +420,12 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
             .child(
                 label(gesture, Type::Micro)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(|| theme().foreground)
+                    .text_color(crate::ui::paint::FOREGROUND)
                     .flex_shrink_0(),
             )
             .child(
                 label(action, Type::Micro)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .text_right()
                     .flex_shrink(1.0)
                     .min_w(px(0.0)),
@@ -432,7 +434,7 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
     let section = |title: SharedString, items: &[(SharedString, SharedString)]| {
         let mut col = view()
             .gap_0p5()
-            .child(label(title, Type::Micro).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground));
+            .child(label(title, Type::Micro).font_weight(FontWeight::SEMIBOLD).text_color(crate::ui::paint::MUTED_FG));
         for (gesture, action) in items.iter().cloned() {
             col = col.child(row(gesture, action));
         }
@@ -458,7 +460,7 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
                     (tr("app.looking_controls.pinch"), tr("app.looking_controls.zoom_up_to_4_pan")),
                 ],
             ))
-            .child(view().h(px(1.0)).bg(|| theme().border))
+            .child(view().h(px(1.0)).bg(crate::ui::paint::BORDER))
             .child(section(
                 tr("app.looking_controls.direct_touch_mode"),
                 &[
@@ -467,7 +469,7 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
                     (tr("app.looking_controls.2_finger_drag_pinch"), tr("app.looking_controls.scroll_zoom")),
                 ],
             ))
-            .child(view().h(px(1.0)).bg(|| theme().border))
+            .child(view().h(px(1.0)).bg(crate::ui::paint::BORDER))
             .child(section(
                 tr("app.looking_controls.typing_shortcuts"),
                 &[
@@ -501,7 +503,7 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
                     (tr("app.looking_controls.pinch"), tr("app.looking_controls.zoom_up_to_4")),
                 ],
             ))
-            .child(view().h(px(1.0)).bg(|| theme().border))
+            .child(view().h(px(1.0)).bg(crate::ui::paint::BORDER))
             .child(section(
                 tr("app.looking_controls.keyboard_clipboard"),
                 &[
@@ -549,10 +551,10 @@ pub(super) fn controls_guide_button(
                     .w(px(300.0))
                     .p_3()
                     .gap_2()
-                    .rounded(|| corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .test_id("screen-controls-guide-panel")
                     .child(
@@ -563,7 +565,7 @@ pub(super) fn controls_guide_button(
                             .child(
                                 label(Tr("app.looking_controls.how_to_control"), Type::Step)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(|| theme().foreground),
+                                    .text_color(crate::ui::paint::FOREGROUND),
                             )
                             .child(
                                 small_icon_button(Icon::Close, || tr("app.looking_controls.close_guide"))
@@ -625,10 +627,10 @@ pub(super) fn mobile_guide_overlay(
                         .max_w(px(360.0))
                         .p_3p5()
                         .gap_3()
-                        .rounded(|| corner(Corner::Large))
+                        .rounded(crate::ui::paint::CORNER_LG)
                         .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
+                        .border_color(crate::ui::paint::BORDER)
+                        .bg(crate::ui::paint::CARD)
                         .shadow_lg()
                         .test_id("screen-controls-guide-panel")
                         .child(
@@ -639,7 +641,7 @@ pub(super) fn mobile_guide_overlay(
                                 .child(
                                     label(Tr("app.looking_controls.how_to_control"), Type::Step)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(|| theme().foreground),
+                                        .text_color(crate::ui::paint::FOREGROUND),
                                 )
                                 .child(
                                     small_icon_button(Icon::Close, || tr("app.looking_controls.close_guide"))
@@ -687,13 +689,13 @@ fn hud_pill(
         .transition_all()
         .duration(INSTANT)
         .ease_out()
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .selected(active)
         .style_when(active, move |s| {
             if primary_active {
-                s.bg(|| theme().primary).text_color(|| theme().primary_foreground)
+                s.bg(crate::ui::paint::PRIMARY).text_color(crate::ui::paint::PRIMARY_FG)
             } else {
-                s.bg(|| theme().muted).text_color(|| theme().foreground)
+                s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND)
             }
         })
         .accessibility_label(move || Some(spoken()))
@@ -849,7 +851,7 @@ pub(super) fn mobile_thumb_hud(
                             .rounded_full()
                             .bg(|| theme().card.opacity(0.92))
                             .border_1()
-                            .border_color(|| theme().border)
+                            .border_color(crate::ui::paint::BORDER)
                             .accessibility_label(|| Some(tr("app.looking_controls.open_controls_guide")))
                             .test_id("screen-mobile-hint-guide")
                             .on_press(move || {
@@ -858,10 +860,10 @@ pub(super) fn mobile_thumb_hud(
                             })
                             .child(
                                 label(status_hint, Type::Micro)
-                                    .text_color(|| theme().muted_foreground)
+                                    .text_color(crate::ui::paint::MUTED_FG)
                                     .number_of_lines(1),
                             )
-                            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::About, 12.0))),
+                            .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::About, 12.0))),
                     )
                     .child(
                         scroll().horizontal().scrollbar(false).max_w(relative(1.0)).child(
@@ -872,8 +874,8 @@ pub(super) fn mobile_thumb_hud(
                                 .p_1()
                                 .rounded_full()
                                 .border_1()
-                                .border_color(|| theme().border)
-                                .bg(|| theme().card)
+                                .border_color(crate::ui::paint::BORDER)
+                                .bg(crate::ui::paint::CARD)
                                 .shadow_lg()
                                 .test_id("screen-mobile-hud")
                                 .child(mode_btn)
@@ -1009,14 +1011,14 @@ pub(super) fn clipboard_status_pill(host: Host) -> impl IntoElement {
                         .py_1()
                         .rounded_full()
                         .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
+                        .border_color(crate::ui::paint::BORDER)
+                        .bg(crate::ui::paint::CARD)
                         .shadow_sm()
                         .transition_all()
                         .duration(INSTANT)
                         .ease_out()
-                        .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Clipboard, 12.0)))
-                        .child(label(text, Type::Micro).text_color(|| theme().foreground)),
+                        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Clipboard, 12.0)))
+                        .child(label(text, Type::Micro).text_color(crate::ui::paint::FOREGROUND)),
                 )
         },
     )
@@ -1037,7 +1039,7 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
     }
     .test_id("screen-clipboard-menu")
     .selected(move || listed.get())
-    .style_when(synced, |s| s.text_color(|| theme().foreground))
+    .style_when(synced, |s| s.text_color(crate::ui::paint::FOREGROUND))
     .nav_focus_in_trap(0, 30, false, move || {
         listed.update(|open| *open = !*open);
         true
@@ -1102,8 +1104,8 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                         .gap_2()
                         .px_2()
                         .h(px(ROW_HEIGHT))
-                        .rounded(|| corner(Corner::Small))
-                        .hover(|s| s.bg(|| theme().muted))
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
                         .test_id(test_id)
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || {
@@ -1115,7 +1117,7 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                             on_pick_nav();
                             true
                         })
-                        .child(view().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 13.0)))
+                        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(move || glyph, 13.0)))
                         .child(label(title, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
                 };
                 let sync_row = crate::ui::pressable()
@@ -1124,8 +1126,8 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                     .gap_2()
                     .px_2()
                     .h(px(ROW_HEIGHT))
-                    .rounded(|| corner(Corner::Small))
-                    .hover(|s| s.bg(|| theme().muted))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
                     .test_id("screen-clipboard-sync")
                     .accessibility_label(|| Some(tr("app.looking_controls.auto_sync_remote_copies")))
                     .on_press(move || {
@@ -1135,7 +1137,7 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                         host.set_screen_clipboard_sync(!untracked(|| host.screen_clipboard_sync()));
                         true
                     })
-                    .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Refresh, 13.0)))
+                    .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Refresh, 13.0)))
                     .child(
                         label(Tr("app.looking_controls.auto_sync_remote_copies"), Type::Step)
                             .flex_1()
@@ -1143,22 +1145,22 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                             .number_of_lines(1),
                     )
                     .child(when(synced, || {
-                        view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))
+                        view().text_color(crate::ui::paint::FOREGROUND).child(icon_of(|| Icon::Check, 13.0))
                     }));
                 view()
                     .w(px(236.0))
                     .p_1p5()
                     .gap_0p5()
-                    .rounded(|| corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .child(
                         label(Tr("app.looking_controls.clipboard"), Type::Meta)
                             .px_2()
                             .py_1()
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(row(
                         0,
@@ -1181,7 +1183,7 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                         "screen-clipboard-pull",
                         Rc::new(move || host.pull_remote_clipboard(true)),
                     ))
-                    .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
+                    .child(view().h(px(1.0)).mx_1p5().my_1().bg(crate::ui::paint::BORDER))
                     .child(sync_row)
             },
         )
@@ -1282,8 +1284,8 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
                         .gap_3()
                         .px_2()
                         .h(px(ROW_HEIGHT))
-                        .rounded(|| corner(Corner::Small))
-                        .hover(|s| s.bg(|| theme().muted))
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
                         .test_id(&format!("screen-shortcut-{id}"))
                         .accessibility_label({
                             let title = title.clone();
@@ -1299,29 +1301,29 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
                             true
                         })
                         .child(label(title, Type::Step).number_of_lines(1))
-                        .child(label(keys, Type::Micro).text_color(|| theme().muted_foreground).number_of_lines(1))
+                        .child(label(keys, Type::Micro).text_color(crate::ui::paint::MUTED_FG).number_of_lines(1))
                 };
                 let mut list = view()
                     .w(px(236.0))
                     .p_1p5()
                     .gap_0p5()
-                    .rounded(|| corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .child(
                         label(Tr("app.looking_controls.shortcuts"), Type::Meta)
                             .px_2()
                             .py_1()
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     );
                 let mut row_idx = 0_u8;
                 for (id, title, keys) in edit.clone() {
                     list = list.child(row(row_idx, id, title, keys));
                     row_idx = row_idx.saturating_add(1);
                 }
-                list = list.child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border));
+                list = list.child(view().h(px(1.0)).mx_1p5().my_1().bg(crate::ui::paint::BORDER));
                 for (id, title, keys) in system.clone() {
                     list = list.child(row(row_idx, id, title, keys));
                     row_idx = row_idx.saturating_add(1);

@@ -1,5 +1,7 @@
 //! Folder browser and project-folder management rows for Settings and folder pickers.
 
+use std::rc::Rc;
+
 use crate::i18n::tr_args;
 use crate::i18n::{Tr, tr, tr_args_string, tr_string};
 use nsh_base::theme;
@@ -11,7 +13,6 @@ use crate::ui::{
     icons::{Icon, icon},
     status::project_mark,
     text::{STRONG, Type, label, path_line},
-    tokens::{self, Corner},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,126 +62,152 @@ fn named(path: &str) -> SharedString {
     SharedString::from(name.unwrap_or(path).to_owned())
 }
 
+/// Type-erased handle for [`FolderBrowser`] shared across non-generic picker and settings views.
+#[derive(Clone, Copy)]
+pub(crate) struct ErasedFolderBrowser {
+    listing: Stored<Rc<dyn Fn() -> Option<Listing>>>,
+    on_open: Stored<Rc<dyn Fn(Option<SharedString>)>>,
+    on_take: Stored<Rc<dyn Fn(SharedString)>>,
+}
+
+impl ErasedFolderBrowser {
+    pub(crate) fn open(&self, path: Option<SharedString>) {
+        self.on_open.get()(path);
+    }
+
+    pub(crate) fn build(self, on_leave: impl Fn() + Copy + 'static) -> View {
+        build_folder_browser(self, stored(Rc::new(on_leave)), true)
+    }
+
+    pub(crate) fn build_any(self, on_leave: impl Fn() + Copy + 'static) -> View {
+        build_folder_browser(self, stored(Rc::new(on_leave)), false)
+    }
+}
+
 impl<Said, Open, Take> FolderBrowser<Said, Open, Take>
 where
     Said: Fn() -> Option<Listing> + Copy + 'static,
     Open: Fn(Option<SharedString>) + Copy + 'static,
     Take: Fn(SharedString) + Copy + 'static,
 {
-    pub fn build(self, on_leave: impl Fn() + Copy + 'static) -> View {
-        self.build_with(on_leave, true)
+    pub(crate) fn erase(self) -> ErasedFolderBrowser {
+        let Self { listing, on_open, on_take } = self;
+        ErasedFolderBrowser {
+            listing: stored(Rc::new(listing)),
+            on_open: stored(Rc::new(on_open)),
+            on_take: stored(Rc::new(on_take)),
+        }
     }
 
     pub fn build_any(self, on_leave: impl Fn() + Copy + 'static) -> View {
-        self.build_with(on_leave, false)
+        self.erase().build_any(on_leave)
     }
+}
 
-    fn build_with(self, on_leave: impl Fn() + Copy + 'static, projects_only: bool) -> View {
-        let Self { listing, on_open, on_take } = self;
-        let at = move || listing().and_then(|listing| listing.at);
-        let can_take =
-            move || listing().is_some_and(|listing| listing.at.is_some() && (!projects_only || !listing.not_project));
-        let back = move || match listing() {
-            Some(Listing { at: Some(_), up, .. }) => on_open(up),
-            Some(Listing { at: None, .. }) | None => on_leave(),
-        };
-        let heading = move || at().map_or_else(|| tr("app.settings_projects.choose_a_folder"), |at| named(&at));
-        let top =
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_0p5()
-                .child(
-                    small_icon_button(Icon::Back, || tr("app.line_file_browser.back"))
-                        .on_press(back)
-                        .nav_focus_in_scope(1, 10, false, move || {
-                            back();
-                            true
-                        }),
+fn build_folder_browser(browser: ErasedFolderBrowser, on_leave: Stored<Rc<dyn Fn()>>, projects_only: bool) -> View {
+    let ErasedFolderBrowser { listing, on_open, on_take } = browser;
+    let listing = move || listing.get()();
+    let on_open = move |path| on_open.get()(path);
+    let on_take = move |path| on_take.get()(path);
+    let on_leave = move || on_leave.get()();
+    let at = move || listing().and_then(|listing| listing.at);
+    let can_take =
+        move || listing().is_some_and(|listing| listing.at.is_some() && (!projects_only || !listing.not_project));
+    let back = move || match listing() {
+        Some(Listing { at: Some(_), up, .. }) => on_open(up),
+        Some(Listing { at: None, .. }) | None => on_leave(),
+    };
+    let heading = move || at().map_or_else(|| tr("app.settings_projects.choose_a_folder"), |at| named(&at));
+    let top = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_0p5()
+        .child(small_icon_button(Icon::Back, || tr("app.line_file_browser.back")).on_press(back).nav_focus_in_scope(
+            1,
+            10,
+            false,
+            move || {
+                back();
+                true
+            },
+        ))
+        .child(
+            label(heading, Type::Meta)
+                .number_of_lines(1)
+                .flex_1()
+                .min_w(px(0.0))
+                .font_weight(STRONG)
+                .text_color(crate::ui::paint::MUTED_FG),
+        );
+    let folder = move |folder: ReadSignal<Folder>, _| {
+        let path = folder.with_untracked(|folder| folder.path.clone());
+        let glyph = if folder.with_untracked(|folder| folder.repository) { Icon::Branch } else { Icon::Folder };
+        let under = when(
+            move || folder.with(|folder| folder.project),
+            || label(Tr("app.settings_projects.a_project_already"), Type::Meta).text_color(crate::ui::paint::MUTED_FG),
+        );
+        let opens = view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 16.0));
+        let path_nav = path.clone();
+        tile_row(glyph_tile(glyph), move || folder.with(|folder| folder.name.clone()), under, opens)
+            .on_press(move || on_open(Some(path.clone())))
+            .nav_focus_in_scope(2, 20, false, move || {
+                on_open(Some(path_nav.clone()));
+                true
+            })
+    };
+    let quiet = |says: SharedString| {
+        label(says, Type::Step).px_1p5().py_1().text_pretty().text_color(crate::ui::paint::MUTED_FG)
+    };
+    let body = dynamic(move || match listing() {
+        None => quiet(tr("app.panels_background.looking")).into_element(),
+        Some(Listing { unreadable: Some(why), .. }) => quiet(why).into_element(),
+        Some(Listing { folders, .. }) if folders.is_empty() => {
+            quiet(tr("app.settings_projects.no_folders_in_here")).into_element()
+        }
+        Some(_) => {
+            let folders = move || listing().map(|listing| listing.folders).unwrap_or_default();
+            scroll()
+                .max_h(px(320.0))
+                .label(Tr("app.settings_projects.folders"))
+                .child(view().gap_0p5().child(each(folders, |folder: &Folder| folder.path.clone(), folder)))
+                .into_element()
+        }
+    });
+    let take = when(can_take, move || {
+        let says = move || {
+            let already = listing().is_some_and(|listing| {
+                let at = listing.at.clone();
+                listing.up.is_some() && at.is_some_and(|at| listing.folders.iter().any(|f| f.path == at && f.project))
+            });
+            SharedString::from(if already {
+                tr_string("app.settings_projects.add_it_again")
+            } else {
+                tr_args_string(
+                    "app.settings_projects.add_name",
+                    &[("name", &at().map(|at| named(&at)).unwrap_or_default())],
                 )
-                .child(
-                    label(heading, Type::Meta)
-                        .number_of_lines(1)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .font_weight(STRONG)
-                        .text_color(|| theme().muted_foreground),
-                );
-        let folder = move |folder: ReadSignal<Folder>, _| {
-            let path = folder.with_untracked(|folder| folder.path.clone());
-            let glyph = if folder.with_untracked(|folder| folder.repository) { Icon::Branch } else { Icon::Folder };
-            let under = when(
-                move || folder.with(|folder| folder.project),
-                || {
-                    label(Tr("app.settings_projects.a_project_already"), Type::Meta)
-                        .text_color(|| theme().muted_foreground)
-                },
-            );
-            let opens =
-                view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0));
-            let path_nav = path.clone();
-            tile_row(glyph_tile(glyph), move || folder.with(|folder| folder.name.clone()), under, opens)
-                .on_press(move || on_open(Some(path.clone())))
-                .nav_focus_in_scope(2, 20, false, move || {
-                    on_open(Some(path_nav.clone()));
+            })
+        };
+        view().pt_1().child(
+            button(Variant::Primary, Size::Md, says)
+                .max_w(relative(1.0))
+                .on_press(move || {
+                    if let Some(at) = at() {
+                        on_take(at);
+                        on_leave();
+                    }
+                })
+                .nav_focus_ring_in_scope_when(3, 10, false, can_take, move || {
+                    if let Some(at) = at() {
+                        on_take(at);
+                        on_leave();
+                    }
                     true
-                })
-        };
-        let quiet = |says: SharedString| {
-            label(says, Type::Step).px_1p5().py_1().text_pretty().text_color(|| theme().muted_foreground)
-        };
-        let body = dynamic(move || match listing() {
-            None => quiet(tr("app.panels_background.looking")).into_element(),
-            Some(Listing { unreadable: Some(why), .. }) => quiet(why).into_element(),
-            Some(Listing { folders, .. }) if folders.is_empty() => {
-                quiet(tr("app.settings_projects.no_folders_in_here")).into_element()
-            }
-            Some(_) => {
-                let folders = move || listing().map(|listing| listing.folders).unwrap_or_default();
-                scroll()
-                    .max_h(px(320.0))
-                    .label(Tr("app.settings_projects.folders"))
-                    .child(view().gap_0p5().child(each(folders, |folder: &Folder| folder.path.clone(), folder)))
-                    .into_element()
-            }
-        });
-        let take = when(can_take, move || {
-            let says = move || {
-                let already = listing().is_some_and(|listing| {
-                    let at = listing.at.clone();
-                    listing.up.is_some()
-                        && at.is_some_and(|at| listing.folders.iter().any(|f| f.path == at && f.project))
-                });
-                SharedString::from(if already {
-                    tr_string("app.settings_projects.add_it_again")
-                } else {
-                    tr_args_string(
-                        "app.settings_projects.add_name",
-                        &[("name", &at().map(|at| named(&at)).unwrap_or_default())],
-                    )
-                })
-            };
-            view().pt_1().child(
-                button(Variant::Primary, Size::Md, says)
-                    .max_w(relative(1.0))
-                    .on_press(move || {
-                        if let Some(at) = at() {
-                            on_take(at);
-                            on_leave();
-                        }
-                    })
-                    .nav_focus_ring_in_scope_when(3, 10, false, can_take, move || {
-                        if let Some(at) = at() {
-                            on_take(at);
-                            on_leave();
-                        }
-                        true
-                    }),
-            )
-        });
-        view().gap_1().child(top).child(body).child(take)
-    }
+                }),
+        )
+    });
+    view().gap_1().child(top).child(body).child(take)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +227,17 @@ pub struct Projects<List, Here, Remove, Add, Said, Open, Take> {
     pub browser: FolderBrowser<Said, Open, Take>,
 }
 
+type RemoveProjectFn = Stored<Rc<dyn Fn(&SharedString)>>;
+
+struct ProjectsInner {
+    projects: Stored<Rc<dyn Fn() -> Vec<Kept>>>,
+    here: Stored<Rc<dyn Fn() -> bool>>,
+    browsed: bool,
+    on_remove: RemoveProjectFn,
+    on_add: Stored<Rc<dyn Fn()>>,
+    browser: ErasedFolderBrowser,
+}
+
 impl<List, Here, Remove, Add, Said, Open, Take> Projects<List, Here, Remove, Add, Said, Open, Take>
 where
     List: Fn() -> Vec<Kept> + Copy + 'static,
@@ -212,57 +250,73 @@ where
 {
     pub fn rows(self) -> View {
         let Self { projects, here, browsed, on_remove, on_add, browser } = self;
-        let browsing = signal(false);
-        let project = move |kept: ReadSignal<Kept>, _| {
-            let key = kept.with_untracked(|kept| kept.key.clone());
-            let name = move || kept.with(|kept| kept.name.clone());
-            let key_nav = key.clone();
-            let remove = row_button(Tr("common.remove"), true)
-                .disabled(move || !here())
-                .accessibility_label(move || Some(tr_args("app.line_session_picker.remove_name", &[("name", &name())])))
-                .on_press(move || on_remove(&key))
-                .nav_focus_in_scope_when(2, 100, false, here, move || {
-                    on_remove(&key_nav);
-                    true
-                });
-            let mark = project_mark(&kept.with_untracked(|kept| kept.name.clone()), TILE);
-            named_row(mark, name, path_line(move || kept.with(|kept| kept.path.clone())), remove)
-        };
-        let none = when(move || projects().is_empty(), || note(tr("app.line_picker.no_projects_yet")));
-        let away = when(move || !here(), || note(tr("app.settings_projects.away_just_now_its_projects_can_be_change")));
-        let add = dynamic(move || {
-            if browsing.get() {
-                return view()
-                    .mt_1()
-                    .p_1p5()
-                    .rounded(|| tokens::corner(Corner::Medium))
-                    .bg(|| theme().muted.opacity(0.45))
-                    .child(browser.build(move || browsing.set(false)))
-                    .into_element();
-            }
-            let start = move || {
-                if browsed {
-                    (browser.on_open)(None);
-                    browsing.set(true);
-                } else {
-                    on_add();
-                }
-            };
-            let add = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), None::<View>, view())
-                .disabled(move || !here())
-                .disabled_style(|s| s.opacity(0.55))
-                .on_press(start)
-                .nav_focus_in_scope_when(2, 120, false, here, move || {
-                    start();
-                    true
-                });
-            view().mx(px(-6.0)).child(add).into_element()
-        });
-        view()
-            .gap_1()
-            .child(none)
-            .child(view().child(each(projects, |kept: &Kept| kept.key.clone(), project)))
-            .child(away)
-            .child(add)
+        build_projects_rows(ProjectsInner {
+            projects: stored(Rc::new(projects)),
+            here: stored(Rc::new(here)),
+            browsed,
+            on_remove: stored(Rc::new(on_remove)),
+            on_add: stored(Rc::new(on_add)),
+            browser: browser.erase(),
+        })
     }
+}
+
+fn build_projects_rows(inner: ProjectsInner) -> View {
+    let ProjectsInner { projects, here, browsed, on_remove, on_add, browser } = inner;
+    let projects = move || projects.get()();
+    let here = move || here.get()();
+    let on_remove = move |key: &SharedString| on_remove.get()(key);
+    let on_add = move || on_add.get()();
+    let browsing = signal(false);
+    let project = move |kept: ReadSignal<Kept>, _| {
+        let key = kept.with_untracked(|kept| kept.key.clone());
+        let name = move || kept.with(|kept| kept.name.clone());
+        let key_nav = key.clone();
+        let remove = row_button(Tr("common.remove"), true)
+            .disabled(move || !here())
+            .accessibility_label(move || Some(tr_args("app.line_session_picker.remove_name", &[("name", &name())])))
+            .on_press(move || on_remove(&key))
+            .nav_focus_in_scope_when(2, 100, false, here, move || {
+                on_remove(&key_nav);
+                true
+            });
+        let mark = project_mark(&kept.with_untracked(|kept| kept.name.clone()), TILE);
+        named_row(mark, name, path_line(move || kept.with(|kept| kept.path.clone())), remove)
+    };
+    let none = when(move || projects().is_empty(), || note(tr("app.line_picker.no_projects_yet")));
+    let away = when(move || !here(), || note(tr("app.settings_projects.away_just_now_its_projects_can_be_change")));
+    let add = dynamic(move || {
+        if browsing.get() {
+            return view()
+                .mt_1()
+                .p_1p5()
+                .rounded(crate::ui::paint::CORNER_MD)
+                .bg(|| theme().muted.opacity(0.45))
+                .child(browser.build(move || browsing.set(false)))
+                .into_element();
+        }
+        let start = move || {
+            if browsed {
+                browser.open(None);
+                browsing.set(true);
+            } else {
+                on_add();
+            }
+        };
+        let add = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), None::<View>, view())
+            .disabled(move || !here())
+            .disabled_style(|s| s.opacity(0.55))
+            .on_press(start)
+            .nav_focus_in_scope_when(2, 120, false, here, move || {
+                start();
+                true
+            });
+        view().mx(px(-6.0)).child(add).into_element()
+    });
+    view()
+        .gap_1()
+        .child(none)
+        .child(view().child(each(projects, |kept: &Kept| kept.key.clone(), project)))
+        .child(away)
+        .child(add)
 }

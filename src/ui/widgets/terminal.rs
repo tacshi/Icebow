@@ -15,7 +15,7 @@ use crate::ui::{
     button::{focus_ring, frosted, frosted_interactive},
     icons::{Icon, icon, icon_of},
     motion,
-    tokens::{self, Corner, Ink},
+    tokens::{self, Ink},
 };
 
 const MINIMAP_IDLE_MS: u64 = 1200;
@@ -236,9 +236,9 @@ pub fn terminal_stack_icon(
                 .h(move || px(if stacked() { 17.0 } else { 22.0 }))
                 .items_center()
                 .justify_center()
-                .rounded(|| tokens::corner(Corner::Small))
-                .bg(|| theme().muted)
-                .text_color(|| theme().foreground)
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(crate::ui::paint::MUTED)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .child(icon_of(glyph, 12.5)),
         )
 }
@@ -350,7 +350,7 @@ fn terminal_tab_dock_inner(
                     .duration(motion::INSTANT)
                     .ease_out()
                     .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
-                    .hover(move |s| if selected() { s } else { s.text_color(|| theme().foreground) })
+                    .hover(move |s| if selected() { s } else { s.text_color(crate::ui::paint::FOREGROUND) })
                     .active(move |s| s.scale(scale))
                     .focus_visible(focus_ring)
                     .child(icon_of(glyph, metrics.icon_size))
@@ -425,12 +425,12 @@ fn terminal_tab_dock_inner(
             .items_center()
             .justify_center()
             .rounded_full()
-            .text_color(|| theme().foreground)
+            .text_color(crate::ui::paint::FOREGROUND)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
-            .active(move |s| s.bg(|| theme().muted).scale(scale))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .active(move |s| s.bg(crate::ui::paint::MUTED).scale(scale))
             .focus_visible(focus_ring)
             .disabled(adding)
             .disabled_style(|s| s.opacity(0.45))
@@ -457,7 +457,7 @@ fn terminal_tab_dock_inner(
         .px_3()
         .pt(px(metrics.pad_top))
         .pb(move || px(if keyboard_height().0 > 0.0 { 4.0 } else { 8.0 }))
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .test_id("terminal-tab-dock")
         .child(tab_pill)
         .child(add_circle)
@@ -548,10 +548,10 @@ pub fn terminal_minimap_hud_at(
                 .transition_colors()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .style_when(move || !has_splits() && is_active(), |s| s.bg(|| tokens::ink(Ink::Live)))
+                .style_when(move || !has_splits() && is_active(), |s| s.bg(crate::ui::paint::LIVE))
                 .style_when(
                     move || !has_splits() && !is_active(),
-                    |s| s.bg(|| theme().muted).border_1().border_color(|| theme().border.opacity(0.6)),
+                    |s| s.bg(crate::ui::paint::MUTED).border_1().border_color(|| theme().border.opacity(0.6)),
                 )
                 .child(when(has_splits, move || {
                     dynamic(move || {
@@ -618,7 +618,7 @@ pub fn terminal_minimap_hud_at(
             .items_center()
             .gap_1()
             .p_1p5()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .test_id("terminal-minimap-hud")
             .child(tiles),
     );

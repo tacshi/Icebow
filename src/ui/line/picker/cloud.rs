@@ -16,7 +16,7 @@ use crate::{
         layout::keyed_search,
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -134,18 +134,18 @@ pub(super) fn cloud_hosts_summary(hosts: &[SharedString]) -> Option<SharedString
 }
 
 fn muted(says: impl IntoReactive<SharedString>, kind: Type) -> Text {
-    label(says, kind).text_color(|| theme().muted_foreground)
+    label(says, kind).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn rule() -> View {
-    view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border)
+    view().h(px(1.0)).mx_1p5().my_1().bg(crate::ui::paint::BORDER)
 }
 
 fn tick(ticked: impl Fn() -> bool + 'static) -> View {
     view()
         .size(px(18.0))
         .flex_shrink_0()
-        .text_color(|| tokens::ink(Ink::Live))
+        .text_color(crate::ui::paint::LIVE)
         .style_when(move || !ticked(), |s| s.opacity(0.0))
         .child(icon(Icon::Check, 18.0))
 }
@@ -211,13 +211,13 @@ pub(super) fn cloud_entry_row(
                 .gap_1()
                 .child(when(
                     move || has_chosen() && folder_query.with(|q| q.trim().is_empty()),
-                    || view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Live)),
+                    || view().size(px(6.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::LIVE),
                 ))
                 .child(muted(subtitle_text, Type::Micro).number_of_lines(1))
         },
     );
     let trailing = when(interactive, || {
-        view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 15.0))
+        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 15.0))
     });
     let desktop = is_desktop();
     let row = tile_row(glyph_tile(Icon::Cloud), tr("app.line_picker.browse_cloud_repos"), subtitle, trailing)
@@ -278,13 +278,13 @@ fn cloud_repo_row(
     let row = if desktop { row } else { row.min_h(px(tokens::touch_target())) };
     view()
         .element_ref(&reach)
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .style_when(move || !focused() && chosen(), |s| s.bg(|| theme().muted.opacity(0.55)))
-        .style_when(focused, |s| s.bg(|| tokens::ink(Ink::Selection)))
-        .hover(|s| s.bg(|| theme().muted))
+        .style_when(focused, |s| s.bg(crate::ui::paint::SELECTION))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .child(row)
 }
 
@@ -379,12 +379,12 @@ pub(super) fn cloud_repos_view(
         .px_1p5()
         .py_1()
         .when(!desktop, |b| b.min_h(px(tokens::touch_target())))
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .accessibility_label(tr("app.line_picker.back_to_folders"))
         .on_press(on_back)
@@ -392,7 +392,7 @@ pub(super) fn cloud_repos_view(
             on_back();
             true
         })
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronLeft, 15.0)))
+        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronLeft, 15.0)))
         .child(label(Tr("app.line_picker.cloud_repos"), Type::Step).font_weight(STRONG));
 
     let refresh_btn = when(
@@ -496,9 +496,9 @@ pub(super) fn cloud_repos_view(
                             .px_2()
                             .py_1p5()
                             .gap_1p5()
-                            .rounded(|| tokens::corner(Corner::Small))
+                            .rounded(crate::ui::paint::CORNER_SM)
                             .bg(|| theme().muted.opacity(0.65))
-                            .child(label(err, Type::Micro).text_color(|| theme().destructive).text_pretty())
+                            .child(label(err, Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE).text_pretty())
                             .child(
                                 view()
                                     .flex_row()

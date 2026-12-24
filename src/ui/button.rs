@@ -88,7 +88,7 @@ pub(crate) fn nav_focus_ring(s: StyleRefinement) -> StyleRefinement {
 /// `overflow_hidden` parents and horizontal scroll strips never clip the focus indicator.
 pub(crate) fn nav_focus_surface(s: StyleRefinement) -> StyleRefinement {
     s.bg(|| tokens::ink(Ink::LiveWash))
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .outline(px(2.0))
         .outline_color(|| tokens::ink(Ink::Live))
         .outline_offset(px(-2.0))
@@ -406,30 +406,30 @@ fn dressed(variant: Variant, size: Size) -> ButtonElement {
     match variant {
         Variant::Default => element
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .text_color(|| theme().foreground)
-            .hover(|s| s.bg(|| theme().muted))
-            .active(move |s| s.bg(|| theme().border).scale(scale)),
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
+            .text_color(crate::ui::paint::FOREGROUND)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale)),
         Variant::Soft => element
             .bg(|| theme().muted.opacity(0.65))
-            .text_color(|| theme().foreground)
-            .hover(|s| s.bg(|| theme().muted))
-            .active(move |s| s.bg(|| theme().border).scale(scale)),
+            .text_color(crate::ui::paint::FOREGROUND)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale)),
         Variant::Primary => element
-            .bg(|| theme().primary)
-            .text_color(|| theme().primary_foreground)
+            .bg(crate::ui::paint::PRIMARY)
+            .text_color(crate::ui::paint::PRIMARY_FG)
             .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
             .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).scale(scale)),
         Variant::Ghost => element
-            .text_color(|| theme().muted_foreground)
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale)),
+            .text_color(crate::ui::paint::MUTED_FG)
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+            .active(move |s| s.bg(crate::ui::paint::BORDER).text_color(crate::ui::paint::FOREGROUND).scale(scale)),
         Variant::Danger => element
             .border_1()
             .border_color(|| theme().destructive.opacity(0.28))
             .bg(|| theme().destructive.opacity(0.05))
-            .text_color(|| theme().destructive)
+            .text_color(crate::ui::paint::DESTRUCTIVE)
             .hover(|s| s.bg(|| theme().destructive.opacity(0.11)).border_color(|| theme().destructive.opacity(0.45)))
             .active(move |s| s.bg(|| theme().destructive.opacity(0.18)).scale(scale)),
     }
@@ -454,10 +454,14 @@ pub fn action_badge(
     on_primary: bool,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
+    action_badge_inner(action, on_primary, stored(Rc::new(active)))
+}
+
+fn action_badge_inner(action: ActionId, on_primary: bool, active: Stored<Rc<dyn Fn() -> bool>>) -> AnyElement {
     let kb = current_keybindings();
     let badge = move || {
         let kb = kb?;
-        if !kb.show_card_badges() || !active() {
+        if !kb.show_card_badges() || !active.get()() {
             return None;
         }
         let info = kb.primary_badge_info(action)?;
@@ -495,20 +499,21 @@ pub fn action_badge(
                 .justify_center()
                 .border_1()
                 .style_when(is_hw, |s| s.px_1p5().rounded_full())
-                .style_when(move || !is_hw(), |s| s.px_1().rounded(|| tokens::corner(Corner::Small)));
+                .style_when(move || !is_hw(), |s| s.px_1().rounded(crate::ui::paint::CORNER_SM));
             if on_primary {
                 chip.border_color(|| theme().primary_foreground.opacity(0.35))
                     .bg(|| theme().primary_foreground.opacity(0.16))
                     .child(plug_icon)
-                    .child(mono(text, Type::Micro).text_color(|| theme().primary_foreground))
+                    .child(mono(text, Type::Micro).text_color(crate::ui::paint::PRIMARY_FG))
             } else {
-                chip.border_color(|| theme().border)
+                chip.border_color(crate::ui::paint::BORDER)
                     .bg(move || if is_hw() { theme().muted } else { theme().background.opacity(0.85) })
                     .child(plug_icon)
-                    .child(mono(text, Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(mono(text, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
             }
         },
     )
+    .into_element()
 }
 
 /// Wraps any desktop button with a right-click context menu ("Bind key…", "Clear binding",
@@ -552,18 +557,18 @@ pub fn bindable(action: ActionId, trigger: impl IntoElement + 'static) -> AnyEle
             .on_select(move || on_select(key))
             .px_3()
             .py_1p5()
-            .rounded(|| tokens::corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .child(label(name, Type::Step))
     };
     nsh_base::context_menu()
         .popup_style(|s| {
             s.p_1()
                 .min_w(px(184.0))
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .shadow_lg()
         })
         .items(move || items().into_iter().map(|it| MenuButtonItem::new(it.key, it.name)).collect::<Vec<_>>())
@@ -621,7 +626,7 @@ pub fn picker_button(open: impl Fn() -> bool + Copy + 'static) -> ButtonElement 
         .pr_2()
         .flex_shrink(1.0)
         .selected(open)
-        .style_when(open, |s| s.bg(|| theme().muted));
+        .style_when(open, |s| s.bg(crate::ui::paint::MUTED));
     if is_desktop() { button.min_w(px(0.0)) } else { button }
 }
 
@@ -651,7 +656,7 @@ fn square(element: ButtonElement) -> ButtonElement {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -665,9 +670,9 @@ pub fn glyph_tile(glyph: Icon) -> View {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(icon(glyph, 16.0))
 }
 
@@ -680,8 +685,8 @@ pub fn provider_tile(logo: ProviderLogo) -> View {
         .overflow_hidden()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
         .border_1()
         .border_color(|| theme().border.opacity(0.28))
         .child(provider_badge(logo, TILE))
@@ -717,12 +722,12 @@ pub fn tile_row<M>(
         .items_center()
         .gap_2p5()
         .p_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .active(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .child(lead)
         .child(
@@ -746,11 +751,11 @@ pub fn picked_tile_row<M>(
 ) -> ButtonElement {
     let tick = view()
         .size(px(16.0))
-        .text_color(|| tokens::ink(Ink::Live))
+        .text_color(crate::ui::paint::LIVE)
         .style_when(move || !picked(), |s| s.opacity(0.0))
         .child(icon(Icon::Check, 16.0));
     let end = view().flex_row().flex_shrink_0().items_center().gap_2().child(end).child(tick);
-    tile_row(lead, name, under, end).style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection))).selected(picked)
+    tile_row(lead, name, under, end).style_when(picked, |s| s.bg(crate::ui::paint::SELECTION)).selected(picked)
 }
 
 fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
@@ -758,13 +763,17 @@ fn hint(name: impl IntoReactive<SharedString>) -> impl IntoElement {
 }
 
 pub fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl IntoElement {
+    hint_on_inner(name.into_reactive(), on)
+}
+
+fn hint_on_inner(name: Reactive<SharedString>, on: Placement) -> nsh_base::TooltipElement {
     let says = view()
         .px_2()
         .py_1()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::FOREGROUND)
         .shadow_lg()
-        .child(label(name, Type::Meta).number_of_lines(1).text_color(|| theme().background));
+        .child(label(name, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::BACKGROUND));
     nsh_base::tooltip().placement(on).offset(px(6.0)).child(says)
 }
 
@@ -777,14 +786,25 @@ pub fn hint_with_detail(
     on: Placement,
     test_id: Option<&'static str>,
 ) -> nsh_base::TooltipElement {
+    hint_with_detail_inner(stored(Rc::new(name)), stored(Rc::new(detail)), on, test_id)
+}
+
+fn hint_with_detail_inner(
+    name: Stored<Rc<dyn Fn() -> SharedString>>,
+    detail: Stored<Rc<dyn Fn() -> SharedString>>,
+    on: Placement,
+    test_id: Option<&'static str>,
+) -> nsh_base::TooltipElement {
+    let name = move || name.get()();
+    let detail = move || detail.get()();
     let has_detail = move || !detail().is_empty();
     let says = view()
         .max_w(px(340.0))
         .px_2()
         .py_1()
         .style_when(has_detail, |s| s.gap_0p5())
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::FOREGROUND)
         .shadow_lg()
         .when_some(test_id, |v, id| v.test_id(id))
         .child(
@@ -793,7 +813,7 @@ pub fn hint_with_detail(
                 .style_with(move |s| {
                     if has_detail() { s.font_weight(FontWeight::MEDIUM) } else { s.font_weight(FontWeight::NORMAL) }
                 })
-                .text_color(|| theme().background),
+                .text_color(crate::ui::paint::BACKGROUND),
         )
         .child(when(has_detail, move || {
             label(detail, Type::Meta).text_pretty().text_color(|| theme().background.opacity(0.68))
@@ -802,13 +822,18 @@ pub fn hint_with_detail(
 }
 
 pub fn icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    icon_button_inner(glyph, stored(Rc::new(name)))
+}
+
+fn icon_button_inner(glyph: Icon, name: Stored<Rc<dyn Fn() -> SharedString>>) -> ButtonElement {
+    let name = move || name.get()();
     let scale = motion::press_scale(true);
     square(nsh_base::button())
         .accessibility_label(move || Some(name()))
         .child(hint(name))
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).text_color(crate::ui::paint::FOREGROUND).scale(scale))
         .child(icon(glyph, 18.0))
 }
 
@@ -816,13 +841,18 @@ pub fn icon_button_of(
     glyph: impl Fn() -> Icon + Copy + 'static,
     name: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
+    icon_button_of_inner(Box::new(glyph), stored(Rc::new(name)))
+}
+
+fn icon_button_of_inner(glyph: Box<dyn Fn() -> Icon>, name: Stored<Rc<dyn Fn() -> SharedString>>) -> ButtonElement {
+    let name = move || name.get()();
     let scale = motion::press_scale(true);
     square(nsh_base::button())
         .accessibility_label(move || Some(name()))
         .child(hint(name))
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).text_color(crate::ui::paint::FOREGROUND).scale(scale))
         .child(icon_of(glyph, 18.0))
 }
 
@@ -871,7 +901,7 @@ pub fn sidebar_icon_button(
     small_button(name, Placement::Bottom)
         .hover(move |s| {
             s.bg(move || if on_sidebar() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
         })
         .child(icon(glyph, 16.0))
 }
@@ -891,8 +921,8 @@ fn waiting_dot() -> impl IntoElement {
         .size(px(8.0))
         .rounded_full()
         .border_2()
-        .border_color(|| theme().background)
-        .bg(|| tokens::ink(Ink::Attention))
+        .border_color(crate::ui::paint::BACKGROUND)
+        .bg(crate::ui::paint::ATTENTION)
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
 }
@@ -920,7 +950,7 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
     small_button(name, Placement::Top)
         .hover(|s| {
             s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
         })
         .child(icon(glyph, 16.0))
 }
@@ -976,7 +1006,7 @@ fn dock_badge_overlay(badge: impl Fn() -> Option<icebow_proto::PluginDockBadge> 
                         .size(px(8.0))
                         .rounded_full()
                         .border_2()
-                        .border_color(|| theme().background)
+                        .border_color(crate::ui::paint::BACKGROUND)
                         .bg(move || dock_badge_bg(tone))
                         .pointer_events(PointerEvents::None)
                         .accessibility_elements_hidden(true)
@@ -1021,7 +1051,7 @@ pub fn foot_dock_button(
         .selected(open)
         .style_when(open, |s| {
             s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
         })
         .child(dock_badge_overlay(badge))
 }
@@ -1043,15 +1073,15 @@ pub fn corner_icon_button_of(
         .justify_center()
         .rounded_full()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .text_color(|| theme().muted_foreground)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .text_color(crate::ui::paint::MUTED_FG)
         .hit_slop(square_hit_slop(side))
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(hint_on(name, Placement::Top))
@@ -1096,7 +1126,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                                 theme().muted
                             }
                         })
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                     })
                     .on_press(on_press)
                     .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
@@ -1116,12 +1146,12 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .gap_1p5()
                 .h(px(tokens::small()))
                 .px_2()
-                .rounded(|| tokens::corner(Corner::Small))
-                .text_color(|| theme().foreground)
+                .rounded(crate::ui::paint::CORNER_SM)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .transition_all()
                 .duration(motion::INSTANT)
-                .hover(|s| s.bg(|| theme().muted))
-                .active(move |s| s.bg(|| theme().border).scale(scale))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
+                .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(tr("app.ui_button.install_updates")))
                 .on_press(on_press)
@@ -1147,7 +1177,7 @@ fn update_progress(updating: impl Fn() -> Updating + Copy + 'static) -> View {
             view()
                 .h_full()
                 .rounded_full()
-                .bg(|| tokens::ink(Ink::Live))
+                .bg(crate::ui::paint::LIVE)
                 .transition_all()
                 .duration(motion::BASE)
                 .style_with(move |s| s.w(relative(share().unwrap_or_default().max(0.02))))
@@ -1160,7 +1190,7 @@ fn update_progress(updating: impl Fn() -> Updating + Copy + 'static) -> View {
             if !reduce_motion() {
                 let _ = glow.play(motion::glows());
             }
-            view().w_full().h_full().rounded_full().bg(|| tokens::ink(Ink::Live)).bind_motion(&glow)
+            view().w_full().h_full().rounded_full().bg(crate::ui::paint::LIVE).bind_motion(&glow)
         },
     );
     let said = move || updating().said;
@@ -1171,10 +1201,16 @@ fn update_progress(updating: impl Fn() -> Updating + Copy + 'static) -> View {
         .child(label(move || updating().doing, Type::Micro).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(when(
             move || !said().is_empty(),
-            move || label(said, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground),
+            move || label(said, Type::Micro).number_of_lines(1).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
         ));
-    let bar =
-        view().h(px(3.0)).w_full().rounded_full().overflow_hidden().bg(|| theme().muted).child(filled).child(glowing);
+    let bar = view()
+        .h(px(3.0))
+        .w_full()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(crate::ui::paint::MUTED)
+        .child(filled)
+        .child(glowing);
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -1200,13 +1236,13 @@ fn told(name: &'static str, about: Option<&'static str>) -> impl IntoElement {
         .px_2p5()
         .py_1p5()
         .gap_0p5()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::FOREGROUND)
         .shadow_lg()
         .child(
             label(move || crate::i18n::tr_or_literal(name), Type::Step)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(|| theme().background),
+                .text_color(crate::ui::paint::BACKGROUND),
         )
         .child(about.map(|about| {
             label(move || crate::i18n::tr_or_literal(about), Type::Meta)
@@ -1229,13 +1265,13 @@ pub fn message_act(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .child(told(name, about))
@@ -1243,6 +1279,11 @@ pub fn message_act(
 }
 
 fn small_button_sized(side: f32, name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
+    small_button_sized_inner(side, stored(Rc::new(name)), hint)
+}
+
+fn small_button_sized_inner(side: f32, name: Stored<Rc<dyn Fn() -> SharedString>>, hint: Placement) -> ButtonElement {
+    let name = move || name.get()();
     let scale = motion::press_scale(true);
     nsh_base::button()
         .size(px(side))
@@ -1250,13 +1291,13 @@ fn small_button_sized(side: f32, name: impl Fn() -> SharedString + Copy + 'stati
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(hint_on(name, hint))
@@ -1316,11 +1357,11 @@ pub fn commit_icon_button<S: Into<SharedString>>(
         .size(px(side))
         .rounded(move || px(side / 2.0))
         .accessibility_label(move || Some(name().into()))
-        .bg(|| theme().primary)
-        .text_color(|| theme().primary_foreground)
+        .bg(crate::ui::paint::PRIMARY)
+        .text_color(crate::ui::paint::PRIMARY_FG)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).opacity(0.88).scale(scale))
-        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .disabled_style(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG))
         .child(icon_of(glyph, commit_glyph()))
 }
 
@@ -1347,10 +1388,10 @@ pub fn inline_commit_icon_button(
         .focus_visible(focus_ring)
         .active(move |s| s.scale(scale))
         .accessibility_label(move || Some(name()))
-        .bg(|| theme().primary)
-        .text_color(|| theme().primary_foreground)
+        .bg(crate::ui::paint::PRIMARY)
+        .text_color(crate::ui::paint::PRIMARY_FG)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
-        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .disabled_style(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG))
         .child(icon_of(glyph, glyph_size))
 }
 
@@ -1375,10 +1416,10 @@ pub fn capsule_commit_icon_button(
         .focus_visible(focus_ring)
         .active(move |s| s.scale(scale))
         .accessibility_label(move || Some(name()))
-        .bg(|| theme().primary)
-        .text_color(|| theme().primary_foreground)
+        .bg(crate::ui::paint::PRIMARY)
+        .text_color(crate::ui::paint::PRIMARY_FG)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
-        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .disabled_style(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG))
         .child(icon_of(glyph, 18.0))
 }
 
@@ -1395,9 +1436,9 @@ pub fn secondary_commit_icon_button(glyph: Icon, name: impl Fn() -> SharedString
         .child(hint_on(name, Placement::Top))
         .bg(|| theme().secondary)
         .text_color(|| theme().secondary_foreground)
-        .hover(|s| s.bg(|| theme().border))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
-        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .hover(|s| s.bg(crate::ui::paint::BORDER))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
+        .disabled_style(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG))
         .child(icon(glyph, commit_glyph()))
 }
 
@@ -1424,9 +1465,9 @@ pub fn capsule_secondary_commit_icon_button(
         .accessibility_label(move || Some(name()))
         .bg(|| theme().secondary)
         .text_color(|| theme().secondary_foreground)
-        .hover(|s| s.bg(|| theme().border))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
-        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .hover(|s| s.bg(crate::ui::paint::BORDER))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
+        .disabled_style(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG))
         .child(icon(glyph, 18.0))
 }
 
@@ -1450,7 +1491,7 @@ pub fn capsule_plus_button(
                 .size(px(9.0))
                 .rounded_full()
                 .border_1()
-                .border_color(|| theme().background)
+                .border_color(crate::ui::paint::BACKGROUND)
                 .bg(move || alert_dot().unwrap_or_else(|| tokens::ink(Ink::Attention)))
                 .accessibility_elements_hidden(true)
         },
@@ -1463,12 +1504,12 @@ pub fn capsule_plus_button(
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .active(move |s| s.bg(crate::ui::paint::MUTED).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(icon(Icon::Plus, 18.0))
@@ -1484,7 +1525,7 @@ pub fn tool_button(
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     small_icon_button(glyph, name)
-        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .style_when(open, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
         .selected(open)
 }
 
@@ -1513,7 +1554,7 @@ fn frosted_surface(pill: View, interactive: bool) -> View {
         pill.glass_effect(glass).backdrop_blur(px(16.0))
     } else {
         pill.border_1()
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .bg(|| theme().card.opacity(0.92))
             .backdrop_blur(px(16.0))
             .shadow_sm()

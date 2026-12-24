@@ -22,11 +22,11 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     screens::settings,
     ui::{
-        Act, Corner, Icon, Ink, NavFocusable, RexIconBadge, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct,
-        SwipeTone, Type, animate_popover, corner, fingers, frosted_interactive, icon, ink, label,
-        looks_like_shell_prompt_title, offering, panes, press_scale, pressable, rex_empty_pill, rex_pill_card,
-        rex_pill_divider, rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header,
-        rex_tab_row, small_icon_button, system_menu, touch_target,
+        Act, Icon, Ink, NavFocusable, RexIconBadge, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct, SwipeTone,
+        Type, animate_popover, fingers, frosted_interactive, icon, ink, label, looks_like_shell_prompt_title, offering,
+        panes, press_scale, pressable, rex_empty_pill, rex_pill_card, rex_pill_divider, rex_pill_inner_radius,
+        rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu,
+        touch_target,
     },
 };
 
@@ -552,7 +552,7 @@ pub(in crate::screens) fn rex_plus_button(desk: Desk, open: Open, fab_style: boo
                 .rounded_full()
                 .items_center()
                 .justify_center()
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .child(icon(Icon::Plus, 20.0)),
         );
         pressable()
@@ -569,10 +569,10 @@ pub(in crate::screens) fn rex_plus_button(desk: Desk, open: Open, fab_style: boo
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .text_color(move || if menu_open.get() { theme().foreground } else { theme().muted_foreground })
             .style_when(move || menu_open.get(), |s| s.bg(|| ink(Ink::SidebarAccent)))
-            .hover(|s| s.bg(|| ink(Ink::SidebarAccent)).text_color(|| theme().foreground))
+            .hover(|s| s.bg(|| ink(Ink::SidebarAccent)).text_color(crate::ui::paint::FOREGROUND))
             .active(move |s| s.scale(scale))
             .accessibility_label(|| Some(tr("app.sessions_bars.rex_plus_a11y")))
             .on_press(toggle_menu)
@@ -651,9 +651,9 @@ pub(in crate::screens) fn rex_plus_button(desk: Desk, open: Open, fab_style: boo
                         .gap_2()
                         .px_2p5()
                         .py_1p5()
-                        .rounded(|| corner(Corner::Small))
-                        .text_color(|| theme().foreground)
-                        .hover(|s| s.bg(|| theme().muted))
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .text_color(crate::ui::paint::FOREGROUND)
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
                         .active(|s| s.bg(|| theme().border.opacity(0.75)))
                         .on_press(move || {
                             menu_open.set(false);
@@ -698,10 +698,10 @@ pub(in crate::screens) fn rex_plus_button(desk: Desk, open: Open, fab_style: boo
                     .w(px(196.0))
                     .p_1()
                     .gap_0p5()
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().popover)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::POPOVER)
                     .shadow_lg()
                     .child(new_tab)
                     .child(new_sess)
@@ -948,8 +948,8 @@ pub(in crate::screens) fn sidebar_server_block(
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
         .child(icon(Icon::More, 16.0));
 
     let server_menu = system_menu(
@@ -993,7 +993,7 @@ pub(in crate::screens) fn sidebar_server_block(
     let host_drop_hovered = computed(move || drag_ctx.is_some_and(|d| d.is_hovered_host(&drag_host_id)));
     let header = view()
         .element_ref(&header_ref)
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(move || if host_drop_hovered.get() { theme().ring } else { AdaptiveColor::TRANSPARENT })
         .bg(move || if host_drop_hovered.get() { theme().primary.opacity(0.10) } else { AdaptiveColor::TRANSPARENT })
@@ -1015,8 +1015,8 @@ pub(in crate::screens) fn sidebar_server_block(
                     .rounded(|| px(rex_pill_inner_radius()))
                     .when(touch, |b| b.px_4())
                     .when(!touch, |b| b.px_3())
-                    .text_color(|| theme().muted_foreground)
-                    .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(|| theme().foreground))
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(crate::ui::paint::FOREGROUND))
                     .active(|s| s.bg(|| theme().border.opacity(0.75)))
                     .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(-2.0)))
                     .test_id(&format!("rex-server-add-{sid}"))
@@ -1030,7 +1030,7 @@ pub(in crate::screens) fn sidebar_server_block(
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            .text_color(|| theme().foreground)
+                            .text_color(crate::ui::paint::FOREGROUND)
                             .child(icon(Icon::Plus, 14.0))
                             .child(label(Tr("app.rex_sidebar.new"), Type::Meta).font_weight(FontWeight::MEDIUM)),
                     ),
@@ -1173,12 +1173,12 @@ fn sidebar_session_block(
                 .px_2p5()
                 .py_2()
                 .gap_1p5()
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .bg(wash)
                 .child(
                     label(Tr("app.rex_sidebar.rename_session"), small)
                         .font_weight(STRONG)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .child(
                     view()
@@ -1192,10 +1192,10 @@ fn sidebar_session_block(
                                 .h(px(28.0))
                                 .px_2()
                                 .justify_center()
-                                .rounded(|| corner(Corner::Small))
+                                .rounded(crate::ui::paint::CORNER_SM)
                                 .border_1()
-                                .border_color(|| theme().ring)
-                                .bg(|| theme().background)
+                                .border_color(crate::ui::paint::RING)
+                                .bg(crate::ui::paint::BACKGROUND)
                                 .child(
                                     input()
                                         .w_full()
@@ -1213,7 +1213,7 @@ fn sidebar_session_block(
                                         })
                                         .auto_focus(true)
                                         .text_size(px(13.0))
-                                        .text_color(|| theme().foreground),
+                                        .text_color(crate::ui::paint::FOREGROUND),
                                 ),
                         )
                         .child(
@@ -1304,7 +1304,7 @@ fn sidebar_session_block(
         .element_ref(&session_ref)
         .w_full()
         .gap_1p5()
-        .rounded(|| corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
         .border_color(move || if session_drop_hovered.get() { theme().ring } else { AdaptiveColor::TRANSPARENT })
         .bg(move || if session_drop_hovered.get() { theme().primary.opacity(0.08) } else { AdaptiveColor::TRANSPARENT })
@@ -1518,7 +1518,7 @@ pub(in crate::screens) fn sidebar_search_row(
             label(move || title_text.get(), if fingers() { Type::Step } else { Type::Meta })
                 .font_weight(FontWeight::MEDIUM)
                 .px_1p5()
-                .text_color(|| theme().muted_foreground),
+                .text_color(crate::ui::paint::MUTED_FG),
         )
         .child(tabs_card)
         .child(empty)

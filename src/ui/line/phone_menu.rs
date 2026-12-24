@@ -2,6 +2,8 @@
 //! options, and Context window compaction into one native platform menu so the phone composer
 //! stays a single capsule row matching the bottom tools dock height.
 
+use std::rc::Rc;
+
 use crate::i18n::{tr, tr_args};
 use icebow_proto::CompactMode;
 use nsh_base::MenuButtonItem;
@@ -85,6 +87,25 @@ pub struct PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, 
     pub on_compact: Compact,
 }
 
+type TakeAgentFn = Stored<Rc<dyn Fn(&SharedString)>>;
+type ChooseOptionFn = Stored<Rc<dyn Fn(&SharedString, &SharedString)>>;
+type CompactFn = Stored<Rc<dyn Fn(Option<String>, CompactMode)>>;
+
+struct PhoneComposerMenuInner {
+    ways: Memo<Vec<Adding>>,
+    on_add: Stored<Rc<dyn Fn(Adding)>>,
+    takers: Stored<Rc<dyn Fn() -> Vec<Taker>>>,
+    on_take: TakeAgentFn,
+    title: Stored<Rc<dyn Fn() -> SharedString>>,
+    options: Stored<Rc<dyn Fn() -> Vec<Choosable>>>,
+    on_open: Stored<Rc<dyn Fn()>>,
+    on_choose: ChooseOptionFn,
+    folders: Stored<Rc<dyn Fn() -> Option<SharedString>>>,
+    on_open_folders: Stored<Rc<dyn Fn()>>,
+    context: Stored<Rc<dyn Fn() -> Option<ContextSnapshot>>>,
+    on_compact: CompactFn,
+}
+
 impl<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
     PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
 where
@@ -116,62 +137,99 @@ where
             context,
             on_compact,
         } = self;
-        let ways = computed(ways);
-        let sheet_open = signal(false);
-
-        let items = move || {
-            untracked(on_open);
-            let ways = ways.get();
-            let takers = takers();
-            let title = title();
-            let options = options();
-            let folders = folders();
-            let snap = context();
-            phone_menu_items(&ways, &takers, &title, &options, folders.as_deref(), snap.as_ref())
-        };
-
-        let on_select = move |id: &str| {
-            if id == FOLDERS_MENU_ID {
-                on_open_folders();
-                return;
-            }
-            if id == CONTEXT_MENU_ID {
-                sheet_open.set(true);
-                return;
-            }
-            if let Some(way) = ways.with_untracked(|ways| added(ways, id)) {
-                on_add(way);
-                return;
-            }
-            match picked(id) {
-                Some(Picked::Agent(key)) => on_take(&key),
-                Some(Picked::Choice(option, value)) => on_choose(&option, &value),
-                None => {}
-            }
-        };
-
-        let spoken = move || phone_menu_spoken(context().as_ref());
-        let alert_dot = move || context_alert_color(context().and_then(|snap| snap.percent()));
-        let trigger = capsule_plus_button(spoken, alert_dot);
-        let menu = system_menu(spoken, items, on_select, trigger);
-
-        let snapshot_for_sheet = move || {
-            context().unwrap_or(ContextSnapshot {
-                used: 0,
-                size: 0,
-                cost_micro: None,
-                currency: None,
-                compactions: 0,
-                working: false,
-            })
-        };
-
-        view()
-            .flex_shrink_0()
-            .child(menu)
-            .child(context_sheet(snapshot_for_sheet, sheet_open, on_compact))
-            .into_element()
+        build_phone_composer_menu(PhoneComposerMenuInner {
+            ways: computed(ways),
+            on_add: stored(Rc::new(on_add)),
+            takers: stored(Rc::new(takers)),
+            on_take: stored(Rc::new(on_take)),
+            title: stored(Rc::new(title)),
+            options: stored(Rc::new(options)),
+            on_open: stored(Rc::new(on_open)),
+            on_choose: stored(Rc::new(on_choose)),
+            folders: stored(Rc::new(folders)),
+            on_open_folders: stored(Rc::new(on_open_folders)),
+            context: stored(Rc::new(context)),
+            on_compact: stored(Rc::new(on_compact)),
+        })
     }
+}
+
+fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
+    let PhoneComposerMenuInner {
+        ways,
+        on_add,
+        takers,
+        on_take,
+        title,
+        options,
+        on_open,
+        on_choose,
+        folders,
+        on_open_folders,
+        context,
+        on_compact,
+    } = menu;
+    let on_add = move |way| on_add.get()(way);
+    let takers = move || takers.get()();
+    let on_take = move |key: &SharedString| on_take.get()(key);
+    let title = move || title.get()();
+    let options = move || options.get()();
+    let on_open = move || on_open.get()();
+    let on_choose = move |option: &SharedString, value: &SharedString| on_choose.get()(option, value);
+    let folders = move || folders.get()();
+    let on_open_folders = move || on_open_folders.get()();
+    let context = move || context.get()();
+    let on_compact = move |focus, mode| on_compact.get()(focus, mode);
+    let sheet_open = signal(false);
+
+    let items = move || {
+        untracked(on_open);
+        let ways = ways.get();
+        let takers = takers();
+        let title = title();
+        let options = options();
+        let folders = folders();
+        let snap = context();
+        phone_menu_items(&ways, &takers, &title, &options, folders.as_deref(), snap.as_ref())
+    };
+
+    let on_select = move |id: &str| {
+        if id == FOLDERS_MENU_ID {
+            on_open_folders();
+            return;
+        }
+        if id == CONTEXT_MENU_ID {
+            sheet_open.set(true);
+            return;
+        }
+        if let Some(way) = ways.with_untracked(|ways| added(ways, id)) {
+            on_add(way);
+            return;
+        }
+        match picked(id) {
+            Some(Picked::Agent(key)) => on_take(&key),
+            Some(Picked::Choice(option, value)) => on_choose(&option, &value),
+            None => {}
+        }
+    };
+
+    let spoken = move || phone_menu_spoken(context().as_ref());
+    let alert_dot = move || context_alert_color(context().and_then(|snap| snap.percent()));
+    let trigger = capsule_plus_button(spoken, alert_dot);
+    let menu = system_menu(spoken, items, on_select, trigger);
+
+    let snapshot_for_sheet = move || {
+        context().unwrap_or(ContextSnapshot {
+            used: 0,
+            size: 0,
+            cost_micro: None,
+            currency: None,
+            compactions: 0,
+            working: false,
+        })
+    };
+
+    view().flex_shrink_0().child(menu).child(context_sheet(snapshot_for_sheet, sheet_open, on_compact)).into_element()
 }
 
 #[cfg(test)]

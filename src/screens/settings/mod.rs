@@ -16,7 +16,7 @@ mod workspace;
 use std::rc::Rc;
 
 use icebow_proto::HostSettings;
-use nsh_base::{dialog, theme};
+use nsh_base::dialog;
 use nsh_core::{ModalPresentation, prelude::*};
 
 pub(super) use agents::arrived;
@@ -358,7 +358,8 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
                 stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part, connect))), None::<View>)
             })
         });
-        let side = view().w(px(SIDE)).flex_shrink_0().border_r(px(0.5)).border_color(|| theme().border).child(list);
+        let side =
+            view().w(px(SIDE)).flex_shrink_0().border_r(px(0.5)).border_color(crate::ui::paint::BORDER).child(list);
         let columns = view().flex_1().flex_row().child(side).child(view().flex_1().min_w(px(0.0)).child(part));
         dialog().presentation(ModalPresentation::PageSheet).on_cancel(close).child(columns)
     };

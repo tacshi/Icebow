@@ -106,7 +106,7 @@ pub fn take_the_systems_colours() {
 
 /// Reactively overlays the OS accent color onto Icebow's interactive accent tokens while `enabled()`
 /// is true and the platform exposes an accent color, restoring base theme tokens when disabled.
-pub fn watch_system_accent(enabled: impl Fn() -> bool + 'static) {
+fn watch_system_accent(enabled: impl Fn() -> bool + 'static) {
     let applied = std::cell::Cell::new(None::<Option<AdaptiveColor>>);
     effect(move || {
         let next = if enabled() { accent_color() } else { None };
@@ -297,6 +297,38 @@ pub fn floating(width: f32) -> f32 {
 
 pub fn inset() -> f32 {
     16.0
+}
+
+/// Concrete reactive color and radius getters (`fn() -> ...`) so `.bg(...)`, `.border_color(...)`,
+/// `.text_color(...)`, and `.rounded(...)` share one monomorphization across the whole crate
+/// instead of generating a distinct closure type at every call site.
+pub type ColorFn = fn() -> AdaptiveColor;
+pub type RadiusFn = fn() -> Length;
+
+pub mod paint {
+    use super::*;
+
+    pub const BACKGROUND: ColorFn = || theme().background;
+    pub const FOREGROUND: ColorFn = || theme().foreground;
+    pub const CARD: ColorFn = || theme().card;
+    pub const POPOVER: ColorFn = || theme().popover;
+    pub const POPOVER_FG: ColorFn = || theme().popover_foreground;
+    pub const PRIMARY: ColorFn = || theme().primary;
+    pub const PRIMARY_FG: ColorFn = || theme().primary_foreground;
+    pub const MUTED: ColorFn = || theme().muted;
+    pub const MUTED_FG: ColorFn = || theme().muted_foreground;
+    pub const BORDER: ColorFn = || theme().border;
+    pub const RING: ColorFn = || theme().ring;
+    pub const DESTRUCTIVE: ColorFn = || theme().destructive;
+    pub const LIVE: ColorFn = || ink(Ink::Live);
+    pub const SELECTION: ColorFn = || ink(Ink::Selection);
+    pub const ATTENTION: ColorFn = || ink(Ink::Attention);
+    pub const ATTENTION_TEXT: ColorFn = || ink(Ink::AttentionText);
+    pub const ATTENTION_WASH: ColorFn = || ink(Ink::AttentionWash);
+    pub const SUCCESS: ColorFn = || ink(Ink::Success);
+    pub const CORNER_SM: RadiusFn = || corner(Corner::Small);
+    pub const CORNER_MD: RadiusFn = || corner(Corner::Medium);
+    pub const CORNER_LG: RadiusFn = || corner(Corner::Large);
 }
 
 #[cfg(test)]

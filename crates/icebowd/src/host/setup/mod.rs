@@ -224,7 +224,9 @@ impl Setup {
         setup.sync_agent_prefs();
         setup.sync_proxy();
         let weak = Arc::downgrade(&setup);
+        let overrides = crate::current_host_overrides();
         let _ = std::thread::Builder::new().name("icebow-machine-info".into()).spawn(move || {
+            crate::install_host_overrides(overrides);
             let Some(setup) = weak.upgrade() else { return };
             let mut snapshot = setup.machine.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if crate::machine::info::enrich(&mut snapshot) {
@@ -325,10 +327,11 @@ impl Setup {
     }
 
     fn sync_proxy(&self) {
-        icebow_link::set_proxy(self.proxy());
+        crate::http::sync_process_proxy(None, self.proxy());
     }
 
     fn save_proxy(&self, next: ProxySettings) -> Result<()> {
+        let previous = self.proxy();
         let clean = next.normalized().map_err(anyhow::Error::msg)?;
         Settings::write(&self.shared, |s| {
             if clean.mode.is_system() {
@@ -348,7 +351,7 @@ impl Setup {
             }
             Ok(())
         })?;
-        if icebow_link::set_proxy(clean) {
+        if crate::http::sync_process_proxy(Some(&previous), clean) {
             self.pairing.on_proxy_changed();
         }
         self.pairing.notify_relays_changed();

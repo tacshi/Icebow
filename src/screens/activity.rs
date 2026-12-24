@@ -10,7 +10,7 @@ use crate::{
     host::Host,
     keybindings::{NavMode, NavZone, focus_scope},
     screens::panels::rex,
-    ui::{Corner, Ink, NavFocusable, STRONG, Type, corner, ink, label, quiet_search},
+    ui::{Ink, NavFocusable, STRONG, Type, ink, label, quiet_search},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,9 +229,9 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                 .px_2p5()
                 .rounded_full()
                 .bg(|| theme().muted.opacity(0.75))
-                .hover(|s| s.bg(|| theme().muted))
-                .active(|s| s.bg(|| theme().border))
-                .style_when(move || open.get(), |s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
+                .active(|s| s.bg(crate::ui::paint::BORDER))
+                .style_when(move || open.get(), |s| s.bg(crate::ui::paint::MUTED))
                 .test_id("open-activity")
                 .nav_focus_scoped(NavZone::Session, 0, 200, false, move || {
                     open.update(|now| *now = !*now);
@@ -276,14 +276,14 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                         let header = view()
                             .p_2()
                             .border_b_1()
-                            .border_color(|| theme().border)
+                            .border_color(crate::ui::paint::BORDER)
                             .gap_1()
                             .child(
                                 label(summary, Type::Meta)
                                     .px_2p5()
                                     .py_1()
                                     .tabular_nums()
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(quiet_search(
                                 element_ref(),
@@ -307,7 +307,7 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                                     .py_8()
                                     .px_4()
                                     .items_center()
-                                    .child(label(empty, Type::Meta).text_color(|| theme().muted_foreground))
+                                    .child(label(empty, Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                                     .into_element();
                             }
                             let several = desk.several();
@@ -366,9 +366,9 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                                     .gap_2p5()
                                     .px_2p5()
                                     .py_2()
-                                    .rounded(|| corner(Corner::Medium))
-                                    .hover(|s| s.bg(|| theme().muted))
-                                    .active(|s| s.bg(|| theme().border))
+                                    .rounded(crate::ui::paint::CORNER_MD)
+                                    .hover(|s| s.bg(crate::ui::paint::MUTED))
+                                    .active(|s| s.bg(crate::ui::paint::BORDER))
                                     .accessibility_label(row_a11y)
                                     .on_press(move || pick_press())
                                     .nav_focus_scoped(NavZone::Session, row_idx, 0, row_idx == 0, move || {
@@ -388,7 +388,7 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                                             .child(
                                                 label(place, Type::Meta)
                                                     .number_of_lines(1)
-                                                    .text_color(|| theme().muted_foreground),
+                                                    .text_color(crate::ui::paint::MUTED_FG),
                                             ),
                                     )
                                     .child(
@@ -405,11 +405,11 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                         view()
                             .style_with(|s| s.w(px(crate::ui::floating(320.0))))
                             .overflow_hidden()
-                            .rounded(|| corner(Corner::Large))
+                            .rounded(crate::ui::paint::CORNER_LG)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().popover)
-                            .text_color(|| theme().popover_foreground)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::POPOVER)
+                            .text_color(crate::ui::paint::POPOVER_FG)
                             .shadow_lg()
                             .test_id("activity-popover")
                             .child(header)

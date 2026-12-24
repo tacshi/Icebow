@@ -12,7 +12,7 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         text::{STRONG, Type, code_tile, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -35,7 +35,10 @@ pub fn request_card<M>(
     let has_details = !details.is_empty();
     let body = view()
         .gap_2()
-        .child(when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(|| theme().card)))
+        .child(when(
+            move || !has_command.get().is_empty(),
+            move || code_tile(command.clone()).bg(crate::ui::paint::CARD),
+        ))
         .child(has_details.then(|| request_details(details)));
     asking_card(title, body, place, choices, means)
 }
@@ -57,14 +60,14 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                 .px_2p5()
                 .py_1p5()
                 .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 28.0 }))
-                .rounded(|| tokens::corner(Corner::Small))
-                .bg(|| theme().card)
+                .rounded(crate::ui::paint::CORNER_SM)
+                .bg(crate::ui::paint::CARD)
                 .border_1()
                 .border_color(|| theme().border.opacity(0.75))
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .transition_all()
                 .duration(motion::INSTANT)
-                .hover(|s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .test_id(&format!("request-detail-{index}"))
                 .accessibility_label(move || {
@@ -84,7 +87,7 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                         .gap_1p5()
                         .min_w_0()
                         .flex_1()
-                        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(
+                        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(
                             move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight },
                             13.0,
                         )))
@@ -99,14 +102,14 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                 .child(
                     label(move || if open.get() { tr("common.hide") } else { tr("common.show") }, Type::Micro)
                         .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 );
             let expanded = when(
                 move || open.get(),
                 move || {
                     view()
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .bg(|| theme().card)
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .bg(crate::ui::paint::CARD)
                         .border_1()
                         .border_color(|| theme().border.opacity(0.6))
                         .px_3()
@@ -115,7 +118,7 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                             label(move || body.get(), Type::Meta)
                                 .text_pretty()
                                 .selectable(true)
-                                .text_color(|| theme().foreground),
+                                .text_color(crate::ui::paint::FOREGROUND),
                         )
                 },
             );
@@ -163,7 +166,8 @@ pub fn offer_card<M>(
     let ignore = view().absolute().top_2().right_2().child(ignore);
     let command = command.into_reactive();
     let has_command = command.clone();
-    let what = when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(|| theme().card));
+    let what =
+        when(move || !has_command.get().is_empty(), move || code_tile(command.clone()).bg(crate::ui::paint::CARD));
     card(title, what, place, choices, Vec::new()).relative().child(ignore)
 }
 
@@ -178,7 +182,7 @@ fn card<W, M>(
     let choices = view().gap_2().style_when(|| !tokens::compact(), |s| s.flex_row().flex_wrap()).child(choices);
     let means = (!means.is_empty()).then(|| {
         let lines =
-            means.into_iter().map(|line| label(line, Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+            means.into_iter().map(|line| label(line, Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG));
         view().gap_1().children(lines)
     });
     let place = place.into_reactive();
@@ -187,13 +191,13 @@ fn card<W, M>(
         .bind_motion(&arrives)
         .p_3p5()
         .gap_3()
-        .rounded(|| tokens::corner(Corner::Large))
-        .bg(|| tokens::ink(Ink::AttentionWash))
+        .rounded(crate::ui::paint::CORNER_LG)
+        .bg(crate::ui::paint::ATTENTION_WASH)
         .child(title)
         .child(what)
         .child(when(
             move || !has_place.get().is_empty(),
-            move || label(place.clone(), Type::Meta).text_color(|| theme().muted_foreground),
+            move || label(place.clone(), Type::Meta).text_color(crate::ui::paint::MUTED_FG),
         ))
         .child(view().gap_2().child(choices).child(means))
 }

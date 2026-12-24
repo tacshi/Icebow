@@ -33,7 +33,7 @@ use crate::{
     stage::{Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Shells, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, INSTANT, Icon, LineField, NavFocusable, STRONG, Type, corner, icon_of, label,
+        BarButton, INSTANT, Icon, LineField, NavFocusable, STRONG, Type, icon_of, label,
         pane_stage::tab_drag::{TabAction, TabDrag, TabPress, draggable_tab, new_tab_mark, tab_menu},
         panes, sized_icon_button, small_icon_button, system_menu, terminal_stack_icon, tool_button,
     },
@@ -326,16 +326,14 @@ fn tab(
         .pr_1()
         .max_w(px(220.0))
         .overflow_hidden()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_colors()
         .duration(INSTANT)
         .ease_out()
         .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
-        .hover(
-            move |s| {
-                if selected() { s } else { s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.55)) }
-            },
-        )
+        .hover(move |s| {
+            if selected() { s } else { s.text_color(crate::ui::paint::FOREGROUND).bg(|| theme().muted.opacity(0.55)) }
+        })
         .active(|s| s.bg(|| theme().border.opacity(0.7)))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
         .style_when(is_dragging_this, |s| s.opacity(0.55).cursor(Cursor::Grabbing))
@@ -379,9 +377,9 @@ fn tab(
                     .flex_shrink_0()
                     .px_1()
                     .py(px(1.0))
-                    .rounded(|| corner(Corner::Small))
-                    .bg(|| theme().muted)
-                    .child(label(Tr("app.screens_terminal.local"), Type::Micro).text_color(|| theme().muted_foreground))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .bg(crate::ui::paint::MUTED)
+                    .child(label(Tr("app.screens_terminal.local"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
             },
         ))
         .child(when(move || !pinned() && !editing.get(), close));
@@ -433,8 +431,8 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
             .gap_2()
             .px_2()
             .h(px(HEAD - 4.0))
-            .rounded(|| corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .accessibility_label(move || Some(name()))
             .on_press(move || {
                 listed.set(false);
@@ -478,16 +476,16 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
                             .w(px(240.0))
                             .p_1p5()
                             .gap_0p5()
-                            .rounded(|| corner(Corner::Large))
+                            .rounded(crate::ui::paint::CORNER_LG)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::CARD)
                             .shadow_lg()
                             .child(
                                 label(Tr("app.screens_terminal.agents_of_other_sessions"), Type::Meta)
                                     .px_2()
                                     .py_1p5()
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(each(agents, |agent: &Shell| agent.id.clone(), row.clone()))
                     },
@@ -500,9 +498,9 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
             .gap_1()
             .h(px(HEAD - 8.0))
             .px_2()
-            .rounded(|| corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
-            .hover(|s| s.text_color(|| theme().foreground).bg(|| theme().muted))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
+            .hover(|s| s.text_color(crate::ui::paint::FOREGROUND).bg(crate::ui::paint::MUTED))
             .accessibility_label(|| Some(tr("app.screens_terminal.agents_of_other_sessions")))
             .child(icon_of(|| Icon::Agent, 12.0))
             .child(label(count, Type::Meta));
@@ -579,8 +577,8 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
             .gap_2()
             .px_2()
             .h(px(HEAD - 2.0))
-            .rounded(|| corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .accessibility_label(move || Some(name()))
             .on_press(move || {
                 listed.set(false);
@@ -591,13 +589,15 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
                 on_pick_remote(host);
                 true
             })
-            .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Computer, 13.0)))
+            .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Computer, 13.0)))
             .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
             .child(when(
                 move || !state().is_empty(),
-                move || label(state, Type::Micro).text_color(|| theme().muted_foreground),
+                move || label(state, Type::Micro).text_color(crate::ui::paint::MUTED_FG),
             ))
-            .child(when(chosen, || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))))
+            .child(when(chosen, || {
+                view().text_color(crate::ui::paint::FOREGROUND).child(icon_of(|| Icon::Check, 13.0))
+            }))
     };
     let trigger = move || {
         let on_pick_menu = on_pick.clone();
@@ -623,16 +623,16 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
                             .w(px(220.0))
                             .p_1p5()
                             .gap_0p5()
-                            .rounded(|| corner(Corner::Large))
+                            .rounded(crate::ui::paint::CORNER_LG)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::CARD)
                             .shadow_lg()
                             .child(
                                 label(Tr("app.screens_terminal.computer"), Type::Meta)
                                     .px_2()
                                     .py_1()
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(each(computers, |host: &Host| host.key(), row.clone()))
                     },
@@ -648,10 +648,10 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
             .px(px(if desktop { 8.0 } else { 10.0 }))
             .max_w(px(if desktop { 150.0 } else { 170.0 }))
             .overflow_hidden()
-            .rounded(|| corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .bg(|| theme().muted.opacity(0.6))
-            .text_color(|| theme().foreground)
-            .hover(|s| s.bg(|| theme().muted))
+            .text_color(crate::ui::paint::FOREGROUND)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .accessibility_label(move || {
                 Some(tr_args("app.screens_terminal.terminal_computer_name", &[("name", &active_name())]))
             })
@@ -665,7 +665,7 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
             .child(
                 view()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon_of(move || Icon::ChevronDown, if desktop { 11.0 } else { 12.0 })),
             );
         if !is_desktop() {
@@ -839,7 +839,7 @@ fn leading_bar(
                     .gap_1p5()
                     .h(px(36.0))
                     .px_2()
-                    .rounded(|| corner(Corner::Small))
+                    .rounded(crate::ui::paint::CORNER_SM)
                     .child(terminal_stack_icon(active_glyph, tab_count))
                     .child(
                         label(active_title, Type::Step)
@@ -851,7 +851,7 @@ fn leading_bar(
                     .child(
                         view()
                             .flex_shrink_0()
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                             .child(icon_of(|| Icon::ChevronDown, 12.0)),
                     );
                 system_menu(
@@ -894,7 +894,7 @@ fn leading_bar(
                     .orientation(Some(Axis::Horizontal))
                     .accessibility_label(tr("app.screens_terminal.shells"))
                     .indicator_style(|s| {
-                        s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted)
+                        s.top(px(0.0)).bottom(px(0.0)).rounded(crate::ui::paint::CORNER_SM).bg(crate::ui::paint::MUTED)
                     })
                     .flex_row()
                     .items_center()
@@ -970,8 +970,8 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
                             .size(px(36.0))
                             .items_center()
                             .justify_center()
-                            .rounded(|| corner(Corner::Small))
-                            .text_color(|| theme().muted_foreground)
+                            .rounded(crate::ui::paint::CORNER_SM)
+                            .text_color(crate::ui::paint::MUTED_FG)
                             .child(icon_of(|| Icon::More, 18.0));
                         system_menu(
                             || tr("app.screens_terminal.terminal_actions"),

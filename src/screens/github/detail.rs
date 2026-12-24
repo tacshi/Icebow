@@ -16,7 +16,7 @@ use icebow_proto::{
     GitHubLink, IssueDetail, IssueSummary, MergeMethod, Mergeability, OptionKind, ProjectId, PullDetail, PullSummary,
     ReviewDecision, ReviewThread, Saying, SessionId,
 };
-use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange, theme};
+use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange};
 use nsh_core::{
     element::{Style, StyleRefinement},
     keymap::When,
@@ -77,7 +77,7 @@ pub(in crate::screens) fn stage_detail_title(title: SharedString, of: SharedStri
         .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(2).text_pretty())
         .child(
             (!of.is_empty()).then(|| {
-                label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+                label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
             }),
         )
 }
@@ -121,7 +121,7 @@ pub(super) fn quiet(says: impl IntoReactive<SharedString>) -> AnyElement {
         .px_6()
         .items_center()
         .justify_center()
-        .child(label(says, Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
+        .child(label(says, Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG))
         .into_element()
 }
 
@@ -140,14 +140,10 @@ pub(super) fn empty_state(
         .gap_2()
         .items_center()
         .justify_center()
-        .child(view().mb_1().text_color(|| theme().muted_foreground).child(icon(glyph, 28.0)))
+        .child(view().mb_1().text_color(crate::ui::paint::MUTED_FG).child(icon(glyph, 28.0)))
         .child(label(title, Type::Title).text_center().text_pretty())
         .child(
-            label(hint, Type::Meta)
-                .text_center()
-                .text_pretty()
-                .max_w(px(320.0))
-                .text_color(|| theme().muted_foreground),
+            label(hint, Type::Meta).text_center().text_pretty().max_w(px(320.0)).text_color(crate::ui::paint::MUTED_FG),
         )
         .child(action.map(|action| view().mt_2().child(action)))
         .into_element()
@@ -358,7 +354,7 @@ fn comments_section(host: Host, now_ms: f64, comments: &[GitHubComment]) -> Opti
         view()
             .gap_2()
             .child(
-                label(move || heading.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                label(move || heading.clone(), Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG),
             )
             .children(rows)
     })
@@ -509,10 +505,10 @@ fn linked_sessions_bar(host: Host, mode: DetailMode, sessions: &[SessionId]) -> 
         .flex_wrap()
         .items_center()
         .gap_1()
-        .child(label(heading, Type::Meta).text_color(|| theme().muted_foreground));
+        .child(label(heading, Type::Meta).text_color(crate::ui::paint::MUTED_FG));
     for (i, sid) in sessions.iter().cloned().enumerate() {
         if i > 0 {
-            row = row.child(label("\u{b7}", Type::Meta).text_color(|| theme().muted_foreground));
+            row = row.child(label("\u{b7}", Type::Meta).text_color(crate::ui::paint::MUTED_FG));
         }
         let sid_nav = sid.clone();
         let link = gh_session_link(sid.0.clone())
@@ -735,7 +731,7 @@ fn awaited(host: Host, project: ProjectId, kind: GitHubKind, number: u64, loadin
         .px_6()
         .items_center()
         .justify_center()
-        .child(label(says, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
+        .child(label(says, Type::Meta).text_center().text_pretty().text_color(crate::ui::paint::MUTED_FG))
         .child(retry)
 }
 
@@ -992,7 +988,7 @@ fn pull_detail_view(
                 let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
                 let meta_block = view()
                     .gap_1p5()
-                    .child(label(move || branch_line.clone(), Type::Meta).text_color(|| theme().muted_foreground))
+                    .child(label(move || branch_line.clone(), Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                     .child(linked_sessions_bar(host, mode, &s.linked_sessions));
 
                 let now_ms = host.now_ms();
@@ -1008,7 +1004,7 @@ fn pull_detail_view(
                         .child(
                             label(move || heading.clone(), Type::Meta)
                                 .font_weight(STRONG)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .children(rows)
                 });
@@ -1187,7 +1183,7 @@ fn pull_detail_view(
                             .child(
                                 label(move || SharedString::from(why.clone()), Type::Meta)
                                     .text_pretty()
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(
                                 button(Variant::Default, Size::Sm, Tr("common.retry"))
@@ -1260,7 +1256,7 @@ fn pull_detail_view(
                                     .min_w(px(0.0))
                                     .tabular_nums()
                                     .font_weight(STRONG)
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(toggle_all);
                         let cards: Vec<View> = files

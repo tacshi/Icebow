@@ -14,8 +14,8 @@ use crate::{
     host::Host,
     screens::settings,
     ui::{
-        Corner, FolderBrowser, Icon, Ink, Listing, NavFocusable, STRONG, Size, Type, Variant, button, corner,
-        gh_meta_pill, hint_on, icon, ink, label, note, pressable, touch_target,
+        FolderBrowser, Icon, Listing, NavFocusable, STRONG, Size, Type, Variant, button, gh_meta_pill, hint_on, icon,
+        label, note, pressable, touch_target,
     },
 };
 
@@ -103,7 +103,7 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
     let use_remote_browser = !is_desktop() || host.elsewhere();
     let has_hosts = computed(move || hosts_memo.with(|h| !h.is_empty()));
 
-    view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bg(|| theme().background).child(dynamic(move || {
+    view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bg(crate::ui::paint::BACKGROUND).child(dynamic(move || {
         if !has_hosts.get() {
             return empty_state_with_action(
                 tr("app.rex_create.connect_a_rex_server_first_before_starti"),
@@ -254,20 +254,23 @@ where
             .auto_correct(false)
             .on_change(move |text: &str| value.set(text.to_owned()))
             .text_size(px(14.0))
-            .text_color(|| theme().foreground);
+            .text_color(crate::ui::paint::FOREGROUND);
         let inp = if let Some(cb) = on_enter { inp.on_submit(move |_: &str| cb()) } else { inp };
-        view().gap_1().child(label(caption, Type::Meta).font_weight(STRONG).text_color(|| theme().foreground)).child(
-            view()
-                .w_full()
-                .min_h(px(input_height))
-                .justify_center()
-                .px_3()
-                .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .child(inp),
-        )
+        view()
+            .gap_1()
+            .child(label(caption, Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
+            .child(
+                view()
+                    .w_full()
+                    .min_h(px(input_height))
+                    .justify_center()
+                    .px_3()
+                    .rounded(crate::ui::paint::CORNER_MD)
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
+                    .child(inp),
+            )
     };
 
     let host_picker = dynamic(move || {
@@ -286,7 +289,7 @@ where
                     .gap_1p5()
                     .px_3()
                     .py_1p5()
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
                     .border_color(move || if active.get() { theme().ring } else { theme().border })
                     .bg(move || if active.get() { theme().muted } else { theme().card })
@@ -296,18 +299,20 @@ where
                         chosen_host.set(id_nav.clone());
                         true
                     })
-                    .child(view().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
+                    .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(glyph, 13.0)))
                     .child(
-                        label(move || text.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground),
+                        label(move || text.clone(), Type::Meta)
+                            .font_weight(STRONG)
+                            .text_color(crate::ui::paint::FOREGROUND),
                     )
-                    .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
+                    .child(view().size(px(6.0)).rounded_full().bg(crate::ui::paint::LIVE))
             });
             view()
                 .gap_1p5()
                 .child(
                     label(Tr("app.rex_create.server"), Type::Meta)
                         .font_weight(STRONG)
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                 )
                 .child(view().flex_row().flex_wrap().gap_2().children(pills))
         } else {
@@ -316,7 +321,7 @@ where
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(label(Tr("app.rex_create.server_2"), Type::Meta).text_color(|| theme().muted_foreground))
+                .child(label(Tr("app.rex_create.server_2"), Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                 .child(gh_meta_pill(host_name.to_string()))
         }
     });
@@ -367,10 +372,10 @@ where
                     .min_h(px(input_height))
                     .justify_center()
                     .px_3()
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .child(
                         input()
                             .w_full()
@@ -383,7 +388,7 @@ where
                             .auto_correct(false)
                             .on_change(move |text: &str| cwd_draft.set(text.to_owned()))
                             .text_size(px(14.0))
-                            .text_color(|| theme().foreground),
+                            .text_color(crate::ui::paint::FOREGROUND),
                     ),
             )
             .child(browse_btn)
@@ -406,7 +411,7 @@ where
                     .gap_1p5()
                     .px_2p5()
                     .py_1()
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
                     .border_color(move || if active.get() { theme().ring } else { theme().border })
                     .bg(move || if active.get() { theme().muted } else { theme().card })
@@ -422,11 +427,11 @@ where
                         browsing_folders.set(false);
                         true
                     })
-                    .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 13.0)))
+                    .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Folder, 13.0)))
                     .child(
                         label(move || chip_name.clone(), Type::Meta)
                             .font_weight(STRONG)
-                            .text_color(|| theme().foreground),
+                            .text_color(crate::ui::paint::FOREGROUND),
                     )
                     .child(hint_on(move || tip_path.clone(), Placement::Bottom))
             });
@@ -449,10 +454,10 @@ where
                 view()
                     .mt_1p5()
                     .p_1p5()
-                    .rounded(|| corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .child(browser.build_any(move || browsing_folders.set(false)))
             },
         )
@@ -463,7 +468,7 @@ where
         .child(
             label(Tr("app.rex_create.working_folder"), Type::Meta)
                 .font_weight(STRONG)
-                .text_color(|| theme().foreground),
+                .text_color(crate::ui::paint::FOREGROUND),
         )
         .child(cwd_input_row)
         .child(folder_chips)
@@ -481,12 +486,12 @@ where
                         .child(
                             label(Tr("app.rex_create.new_rex_pane"), Type::Title)
                                 .font_weight(STRONG)
-                                .text_color(|| theme().foreground),
+                                .text_color(crate::ui::paint::FOREGROUND),
                         )
                         .child(
                             label(Tr("app.rex_create.starts_a_fresh_rex_terminal_session_over"), Type::Step)
                                 .text_pretty()
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         ),
                 )
                 .child(host_picker)

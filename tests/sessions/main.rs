@@ -1,431 +1,29 @@
 // Integration test binary on macOS with `panic = "unwind"` exceeds ld-prime's 16 MB compact unwind `__eh_frame` cap.
 #![cfg_attr(all(target_os = "macos", debug_assertions), allow(linker_messages))]
 
-use std::{
-    path::PathBuf,
-    sync::{Mutex, MutexGuard},
-    time::Duration,
-};
+use std::{sync::Mutex, time::Duration};
 
 use icebowd::{Config, Program, Running};
-use nsh_engine::{Bounds, EngineConfig, Points, Root, Size};
+use nsh_engine::{Bounds, EngineConfig, Points, Size};
 
 mod accessible;
 mod asking;
 mod git;
 mod glance;
+mod harness;
 mod line;
 mod recovery;
 mod settings;
 mod tools;
 mod welcome;
 
-const GONE: Duration = Duration::from_secs(3);
-const WAIT: Duration = Duration::from_secs(20);
-
-/// Wraps [`nsh_testing::Headless`] with a 20s default `wait_for` timeout so git/worktree-heavy
-/// flows don't time out prematurely on slower Windows subprocess launches.
-struct Headless(nsh_testing::Headless);
-
-impl Headless {
-    fn start(config: EngineConfig) -> std::io::Result<Self> {
-        nsh_testing::Headless::start(config).map(Self)
-    }
-
-    fn wait_for(&mut self, selector: &str) -> Result<(), String> {
-        self.0.wait_for_within(selector, WAIT)
-    }
-}
-
-impl std::ops::Deref for Headless {
-    type Target = nsh_testing::Headless;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for Headless {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-struct Bench {
-    home: PathBuf,
-    _turn: MutexGuard<'static, ()>,
-}
-
-impl Drop for Bench {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
-    }
-}
-
-impl Bench {
-    fn new(name: &str) -> Self {
-        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let home = std::env::temp_dir().join(format!("mf-app-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
-        unsafe { std::env::set_var("ICEBOW_HOME", &home) };
-        unsafe { std::env::set_var("ICEBOW_DAEMON", home.join("no-such-program")) };
-        unsafe { std::env::set_var("ICEBOW_GH", home.join("no-such-gh")) };
-        Self { home, _turn: turn }
-    }
-
-    fn host(&self, pace_ms: u64) -> Running {
-        icebowd::start(Config {
-            home: self.home.clone(),
-            pace: Duration::from_millis(pace_ms),
-            agent: None,
-            agents: Vec::new(),
-            editors: Vec::new(),
-            tool: None,
-            link: false,
-            relays: Some(icebow_link::Relays::Off),
-        })
-        .unwrap()
-    }
-
-    /// Adds `code/<name>` as another device would, and waits for the host's answer: a device that
-    /// hangs up as soon as it has asked can be gone before the host reads what it asked.
-    fn project(&self, name: &str) {
-        let folder = self.home.join("code").join(name);
-        std::fs::create_dir_all(folder.join(".git")).unwrap();
-        let path = folder.to_string_lossy().into_owned();
-        let added = (0..200).any(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            icebow_client::ask_once(&self.home, icebow_proto::Call::AddProject { path: path.clone() }).is_ok()
-        });
-        assert!(added, "the host never added {name}");
-    }
-
-    fn repository(&self, name: &str) {
-        let folder = self.home.join("code").join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        git(&folder, &["init", "--quiet"]);
-        std::fs::write(folder.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
-        git(&folder, &["add", "--all"]);
-        git(&folder, &["commit", "--quiet", "-m", "first"]);
-        self.project(name);
-    }
-
-    fn pushed_repository(&self, name: &str) {
-        let remote = self.home.join(format!("{name}.git"));
-        git(&self.home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
-        self.repository(name);
-        let folder = self.home.join("code").join(name);
-        git(&folder, &["remote", "add", "origin", remote.to_str().unwrap()]);
-        git(&folder, &["push", "--quiet", "-u", "origin", "main"]);
-    }
-
-    fn host_with_agent(&self) -> Running {
-        let agent = Some(vec![built("examples/scripted_agent").to_string_lossy().into_owned()]);
-        std::fs::create_dir_all(&self.home).unwrap();
-        let command = if cfg!(windows) {
-            let script = self.home.join("editor.cmd");
-            let lines = [
-                "@echo off",
-                "set \"kept=%~dp0opened.txt\"",
-                ":next",
-                "if \"%~1\"==\"\" exit /b 0",
-                ">>\"%kept%\" echo(%~1",
-                "shift",
-                "goto next",
-            ];
-            std::fs::write(&script, lines.join("\r\n") + "\r\n").unwrap();
-            vec![script.to_string_lossy().into_owned()]
-        } else {
-            let script = self.home.join("editor.sh");
-            std::fs::write(&script, "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n").unwrap();
-            vec!["/bin/sh".into(), script.to_string_lossy().into_owned()]
-        };
-        let quill =
-            icebowd::Editor { id: "quill".into(), name: "Quill".into(), command, at_line: Some("--goto".into()) };
-        icebowd::start(Config {
-            home: self.home.clone(),
-            pace: Duration::ZERO,
-            agent,
-            agents: Vec::new(),
-            editors: vec![quill],
-            tool: None,
-            link: false,
-            relays: Some(icebow_link::Relays::Off),
-        })
-        .unwrap()
-    }
-
-    fn app(&self, width: f32) -> Headless {
-        Headless::start(EngineConfig {
-            viewport: Size::new(Points(width), Points(800.0)),
-            ..EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")))
-        })
-        .unwrap()
-    }
-
-    fn mac(&self, width: f32) -> Headless {
-        self.on(nsh_core::platform::Os::MacOs, width)
-    }
-
-    fn touch(&self, width: f32) -> Headless {
-        self.on(nsh_core::platform::Os::Ios, width)
-    }
-
-    fn on(&self, os: nsh_core::platform::Os, width: f32) -> Headless {
-        let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")));
-        config.viewport = Size::new(Points(width), Points(800.0));
-        config.environment.os = os;
-        Headless::start(config).unwrap()
-    }
-
-    /// Waits for at least `n` sessions (`1`-indexed) to exist on this host and returns the `n`-th
-    /// session's ID in creation order.
-    fn session_id(&self, n: usize) -> icebow_proto::SessionId {
-        let deadline = std::time::Instant::now() + WAIT;
-        let host = icebow_client::Host::Here(self.home.clone());
-        loop {
-            if let Ok(mut list) = icebow_client::list_sessions(&host, true)
-                && list.len() >= n
-            {
-                list.sort_by_key(|s| (s.created_ms, s.id.0.clone()));
-                return list[n - 1].id.clone();
-            }
-            assert!(std::time::Instant::now() < deadline, "session #{n} never appeared in {}", self.home.display());
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
-
-    /// Waits for a session whose title matches `title` and returns its ID.
-    fn session_id_by_title(&self, title: &str) -> icebow_proto::SessionId {
-        let deadline = std::time::Instant::now() + WAIT;
-        let host = icebow_client::Host::Here(self.home.clone());
-        loop {
-            if let Ok(list) = icebow_client::list_sessions(&host, true)
-                && let Some(found) = list.into_iter().find(|s| s.title == title)
-            {
-                return found.id;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "session titled {title:?} never appeared in {}",
-                self.home.display()
-            );
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
-}
-
-fn git(folder: &std::path::Path, args: &[&str]) -> String {
-    let done = std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-    String::from_utf8_lossy(&done.stdout).trim().to_owned()
-}
-
-const ON_MAIN: &str = "label:Branch: main, in the folder itself";
-const NEW_FROM_MAIN: &str = "label:Branch: a new one from main, in a folder of its own";
-
-/// Says the next session’s work goes in the folder itself, on main.
-fn on_main(app: &mut Headless) -> Result<(), String> {
-    app.press("label:/^Branch: /")?;
-    app.wait_for("label:Here, on main")?;
-    app.press("label:Here, on main")?;
-    app.wait_for(ON_MAIN)
-}
-
-const PHONE: f32 = 390.0;
-const COLUMN: f32 = 700.0;
-const PANES: f32 = 1100.0;
-
-const LINE: &str = "label:Say what you want";
-
-const PLUS: &str = "label:/^Attach$/";
-
-const STOP: &str = "label:/^Stop$/";
-
-const LIVE: &str = "id:live-work";
-
-const FOLDED: &str = "text:/^Worked for /";
-
-const SETTLE: &str = "id:inbox >> label:Settle";
-
-const WORKING: &str = "id:inbox >> text:/^Working$/";
-
-/// On a phone or a tablet, where to work is chosen on a sheet, closed when done.
-fn done_choosing(app: &mut Headless) -> Result<(), String> {
-    app.press(DONE)?;
-    app.wait_for_gone(DONE, GONE)
-}
-
-const DONE: &str = "id:done-choosing";
-
-/// Settings on a phone or a tablet is a sheet, closed from its first page.
-const CLOSE_SETTINGS: &str = "id:close-settings";
-
-/// Back from a part of Settings to its first page, and Settings closed.
-fn close_settings(app: &mut Headless) -> Result<(), String> {
-    if app.screen().count(CLOSE_SETTINGS)? == 0 {
-        app.back()?;
-    }
-    app.press(CLOSE_SETTINGS)?;
-    app.wait_for_gone(CLOSE_SETTINGS, GONE)
-}
-
-/// Opens the composer on a narrow touch screen, where it sits behind the bottom-right button while
-/// the list shows; on wider or desktop screens the Line is already there.
-fn compose(app: &mut Headless) -> Result<(), String> {
-    if app.screen().count(LINE)? == 0 {
-        app.wait_for("id:new-session")?;
-        app.press("id:new-session")?;
-        app.wait_for(LINE)?;
-    }
-    Ok(())
-}
-
-fn say(app: &mut Headless, words: &str) -> Result<(), String> {
-    compose(app)?;
-    app.type_text(LINE, words)?;
-    app.press("label:Send")
-}
-
-const RESULTS: &str = "id:open-results";
-
-/// Opens the list of what the open session made, runs and was given, from its button at the top
-/// right.
-fn results(app: &mut Headless) -> Result<(), String> {
-    app.wait_for(RESULTS)?;
-    app.press(RESULTS)?;
-    app.wait_for("id:results")
-}
-
-struct Told(Vec<&'static str>);
-
-impl Told {
-    fn that(words: &[(&'static str, &std::ffi::OsStr)]) -> Self {
-        for (name, value) in words {
-            unsafe { std::env::set_var(name, value) };
-        }
-        Self(words.iter().map(|(name, _)| *name).collect())
-    }
-}
-
-impl Drop for Told {
-    fn drop(&mut self) {
-        for name in &self.0 {
-            unsafe { std::env::remove_var(name) };
-        }
-    }
-}
-
-/// An Android emulator for a host started after it to find, as `examples/fake_adb` serves one, until
-/// it is dropped.
-struct Emulator {
-    serving: std::process::Child,
-    _told: Told,
-}
-
-impl Emulator {
-    fn start() -> Self {
-        let mut serving = std::process::Command::new(built("examples/fake_adb"))
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (mut port, said) = (String::new(), serving.stdout.take().unwrap());
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut port).unwrap();
-        let _told = Told::that(&[("ANDROID_ADB_SERVER_PORT", std::ffi::OsStr::new(port.trim()))]);
-        Self { serving, _told }
-    }
-}
-
-impl Drop for Emulator {
-    fn drop(&mut self) {
-        let _ = self.serving.kill();
-        let _ = self.serving.wait();
-    }
-}
-
-fn built(name: &str) -> PathBuf {
-    let tests = std::env::current_exe().unwrap();
-    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    // This checkout's own build first: with a build folder shared between checkouts, the one
-    // beside the tests may be another checkout's.
-    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug").join(&name);
-    let found =
-        std::iter::once(own).chain(tests.ancestors().map(|above| above.join(&name))).find(|program| program.is_file());
-    found.unwrap_or_else(|| panic!("{name} is built: cargo build --workspace --examples"))
-}
-
-struct Started(PathBuf);
-
-impl Started {
-    fn program(bench: &Bench) -> (Self, PathBuf, Told) {
-        std::fs::create_dir_all(&bench.home).unwrap();
-        let process = bench.home.join("host.pid");
-        let (icebowd, written) = (built("icebowd"), process.display());
-        #[cfg(unix)]
-        let script = {
-            let script = bench.home.join("host.sh");
-            let runs = format!(
-                "#!/bin/sh\ntold=$('{}' \"$@\") || exit $?\n\
-                 echo \"$told\" | sed -n 's/.*(process \\([0-9]*\\)).*/\\1/p' > '{written}'\necho \"$told\"\n",
-                icebowd.display(),
-            );
-            std::fs::write(&script, runs).unwrap();
-            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            script
-        };
-        #[cfg(windows)]
-        let script = {
-            let script = bench.home.join("host.cmd");
-            let runs = [
-                "@echo off".to_owned(),
-                format!("\"{}\" %* > \"%~dp0host.told\"", icebowd.display()),
-                "if errorlevel 1 exit /b 1".to_owned(),
-                "set /p told=<\"%~dp0host.told\"".to_owned(),
-                "set \"process=%told:*(process =%\"".to_owned(),
-                "if \"%process%\"==\"%told%\" goto said".to_owned(),
-                format!(">\"{written}\" echo %process:).=%"),
-                ":said".to_owned(),
-                "echo %told%".to_owned(),
-            ];
-            std::fs::write(&script, runs.join("\r\n") + "\r\n").unwrap();
-            script
-        };
-        let agent = built("examples/scripted_agent");
-        let told = Told::that(&[("ICEBOW_RELAY", "off".as_ref()), ("ICEBOW_AGENT", agent.as_os_str())]);
-        (Self(process), script, told)
-    }
-}
-
-impl Drop for Started {
-    fn drop(&mut self) {
-        if let Ok(process) = std::fs::read_to_string(&self.0) {
-            let ends: &[&str] = if cfg!(windows) { &["taskkill", "/F", "/T", "/PID"] } else { &["kill", "-TERM"] };
-            let quiet = std::process::Stdio::null;
-            let _ = std::process::Command::new(ends[0])
-                .args(&ends[1..])
-                .arg(process.trim())
-                .stdout(quiet())
-                .stderr(quiet())
-                .status();
-        }
-    }
-}
+pub(crate) use harness::*;
 
 #[test]
 fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), String> {
-    let bench = Bench::new("start");
-    let (_started, program, _told) = Started::program(&bench);
-    let _given = Told::that(&[("ICEBOW_DAEMON", program.as_os_str())]);
+    let mut bench = Bench::new("start");
+    let (_started, program) = Started::write(&bench);
+    bench.use_daemon(icebow::LocalDaemon::Program(program));
     let mut app = bench.app(COLUMN);
     app.wait_for("Nothing here yet")?;
     app.wait_for_gone("Starting…", GONE)?;
@@ -436,13 +34,13 @@ fn the_host_is_started_with_nothing_pressed_when_there_is_none() -> Result<(), S
 
 #[test]
 fn a_host_that_did_not_start_says_why_and_is_started_again_at_a_press() -> Result<(), String> {
-    let bench = Bench::new("again");
+    let mut bench = Bench::new("again");
+    bench.use_daemon(icebow::LocalDaemon::Program(Started::expected_path(&bench)));
     let mut app = bench.mac(COLUMN);
     app.wait_for("Icebow’s host did not start")?;
     app.wait_for("text:/^Icebow could not find its host/")?;
     app.wait_for("Not running")?;
-    let (_started, program, _told) = Started::program(&bench);
-    let _given = Told::that(&[("ICEBOW_DAEMON", program.as_os_str())]);
+    let (_started, _) = Started::write(&bench);
     app.press("text:/^Try again$/")?;
     app.wait_for("Nothing here yet")?;
     app.wait_for_gone("Not running", GONE)?;
@@ -1556,7 +1154,7 @@ fn a_file_link_in_what_was_said_displays_in_icebow() -> Result<(), String> {
 #[test]
 fn a_binary_linked_file_displays_actions_and_downloads_in_icebow() -> Result<(), String> {
     let bench = Bench::new("binary-linked-file");
-    let downloads = Downloads::in_bench(&bench);
+    let downloads = bench.downloads_dir();
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -1580,7 +1178,7 @@ fn a_binary_linked_file_displays_actions_and_downloads_in_icebow() -> Result<(),
     app.press("id:file-view >> text:/^Download$/")?;
     app.wait_for("id:file-view >> text:/^Show saved$/")?;
     app.wait_for("text:/^Saved 1796651007-降噪\\.m4a to downloads\\.$/")?;
-    assert_eq!(std::fs::read(downloads.0.join("1796651007-降噪.m4a")).unwrap(), payload);
+    assert_eq!(std::fs::read(downloads.join("1796651007-降噪.m4a")).unwrap(), payload);
     app.press("id:stage >> label:Close file")?;
     app.wait_for_gone("id:file-view", GONE)?;
     Ok(())
@@ -1680,22 +1278,6 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     Ok(())
 }
 
-struct Downloads(PathBuf);
-
-impl Downloads {
-    fn in_bench(bench: &Bench) -> Self {
-        let folder = bench.home.join("downloads");
-        unsafe { std::env::set_var("ICEBOW_DOWNLOADS", &folder) };
-        Self(folder)
-    }
-}
-
-impl Drop for Downloads {
-    fn drop(&mut self) {
-        unsafe { std::env::remove_var("ICEBOW_DOWNLOADS") };
-    }
-}
-
 #[test]
 fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String> {
     let bench = Bench::new("line-agent");
@@ -1741,7 +1323,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
 #[test]
 fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     let bench = Bench::new("handed");
-    let downloads = Downloads::in_bench(&bench);
+    let downloads = bench.downloads_dir();
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
@@ -1755,7 +1337,7 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     app.press("label:Save tide tables 1.txt")?;
     app.wait_for("label:Show in folder tide tables 1.txt")?;
     app.wait_for("text:/^Saved tide tables 1.txt to downloads\\.$/")?;
-    assert_eq!(std::fs::read_to_string(downloads.0.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
+    assert_eq!(std::fs::read_to_string(downloads.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
     app.press("id:stage >> label:Close handed files")?;
     app.wait_for_gone("id:handed-files", GONE)?;
     say(&mut app, "Now deliver the second build")?;
@@ -1766,8 +1348,8 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     app.wait_for("label:Save tide tables 2.txt")?;
     app.press("id:stage >> text:/^Save all$/")?;
     app.wait_for("label:Show in folder tide tables 2.txt")?;
-    assert!(downloads.0.join("tide tables 2.txt").is_file());
-    assert_eq!(std::fs::read_dir(&downloads.0).unwrap().count(), 2);
+    assert!(downloads.join("tide tables 2.txt").is_file());
+    assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 2);
     Ok(())
 }
 
@@ -1812,8 +1394,8 @@ fn bar_shows(screen: &nsh_testing::Screen) -> bool {
     more.is_some_and(|more| more.bounds.origin.y.0 >= 0.0)
 }
 
-fn on_its_side(width: f32, height: f32) -> Headless {
-    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")));
+fn on_its_side(bench: &Bench, width: f32, height: f32) -> Headless {
+    let mut config = EngineConfig::new(bench.root());
     config.viewport = Size::new(Points(width), Points(height));
     let (side, foot) = (Points(62.0), Points(21.0));
     config.environment.safe_area = nsh_core::Edges { top: Points(0.0), right: side, bottom: foot, left: side };
@@ -1824,7 +1406,7 @@ fn on_its_side(width: f32, height: f32) -> Headless {
 fn a_phone_on_its_side_has_panes_only_where_they_fit_and_its_bar_steps_aside_for_the_keyboard() -> Result<(), String> {
     let bench = Bench::new("on-its-side");
     let _host = bench.host(5);
-    let mut phone = on_its_side(874.0, 402.0);
+    let mut phone = on_its_side(&bench, 874.0, 402.0);
     phone.wait_for("Nothing here yet")?;
     say(&mut phone, "The first thing")?;
     phone.wait_for(FOLDED)?;
@@ -1842,10 +1424,10 @@ fn a_phone_on_its_side_has_panes_only_where_they_fit_and_its_bar_steps_aside_for
     phone.wait_until("the bar to come back", GONE, bar_shows)?;
     // Landscape phones up to 440pt tall stay single-column (`PANES_MIN_TOUCH_HEIGHT = 500`); a
     // taller wide touch screen splits into side-by-side panes and keeps the bar with the keyboard.
-    let mut wide_phone = on_its_side(956.0, 440.0);
+    let mut wide_phone = on_its_side(&bench, 956.0, 440.0);
     wide_phone.wait_for("text:Sessions")?;
     assert_eq!(wide_phone.screen().count("id:inbox")?, 0);
-    let mut larger = on_its_side(956.0, 520.0);
+    let mut larger = on_its_side(&bench, 956.0, 520.0);
     larger.wait_for("id:inbox")?;
     larger.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(196.0))?;
     larger.settle();

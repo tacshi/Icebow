@@ -31,9 +31,9 @@ fn pull_command_wrap(list: Scroll, on_pull: impl Fn() + 'static) -> View {
         .items_center()
         .justify_center()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
-        .text_color(|| theme().muted_foreground)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::MUTED_FG)
         .shadow_sm()
         .bind_opacity(&pill_opacity)
         .bind_translate_y(&pill_y)
@@ -44,8 +44,8 @@ fn pull_command_wrap(list: Scroll, on_pull: impl Fn() + 'static) -> View {
                 .inset_0()
                 .items_center()
                 .justify_center()
-                .bg(|| theme().primary)
-                .text_color(|| theme().primary_foreground)
+                .bg(crate::ui::paint::PRIMARY)
+                .text_color(crate::ui::paint::PRIMARY_FG)
                 .bind_opacity(&armed_opacity)
                 .child(icon(Icon::Command, 16.0)),
         );
@@ -178,9 +178,9 @@ fn search_frame() -> View {
         .gap_1p5()
         .pl_2p5()
         .pr_0p5()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
+        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Search, 15.0)))
 }
 
 /// What is typed to search a list, asking for it as `asks` and `named` so for screen readers;
@@ -238,9 +238,9 @@ pub fn search_field(
     on_end: impl Fn() + Copy + 'static,
 ) -> View {
     search_frame()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .focus_within(|s| s.border_color(|| theme().ring))
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .focus_within(|s| s.border_color(crate::ui::paint::RING))
         .child(
             search_input(
                 at,
@@ -270,7 +270,7 @@ pub fn side_search_with(
         .hover(|s| {
             s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
         })
-        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .focus_within(|s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::RING))
         .child(
             search_input(at, move || placeholder().to_string(), named, typed, on_type, escape_ends(on_end))
                 .submit_behavior(SubmitBehavior::Submit),
@@ -303,8 +303,8 @@ pub fn keyed_search(
 ) -> View {
     search_frame()
         .border_color(|| theme().border.opacity(0.0))
-        .hover(|s| s.bg(|| theme().muted))
-        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .focus_within(|s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::RING))
         .child(
             search_input(at, crate::i18n::Tr("common.search"), named, typed, on_type, on_key)
                 .auto_focus(takes)

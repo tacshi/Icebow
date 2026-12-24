@@ -1,6 +1,8 @@
 //! Core Settings layout primitives: cards, rules, group headings, setting rows, notes,
 //! toggles, status pills, action buttons, and OS allowance rows.
 
+use std::rc::Rc;
+
 use crate::i18n::Tr;
 use nsh_base::{ButtonElement, switch, theme};
 use nsh_core::{element::IntoChild, prelude::*};
@@ -10,20 +12,27 @@ use crate::ui::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink, grouped},
+    tokens::{self, Ink, grouped},
 };
+
+type BoolFn = Stored<Rc<dyn Fn() -> bool>>;
+type ActFn = Stored<Rc<dyn Fn(&SharedString)>>;
+type StatusPillFn = Stored<Rc<dyn Fn() -> Option<(StatusPillTone, SharedString)>>>;
 
 /// The card a group of settings is in: the system's grouped card on a phone or a tablet, and a
 /// subtle bordered card on a computer so every group reads as one cohesive unit.
 pub(super) fn card<M>(rows: impl IntoChild<M>) -> View {
-    let rows = view().child(rows);
+    card_inner(view().child(rows))
+}
+
+fn card_inner(rows: View) -> View {
     if grouped() {
         rows.w_full()
             .min_w(px(0.0))
             .overflow_hidden()
             .px_4()
             .py_1p5()
-            .rounded(|| tokens::corner(Corner::Large))
+            .rounded(crate::ui::paint::CORNER_LG)
             .bg(tokens::grouped_card)
     } else {
         rows.w_full()
@@ -31,10 +40,10 @@ pub(super) fn card<M>(rows: impl IntoChild<M>) -> View {
             .overflow_hidden()
             .px_4()
             .py_0p5()
-            .rounded(|| tokens::corner(Corner::Large))
+            .rounded(crate::ui::paint::CORNER_LG)
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
     }
 }
 
@@ -48,9 +57,9 @@ pub fn spaced<M>(content: impl IntoChild<M>) -> View {
 /// The line between two rows of a card.
 pub fn rule() -> View {
     if grouped() {
-        return view().h(px(0.5)).bg(|| theme().border);
+        return view().h(px(0.5)).bg(crate::ui::paint::BORDER);
     }
-    view().h(px(1.0)).bg(|| theme().border)
+    view().h(px(1.0)).bg(crate::ui::paint::BORDER)
 }
 
 /// An inset hairline rule aligned to the text column after a leading 30pt icon tile.
@@ -59,12 +68,16 @@ pub fn rule_inset() -> View {
 }
 
 pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M>) -> View {
+    group_of_inner(name.into_reactive(), view().child(rows))
+}
+
+fn group_of_inner(name: Reactive<SharedString>, rows: View) -> View {
     if grouped() {
-        let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
-        return view().mt_6().gap_1p5().child(name).child(card(rows));
+        let name = label(name, Type::Meta).px_4().text_color(crate::ui::paint::MUTED_FG);
+        return view().mt_6().gap_1p5().child(name).child(card_inner(rows));
     }
     let name = label(name, Type::Body).font_weight(STRONG).px_1();
-    view().mb_6().gap_2().child(name).child(card(rows))
+    view().mb_6().gap_2().child(name).child(card_inner(rows))
 }
 
 /// Like [`group_of`], with an optional quiet footnote tucked directly beneath the card.
@@ -78,11 +91,15 @@ pub fn group_of_with_footnote<M, F>(
 
 /// Quiet explanatory footnote aligned with a settings group's heading.
 pub fn group_footnote(says: impl IntoReactive<SharedString>) -> View {
-    let text = label(says, Type::Micro).text_pretty().text_color(|| theme().muted_foreground);
+    group_footnote_inner(says.into_reactive())
+}
+
+fn group_footnote_inner(says: Reactive<SharedString>) -> View {
+    let text = label(says, Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG);
     if grouped() { view().px_4().child(text) } else { view().px_1().child(text) }
 }
 
-fn setting_words(name: impl IntoReactive<SharedString>, about: impl IntoReactive<SharedString>) -> View {
+fn setting_words(name: Reactive<SharedString>, about: Reactive<SharedString>) -> View {
     if grouped() {
         view().gap_1().child(label(name, Type::Body)).child(described(about))
     } else {
@@ -91,8 +108,8 @@ fn setting_words(name: impl IntoReactive<SharedString>, about: impl IntoReactive
 }
 
 fn setting_row<C>(
-    name: impl IntoReactive<SharedString>,
-    about: impl IntoReactive<SharedString>,
+    name: Reactive<SharedString>,
+    about: Reactive<SharedString>,
     status: Option<View>,
     control: impl IntoChild<C>,
     stacked: bool,
@@ -108,6 +125,20 @@ fn setting_row<C>(
             view().py_3().gap_3().child(words).child(control)
         };
     }
+    let shrink_control = if grouped() {
+        view().flex_shrink_0().child(control)
+    } else {
+        view().style_when(|| !tokens::compact(), |s| s.flex_shrink_0()).child(control)
+    };
+    setting_row_unstacked(name, about, status, shrink_control)
+}
+
+fn setting_row_unstacked(
+    name: Reactive<SharedString>,
+    about: Reactive<SharedString>,
+    status: Option<View>,
+    shrink_control: View,
+) -> View {
     if grouped() {
         // A row of the system's lists: the name, the control at its end,
         // and what it does under both.
@@ -116,7 +147,7 @@ fn setting_row<C>(
             .items_center()
             .gap_3()
             .child(label(name, Type::Body).flex_1().min_w(px(0.0)))
-            .child(view().flex_shrink_0().child(control));
+            .child(shrink_control);
         let mut row = view().py_2().gap_1().child(named).child(described(about));
         if let Some(status) = status {
             row = row.child(status);
@@ -131,7 +162,7 @@ fn setting_row<C>(
         .py_3()
         .style_with(|s| if tokens::compact() { s.flex_col().gap_2() } else { s.flex_row().items_center().gap_6() })
         .child(words)
-        .child(view().style_when(|| !tokens::compact(), |s| s.flex_shrink_0()).child(control))
+        .child(shrink_control)
 }
 
 /// A row of Settings: `name` and `about` beside `control`, or stacked above `control` when
@@ -142,17 +173,16 @@ pub fn setting<C>(
     control: impl IntoChild<C>,
     stacked: bool,
 ) -> View {
-    setting_row(name, about, None, control, stacked)
+    setting_row(name.into_reactive(), about.into_reactive(), None, control, stacked)
 }
 
-fn described(about: impl IntoReactive<SharedString>) -> impl IntoElement {
-    let about = about.into_reactive();
+fn described(about: Reactive<SharedString>) -> AnyElement {
     let said = about.clone();
-    when(move || !said.get().is_empty(), move || note(about.clone()))
+    when(move || !said.get().is_empty(), move || note(about.clone())).into_element()
 }
 
 pub fn note(says: impl IntoReactive<SharedString>) -> Text {
-    label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground)
+    label(says.into_reactive(), Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG)
 }
 
 /// An inline toggle switch styled with Icebow's semantic tokens.
@@ -161,7 +191,12 @@ pub fn toggle(
     checked: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(bool) + Copy + 'static,
 ) -> impl IntoElement {
-    let name = name.into_reactive();
+    toggle_inner(name.into_reactive(), stored(Rc::new(checked)), stored(Rc::new(on_change)))
+}
+
+fn toggle_inner(name: Reactive<SharedString>, checked: BoolFn, on_change: Stored<Rc<dyn Fn(bool)>>) -> AnyElement {
+    let checked = move || checked.get()();
+    let on_change = move |val| on_change.get()(val);
     let track = move || if checked() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.72) };
     let thumb = if is_desktop() { 16.0 } else { 22.0 };
     let travel = 18.0;
@@ -200,26 +235,27 @@ pub fn toggle(
                 .translate_x(move || if checked() { px(travel) } else { px(0.0) })
                 .transition_transform()
         })
+        .into_element()
 }
 
-fn status_dot(live: impl Fn() -> bool + Copy + 'static) -> View {
+fn status_dot(live: BoolFn) -> View {
     view()
         .w(px(7.0))
         .h(px(7.0))
         .rounded_full()
         .flex_shrink_0()
-        .bg(move || if live() { tokens::ink(Ink::Live) } else { theme().border })
+        .bg(move || if live.get()() { tokens::ink(Ink::Live) } else { theme().border })
 }
 
 /// A compact live status line tucked inside a setting row's description column.
-fn inline_status(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReactive<SharedString>) -> View {
+fn inline_status(live: BoolFn, says: Reactive<SharedString>) -> View {
     view()
         .pt_0p5()
         .flex_row()
         .items_center()
         .gap_1p5()
         .child(status_dot(live))
-        .child(label(says, Type::Meta).flex_1().min_w(px(0.0)).text_pretty().text_color(|| theme().muted_foreground))
+        .child(label(says, Type::Meta).flex_1().min_w(px(0.0)).text_pretty().text_color(crate::ui::paint::MUTED_FG))
 }
 
 /// A setting row whose description column also carries an inline live status indicator, keeping
@@ -232,23 +268,32 @@ pub fn setting_with_status<C>(
     control: impl IntoChild<C>,
     stacked: bool,
 ) -> View {
-    setting_row(name, about, Some(inline_status(live, status)), control, stacked)
+    let status = inline_status(stored(Rc::new(live)), status.into_reactive());
+    setting_row(name.into_reactive(), about.into_reactive(), Some(status), control, stacked)
 }
 
 /// A calm live status line inside a Settings card (e.g. active Keep awake assertion).
 pub fn status_note(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReactive<SharedString>) -> View {
+    status_note_inner(stored(Rc::new(live)), says.into_reactive())
+}
+
+fn status_note_inner(live: BoolFn, says: Reactive<SharedString>) -> View {
     view()
         .py_2p5()
         .flex_row()
         .items_center()
         .gap_2()
         .child(status_dot(live))
-        .child(label(says, Type::Step).flex_1().min_w(px(0.0)).text_pretty().text_color(|| theme().muted_foreground))
+        .child(label(says, Type::Step).flex_1().min_w(px(0.0)).text_pretty().text_color(crate::ui::paint::MUTED_FG))
 }
 
 /// A word or two marking a row: the agent new sessions start with, words the person changed,
 /// or a muted tag (`quiet = true`) when disabled.
 pub(in crate::ui) fn pill(says: impl IntoReactive<SharedString>, quiet: bool) -> View {
+    pill_inner(says.into_reactive(), quiet)
+}
+
+fn pill_inner(says: Reactive<SharedString>, quiet: bool) -> View {
     view()
         .flex_shrink_0()
         .px_1p5()
@@ -276,6 +321,12 @@ pub fn allowances(
     all: impl Fn() -> Vec<Allowance> + Copy + 'static,
     on_act: impl Fn(&SharedString) + Copy + 'static,
 ) -> View {
+    allowances_inner(name, stored(Rc::new(all)), stored(Rc::new(on_act)))
+}
+
+fn allowances_inner(name: &'static str, all: Stored<Rc<dyn Fn() -> Vec<Allowance>>>, on_act: ActFn) -> View {
+    let all = move || all.get()();
+    let on_act = move |key: &SharedString| on_act.get()(key);
     let row = move |one: ReadSignal<Allowance>, at: ReadSignal<usize>| {
         let end = dynamic(move || {
             let (allowed, act, called) = one.with(|one| (one.allowed, one.act.clone(), one.name.clone()));
@@ -284,7 +335,7 @@ pub fn allowances(
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .text_color(|| tokens::ink(Ink::Live))
+                    .text_color(crate::ui::paint::LIVE)
                     .child(icon(Icon::Check, 14.0))
                     .child(label(Tr("app.settings_rows.allowed"), Type::Meta).font_weight(FontWeight::MEDIUM))
                     .into_element(),
@@ -311,7 +362,7 @@ pub fn allowances(
             move || {
                 view().pb_1p5().child(
                     label(move || one.with(|one| one.known_as.clone()), Type::Meta)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
             },
         );
@@ -333,7 +384,7 @@ pub fn allowances(
 }
 
 fn quiet_word(says: impl IntoReactive<SharedString>) -> Text {
-    label(says, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)
+    label(says.into_reactive(), Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
 }
 
 pub(super) fn named_row<E>(
@@ -342,20 +393,17 @@ pub(super) fn named_row<E>(
     under: impl IntoElement,
     end: impl IntoChild<E>,
 ) -> View {
+    named_row_inner(lead.into_element(), name.into_reactive(), under.into_element(), view().flex_shrink_0().child(end))
+}
+
+fn named_row_inner(lead: AnyElement, name: Reactive<SharedString>, under: AnyElement, end: View) -> View {
     let named = view()
         .flex_1()
         .min_w(px(0.0))
         .overflow_hidden()
         .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
         .child(under);
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2p5()
-        .py_1p5()
-        .child(lead)
-        .child(named)
-        .child(view().flex_shrink_0().child(end))
+    view().flex_row().items_center().gap_2p5().py_1p5().child(lead).child(named).child(end)
 }
 
 pub fn listed<E>(
@@ -365,15 +413,31 @@ pub fn listed<E>(
     live: impl Fn() -> bool + 'static,
     end: impl IntoChild<E>,
 ) -> View {
+    listed_inner(
+        glyph,
+        name.into_reactive(),
+        under.into_reactive(),
+        stored(Rc::new(live)),
+        view().flex_shrink_0().child(end),
+    )
+}
+
+fn listed_inner(
+    glyph: Icon,
+    name: Reactive<SharedString>,
+    under: Reactive<SharedString>,
+    live: BoolFn,
+    end: View,
+) -> View {
     let state = label(under, Type::Micro).number_of_lines(1).style_with(move |s| {
-        if live() { s.text_color(|| tokens::ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
+        if live.get()() { s.text_color(crate::ui::paint::LIVE) } else { s.text_color(crate::ui::paint::MUTED_FG) }
     });
-    named_row(glyph_tile(glyph), name, state, end)
+    named_row_inner(glyph_tile(glyph).into_element(), name, state.into_element(), end)
 }
 
 pub fn row_button(says: impl IntoReactive<SharedString>, danger: bool) -> ButtonElement {
     let variant = if danger { Variant::Danger } else { Variant::Default };
-    button(variant, Size::Sm, says)
+    button(variant, Size::Sm, says.into_reactive())
 }
 
 /// A compact settings-row toggle button (such as `Edit` / `Done`) that stays on the standard
@@ -382,9 +446,14 @@ pub fn row_toggle_button(
     says: impl IntoReactive<SharedString>,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
+    row_toggle_button_inner(says.into_reactive(), stored(Rc::new(active)))
+}
+
+fn row_toggle_button_inner(says: Reactive<SharedString>, active: BoolFn) -> ButtonElement {
+    let active = move || active.get()();
     button(Variant::Default, Size::Sm, says)
         .selected(active)
-        .style_when(active, |s| s.bg(|| theme().muted).border_color(|| theme().ring))
+        .style_when(active, |s| s.bg(crate::ui::paint::MUTED).border_color(crate::ui::paint::RING))
 }
 
 /// Visual tone for the status dot inside [`card_status_header`].
@@ -403,8 +472,22 @@ pub fn card_status_header<C>(
     pill: impl Fn() -> Option<(StatusPillTone, SharedString)> + Copy + 'static,
     controls: impl IntoChild<C>,
 ) -> View {
+    card_status_header_inner(
+        title.into_reactive(),
+        subtitle.into_reactive(),
+        stored(Rc::new(pill)),
+        view().flex_shrink_0().child(controls),
+    )
+}
+
+fn card_status_header_inner(
+    title: Reactive<SharedString>,
+    subtitle: Reactive<SharedString>,
+    pill: StatusPillFn,
+    controls: View,
+) -> View {
     let badge = dynamic(move || {
-        let (tone, text) = pill()?;
+        let (tone, text) = pill.get()()?;
         Some(
             view()
                 .flex_row()
@@ -413,7 +496,7 @@ pub fn card_status_header<C>(
                 .px_2()
                 .py(px(2.0))
                 .rounded_full()
-                .bg(|| theme().muted)
+                .bg(crate::ui::paint::MUTED)
                 .flex_shrink_0()
                 .child(view().size(px(6.0)).rounded_full().flex_shrink_0().bg(move || match tone {
                     StatusPillTone::Live => tokens::ink(Ink::Success),
@@ -443,7 +526,7 @@ pub fn card_status_header<C>(
         .justify_between()
         .gap_2()
         .child(view().flex_row().items_center().gap_2().flex_1().min_w(px(0.0)).child(heading).child(badge))
-        .child(view().flex_shrink_0().child(controls));
+        .child(controls);
     let pad = if grouped() { view().py_2().gap_1() } else { view().py_2p5().gap_1() };
     pad.child(top).child(described(subtitle))
 }
@@ -455,6 +538,15 @@ pub fn row_icon_button(
     active: impl Fn() -> bool + Copy + 'static,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
+    row_icon_button_inner(stored(Rc::new(glyph)), stored(Rc::new(active)), stored(Rc::new(spoken)))
+}
+
+fn row_icon_button_inner(
+    glyph: Stored<Rc<dyn Fn() -> Icon>>,
+    active: BoolFn,
+    spoken: Stored<Rc<dyn Fn() -> SharedString>>,
+) -> ButtonElement {
+    let active = move || active.get()();
     let side = if is_desktop() { 30.0 } else { 32.0 };
     let scale = motion::press_scale(true);
     let btn = nsh_base::button()
@@ -462,7 +554,7 @@ pub fn row_icon_button(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .transition_all()
         .duration(motion::INSTANT)
@@ -473,19 +565,19 @@ pub fn row_icon_button(
         .style_when(active, |s| {
             s.bg(|| tokens::ink(Ink::LiveWash))
                 .border_color(|| tokens::ink(Ink::LiveWash))
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
         })
         .style_when(
             move || !active(),
             |s| {
                 s.bg(|| if grouped() { theme().card } else { theme().background })
-                    .border_color(|| theme().border)
-                    .text_color(|| theme().muted_foreground)
+                    .border_color(crate::ui::paint::BORDER)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         )
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
-        .accessibility_label(move || Some(spoken()))
-        .child(dynamic(move || icon(glyph(), 14.0)));
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
+        .accessibility_label(move || Some(spoken.get()()))
+        .child(dynamic(move || icon(glyph.get()(), 14.0)));
     if is_desktop() { btn } else { btn.hit_slop(mobile_hit_slop(side, tokens::touch_target())) }
 }

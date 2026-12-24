@@ -8,7 +8,7 @@ use crate::{
     host::Host,
     keybindings::{NavZone, focus_scope},
     timeline,
-    ui::{Icon, Ink, NavFocusable, Type, dialog_frame, glyph_tile, ink, label, note, printout, row_button, tile_row},
+    ui::{Icon, NavFocusable, Type, dialog_frame, glyph_tile, label, note, printout, row_button, tile_row},
 };
 
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -131,7 +131,7 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                 let live = move || task.with(timeline::live);
                 let under = label(says, Type::Micro).number_of_lines(1).style_with(move |s| {
                     if live() {
-                        s.text_color(|| ink(Ink::Live))
+                        s.text_color(crate::ui::paint::LIVE)
                     } else {
                         s.text_color(|| nsh_base::theme().muted_foreground)
                     }

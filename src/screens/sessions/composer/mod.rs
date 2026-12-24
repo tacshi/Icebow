@@ -1429,7 +1429,7 @@ pub(super) fn bar(
                             .child(
                                 label(status_text, Type::Meta)
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(|| theme().foreground),
+                                    .text_color(crate::ui::paint::FOREGROUND),
                             ),
                     )
                     .child(when(

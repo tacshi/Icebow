@@ -119,7 +119,7 @@ pub fn rex_filter_button(
             .right(px(4.0))
             .size(px(6.0))
             .rounded_full()
-            .bg(|| tokens::ink(Ink::Live))
+            .bg(crate::ui::paint::LIVE)
             .pointer_events(PointerEvents::None)
     });
 
@@ -130,9 +130,9 @@ pub fn rex_filter_button(
             .relative()
             .items_center()
             .justify_center()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .style_when(is_filtered, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .style_when(move || !is_filtered(), |s| s.text_color(|| theme().muted_foreground))
+            .rounded(crate::ui::paint::CORNER_MD)
+            .style_when(is_filtered, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+            .style_when(move || !is_filtered(), |s| s.text_color(crate::ui::paint::MUTED_FG))
             .child(icon(Icon::Filter, 16.0))
             .child(dot);
         return system_menu(
@@ -189,13 +189,13 @@ pub fn rex_filter_button(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .text_color(move || if lit() { theme().foreground } else { theme().muted_foreground })
         .style_when(lit, move |s| s.bg(wash))
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(move |s| s.bg(wash).text_color(|| theme().foreground))
+        .hover(move |s| s.bg(wash).text_color(crate::ui::paint::FOREGROUND))
         .active(move |s| s.scale(scale))
         .focus_visible(focus_ring)
         .nav_focus_scoped(NavZone::Sidebar, 2, 10, false, move || {
@@ -229,8 +229,8 @@ pub fn rex_filter_button(
                         .px_1p5()
                         .py(px(1.0))
                         .rounded_full()
-                        .bg(|| theme().muted)
-                        .text_color(|| theme().muted_foreground)
+                        .bg(crate::ui::paint::MUTED)
+                        .text_color(crate::ui::paint::MUTED_FG)
                 },
             )
         });
@@ -248,12 +248,12 @@ pub fn rex_filter_button(
             .gap_2()
             .px_2p5()
             .py_1p5()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::FOREGROUND)
             .transition_colors()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .active(|s| s.bg(|| theme().border.opacity(0.75)))
             .focus_visible(focus_ring)
             .on_press(move || {
@@ -331,10 +331,10 @@ pub fn rex_filter_button(
                     .w(px(200.0))
                     .p_1()
                     .gap_0p5()
-                    .rounded(|| tokens::corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().popover)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::POPOVER)
                     .shadow_lg()
                     .child(
                         label(Tr("common.show"), Type::Micro)
@@ -342,7 +342,7 @@ pub fn rex_filter_button(
                             .px_2p5()
                             .pt_1()
                             .pb_0p5()
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(all_item)
                     .child(active_item)
@@ -399,7 +399,7 @@ pub fn rex_server_header<A>(
         .child(
             view()
                 .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon_of(move || glyph.get(), glyph_size)),
         )
         .child(
@@ -408,7 +408,7 @@ pub fn rex_server_header<A>(
                 .number_of_lines(1_u32)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .text_color(|| theme().foreground),
+                .text_color(crate::ui::paint::FOREGROUND),
         )
         .child(status_dot);
 
@@ -436,12 +436,16 @@ pub fn rex_session_add_button(
         .rounded_full()
         .border_1()
         .border_color(|| theme().muted_foreground.opacity(0.55))
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.border_color(|| theme().foreground).bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .hover(|s| {
+            s.border_color(crate::ui::paint::FOREGROUND)
+                .bg(crate::ui::paint::MUTED)
+                .text_color(crate::ui::paint::FOREGROUND)
+        })
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(on_press)
@@ -482,8 +486,8 @@ pub fn rex_session_header<A>(
                 .px_1p5()
                 .py(px(1.0))
                 .rounded_full()
-                .bg(|| theme().muted)
-                .text_color(|| theme().muted_foreground)
+                .bg(crate::ui::paint::MUTED)
+                .text_color(crate::ui::paint::MUTED_FG)
         },
     );
 
@@ -502,12 +506,12 @@ pub fn rex_session_header<A>(
         .items_center()
         .gap_1p5()
         .px_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.text_color(|| theme().foreground))
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
         .active(|s| s.opacity(0.75))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
@@ -522,12 +526,12 @@ pub fn rex_session_header<A>(
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             Some(SharedString::from(if expanded() {
@@ -568,7 +572,7 @@ pub fn rex_pill_card<M>(content: impl IntoChild<M>) -> View {
             .bg(tokens::grouped_card)
             .border_color(|| theme().border.opacity(0.6))
     } else {
-        card.rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).border_color(|| theme().border)
+        card.rounded(crate::ui::paint::CORNER_LG).bg(crate::ui::paint::CARD).border_color(crate::ui::paint::BORDER)
     }
 }
 
@@ -583,7 +587,7 @@ pub fn rex_empty_pill(says: impl IntoReactive<SharedString>) -> View {
             .justify_center()
             .when(touch, |v| v.px_4())
             .when(!touch, |v| v.px_3())
-            .child(label(says, step).text_color(|| theme().muted_foreground)),
+            .child(label(says, step).text_color(crate::ui::paint::MUTED_FG)),
     )
 }
 
@@ -748,8 +752,8 @@ pub fn rex_tab_row(
                 .px_1p5()
                 .py(px(1.0))
                 .rounded_full()
-                .bg(|| theme().muted)
-                .text_color(|| theme().muted_foreground)
+                .bg(crate::ui::paint::MUTED)
+                .text_color(crate::ui::paint::MUTED_FG)
         },
     );
 
@@ -762,9 +766,9 @@ pub fn rex_tab_row(
                 .number_of_lines(1_u32)
                 .style_with(move |s| {
                     if face.with(|f| f.detail_attention) {
-                        s.font_weight(FontWeight::MEDIUM).text_color(|| tokens::ink(Ink::AttentionText))
+                        s.font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::ATTENTION_TEXT)
                     } else {
-                        s.text_color(|| theme().muted_foreground)
+                        s.text_color(crate::ui::paint::MUTED_FG)
                     }
                 })
         },
@@ -784,7 +788,7 @@ pub fn rex_tab_row(
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .max_w(px(if touch { 132.0 } else { 108.0 }))
-                .text_color(|| theme().foreground),
+                .text_color(crate::ui::paint::FOREGROUND),
         )
         .child(detail_el)
         .child(host_chip);
@@ -800,8 +804,8 @@ pub fn rex_tab_row(
                 .px_1p5()
                 .py(px(1.0))
                 .rounded_full()
-                .bg(|| theme().muted)
-                .text_color(|| theme().muted_foreground)
+                .bg(crate::ui::paint::MUTED)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon(Icon::SideBySide, 10.0))
                 .child(
                     label(move || SharedString::from(face.with(|f| f.pane_count.to_string())), Type::Micro)
@@ -868,7 +872,7 @@ pub fn rex_tab_row(
             .duration(motion::INSTANT)
             .ease_out()
             .when(!touch, move |b| b.hover(move |s| s.bg(move || wash().opacity(0.55))))
-            .style_when(selected, |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .style_when(selected, |s| s.bg(crate::ui::paint::SELECTION))
             .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
             .active(|s| s.bg(|| theme().border.opacity(0.75)))
             .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(-2.0)).opacity(1.0))
@@ -1157,9 +1161,9 @@ pub fn rex_settings_server_row<A>(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(icon(glyph, 15.0))
         .child(
             view()
@@ -1194,7 +1198,7 @@ pub fn rex_settings_server_row<A>(
         .overflow_hidden()
         .gap_0p5()
         .child(name_line)
-        .child(label(endpoint_str, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+        .child(label(endpoint_str, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
         .child(err_line);
 
     view()
@@ -1212,7 +1216,7 @@ pub fn rex_settings_server_row<A>(
 pub fn rex_error_with_links(err: SharedString) -> View {
     let urls: Vec<String> =
         icebow_proto::extract_https_urls(&err).into_iter().filter(|u| crate::ui::is_safe_http_url(u)).collect();
-    let msg = label(err, Type::Micro).text_pretty().text_color(|| theme().destructive);
+    let msg = label(err, Type::Micro).text_pretty().text_color(crate::ui::paint::DESTRUCTIVE);
     if urls.is_empty() {
         return view().child(msg);
     }
@@ -1225,8 +1229,8 @@ pub fn rex_error_with_links(err: SharedString) -> View {
             .test_id("rex-ssh-login-link")
             .flex_shrink(1.0)
             .min_w(px(0.0))
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| tokens::ink(Ink::Live))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::LIVE)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
@@ -1260,11 +1264,11 @@ pub fn rex_error_with_links(err: SharedString) -> View {
                 .test_id(&format!("rex-ssh-login-link-{idx}"))
                 .px_2()
                 .py_0p5()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().muted)
-                .text_color(|| tokens::ink(Ink::Live))
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::MUTED)
+                .text_color(crate::ui::paint::LIVE)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()

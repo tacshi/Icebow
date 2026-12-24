@@ -21,9 +21,9 @@ use crate::{
     i18n::{Tr, tr, tr_args_string, tr_string},
     screens::settings::own_relay::own_relay_panel,
     ui::{
-        Corner, Icon, NavFocusable, STRONG, SegmentedStyle, Size, StatusPillTone, Type, Variant, Way, button,
-        card_status_header, corner, glides, group_footnote, group_of, group_of_with_footnote, hint_on,
-        is_safe_http_url, label, note, row_button, row_icon_button, rule, segmented, setting, spaced, toggle, ways,
+        Icon, NavFocusable, STRONG, SegmentedStyle, Size, StatusPillTone, Type, Variant, Way, button,
+        card_status_header, glides, group_footnote, group_of, group_of_with_footnote, hint_on, is_safe_http_url, label,
+        note, row_button, row_icon_button, rule, segmented, setting, spaced, toggle, ways,
     },
 };
 
@@ -710,9 +710,9 @@ fn embedded_tailscale_panel(
                         .h(px(height))
                         .px_3()
                         .text_size(px(text_px))
-                        .rounded(|| corner(Corner::Medium))
+                        .rounded(crate::ui::paint::CORNER_MD)
                         .border_1()
-                        .border_color(|| theme().border)
+                        .border_color(crate::ui::paint::BORDER)
                         .bg(|| if crate::ui::grouped() { theme().card } else { theme().background });
                     if secret {
                         field = field.masked(true);
@@ -822,7 +822,7 @@ fn embedded_tailscale_panel(
             view().pb_2().child(
                 label(move || SharedString::from(msg().unwrap_or_default()), Type::Meta)
                     .text_pretty()
-                    .text_color(|| theme().destructive),
+                    .text_color(crate::ui::paint::DESTRUCTIVE),
             )
         },
     );
@@ -1200,9 +1200,9 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             .h(px(if crate::ui::fingers() { 40.0 } else { 34.0 }))
             .px_3()
             .text_size(px(if crate::ui::fingers() { 15.0 } else { 13.0 }))
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .bg(input_bg);
 
         let bypass_input = input()
@@ -1226,14 +1226,14 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             .h(px(if crate::ui::fingers() { 40.0 } else { 34.0 }))
             .px_3()
             .text_size(px(if crate::ui::fingers() { 15.0 } else { 13.0 }))
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .bg(input_bg);
 
         let error_line = dynamic(move || {
             let err = save_error.get().or_else(|| validation().err());
-            err.map(|msg| label(SharedString::from(msg), Type::Micro).text_color(|| theme().destructive))
+            err.map(|msg| label(SharedString::from(msg), Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
         });
 
         let socks_note = when(is_socks, || note(Tr("settings.network.proxy.socks_note")));
@@ -1266,8 +1266,8 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
             view()
                 .p_2p5()
                 .gap_2p5()
-                .rounded(|| corner(Corner::Medium))
-                .bg(|| theme().muted)
+                .rounded(crate::ui::paint::CORNER_MD)
+                .bg(crate::ui::paint::MUTED)
                 .child(
                     view()
                         .gap_1()
@@ -1281,7 +1281,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
                         .child(bypass_input)
                         .child(
                             label(Tr("settings.network.proxy.bypass_note"), Type::Micro)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         ),
                 )
                 .child(socks_note)

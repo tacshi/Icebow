@@ -1,14 +1,13 @@
 //! The small labels on plugin rows that say what a plugin adds and what it needs.
 
 use icebow_proto::{BuiltInPlugin, ConnectorStatus, PluginAuthSpec};
-use nsh_base::theme;
 use nsh_core::{color::rgb, prelude::*};
 
 use crate::{
     desk::Desk,
     i18n::{plugin_canvas_slug, tr_args_string, tr_count, tr_string},
     screens::settings::connectors::{MergedAccount, merged_accounts},
-    ui::{Corner, Ink, Type, corner, ink, label},
+    ui::{Ink, Type, ink, label},
 };
 
 use super::fleet::{MergedPlugin, format_platforms_label, merged_built_ins};
@@ -138,21 +137,21 @@ fn status_pill(text_str: String, bg: fn() -> AdaptiveColor, fg: fn() -> Adaptive
     view()
         .px_2()
         .py_0p5()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(bg)
         .child(label(SharedString::from(text_str), Type::Micro).font_weight(FontWeight::MEDIUM).text_color(fg))
 }
 
 pub(super) fn capability_badge(text_str: String, tone: Option<BadgeTone>) -> View {
     let shared = SharedString::from(text_str);
-    let base = view().px_2().py_0p5().rounded(|| corner(Corner::Small));
+    let base = view().px_2().py_0p5().rounded(crate::ui::paint::CORNER_SM);
     match tone {
         Some(t) => base
             .bg(move || t.bg())
             .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(move || t.fg())),
         None => base
-            .bg(|| theme().muted)
-            .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(|| theme().muted_foreground)),
+            .bg(crate::ui::paint::MUTED)
+            .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::MUTED_FG)),
     }
 }
 

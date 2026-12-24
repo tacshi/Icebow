@@ -999,11 +999,11 @@ fn shortcut_cap(shortcut: SharedString) -> View {
         .min_w(px(26.0))
         .h(px(22.0))
         .px_1p5()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
-        .child(mono(shortcut, Type::Micro).text_color(|| theme().muted_foreground))
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::BACKGROUND)
+        .child(mono(shortcut, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1025,11 +1025,11 @@ fn render_row(
         .gap_2p5()
         .when(mobile, |v| v.px_3().py_2().min_h(px(crate::ui::touch_target())))
         .when(!mobile, |v| v.px_2p5().py_1p5())
-        .rounded(|| corner(Corner::Medium))
-        .hover(|s| s.bg(|| theme().muted))
-        .style_when(active, |s| s.bg(|| ink(Ink::Selection)))
+        .rounded(crate::ui::paint::CORNER_MD)
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .style_when(active, |s| s.bg(crate::ui::paint::SELECTION))
         .selected(active)
-        .active(|s| s.bg(|| theme().border))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .on_press(on_press);
 
     if let EntryKind::CloudRepo { remote, .. } = entry.kind {
@@ -1047,9 +1047,9 @@ fn render_row(
                     .flex_1()
                     .min_w(px(0.0))
                     .gap_0p5()
-                    .child(label(entry.title, Type::Step).number_of_lines(1).text_color(|| theme().foreground))
+                    .child(label(entry.title, Type::Step).number_of_lines(1).text_color(crate::ui::paint::FOREGROUND))
                     .child(
-                        label(entry.subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
+                        label(entry.subtitle, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
                     ),
             )
             .child(shortcut_view)
@@ -1077,9 +1077,7 @@ fn render_row(
                         .gap_0p5()
                         .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
                         .child(
-                            label(entry.subtitle, Type::Meta)
-                                .number_of_lines(1)
-                                .text_color(|| theme().muted_foreground),
+                            label(entry.subtitle, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
                         ),
                 )
                 .into_element();
@@ -1093,7 +1091,7 @@ fn render_row(
         let middle = if other_computers > 0 {
             label(crate::desk::other_computers_label(other_computers), Type::Meta)
                 .number_of_lines(1)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .flex_1()
                 .min_w(px(0.0))
                 .into_element()
@@ -1107,7 +1105,7 @@ fn render_row(
             .flex_shrink(1.0)
             .min_w(px(0.0))
             .max_w(px(120.0))
-            .text_color(|| theme().muted_foreground);
+            .text_color(crate::ui::paint::MUTED_FG);
         let trailing = if !shortcut.is_empty() {
             Some(shortcut_cap(shortcut))
         } else if reserve_repo_shortcut {
@@ -1148,7 +1146,7 @@ fn render_row(
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .child(icon(entry.glyph, if mobile { 15.0 } else { 14.0 }))
             .into_element(),
     };
@@ -1161,10 +1159,10 @@ fn render_row(
                 .min_w(px(0.0))
                 .gap_0p5()
                 .child(label(entry.title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                .child(label(entry.subtitle, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                .child(label(entry.subtitle, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)),
         )
-        .child(pinned_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::Pin, 12.0))))
-        .child(muted_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))))
+        .child(pinned_flag.then(|| view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Pin, 12.0))))
+        .child(muted_flag.then(|| view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::BellOff, 12.0))))
         .child((!mobile && !shortcut.is_empty()).then(|| shortcut_cap(shortcut)))
         .into_element()
 }
@@ -1630,7 +1628,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         .px_3()
                         .py_2()
                         .border_b(px(1.0))
-                        .border_color(|| theme().border)
+                        .border_color(crate::ui::paint::BORDER)
                         .items_center()
                         .child(scope_bar),
                 ),
@@ -1687,10 +1685,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .px_3p5()
             .h(px(if mobile { 50.0 } else { 48.0 }))
             .border_b(px(1.0))
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .child(
                 view()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon(Icon::Search, if mobile { 16.0 } else { 15.0 })),
             )
             .child(search_input)
@@ -1723,7 +1721,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         .py_8()
                         .px_4()
                         .items_center()
-                        .child(label(empty_copy, Type::Meta).text_color(|| theme().muted_foreground))
+                        .child(label(empty_copy, Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                         .into_element();
                 }
                 let reserve_repo_shortcut = palette_view
@@ -1777,9 +1775,11 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                                         .accessibility_label(tr("app.screens_palette.show_all_repos"))
                                         .px_1p5()
                                         .py_0p5()
-                                        .rounded(|| corner(Corner::Small))
-                                        .text_color(|| theme().muted_foreground)
-                                        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                                        .rounded(crate::ui::paint::CORNER_SM)
+                                        .text_color(crate::ui::paint::MUTED_FG)
+                                        .hover(|s| {
+                                            s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND)
+                                        })
                                         .on_press(move || switch_mode(Mode::Repos))
                                         .child(label(hint, Type::Micro))
                                         .into_element(),
@@ -1804,7 +1804,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                                         .child(
                                             label(section.title(), Type::Micro)
                                                 .font_weight(STRONG)
-                                                .text_color(|| theme().muted_foreground),
+                                                .text_color(crate::ui::paint::MUTED_FG),
                                         )
                                         .child(trailing),
                                 )
@@ -1813,7 +1813,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         section_header = Some(header_ref);
                         last_section = Some(section);
                     } else if section.is_none() && index > 0 {
-                        rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(|| theme().border).into_element());
+                        rows.push(view().h(px(1.0)).mx_2p5().my_1().bg(crate::ui::paint::BORDER).into_element());
                     }
                     let row_ref = element_ref();
                     refs.push((section_header, row_ref));
@@ -1850,10 +1850,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .px_3p5()
                 .py_2()
                 .border_t(px(1.0))
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
                 .bg(|| theme().muted.opacity(0.35))
                 .child(
-                    label(crate::i18n::Tr("palette.footer.hints"), Type::Micro).text_color(|| theme().muted_foreground),
+                    label(crate::i18n::Tr("palette.footer.hints"), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
                 )
                 .child(
                     label(
@@ -1875,7 +1875,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         },
                         Type::Micro,
                     )
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
                 )
         });
 
@@ -1886,8 +1886,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .overflow_hidden()
             .rounded(|| corner(Corner::Largest))
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
             .shadow_2xl()
             .origin_top()
             .bind_motion(&card_motion)

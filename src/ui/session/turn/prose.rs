@@ -22,7 +22,7 @@ use crate::{
         layout::kept_in_view,
         motion,
         text::{Type, label, quoted},
-        tokens::{self, Corner},
+        tokens::{self},
     },
 };
 
@@ -78,8 +78,8 @@ fn code_action_button(
         .items_center()
         .justify_center()
         .rounded(px(4.0))
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.bg(|| theme().accent).text_color(|| theme().foreground))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .hover(|s| s.bg(|| theme().accent).text_color(crate::ui::paint::FOREGROUND))
         .active(|s| s.bg(|| theme().accent.opacity(0.8)).scale(motion::press_scale(true)))
         .focus_visible(focus_ring)
         .transition_transform()
@@ -119,7 +119,7 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
                 .top(px(CODE_ACTIONS_INSET))
                 .right(px(CODE_ACTIONS_INSET))
                 .rounded(px(6.0))
-                .bg(|| theme().muted)
+                .bg(crate::ui::paint::MUTED)
                 .opacity(0.0)
                 .group_hover(|s| s.opacity(1.0))
                 .transition_opacity()
@@ -137,7 +137,7 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
         .line_height(px(CODE_LINE_HEIGHT))
         .tabular_nums()
         .text_right()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .selectable(false);
     let gutter = view().flex_none().items_end().pl(px(14.0)).pr(px(12.0)).pt(px(top_pad)).pb(px(14.0)).child(numbers);
 
@@ -160,10 +160,10 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
         .relative()
         .flex_col()
         .when(hover, |b| b.group())
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::MUTED)
         .text_size(px(CODE_SIZE))
         .line_height(px(CODE_LINE_HEIGHT))
         .child(above)
@@ -398,19 +398,19 @@ pub(super) fn quotable(
                 .items_center()
                 .justify_center()
                 .gap_1p5()
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .text_color(|| theme().foreground)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .shadow_lg()
                 .transition_all()
                 .duration(motion::INSTANT)
-                .hover(|s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(tr("sessions.turn.prose.quote_a11y")))
                 .on_press(quote)
-                .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Quote, 13.0)))
+                .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Quote, 13.0)))
                 .child(
                     label(Tr("sessions.turn.prose.quote"), Type::Step)
                         .font_weight(FontWeight::MEDIUM)
@@ -512,10 +512,10 @@ pub(crate) fn reply_card(
         .w_full()
         .p_2()
         .gap_2()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .shadow_lg()
         .child(quoted(words))
         .child(view().flex_row().items_center().gap_2().pl_0p5().child(field).child(send))

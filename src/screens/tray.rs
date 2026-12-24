@@ -28,9 +28,9 @@ use crate::{
     stage::{Stage, SurfaceId},
     timeline,
     ui::{
-        BarButton, Corner, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, SidecarChipTone, Size,
-        Type, Variant, action_badge, bindable, button as ui_button, corner, dialog_frame, file_size, fingers,
-        glyph_tile, icon, icon_of, ink, label, pull_request_chip, running_chip, sidecar_chip, tile_row,
+        BarButton, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, SidecarChipTone, Size, Type,
+        Variant, action_badge, bindable, button as ui_button, dialog_frame, file_size, fingers, glyph_tile, icon,
+        icon_of, ink, label, pull_request_chip, running_chip, sidecar_chip, tile_row,
     },
 };
 
@@ -731,11 +731,11 @@ fn primary_row(
 ) -> nsh_base::ButtonElement {
     let under = label(says, Type::Micro).number_of_lines(1).style_with(move |s| {
         if attention() {
-            s.text_color(|| ink(Ink::AttentionText))
+            s.text_color(crate::ui::paint::ATTENTION_TEXT)
         } else if live() {
-            s.text_color(|| ink(Ink::Live))
+            s.text_color(crate::ui::paint::LIVE)
         } else {
-            s.text_color(|| theme().muted_foreground)
+            s.text_color(crate::ui::paint::MUTED_FG)
         }
     });
     tile_row(glyph_tile(glyph), name, under, end).px_2()
@@ -783,7 +783,7 @@ fn lines(
         let live = move || row.with(|row| row.live);
         let attention = move || row.with(|row| row.attention);
         let glyph = if kind.leaves() { Icon::External } else { Icon::ChevronRight };
-        let end = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 14.0));
+        let end = view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(move || glyph, 14.0));
         let kind_for_label = kind.clone();
         let kind_for_a11y = kind.clone();
         let kind_glyph = kind.glyph();
@@ -913,17 +913,17 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                             .px_3p5()
                             .py_2p5()
                             .border_b(px(1.0))
-                            .border_color(|| theme().border)
+                            .border_color(crate::ui::paint::BORDER)
                             .child(label(tr(NAME), Type::Step).font_weight(STRONG))
-                            .child(label(count_text, Type::Micro).text_color(|| theme().muted_foreground));
+                            .child(label(count_text, Type::Micro).text_color(crate::ui::paint::MUTED_FG));
                         view()
                             .w(px(WIDE))
                             .overflow_hidden()
-                            .rounded(|| corner(Corner::Large))
+                            .rounded(crate::ui::paint::CORNER_LG)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().popover)
-                            .text_color(|| theme().popover_foreground)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::POPOVER)
+                            .text_color(crate::ui::paint::POPOVER_FG)
                             .shadow_lg()
                             .child(header)
                             .child(scroll().max_h(px(380.0)).child(view().p_1p5().child(lines(
@@ -941,10 +941,13 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                 .gap_1p5()
                 .h(px(26.0))
                 .px_2()
-                .rounded(|| corner(Corner::Small))
-                .text_color(|| theme().muted_foreground)
-                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .style_when(move || open.get(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .text_color(crate::ui::paint::MUTED_FG)
+                .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                .style_when(
+                    move || open.get(),
+                    |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND),
+                )
                 .test_id("open-results")
                 .nav_focus_scoped(NavZone::Session, 0, 300, false, move || {
                     let next = !open.get_untracked();

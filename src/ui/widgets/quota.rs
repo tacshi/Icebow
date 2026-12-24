@@ -297,14 +297,14 @@ fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
                 .flex_1()
                 .min_w(px(0.0))
                 .number_of_lines(1)
-                .text_color(|| theme().muted_foreground),
+                .text_color(crate::ui::paint::MUTED_FG),
         )
         .child((!reset.is_empty()).then(|| {
             label(SharedString::from(reset), Type::Micro)
                 .flex_shrink_0()
                 .tabular_nums()
                 .number_of_lines(1)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         }))
         .child(
             label(SharedString::from(pct_text), Type::Micro)
@@ -430,7 +430,7 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
             .px_3()
             .rounded_tr(|| tokens::corner(Corner::Small))
             .rounded_br(|| tokens::corner(Corner::Small))
-            .text_color(|| tokens::ink(Ink::Live))
+            .text_color(crate::ui::paint::LIVE)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
@@ -475,7 +475,7 @@ fn ticket_strip(
                     .flex_shrink_0()
                     .tabular_nums()
                     .number_of_lines(1)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         )
     });
@@ -497,7 +497,7 @@ fn ticket_strip(
         .items_center()
         .min_h(px(strip_h))
         .overflow_hidden()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
         .transition_all()
         .duration(motion::INSTANT)
@@ -584,7 +584,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
             .gap_1p5()
             .px_2()
             .py_1()
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .bg(move || if has_any { tokens::ink(Ink::LiveWash) } else { theme().muted.opacity(0.6) })
             .child(summary_lead)
             .child(expiry.map(|says| {
@@ -592,7 +592,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                     .flex_shrink_0()
                     .tabular_nums()
                     .number_of_lines(1)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             }));
     }
 
@@ -622,7 +622,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                 .flex_shrink_0()
                 .tabular_nums()
                 .number_of_lines(1)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         }));
 
     let named_items: Vec<View> = tickets
@@ -676,7 +676,7 @@ fn credits_row(credits: &QuotaCredits) -> View {
     } else {
         tr_string("app.widgets_quota.extra_credits_enabled")
     };
-    view().child(label(SharedString::from(says), Type::Micro).text_color(|| theme().muted_foreground))
+    view().child(label(SharedString::from(says), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
 }
 
 /// Full per-agent quota breakdown (reused inside Settings → Agents expanded body) with an optional
@@ -688,7 +688,7 @@ pub fn quota_details_with(quota: &AgentQuota, now_ms: f64, use_ticket: Option<Us
     let updated = (quota.checked_ms > 0).then(|| {
         let ago = timeline::ago(now_ms, quota.checked_ms).to_lowercase();
         label(tr_args("app.widgets_quota.updated_ago", &[("ago", &ago)]), Type::Micro)
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
     });
     view().gap_2().child(view().gap_2().child(windows)).child(tickets).child(credits).child(updated)
 }
@@ -710,8 +710,7 @@ fn glance_meter(
         .number_of_lines(1)
         .text_color(move || tone.text_color());
     let bar = quota_meter(remaining_pct, spent, None).test_id(meter_id);
-    let glyph_view =
-        |size: f32| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, size));
+    let glyph_view = |size: f32| view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(glyph, size));
     if single {
         return view()
             .flex_1()
@@ -743,7 +742,7 @@ fn labeled_window_meter(tag: &'static str, window: &QuotaWindow, meter_id: &str)
         .min_h(px(13.0))
         .gap_1()
         .justify_between()
-        .child(label(tag, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+        .child(label(tag, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
         .child(pct);
     let bar = quota_meter(window.remaining_pct, spent, None).test_id(meter_id);
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(bar)
@@ -783,7 +782,7 @@ fn summary_window_pair(quota: &AgentQuota) -> Option<(&QuotaWindow, &QuotaWindow
 fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
     let Some(quota) = &entry.quota else { return unknown_cell(entry, single) };
     if single && let Some((five_h, weekly)) = summary_window_pair(quota) {
-        let glyph = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, 14.0));
+        let glyph = view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(entry.glyph, 14.0));
         let id_5h = format!("quota-meter-{}-5h", entry.id);
         let id_7d = format!("quota-meter-{}-7d", entry.id);
         return view()
@@ -825,9 +824,9 @@ fn glance_cell(entry: &QuotaEntry, single: bool) -> View {
 fn unknown_cell(entry: &QuotaEntry, single: bool) -> View {
     let meter_id = format!("quota-meter-{}", entry.id);
     let track = view().w_full().h(px(BAR_H)).rounded_full().bg(|| theme().muted.opacity(0.5)).test_id(&meter_id);
-    let dash = label(UNKNOWN, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
+    let dash = label(UNKNOWN, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
     let glyph_view =
-        |size: f32| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(entry.glyph, size));
+        |size: f32| view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(entry.glyph, size));
     if single {
         return view()
             .flex_1()
@@ -916,7 +915,7 @@ fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, me
                 .inset_0()
                 .items_center()
                 .justify_center()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon(glyph, 10.0)),
         )
 }
@@ -988,7 +987,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
                     .items_baseline()
                     .gap_1()
                     .h(px(RING_LINE_H))
-                    .child(label("5h", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+                    .child(label("5h", Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
                     .child(
                         label(primary_text, Type::Micro)
                             .font_weight(STRONG)
@@ -1002,7 +1001,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
                     .items_baseline()
                     .gap_1()
                     .h(px(RING_LINE_H))
-                    .child(label("7d", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+                    .child(label("7d", Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
                     .child(
                         label(sec_text, Type::Micro)
                             .font_weight(STRONG)
@@ -1061,7 +1060,7 @@ fn spoken_name(entry: &QuotaEntry, among: &[QuotaEntry]) -> String {
 
 /// `left` beside a percentage, for it not to read as how much was used.
 fn left_word() -> impl IntoElement {
-    label("left", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+    label("left", Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn entries_summary(entries: &[QuotaEntry]) -> String {
@@ -1159,7 +1158,7 @@ fn quota_sections(
             if list.is_empty() {
                 return view().child(
                     label(Tr("app.widgets_quota.no_live_quota_readings_yet"), Type::Meta)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 );
             }
             let glyph_size = if spacious { 15.0 } else { 13.0 };
@@ -1171,7 +1170,7 @@ fn quota_sections(
                         .flex_row()
                         .items_center()
                         .gap_1p5()
-                        .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, glyph_size)))
+                        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(entry.glyph, glyph_size)))
                         .child(
                             label(entry.name.clone(), Type::Meta)
                                 .flex_1()
@@ -1183,7 +1182,7 @@ fn quota_sections(
                             label(host.clone(), Type::Micro)
                                 .flex_shrink_0()
                                 .number_of_lines(1)
-                                .text_color(|| theme().muted_foreground)
+                                .text_color(crate::ui::paint::MUTED_FG)
                         }));
                     let body = match &entry.quota {
                         Some(quota) => {
@@ -1194,7 +1193,7 @@ fn quota_sections(
                             view().gap_1p5().child(windows).child(tickets).child(credits)
                         }
                         None => view().child(
-                            label(crate::i18n::l(UNKNOWN_NOTE), Type::Micro).text_color(|| theme().muted_foreground),
+                            label(crate::i18n::l(UNKNOWN_NOTE), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
                         ),
                     };
                     view()
@@ -1203,7 +1202,7 @@ fn quota_sections(
                             move || idx > 0,
                             move |s| {
                                 let top = if spacious { s.pt_3() } else { s.pt_2p5() };
-                                top.border_t(px(1.0)).border_color(|| theme().border)
+                                top.border_t(px(1.0)).border_color(crate::ui::paint::BORDER)
                             },
                         )
                         .child(agent_head)
@@ -1289,7 +1288,7 @@ pub fn quota_strip(
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-            .active(move |s| s.bg(|| theme().muted).scale(scale))
+            .active(move |s| s.bg(crate::ui::paint::MUTED).scale(scale))
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(strip_spoken(&entries(), open.get())))
             .on_press(toggle)
@@ -1324,7 +1323,7 @@ pub fn quota_strip(
                     view().w_full().gap_2().child(rows)
                 })
             })))
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+            .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(chevron, 14.0)));
 
         let body = when(
             move || open.get(),
@@ -1343,12 +1342,12 @@ pub fn quota_strip(
                     .px_2p5()
                     .py_1()
                     .border_t(px(1.0))
-                    .border_color(|| theme().border)
-                    .child(label(updated_text, Type::Micro).text_color(|| theme().muted_foreground))
+                    .border_color(crate::ui::paint::BORDER)
+                    .child(label(updated_text, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
                     .child(refresh);
                 view()
                     .border_t(px(1.0))
-                    .border_color(|| theme().border)
+                    .border_color(crate::ui::paint::BORDER)
                     .child(
                         scroll()
                             .max_h(px(if upward { EXPANDED_MAX_H_DESKTOP } else { EXPANDED_MAX_H_COMPACT }))
@@ -1360,10 +1359,10 @@ pub fn quota_strip(
         );
 
         view()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
             .overflow_hidden()
             .test_id("quota-strip")
             .child(head)

@@ -15,7 +15,7 @@ use crate::ui::{
     motion,
     status::{crisp_ring, session_badge_on},
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Ink},
 };
 
 fn copy_id_button(key: &str, face: Memo<Face>, height: f32) -> impl IntoElement {
@@ -51,8 +51,8 @@ fn copy_id_button(key: &str, face: Memo<Face>, height: f32) -> impl IntoElement 
             .items_center()
             .justify_center()
             .hit_slop(EdgeInsets::all(px(3.0)))
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
@@ -66,7 +66,7 @@ fn copy_id_button(key: &str, face: Memo<Face>, height: f32) -> impl IntoElement 
             .active(|s| s.bg(|| theme().foreground.opacity(0.14)).scale(motion::press_scale(false)))
             .style_when(
                 move || copied.get(),
-                |s| s.opacity(1.0).pointer_events(PointerEvents::Auto).text_color(|| tokens::ink(Ink::Success)),
+                |s| s.opacity(1.0).pointer_events(PointerEvents::Auto).text_color(crate::ui::paint::SUCCESS),
             )
             .focus_visible(|s| focus_ring(s).opacity(1.0).pointer_events(PointerEvents::Auto))
             .test_id(&btn_key.get())
@@ -100,7 +100,7 @@ pub(in crate::ui::session) fn top_line(
         .flex_shrink_0()
         .tabular_nums()
         .number_of_lines(1_u32)
-        .text_color(|| theme().muted_foreground);
+        .text_color(crate::ui::paint::MUTED_FG);
     let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
     let origin = when(
         move || from_id().is_some(),
@@ -109,13 +109,13 @@ pub(in crate::ui::session) fn top_line(
                 .flex_shrink_0()
                 .tabular_nums()
                 .number_of_lines(1_u32)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         },
     );
     let copy_btn = copy_key.map(|key| copy_id_button(key, face, height));
     let beside_mark = when(
         move || face.with(|face| face.beside),
-        move || view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0)),
+        move || view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::SideBySide, 11.0)),
     );
     let sidecar_mark = when(
         move || face.with(|face| face.sidecar.is_some()),
@@ -130,14 +130,11 @@ pub(in crate::ui::session) fn top_line(
                     .justify_center()
                     .child(crisp_ring(Ink::Live, 10.0))
                     .into_element(),
-                Some(SidecarRowState::Attention) => view()
-                    .size(px(5.5))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(|| tokens::ink(Ink::Attention))
-                    .into_element(),
+                Some(SidecarRowState::Attention) => {
+                    view().size(px(5.5)).rounded_full().flex_shrink_0().bg(crate::ui::paint::ATTENTION).into_element()
+                }
                 Some(SidecarRowState::Unread) => {
-                    view().size(px(5.5)).rounded_full().flex_shrink_0().bg(|| tokens::ink(Ink::Live)).into_element()
+                    view().size(px(5.5)).rounded_full().flex_shrink_0().bg(crate::ui::paint::LIVE).into_element()
                 }
                 None => view().hidden().into_element(),
             });
@@ -149,7 +146,7 @@ pub(in crate::ui::session) fn top_line(
                 .gap_0p5()
                 .px_1()
                 .h(px(16.0))
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .bg(move || match state() {
                     Some(SidecarRowState::Attention) => tokens::ink(Ink::AttentionWash),
                     Some(SidecarRowState::Working | SidecarRowState::Unread) => tokens::ink(Ink::LiveWash),
@@ -187,19 +184,19 @@ pub(in crate::ui::session) fn top_line(
                     if let Some((_, tone)) = promoted_tone.as_ref().and_then(|f| f()) {
                         return match tone {
                             SessionFoldTone::Attention => {
-                                s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText))
+                                s.font_weight(STRONG).text_color(crate::ui::paint::ATTENTION_TEXT)
                             }
-                            SessionFoldTone::Live => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
-                            SessionFoldTone::Neutral => s.text_color(|| theme().muted_foreground),
+                            SessionFoldTone::Live => s.font_weight(STRONG).text_color(crate::ui::paint::LIVE),
+                            SessionFoldTone::Neutral => s.text_color(crate::ui::paint::MUTED_FG),
                         };
                     }
                     match state() {
                         SessionState::Running if face.with(|f| f.quiet) => {
-                            s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText))
+                            s.font_weight(STRONG).text_color(crate::ui::paint::ATTENTION_TEXT)
                         }
-                        SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
-                        SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
-                        SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
+                        SessionState::Running => s.font_weight(STRONG).text_color(crate::ui::paint::LIVE),
+                        SessionState::Waiting => s.font_weight(STRONG).text_color(crate::ui::paint::ATTENTION_TEXT),
+                        SessionState::Done | SessionState::Stopped => s.text_color(crate::ui::paint::MUTED_FG),
                     }
                 },
             )
@@ -239,7 +236,7 @@ pub(in crate::ui::session) fn top_line(
         .h(px(height))
         .items_center()
         .gap_2()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(glyph)
         .child(named)
         .child(trail)
@@ -284,7 +281,7 @@ fn agent_stack(icons: &[Icon]) -> Option<View> {
             let chips = many.iter().enumerate().map(|(index, &mark)| {
                 let active = index == last;
                 let glyph = if active {
-                    view().text_color(|| theme().foreground).child(icon(mark, AGENT_CHIP_GLYPH))
+                    view().text_color(crate::ui::paint::FOREGROUND).child(icon(mark, AGENT_CHIP_GLYPH))
                 } else {
                     view().opacity(PRIOR_AGENT_OPACITY).child(icon(mark, AGENT_CHIP_GLYPH))
                 };
@@ -294,9 +291,9 @@ fn agent_stack(icons: &[Icon]) -> Option<View> {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(|| theme().card)
+                    .bg(crate::ui::paint::CARD)
                     .border_1()
-                    .border_color(|| theme().border)
+                    .border_color(crate::ui::paint::BORDER)
                     .child(glyph);
                 if index > 0 { chip.ml(px(AGENT_CHIP_OVERLAP)) } else { chip }
             });
@@ -331,7 +328,7 @@ fn claim_segment(
                 .min_w(px(0.0))
                 .items_center()
                 .gap_1()
-                .text_color(|| tokens::ink(Ink::AttentionText))
+                .text_color(crate::ui::paint::ATTENTION_TEXT)
                 .child(icon(Icon::Lock, 12.0).flex_shrink_0())
                 .child(label(holds, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)));
             view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(sep).child(claim)
@@ -360,7 +357,7 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
                 if remote() {
                     s.text_color(|| theme().foreground.opacity(0.85))
                 } else {
-                    s.text_color(|| theme().muted_foreground)
+                    s.text_color(crate::ui::paint::MUTED_FG)
                 }
             })
             .child(icon(Icon::Computer, 13.0).flex_shrink_0())
@@ -409,7 +406,7 @@ pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, 
         .flex_row()
         .items_center()
         .gap_2()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(left)
         .child(by)
 }
@@ -475,7 +472,7 @@ pub(in crate::ui::session) fn place(
         .flex_row()
         .items_center()
         .gap_2()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .accessible(true)
         .label(spoken)
         .child(on)

@@ -13,7 +13,6 @@ use crate::ui::{
     icons::{Icon, icon},
     status::session_mark,
     text::{STRONG, Type, label},
-    tokens::{self, Corner},
 };
 
 const CHIP: f32 = 20.0;
@@ -111,7 +110,7 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
         .max_w(relative(1.0))
         .h(px(CHIP))
         .px_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(move || fill.color())
         .label(spoken);
     let shaped = match surface {
@@ -124,8 +123,8 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
             shaped
                 .focusable(true)
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0)))
-                .hover(|s| s.bg(|| theme().border))
-                .active(|s| s.bg(|| theme().border))
+                .hover(|s| s.bg(crate::ui::paint::BORDER))
+                .active(|s| s.bg(crate::ui::paint::BORDER))
                 .role(AccessibilityRole::Button)
                 .on_press(move || open())
                 .on_key_down(move |event: &KeyEvent| {
@@ -197,7 +196,7 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
         move || {
             label(move || chip_on.get().unwrap_or_default(), Type::Step)
                 .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         },
     );
     let titled = titled.then(|| {
@@ -209,7 +208,7 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
                     .min_w(px(0.0))
                     .max_w(px(TITLE))
                     .number_of_lines(1_u32)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         )
     });
@@ -220,7 +219,7 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
     chip(fill, spoken, open)
         .copy_text(copy)
         .child(session_mark(folders, state, MARK))
-        .child(label(written, Type::Step).font_weight(STRONG).text_color(|| theme().foreground))
+        .child(label(written, Type::Step).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
         .child(on_label)
         .child(titled)
 }
@@ -231,7 +230,7 @@ pub fn file_chip(name: &str, path: &str, fill: Fill, open: Option<Rc<dyn Fn()>>)
     let spoken = tr_args("app.line_mention.file_path", &[("path", &path)]);
     chip(fill, move || spoken.clone(), open)
         .copy_text(SharedString::from(format!("@{path}")))
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::of_file(path), GLYPH)))
+        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::of_file(path), GLYPH)))
         .child(
             label(SharedString::from(name.to_owned()), Type::Step)
                 .font_weight(STRONG)
@@ -239,7 +238,7 @@ pub fn file_chip(name: &str, path: &str, fill: Fill, open: Option<Rc<dyn Fn()>>)
                 .min_w(px(0.0))
                 .max_w(px(TITLE))
                 .number_of_lines(1_u32)
-                .text_color(|| theme().foreground),
+                .text_color(crate::ui::paint::FOREGROUND),
         )
 }
 
@@ -253,7 +252,7 @@ pub fn role_chip(handle: &str, fill: Fill) -> View {
     };
     chip(fill, move || spoken.clone(), None)
         .copy_text(written.clone())
-        .child(view().text_color(|| theme().primary).child(icon(glyph, GLYPH)))
+        .child(view().text_color(crate::ui::paint::PRIMARY).child(icon(glyph, GLYPH)))
         .child(
             label(SharedString::from(handle.to_owned()), Type::Step)
                 .font_weight(STRONG)
@@ -261,7 +260,7 @@ pub fn role_chip(handle: &str, fill: Fill) -> View {
                 .min_w(px(0.0))
                 .max_w(px(TITLE))
                 .number_of_lines(1_u32)
-                .text_color(|| theme().foreground),
+                .text_color(crate::ui::paint::FOREGROUND),
         )
 }
 
@@ -272,7 +271,7 @@ pub fn source_chip(prefix: &str, id: &str, fill: Fill) -> View {
     let spoken = tr_args("app.line_mention.context_prefix_id", &[("prefix", &prefix), ("id", &id)]);
     chip(fill, move || spoken.clone(), None)
         .copy_text(written)
-        .child(view().text_color(|| theme().primary).child(icon(Icon::Plugin, GLYPH)))
+        .child(view().text_color(crate::ui::paint::PRIMARY).child(icon(Icon::Plugin, GLYPH)))
         .child(
             label(SharedString::from(display), Type::Step)
                 .font_weight(STRONG)
@@ -280,7 +279,7 @@ pub fn source_chip(prefix: &str, id: &str, fill: Fill) -> View {
                 .min_w(px(0.0))
                 .max_w(px(TITLE))
                 .number_of_lines(1_u32)
-                .text_color(|| theme().foreground),
+                .text_color(crate::ui::paint::FOREGROUND),
         )
 }
 

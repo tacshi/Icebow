@@ -194,9 +194,8 @@ fn on_a_computer_reopening_a_hidden_terminal_or_pressing_its_controls_keeps_the_
 
 #[test]
 fn on_a_computer_closing_an_overlay_does_not_steal_the_keyboard_from_the_terminal() -> Result<(), String> {
-    let bench = Bench::new("overlay-focus");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("overlay-focus");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -219,8 +218,8 @@ fn on_a_computer_closing_an_overlay_does_not_steal_the_keyboard_from_the_termina
 
 #[test]
 fn right_stage_docks_beside_line_auto_parks_inbox_on_medium_width_and_supports_vertical_split() -> Result<(), String> {
-    let bench = Bench::new("right-stage");
-    let _emulator = Emulator::start();
+    let mut bench = Bench::new("right-stage");
+    let _emulator = Emulator::start(&mut bench);
     let _host = bench.host(5);
 
     // Medium width (1100 < 1180): opening Stage auto-parks Inbox and restores it on close,
@@ -444,7 +443,7 @@ fn on_a_phone_the_terminal_shows_the_key_bar_and_sends_modifiers_arrows_and_symb
 fn on_a_phone_the_terminal_keeps_the_latest_line_above_the_keyboard_and_scrolls_to_it_on_input() -> Result<(), String> {
     let bench = Bench::new("phone-terminal-keyboard");
     let _host = bench.host(5);
-    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../../nsh.json")));
+    let mut config = EngineConfig::new(bench.root());
     config.viewport = Size::new(Points(393.0), Points(852.0));
     config.environment.os = nsh_core::platform::Os::Ios;
     config.environment.idiom = nsh_core::platform::Idiom::Phone;
@@ -553,7 +552,7 @@ fn on_a_phone_dismissing_the_keyboard_does_not_reclaim_terminal_focus_on_resize(
 fn on_a_phone_dismissing_the_keyboard_keeps_short_terminal_output_anchored_at_the_top() -> Result<(), String> {
     let bench = Bench::new("phone-term-top-anchor");
     let _host = bench.host(5);
-    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../../nsh.json")));
+    let mut config = EngineConfig::new(bench.root());
     config.viewport = Size::new(Points(393.0), Points(852.0));
     config.environment.os = nsh_core::platform::Os::Ios;
     config.environment.idiom = nsh_core::platform::Idiom::Phone;

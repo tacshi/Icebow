@@ -102,7 +102,7 @@ pub(crate) use status::{
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
     Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,
-    grouped_here, ink, small, take_the_systems_colours, touch_target, wide_stage,
+    grouped_here, ink, paint, small, take_the_systems_colours, touch_target, wide_stage,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::dictation::{Heard, held_mic};

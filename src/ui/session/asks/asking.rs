@@ -12,7 +12,7 @@ use crate::{
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label, mono},
-        tokens::{self, Corner},
+        tokens::{self},
     },
 };
 
@@ -110,14 +110,14 @@ fn mark(many: bool, picked: impl Fn() -> bool + Copy + 'static) -> View {
         .justify_center()
         .border_1()
         .border_color(|| theme().muted_foreground.opacity(0.6))
-        .style_when(picked, |s| s.border_color(|| theme().primary).bg(|| theme().primary));
+        .style_when(picked, |s| s.border_color(crate::ui::paint::PRIMARY).bg(crate::ui::paint::PRIMARY));
     match many {
         true => shape
-            .rounded(|| tokens::corner(Corner::Small))
-            .child(when(picked, || view().text_color(|| theme().primary_foreground).child(icon(Icon::Check, 13.0)))),
+            .rounded(crate::ui::paint::CORNER_SM)
+            .child(when(picked, || view().text_color(crate::ui::paint::PRIMARY_FG).child(icon(Icon::Check, 13.0)))),
         false => shape
             .rounded_full()
-            .child(when(picked, || view().size(px(6.0)).rounded_full().bg(|| theme().primary_foreground))),
+            .child(when(picked, || view().size(px(6.0)).rounded_full().bg(crate::ui::paint::PRIMARY_FG))),
     }
 }
 
@@ -133,9 +133,7 @@ fn option_row(
     let value = stored(option.value.clone());
     let picked = move || nav.answers.picks(&asked.get(), &value.get());
     let about = (!option.about.is_empty()).then(|| {
-        label(SharedString::from(option.about.clone()), Type::Meta)
-            .text_pretty()
-            .text_color(|| theme().muted_foreground)
+        label(SharedString::from(option.about.clone()), Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG)
     });
     let words = view()
         .flex_1()
@@ -164,7 +162,7 @@ fn option_row(
             .py_0p5()
             .rounded_full()
             .bg(move || if is_submit() { theme().primary } else { tokens::ink(tokens::Ink::Live) })
-            .child(mono(cue, Type::Micro).font_weight(STRONG).text_color(|| theme().primary_foreground))
+            .child(mono(cue, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::PRIMARY_FG))
     });
     let row = nsh_base::button()
         .flex_row()
@@ -173,15 +171,15 @@ fn option_row(
         .px_3()
         .py_2()
         .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 0.0 }))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .style_when(picked, |s| s.border_color(|| theme().primary))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .style_when(picked, |s| s.border_color(crate::ui::paint::PRIMARY))
         .style_when(focused_opt, |s| {
             s.bg(|| tokens::ink(tokens::Ink::Selection)).border_color(|| tokens::ink(tokens::Ink::Live))
         })
@@ -239,10 +237,10 @@ fn own_words(question: &Question, answers: Answers) -> impl IntoElement + use<> 
         .max_h(px(160.0))
         .px_3()
         .py_2()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
 }
 
@@ -404,7 +402,7 @@ fn question_block(
         (false, true) => Some(tr_args_string("sessions.asks.header_pick_any", &[("header", &question.header)])),
     };
     let header = named.map(|named| {
-        label(SharedString::from(named), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground)
+        label(SharedString::from(named), Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG)
     });
     let asks = (!asked_above).then(|| label(SharedString::from(question.text.clone()), Type::Body).text_pretty());
     let options: Vec<AnyElement> = question
@@ -420,7 +418,7 @@ fn question_block(
         move || error.get().is_some(),
         move || {
             label(move || SharedString::from(error.get().unwrap_or_default()), Type::Meta)
-                .text_color(|| theme().destructive)
+                .text_color(crate::ui::paint::DESTRUCTIVE)
         },
     );
     view().gap_2().child(header).child(asks).child(view().gap_1p5().children(options)).child(own).child(hint)
@@ -481,7 +479,7 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
         step(Icon::ChevronRight, "sessions.asks.next_question", ActionId::CardNextPage, |n, count| n + 1 == count);
     let place = label(move || SharedString::from(format!("{}/{count}", at.get() + 1)), Type::Meta)
         .font_weight(FontWeight::MEDIUM)
-        .text_color(|| theme().muted_foreground);
+        .text_color(crate::ui::paint::MUTED_FG);
     let skippable = move || !last() && !asked.get()[at.get()].1;
     let skip = move || {
         let btn = nsh_base::button()
@@ -490,12 +488,12 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
             .gap_1()
             .px_2()
             .py_1()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
             .focus_visible(focus_ring)
             .accessibility_label(|| Some(tr("sessions.asks.skip_question_a11y")))
             .on_press(move || {

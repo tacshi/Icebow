@@ -6,10 +6,10 @@ publish = false
 description = "A relay of one's own for Icebow's link: one program, for a server one runs."
 
 [dependencies]
-anyhow = "1"
-getrandom = "0.3"
+anyhow = { workspace = true }
+getrandom = { workspace = true }
 hmac = "0.12"
-iroh-relay = { version = "1.5", features = ["server"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
-sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+iroh-relay = { workspace = true }
+rustls = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["process", "signal"] }

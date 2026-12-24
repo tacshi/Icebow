@@ -1,5 +1,4 @@
-#[path = "../common/mod.rs"]
-mod common;
+use crate::common;
 mod sidecars;
 
 use std::time::Duration;
@@ -1427,19 +1426,10 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
     let at = web.to_string_lossy().into_owned();
     let at_hidden = hidden.to_string_lossy().into_owned();
     let at_outside = outside.to_string_lossy().into_owned();
-    // Guard ICEBOW_AGENT_HISTORY with a static Mutex + RAII Drop guard across parallel tests.
-    static HISTORY_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    struct ResetHistoryEnv(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
-    impl Drop for ResetHistoryEnv {
-        fn drop(&mut self) {
-            unsafe { std::env::remove_var("ICEBOW_AGENT_HISTORY") };
-        }
-    }
-    let _history_guard = {
-        let lock = HISTORY_ENV.lock().unwrap_or_else(|p| p.into_inner());
-        unsafe { std::env::set_var("ICEBOW_AGENT_HISTORY", &apps) };
-        ResetHistoryEnv(lock)
-    };
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    overrides.agent_history = Some(apps.clone());
+    icebowd::set_host_overrides(&home, overrides);
     kept_file(
         &apps.join(".claude/projects/-web/c-1.jsonl"),
         &[

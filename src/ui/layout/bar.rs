@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover};
 use nsh_core::{
     element::{desktop::MenuItem, header::HeaderItem},
     prelude::*,
@@ -14,7 +14,7 @@ use crate::ui::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self},
 };
 
 /// One action inside a [`BarButton`]'s menu.
@@ -273,18 +273,18 @@ impl BarButton {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(|s| s.bg(|| theme().muted))
-                .active(move |s| s.bg(|| theme().border).scale(scale))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
+                .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
                 .focus_visible(focus_ring)
                 .accessibility_label(move || Some(name()))
                 .child(hint_on(name, Placement::Top))
                 .child(icon(self.icon, 18.0));
             if let Some(open) = open {
-                button = button.style_when(open, |s| s.bg(|| theme().muted)).selected(open);
+                button = button.style_when(open, |s| s.bg(crate::ui::paint::MUTED)).selected(open);
             }
             if let Some(waits) = waits {
                 button = button.child(when(waits, || {
@@ -295,8 +295,8 @@ impl BarButton {
                         .size(px(8.0))
                         .rounded_full()
                         .border_2()
-                        .border_color(|| theme().background)
-                        .bg(|| tokens::ink(Ink::Attention))
+                        .border_color(crate::ui::paint::BACKGROUND)
+                        .bg(crate::ui::paint::ATTENTION)
                 }));
             }
             if let Some(badge) = self.badge.clone() {
@@ -336,8 +336,8 @@ fn bar_badge_overlay(badge: BarBadge, suppressed: Option<Holds>, in_capsule: boo
                         .size(px(8.0))
                         .rounded_full()
                         .border_2()
-                        .border_color(|| theme().background)
-                        .bg(|| tokens::ink(Ink::Attention))
+                        .border_color(crate::ui::paint::BACKGROUND)
+                        .bg(crate::ui::paint::ATTENTION)
                         .pointer_events(PointerEvents::None)
                         .accessibility_elements_hidden(true)
                         .into_element()
@@ -352,14 +352,14 @@ fn bar_badge_overlay(badge: BarBadge, suppressed: Option<Holds>, in_capsule: boo
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(|| theme().primary)
+                        .bg(crate::ui::paint::PRIMARY)
                         .pointer_events(PointerEvents::None)
                         .accessibility_elements_hidden(true)
                         .child(
                             label(text, Type::Micro)
                                 .tabular_nums()
                                 .font_weight(STRONG)
-                                .text_color(|| theme().primary_foreground),
+                                .text_color(crate::ui::paint::PRIMARY_FG),
                         )
                         .into_element()
                 }
@@ -410,11 +410,11 @@ fn bar_menu_trigger(
                 .gap_2p5()
                 .px_2()
                 .h(px(tokens::control()))
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(|s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .test_id(action.key.as_ref())
                 .accessibility_label(action.name.clone())
@@ -422,10 +422,10 @@ fn bar_menu_trigger(
                     listed.set(false);
                     press();
                 })
-                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(action.icon, 16.0)))
+                .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(action.icon, 16.0)))
                 .child(label(action.name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1));
             if action.checked {
-                row.child(view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Check, 14.0)))
+                row.child(view().flex_shrink_0().text_color(crate::ui::paint::LIVE).child(icon(Icon::Check, 14.0)))
             } else {
                 row
             }
@@ -434,10 +434,10 @@ fn bar_menu_trigger(
             .w(px(tokens::floating(228.0)))
             .p_1p5()
             .gap_0p5()
-            .rounded(|| tokens::corner(Corner::Large))
+            .rounded(crate::ui::paint::CORNER_LG)
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
             .shadow_lg()
             .children(rows)
     };
@@ -482,12 +482,12 @@ pub fn capsule_button(button: BarButton) -> impl IntoElement {
             .items_center()
             .justify_center()
             .rounded_full()
-            .text_color(|| theme().foreground)
+            .text_color(crate::ui::paint::FOREGROUND)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
-            .active(move |s| s.bg(|| theme().border).scale(scale))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(name()))
             .test_id(button.key)

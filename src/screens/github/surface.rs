@@ -165,7 +165,7 @@ impl Surface for GitHubSurface {
                             .number_of_lines(1_u32)
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                     },
                 ))
                 .into_element(),

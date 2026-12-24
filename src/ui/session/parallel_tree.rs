@@ -20,7 +20,7 @@ use crate::ui::{
     motion,
     status::crisp_ring,
     text::{Type, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Ink},
 };
 
 pub const MARK_W: f32 = 16.0;
@@ -265,7 +265,7 @@ pub fn auto_collapse_hold(
 pub fn top_edge_sheen(active: impl Fn() -> bool + Copy + 'static) -> AnyElement {
     when(active, || {
         let arrives = motion().entering(motion::line_arrives());
-        let bar = view().w_full().h(px(1.5)).bg(|| tokens::ink(Ink::Live));
+        let bar = view().w_full().h(px(1.5)).bg(crate::ui::paint::LIVE);
         let inner: AnyElement = if !motion::is_reduced()
             && shaders_available()
             && let Some(prog) = edge_sheen_shader()
@@ -293,10 +293,10 @@ pub fn quiet_tree_card(active: impl Fn() -> bool + Copy + 'static, content: impl
     view()
         .relative()
         .w_full()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .overflow_hidden()
         .child(content)
         .child(top_edge_sheen(active))
@@ -338,7 +338,7 @@ pub fn branch_status_mark(tone: TreeTone, animate_settle: bool) -> AnyElement {
     match tone {
         TreeTone::Running => slot.child(crisp_ring(Ink::Live, 13.5)).into_element(),
         TreeTone::Done => {
-            let mark = view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0));
+            let mark = view().text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 14.0));
             let mark = if animate_settle {
                 let settle = motion().entering(motion::tree_mark_settles());
                 mark.bind_motion(&settle)
@@ -354,12 +354,12 @@ pub fn branch_status_mark(tone: TreeTone, animate_settle: bool) -> AnyElement {
                     .rounded_full()
                     .items_center()
                     .justify_center()
-                    .bg(|| tokens::ink(Ink::AttentionWash))
-                    .child(view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Attention))),
+                    .bg(crate::ui::paint::ATTENTION_WASH)
+                    .child(view().size(px(7.0)).rounded_full().bg(crate::ui::paint::ATTENTION)),
             )
             .into_element(),
         TreeTone::Failed => {
-            let mark = view().text_color(|| theme().destructive).child(icon(Icon::Close, 13.0));
+            let mark = view().text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 13.0));
             let mark = if animate_settle {
                 let settle = motion().entering(motion::tree_mark_settles());
                 mark.bind_motion(&settle)
@@ -379,7 +379,7 @@ pub fn branch_status_mark(tone: TreeTone, animate_settle: bool) -> AnyElement {
 fn step_icon_for(kind: Option<StepKind>, status: TreeStepStatus) -> AnyElement {
     let slot = view().w(px(14.0)).h(px(16.0)).items_center().justify_center().flex_shrink_0();
     if status == TreeStepStatus::Failed {
-        return slot.text_color(|| theme().destructive).child(icon(Icon::Close, 11.0)).into_element();
+        return slot.text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 11.0)).into_element();
     }
     let glyph = match kind {
         Some(StepKind::Search) => Icon::Search,
@@ -412,7 +412,7 @@ pub fn shimmer_label(text: SharedString, active: bool) -> AnyElement {
         && let Some(prog) = shimmer_shader()
     {
         let inner =
-            label(text, Type::Micro).flex_1().min_w(px(0.0)).number_of_lines(2).text_color(|| theme().muted_foreground);
+            label(text, Type::Micro).flex_1().min_w(px(0.0)).number_of_lines(2).text_color(crate::ui::paint::MUTED_FG);
         shader_effect()
             .flex_1()
             .min_w(px(0.0))
@@ -447,13 +447,13 @@ pub fn step_rail_list(steps: Vec<TreeStep>, branch_tone: TreeTone) -> AnyElement
                     .flex_1()
                     .min_w(px(0.0))
                     .number_of_lines(2)
-                    .text_color(|| theme().destructive)
+                    .text_color(crate::ui::paint::DESTRUCTIVE)
                     .into_element(),
                 TreeStepStatus::Done => label(step.text, Type::Micro)
                     .flex_1()
                     .min_w(px(0.0))
                     .number_of_lines(2)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .into_element(),
             };
             view()
@@ -488,14 +488,14 @@ pub fn step_rail_list(steps: Vec<TreeStep>, branch_tone: TreeTone) -> AnyElement
 
 /// Compact muted inline metadata label (borderless micro text) for team/agent metadata.
 pub fn tree_meta_text(text_val: SharedString) -> Text {
-    label(text_val, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+    label(text_val, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
 }
 
 /// Compact disclosure chevron (`>` when collapsed, `⌄` when expanded).
 pub fn disclosure_chevron(expanded: impl Fn() -> bool + Copy + 'static) -> View {
     view()
         .flex_shrink_0()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 12.5))
 }
 

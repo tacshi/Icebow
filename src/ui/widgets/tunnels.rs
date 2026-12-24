@@ -15,7 +15,7 @@ use crate::{
         motion,
         status::broadcast_arcs,
         text::{STRONG, Type, label, mono},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -101,14 +101,14 @@ pub fn tunnels_card(
                         .flex_row()
                         .items_center()
                         .justify_center()
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .text_color(|| theme().muted_foreground)
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .transition_all()
                         .duration(motion::INSTANT)
                         .ease_out()
-                        .hover(|s| s.bg(|| tokens::ink(Ink::DangerWash)).text_color(|| theme().destructive))
+                        .hover(|s| s.bg(|| tokens::ink(Ink::DangerWash)).text_color(crate::ui::paint::DESTRUCTIVE))
                         .active(move |s| {
-                            s.bg(|| tokens::ink(Ink::DangerWash)).text_color(|| theme().destructive).scale(scale)
+                            s.bg(|| tokens::ink(Ink::DangerWash)).text_color(crate::ui::paint::DESTRUCTIVE).scale(scale)
                         })
                         .focus_visible(focus_ring)
                         .accessibility_label(tr("app.widgets_tunnels.stop_all_active_tunnels"))
@@ -130,7 +130,7 @@ pub fn tunnels_card(
                 .px_2p5()
                 .py_1p5()
                 .border_b(px(1.0))
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
                 .child(
                     view()
                         .flex_row()
@@ -140,9 +140,9 @@ pub fn tunnels_card(
                         .child(
                             label(Tr("app.widgets_tunnels.tunnels"), Type::Micro)
                                 .font_weight(STRONG)
-                                .text_color(|| theme().foreground),
+                                .text_color(crate::ui::paint::FOREGROUND),
                         )
-                        .child(label(count, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)),
+                        .child(label(count, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG)),
                 )
                 .child(stop_all);
 
@@ -164,13 +164,13 @@ pub fn tunnels_card(
                         .px_1p5()
                         .py_0p5()
                         .flex_shrink_0()
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .bg(|| theme().muted)
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .bg(crate::ui::paint::MUTED)
                         .child(
                             mono(port, Type::Micro)
                                 .tabular_nums()
                                 .font_weight(STRONG)
-                                .text_color(|| theme().foreground),
+                                .text_color(crate::ui::paint::FOREGROUND),
                         );
 
                     let on_open_nav = on_open.clone();
@@ -184,12 +184,12 @@ pub fn tunnels_card(
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .rounded(|| tokens::corner(Corner::Small))
+                        .rounded(crate::ui::paint::CORNER_SM)
                         .transition_all()
                         .duration(motion::INSTANT)
                         .ease_out()
                         .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-                        .active(move |s| s.bg(|| theme().muted).scale(scale))
+                        .active(move |s| s.bg(crate::ui::paint::MUTED).scale(scale))
                         .focus_visible(focus_ring)
                         .accessibility_label(open_spoken)
                         .on_press(move || entry.with_untracked(|row| on_open(row)))
@@ -201,16 +201,16 @@ pub fn tunnels_card(
                         .child(label(target, Type::Meta).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(
                             move |s| {
                                 if has_service() {
-                                    s.text_color(|| theme().foreground)
+                                    s.text_color(crate::ui::paint::FOREGROUND)
                                 } else {
-                                    s.text_color(|| theme().muted_foreground)
+                                    s.text_color(crate::ui::paint::MUTED_FG)
                                 }
                             },
                         ))
                         .child(
                             view()
                                 .flex_shrink_0()
-                                .text_color(|| theme().muted_foreground)
+                                .text_color(crate::ui::paint::MUTED_FG)
                                 .child(icon(Icon::External, 12.0)),
                         );
 
@@ -219,14 +219,14 @@ pub fn tunnels_card(
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .text_color(|| theme().muted_foreground)
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .transition_all()
                         .duration(motion::INSTANT)
                         .ease_out()
-                        .hover(|s| s.bg(|| tokens::ink(Ink::DangerWash)).text_color(|| theme().destructive))
+                        .hover(|s| s.bg(|| tokens::ink(Ink::DangerWash)).text_color(crate::ui::paint::DESTRUCTIVE))
                         .active(move |s| {
-                            s.bg(|| tokens::ink(Ink::DangerWash)).text_color(|| theme().destructive).scale(scale)
+                            s.bg(|| tokens::ink(Ink::DangerWash)).text_color(crate::ui::paint::DESTRUCTIVE).scale(scale)
                         })
                         .focus_visible(focus_ring)
                         .accessibility_label(stop_spoken)
@@ -244,10 +244,10 @@ pub fn tunnels_card(
 
             view()
                 .bind_motion(&arrives)
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .overflow_hidden()
                 .test_id("active-tunnels")
                 .child(header)

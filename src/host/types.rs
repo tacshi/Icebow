@@ -116,7 +116,19 @@ pub(crate) enum Saved {
     Failed,
 }
 
+#[derive(Clone)]
+struct DownloadsFolder(PathBuf);
+
+pub(crate) fn provide_downloads_override(folder: Option<PathBuf>) {
+    if let Some(folder) = folder {
+        provide_context(DownloadsFolder(folder));
+    }
+}
+
 pub(crate) fn downloads() -> PathBuf {
+    if let Some(DownloadsFolder(folder)) = use_context::<DownloadsFolder>() {
+        return folder;
+    }
     if let Some(named) = std::env::var_os("ICEBOW_DOWNLOADS") {
         return PathBuf::from(named);
     }

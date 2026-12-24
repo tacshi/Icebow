@@ -847,7 +847,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .child(context_strip)
         .child(attention_strip)
         .child(terminal_workspace)
@@ -1224,16 +1224,20 @@ fn phone_rex_pane(
         {
             let retry_key = overlay_key.clone();
             return Some(
-                view().absolute().inset(px(0.0)).items_center().justify_center().bg(|| theme().background).child(
-                    empty_state_with_action(err, tr("common.reconnect"), move || {
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .bg(crate::ui::paint::BACKGROUND)
+                    .child(empty_state_with_action(err, tr("common.reconnect"), move || {
                         host.rex_refresh_stream(
                             retry_key.0.clone(),
                             retry_key.1.clone(),
                             retry_key.2.clone(),
                             Some(DEFAULT_READ_LINES),
                         );
-                    }),
-                ),
+                    })),
             );
         }
         if snapshot.is_none() {
@@ -1246,7 +1250,7 @@ fn phone_rex_pane(
                     .pointer_events(PointerEvents::None)
                     .child(
                         label(Tr("app.rex_split.connecting_to_rex_terminal"), Type::Meta)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     ),
             );
         }
@@ -1274,7 +1278,7 @@ fn phone_rex_pane(
         .right(move || if page_delta() == 0 { Length::from(px(0.0)) } else { auto() })
         .w(move || if page_delta() == 0 { auto() } else { Length::from(px(surface_width.get().max(0.0))) })
         .overflow_hidden()
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .style_when(move || !is_shown(), |s| s.hidden())
         .style_when(move || page_delta() != 0, |s| s.pointer_events(PointerEvents::None))
         .accessibility_elements_hidden(move || page_delta() != 0)

@@ -61,9 +61,8 @@ impl Opened {
 
 #[test]
 fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item() -> Result<(), String> {
-    let bench = Bench::new("github-stays");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-stays");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -100,9 +99,8 @@ fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item
 
 #[test]
 fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_it() -> Result<(), String> {
-    let bench = Bench::new("github-narrow");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-narrow");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     on_github(&bench, "tide-tables", true);
     let mut app = bench.mac(COLUMN);
@@ -120,9 +118,8 @@ fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_
 
 #[test]
 fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_revert_it() -> Result<(), String> {
-    let bench = Bench::new("github-merged");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-merged");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -158,9 +155,8 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
 
 #[test]
 fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Result<(), String> {
-    let bench = Bench::new("github-conflict-auto-wake");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-conflict-auto-wake");
+    bench.use_fake_gh();
     let _host = bench.host_with_agent();
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
@@ -195,9 +191,8 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
 #[test]
 fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_truncate_long_names()
 -> Result<(), String> {
-    let bench = Bench::new("github-tablet-bounds");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-tablet-bounds");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     let mut app = bench.touch(PANES);
     app.wait_for("Nothing here yet")?;
@@ -267,9 +262,8 @@ fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_t
 
 #[test]
 fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Result<(), String> {
-    let bench = Bench::new("github-pr-chip");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-pr-chip");
+    bench.use_fake_gh();
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -316,9 +310,8 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
 
 #[test]
 fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individually() -> Result<(), String> {
-    let bench = Bench::new("github-multi-pr-chips");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-multi-pr-chips");
+    bench.use_fake_gh();
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
@@ -365,8 +358,6 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
 
 #[test]
 fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result<(), String> {
-    let gh = built("examples/fake_gh");
-
     let foot_height = |app: &Headless| -> Result<f32, String> {
         let sel = format!("{VIEW} >> id:gh-detail-foot");
         Ok(app.screen().layout(&sel)?.ok_or_else(|| format!("{sel} is laid out nowhere"))?.bounds.size.height.0)
@@ -376,8 +367,8 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
         ("desktop", true, (|b: &Bench| b.mac(PANES)) as fn(&Bench) -> Headless),
         ("phone", false, (|b: &Bench| b.touch(COLUMN)) as fn(&Bench) -> Headless),
     ] {
-        let bench = Bench::new(&format!("github-merge-footer-{name}"));
-        let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+        let mut bench = Bench::new(&format!("github-merge-footer-{name}"));
+        bench.use_fake_gh();
         let _host = bench.host(5);
         on_github(&bench, "tide-tables", true);
         let mut app = make_app(&bench);
@@ -428,9 +419,8 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
 
 #[test]
 fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() -> Result<(), String> {
-    let bench = Bench::new("github-tablet-swipes");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-tablet-swipes");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     let mut app = bench.touch(PANES);
     app.wait_for("Nothing here yet")?;
@@ -480,9 +470,8 @@ fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() 
 
 #[test]
 fn on_a_phone_github_detail_pushes_on_nav_stack_and_supports_tab_swipe() -> Result<(), String> {
-    let bench = Bench::new("github-phone-swipes");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("github-phone-swipes");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     on_github(&bench, "tide-tables", true);
     let mut app = bench.touch(PHONE);

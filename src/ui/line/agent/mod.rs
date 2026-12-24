@@ -18,7 +18,7 @@ use crate::{
         motion,
         settings::choices::Pick,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
         widgets::effort::{Effort, effort_control},
     },
 };
@@ -285,18 +285,18 @@ fn segment_button(
         .rounded(px(5.0))
         .border_1()
         .border_color(|| theme().border.opacity(0.0))
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.text_color(|| theme().foreground))
-        .active(|s| s.bg(|| theme().muted))
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
+        .active(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .selected(chosen)
         .style_when(chosen_style, |s| {
             s.bg(|| tokens::ink(Ink::SegmentActive))
-                .border_color(|| theme().border)
-                .text_color(|| theme().foreground)
+                .border_color(crate::ui::paint::BORDER)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .shadow_xs()
         })
         .accessibility_label(move || Some(spoken()))
@@ -308,6 +308,24 @@ fn segment_button(
         .child(label(name, Type::Micro).number_of_lines(1).style_with(move |s| {
             if chosen_weight() { s.font_weight(STRONG) } else { s.font_weight(FontWeight::NORMAL) }
         }))
+}
+
+type TakeFn = Stored<Rc<dyn Fn(&SharedString)>>;
+type ChooseFn = Stored<Rc<dyn Fn(&SharedString, &SharedString)>>;
+type PickModelFn = Stored<Rc<dyn Fn(&SharedString, &SharedString, &SharedString)>>;
+type PinnedFn = Stored<Rc<dyn Fn() -> Vec<(SharedString, SharedString)>>>;
+
+struct AgentMenuInner {
+    agent: Stored<Rc<dyn Fn() -> SharedString>>,
+    takers: Stored<Rc<dyn Fn() -> Vec<Taker>>>,
+    on_take: TakeFn,
+    title: Stored<Rc<dyn Fn() -> SharedString>>,
+    options: Stored<Rc<dyn Fn() -> Vec<Choosable>>>,
+    on_open: Stored<Rc<dyn Fn()>>,
+    on_choose: ChooseFn,
+    on_pick_model: PickModelFn,
+    pinned: PinnedFn,
+    on_pin: ChooseFn,
 }
 
 impl<Takers, Take, Title, All, Open, Choose, PickModel, Pinned, Pin>
@@ -324,788 +342,810 @@ where
     Pin: Fn(&SharedString, &SharedString) + Copy + 'static,
 {
     pub fn build(self, agent: impl Fn() -> SharedString + Copy + 'static) -> AnyElement {
-        let Self { takers, on_take, title, options: all, on_open, on_choose, on_pick_model, pinned, on_pin } = self;
-        let model = move || model_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
-        let effort = move || reasoning_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
-        let listed = signal(false);
-        let expanded_footer = signal(None::<SharedString>);
-        let rank = move || reasoning_of(&all()).and_then(|option| effort_of(option).rank());
-        let chip = agent_chip(agent, model, effort, rank, move || listed.get());
-        if !is_desktop() {
-            let items = move || {
-                untracked(on_open);
-                agent_items(&takers(), &title(), &all())
-            };
-            let select = move |id: &str| match picked(id) {
-                Some(Picked::Agent(key)) => on_take(&key),
-                Some(Picked::Choice(option, value)) => on_choose(&option, &value),
-                None => {}
-            };
-            return system_menu(agent_spoken(agent, model, effort), items, select, chip)
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .into_element();
-        }
+        let Self { takers, on_take, title, options, on_open, on_choose, on_pick_model, pinned, on_pin } = self;
+        build_agent_menu(AgentMenuInner {
+            agent: stored(Rc::new(agent)),
+            takers: stored(Rc::new(takers)),
+            on_take: stored(Rc::new(on_take)),
+            title: stored(Rc::new(title)),
+            options: stored(Rc::new(options)),
+            on_open: stored(Rc::new(on_open)),
+            on_choose: stored(Rc::new(on_choose)),
+            on_pick_model: stored(Rc::new(on_pick_model)),
+            pinned: stored(Rc::new(pinned)),
+            on_pin: stored(Rc::new(on_pin)),
+        })
+    }
+}
 
-        let content = move || {
-            let query = signal(String::new());
-            let initial_takers = takers();
-            let has_saves = initial_takers.len() > 1
-                && !visible_models(&initial_takers, &all(), &pinned(), "", &Shelf::Pinned, &agent()).is_empty();
-            let shelf = signal(if has_saves { Shelf::Pinned } else { Shelf::Chosen });
-            let highlighted = signal(0_usize);
-            expanded_footer.set(None);
-            let search_ref = element_ref();
+fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
+    let AgentMenuInner {
+        agent,
+        takers,
+        on_take,
+        title,
+        options: all,
+        on_open,
+        on_choose,
+        on_pick_model,
+        pinned,
+        on_pin,
+    } = menu;
+    let agent = move || agent.get()();
+    let takers = move || takers.get()();
+    let on_take = move |key: &SharedString| on_take.get()(key);
+    let title = move || title.get()();
+    let all = move || all.get()();
+    let on_open = move || on_open.get()();
+    let on_choose = move |option: &SharedString, value: &SharedString| on_choose.get()(option, value);
+    let on_pick_model = move |agent_key: &SharedString, option: &SharedString, model: &SharedString| {
+        on_pick_model.get()(agent_key, option, model)
+    };
+    let pinned = move || pinned.get()();
+    let on_pin = move |agent_key: &SharedString, model: &SharedString| on_pin.get()(agent_key, model);
+    let model = move || model_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
+    let effort = move || reasoning_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
+    let listed = signal(false);
+    let expanded_footer = signal(None::<SharedString>);
+    let rank = move || reasoning_of(&all()).and_then(|option| effort_of(option).rank());
+    let chip = agent_chip(agent, model, effort, rank, move || listed.get());
+    if !is_desktop() {
+        let items = move || {
+            untracked(on_open);
+            agent_items(&takers(), &title(), &all())
+        };
+        let select = move |id: &str| match picked(id) {
+            Some(Picked::Agent(key)) => on_take(&key),
+            Some(Picked::Choice(option, value)) => on_choose(&option, &value),
+            None => {}
+        };
+        return system_menu(agent_spoken(agent, model, effort), items, select, chip)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .into_element();
+    }
 
-            let compact = move || tokens::compact();
-            let several = move || takers().len() > 1;
-            let has_reasoning = computed(move || reasoning_of(&all()).is_some());
-            let has_model = computed(move || model_of(&all()).is_some());
-            let can_search = move || total_searchable_models(&takers(), &all()) >= 3 || several();
+    let content = move || {
+        let query = signal(String::new());
+        let initial_takers = takers();
+        let has_saves = initial_takers.len() > 1
+            && !visible_models(&initial_takers, &all(), &pinned(), "", &Shelf::Pinned, &agent()).is_empty();
+        let shelf = signal(if has_saves { Shelf::Pinned } else { Shelf::Chosen });
+        let highlighted = signal(0_usize);
+        expanded_footer.set(None);
+        let search_ref = element_ref();
 
-            let entries =
-                computed(move || visible_models(&takers(), &all(), &pinned(), &query.get(), &shelf.get(), &agent()));
+        let compact = move || tokens::compact();
+        let several = move || takers().len() > 1;
+        let has_reasoning = computed(move || reasoning_of(&all()).is_some());
+        let has_model = computed(move || model_of(&all()).is_some());
+        let can_search = move || total_searchable_models(&takers(), &all()) >= 3 || several();
 
-            effect(move || {
-                let len = entries.with(Vec::len);
-                if len == 0 {
-                    highlighted.set(0);
-                } else if highlighted.get_untracked() >= len {
-                    highlighted.set(len - 1);
-                }
-            });
+        let entries =
+            computed(move || visible_models(&takers(), &all(), &pinned(), &query.get(), &shelf.get(), &agent()));
 
-            let activate_entry = move |entry: &ModelEntry| {
-                let active_agent = takers().into_iter().find(|t| t.chosen).map(|t| t.key);
-                if !entry.agent_key.is_empty() && active_agent.as_ref() != Some(&entry.agent_key) {
-                    on_pick_model(&entry.agent_key, &entry.option_key, &entry.model_key);
-                } else {
-                    on_choose(&entry.option_key, &entry.model_key);
-                }
-            };
+        effect(move || {
+            let len = entries.with(Vec::len);
+            if len == 0 {
+                highlighted.set(0);
+            } else if highlighted.get_untracked() >= len {
+                highlighted.set(len - 1);
+            }
+        });
 
-            // Header band: always HEADER_H (38pt) so the horizontal hairline runs straight
-            // across to the Reasoning column when present.
-            let top_bar = dynamic(move || {
-                let searchable = can_search();
-                untracked(move || {
-                    if searchable {
-                        let clear = when(
-                            move || !query.with(String::is_empty),
-                            move || {
-                                nsh_base::button()
-                                    .size(px(22.0))
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(|| tokens::corner(Corner::Small))
-                                    .text_color(|| theme().muted_foreground)
-                                    .transition_all()
-                                    .duration(motion::INSTANT)
-                                    .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                                    .focus_visible(focus_ring)
-                                    .accessibility_label(tr("app.line_agent.clear_search"))
-                                    .on_press(move || {
-                                        query.set(String::new());
-                                        search_ref.focus();
-                                    })
-                                    .nav_focus_scoped(NavZone::Session, 0, 50, false, move || {
-                                        query.set(String::new());
-                                        search_ref.focus();
-                                        true
-                                    })
-                                    .child(icon(Icon::Close, 12.0))
-                            },
-                        );
-                        let composing = signal(false);
-                        let field = input()
-                            .element_ref(&search_ref)
-                            .test_id("model-search")
-                            .value(move || query.get())
-                            .on_composition_change(move |comp: &Composition| composing.set(comp.composing))
-                            .on_change(move |text: &str| {
-                                query.set(text.to_owned());
-                                highlighted.set(0);
-                            })
-                            .on_key_press(move |key: &str| {
-                                if composing.get_untracked() {
-                                    return;
+        let activate_entry = move |entry: &ModelEntry| {
+            let active_agent = takers().into_iter().find(|t| t.chosen).map(|t| t.key);
+            if !entry.agent_key.is_empty() && active_agent.as_ref() != Some(&entry.agent_key) {
+                on_pick_model(&entry.agent_key, &entry.option_key, &entry.model_key);
+            } else {
+                on_choose(&entry.option_key, &entry.model_key);
+            }
+        };
+
+        // Header band: always HEADER_H (38pt) so the horizontal hairline runs straight
+        // across to the Reasoning column when present.
+        let top_bar = dynamic(move || {
+            let searchable = can_search();
+            untracked(move || {
+                if searchable {
+                    let clear = when(
+                        move || !query.with(String::is_empty),
+                        move || {
+                            nsh_base::button()
+                                .size(px(22.0))
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .rounded(crate::ui::paint::CORNER_SM)
+                                .text_color(crate::ui::paint::MUTED_FG)
+                                .transition_all()
+                                .duration(motion::INSTANT)
+                                .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                                .focus_visible(focus_ring)
+                                .accessibility_label(tr("app.line_agent.clear_search"))
+                                .on_press(move || {
+                                    query.set(String::new());
+                                    search_ref.focus();
+                                })
+                                .nav_focus_scoped(NavZone::Session, 0, 50, false, move || {
+                                    query.set(String::new());
+                                    search_ref.focus();
+                                    true
+                                })
+                                .child(icon(Icon::Close, 12.0))
+                        },
+                    );
+                    let composing = signal(false);
+                    let field = input()
+                        .element_ref(&search_ref)
+                        .test_id("model-search")
+                        .value(move || query.get())
+                        .on_composition_change(move |comp: &Composition| composing.set(comp.composing))
+                        .on_change(move |text: &str| {
+                            query.set(text.to_owned());
+                            highlighted.set(0);
+                        })
+                        .on_key_press(move |key: &str| {
+                            if composing.get_untracked() {
+                                return;
+                            }
+                            match key {
+                                "ArrowDown" => {
+                                    let len = entries.with_untracked(Vec::len);
+                                    if len > 0 {
+                                        highlighted.update(|i| *i = (*i + 1).min(len - 1));
+                                    }
                                 }
-                                match key {
-                                    "ArrowDown" => {
-                                        let len = entries.with_untracked(Vec::len);
-                                        if len > 0 {
-                                            highlighted.update(|i| *i = (*i + 1).min(len - 1));
-                                        }
-                                    }
-                                    "ArrowUp" => {
-                                        highlighted.update(|i| *i = i.saturating_sub(1));
-                                    }
-                                    "Enter" => {
-                                        let at = highlighted.get_untracked();
-                                        if let Some(entry) = entries.with_untracked(|list| list.get(at).cloned()) {
-                                            activate_entry(&entry);
-                                        }
-                                    }
-                                    "Escape" if !query.with_untracked(String::is_empty) => {
-                                        query.set(String::new());
-                                        highlighted.set(0);
-                                    }
-                                    _ => {}
+                                "ArrowUp" => {
+                                    highlighted.update(|i| *i = i.saturating_sub(1));
                                 }
-                            })
-                            .placeholder(tr_string("app.line_agent.search_models"))
-                            .placeholder_color(|| color(theme().muted_foreground))
-                            .caret_color(|| color(theme().ring))
-                            .label(Tr("app.line_agent.search_models_2"))
-                            .auto_correct(false)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .text_size(px(13.0));
-                        view()
-                            .h(px(HEADER_H))
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .border_b(px(1.0))
-                            .border_color(|| theme().border)
-                            .child(
-                                view()
-                                    .flex_shrink_0()
-                                    .text_color(|| theme().muted_foreground)
-                                    .child(icon(Icon::Search, 14.0)),
-                            )
-                            .child(field)
-                            .child(clear)
-                            .child(
-                                label(title, Type::Micro)
-                                    .number_of_lines(1)
-                                    .flex_shrink_0()
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                            .into_element()
-                    } else {
-                        let named = when(
-                            move || takers().is_empty(),
-                            move || {
-                                label(agent, Type::Meta)
-                                    .font_weight(STRONG)
-                                    .number_of_lines(1)
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0))
-                                    .text_color(|| theme().foreground)
-                            },
-                        );
-                        view()
-                            .h(px(HEADER_H))
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .border_b(px(1.0))
-                            .border_color(|| theme().border)
-                            .child(named)
-                            .child(view().flex_1())
-                            .child(
-                                label(title, Type::Micro)
-                                    .number_of_lines(1)
-                                    .flex_shrink_0()
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                            .into_element()
-                    }
-                })
-            });
-
-            // Model row renderer
-            let model_row = move |entry: ReadSignal<ModelEntry>, index: ReadSignal<usize>| {
-                let active = move || entry.with(|e| e.active);
-                let is_highlighted = move || !query.with(|q| q.trim().is_empty()) && highlighted.get() == index.get();
-                let can_pin = move || entry.with(|e| !e.agent_key.is_empty());
-                let is_pinned = move || entry.with(|e| e.pinned);
-                let show_provider = move || entry.with(|e| e.show_provider);
-                let has_about = move || entry.with(|e| !e.about.is_empty());
-                let show_default = move || entry.with(|e| e.is_default && !e.active);
-
-                let provider_slot = when(show_provider, move || {
+                                "Enter" => {
+                                    let at = highlighted.get_untracked();
+                                    if let Some(entry) = entries.with_untracked(|list| list.get(at).cloned()) {
+                                        activate_entry(&entry);
+                                    }
+                                }
+                                "Escape" if !query.with_untracked(String::is_empty) => {
+                                    query.set(String::new());
+                                    highlighted.set(0);
+                                }
+                                _ => {}
+                            }
+                        })
+                        .placeholder(tr_string("app.line_agent.search_models"))
+                        .placeholder_color(|| color(theme().muted_foreground))
+                        .caret_color(|| color(theme().ring))
+                        .label(Tr("app.line_agent.search_models_2"))
+                        .auto_correct(false)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .text_size(px(13.0));
                     view()
-                        .size(px(16.0))
-                        .flex_shrink_0()
+                        .h(px(HEADER_H))
+                        .flex_row()
                         .items_center()
-                        .justify_center()
-                        .text_color(|| theme().muted_foreground)
-                        .child(icon_of(move || Icon::of_agent(&entry.with(|e| e.agent_name.clone())), 14.0))
+                        .gap_2()
+                        .px_3()
+                        .border_b(px(1.0))
+                        .border_color(crate::ui::paint::BORDER)
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG)
+                                .child(icon(Icon::Search, 14.0)),
+                        )
+                        .child(field)
+                        .child(clear)
+                        .child(
+                            label(title, Type::Micro)
+                                .number_of_lines(1)
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .into_element()
+                } else {
+                    let named = when(
+                        move || takers().is_empty(),
+                        move || {
+                            label(agent, Type::Meta)
+                                .font_weight(STRONG)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::FOREGROUND)
+                        },
+                    );
+                    view()
+                        .h(px(HEADER_H))
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .border_b(px(1.0))
+                        .border_color(crate::ui::paint::BORDER)
+                        .child(named)
+                        .child(view().flex_1())
+                        .child(
+                            label(title, Type::Micro)
+                                .number_of_lines(1)
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .into_element()
+                }
+            })
+        });
+
+        // Model row renderer
+        let model_row = move |entry: ReadSignal<ModelEntry>, index: ReadSignal<usize>| {
+            let active = move || entry.with(|e| e.active);
+            let is_highlighted = move || !query.with(|q| q.trim().is_empty()) && highlighted.get() == index.get();
+            let can_pin = move || entry.with(|e| !e.agent_key.is_empty());
+            let is_pinned = move || entry.with(|e| e.pinned);
+            let show_provider = move || entry.with(|e| e.show_provider);
+            let has_about = move || entry.with(|e| !e.about.is_empty());
+            let show_default = move || entry.with(|e| e.is_default && !e.active);
+
+            let provider_slot = when(show_provider, move || {
+                view()
+                    .size(px(16.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .child(icon_of(move || Icon::of_agent(&entry.with(|e| e.agent_name.clone())), 14.0))
+            });
+
+            let title_line = view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .min_w(px(0.0))
+                .child(
+                    label(move || entry.with(|e| e.name.clone()), Type::Step)
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .style_with(move |s| {
+                            if active() {
+                                s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
+                            } else {
+                                s.font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::FOREGROUND)
+                            }
+                        }),
+                )
+                .child(when(show_default, || {
+                    label(Tr("common.default"), Type::Micro).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG)
+                }));
+
+            let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(title_line).child(when(has_about, move || {
+                label(move || entry.with(|e| e.about.clone()), Type::Micro)
+                    .number_of_lines(1)
+                    .text_color(crate::ui::paint::MUTED_FG)
+            }));
+
+            let select_spoken = move || {
+                entry.with(|e| {
+                    let mut parts = vec![e.name.to_string()];
+                    if e.show_provider {
+                        parts.push(e.agent_name.to_string());
+                    }
+                    if e.active {
+                        parts.push("chosen".to_owned());
+                    }
+                    Some(SharedString::from(parts.join(", ")))
+                })
+            };
+
+            let tip_title = move || entry.with(|e| e.name.clone());
+            let tip_detail = move || entry.with(model_row_tip_detail);
+
+            let select_btn = nsh_base::button()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .pl_1p5()
+                .pr_1()
+                .py_1p5()
+                .rounded(crate::ui::paint::CORNER_SM)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .active(|s| s.bg(|| theme().border.opacity(0.45)))
+                .focus_visible(focus_ring)
+                .selected(active)
+                .accessibility_label(select_spoken)
+                .child(hint_with_detail(tip_title, tip_detail, Placement::Top, Some("model-row-tooltip")))
+                .on_press(move || {
+                    let current = entry.get_untracked();
+                    activate_entry(&current);
+                })
+                .nav_focus_scoped(
+                    NavZone::Session,
+                    2,
+                    index.get_untracked().min(u16::MAX as usize) as u16,
+                    entry.with_untracked(|e| e.active),
+                    move || {
+                        let current = entry.get_untracked();
+                        activate_entry(&current);
+                        true
+                    },
+                )
+                .child(provider_slot)
+                .child(words);
+
+            let pin_btn = when(can_pin, move || {
+                let scale = motion::press_scale(true);
+                let do_pin = move || {
+                    let (a, m) = entry.with_untracked(|e| (e.agent_key.clone(), e.model_key.clone()));
+                    on_pin(&a, &m);
+                };
+                nsh_base::button()
+                    .size(px(24.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .transition_all()
+                    .duration(motion::INSTANT)
+                    .ease_out()
+                    .style_with(move |s| {
+                        if is_pinned() {
+                            s.text_color(crate::ui::paint::ATTENTION_TEXT)
+                        } else {
+                            s.text_color(|| theme().muted_foreground.opacity(0.38))
+                        }
+                    })
+                    .hover(|s| s.bg(|| theme().border.opacity(0.4)).text_color(crate::ui::paint::FOREGROUND))
+                    .active(move |s| s.scale(scale))
+                    .focus_visible(focus_ring)
+                    .accessibility_label(move || {
+                        entry.with(|e| {
+                            let verb = if e.pinned { tr("app.line_agent.unpin") } else { tr("app.line_agent.pin") };
+                            Some(SharedString::from(format!("{verb} {}", e.name)))
+                        })
+                    })
+                    .child(hint_on(
+                        move || {
+                            if is_pinned() { tr("app.line_agent.unpin_model") } else { tr("app.line_agent.pin_model") }
+                        },
+                        Placement::Top,
+                    ))
+                    .on_press(do_pin)
+                    .nav_focus_scoped(NavZone::Session, 2, 500, false, move || {
+                        do_pin();
+                        true
+                    })
+                    .child(icon_of(move || if is_pinned() { Icon::StarFilled } else { Icon::Star }, 12.5))
+            });
+
+            let check_lane = view()
+                .w(px(22.0))
+                .pr_1p5()
+                .flex_shrink_0()
+                .items_end()
+                .justify_center()
+                .pointer_events(PointerEvents::None)
+                .child(tick(15.0, active));
+
+            view()
+                .flex_row()
+                .items_center()
+                .rounded(crate::ui::paint::CORNER_SM)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
+                .style_when(is_highlighted, |s| s.bg(|| theme().muted.opacity(0.85)))
+                .style_when(active, |s| s.bg(crate::ui::paint::SELECTION))
+                .child(select_btn)
+                .child(pin_btn)
+                .child(check_lane)
+        };
+
+        let empty_models = when(
+            move || entries.with(Vec::is_empty),
+            move || {
+                let message = move || {
+                    if !query.with(|q| q.trim().is_empty()) {
+                        tr("app.line_agent.no_matching_models")
+                    } else if shelf.get() == Shelf::Pinned {
+                        tr("app.line_agent.star_a_model_to_keep_it_here_across_prov")
+                    } else {
+                        tr("app.line_agent.this_agent_hasnt_listed_any_models_yet")
+                    }
+                };
+                view()
+                    .items_center()
+                    .justify_center()
+                    .px_4()
+                    .py_6()
+                    .gap_1p5()
+                    .child(when(
+                        move || shelf.get() == Shelf::Pinned && query.with(|q| q.trim().is_empty()),
+                        || view().text_color(|| theme().muted_foreground.opacity(0.5)).child(icon(Icon::Star, 18.0)),
+                    ))
+                    .child(label(message, Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG))
+            },
+        );
+
+        let model_list = scroll().max_h(px(MODELS_MAX_H)).label(Tr("app.line_agent.models")).child(
+            view()
+                .px_1p5()
+                .pt_1p5()
+                .pb_1p5()
+                .gap_0p5()
+                .child(each(move || entries.get(), |e: &ModelEntry| e.id.clone(), model_row))
+                .child(empty_models),
+        );
+
+        // The effort of the model in use, whichever provider's models are looked at.
+        let effort_section = when(
+            move || has_model.get() || has_reasoning.get(),
+            move || {
+                let body = dynamic(move || {
+                    if !has_reasoning.get() {
+                        let none = move || {
+                            let named = model();
+                            tr_args("app.line_agent.no_effort", &[("model", &unpraised(&named))])
+                        };
+                        return label(none, Type::Meta).text_color(crate::ui::paint::MUTED_FG).into_element();
+                    }
+                    untracked(move || {
+                        let opt = move || reasoning_of(&all()).cloned();
+                        let header =
+                            move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.effort"));
+                        let value = move || opt().map(|o| effort_of(&o)).unwrap_or_default();
+                        let choose = move |key: &SharedString| {
+                            if let Some(option) = untracked(opt) {
+                                on_choose(&option.key, key);
+                            }
+                        };
+                        let of = move || SharedString::from(unpraised(&model()).to_owned());
+                        effort_control(header, of, value, choose, 3).into_element()
+                    })
+                });
+                view()
+                    .min_h(px(EFFORT_MIN_H))
+                    .justify_center()
+                    .px_3()
+                    .py_1p5()
+                    .border_t(px(1.0))
+                    .border_color(crate::ui::paint::BORDER)
+                    .child(body)
+            },
+        );
+
+        // Footer bar for Mode + any extra ACP select options (zero stacked popovers!)
+        #[derive(Clone, PartialEq, Eq)]
+        struct FooterOption {
+            is_mode: bool,
+            key: SharedString,
+            name: SharedString,
+            choices: Vec<Pick>,
+        }
+        let footer_options = computed(move || {
+            let options = all();
+            let mut out = Vec::new();
+            if let Some(m) = mode_of(&options) {
+                out.push(FooterOption {
+                    is_mode: true,
+                    key: m.key.clone(),
+                    name: said(&m.name),
+                    choices: m.choices.clone(),
+                });
+            }
+            for extra in extras_of(&options) {
+                out.push(FooterOption {
+                    is_mode: false,
+                    key: extra.key,
+                    name: said(&extra.name),
+                    choices: extra.choices,
+                });
+            }
+            out
+        });
+        let has_footer = move || footer_options.with(|items| !items.is_empty());
+        let footer = when(has_footer, move || {
+            let render_option = move |option: FooterOption| {
+                let FooterOption { is_mode, key: opt_key, name: opt_name, choices } = option;
+                let inline = fits_inline(&choices);
+                // The setting's own name, as its agent gives it, before its choices: "Off | On"
+                // alone says nothing of what it turns off. The mode has its shield instead.
+                let caption = (!is_mode && !opt_name.is_empty()).then(|| {
+                    label(opt_name.clone(), Type::Micro)
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .max_w(px(CAPTION_MAX_W))
+                        .text_color(crate::ui::paint::MUTED_FG)
                 });
 
-                let title_line = view()
+                if inline {
+                    let pills: Vec<ButtonElement> = choices
+                        .into_iter()
+                        .map(|choice| {
+                            let opt_k = stored(opt_key.clone());
+                            let val = stored(choice.key.clone());
+                            let label_name = choice.name.clone();
+                            let chosen_now =
+                                move || all().into_iter().any(|o| o.key == opt_k.get() && o.chosen == val.get());
+                            let spoken = {
+                                let label_name = label_name.clone();
+                                let opt_name = opt_name.clone();
+                                move || {
+                                    if chosen_now() {
+                                        SharedString::from(format!("{opt_name}: {label_name}"))
+                                    } else {
+                                        label_name.clone()
+                                    }
+                                }
+                            };
+                            segment_button(label_name, chosen_now, spoken, move || on_choose(&opt_k.get(), &val.get()))
+                        })
+                        .collect();
+                    let lead = is_mode.then(|| {
+                        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Shield, 13.0))
+                    });
+                    let track = view()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_0p5()
+                        .p_0p5()
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .border_1()
+                        .border_color(|| theme().border.opacity(0.45))
+                        .bg(|| tokens::ink(Ink::Stage).opacity(0.75))
+                        .child(pills);
+                    return view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(lead)
+                        .child(caption)
+                        .child(track)
+                        .into_element();
+                }
+
+                // Inline expandable pill when an option has >4 choices or very long labels
+                let toggle_key = stored(opt_key.clone());
+                let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
+                let current_says = move || {
+                    let key = toggle_key.get();
+                    all().into_iter().find(|o| o.key == key).map(|o| o.says).unwrap_or_default()
+                };
+                let spoken = {
+                    let opt_name = opt_name.clone();
+                    move || Some(SharedString::from(format!("{opt_name}: {}", current_says())))
+                };
+                let toggle_pill = move || {
+                    let key = toggle_key.get();
+                    motion::glides();
+                    expanded_footer.update(|curr| {
+                        if curr.as_ref() == Some(&key) {
+                            *curr = None;
+                        } else {
+                            *curr = Some(key);
+                        }
+                    });
+                };
+                let pill = nsh_base::button()
+                    .h(px(28.0))
+                    .px_2()
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .max_w(relative(1.0))
+                    .overflow_hidden()
                     .flex_row()
                     .items_center()
                     .gap_1p5()
-                    .min_w(px(0.0))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
+                    .text_color(crate::ui::paint::FOREGROUND)
+                    .transition_all()
+                    .duration(motion::INSTANT)
+                    .ease_out()
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
+                    .focus_visible(focus_ring)
+                    .selected(is_open)
+                    .style_when(is_open, |s| s.bg(crate::ui::paint::MUTED))
+                    .accessibility_label(spoken)
+                    .on_press(toggle_pill)
+                    .nav_focus_scoped(NavZone::Session, 4, 100, false, move || {
+                        toggle_pill();
+                        true
+                    })
+                    .child(is_mode.then(|| {
+                        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Shield, 13.0))
+                    }))
                     .child(
-                        label(move || entry.with(|e| e.name.clone()), Type::Step)
+                        label(current_says, Type::Micro)
+                            .font_weight(STRONG)
                             .number_of_lines(1)
                             .flex_shrink(1.0)
-                            .min_w(px(0.0))
-                            .style_with(move |s| {
-                                if active() {
-                                    s.font_weight(STRONG).text_color(|| theme().foreground)
-                                } else {
-                                    s.font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground)
-                                }
-                            }),
+                            .min_w(px(0.0)),
                     )
-                    .child(when(show_default, || {
-                        label(Tr("common.default"), Type::Micro).flex_shrink_0().text_color(|| theme().muted_foreground)
-                    }));
-
-                let words =
-                    view().flex_1().min_w(px(0.0)).gap_0p5().child(title_line).child(when(has_about, move || {
-                        label(move || entry.with(|e| e.about.clone()), Type::Micro)
-                            .number_of_lines(1)
-                            .text_color(|| theme().muted_foreground)
-                    }));
-
-                let select_spoken = move || {
-                    entry.with(|e| {
-                        let mut parts = vec![e.name.to_string()];
-                        if e.show_provider {
-                            parts.push(e.agent_name.to_string());
-                        }
-                        if e.active {
-                            parts.push("chosen".to_owned());
-                        }
-                        Some(SharedString::from(parts.join(", ")))
-                    })
-                };
-
-                let tip_title = move || entry.with(|e| e.name.clone());
-                let tip_detail = move || entry.with(model_row_tip_detail);
-
-                let select_btn = nsh_base::button()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .pl_1p5()
-                    .pr_1()
-                    .py_1p5()
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .transition_all()
-                    .duration(motion::INSTANT)
-                    .ease_out()
-                    .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                    .focus_visible(focus_ring)
-                    .selected(active)
-                    .accessibility_label(select_spoken)
-                    .child(hint_with_detail(tip_title, tip_detail, Placement::Top, Some("model-row-tooltip")))
-                    .on_press(move || {
-                        let current = entry.get_untracked();
-                        activate_entry(&current);
-                    })
-                    .nav_focus_scoped(
-                        NavZone::Session,
-                        2,
-                        index.get_untracked().min(u16::MAX as usize) as u16,
-                        entry.with_untracked(|e| e.active),
-                        move || {
-                            let current = entry.get_untracked();
-                            activate_entry(&current);
-                            true
-                        },
-                    )
-                    .child(provider_slot)
-                    .child(words);
-
-                let pin_btn = when(can_pin, move || {
-                    let scale = motion::press_scale(true);
-                    let do_pin = move || {
-                        let (a, m) = entry.with_untracked(|e| (e.agent_key.clone(), e.model_key.clone()));
-                        on_pin(&a, &m);
-                    };
-                    nsh_base::button()
-                        .size(px(24.0))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .transition_all()
-                        .duration(motion::INSTANT)
-                        .ease_out()
-                        .style_with(move |s| {
-                            if is_pinned() {
-                                s.text_color(|| tokens::ink(Ink::AttentionText))
-                            } else {
-                                s.text_color(|| theme().muted_foreground.opacity(0.38))
-                            }
-                        })
-                        .hover(|s| s.bg(|| theme().border.opacity(0.4)).text_color(|| theme().foreground))
-                        .active(move |s| s.scale(scale))
-                        .focus_visible(focus_ring)
-                        .accessibility_label(move || {
-                            entry.with(|e| {
-                                let verb = if e.pinned { tr("app.line_agent.unpin") } else { tr("app.line_agent.pin") };
-                                Some(SharedString::from(format!("{verb} {}", e.name)))
-                            })
-                        })
-                        .child(hint_on(
-                            move || {
-                                if is_pinned() {
-                                    tr("app.line_agent.unpin_model")
-                                } else {
-                                    tr("app.line_agent.pin_model")
-                                }
-                            },
-                            Placement::Top,
-                        ))
-                        .on_press(do_pin)
-                        .nav_focus_scoped(NavZone::Session, 2, 500, false, move || {
-                            do_pin();
-                            true
-                        })
-                        .child(icon_of(move || if is_pinned() { Icon::StarFilled } else { Icon::Star }, 12.5))
-                });
-
-                let check_lane = view()
-                    .w(px(22.0))
-                    .pr_1p5()
-                    .flex_shrink_0()
-                    .items_end()
-                    .justify_center()
-                    .pointer_events(PointerEvents::None)
-                    .child(tick(15.0, active));
-
+                    .child(
+                        view()
+                            .flex_shrink_0()
+                            .text_color(crate::ui::paint::MUTED_FG)
+                            .child(icon_of(move || if is_open() { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0)),
+                    );
                 view()
                     .flex_row()
+                    .min_w(px(0.0))
+                    .max_w(relative(1.0))
                     .items_center()
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .transition_all()
-                    .duration(motion::INSTANT)
-                    .ease_out()
-                    .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-                    .style_when(is_highlighted, |s| s.bg(|| theme().muted.opacity(0.85)))
-                    .style_when(active, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                    .child(select_btn)
-                    .child(pin_btn)
-                    .child(check_lane)
+                    .gap_1p5()
+                    .child(caption)
+                    .child(pill)
+                    .into_element()
             };
 
-            let empty_models = when(
-                move || entries.with(Vec::is_empty),
-                move || {
-                    let message = move || {
-                        if !query.with(|q| q.trim().is_empty()) {
-                            tr("app.line_agent.no_matching_models")
-                        } else if shelf.get() == Shelf::Pinned {
-                            tr("app.line_agent.star_a_model_to_keep_it_here_across_prov")
-                        } else {
-                            tr("app.line_agent.this_agent_hasnt_listed_any_models_yet")
-                        }
-                    };
-                    view()
-                        .items_center()
-                        .justify_center()
-                        .px_4()
-                        .py_6()
-                        .gap_1p5()
-                        .child(when(
-                            move || shelf.get() == Shelf::Pinned && query.with(|q| q.trim().is_empty()),
-                            || {
-                                view()
-                                    .text_color(|| theme().muted_foreground.opacity(0.5))
-                                    .child(icon(Icon::Star, 18.0))
-                            },
-                        ))
-                        .child(label(message, Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
-                },
-            );
-
-            let model_list = scroll().max_h(px(MODELS_MAX_H)).label(Tr("app.line_agent.models")).child(
-                view()
-                    .px_1p5()
-                    .pt_1p5()
-                    .pb_1p5()
-                    .gap_0p5()
-                    .child(each(move || entries.get(), |e: &ModelEntry| e.id.clone(), model_row))
-                    .child(empty_models),
-            );
-
-            // The effort of the model in use, whichever provider's models are looked at.
-            let effort_section = when(
-                move || has_model.get() || has_reasoning.get(),
-                move || {
-                    let body = dynamic(move || {
-                        if !has_reasoning.get() {
-                            let none = move || {
-                                let named = model();
-                                tr_args("app.line_agent.no_effort", &[("model", &unpraised(&named))])
-                            };
-                            return label(none, Type::Meta).text_color(|| theme().muted_foreground).into_element();
-                        }
-                        untracked(move || {
-                            let opt = move || reasoning_of(&all()).cloned();
-                            let header =
-                                move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.effort"));
-                            let value = move || opt().map(|o| effort_of(&o)).unwrap_or_default();
-                            let choose = move |key: &SharedString| {
-                                if let Some(option) = untracked(opt) {
-                                    on_choose(&option.key, key);
-                                }
-                            };
-                            let of = move || SharedString::from(unpraised(&model()).to_owned());
-                            effort_control(header, of, value, choose, 3).into_element()
-                        })
-                    });
-                    view()
-                        .min_h(px(EFFORT_MIN_H))
-                        .justify_center()
-                        .px_3()
-                        .py_1p5()
-                        .border_t(px(1.0))
-                        .border_color(|| theme().border)
-                        .child(body)
-                },
-            );
-
-            // Footer bar for Mode + any extra ACP select options (zero stacked popovers!)
-            #[derive(Clone, PartialEq, Eq)]
-            struct FooterOption {
-                is_mode: bool,
-                key: SharedString,
-                name: SharedString,
-                choices: Vec<Pick>,
-            }
-            let footer_options = computed(move || {
-                let options = all();
-                let mut out = Vec::new();
-                if let Some(m) = mode_of(&options) {
-                    out.push(FooterOption {
-                        is_mode: true,
-                        key: m.key.clone(),
-                        name: said(&m.name),
-                        choices: m.choices.clone(),
-                    });
-                }
-                for extra in extras_of(&options) {
-                    out.push(FooterOption {
-                        is_mode: false,
-                        key: extra.key,
-                        name: said(&extra.name),
-                        choices: extra.choices,
-                    });
-                }
-                out
+            let bar = dynamic(move || {
+                let items = footer_options.get();
+                untracked(move || {
+                    let controls: Vec<AnyElement> = items.into_iter().map(render_option).collect();
+                    view().flex_row().flex_wrap().items_center().gap_x_5().gap_y_2().px_2p5().py_2().child(controls)
+                })
             });
-            let has_footer = move || footer_options.with(|items| !items.is_empty());
-            let footer = when(has_footer, move || {
-                let render_option = move |option: FooterOption| {
-                    let FooterOption { is_mode, key: opt_key, name: opt_name, choices } = option;
-                    let inline = fits_inline(&choices);
-                    // The setting's own name, as its agent gives it, before its choices: "Off | On"
-                    // alone says nothing of what it turns off. The mode has its shield instead.
-                    let caption = (!is_mode && !opt_name.is_empty()).then(|| {
-                        label(opt_name.clone(), Type::Micro)
-                            .number_of_lines(1)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0))
-                            .max_w(px(CAPTION_MAX_W))
-                            .text_color(|| theme().muted_foreground)
-                    });
 
-                    if inline {
-                        let pills: Vec<ButtonElement> = choices
-                            .into_iter()
-                            .map(|choice| {
-                                let opt_k = stored(opt_key.clone());
-                                let val = stored(choice.key.clone());
-                                let label_name = choice.name.clone();
-                                let chosen_now =
-                                    move || all().into_iter().any(|o| o.key == opt_k.get() && o.chosen == val.get());
-                                let spoken = {
-                                    let label_name = label_name.clone();
-                                    let opt_name = opt_name.clone();
-                                    move || {
-                                        if chosen_now() {
-                                            SharedString::from(format!("{opt_name}: {label_name}"))
-                                        } else {
-                                            label_name.clone()
-                                        }
-                                    }
-                                };
-                                segment_button(label_name, chosen_now, spoken, move || {
-                                    on_choose(&opt_k.get(), &val.get())
-                                })
-                            })
-                            .collect();
-                        let lead = is_mode.then(|| {
-                            view()
-                                .flex_shrink_0()
-                                .text_color(|| theme().muted_foreground)
-                                .child(icon(Icon::Shield, 13.0))
-                        });
-                        let track = view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_0p5()
-                            .p_0p5()
-                            .rounded(|| tokens::corner(Corner::Small))
-                            .border_1()
-                            .border_color(|| theme().border.opacity(0.45))
-                            .bg(|| tokens::ink(Ink::Stage).opacity(0.75))
-                            .child(pills);
-                        return view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .child(lead)
-                            .child(caption)
-                            .child(track)
-                            .into_element();
-                    }
-
-                    // Inline expandable pill when an option has >4 choices or very long labels
-                    let toggle_key = stored(opt_key.clone());
-                    let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
-                    let current_says = move || {
-                        let key = toggle_key.get();
-                        all().into_iter().find(|o| o.key == key).map(|o| o.says).unwrap_or_default()
-                    };
-                    let spoken = {
-                        let opt_name = opt_name.clone();
-                        move || Some(SharedString::from(format!("{opt_name}: {}", current_says())))
-                    };
-                    let toggle_pill = move || {
-                        let key = toggle_key.get();
-                        motion::glides();
-                        expanded_footer.update(|curr| {
-                            if curr.as_ref() == Some(&key) {
-                                *curr = None;
-                            } else {
-                                *curr = Some(key);
-                            }
-                        });
-                    };
-                    let pill =
-                        nsh_base::button()
-                            .h(px(28.0))
-                            .px_2()
-                            .min_w(px(0.0))
-                            .flex_shrink(1.0)
-                            .max_w(relative(1.0))
-                            .overflow_hidden()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .rounded(|| tokens::corner(Corner::Small))
-                            .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
-                            .text_color(|| theme().foreground)
-                            .transition_all()
-                            .duration(motion::INSTANT)
-                            .ease_out()
-                            .hover(|s| s.bg(|| theme().muted))
-                            .focus_visible(focus_ring)
-                            .selected(is_open)
-                            .style_when(is_open, |s| s.bg(|| theme().muted))
-                            .accessibility_label(spoken)
-                            .on_press(toggle_pill)
-                            .nav_focus_scoped(NavZone::Session, 4, 100, false, move || {
-                                toggle_pill();
-                                true
-                            })
-                            .child(is_mode.then(|| {
-                                view()
-                                    .flex_shrink_0()
-                                    .text_color(|| theme().muted_foreground)
-                                    .child(icon(Icon::Shield, 13.0))
-                            }))
-                            .child(
-                                label(current_says, Type::Micro)
-                                    .font_weight(STRONG)
-                                    .number_of_lines(1)
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0)),
-                            )
-                            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(
-                                move || if is_open() { Icon::ChevronUp } else { Icon::ChevronDown },
-                                12.0,
-                            )));
-                    view()
-                        .flex_row()
-                        .min_w(px(0.0))
-                        .max_w(relative(1.0))
-                        .items_center()
-                        .gap_1p5()
-                        .child(caption)
-                        .child(pill)
-                        .into_element()
+            let expanded_drawer = dynamic(move || {
+                let Some(open_key) = expanded_footer.get() else {
+                    return view().into_element();
                 };
-
-                let bar = dynamic(move || {
-                    let items = footer_options.get();
-                    untracked(move || {
-                        let controls: Vec<AnyElement> = items.into_iter().map(render_option).collect();
-                        view().flex_row().flex_wrap().items_center().gap_x_5().gap_y_2().px_2p5().py_2().child(controls)
-                    })
-                });
-
-                let expanded_drawer = dynamic(move || {
-                    let Some(open_key) = expanded_footer.get() else {
-                        return view().into_element();
-                    };
-                    let Some(option) = all().into_iter().find(|o| o.key == open_key) else {
-                        return view().into_element();
-                    };
-                    untracked(move || {
-                        let opt_key = option.key.clone();
-                        let rows: Vec<ButtonElement> = option
-                            .choices
-                            .into_iter()
-                            .map(|choice| {
-                                let opt_k = opt_key.clone();
-                                let val = choice.key.clone();
-                                let opt_k_remote = opt_k.clone();
-                                let val_remote = val.clone();
-                                let is_chosen = choice.key == option.chosen;
-                                let name = choice.name.clone();
-                                let about = choice.about.clone();
-                                let spoken = SharedString::from(if is_chosen {
-                                    format!("{name}, chosen")
-                                } else {
-                                    name.to_string()
-                                });
-                                nsh_base::button()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_2()
-                                    .py_1p5()
-                                    .rounded(|| tokens::corner(Corner::Small))
-                                    .transition_all()
-                                    .duration(motion::INSTANT)
-                                    .ease_out()
-                                    .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-                                    .style_when(move || is_chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                                    .focus_visible(focus_ring)
-                                    .selected(is_chosen)
-                                    .accessibility_label(spoken)
-                                    .on_press(move || {
-                                        on_choose(&opt_k, &val);
-                                        motion::glides();
-                                        expanded_footer.set(None);
-                                    })
-                                    .nav_focus_scoped(NavZone::Session, 5, 100, is_chosen, move || {
-                                        on_choose(&opt_k_remote, &val_remote);
-                                        motion::glides();
-                                        expanded_footer.set(None);
-                                        true
-                                    })
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .child(label(name, Type::Step).font_weight(if is_chosen {
-                                                STRONG
-                                            } else {
-                                                FontWeight::NORMAL
-                                            }))
-                                            .child((!about.is_empty()).then(|| {
-                                                label(about, Type::Micro)
-                                                    .number_of_lines(1)
-                                                    .text_color(|| theme().muted_foreground)
-                                            })),
-                                    )
-                                    .child(tick(15.0, move || is_chosen))
-                            })
-                            .collect();
-                        view()
-                            .px_1p5()
-                            .pb_1p5()
-                            .gap_0p5()
-                            .border_t(px(1.0))
-                            .border_color(|| theme().border)
-                            .child(rows)
-                            .into_element()
-                    })
-                });
-
-                view()
-                    .bg(|| theme().muted.opacity(0.28))
-                    .border_t(px(1.0))
-                    .border_color(|| theme().border)
-                    .child(bar)
-                    .child(expanded_drawer)
+                let Some(option) = all().into_iter().find(|o| o.key == open_key) else {
+                    return view().into_element();
+                };
+                untracked(move || {
+                    let opt_key = option.key.clone();
+                    let rows: Vec<ButtonElement> = option
+                        .choices
+                        .into_iter()
+                        .map(|choice| {
+                            let opt_k = opt_key.clone();
+                            let val = choice.key.clone();
+                            let opt_k_remote = opt_k.clone();
+                            let val_remote = val.clone();
+                            let is_chosen = choice.key == option.chosen;
+                            let name = choice.name.clone();
+                            let about = choice.about.clone();
+                            let spoken = SharedString::from(if is_chosen {
+                                format!("{name}, chosen")
+                            } else {
+                                name.to_string()
+                            });
+                            nsh_base::button()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1p5()
+                                .rounded(crate::ui::paint::CORNER_SM)
+                                .transition_all()
+                                .duration(motion::INSTANT)
+                                .ease_out()
+                                .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
+                                .style_when(move || is_chosen, |s| s.bg(crate::ui::paint::SELECTION))
+                                .focus_visible(focus_ring)
+                                .selected(is_chosen)
+                                .accessibility_label(spoken)
+                                .on_press(move || {
+                                    on_choose(&opt_k, &val);
+                                    motion::glides();
+                                    expanded_footer.set(None);
+                                })
+                                .nav_focus_scoped(NavZone::Session, 5, 100, is_chosen, move || {
+                                    on_choose(&opt_k_remote, &val_remote);
+                                    motion::glides();
+                                    expanded_footer.set(None);
+                                    true
+                                })
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(label(name, Type::Step).font_weight(if is_chosen {
+                                            STRONG
+                                        } else {
+                                            FontWeight::NORMAL
+                                        }))
+                                        .child((!about.is_empty()).then(|| {
+                                            label(about, Type::Micro)
+                                                .number_of_lines(1)
+                                                .text_color(crate::ui::paint::MUTED_FG)
+                                        })),
+                                )
+                                .child(tick(15.0, move || is_chosen))
+                        })
+                        .collect();
+                    view()
+                        .px_1p5()
+                        .pb_1p5()
+                        .gap_0p5()
+                        .border_t(px(1.0))
+                        .border_color(crate::ui::paint::BORDER)
+                        .child(rows)
+                        .into_element()
+                })
             });
-
-            let providers =
-                when(move || !takers().is_empty(), move || provider_tabs(takers, shelf, query, model, on_take));
 
             view()
-                .style_with(move |s| s.w(px(card_width(compact(), several()))))
-                .overflow_hidden()
-                .rounded(|| tokens::corner(Corner::Large))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .shadow_lg()
-                .test_id("agent-picker")
-                .child(top_bar)
-                .child(providers)
-                .child(model_list)
-                .child(effort_section)
-                .child(footer)
-        };
+                .bg(|| theme().muted.opacity(0.28))
+                .border_t(px(1.0))
+                .border_color(crate::ui::paint::BORDER)
+                .child(bar)
+                .child(expanded_drawer)
+        });
 
-        motion::animate_popover(
-            popover()
-                .open(move || Some(listed.get()))
-                .on_open_change(move |event: &PopoverEvent| {
-                    if let PopoverEvent::OpenChange(open, _) = event {
-                        if *open {
-                            on_open();
-                        }
-                        listed.set(*open);
-                    }
-                })
-                .placement(Placement::Top)
-                .align(Align::Start)
-                .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
-                .trigger(chip.nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 200, false, move || {
-                    let next = !listed.get_untracked();
-                    if next {
+        let providers = when(move || !takers().is_empty(), move || provider_tabs(takers, shelf, query, model, on_take));
+
+        view()
+            .style_with(move |s| s.w(px(card_width(compact(), several()))))
+            .overflow_hidden()
+            .rounded(crate::ui::paint::CORNER_LG)
+            .border_1()
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
+            .shadow_lg()
+            .test_id("agent-picker")
+            .child(top_bar)
+            .child(providers)
+            .child(model_list)
+            .child(effort_section)
+            .child(footer)
+    };
+
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    if *open {
                         on_open();
                     }
-                    listed.set(next);
-                    true
-                }))
-                .child(dynamic(move || {
-                    focus_scope(
-                        NavZone::Session,
-                        move || listed.get(),
-                        true,
-                        Some(Rc::new(move || {
-                            if expanded_footer.get_untracked().is_some() {
-                                motion::glides();
-                                expanded_footer.set(None);
-                            } else {
-                                listed.set(false);
-                            }
-                            true
-                        })),
-                        move || untracked(content),
-                    )
-                })),
-            Placement::Top,
-            Align::Start,
-        )
-        .into_element()
-    }
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .offset(px(8.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(chip.nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 200, false, move || {
+                let next = !listed.get_untracked();
+                if next {
+                    on_open();
+                }
+                listed.set(next);
+                true
+            }))
+            .child(dynamic(move || {
+                focus_scope(
+                    NavZone::Session,
+                    move || listed.get(),
+                    true,
+                    Some(Rc::new(move || {
+                        if expanded_footer.get_untracked().is_some() {
+                            motion::glides();
+                            expanded_footer.set(None);
+                        } else {
+                            listed.set(false);
+                        }
+                        true
+                    })),
+                    move || untracked(content),
+                )
+            })),
+        Placement::Top,
+        Align::Start,
+    )
+    .into_element()
 }
 
 const PART: char = '\u{1f}';

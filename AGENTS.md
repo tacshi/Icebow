@@ -7,7 +7,7 @@ Several sessions often build this workspace on the same computer at once. The bi
 with ease, while two can push a busy 16 GB machine into swap. Go by what is free, not by a fixed rule.
 
 - Run only the tests and lints that cover what changed: one package (`cargo test -p icebowd`,
-  `cargo clippy -p icebowd`), one test target (`--test errands`), or a name filter
+  `cargo clippy -p icebowd`), one test target (`--test integration`), or a name filter
   (`cargo test -p icebowd claims`). Run workspace-wide commands (`cargo test --workspace`,
   `cargo clippy --workspace`, `make lint`, `make check`, `make test`, `make pr`) only when a change
   reaches across most of the code, or when asked.

@@ -11,8 +11,8 @@ use crate::{
     keybindings::{ActionGroup, ActionId, BadgeMode, Preset},
     plugins::DesktopPlugins,
     ui::{
-        Corner, Icon, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, corner,
-        group_of, icon, key_recorder, label, note, row_button, rule, segmented, setting, toggle,
+        Icon, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, group_of, icon,
+        key_recorder, label, note, row_button, rule, segmented, setting, toggle,
     },
 };
 
@@ -153,11 +153,11 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
         .gap_2()
         .h(px(36.0))
         .px_3()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Search, 14.0)))
         .child(
             input()
                 .value(move || filter.get())
@@ -232,7 +232,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
     let tip = view()
         .mb_4()
         .px_1()
-        .child(label(Tr("settings.shortcuts.tip"), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+        .child(label(Tr("settings.shortcuts.tip"), Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG));
 
     view()
         .test_id("settings-shortcuts")
@@ -278,7 +278,7 @@ fn action_row(
                     },
                 )),
         )
-        .child(label(action.description(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+        .child(label(action.description(), Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG));
 
     let record_btn = button(Variant::Default, Size::Xs, move || {
         if is_recording() { tr("common.cancel") } else { tr("settings.shortcuts.bind") }

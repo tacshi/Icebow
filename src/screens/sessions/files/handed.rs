@@ -1,6 +1,5 @@
 use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use icebow_proto::{HandedFile, Quote, SessionId};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -89,7 +88,7 @@ impl Surface for HandedSurface {
                 .items_center()
                 .gap_1p5()
                 .pl_1p5()
-                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(glyph, 13.0)))
+                .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(glyph, 13.0)))
                 .child(label(name, Type::Meta).font_weight(STRONG).flex_shrink_0())
                 .into_element(),
         )

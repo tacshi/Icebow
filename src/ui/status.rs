@@ -346,8 +346,8 @@ pub fn computer_glyph(reach: impl Fn() -> Reach + Copy + 'static, size: f32) -> 
     let light = (size * 0.3).round();
     let screen = view().transition_all().duration(motion::BASE).child(icon(Icon::Computer, size)).style_with(
         move |s| match reach() {
-            Reach::Here => s.text_color(|| theme().foreground),
-            Reach::Away => s.text_color(|| theme().muted_foreground).opacity(0.55),
+            Reach::Here => s.text_color(crate::ui::paint::FOREGROUND),
+            Reach::Away => s.text_color(crate::ui::paint::MUTED_FG).opacity(0.55),
         },
     );
     let lit = view()
@@ -356,7 +356,7 @@ pub fn computer_glyph(reach: impl Fn() -> Reach + Copy + 'static, size: f32) -> 
         .top(px(size * SCREEN_MIDDLE - light / 2.0))
         .size(px(light))
         .rounded_full()
-        .bg(|| tokens::ink(Ink::Live))
+        .bg(crate::ui::paint::LIVE)
         .transition_all()
         .duration(motion::BASE)
         .style_when(move || reach() == Reach::Away, |s| s.opacity(0.0));
@@ -393,7 +393,7 @@ pub fn away_mark(
                 .number_of_lines(1)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .text_color(|| theme().muted_foreground),
+                .text_color(crate::ui::paint::MUTED_FG),
         )
 }
 
@@ -422,12 +422,12 @@ pub fn offline_peers_strip(
         .px_2p5()
         .py_1p5()
         .rounded(|| tokens::corner(tokens::Corner::Medium))
-        .bg(|| theme().muted)
+        .bg(crate::ui::paint::MUTED)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().accent))
-        .active(|s| s.bg(|| theme().border))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(super::button::focus_ring)
         .test_id("offline-peers-strip")
         .accessibility_label(move || Some(tr_args("app.ui_status.what_open_computers_settings", &[("what", &says())])))
@@ -449,13 +449,13 @@ pub fn offline_peers_strip(
                         .number_of_lines(1)
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 ),
         )
         .child(
             view()
                 .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .opacity(0.65)
                 .child(icon(Icon::ChevronRight, 12.0)),
         )
@@ -624,7 +624,9 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
                     )
                 }))
         }
-        None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Agent, side * 0.6)),
+        None => {
+            tile.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Agent, side * 0.6))
+        }
     }
 }
 
@@ -664,10 +666,10 @@ fn corner(state: SessionState, ring: f32, surface: impl Fn() -> AdaptiveColor + 
             if !reduce_motion() {
                 let _ = turn.play(MotionPreset::Spin);
             }
-            view().bind_motion(&turn).size(px(spin)).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, spin))
+            view().bind_motion(&turn).size(px(spin)).text_color(crate::ui::paint::LIVE).child(icon(Icon::Arc, spin))
         }
-        SessionState::Waiting => view().size(px(ring * 2.0 / 3.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)),
-        SessionState::Stopped => view().size(px(ring / 2.0)).rounded(px(ring / 8.0)).bg(|| theme().muted_foreground),
+        SessionState::Waiting => view().size(px(ring * 2.0 / 3.0)).rounded_full().bg(crate::ui::paint::ATTENTION),
+        SessionState::Stopped => view().size(px(ring / 2.0)).rounded(px(ring / 8.0)).bg(crate::ui::paint::MUTED_FG),
         SessionState::Done => return None,
     };
     Some(

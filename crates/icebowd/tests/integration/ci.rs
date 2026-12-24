@@ -1,9 +1,9 @@
-mod common;
+use crate::common;
 
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, MutexGuard, mpsc::Receiver},
+    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -81,34 +81,18 @@ fn offers(session: &SessionSummary) -> bool {
     session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Offered)
 }
 
-static CI_ENV: Mutex<()> = Mutex::new(());
-
-struct CiEnvGuard(#[allow(dead_code)] MutexGuard<'static, ()>);
-
-impl Drop for CiEnvGuard {
-    fn drop(&mut self) {
-        unsafe {
-            std::env::remove_var("ICEBOW_FAKE_CI");
-        }
-    }
-}
-
-fn ci_env(fake_ci: Option<&str>) -> CiEnvGuard {
-    let lock = CI_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe {
-        std::env::set_var("ICEBOW_GH", fake_gh());
-        match fake_ci {
-            Some(val) => std::env::set_var("ICEBOW_FAKE_CI", val),
-            None => std::env::remove_var("ICEBOW_FAKE_CI"),
-        }
-    }
-    CiEnvGuard(lock)
+fn configure_ci_host(home: &Path, fake_ci: Option<&str>) {
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    overrides.gh = Some(fake_gh().into());
+    overrides.fake_ci = fake_ci.map(str::to_owned);
+    icebowd::set_host_overrides(home, overrides);
 }
 
 #[test]
 fn a_push_offers_to_watch_its_ci_and_once_agreed_a_failure_offers_to_fix_it_and_tells_the_agent_once() {
-    let _env = ci_env(Some("failure"));
     let (home, folder) = pushed_repository("ci");
+    configure_ci_host(&home, Some("failure"));
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
     connected(&updates);
@@ -157,8 +141,8 @@ fn a_push_offers_to_watch_its_ci_and_once_agreed_a_failure_offers_to_fix_it_and_
 
 #[test]
 fn saying_something_new_to_the_session_takes_back_the_offer_to_watch_its_ci() {
-    let _env = ci_env(None);
     let (home, folder) = pushed_repository("ci-passed-over");
+    configure_ci_host(&home, None);
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
     connected(&updates);
@@ -175,8 +159,8 @@ fn saying_something_new_to_the_session_takes_back_the_offer_to_watch_its_ci() {
 #[test]
 fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_are_followed_until_its_merge_settles_it()
 {
-    let _env = ci_env(None);
     let (home, folder) = pushed_repository("ci-pr");
+    configure_ci_host(&home, None);
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
     connected(&updates);
@@ -231,8 +215,8 @@ fn a_branch_pushed_with_no_pull_request_offers_one_and_once_opened_its_checks_ar
 
 #[test]
 fn revision_bound_files_thread_pages_and_job_logs_reach_the_client() {
-    let _env = ci_env(None);
     let (home, folder) = pushed_repository("gh-pages");
+    configure_ci_host(&home, None);
     git(&folder, &["remote", "set-url", "origin", "https://github.com/ada/storefront.git"]);
     let head = Command::new("git").arg("-C").arg(&folder).args(["rev-parse", "HEAD"]).output().unwrap();
     let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
@@ -293,8 +277,8 @@ fn revision_bound_files_thread_pages_and_job_logs_reach_the_client() {
 
 #[test]
 fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() {
-    let _env = ci_env(None);
     let home = home("gh-e2e");
+    configure_ci_host(&home, None);
     let folder = home.join("storefront");
     std::fs::create_dir_all(&folder).unwrap();
     git(&folder, &["init", "--quiet"]);
@@ -469,8 +453,8 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
 
 #[test]
 fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_deletes_its_branch() {
-    let _env = ci_env(None);
     let home = home("gh-inplace-tidy");
+    configure_ci_host(&home, None);
     let folder = home.join("storefront");
     std::fs::create_dir_all(&folder).unwrap();
     git(&folder, &["init", "--quiet"]);

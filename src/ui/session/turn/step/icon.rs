@@ -509,7 +509,7 @@ pub(in crate::ui::session) fn compacting_glyph(size: f32) -> AnyElement {
             .size(px(slot))
             .items_center()
             .justify_center()
-            .text_color(|| tokens::ink(Ink::Live))
+            .text_color(crate::ui::paint::LIVE)
             .child(icon(Icon::Shrink, size))
             .into_element();
     }
@@ -523,7 +523,7 @@ pub(in crate::ui::session) fn compacting_glyph(size: f32) -> AnyElement {
         .size(px(slot))
         .items_center()
         .justify_center()
-        .text_color(|| tokens::ink(Ink::Live))
+        .text_color(crate::ui::paint::LIVE)
         .child(
             view()
                 .absolute()
@@ -570,7 +570,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .top(px(2.5))
                         .size(px(7.5))
                         .rounded_full()
-                        .bg(|| tokens::ink(Ink::Live))
+                        .bg(crate::ui::paint::LIVE)
                         .bind_motion(&glow),
                 )
                 .child(
@@ -578,7 +578,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .size(px(STEP_ICON_SLOT))
                         .items_center()
                         .justify_center()
-                        .text_color(|| tokens::ink(Ink::Live))
+                        .text_color(crate::ui::paint::LIVE)
                         .bind_motion(&bulb)
                         .child(icon(Icon::Lightbulb, STEP_ICON_SIZE)),
                 )
@@ -597,7 +597,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .bind_motion(&scan)
                 .child(icon(Icon::Search, STEP_ICON_SIZE))
                 .into_element()
@@ -610,7 +610,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(svg_layer(EYE_OUTLINE_SVG, STEP_ICON_SIZE))
                 .child(
                     view()
@@ -630,7 +630,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .bind_motion(&stroke)
                 .child(icon(Icon::Edit, STEP_ICON_SIZE))
                 .into_element()
@@ -645,13 +645,13 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .child(view().absolute().size(px(13.0)).rounded_full().bg(|| tokens::ink(Ink::Live)).bind_motion(&halo))
+                .child(view().absolute().size(px(13.0)).rounded_full().bg(crate::ui::paint::LIVE).bind_motion(&halo))
                 .child(
                     view()
                         .size(px(STEP_ICON_SLOT))
                         .items_center()
                         .justify_center()
-                        .text_color(|| tokens::ink(Ink::Live))
+                        .text_color(crate::ui::paint::LIVE)
                         .bind_motion(&globe)
                         .child(icon(Icon::Globe, STEP_ICON_SIZE)),
                 )
@@ -667,13 +667,13 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .child(view().absolute().size(px(12.0)).rounded_full().bg(|| tokens::ink(Ink::Live)).bind_motion(&halo))
+                .child(view().absolute().size(px(12.0)).rounded_full().bg(crate::ui::paint::LIVE).bind_motion(&halo))
                 .child(
                     view()
                         .size(px(STEP_ICON_SLOT))
                         .items_center()
                         .justify_center()
-                        .text_color(|| tokens::ink(Ink::Live))
+                        .text_color(crate::ui::paint::LIVE)
                         .bind_motion(&plug)
                         .child(icon(Icon::Plug, STEP_ICON_SIZE)),
                 )
@@ -699,7 +699,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(
                     view()
                         .absolute()
@@ -707,7 +707,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .top(px(node_y))
                         .size(px(halo_d))
                         .rounded_full()
-                        .bg(|| tokens::ink(Ink::Live))
+                        .bg(crate::ui::paint::LIVE)
                         .bind_motion(&left_halo),
                 )
                 .child(
@@ -717,7 +717,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .top(px(node_y))
                         .size(px(halo_d))
                         .rounded_full()
-                        .bg(|| tokens::ink(Ink::Live))
+                        .bg(crate::ui::paint::LIVE)
                         .bind_motion(&right_halo),
                 )
                 .child(svg_layer(FORK_TRUNK_SVG, STEP_ICON_SIZE))
@@ -752,7 +752,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(svg_layer(PLAN_FRAME_SVG, STEP_ICON_SIZE))
                 .child(
                     view()
@@ -785,7 +785,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(
                     view()
                         .size(px(STEP_ICON_SLOT))
@@ -828,7 +828,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(icon(Icon::Computer, STEP_ICON_SIZE))
                 .child(
                     view()
@@ -837,7 +837,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .top(px(cy - halo_d / 2.0))
                         .size(px(halo_d))
                         .rounded_full()
-                        .bg(|| tokens::ink(Ink::Live))
+                        .bg(crate::ui::paint::LIVE)
                         .bind_motion(&halo),
                 )
                 .child(
@@ -847,7 +847,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .top(px(cy - dot_d / 2.0))
                         .size(px(dot_d))
                         .rounded_full()
-                        .bg(|| tokens::ink(Ink::Live))
+                        .bg(crate::ui::paint::LIVE)
                         .bind_motion(&dot),
                 )
                 .into_element()
@@ -863,7 +863,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(
                     view()
                         .absolute()
@@ -899,7 +899,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(
                     view()
                         .absolute()
@@ -907,7 +907,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .top(px(ny))
                         .size(px(ring_d))
                         .rounded_full()
-                        .bg(|| tokens::ink(Ink::Live))
+                        .bg(crate::ui::paint::LIVE)
                         .bind_motion(&ring),
                 )
                 .child(svg_layer(PR_STEM_SVG, STEP_ICON_SIZE))
@@ -936,7 +936,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(icon(Icon::Canvas, STEP_ICON_SIZE))
                 .child(
                     view()
@@ -946,7 +946,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                         .w(px(bar_w))
                         .h(px(bar_h))
                         .rounded_full()
-                        .bg(|| tokens::ink(Ink::Live))
+                        .bg(crate::ui::paint::LIVE)
                         .bind_motion(&inner),
                 )
                 .into_element()
@@ -962,7 +962,7 @@ pub(in crate::ui::session) fn running_glyph(kind: StepGlyphKind) -> AnyElement {
                 .size(px(STEP_ICON_SLOT))
                 .items_center()
                 .justify_center()
-                .text_color(|| tokens::ink(Ink::Live))
+                .text_color(crate::ui::paint::LIVE)
                 .child(
                     view()
                         .absolute()

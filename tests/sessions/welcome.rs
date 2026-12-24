@@ -1,7 +1,5 @@
 use super::*;
 
-static HISTORY_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn write_claude_session(
     apps: &std::path::Path,
     slug: &str,
@@ -37,10 +35,9 @@ fn write_claude_session(
 
 #[test]
 fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> {
-    let _guard = HISTORY_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let bench = Bench::new("welcome-steps");
+    let mut bench = Bench::new("welcome-steps");
     std::fs::write(bench.home.join("prefs"), "").unwrap();
-    let apps = std::env::temp_dir().join(format!("mf-welcome-apps-{}", std::process::id()));
+    let apps = bench.home.with_extension("apps");
     let _ = std::fs::remove_dir_all(&apps);
     let project = apps.join("code").join("tide-tables");
     std::fs::create_dir_all(&project).unwrap();
@@ -52,7 +49,7 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
         "Fix the flaky tide test",
         "Why does the tide test flake?",
     );
-    let _history_env = Told::that(&[("ICEBOW_AGENT_HISTORY", apps.as_os_str())]);
+    bench.use_agent_history(&apps);
     let _host = bench.host(5);
     let mut app = bench.mac(1100.0);
     app.wait_for("Your agents")?;
@@ -71,9 +68,8 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
 
 #[test]
 fn settings_import_brings_in_sessions_inline_without_adding_hidden_repos() -> Result<(), String> {
-    let _guard = HISTORY_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let bench = Bench::new("settings-import");
-    let apps = std::env::temp_dir().join(format!("mf-settings-import-apps-{}", std::process::id()));
+    let mut bench = Bench::new("settings-import");
+    let apps = bench.home.with_extension("apps");
     let _ = std::fs::remove_dir_all(&apps);
     let project = apps.join("code").join("tide-tables");
     let hidden = apps.join(".codex").join("worktrees").join("w1").join("scratch");
@@ -81,7 +77,7 @@ fn settings_import_brings_in_sessions_inline_without_adding_hidden_repos() -> Re
     std::fs::create_dir_all(&hidden).unwrap();
     write_claude_session(&apps, "-tide", "t1", &project, "Fix the flaky tide test", "Why does the tide test flake?");
     write_claude_session(&apps, "-scratch", "t2", &hidden, "Inspect worktree", "Check generated worktree");
-    let _history_env = Told::that(&[("ICEBOW_AGENT_HISTORY", apps.as_os_str())]);
+    bench.use_agent_history(&apps);
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;

@@ -14,7 +14,7 @@ use crate::{
         motion,
         status::muted_ring,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -142,9 +142,9 @@ fn card(thing: ReadSignal<Along>) -> View {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().card)
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::CARD)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(dynamic(move || {
             let (uploading, glyph) = well_state.get();
             if uploading {
@@ -173,7 +173,7 @@ fn card(thing: ReadSignal<Along>) -> View {
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-                    .child(label(under, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground))
+                    .child(label(under, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
                     .into_element()
             })
         }
@@ -185,8 +185,8 @@ fn card(thing: ReadSignal<Along>) -> View {
         .items_center()
         .gap_2p5()
         .pl_3()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::MUTED)
         .child(well)
         .child(meta)
 }
@@ -194,11 +194,11 @@ fn card(thing: ReadSignal<Along>) -> View {
 fn thumbnail(src: SharedString, failed: Signal<bool>) -> View {
     view()
         .size(px(side()))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .overflow_hidden()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::MUTED)
         .child(
             image(src)
                 .size_full()
@@ -230,7 +230,7 @@ pub fn along_row(
                 let looked = looked.clone();
                 let looked_nav = looked.clone();
                 nsh_base::button()
-                    .rounded(|| tokens::corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .focus_visible(focus_ring)
                     .accessibility_label(move || Some(tr_args("app.line_along.look_at_name", &[("name", &name())])))
                     .on_press(move || on_look(&looked))
@@ -402,11 +402,11 @@ pub fn add_menu(
             .gap_2p5()
             .px_2()
             .h(px(tokens::control()))
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .focus_visible(focus_ring)
             .accessibility_label(way.says())
             .on_press(pick)
@@ -414,9 +414,9 @@ pub fn add_menu(
                 pick_nav();
                 true
             })
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(way.glyph(), 16.0)))
+            .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(way.glyph(), 16.0)))
             .child(label(way.name(), Type::Step).flex_1().number_of_lines(1))
-            .child(way.keys().map(|keys| label(keys, Type::Micro).text_color(|| theme().muted_foreground)))
+            .child(way.keys().map(|keys| label(keys, Type::Micro).text_color(crate::ui::paint::MUTED_FG)))
     };
     let list = move || {
         focus_scope(
@@ -432,10 +432,10 @@ pub fn add_menu(
                     .w(px(tokens::floating(232.0)))
                     .p_1p5()
                     .gap_0p5()
-                    .rounded(|| tokens::corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .child(each(move || ways.get(), |way: &Adding| way.id(), way))
             },
@@ -535,12 +535,12 @@ where
             .gap_2()
             .px_2()
             .py_1p5()
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
-            .style_when(move || at.get() == chosen(), |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .style_when(move || at.get() == chosen(), |s| s.bg(crate::ui::paint::SELECTION))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
                 Some(SharedString::from(format!("{} {}", does(), offer.with(|offer| offer.title.clone()))))
@@ -553,7 +553,7 @@ where
             .child(
                 view()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon(offer.with_untracked(|offer| offer.glyph), 14.0)),
             )
             .child(
@@ -570,7 +570,7 @@ where
                         .number_of_lines(1)
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                 },
             ))
     };
@@ -601,9 +601,9 @@ where
                 .label(does)
                 .child(view().gap_0p5().child(each(offers, |offer: &Offer| offer.key.clone(), row)));
             if super::afloat() {
-                super::afloat_surface(view().p_1().rounded(|| tokens::corner(Corner::Large)).child(list))
+                super::afloat_surface(view().p_1().rounded(crate::ui::paint::CORNER_LG).child(list))
             } else {
-                view().pb_1p5().border_b_1().border_color(|| theme().border).child(list)
+                view().pb_1p5().border_b_1().border_color(crate::ui::paint::BORDER).child(list)
             }
         },
     )

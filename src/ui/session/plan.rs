@@ -2,7 +2,6 @@
 
 use std::rc::Rc;
 
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -13,7 +12,6 @@ use crate::{
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner},
     },
 };
 
@@ -67,13 +65,13 @@ pub fn plan_tile_bound(
         .flex_row()
         .items_center()
         .gap_2()
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Plan, 16.0)))
+        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Plan, 16.0)))
         .child(label(name, Type::Body).font_weight(STRONG).number_of_lines(2).flex_1().min_w(px(0.0)));
     let read = view()
         .flex_row()
         .items_center()
         .gap_1()
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .child(label(Tr("sessions.plan.read_whole"), Type::Step).font_weight(STRONG))
         .child(icon(Icon::ChevronRight, 14.0))
         .child(action_badge(ActionId::CardInspect, false, active));
@@ -83,14 +81,14 @@ pub fn plan_tile_bound(
         .items_stretch()
         .p_3()
         .gap_2()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(tr_args("sessions.plan.read_whole_a11y", &[("name", &name())])))
         .test_id("plan-tile")
@@ -102,7 +100,7 @@ pub fn plan_tile_bound(
         .child(named)
         .child(when(
             move || !opening().is_empty(),
-            move || label(opening, Type::Step).number_of_lines(3).text_pretty().text_color(|| theme().muted_foreground),
+            move || label(opening, Type::Step).number_of_lines(3).text_pretty().text_color(crate::ui::paint::MUTED_FG),
         ))
         .child(read);
     bindable(ActionId::CardInspect, tile)

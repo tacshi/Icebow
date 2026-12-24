@@ -303,7 +303,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
                 .pointer_events(PointerEvents::None)
                 .child(
                     label(Tr("app.terminal_status.starting_a_shell"), Type::Meta)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .into_element()
         }),
@@ -311,7 +311,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
             view()
                 .absolute()
                 .inset(px(0.0))
-                .bg(|| theme().background)
+                .bg(crate::ui::paint::BACKGROUND)
                 .pointer_events(PointerEvents::None)
                 .test_id("terminal-connecting-state")
                 .child(waiting(tr_args_string(
@@ -337,7 +337,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
             view()
                 .absolute()
                 .inset(px(0.0))
-                .bg(|| theme().background)
+                .bg(crate::ui::paint::BACKGROUND)
                 .test_id("terminal-offline-state")
                 .child(notice(title, detail, reconnect))
                 .into_element()
@@ -363,7 +363,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
             view()
                 .absolute()
                 .inset(px(0.0))
-                .bg(|| theme().background)
+                .bg(crate::ui::paint::BACKGROUND)
                 .test_id("terminal-offline-state")
                 .child(notice(title, detail, start_host))
                 .into_element()
@@ -372,7 +372,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
             view()
                 .absolute()
                 .inset(px(0.0))
-                .bg(|| theme().background)
+                .bg(crate::ui::paint::BACKGROUND)
                 .test_id("terminal-offline-state")
                 .child(notice(
                     tr("app.terminal_status.computer_is_not_paired"),
@@ -398,7 +398,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
             view()
                 .absolute()
                 .inset(px(0.0))
-                .bg(|| theme().background)
+                .bg(crate::ui::paint::BACKGROUND)
                 .test_id("terminal-error-state")
                 .child(notice(tr("app.terminal_status.shell_could_not_start"), detail, retry))
                 .into_element()
@@ -489,13 +489,13 @@ pub(super) fn shell_status_strip(
                 .min_h(px(30.0))
                 .px_2p5()
                 .py_1()
-                .bg(|| theme().card)
+                .bg(crate::ui::paint::CARD)
                 .border_b(px(1.0))
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
                 .test_id(if is_local { "terminal-local-fallback-bar" } else { "terminal-disconnected-bar" })
                 .child(
                     label(status_text, Type::Micro)
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1),

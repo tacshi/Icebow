@@ -2,7 +2,6 @@ use crate::i18n::{l, tr, tr_args};
 use std::rc::Rc;
 
 use icebow_proto::{Base, Branching, Quote, SessionId};
-use nsh_base::theme;
 use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
@@ -420,7 +419,7 @@ fn top(
     let cmd = (!is_desktop()).then(|| palette::button(ways.palette));
     let workspace = files::buttons(desk, field);
     let team_btn = team::toolbar_button(desk);
-    let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(|| theme().border);
+    let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::ui::paint::BORDER);
     let in_session = move || host().open_session().is_some();
     let has_after = cmd.is_some() || gear.is_some();
     let trail = view()
@@ -1206,7 +1205,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                     let nav = desk.keybindings().nav();
                     nav.mode() == NavMode::Navigate && nav.zone() == NavZone::Sidebar
                 },
-                |s| s.border_r(px(2.0)).border_color(|| ink(Ink::Live)),
+                |s| s.border_r(px(2.0)).border_color(crate::ui::paint::LIVE),
             )
             .child(side_list(head, groups, folds, foot));
         let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
@@ -1337,7 +1336,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             }
         });
     }
-    let whole = view().relative().flex_1().bg(|| theme().background).test_id("screen");
+    let whole = view().relative().flex_1().bg(crate::ui::paint::BACKGROUND).test_id("screen");
     let whole = match is_desktop() {
         true => whole.on_mouse_up(move |up: &MouseEvent| match up.button {
             Some(MouseButton::Back) => ways.go(Go::Back),
@@ -1400,7 +1399,7 @@ fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
                 .rounded_full()
                 .border_1()
                 .border_color(|| ink(Ink::Attention).opacity(0.4))
-                .bg(|| ink(Ink::AttentionWash))
+                .bg(crate::ui::paint::ATTENTION_WASH)
                 .hover(|s| s.bg(|| ink(Ink::Attention).opacity(0.2)))
                 .test_id("rex-blocked-pill")
                 .accessibility_label(move || Some(caption()))
@@ -1413,12 +1412,12 @@ fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
                     true
                 })
                 .child(hint_on(tip, Placement::Bottom))
-                .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention)))
+                .child(view().size(px(6.0)).rounded_full().bg(crate::ui::paint::ATTENTION))
                 .child(
                     label(caption, Type::Micro)
                         .tabular_nums()
                         .font_weight(STRONG)
-                        .text_color(|| ink(Ink::AttentionText)),
+                        .text_color(crate::ui::paint::ATTENTION_TEXT),
                 );
             bindable(ActionId::NavRex, pill)
         },

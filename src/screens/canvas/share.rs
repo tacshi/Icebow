@@ -357,9 +357,9 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                         .px_3()
                         .py_2p5()
                         .gap_2()
-                        .bg(|| theme().card)
+                        .bg(crate::ui::paint::CARD)
                         .border_b_1()
-                        .border_color(|| theme().border)
+                        .border_color(crate::ui::paint::BORDER)
                         .child(
                             view()
                                 .flex_row()
@@ -380,7 +380,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 Tr("app.canvas_share.publishes_a_standalone_snapshot_public_t"),
                                                 Type::Meta,
                                             )
-                                            .text_color(|| theme().muted_foreground),
+                                            .text_color(crate::ui::paint::MUTED_FG),
                                         ),
                                 )
                                 .child(
@@ -398,7 +398,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                             move || is_plugin_canvas,
                             || {
                                 label(Tr("app.canvas_share.plugin_canvas_live_host_actions_are_disa"), Type::Micro)
-                                    .text_color(|| theme().muted_foreground)
+                                    .text_color(crate::ui::paint::MUTED_FG)
                             },
                         ))
                         .child(dynamic(move || {
@@ -433,7 +433,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                             )
                                             .child(
                                                 label(Tr("app.canvas_share.loading_cloudflare_accounts"), Type::Micro)
-                                                    .text_color(|| theme().muted_foreground),
+                                                    .text_color(crate::ui::paint::MUTED_FG),
                                             )
                                             .into_element(),
                                         AccountsState::Failed(why) => {
@@ -454,11 +454,11 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                             view()
                                                 .gap_1p5()
                                                 .p_2()
-                                                .rounded(|| corner(Corner::Small))
+                                                .rounded(crate::ui::paint::CORNER_SM)
                                                 .border_1()
                                                 .border_color(|| theme().destructive.opacity(0.35))
                                                 .bg(|| theme().destructive.opacity(0.06))
-                                                .child(label(why, Type::Meta).text_color(|| theme().destructive))
+                                                .child(label(why, Type::Meta).text_color(crate::ui::paint::DESTRUCTIVE))
                                                 .child(
                                                     view()
                                                         .flex_row()
@@ -496,7 +496,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 .gap_1p5()
                                                 .child(
                                                     label(Tr("app.canvas_share.no_cloudflare_accounts"), Type::Meta)
-                                                        .text_color(|| theme().muted_foreground),
+                                                        .text_color(crate::ui::paint::MUTED_FG),
                                                 )
                                                 .child(connect_btn)
                                                 .into_element()
@@ -551,7 +551,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                                 Type::Micro,
                                                             )
                                                             .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(|| theme().muted_foreground),
+                                                            .text_color(crate::ui::paint::MUTED_FG),
                                                         )
                                                         .child(picker),
                                                 );
@@ -595,7 +595,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 )
                                                 .child(
                                                     label(note_text, Type::Micro)
-                                                        .text_color(|| theme().muted_foreground),
+                                                        .text_color(crate::ui::paint::MUTED_FG),
                                                 )
                                                 .into_element()
                                         }
@@ -621,7 +621,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                     Tr("app.canvas_share.uses_connected_cloudflare_account"),
                                                     Type::Micro,
                                                 )
-                                                .text_color(|| theme().muted_foreground),
+                                                .text_color(crate::ui::paint::MUTED_FG),
                                             )
                                             .into_element(),
                                     }
@@ -661,7 +661,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                         )
                                         .child(
                                             label(Tr("app.canvas_share.connect_cloudflare_hint"), Type::Micro)
-                                                .text_color(|| theme().muted_foreground),
+                                                .text_color(crate::ui::paint::MUTED_FG),
                                         )
                                         .into_element()
                                 }
@@ -683,7 +683,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                             Tr("app.canvas_share.uploading_standalone_snapshot_first_publ"),
                                             Type::Micro,
                                         )
-                                        .text_color(|| theme().muted_foreground),
+                                        .text_color(crate::ui::paint::MUTED_FG),
                                     )
                                     .into_element(),
                                 ShareState::Published(shared) => {
@@ -703,14 +703,14 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                     view()
                                         .gap_1p5()
                                         .p_2()
-                                        .rounded(|| corner(Corner::Small))
+                                        .rounded(crate::ui::paint::CORNER_SM)
                                         .border_1()
-                                        .border_color(|| theme().border)
+                                        .border_color(crate::ui::paint::BORDER)
                                         .bg(|| theme().muted.opacity(0.45))
                                         .child(
                                             mono(live_url, Type::Micro)
                                                 .number_of_lines(1)
-                                                .text_color(|| theme().foreground),
+                                                .text_color(crate::ui::paint::FOREGROUND),
                                         )
                                         .child(
                                             view()
@@ -781,7 +781,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                     }),
                                                 ),
                                         )
-                                        .child(label(meta, Type::Micro).text_color(|| theme().muted_foreground))
+                                        .child(label(meta, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
                                         .into_element()
                                 }
                                 ShareState::Failed(why) => {
@@ -797,11 +797,11 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                     view()
                                         .gap_1p5()
                                         .p_2()
-                                        .rounded(|| corner(Corner::Small))
+                                        .rounded(crate::ui::paint::CORNER_SM)
                                         .border_1()
                                         .border_color(|| theme().destructive.opacity(0.35))
                                         .bg(|| theme().destructive.opacity(0.06))
-                                        .child(label(why, Type::Meta).text_color(|| theme().destructive))
+                                        .child(label(why, Type::Meta).text_color(crate::ui::paint::DESTRUCTIVE))
                                         .child(
                                             view()
                                                 .flex_row()
@@ -822,7 +822,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                 }
                             }
                         }))
-                        .child(view().h(px(1.0)).w_full().bg(|| theme().border))
+                        .child(view().h(px(1.0)).w_full().bg(crate::ui::paint::BORDER))
                         .child(
                             view()
                                 .gap_1p5()
@@ -871,7 +871,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                 )
                                 .child(
                                     label(tr("app.canvas_share.no_cli_needed"), Type::Micro)
-                                        .text_color(|| theme().muted_foreground),
+                                        .text_color(crate::ui::paint::MUTED_FG),
                                 )
                                 .child(dynamic(move || {
                                     exported.try_get().flatten().map(|snap| {
@@ -892,7 +892,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 .flex_1()
                                                 .min_w(px(0.0))
                                                 .number_of_lines(1)
-                                                .text_color(|| theme().muted_foreground),
+                                                .text_color(crate::ui::paint::MUTED_FG),
                                             )
                                             .child(when(is_desktop, move || {
                                                 let reveal_target = reveal_target.clone();

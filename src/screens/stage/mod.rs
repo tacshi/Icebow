@@ -25,9 +25,9 @@ use crate::{
         should_close_session_surface, should_park_side,
     },
     ui::{
-        BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across_width,
-        arriving, compact, corner, icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small,
-        stage_moves, swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
+        BASE, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across_width, arriving,
+        compact, icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small, stage_moves,
+        swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
     },
 };
 
@@ -769,8 +769,8 @@ fn switcher_bar(
                             .flex_shrink_0()
                             .px_1p5()
                             .rounded_full()
-                            .bg(|| theme().muted)
-                            .text_color(|| theme().muted_foreground)
+                            .bg(crate::ui::paint::MUTED)
+                            .text_color(crate::ui::paint::MUTED_FG)
                             .child(label(count, Type::Micro).tabular_nums().font_weight(STRONG))
                     },
                 );
@@ -784,15 +784,15 @@ fn switcher_bar(
                     .gap(px(if desktop { 4.0 } else { 6.0 }))
                     .pl(px(if desktop { 8.0 } else { 10.0 }))
                     .pr(px(if desktop { 4.0 } else { 6.0 }))
-                    .rounded(|| corner(Corner::Small))
+                    .rounded(crate::ui::paint::CORNER_SM)
                     .hit_slop(EdgeInsets { top: px(tab_v_slop), right: px(0.0), bottom: px(tab_v_slop), left: px(0.0) })
                     .transition_colors()
                     .duration(INSTANT)
                     .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
                     .role(AccessibilityRole::Tab)
                     .selected(move || selected.get())
-                    .active(|s| s.bg(|| theme().border))
-                    .hover(|s| s.text_color(|| theme().foreground))
+                    .active(|s| s.bg(crate::ui::paint::BORDER))
+                    .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
                     .accessibility_label(move || Some(title.get()))
                     .test_id(&tab_test_id)
                     .on_press(move || stage.focus_surface(switch_to.clone()))
@@ -823,10 +823,10 @@ fn switcher_bar(
                 .flex_shrink_0()
                 .items_center()
                 .h(px(pill_h))
-                .rounded(|| corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .transition_colors()
                 .duration(INSTANT)
-                .style_when(move || selected.get(), |s| s.bg(|| ink(Ink::Selection)))
+                .style_when(move || selected.get(), |s| s.bg(crate::ui::paint::SELECTION))
                 .on_aux_click(move |event: &AuxClickEvent| {
                     if event.button == AuxClickButton::Middle {
                         stage.close_surface(&close_id_aux);
@@ -1075,7 +1075,7 @@ fn surface_pane(
                                     .child(
                                         view()
                                             .flex_shrink_0()
-                                            .text_color(|| theme().muted_foreground)
+                                            .text_color(crate::ui::paint::MUTED_FG)
                                             .child(icon_of(move || spec_icon, 13.0)),
                                     )
                                     .child(
@@ -1467,16 +1467,16 @@ fn docked_with(
         .bottom(px(0.0))
         .left(px(0.0))
         .min_h(px(0.0))
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .overflow_hidden()
         .pt(tablet_top)
         .style_when(full, |s| s.right(px(0.0)))
-        .style_when(move || !full(), |s| s.border_l(px(1.0)).border_color(|| theme().border))
+        .style_when(move || !full(), |s| s.border_l(px(1.0)).border_color(crate::ui::paint::BORDER))
         .style_when(
             move || !full() && stage_remote_focused(),
-            |s| s.border_l(px(2.0)).border_color(|| ink(Ink::Attention)),
+            |s| s.border_l(px(2.0)).border_color(crate::ui::paint::ATTENTION),
         )
-        .style_when(move || !full() && stage_remote_nav(), |s| s.border_l(px(2.0)).border_color(|| ink(Ink::Live)))
+        .style_when(move || !full() && stage_remote_nav(), |s| s.border_l(px(2.0)).border_color(crate::ui::paint::LIVE))
         .style_when(move || !visible.get(), |s| s.pointer_events(PointerEvents::None))
         .w(move || if full() { auto() } else { Length::from(px(width())) })
         .test_id("stage")
@@ -1657,7 +1657,7 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
                             let _ = drag_y.spring(0.0, swipe_spring(event.velocity_y));
                         }
                     })
-                    .child(view().w(px(36.0)).h(px(4.0)).rounded_full().bg(|| theme().border))
+                    .child(view().w(px(36.0)).h(px(4.0)).rounded_full().bg(crate::ui::paint::BORDER))
             },
         )
     });
@@ -1683,10 +1683,10 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         .min_h(px(0.0))
         .relative()
         .style_when(owns_sheet_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
-        .style_when(move || !owns_sheet_chrome(), |s| s.bg(|| theme().background).overflow_hidden())
+        .style_when(move || !owns_sheet_chrome(), |s| s.bg(crate::ui::paint::BACKGROUND).overflow_hidden())
         .style_when(
             move || !owns_sheet_chrome() && !fills_over_line(),
-            |s| s.border_b(px(1.0)).border_color(|| theme().border).shadow_md(),
+            |s| s.border_b(px(1.0)).border_color(crate::ui::paint::BORDER).shadow_md(),
         )
         .bind_translate_x(&right)
         .bind_translate_y(&down)

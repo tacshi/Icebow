@@ -2,7 +2,7 @@ use crate::i18n::l;
 use crate::i18n::tr;
 use std::rc::Rc;
 
-use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_base::{MenuButtonItem, PopoverEvent, popover};
 use nsh_core::prelude::*;
 
 use super::menu::{card, heading, row, tick, words};
@@ -117,7 +117,7 @@ where
                     .child(
                         view()
                             .flex_shrink_0()
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                             .child(icon(Icon::ChevronRight, 14.0)),
                     )
             };
@@ -135,8 +135,8 @@ where
                     within.set(false);
                     true
                 })
-                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Back, 14.0)))
-                .child(label(l(CARRY_ON), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground));
+                .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Back, 14.0)))
+                .child(label(l(CARRY_ON), Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG));
             let all = scroll()
                 .max_h(px(CARRIED_MOST))
                 .label(tr(CARRY_ON))

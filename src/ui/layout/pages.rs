@@ -129,7 +129,7 @@ impl PageBar {
             .title(title)
             .header_title_align(title_align)
             .header_style_with(move |s| {
-                s.bg(ground).text_color(|| theme().foreground).tint_color(|| theme().foreground)
+                s.bg(ground).text_color(crate::ui::paint::FOREGROUND).tint_color(|| theme().foreground)
             })
             .header_shadow_visible(false);
         let page = match animation {
@@ -256,7 +256,7 @@ where
                         let status = is_settled.then(|| {
                             view()
                                 .flex_shrink_0()
-                                .child(label(Tr("common.offline"), Type::Meta).text_color(|| theme().muted_foreground))
+                                .child(label(Tr("common.offline"), Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                         });
                         let row = view()
                             .flex_row()
@@ -267,7 +267,7 @@ where
                             .py_2()
                             .style_when(
                                 move || idx + 1 < count,
-                                |s| s.border_b(px(1.0)).border_color(|| theme().border),
+                                |s| s.border_b(px(1.0)).border_color(crate::ui::paint::BORDER),
                             )
                             .child(
                                 view()
@@ -283,7 +283,7 @@ where
                                             .number_of_lines(1)
                                             .flex_shrink(1.0)
                                             .min_w(px(0.0))
-                                            .text_color(|| theme().foreground),
+                                            .text_color(crate::ui::paint::FOREGROUND),
                                     ),
                             )
                             .child(status);
@@ -296,10 +296,10 @@ where
                 .mt_2()
                 .w_full()
                 .max_w(px(280.0))
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .overflow_hidden()
                 .child(rows)
         },
@@ -311,7 +311,7 @@ where
             .items_center()
             .gap_3()
             .bind_motion(&arrives)
-            .child(label(settled_note, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
+            .child(label(settled_note, Type::Meta).text_center().text_pretty().text_color(crate::ui::paint::MUTED_FG))
             .child(action())
     });
     let body = view()
@@ -323,7 +323,10 @@ where
         .test_id("connecting-notice")
         .child(status::muted_ring(22.0))
         .child(
-            label(headline, Type::Body).font_weight(FontWeight::MEDIUM).text_center().text_color(|| theme().foreground),
+            label(headline, Type::Body)
+                .font_weight(FontWeight::MEDIUM)
+                .text_center()
+                .text_color(crate::ui::paint::FOREGROUND),
         )
         .child(peer_card)
         .child(recovery);
@@ -337,7 +340,7 @@ fn said(title: impl IntoReactive<SharedString>, words: impl IntoReactive<SharedS
     let has_words = words.clone();
     view().items_center().gap_2().child(heading(title).text_center()).child(when(
         move || !has_words.get().is_empty(),
-        move || label(words.clone(), Type::Body).text_center().text_pretty().text_color(|| theme().muted_foreground),
+        move || label(words.clone(), Type::Body).text_center().text_pretty().text_color(crate::ui::paint::MUTED_FG),
     ))
 }
 
@@ -430,13 +433,13 @@ pub fn listing_with<H: IntoElement, M>(
             .gap_0p5()
             .px_1p5()
             .py_0p5()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .active(|s| s.bg(|| theme().border))
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+            .active(|s| s.bg(crate::ui::paint::BORDER))
             .focus_visible(focus_ring)
             .accessibility_label(move || Some(more()))
             .on_press(on_more)
@@ -459,7 +462,7 @@ pub fn waiting(words: impl IntoReactive<SharedString>) -> View {
         .items_center()
         .justify_center()
         .pb_8()
-        .child(view().bind_motion(&shows).child(label(words, Type::Step).text_color(|| theme().muted_foreground)))
+        .child(view().bind_motion(&shows).child(label(words, Type::Step).text_color(crate::ui::paint::MUTED_FG)))
 }
 
 pub fn toast(content: impl IntoReactive<SharedString>) -> View {
@@ -483,7 +486,7 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
                 .max_w(px(520.0))
                 .px_3p5()
                 .py_2()
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .bg(|| tokens::ink(Ink::Toast))
                 .shadow_md()
                 .pointer_events(PointerEvents::Auto)
