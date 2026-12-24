@@ -76,22 +76,13 @@ impl Line {
     }
 }
 
-/// The pictures among `shown`, each with the step that looked at it and the file that step named.
+/// The pictures among `shown`, each paired with the step that looked at it.
 fn viewed(shown: &[(usize, Entry)]) -> Vec<(Option<SharedString>, Viewed)> {
-    let file_of = |of: &str| {
-        shown.iter().find_map(|(_, entry)| match entry {
-            Entry::Step { detail: Some(detail), .. } if detail.id == of => {
-                detail.file.as_ref().map(|file| SharedString::from(file.target()))
-            }
-            _ => None,
-        })
-    };
     shown
         .iter()
         .filter_map(|(_, entry)| match entry {
             Entry::Picture(Picture { name, address, of, .. }) => {
-                let file = of.as_deref().and_then(file_of);
-                Some((of.clone(), Viewed { name: name.clone(), address: address.clone(), file }))
+                Some((of.clone(), Viewed { name: name.clone(), address: address.clone() }))
             }
             _ => None,
         })

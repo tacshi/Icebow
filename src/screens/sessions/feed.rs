@@ -1314,7 +1314,8 @@ fn opened_feed_live(
                     return;
                 }
                 if let Going::Picture { all, at } = going {
-                    desk.stage().open_picture_in_stage(host, &id(), all, at);
+                    let pictures = all.into_iter().map(|picture| (picture.name, picture.address)).collect();
+                    host.show_pictures(pictures, at, Some(id()));
                     return;
                 }
                 if let Going::Canvas { producer, id: canvas_id } = going {
