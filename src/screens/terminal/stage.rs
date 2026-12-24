@@ -42,6 +42,7 @@ use crate::{
             StageDragLock, bind_frozen_terminal_size, pane_actions_view, pane_card_shell, pane_card_z_index,
             pane_drag_ghost_pill, pane_drag_pill_shell, pane_drop_preview_overlay, pane_floating_resizers,
             pane_head_height, pane_header_shell, pane_lead_icon, pane_minimized_floating_bar, pane_split_divider,
+            tab_drag::over_tab_strip,
         },
         panes, swipe_committed, swipe_spring, terminal_minimap_hud_at, terminal_tab_dock, terminal_tab_switcher,
     },
@@ -53,20 +54,58 @@ struct DragPaneSession {
     label: SharedString,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct DragTabSession {
-    pub host: SharedString,
-    pub tab_id: PaneId,
-    pub label: SharedString,
+#[derive(Clone)]
+struct DragTabSession {
+    host: SharedString,
+    tab_id: PaneId,
+    label: SharedString,
+    shells: Shells,
+    /// Whether this tab was the shown one and gave the stage to its neighbor for the drag.
+    left_stage: bool,
+}
+
+/// A host has one set of shells, so naming the host tells which they are.
+impl PartialEq for DragTabSession {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.host, &self.tab_id, &self.label, self.left_stage)
+            == (&other.host, &other.tab_id, &other.label, other.left_stage)
+    }
+}
+
+impl DragTabSession {
+    fn at(&self) -> Option<usize> {
+        untracked(|| self.shells.heads()).into_iter().find(|head| head.first == self.tab_id).map(|head| head.at)
+    }
+
+    fn is_shown(&self) -> bool {
+        self.at() == Some(untracked(|| self.shells.shown_tab()))
+    }
+
+    fn show_neighbor(&self) {
+        let Some(at) = self.at() else { return };
+        let last = untracked(|| self.shells.heads()).len() - 1;
+        self.shells.show_tab(if at < last { at + 1 } else { at.saturating_sub(1) });
+    }
+
+    /// Takes the stage back after a drag that moved nothing.
+    fn come_back(&self) {
+        if self.left_stage
+            && let Some(at) = self.at()
+        {
+            self.shells.show_tab(at);
+        }
+    }
 }
 
 /// Shared coordinator between the Terminal header tab strip (`mod.rs`) and each host's pane stage
-/// (`stage.rs`) so dragging an inactive tab down into a pane shows the GPU drag ghost and 4-zone
-/// directional split preview and merges the tab into the target pane on drop without unmounting.
+/// (`stage.rs`): a tab dragged down over the stage previews and makes a split without unmounting any
+/// terminal, and a pane dragged up over the strip becomes a tab.
 #[derive(Clone, Copy)]
 pub(super) struct TabDragBridge {
     session: Signal<Option<DragTabSession>>,
     target: Signal<Option<DropTarget>>,
+    /// The host whose dragged pane is over the tab strip.
+    pane_over_strip: Signal<Option<SharedString>>,
     ghost_x: AnimatedValue,
     ghost_y: AnimatedValue,
     stage_bounds: Stored<HashMap<SharedString, Bounds<Points>>>,
@@ -77,6 +116,7 @@ impl TabDragBridge {
         Self {
             session: signal(Option::<DragTabSession>::None),
             target: signal(Option::<DropTarget>::None),
+            pane_over_strip: signal(None),
             ghost_x: animated_value(0.0_f32),
             ghost_y: animated_value(0.0_f32),
             stage_bounds: stored(HashMap::new()),
@@ -98,7 +138,7 @@ impl TabDragBridge {
     }
 
     pub(super) fn is_active_untracked(&self) -> bool {
-        self.session.with_untracked(Option::is_some) || self.target.with_untracked(Option::is_some)
+        self.session.with_untracked(Option::is_some)
     }
 
     pub(super) fn active_label_for_host(&self, host: &str) -> Option<SharedString> {
@@ -112,32 +152,25 @@ impl TabDragBridge {
         self.target.get()
     }
 
-    fn update_pointer(&self, host: &str, tab_id: PaneId, page: Point<Points>, shells: Shells) {
-        let bounds = self.stage_bounds.with(|map| map.get(host).copied());
-        let Some(bounds) = bounds else {
-            if self.target.with_untracked(Option::is_some) {
-                self.target.set(None);
-            }
-            return;
-        };
-        let w = bounds.size.width.0;
-        let h = bounds.size.height.0;
-        let sx = page.x.0 - bounds.origin.x.0;
-        let sy = page.y.0 - bounds.origin.y.0;
-        let ghost_left = (sx + 12.0).clamp(6.0, (w - 180.0).max(6.0));
-        let ghost_top = (sy - 12.0).clamp(6.0, (h - 32.0).max(6.0));
-        self.ghost_x.set(ghost_left);
-        self.ghost_y.set(ghost_top);
-        let nx = if w > 1.0 { sx / w } else { -1.0 };
-        let ny = if h > 1.0 { sy / h } else { -1.0 };
-        let next_target = untracked(|| {
-            let slots = shells.slots();
-            let heads = shells.heads();
-            hit_test_tab_drop_target(&slots, &heads, tab_id, nx, ny)
-        });
-        if self.target.get_untracked() != next_target {
-            self.target.set(next_target);
+    /// Whether letting go of the dragged pane now would give it a tab on `host`.
+    pub(super) fn pane_becomes_tab(&self, host: &str) -> bool {
+        self.pane_over_strip.with(|over| over.as_deref() == Some(host))
+    }
+
+    /// Follows a dragged pane, given the host whose tabs it is over, if any.
+    fn pane_moved(&self, over_strip_of: Option<SharedString>) {
+        if self.pane_over_strip.with_untracked(|cur| *cur != over_strip_of) {
+            self.pane_over_strip.set(over_strip_of);
         }
+    }
+
+    /// Ends a pane drag. True when the pane was let go over the tab strip.
+    fn pane_let_go(&self) -> bool {
+        let over = self.pane_over_strip.with_untracked(Option::is_some);
+        if over {
+            self.pane_over_strip.set(None);
+        }
+        over
     }
 
     pub(super) fn start(
@@ -148,34 +181,59 @@ impl TabDragBridge {
         page: Point<Points>,
         shells: Shells,
     ) {
-        self.update_pointer(host.as_ref(), tab_id, page, shells);
-        self.session.set(Some(DragTabSession { host, tab_id, label }));
+        self.session.set(Some(DragTabSession { host, tab_id, label, shells, left_stage: false }));
+        self.move_to(page);
     }
 
-    pub(super) fn move_to(&self, page: Point<Points>, shells: Shells) {
-        let Some(st) = self.session.get_untracked() else {
-            return;
-        };
-        self.update_pointer(st.host.as_ref(), st.tab_id, page, shells);
-    }
-
-    pub(super) fn finish(&self, page: Point<Points>, shells: Shells) -> bool {
-        let Some(st) = self.session.get_untracked() else {
-            self.cancel();
-            return false;
-        };
-        self.update_pointer(st.host.as_ref(), st.tab_id, page, shells);
-        let drop_target = self.target.get_untracked();
-        self.cancel();
-        if let Some(drop_target) = drop_target
-            && let Some((across, before)) = drop_target.split_placement()
-        {
-            return shells.merge_tab_into_pane(st.tab_id, drop_target.anchor_pane, across, before);
+    pub(super) fn move_to(&self, page: Point<Points>) {
+        let Some(st) = self.session.get_untracked() else { return };
+        let Some(bounds) = self.stage_bounds.with(|map| map.get(&st.host).copied()) else { return };
+        let (w, h) = (bounds.size.width.0.max(1.0), bounds.size.height.0.max(1.0));
+        let (sx, sy) = (page.x.0 - bounds.origin.x.0, page.y.0 - bounds.origin.y.0);
+        self.ghost_x.set((sx + 12.0).clamp(6.0, (w - 180.0).max(6.0)));
+        self.ghost_y.set((sy - 12.0).clamp(6.0, (h - 32.0).max(6.0)));
+        let (nx, ny) = (sx / w, sy / h);
+        let on_stage = (0.0..=1.0).contains(&nx) && (0.0..=1.0).contains(&ny);
+        if on_stage && !st.left_stage && st.is_shown() {
+            // A tab cannot be split into itself: the tab beside it takes the stage to be split.
+            st.show_neighbor();
+            self.session.update(|s| {
+                if let Some(s) = s {
+                    s.left_stage = true;
+                }
+            });
         }
-        false
+        let next_target =
+            untracked(|| hit_test_tab_drop_target(&st.shells.slots(), &st.shells.heads(), st.tab_id, nx, ny));
+        if self.target.get_untracked() != next_target {
+            self.target.set(next_target);
+        }
+    }
+
+    pub(super) fn finish(&self, page: Point<Points>) {
+        self.move_to(page);
+        let Some(st) = self.session.get_untracked() else { return };
+        let split = self.target.get_untracked().and_then(|t| Some((t.anchor_pane, t.split_placement()?)));
+        let merged = split.is_some_and(|(anchor, (across, before))| {
+            // Cleared first, as the merge unmounts the dragged tab.
+            self.clear();
+            st.shells.merge_tab_into_pane(st.tab_id, anchor, across, before)
+        });
+        if !merged {
+            self.clear();
+            st.come_back();
+        }
     }
 
     pub(super) fn cancel(&self) {
+        let dragged = self.session.get_untracked();
+        self.clear();
+        if let Some(st) = dragged {
+            st.come_back();
+        }
+    }
+
+    fn clear(&self) {
         batch(|| {
             if self.session.with_untracked(Option::is_some) {
                 self.session.set(None);
@@ -461,6 +519,7 @@ fn shell_view(
                             batch(|| {
                                 pane_drag.session.set(None);
                                 pane_drag.target.set(None);
+                                tab_drag.pane_let_go();
                                 tab_drag.cancel();
                             });
                         } else {
@@ -655,6 +714,8 @@ fn pane(
             let pill_release_lock = pill_drag_lock.clone();
             let pill_terminate_lock = pill_drag_lock;
             let pill_focus = focus_cb.clone();
+            let is_agent_pane = move || untracked(is_agent);
+            let move_host = host.key();
             let drag_pill = pane_drag_pill_shell(
                 &format!("terminal-pane-drag-{}", pane_id.0),
                 focused,
@@ -725,6 +786,8 @@ fn pane(
                     }
                     pane_drag.ghost_x.set(ghost_left);
                     pane_drag.ghost_y.set(ghost_top);
+                    let over_strip = !is_agent_pane() && over_tab_strip(cx, cy, sz.width.0, event.page);
+                    tab_drag.pane_moved(over_strip.then(|| move_host.clone()));
                     let nx = if sz.width.0 > 1.0 { cx / sz.width.0 } else { -1.0 };
                     let ny = if sz.height.0 > 1.0 { cy / sz.height.0 } else { -1.0 };
                     let next_target = all_slots.with_untracked(|slots| hit_test_drop_target(slots, st.pane, nx, ny));
@@ -738,6 +801,7 @@ fn pane(
                 let Some(st) = release_local.borrow_mut().take() else { return };
                 let drop_target = pane_drag.target.get_untracked();
                 let was_active = pane_drag.session.with_untracked(Option::is_some);
+                let becomes_tab = tab_drag.pane_let_go();
                 batch(|| {
                     if was_active {
                         pane_drag.session.set(None);
@@ -750,7 +814,9 @@ fn pane(
                     pill_focus(true);
                     return;
                 }
-                if was_active && let Some(drop_target) = drop_target {
+                if was_active && becomes_tab {
+                    shells.break_pane(st.pane);
+                } else if was_active && let Some(drop_target) = drop_target {
                     match drop_target.split_placement() {
                         Some((across, before)) => {
                             shells.move_pane(st.pane, drop_target.anchor_pane, across, before);
@@ -763,6 +829,7 @@ fn pane(
                 pill_terminate_lock.release();
                 terminate_local.borrow_mut().take();
                 batch(|| {
+                    tab_drag.pane_let_go();
                     pane_drag.session.set(None);
                     pane_drag.target.set(None);
                 });
@@ -1124,6 +1191,7 @@ pub(super) fn body(
                     batch(|| {
                         pane_drag.session.set(None);
                         pane_drag.target.set(None);
+                        tab_drag.pane_let_go();
                         tab_drag.cancel();
                     });
                 });

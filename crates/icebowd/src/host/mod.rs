@@ -1306,6 +1306,10 @@ impl Host {
             Call::RexMovePane { host, session, block, anchor_block, direction, side } => {
                 self.rex.move_pane(&host, &session, &block, &anchor_block, direction, side).await
             }
+            Call::RexMergeWindow { host, session, block, anchor_block, direction, side } => {
+                self.rex.merge_window(&host, &session, &block, &anchor_block, direction, side).await
+            }
+            Call::RexBreakPane { host, session, block } => self.rex.break_pane(&host, &session, &block).await,
             Call::RexSwapPanes { host, session, block, other_block } => {
                 self.rex.swap_panes(&host, &session, &block, &other_block).await
             }

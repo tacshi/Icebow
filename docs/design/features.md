@@ -160,9 +160,16 @@ The circular Direction Wheel beside the mobile terminal soft-key pill (`key_dire
 | Active vs. inactive cardinal rim chevrons | Active chevron shifts to `primary` (`1.0`) and scales `1.22`; siblings dim to `muted_foreground` (`0.28`) (`INSTANT`, ease-out) | Instant color emphasis, no scale |
 | Above-thumb floating directional indicator (`engaged && active_dir`) | Persistent non-interactive `30×30pt` `primary` circular badge (`opacity`, `scale`, `translate_y` over `INSTANT`, ease-out; chevron swaps in place without re-entering; subtle `1.12` turbo scale at high pull) | Instant show/hide and in-place chevron swap, no scale/slide |
 
-# Terminal Tab-to-Pane Drag
+# Dragging Tabs into Panes and Panes into Tabs
 
-On desktop, dragging an inactive, unpinned terminal tab from the Stage header tab bar (`terminal-tab-<id>`) down over the active terminal pane stage splits the hovered tiled pane along its nearest directional edge (`Split left`, `Split right`, `Split top`, or `Split bottom`) and moves the dragged tab's pane tree into that split without unmounting any native terminal view. While dragging, the source tab dims (`opacity(0.55)`), the shared GPU-translated drag ghost pill (`terminal-drag-ghost`) tracks the pointer 1:1 inside the pane stage, the shared drop-preview overlay (`terminal-drop-preview`) highlights the target half, and `Escape` or releasing outside the stage cancels cleanly. A desktop context menu on inactive unpinned tabs (`Move to split right`, `Move to split down`) provides an equivalent non-drag path for keyboard and pointer users.
+On desktop, the built-in Terminal and Rex move tabs and panes into each other the same way (`src/ui/widgets/pane_stage/tab_drag.rs`):
+
+- **Tab into a pane:** dragging a tab (`terminal-tab-<id>`, `rex-pane-tab-<id>`) down over the pane stage splits the hovered tiled pane along its nearest edge and moves the whole tab there. The source tab dims (`opacity(0.55)`), the ghost pill (`terminal-drag-ghost`, `rex-drag-ghost`) follows the pointer 1:1, and the drop preview (`terminal-drop-preview`, `rex-drop-preview`) highlights the target half. A tab cannot be split into itself, so when the *shown* tab reaches the stage, the tab beside it takes the stage to be split. A lone tab does not drag.
+- **Pane into a tab:** dragging a tiled pane's pill (`terminal-pane-drag-<id>`, `rex-pane-drag-<id>`) above the stage's top edge, within its width, shows a `New tab` mark at the end of the tabs (`terminal-new-tab-mark`, `rex-new-tab-mark`). Letting go there gives the pane its own tab and shows it.
+- **Cancelling:** `Escape`, or letting go anywhere else, changes nothing and shows the dragged tab again if it had left the stage.
+- **Without dragging:** a tab's right-click menu offers `Move to split right`, `Move to split down` (on tabs that are not shown) and `Close tab`.
+
+Built-in Terminal views stay mounted throughout. Rex tabs move with `Call::RexMergeWindow` and `Call::RexBreakPane`; the list changes at once and holds until Rex confirms it. Rex has no call that gives an existing pane a new window, so the daemon opens one with a stand-in shell, moves the pane beside it, and closes the stand-in.
 
 ## Motion inventory
 

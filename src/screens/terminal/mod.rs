@@ -34,8 +34,8 @@ use crate::{
     terminal::{Across, Shells, Start, TabHead, Way},
     ui::{
         BarButton, Corner, INSTANT, Icon, LineField, NavFocusable, STRONG, Type, corner, icon_of, label,
-        pane_stage::DRAG_ACTIVATE_PX, panes, sized_icon_button, small_icon_button, system_menu, terminal_stack_icon,
-        tool_button,
+        pane_stage::tab_drag::{TabAction, TabDrag, TabPress, draggable_tab, new_tab_mark, tab_menu},
+        panes, sized_icon_button, small_icon_button, system_menu, terminal_stack_icon, tool_button,
     },
 };
 
@@ -212,21 +212,17 @@ fn tab(
     let editing = signal(false);
     let draft = signal(String::new());
     let last_tap = Rc::new(Cell::new(0.0_f64));
-    let suppress_press = Rc::new(Cell::new(false));
-    let close_down = Rc::new(Cell::new(false));
+    let press = TabPress::default();
     let commit = move || {
         shells.rename_tab(pane_id, draft.get_untracked());
         editing.set(false);
         shells.refocus();
     };
-    let close_down_for_btn = close_down.clone();
+    let close_press = press.clone();
     let close = move || {
-        let down = close_down_for_btn.clone();
-        let up = close_down_for_btn.clone();
-        small_icon_button(Icon::Close, || tr("app.screens_terminal.close_this_tab"))
+        close_press
+            .guard_close(small_icon_button(Icon::Close, || tr("app.screens_terminal.close_this_tab")))
             .size(px(20.0))
-            .on_press_down(move || down.set(true))
-            .on_press_up(move || up.set(false))
             .on_press(move || shells.close_tab(at()))
             .nav_focus_scoped(NavZone::Stage, 0, 200, false, move || {
                 shells.close_tab(at());
@@ -318,7 +314,7 @@ fn tab(
                 .bg(move || status_dot().unwrap_or_else(|| theme().muted_foreground))
         },
     );
-    let press_suppress = suppress_press.clone();
+    let tab_press = press.clone();
     let tab_button = base_tab()
         .selected(selected)
         .test_id(&format!("terminal-tab-{}", pane_id.0))
@@ -352,7 +348,7 @@ fn tab(
             })
         })
         .on_press(move || {
-            if press_suppress.replace(false) {
+            if tab_press.ended_drag() {
                 return;
             }
             let now = unix_ms();
@@ -389,97 +385,33 @@ fn tab(
             },
         ))
         .child(when(move || !pinned() && !editing.get(), close));
-    let can_drag_tab =
-        move || !untracked(pinned) && !editing.get_untracked() && !untracked(selected) && !close_down.get();
-    let grant_suppress = suppress_press.clone();
-    let release_suppress = suppress_press.clone();
-    let terminate_suppress = suppress_press;
-    let grant_host = host_key;
-    let draggable = view()
-        .flex_shrink_0()
-        .on_aux_click(move |event: &AuxClickEvent| {
-            if event.button == AuxClickButton::Middle && !untracked(pinned) && !editing.get_untracked() {
-                shells.close_tab(untracked(at));
-            }
-        })
-        .claim_touches(TouchClaim::on_move().ask(move |request: &ClaimRequest| {
-            if !can_drag_tab() {
-                return;
-            }
-            let d = request.event.gesture.delta;
-            if d.x.0.hypot(d.y.0) >= DRAG_ACTIVATE_PX {
-                request.claim();
-            }
-        }))
-        .keep_touches(true)
-        .on_responder_grant(move |event: &ResponderEvent| {
-            grant_suppress.set(true);
-            let label = untracked(title);
-            tab_drag.start(grant_host.clone(), pane_id, label, event.page, shells);
-        })
-        .on_responder_move(move |event: &ResponderEvent| {
-            tab_drag.move_to(event.page, shells);
-        })
-        .on_responder_release(move |event: &ResponderEvent| {
-            tab_drag.finish(event.page, shells);
-            let suppress = release_suppress.clone();
-            set_timeout(std::time::Duration::ZERO, move || suppress.set(false));
-        })
-        .on_responder_terminate(move |_: &ResponderEvent| {
-            tab_drag.cancel();
-            let suppress = terminate_suppress.clone();
-            set_timeout(std::time::Duration::ZERO, move || suppress.set(false));
-        })
-        .child(tab_button);
-
+    // The shown tab can be dragged too, as long as another tab can take its place on the stage.
+    let allowed = move || !untracked(pinned) && !editing.get_untracked() && untracked(|| shells.heads().len()) > 1;
+    let drag = TabDrag {
+        allowed: Rc::new(allowed),
+        start: Rc::new(move |page| tab_drag.start(host_key.clone(), pane_id, untracked(title), page, shells)),
+        moved: Rc::new(move |page| tab_drag.move_to(page)),
+        dropped: Rc::new(move |page| tab_drag.finish(page)),
+        cancelled: Rc::new(move || tab_drag.cancel()),
+    };
+    let draggable = draggable_tab(&press, drag, tab_button).on_aux_click(move |event: &AuxClickEvent| {
+        if event.button == AuxClickButton::Middle && !untracked(pinned) && !editing.get_untracked() {
+            shells.close_tab(untracked(at));
+        }
+    });
     if is_pinned {
         return draggable.into_element();
     }
-
-    let menu_items = move || {
-        let mut items = Vec::new();
-        if !selected() {
-            items.push(("split-right", tr("app.screens_terminal.move_to_split_right")));
-            items.push(("split-down", tr("app.screens_terminal.move_to_split_down")));
-        }
-        items.push(("close", tr("app.screens_terminal.close_tab")));
-        items
-    };
-    let on_menu_select = move |key: &str| match key {
-        "split-right" => {
+    let act = move |action| match action {
+        TabAction::SplitRight => {
             shells.merge_tab_into_focused_pane(pane_id, Across::Right, false);
         }
-        "split-down" => {
+        TabAction::SplitDown => {
             shells.merge_tab_into_focused_pane(pane_id, Across::Down, false);
         }
-        "close" => shells.close_tab(untracked(at)),
-        _ => {}
+        TabAction::Close => shells.close_tab(untracked(at)),
     };
-    let row = move |item: ReadSignal<(&'static str, SharedString)>, _| {
-        let (key, name) = item.get_untracked();
-        nsh_base::menu_item()
-            .on_select(move || on_menu_select(key))
-            .px_3()
-            .py_1p5()
-            .rounded(|| corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
-            .child(label(move || name.clone(), Type::Step))
-    };
-    nsh_base::context_menu()
-        .popup_style(|s| {
-            s.p_1()
-                .min_w(px(184.0))
-                .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                .shadow_lg()
-        })
-        .items(move || menu_items().into_iter().map(|(k, name)| MenuButtonItem::new(k, name)).collect::<Vec<_>>())
-        .on_select(move |key: &SharedString| on_menu_select(key.as_str()))
-        .trigger(draggable)
-        .child(each(menu_items, |it: &(&'static str, SharedString)| it.0, row))
-        .into_element()
+    tab_menu(move || !selected(), act, draggable).into_element()
 }
 
 /// The agents of other sessions, kept out of the tabs: choosing one opens its session, and with it
@@ -1014,6 +946,10 @@ fn leading_bar(
         .gap_1()
         .child(machine_picker(desk, active_host, on_pick))
         .child(tabs)
+        .child(when(
+            move || tab_drag.pane_becomes_tab(active_host.get().key().as_ref()),
+            || new_tab_mark("terminal-new-tab-mark"),
+        ))
         .child(add_btn)
 }
 

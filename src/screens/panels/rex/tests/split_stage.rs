@@ -998,6 +998,133 @@ fn ipad_dragging_pane_pill_shows_gpu_ghost_and_swaps_on_drop() -> Result<(), Box
 }
 
 #[test]
+fn desktop_dragging_rex_tabs_into_panes_and_panes_into_tabs() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_proto::{RexLayoutNode, RexWindowInfo};
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::Os,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    use crate::desk::Desk;
+
+    fn bench_content() -> View {
+        let root = std::env::temp_dir().join(format!("icebow-rex-tab-drag-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::super::Open::new();
+
+        let solo = |window: &str, block: &str| RexWindowInfo {
+            window_id: window.into(),
+            label: window.into(),
+            focused_block_id: Some(block.into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: block.into() }),
+            block_ids: vec![block.into()],
+            floating_layers: Vec::new(),
+        };
+        let mut snap = sample_snapshot();
+        snap.hosts[0].sessions[0].windows = vec![solo("win:idle", "block:idle"), solo("win:working", "block:working")];
+        host.rex_list().set(Some(snap));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:working".into(),
+                block_label: "build".into(),
+            },
+        );
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view()
+            .w(px(1000.0))
+            .h(px(640.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .h(px(44.0))
+                    .test_id("bench-bar")
+                    .child(super::super::view::top_bar_panes(desk, rex_open)),
+            )
+            .child(view().flex_1().min_h(px(0.0)).child(super::super::main_view(desk, rex_open)))
+    }
+
+    #[component]
+    fn DesktopRexTabDragBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(bench_content)
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<DesktopRexTabDragBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(1000.0), Points(640.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-pane-tab-win:working")?;
+    app.wait_for("id:rex-split-pane-block:working")?;
+    app.settle();
+
+    let center = |app: &Headless, id: &str| -> Result<Point<Points>, Box<dyn std::error::Error>> {
+        let b = app.screen().layout(id)?.ok_or_else(|| format!("missing {id}"))?.bounds;
+        Ok(Point::new(Points(b.origin.x.0 + b.size.width.0 * 0.5), Points(b.origin.y.0 + b.size.height.0 * 0.5)))
+    };
+    let shown = |app: &Headless, id: &str| -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(app.screen().layout(id)?.is_some())
+    };
+
+    // 1. The shown tab dragged onto the stage leaves it to the tab beside it, which it would split.
+    //    Escape puts it back.
+    let from = center(&app, "id:rex-pane-tab-win:working")?;
+    let pane = app.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing shown pane")?.bounds;
+    let to_right = Point::new(
+        Points(pane.origin.x.0 + pane.size.width.0 * 0.84 - from.x.0),
+        Points(pane.origin.y.0 + pane.size.height.0 * 0.5 - from.y.0),
+    );
+    app.drag_and_hold("id:rex-pane-tab-win:working", to_right, DragOptions::default())?;
+    app.wait_for("id:rex-drag-ghost")?;
+    app.wait_for("id:rex-drop-preview")?;
+    app.wait_for("id:rex-split-pane-block:idle")?;
+    app.press_key("escape")?;
+    app.drop_held()?;
+    app.wait_for("id:rex-split-pane-block:working")?;
+    app.settle();
+    assert!(!shown(&app, "id:rex-drag-ghost")? && !shown(&app, "id:rex-drop-preview")?);
+    assert!(!shown(&app, "id:rex-split-pane-block:idle")?, "a cancelled drag must show the dragged tab again");
+
+    // 2. Dropped there, it stands right of the other tab's pane, and one tab is left.
+    app.drag("id:rex-pane-tab-win:working", to_right, DragOptions::default())?;
+    app.wait_for("id:rex-split-pane-block:idle")?;
+    app.wait_for("id:rex-split-pane-block:working")?;
+    app.settle();
+    assert!(center(&app, "id:rex-split-pane-block:idle")?.x.0 < center(&app, "id:rex-split-pane-block:working")?.x.0);
+    assert!(!shown(&app, "id:rex-pane-tabs")?, "a session with one tab shows no tabs");
+
+    // 3. The pane dragged up over the window bar marks its tab-to-be, and letting go gives it that tab.
+    let pill = center(&app, "id:rex-pane-drag-block:working")?;
+    let up = Point::new(Points(0.0), Points(center(&app, "id:bench-bar")?.y.0 - pill.y.0));
+    app.drag_and_hold("id:rex-pane-drag-block:working", up, DragOptions::default())?;
+    app.wait_for("id:rex-new-tab-mark")?;
+    app.drop_held()?;
+    app.wait_for("id:rex-pane-tabs")?;
+    app.settle();
+    assert!(!shown(&app, "id:rex-new-tab-mark")?);
+    assert!(shown(&app, "id:rex-split-pane-block:working")?, "the pane that got a tab must be shown");
+    assert!(!shown(&app, "id:rex-split-pane-block:idle")?, "the split it left is another tab now");
+    Ok(())
+}
+
+#[test]
 fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_across_split_and_single_tabs()
 -> Result<(), Box<dyn std::error::Error>> {
     use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
