@@ -820,13 +820,6 @@ pub fn tree_mark_settles() -> MotionSpec {
         .values(MotionChannel::Scale, [0.76, 1.0])
 }
 
-/// Scoped layout glide for a parallel-agent branch auto-collapsing on completion or toggling open.
-pub fn tree_branch_glides(slot: ElementRef) {
-    if !reduced() {
-        slot.animate_layout(GLIDE);
-    }
-}
-
 /// Damping ratio for structural swipe snap-back / settle springs (critically damped feel).
 pub const SWIPE_SPRING_DAMPING: f32 = 0.92;
 

@@ -330,7 +330,8 @@ fn summarize_cluster(runs: &[SubagentRun], live: bool) -> (SharedString, TreeTon
 fn cluster_elapsed_ms(runs: &[SubagentRun], live: bool, now_ms: u64) -> Option<u64> {
     let earliest = runs.iter().filter_map(|r| r.started_ms).min()?;
     let any_running = runs.iter().any(|r| live && r.status == StepStatus::Running);
-    let end = if any_running { now_ms } else { runs.iter().filter_map(|r| r.finished_ms).max().unwrap_or(earliest) };
+    let max_finished = runs.iter().filter_map(|r| r.finished_ms).max();
+    let end = if any_running { max_finished.map_or(now_ms, |fin| now_ms.max(fin)) } else { max_finished? };
     Some(end.saturating_sub(earliest))
 }
 
@@ -366,7 +367,6 @@ fn subagent_row(
     is_open: impl Fn(&StepKey) -> bool + Copy + 'static,
     on_toggle_key: impl Fn(StepKey) + Copy + 'static,
 ) -> View {
-    let body_ref = element_ref();
     let key = move || run.with(|r| r.key.clone());
     let expanded = move || is_open(&key());
     let expandable = move || run.with(SubagentRun::is_expandable);
@@ -374,12 +374,11 @@ fn subagent_row(
     let role = move || run.with(|r| r.role.clone());
     let tone = move || run.with(|r| r.tone(live()));
     let is_running = move || tone() == TreeTone::Running;
-    let (holding_collapse, settled_live) = auto_collapse_hold(is_running, body_ref);
+    let (holding_collapse, settled_live) = auto_collapse_hold(is_running);
     let show_steps = move || is_running() || holding_collapse.get() || expanded();
 
     let on_toggle = move || {
         if untracked(expandable) {
-            motion::tree_branch_glides(body_ref);
             on_toggle_key(untracked(key));
         }
     };
@@ -613,12 +612,7 @@ fn subagent_row(
         },
     );
 
-    view()
-        .element_ref(&body_ref)
-        .child(when(move || at.get() > 0, tree_row_divider))
-        .child(header_btn)
-        .child(steps_list)
-        .child(details)
+    view().child(when(move || at.get() > 0, tree_row_divider)).child(header_btn).child(steps_list).child(details)
 }
 
 /// Collapsible inline unified quiet card grouping one or more consecutive delegated subagent
@@ -630,7 +624,6 @@ pub(super) fn subagents_card(
     on_toggle_key: impl Fn(StepKey) + Copy + 'static,
 ) -> View {
     let open = signal(true);
-    let card_ref = element_ref();
     let any_running = move || live() && runs().iter().any(|r| r.status == StepStatus::Running);
     let clock = live_clock_ms(any_running);
     let count = move || runs().len();
@@ -650,7 +643,6 @@ pub(super) fn subagents_card(
         move || !is_single(),
         move || {
             let toggle = move || {
-                motion::tree_branch_glides(card_ref);
                 open.update(|v| *v = !*v);
             };
             nsh_base::button()
@@ -727,8 +719,7 @@ pub(super) fn subagents_card(
         },
     );
 
-    quiet_tree_card(any_running, view().element_ref(&card_ref).child(cluster_head).child(rows))
-        .test_id("subagents-card")
+    quiet_tree_card(any_running, view().child(cluster_head).child(rows)).test_id("subagents-card")
 }
 
 #[cfg(test)]
@@ -954,5 +945,36 @@ mod tests {
         app.press("label:/Panel Host Watch Migrator/")?;
         app.wait_for("text:BRIEF")?;
         Ok(())
+    }
+
+    #[test]
+    fn cluster_elapsed_ms_handles_mixed_running_finished_and_missing_end() {
+        let base_run = |id: &str, status: StepStatus, started_ms: Option<u64>, finished_ms: Option<u64>| SubagentRun {
+            key: StepKey::Id(SharedString::from(id.to_owned())),
+            role: SharedString::from(id.to_owned()),
+            kind: None,
+            model: None,
+            workspace: None,
+            count: None,
+            status,
+            activity: None,
+            steps: Vec::new(),
+            started_ms,
+            finished_ms,
+            brief: None,
+            result: None,
+            cut: false,
+        };
+        let mixed = vec![
+            base_run("a", StepStatus::Done, Some(10_000), Some(299_000)),
+            base_run("b", StepStatus::Running, Some(10_000), None),
+        ];
+        // Live clock ahead of finished sibling uses live wall clock.
+        assert_eq!(cluster_elapsed_ms(&mixed, true, 320_000), Some(310_000));
+        // Even if client wall clock lags behind host clock, cluster elapsed never undercuts a finished sibling.
+        assert_eq!(cluster_elapsed_ms(&mixed, true, 20_100), Some(289_000));
+        // Settled cluster without any finish timestamp omits elapsed instead of showing 0.0s.
+        let no_end = vec![base_run("a", StepStatus::Done, Some(10_000), None)];
+        assert_eq!(cluster_elapsed_ms(&no_end, false, 99_000), None);
     }
 }

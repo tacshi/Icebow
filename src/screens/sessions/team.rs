@@ -367,7 +367,8 @@ fn member_elapsed_ms(member: &TeamMember, now_ms: u64) -> Option<u64> {
 fn team_elapsed_ms(members: &[TeamMember], now_ms: u64) -> Option<u64> {
     let earliest = members.iter().filter(|m| m.created_ms > 0).map(|m| m.created_ms).min()?;
     let any_active = members.iter().any(|m| member_is_active(m.state));
-    let end = if any_active { now_ms } else { members.iter().map(|m| m.updated_ms).max().unwrap_or(earliest) };
+    let max_updated = members.iter().filter(|m| m.updated_ms >= earliest).map(|m| m.updated_ms).max();
+    let end = if any_active { max_updated.map_or(now_ms, |u| now_ms.max(u)) } else { max_updated? };
     Some(end.saturating_sub(earliest))
 }
 
@@ -408,10 +409,9 @@ fn team_member_branch(
     focused_member: Signal<Option<FocusedMember>>,
 ) -> View {
     let touch = fingers();
-    let body_ref = element_ref();
     let tone = move || member.with(|m| member_tree_tone(m.state));
     let is_active = move || member.with(|m| member_is_active(m.state));
-    let (holding_collapse, settled_live) = auto_collapse_hold(is_active, body_ref);
+    let (holding_collapse, settled_live) = auto_collapse_hold(is_active);
     let show_steps = move || is_active() || holding_collapse.get();
 
     let sid = member.with_untracked(|m| m.session.clone());
@@ -569,7 +569,6 @@ fn team_member_branch(
     };
 
     view()
-        .element_ref(&body_ref)
         .child(when(move || at.get() > 0, tree_row_divider))
         .child(view().flex_row().items_center().child(main_btn).child(stop_btn))
         .child(steps_list)
