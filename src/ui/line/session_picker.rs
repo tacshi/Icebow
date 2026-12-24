@@ -422,6 +422,10 @@ where
                     .child(stack(page, None::<View>))
             };
             return view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
                 .child(trigger.map(|btn| btn.on_press(move || listed.set(true))))
                 .child(when(move || listed.get(), sheet_view))
                 .into_element();
@@ -492,6 +496,9 @@ where
             Placement::Top,
             Align::Start,
         )
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .into_element()
     }
 

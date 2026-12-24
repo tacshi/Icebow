@@ -1024,3 +1024,112 @@ fn the_toolbar_opens_the_screen_work_is_on_and_the_sidebar_lists_them_all() -> R
     }
     Ok(())
 }
+
+#[test]
+fn what_runs_under_the_line_never_covers_where_the_session_runs_on_a_tablet() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{
+        ContextUsage, GitHubKind, GitHubLink, SessionId, SessionState, SessionSummary, Task, TaskState,
+    };
+    use nsh_core::{
+        geometry::{Points, Size},
+        platform::{Idiom, Os},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::inbox::gone;
+    use crate::{desk::Desk, ui::pressable};
+
+    #[component]
+    fn TabletLineHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-tablet-line-{}", std::process::id()));
+            let homes = ["ipad", "mac"].map(|name| root.join(name));
+            let _ = std::fs::remove_dir_all(&root);
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = Desk::test_with_homes(&homes);
+            let hosts = untracked(|| desk.hosts());
+            let (own, mac) = (hosts[0], hosts[1]);
+            for (host, name) in [(own, "ROCKYPC"), (mac, "RockyMac")] {
+                host.hear_for_test(Update::Host(name.into()));
+                host.hear_for_test(Update::Link(Link::Connected));
+            }
+            mac.hear_for_test(Update::Sessions(vec![SessionSummary {
+                title: "Review PR 691 scoped instructions".into(),
+                state: SessionState::Running,
+                projects: vec!["Icebow".into()],
+                worktree_branch: Some("w-wnkk0x".into()),
+                context_usage: Some(ContextUsage { used: 60_000, size: 1_000_000, ..ContextUsage::default() }),
+                tasks: vec![Task {
+                    id: "t1".into(),
+                    name: "cargo test -p icebow-proto scoped_words && cargo test -p icebowd scoped_words".into(),
+                    kind: "shell".into(),
+                    state: TaskState::Running,
+                    says: String::new(),
+                    since_ms: 1,
+                    ended_ms: 0,
+                    can_stop: false,
+                }],
+                links: vec![GitHubLink {
+                    kind: GitHubKind::PullRequest,
+                    number: 691,
+                    url: "https://github.com/o/r/pull/691".into(),
+                    state: "open".into(),
+                    repo: "o/r".into(),
+                    ..GitHubLink::default()
+                }],
+                ..gone(&SessionId("w-mac".into()))
+            }]));
+            cleanup(move || {
+                own.end();
+                mac.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            view().flex_1().child(super::sessions(desk)).child(
+                pressable()
+                    .test_id("to-mac")
+                    .size(px(10.0))
+                    .on_press(move || desk.open(mac.place().home(), &SessionId("w-mac".into()))),
+            )
+        })
+    }
+
+    for width in [830.0, 920.0, 1376.0] {
+        let mut cfg = EngineConfig::new(Root::of::<TabletLineHarness>());
+        cfg.viewport = Size::new(Points(width), Points(1032.0));
+        cfg.environment.os = Os::Ios;
+        cfg.environment.idiom = Idiom::Pad;
+        cfg.environment.reduce_motion = true;
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:to-mac")?;
+        app.press("id:to-mac")?;
+        app.wait_for("id:in-background")?;
+        app.settle();
+
+        let screen = app.screen();
+        let bounds = |id: &str| {
+            let layout = screen.layout(&format!("id:{id}"))?.ok_or_else(|| format!("no {id} at {width}"))?;
+            Ok::<_, String>(layout.bounds)
+        };
+        let row = bounds("line-scope")?;
+        let ids = ["session-place-chip", "session-branch-mark", "context-meter", "in-background", "open-pull-request"];
+        let placed = ids.iter().map(|id| Ok((*id, bounds(id)?))).collect::<Result<Vec<_>, String>>()?;
+        for (at, (id, one)) in placed.iter().enumerate() {
+            assert!(
+                one.left().0 >= row.left().0 - 0.5 && one.right().0 <= row.right().0 + 0.5,
+                "{id} runs out of the row at {width}: {one:?} in {row:?}"
+            );
+            assert!(one.size.width.0 >= 44.0, "{id} is squeezed to nothing at {width}: {one:?}");
+            for (other_id, other) in &placed[at + 1..] {
+                let across = one.right().0.min(other.right().0) - one.left().0.max(other.left().0);
+                let down = one.bottom().0.min(other.bottom().0) - one.top().0.max(other.top().0);
+                assert!(across <= 0.5 || down <= 0.5, "{id} and {other_id} overlap at {width}: {one:?}, {other:?}");
+            }
+        }
+    }
+    Ok(())
+}
