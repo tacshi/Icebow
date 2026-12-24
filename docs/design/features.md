@@ -404,25 +404,25 @@ The `Notifications` switch sits in `Settings → General → App`, below `Langua
 
 # Parallel Agent Tree (Inline Subagents & Team Roster)
 
-Delegated parallel subagents (`subagents_card` in `src/ui/session/turn/subagents.rs`) and multi-session teams (`TeamSurface` in `src/screens/sessions/team.rs`) share one live branching-tree visual component (`src/ui/session/parallel_tree.rs`) backed by persisted bounded sub-step history and start/finish timestamps (`StepSubagent.steps`, `started_ms`, `finished_ms`, and `TeamMember.created_ms`):
+Delegated parallel subagents (`subagents_card` in `src/ui/session/turn/subagents.rs`) and multi-session teams (`TeamSurface` in `src/screens/sessions/team.rs`) share one unified quiet card (`src/ui/session/parallel_tree.rs`) matching `todos_card`, backed by persisted bounded sub-step history and start/finish timestamps (`StepSubagent.steps`, `started_ms`, `finished_ms`, and `TeamMember.created_ms`):
 
-- **Outer shell & live header pill:** A quiet rounded outer frame (`theme().muted` / `theme().stage`) holds the header (leading badge, title + parallel-agent count, and a live status pill: `• N working` → `✓ Done` or attention/failed tone) above the crisp inner `theme().card` tree surface, plus an optional compact footer bar showing elapsed time and step/task totals when present.
-- **Curved semantic connectors:** A vertical trunk descends from the fork heading into curved SVG L-elbows for each parallel branch and nested curved elbows for each branch's sub-steps. Active branches and their connectors tint `Ink::Live`; completed branches transition cleanly to `Ink::Success`; branches waiting on the person tint `Ink::Attention`; failed branches tint `theme().destructive`.
-- **Auto-collapse on completion:** While a branch is running, its observed sub-step trail (or a pulsing skeleton bar before the first sub-step arrives) stays expanded beneath it with a live `tabular_nums` elapsed timer (`4.7s`). When a branch completes, a concise one-line green outcome summary appears underneath and its intermediate sub-steps fold away into a manual disclosure chevron (`>` / `⌄`) so finished branches stay scannable without losing drill-down history.
-- **Active-step shimmer & blur-fade transitions:** The active sub-step label draws through a lightweight GPU WGSL `shader_effect` sweep (`nsh.time`, paused when idle or under reduced motion), while status-pill state changes and newly arriving rows cross-fade smoothly with subtle blur-opacity transitions.
+- **Single unified card surface & subtle top-edge sheen:** Replaces nested double cards, inverted header squares, and redundant footers with one `theme().card` surface (`Corner::Medium`, `1px` `theme().border`, `overflow_hidden`). While any agent is active, a subtle `1.5px` GPU top-edge live sheen (`EDGE_SHEEN_WGSL`) glides quietly along the card's upper border and unmounts cleanly once all agents settle.
+- **Smart single-agent vs. parallel cluster layout:** When a single delegated subagent runs, its role promotes directly to the card's top row with one `crisp_ring`, a localized quiet subtitle (`Subagent · Running` or metadata, transitioning to the 1-line outcome on finish), a single `tabular_nums` elapsed timer, and a disclosure chevron when expandable. When 2+ subagents run in parallel (or in the Team roster), a compact hairline-divided cluster header (`Icon::Fork` / `Icon::People`, title, inline tone-tinted summary, cluster wall-clock elapsed time) sits above inset-hairline-separated rows (`36pt` text spine).
+- **Straight hairline step rails (no dangling elbows or empty skeletons):** Real streamed sub-steps render along a clean `1px` vertical hairline rail aligned directly beneath the `16pt` leading status mark center (`19.5pt` rail, `36pt` text spine). Running agents with no streamed sub-steps stay quiet as a single clean row with no second spinner or pulsing blank skeleton bar.
+- **Smooth completion & drill-down:** When an agent finishes, its `crisp_ring` settles cleanly into `Icon::Check` (`Ink::Success`) or `Icon::Close` (`destructive`), streamed sub-steps fold away smoothly after a brief `300ms` beat into the 1-line outcome subtitle, and tapping any row expands its full step trail plus structured `BRIEF` / `RESULT` drawer (aligned to the `36pt` spine).
 
 ## Motion inventory
 
 | Change | Tool & tokens | Reduced motion |
 | --- | --- | --- |
-| Branch row & sub-step row arrival | Blur-fade + rise (`motion::tree_row_arrives`, opacity `0→1`, `TranslateY` `6→0`, subtle `blur(3→0)`, `BASE`, ease-out) | Instant appear, no blur/slide |
-| Header status pill change (`N working` ↔ `Done` / `Needs you` / `Failed`) | GPU `shader_transition` / blur-fade cross-fade (`BASE`, ease-out) + `transition_colors` (`INSTANT`) | Instant swap |
-| Curved branch elbow & vertical rail tint (`Live` → `Success` / `Attention` / `Failed`) | `transition_colors` (`BASE`, ease-out) | Instant color swap |
-| Active sub-step label shimmer sweep | GPU `shader_effect` (`nsh.time` highlight band over `sample_content`, paused when not running) | Paused (`paused(true)`), static text |
-| Pending sub-step skeleton bar before first activity | Shared `motion::glows()` opacity breath (`1100ms` alternate) | Static `muted` pill |
-| Branch completion auto-collapse & manual chevron toggle | Scoped `LayoutAnimation` (`GLIDE`, `BASE`, ease-in-out) on the branch body container + chevron swap | Instant expand/collapse |
-| Live per-branch & footer elapsed timer (`0.3s` → `4.7s`) | No motion (in-place `tabular_nums()` update at 100ms while active, frozen on settle) | Same |
-| Branch header, disclosure toggle, Copy & Stop button hover/press | Shared `pressable` / `small_icon_button` hover wash & `press_scale` (`INSTANT`, ease-out) | Instant wash, no scale |
+| Card top-edge live sheen (`top_edge_sheen`) while any agent is active | GPU `shader_effect` (`EDGE_SHEEN_WGSL`, `1.5px` top strip over `Ink::Live`), mounted via `line_arrives` only while active | Quiet static `1.5px` hairline (`Ink::Live` at `0.32` opacity) |
+| Live agent status mark (`crisp_ring` → `Check` / `Close`) | `crisp_ring` (`MotionPreset::Spin`) while running; crisp `tree_mark_settles` (`200ms`, ease-out, scale `0.76→1.0` + opacity `0→1`) on live settle | Static arc while running; instant swap on settle |
+| Sub-step row arrival on straight rail | `motion::tree_row_arrives` (opacity `0→1`, `TranslateY` `4→0`, `BASE`, ease-out) | Instant appear |
+| Rail & header glyph tone shift (`Live` → `Success` / `Attention` / `Failed`) | `transition_colors` (`BASE`, ease-out) | Instant color swap |
+| Active sub-step label luminance sweep | GPU `shader_effect` (`SHIMMER_WGSL`, calm `0.45` highlight over `sample_content`, active step only) | Static `foreground` text |
+| Branch completion auto-collapse & manual toggle | Scoped `LayoutAnimation` (`GLIDE`, `BASE`, ease-in-out) on the branch/card container after `300ms` settle beat | Instant expand/collapse |
+| Live per-agent & cluster header elapsed timer (`0.3s` → `14m 42s`) | No motion (in-place `tabular_nums()` update at 100ms while active, frozen on settle) | Same |
+| Cluster header, agent row, Copy & Stop button hover/press | Shared button/pressable hover wash & `press_scale` (`INSTANT`, ease-out) | Instant wash, no scale |
 
 # Official Rex Client Parity (Drag `+`, Pairing, Minimap, Stability & Performance)
 
