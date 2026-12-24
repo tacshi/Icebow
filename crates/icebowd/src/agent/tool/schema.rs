@@ -148,7 +148,7 @@ pub(super) fn tools() -> Value {
                             Not for Cargo builds: Cargo locks its target folder itself. Waits if held, or returns \
                             holder after `seconds`. Auto-releases on turn end; call release_claim immediately after \
                             short steps (never hold screen/simulator claims while building or preparing). Replies with \
-                            this computer's live load (free RAM, CPU, queued Rust compiles).",
+                            this computer's live load (free RAM, CPU).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

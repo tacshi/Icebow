@@ -1760,10 +1760,9 @@ impl Host {
         })
     }
 
-    /// This computer's load now, in words for an agent: resources, and Rust compiles at rustc-gate.
+    /// This computer's load now, in words for an agent.
     fn load_now(setup: &Setup) -> Option<String> {
-        let queue = crate::machine::resources::rust_compile_queue();
-        crate::agent::load_now(&setup.machine(), setup.resources().as_ref(), queue.as_deref())
+        crate::agent::load_now(&setup.machine(), setup.resources().as_ref())
     }
 
     /// Lets go of what the session's agent claimed: `what`, or else all of it.

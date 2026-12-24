@@ -8,8 +8,6 @@
 //!   syscalls/subprocesses during parallel fan-out.
 //! - Uses direct OS APIs (`libc` / Mach / `/proc` / `windows-sys`) with zero extra crate deps.
 
-mod gate;
-
 use std::{
     path::Path,
     sync::Mutex,
@@ -17,12 +15,6 @@ use std::{
 };
 
 use icebow_proto::{GpuUtilization, MachineResources, MemoryPressure};
-
-/// Live summary of Rust workspace-crate compiles running or waiting at `rustc-gate` on this host,
-/// or `None` when none are active or `rustc-gate` is not in use.
-pub(crate) fn rust_compile_queue() -> Option<String> {
-    gate::told(&gate::compiles(), now_unix_ms() / 1000)
-}
 
 const SNAPSHOT_TTL: Duration = Duration::from_secs(5);
 const GPU_TTL: Duration = Duration::from_secs(15);
