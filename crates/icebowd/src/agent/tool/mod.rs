@@ -73,8 +73,8 @@ pub(crate) const REX_TOOLS: &[&str] = &[LIST_REX, MESSAGE_REX, READ_REX, START_R
 pub(crate) const SIDECAR_ONLY_TOOLS: &[&str] = &[READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, BROWSE_MAIN_FILES];
 
 const MCP: &str = "2025-06-18";
-const MCP_INSTRUCTIONS: &str = "Hold `claim` on exclusive host resources (screen, simulators, shared build folders, \
-    shared pushes) only during use, never while preparing, then `release_claim` immediately.";
+const MCP_INSTRUCTIONS: &str = "Hold `claim` on exclusive host resources (screen, simulators, shared pushes) only \
+    during use, never while preparing, then `release_claim` immediately.";
 const MAX_MCP_STDIN_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONCURRENT_TOOL_CALLS: usize = 32;
 

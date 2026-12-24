@@ -112,9 +112,9 @@ const PIECES: [Piece; 9] = [
         "Icebow\u{2019}s tools",
         "Check `icebow` MCP tools for sessions and team boards (`start_session`, `consult`, `board`), paired \
          computers, live UI (`canvas_*`, `preview_*`), dev servers, Rex, and GitHub. Prefer `watch_background` / \
-         `watch_pull_request` over polling or ending idle, and bracket exclusive host resources (screen, simulators, \
-         shared builds) with `claim` / `release_claim`. `claim` replies and `list_computers` also show this \
-         computer's free RAM and queued Rust compiles: check them before starting a heavy build or test run.",
+         `watch_pull_request` over polling or ending idle, and bracket exclusive host resources (screen, simulators) \
+         with `claim` / `release_claim`. `claim` replies and `list_computers` also show this computer's free RAM: \
+         check it before a heavy build or test run, and hold off only when it is short.",
         Goes::Tools,
     ),
     theirs(
