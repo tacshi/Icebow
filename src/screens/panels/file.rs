@@ -316,12 +316,17 @@ fn remote_open_label(prefs: Prefs, host: Host) -> SharedString {
     if !host.elsewhere() || !is_desktop() {
         return tr("app.panels_file.open_in_editor");
     }
-    let editor = prefs.remote_editor();
     let has_ssh = host.host_id().and_then(|id| prefs.ssh_host(&id.0)).is_some();
-    let can_ssh = has_ssh && (editor != RemoteEditor::Custom || !prefs.custom_editor_uri().trim().is_empty());
-    match (editor, can_ssh) {
-        (RemoteEditor::LocalCopy, _) | (_, false) => tr("app.panels_file.open_local_copy"),
-        (_, true) => tr_args("app.panels_file.open_in_editor_ssh", &[("editor", &prefs.remote_editor_name())]),
+    let can_ssh = has_ssh
+        && match prefs.remote_editor() {
+            None => false,
+            Some(RemoteEditor::Custom) => !prefs.custom_editor_uri().trim().is_empty(),
+            Some(_) => true,
+        };
+    if can_ssh {
+        tr_args("app.panels_file.open_in_editor_ssh", &[("editor", &prefs.remote_editor_name())])
+    } else {
+        tr("app.panels_file.open_local_copy")
     }
 }
 

@@ -199,7 +199,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
             .map(|editor| Pick {
                 key: editor.key().into(),
                 name: editor.localized_name(),
-                about: editor.localized_about(),
+                about: SharedString::default(),
             })
             .collect();
         if let Some(saved) = prefs.saved_remote_editor()
@@ -209,33 +209,23 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
             items.push(Pick {
                 key: saved.key().into(),
                 name: tr_args("settings.general.editor.not_found_name", &[("name", &saved.name())]),
-                about: tr("settings.general.editor.not_found_about"),
+                about: SharedString::default(),
             });
         }
         let custom_uri = prefs.custom_editor_uri();
-        if prefs.remote_editor() == RemoteEditor::Custom || !custom_uri.trim().is_empty() {
+        if prefs.remote_editor() == Some(RemoteEditor::Custom) || !custom_uri.trim().is_empty() {
             let custom_name = prefs.custom_editor_name();
             let name = if custom_name.trim().is_empty() {
                 RemoteEditor::Custom.localized_name()
             } else {
                 SharedString::from(custom_name)
             };
-            let about = if custom_uri.trim().is_empty() {
-                RemoteEditor::Custom.localized_about()
-            } else {
-                SharedString::from(custom_uri)
-            };
-            items.push(Pick { key: RemoteEditor::Custom.key().into(), name, about });
+            items.push(Pick { key: RemoteEditor::Custom.key().into(), name, about: SharedString::default() });
         }
-        items.push(Pick {
-            key: RemoteEditor::LocalCopy.key().into(),
-            name: RemoteEditor::LocalCopy.localized_name(),
-            about: RemoteEditor::LocalCopy.localized_about(),
-        });
         items.push(Pick {
             key: CHOOSE_MANUALLY.into(),
             name: tr("settings.general.editor.choose_manually"),
-            about: tr("settings.general.editor.choose_manually_about"),
+            about: SharedString::default(),
         });
         items
     };
@@ -438,7 +428,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
     );
 
     let custom_summary = when(
-        move || !manual_open.get() && prefs.remote_editor() == RemoteEditor::Custom,
+        move || !manual_open.get() && prefs.remote_editor() == Some(RemoteEditor::Custom),
         move || {
             let uri = move || {
                 let u = prefs.custom_editor_uri();
@@ -482,7 +472,10 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 PickStyle::Standard,
                 l("settings.general.editor.title"),
                 choices,
-                move || SharedString::from(prefs.remote_editor().key()),
+                move || match prefs.remote_editor() {
+                    Some(editor) => SharedString::from(editor.key()),
+                    None => tr("settings.general.editor.not_set"),
+                },
                 || false,
                 choose,
             ),
