@@ -885,14 +885,14 @@ impl Chosen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AppIcon {
     #[default]
+    Glacier,
     Midnight,
     Frost,
-    Glacier,
     Obsidian,
 }
 
 impl AppIcon {
-    pub(crate) const ALL: [AppIcon; 4] = [AppIcon::Midnight, AppIcon::Frost, AppIcon::Glacier, AppIcon::Obsidian];
+    pub(crate) const ALL: [AppIcon; 4] = [AppIcon::Glacier, AppIcon::Midnight, AppIcon::Frost, AppIcon::Obsidian];
 
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -1371,7 +1371,7 @@ mod tests {
             Chosen::read(&folder),
             Chosen {
                 look: Appearance::Dark,
-                icon: AppIcon::Midnight,
+                icon: AppIcon::Glacier,
                 language: AppLanguage::System,
                 text_size: TextSize::System,
                 system_accent: false,

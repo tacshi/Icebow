@@ -20,9 +20,10 @@ Form has temperament. Curves may be soft and full, edges may be cut clean,
 nothing is forbidden except the generic. Shapes carry weight the way bodies
 do: a heavy thing sits, a light thing rises, a round thing is ready to roll.
 Asymmetry is welcome when it tells you where things are going. Character
-comes from proportion, never from features stuck on: no faces drawn, no
-sparkles, no gradients for their own sake. If the work smiles, it smiles
-through placement alone, the product of painstaking refinement.
+comes from proportion, never from features stuck on: two eyes and a pair of
+hands are the most a mark may have, no mouths, no sparkles, no gradients for
+their own sake. If the work smiles, it smiles through placement alone, the
+product of painstaking refinement.
 
 Scale tests honesty. The same composition must hold as a lamp-sized glyph
 in a corner and as a field filling a wall, and it is redrawn, not merely

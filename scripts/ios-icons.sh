@@ -10,7 +10,7 @@ for key in CFBundleIcons CFBundleIcons~ipad; do
   "$buddy" -c "Delete :$key:CFBundleAlternateIcons" "$plist" 2>/dev/null || true
   "$buddy" -c "Add :$key:CFBundleAlternateIcons dict" "$plist"
 done
-for icon in frost glacier obsidian; do
+for icon in midnight frost obsidian; do
   cp "$icons/$icon"*.png "$app/"
   for key in CFBundleIcons CFBundleIcons~ipad; do
     "$buddy" -c "Add :$key:CFBundleAlternateIcons:$icon dict" "$plist"

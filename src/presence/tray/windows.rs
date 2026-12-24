@@ -1,4 +1,4 @@
-//! Windows system tray icon (`Shell_NotifyIconW`) with dynamic Polar HICON and Win32 popup menu.
+//! Windows system tray icon (`Shell_NotifyIconW`) with the Icebow mark drawn for each tone and a Win32 popup menu.
 
 use std::{
     cell::RefCell,
@@ -116,13 +116,13 @@ fn create_mark_icon(tone: TrayTone) -> Option<HICON> {
     let pixels = unsafe { std::slice::from_raw_parts_mut(bits as *mut u32, (SIDE * SIDE) as usize) };
     pixels.fill(0);
 
-    let (left_fill, right_fill, opacity) = match tone {
+    let (agent_fill, bow_fill, opacity) = match tone {
         TrayTone::Idle => ("#FFFFFF", "#FFFFFF", 1.0),
         TrayTone::Offline => ("#AAAAAA", "#AAAAAA", 0.6),
         TrayTone::Running => ("#FFFFFF", "#36B8EB", 1.0),
         TrayTone::Attention => ("#FFFFFF", "#EFC52E", 1.0),
     };
-    let svg = crate::presence::app_icon::tray_glyph_svg(left_fill, right_fill, opacity);
+    let svg = crate::presence::app_icon::tray_glyph_svg(bow_fill, agent_fill, opacity);
     if let Ok(raster) = nsh_core::svg::rasterize_scaled(svg.as_bytes(), 1.0)
         && raster.width == SIDE as u32
         && raster.height == SIDE as u32

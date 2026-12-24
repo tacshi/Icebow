@@ -16,16 +16,16 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.wait_for("text:/^Light or dark$/")?;
     app.press("text:/^Dark$/")?;
     let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
-    assert_eq!(kept(), "appearance=dark\nicon=midnight\nwelcomed=role,agents,history,permissions,phone\n");
+    assert_eq!(kept(), "appearance=dark\nicon=glacier\nwelcomed=role,agents,history,permissions,phone\n");
     let icon = if cfg!(any(target_os = "macos", target_os = "ios")) {
-        app.wait_for("label:Midnight, chosen")?;
+        app.wait_for("label:Glacier, chosen")?;
         app.press("label:Frost")?;
         app.wait_for("label:Frost, chosen")?;
         assert_eq!(kept(), "appearance=dark\nicon=frost\nwelcomed=role,agents,history,permissions,phone\n");
         "frost"
     } else {
-        assert_eq!(app.screen().count("label:Midnight, chosen")?, 0);
-        "midnight"
+        assert_eq!(app.screen().count("label:Glacier, chosen")?, 0);
+        "glacier"
     };
     app.press("text:/^System$/")?;
     assert_eq!(kept(), format!("appearance=system\nicon={icon}\nwelcomed=role,agents,history,permissions,phone\n"));
