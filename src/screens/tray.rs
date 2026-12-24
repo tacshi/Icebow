@@ -1046,7 +1046,7 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
 
 /// What runs now, beside where the session runs: the tasks its agent left running in the
 /// background, which open in Background Tasks, and the checks of a push, which open where they run.
-pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -> impl IntoElement {
+pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoElement {
     let desk = use_context::<Desk>();
     let stage = use_context::<Stage>();
     let foot_aside = crate::ui::foot_aside_signal();
@@ -1256,7 +1256,8 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
     let team_prs = desk.map(|desk| github::team_pulls_under_line(desk, host, gh, move || id.get(), pane_focusable));
     view()
         .flex_row()
-        .when(wrap, |row| row.flex_wrap().gap_y_1())
+        .flex_wrap()
+        .gap_y_1()
         .style_when(|| !fingers(), |row| row.justify_end())
         .flex_shrink(1.0)
         .min_w(px(0.0))

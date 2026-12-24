@@ -29,9 +29,9 @@ use crate::{
         ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
         NavFocusable, Offer, PhoneComposerMenu, Pick, Place, SessionContextPicker, SessionPlace, SidecarOptionChoice,
         SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type, Variant, WherePicker, add_menu, afloat, afloat_surface,
-        branch_mark, button, compact, context_nudge_reason, file_size, fingers, icon_of, ink, label, offer_list,
-        place_mark, quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card, where_chip,
-        where_chip_group, worktree_check,
+        branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list, place_mark,
+        quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card, where_chip, where_chip_group,
+        worktree_check,
     },
     voice,
 };
@@ -52,10 +52,7 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
-        Some((host, id)) => {
-            let wrap = !fingers();
-            untracked(|| tray::running(host, gh, id, wrap)).into_element()
-        }
+        Some((host, id)) => untracked(|| tray::running(host, gh, id)).into_element(),
         None => view().into_element(),
     });
     let meter = context_meter(desk);
@@ -68,12 +65,13 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
         .gap(px(CHIP_GAP))
         .child(place)
         .child(branching(desk));
-    // On a phone each chip is a whole finger tall, so a second line of them
-    // opens a gap a line high: the branch gives way instead, cut short.
+    // What runs goes to a second line when it does not fit beside where the session runs, on a
+    // tablet as on a computer. On a phone it goes above the capsule: see `phone_running`.
     view()
+        .test_id("line-scope")
         .flex_1()
         .flex_row()
-        .style_when(|| !fingers(), |row| row.flex_wrap())
+        .flex_wrap()
         .min_w(px(0.0))
         .overflow_hidden()
         .items_center()
@@ -110,7 +108,7 @@ fn phone_running(desk: Desk, gh: github::Open) -> impl IntoElement {
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     dynamic(move || match open.get() {
         Some((host, id)) => untracked(|| {
-            view().flex_row().flex_wrap().items_center().gap(px(CHIP_GAP)).child(tray::running(host, gh, id, true))
+            view().flex_row().flex_wrap().items_center().gap(px(CHIP_GAP)).child(tray::running(host, gh, id))
         })
         .into_element(),
         None => view().into_element(),
