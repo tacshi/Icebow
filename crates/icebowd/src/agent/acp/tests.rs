@@ -1899,3 +1899,309 @@ fn scoped_words_follow_the_active_model_without_altering_the_request() {
     option.current = "large".into();
     assert_eq!(said.prompt(false, &[option], &source)[0]["text"], "Find a file");
 }
+
+#[tokio::test]
+async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_time() {
+    let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+    let record = {
+        let emitted = emitted.clone();
+        move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+    };
+    let words = crate::agent::Words::default();
+    let mut runner = Runner {
+        command: Vec::new(),
+        start: Start {
+            folders: Vec::new(),
+            agent_session: None,
+            outbox: std::path::PathBuf::new(),
+            inbox: std::path::PathBuf::new(),
+            attached: std::path::PathBuf::new(),
+            tool: None,
+            allowed: Vec::new(),
+            browser: None,
+            desktop: None,
+            told: String::new(),
+            instructions: Default::default(),
+            before: None,
+            guardian: false,
+            read_only: false,
+            env: std::collections::BTreeMap::new(),
+            disabled_tools: Vec::new(),
+            classifier: None,
+            workspace_conflict: None,
+            words: words.clone(),
+        },
+        did: record,
+        session: None,
+        options: Vec::new(),
+        commands: Vec::new(),
+        legacy_modes: false,
+        legacy_models: false,
+        chosen: VecDeque::new(),
+        deferred_chosen: Vec::new(),
+        choosing: None,
+        tasks: Tasks::default(),
+        running_subagents: shape::RunningSubagents::default(),
+        agy_transcript: None,
+        subagent_poll_at: None,
+        ran: Ran::default(),
+        tool_calls: ToolCalls::default(),
+        waiting: VecDeque::new(),
+        pending_compact: None,
+        steering: HashMap::new(),
+        follow: VecDeque::new(),
+        doing: Doing::Prompted {
+            turn: 2,
+            wait: PromptWait::start(11, true),
+            speaking: Speaking::new(words.clone(), None),
+        },
+        last: 2,
+        answering: None,
+        open: true,
+        pending: Vec::new(),
+        asked_for: 0,
+        allowed: Allowed::new(Vec::new()),
+        stopping: None,
+        allowed_while_planning: false,
+        before: None,
+        read_only_denied: None,
+        read_only_continuations: 0,
+        plan_answered: false,
+        confirm_model: false,
+        last_chosen: Vec::new(),
+        desired_model: None,
+        active_said: None,
+        retried_model_turn: None,
+        last_model_error: None,
+        needs_folder_reconnect: false,
+        folder_deltas: FolderDeltas::default(),
+        access_notice: None,
+    };
+
+    // Reproduce `claude-agent-acp` v2 hitting the 5-hour limit mid-turn:
+    // 1. Assistant wrote an earlier note and ran a tool call (flushing prose).
+    runner.answered(11, Ok(json!({ "messageId": "usr_2" }))).await.unwrap();
+    runner.updated(None, &json!({ "sessionUpdate": "state_update", "state": "running" })).await.unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "msg_a",
+                "content": { "type": "text", "text": "I'll port the search clients next." }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_1",
+                "kind": "execute",
+                "title": "Run tests",
+                "status": "in_progress"
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_1",
+                "status": "completed"
+            }),
+        )
+        .await
+        .unwrap();
+    // 2. Next API call hits the 5-hour limit: rejected rateLimit in `usage_update`, then error `notice`,
+    //    followed by `state_update` `idle` with `stopReason: "end_turn"` instead of `"error"`.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "usage_update",
+                "used": 208_379,
+                "size": 1_000_000,
+                "_meta": {
+                    "_claude/rateLimit": {
+                        "status": "rejected",
+                        "resetsAt": 1_798_107_600,
+                        "rateLimitType": "five_hour"
+                    }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "notice",
+                "severity": "error",
+                "title": "You've hit your 5-hour limit · resets 11:20pm (Pacific/Auckland)"
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }))
+        .await
+        .unwrap();
+
+    assert!(matches!(runner.doing, Doing::Idle));
+    {
+        let mut events = emitted.lock().unwrap();
+        assert!(
+            events.iter().any(|d| matches!(
+                d,
+                Did::Out {
+                    out: crate::agent::Out::Spent { until_ms: 1_798_107_600_000 },
+                    said
+                } if said == "You've hit your 5-hour limit · resets 11:20pm (Pacific/Auckland)"
+            )),
+            "expected Did::Out::Spent with reset timestamp: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|d| matches!(d, Did::Finished(_))),
+            "quota-exhausted turn must not finish normally: {events:?}"
+        );
+        events.clear();
+    }
+
+    // If real work continues after an error notice, the turn finishes normally instead of pausing.
+    runner.doing =
+        Doing::Prompted { turn: 3, wait: PromptWait::start(12, true), speaking: Speaking::new(words.clone(), None) };
+    runner.last = 3;
+    runner.answered(12, Ok(json!({ "messageId": "usr_3" }))).await.unwrap();
+    runner.updated(None, &json!({ "sessionUpdate": "state_update", "state": "running" })).await.unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "notice",
+                "severity": "error",
+                "title": "You've hit your 5-hour limit"
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "msg_b",
+                "content": { "type": "text", "text": "Recovered and finished." }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }))
+        .await
+        .unwrap();
+    {
+        let mut events = emitted.lock().unwrap();
+        assert!(events.iter().any(|d| matches!(d, Did::Finished(t) if t == "Recovered and finished.")), "{events:?}");
+        assert!(!events.iter().any(|d| matches!(d, Did::Out { .. })), "{events:?}");
+        events.clear();
+    }
+
+    // Autonomous (`OnItsOwn`) turn hitting quota notice before idle also emits `Did::Out`.
+    runner.doing = Doing::OnItsOwn {
+        turn: 4,
+        speaking: Speaking::new(words.clone(), None),
+        implicit: false,
+        implicit_settle_at: None,
+    };
+    runner.last = 4;
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "notice",
+                "severity": "error",
+                "title": "You've hit your 5-hour limit · resets 11:20pm (Pacific/Auckland)"
+            }),
+        )
+        .await
+        .unwrap();
+    runner.finish_on_its_own();
+    {
+        let mut events = emitted.lock().unwrap();
+        assert!(
+            events.iter().any(|d| matches!(
+                d,
+                Did::Out { out: crate::agent::Out::Spent { until_ms: 0 }, said }
+                    if said == "You've hit your 5-hour limit · resets 11:20pm (Pacific/Auckland)"
+            )),
+            "expected autonomous turn to emit Did::Out: {events:?}"
+        );
+        assert!(!events.iter().any(|d| matches!(d, Did::Finished(_))), "{events:?}");
+        events.clear();
+    }
+
+    // Synthetic quota banner streamed in chunks after a rejected rate limit keeps the reset time
+    // and emits `Did::Out` instead of finishing normally.
+    runner.doing = Doing::Prompted { turn: 5, wait: PromptWait::start(13, true), speaking: Speaking::new(words, None) };
+    runner.last = 5;
+    runner.answered(13, Ok(json!({ "messageId": "usr_5" }))).await.unwrap();
+    runner.updated(None, &json!({ "sessionUpdate": "state_update", "state": "running" })).await.unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "usage_update",
+                "used": 1000,
+                "size": 1_000_000,
+                "_meta": { "_claude/rateLimit": { "status": "rejected", "resetsAt": 1_798_107_600 } }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "msg_c",
+                "content": { "type": "text", "text": "You've hit " }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "msg_c",
+                "content": { "type": "text", "text": "your 5-hour limit · resets 11:20pm (Pacific/Auckland)" }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }))
+        .await
+        .unwrap();
+    {
+        let events = emitted.lock().unwrap();
+        assert!(
+            events.iter().any(|d| matches!(
+                d,
+                Did::Out {
+                    out: crate::agent::Out::Spent { until_ms: 1_798_107_600_000 },
+                    said
+                } if said == "You've hit your 5-hour limit · resets 11:20pm (Pacific/Auckland)"
+            )),
+            "expected chunked synthetic banner to emit Did::Out with reset time: {events:?}"
+        );
+        assert!(!events.iter().any(|d| matches!(d, Did::Finished(_))), "{events:?}");
+    }
+}

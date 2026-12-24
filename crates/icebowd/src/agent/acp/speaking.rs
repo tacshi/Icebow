@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::transcript::TranscriptEvent;
-use crate::agent::{Did, Words, shape};
+use crate::agent::{Did, Out, Words, out, shape};
 
 pub(super) const SAYING: Duration = Duration::from_millis(100);
 const WROTE: Duration = Duration::from_secs(2);
@@ -39,6 +39,12 @@ pub(super) struct Speaking {
     proposed: Option<String>,
     /// Whether this turn produced any tool step, plan, or picture before ending.
     had_steps: bool,
+    /// Reset timestamp (unix ms, or 0 if unknown) from the latest rejected rate-limit `usage_update`
+    /// in this turn; cleared if the model continues with further work.
+    rejected_rate_limit_ms: Option<u64>,
+    /// Terminal quota-exhausted error notice observed in this turn; cleared if real model work
+    /// continues afterward.
+    trailing_out: Option<(Out, String)>,
 }
 
 fn has_non_empty_value(value: &Value) -> bool {
@@ -197,6 +203,7 @@ impl Speaking {
                 }
             }
         }
+        self.observe_out_signals(update);
         let kind = update["sessionUpdate"].as_str();
         let writing = matches!(kind, Some("agent_message_chunk" | "agent_message"));
         let quiet = match kind {
@@ -266,8 +273,87 @@ impl Speaking {
         self.had_steps
     }
 
+    fn observe_out_signals(&mut self, update: &Value) {
+        let kind = update["sessionUpdate"].as_str();
+        match kind {
+            Some("usage_update") => {
+                if let Some(rl) = update["_meta"]["_claude/rateLimit"].as_object() {
+                    match rl.get("status").and_then(Value::as_str) {
+                        Some("rejected") => {
+                            let reset = rl.get("resetsAt").and_then(out::reset_ms).unwrap_or(0);
+                            self.rejected_rate_limit_ms = Some(reset);
+                            if let Some((Out::Spent { until_ms }, _)) = &mut self.trailing_out
+                                && *until_ms == 0
+                                && reset > 0
+                            {
+                                *until_ms = reset;
+                            }
+                        }
+                        Some("allowed" | "allowed_warning") => {
+                            self.rejected_rate_limit_ms = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("notice") => {
+                if let Some(found) = out::of_notice(update, self.rejected_rate_limit_ms) {
+                    self.trailing_out = Some(found);
+                }
+            }
+            Some("tool_call" | "plan" | "plan_update") => {
+                self.trailing_out = None;
+                self.rejected_rate_limit_ms = None;
+            }
+            Some("agent_thought_chunk" | "agent_thought") if has_non_empty_content(update) => {
+                self.trailing_out = None;
+                self.rejected_rate_limit_ms = None;
+            }
+            Some("agent_message_chunk" | "agent_message")
+                if has_non_empty_content(update) && !out::may_be_synthetic_message_prefix(&self.seen.message()) =>
+            {
+                self.trailing_out = None;
+                self.rejected_rate_limit_ms = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// If this turn ended on an unrecovered quota-exhaustion signal (an error notice, a rejected
+    /// rate-limit event followed by an empty reply, or a synthetic quota banner), consumes and
+    /// returns `(leading_prose, out, said)`.
+    pub(super) fn take_terminal_out(&mut self) -> Option<(String, Out, String)> {
+        if self.proposed.is_some() {
+            return None;
+        }
+        if let Some((out, said)) = self.trailing_out.take() {
+            self.rejected_rate_limit_ms = None;
+            let prefix = self.seen.take_message().trim().to_owned();
+            return Some((prefix, out, said));
+        }
+        if self.said_nothing() {
+            let until_ms = self.rejected_rate_limit_ms.take()?;
+            return Some((String::new(), Out::Spent { until_ms }, "Usage limit reached".to_owned()));
+        }
+        let message = self.seen.message();
+        let (out, said) = out::of_synthetic_message(&message, self.rejected_rate_limit_ms.take())?;
+        let _ = self.seen.take_message();
+        Some((String::new(), out, said))
+    }
+
     #[cfg(test)]
     pub(super) fn set_last_heartbeat(&mut self, at: tokio::time::Instant) {
         self.last_heartbeat = Some(at);
     }
+}
+
+fn has_non_empty_content(update: &Value) -> bool {
+    let content = &update["content"];
+    if let Some(text) = content["text"].as_str() {
+        return !text.trim().is_empty();
+    }
+    if let Some(items) = content.as_array() {
+        return items.iter().any(|item| item["text"].as_str().is_some_and(|t| !t.trim().is_empty()));
+    }
+    content.as_str().is_some_and(|t| !t.trim().is_empty())
 }
