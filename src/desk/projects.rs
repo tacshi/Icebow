@@ -6,7 +6,7 @@
 //! the same repository across distinct hosts for project pickers and the Command Palette.
 
 use crate::i18n::tr_args;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use icebow_proto::{ForgeKind, ForgeRemote, Project, ProjectId};
 use nsh_core::prelude::SharedString;
@@ -33,6 +33,26 @@ impl RepoIdentity {
 pub(crate) fn canonical_repo(project: &Project) -> Option<RepoIdentity> {
     let (host, repo) = project.canonical_repo()?;
     Some(RepoIdentity { host, repo })
+}
+
+/// What `project` is told apart by across computers: its remote, the same on each of them, else the
+/// folder it is on the computer `host_key` names.
+pub(crate) fn project_key(host_key: &str, project: &Project) -> SharedString {
+    canonical_repo(project)
+        .map(|repo| repo.stable_key())
+        .unwrap_or_else(|| SharedString::from(format!("folder:{host_key}:{}", project.id.0)))
+}
+
+/// Of the computers in `held`, those that hold something none before them does.
+pub(crate) fn needed<H>(held: impl IntoIterator<Item = (H, Vec<SharedString>)>) -> Vec<H> {
+    let mut covered = HashSet::new();
+    held.into_iter()
+        .filter_map(|(host, holds)| {
+            let before = covered.len();
+            covered.extend(holds);
+            (covered.len() > before).then_some(host)
+        })
+        .collect()
 }
 
 fn repos_compatible(from: &Project, candidate: &Project) -> bool {
@@ -323,9 +343,7 @@ pub(crate) struct MergedProject<H = Host> {
 
 impl<H: Copy + PartialEq> MergedProject<H> {
     pub(crate) fn single(host: H, host_key: &str, project: Project, used_ms: u64) -> Self {
-        let key = canonical_repo(&project)
-            .map(|repo| repo.stable_key())
-            .unwrap_or_else(|| SharedString::from(format!("folder:{host_key}:{}", project.id.0)));
+        let key = project_key(host_key, &project);
         let copy = ProjectCopy { host, project: project.clone(), used_ms };
         Self { key, host, project, used_ms, copies: vec![copy] }
     }
@@ -472,6 +490,18 @@ mod tests {
             logo: None,
             managed: false,
         }
+    }
+
+    #[test]
+    fn a_computer_is_asked_only_for_a_repository_none_before_it_has() {
+        let held = |repos: &[&str]| repos.iter().map(|r| SharedString::from((*r).to_owned())).collect::<Vec<_>>();
+        let asked = needed([
+            ("pc", held(&["icebow", "115go"])),
+            ("mac", held(&["icebow"])),
+            ("mini", held(&["icebow", "nsh"])),
+            ("empty", held(&[])),
+        ]);
+        assert_eq!(asked, ["pc", "mini"]);
     }
 
     #[test]

@@ -172,7 +172,7 @@ impl Ways {
         }
         batch(|| {
             host.close_tray();
-            github::close(host, self.gh);
+            self.gh.close();
             host.close_background();
             looking::stop_all(self.desk);
         });
@@ -374,9 +374,9 @@ fn top(
                 }),
             ))
             .child(when(
-                move || desk.current().github_shown(),
+                move || desk.github_shown(),
                 move || {
-                    let open_gh = move || github::open_default(desk.current(), ways.gh);
+                    let open_gh = move || ways.gh.open_default();
                     bindable(
                         ActionId::NavGitHub,
                         small_icon_button(
@@ -672,7 +672,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let host = speaks_to.get();
         (!is_desktop() && host.tray().is_some()).then_some(host)
     });
-    let github_host = computed(move || ways.gh.is_open().then(|| speaks_to.get()));
+    let github_open = computed(move || ways.gh.is_open());
     let background_host = computed(move || {
         let host = speaks_to.get();
         host.background().is_some().then_some(host)
@@ -709,9 +709,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         ))
         .child(dynamic(move || tray_host.get().map(|host| untracked(|| tray::sheet(host, ways.gh).into_element()))))
         .child(dynamic(move || {
-            github_host.get().map(|host| {
+            github_open.get().then(|| {
                 provide_context(over_result);
-                untracked(|| github::screen(host, ways.gh).into_element())
+                untracked(|| github::screen(ways.gh).into_element())
             })
         }))
         .child(dynamic(move || {
@@ -949,9 +949,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
         });
         kb.register_action(ActionId::NavGitHub, move || {
-            let host = untracked(|| desk.current());
-            if untracked(|| host.github_shown()) {
-                github::open_default(host, ways.gh);
+            if untracked(|| desk.github_shown()) {
+                ways.gh.open_default();
                 true
             } else {
                 false

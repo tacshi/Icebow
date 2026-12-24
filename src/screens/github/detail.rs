@@ -228,7 +228,7 @@ fn start_session(
 }
 
 fn send_session(host: Host, mode: DetailMode, saying: Saying) {
-    mode.after_session_open(host);
+    mode.after_session_open();
     mode.desk().show(&host);
     let _ = host.ask(Call::Send(saying));
 }
@@ -513,11 +513,11 @@ fn linked_sessions_bar(host: Host, mode: DetailMode, sessions: &[SessionId]) -> 
         let sid_nav = sid.clone();
         let link = gh_session_link(sid.0.clone())
             .on_press(move || {
-                mode.after_session_open(host);
+                mode.after_session_open();
                 mode.desk().open_on(&host, &sid);
             })
             .nav_focus_in_scope(2, 10 + (i.min(99) as u16), false, move || {
-                mode.after_session_open(host);
+                mode.after_session_open();
                 mode.desk().open_on(&host, &sid_nav);
                 true
             });

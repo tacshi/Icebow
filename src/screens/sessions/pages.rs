@@ -402,7 +402,7 @@ pub(super) fn column(
         }
         batch(|| {
             cur.close_tray();
-            github::close(cur, gh);
+            gh.close();
             cur.close_background();
         });
     };

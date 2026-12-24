@@ -1,3 +1,4 @@
+mod cloud;
 mod composer;
 mod hosts;
 #[cfg(target_os = "ios")]
@@ -21,11 +22,12 @@ use std::{
 
 use icebow_client::Link;
 use icebow_proto::{
-    Call, ConnectorSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef, Project, Quote, SessionId,
-    SessionSummary, SharedConfig, SyncedPluginSource,
+    Call, ConnectorSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef, Project, ProjectId, Quote,
+    SessionId, SessionSummary, SharedConfig, SyncedPluginSource,
 };
 use nsh_core::prelude::*;
 
+pub(crate) use self::cloud::{CloudRepo, cloud_repo_subtitle};
 pub(crate) use self::composer::{AttachKind, AttachTo, Offered, ProviderOffer, SidecarDraft, artifact_asked};
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) use self::hosts::home_of;
@@ -36,7 +38,7 @@ use self::projects::matching_projects;
 #[cfg(test)]
 use self::projects::resolve_switched_projects;
 pub(crate) use self::projects::{
-    MergedProject, SwitchedTarget, matching_target_note, merged_subtitle, other_computers_label,
+    MergedProject, SwitchedTarget, matching_target_note, merged_subtitle, needed, other_computers_label, project_key,
 };
 pub(crate) use self::quota::FleetQuotaAgent;
 use self::{
@@ -1675,13 +1677,36 @@ impl Desk {
     /// canonical git remote. Local folders without a recognized remote and secondary checkouts on
     /// the same computer stay separate.
     pub(crate) fn merged_recent_projects(&self) -> Vec<MergedProject> {
-        let ranked = self.recent_projects();
+        let current = self.current();
+        self.merge_projects(self.recent_projects(), |host, project| *host == current && host.works_in(project))
+    }
+
+    /// Every computer's repositories whose pull requests and issues it can list, merged as
+    /// [`Self::merged_recent_projects`] merges them. The current computer's copy stands for a
+    /// repository while that computer is connected, so what starts from it starts there.
+    pub(crate) fn browsable_repos(&self) -> Vec<MergedProject> {
+        let current = self.current();
+        let mut repos = self.recent_projects();
+        repos.retain(|(host, project, _)| host.has_host() && project.can_browse_forge(host.github_available()));
+        self.merge_projects(repos, |host, _| *host == current && host.connected())
+    }
+
+    /// Whether any computer has a repository whose pull requests and issues can be listed.
+    pub(crate) fn github_shown(&self) -> bool {
+        self.hosts.get().iter().any(Host::github_shown)
+    }
+
+    fn merge_projects(
+        &self,
+        ranked: Vec<(Host, Project, u64)>,
+        is_picked: impl Fn(&Host, &ProjectId) -> bool,
+    ) -> Vec<MergedProject> {
         let current = self.current();
         let own = self.own();
         let pinned_home = self.pinned_machine.get();
         projects::merge_recent_projects(ranked, |host, project_id| projects::CopyRankMeta {
             host_key: host.key(),
-            is_picked: *host == current && host.works_in(project_id),
+            is_picked: is_picked(host, project_id),
             connected: host.connected(),
             is_pinned: pinned_home.as_deref() == Some(host.place().home().as_path()),
             is_current: *host == current,

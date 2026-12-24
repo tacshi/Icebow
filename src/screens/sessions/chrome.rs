@@ -438,9 +438,9 @@ fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
 
 fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
     when(
-        move || desk.current().github_shown(),
+        move || desk.github_shown(),
         move || {
-            let open_gh = move || github::open_default(desk.current(), gh);
+            let open_gh = move || gh.open_default();
             bindable(
                 ActionId::NavGitHub,
                 foot_icon_button(Icon::PullRequest, action_tooltip(github::browser_title, ActionId::NavGitHub))

@@ -38,13 +38,15 @@ pub enum CloudReposStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudRepo {
     pub key: SharedString,
+    /// The computer a session on it starts on.
+    pub computer: SharedString,
     pub kind: icebow_proto::ForgeKind,
     pub host: SharedString,
     pub full_name: SharedString,
     pub name: SharedString,
     pub subtitle: SharedString,
     pub description: SharedString,
-    /// Already present on the active computer (user folder or managed copy).
+    /// Already present on that computer (user folder or managed copy).
     pub local: bool,
     pub chosen: bool,
 }
@@ -626,6 +628,7 @@ mod tests {
         vec![
             CloudRepo {
                 key: "github.com/acme/billing".into(),
+                computer: SharedString::default(),
                 kind: icebow_proto::ForgeKind::GitHub,
                 host: "github.com".into(),
                 full_name: "acme/billing".into(),
@@ -637,6 +640,7 @@ mod tests {
             },
             CloudRepo {
                 key: "codeberg.org/rocky/notes".into(),
+                computer: SharedString::default(),
                 kind: icebow_proto::ForgeKind::Codeberg,
                 host: "codeberg.org".into(),
                 full_name: "rocky/notes".into(),
@@ -648,6 +652,7 @@ mod tests {
             },
             CloudRepo {
                 key: "github.com/tacshi/icebow".into(),
+                computer: SharedString::default(),
                 kind: icebow_proto::ForgeKind::GitHub,
                 host: "github.com".into(),
                 full_name: "tacshi/Icebow".into(),

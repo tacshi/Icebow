@@ -6,14 +6,13 @@ use crate::i18n::tr_string;
 use crate::i18n::{Tr, tr, tr_args};
 use std::rc::Rc;
 
-use icebow_proto::{CheckRollup, GitHubKind, Mergeability, ProjectId, PullSummary, ReviewDecision};
+use icebow_proto::{CheckRollup, GitHubKind, Mergeability, PullSummary, ReviewDecision};
 use nsh_core::{
     element::{LinkedSignal, linked_signal},
     prelude::*,
 };
 
 use crate::{
-    host::Host,
     keybindings::{NavZone, focus_scope},
     timeline,
     ui::{
@@ -28,6 +27,7 @@ mod detail;
 mod markdown;
 mod offer;
 mod pulls;
+mod repos;
 mod state;
 mod surface;
 mod team;
@@ -39,14 +39,12 @@ pub(super) use pulls::{
     disambiguated_repo_name, distinct_repo_slugs, pr_dedup_key, pr_label_prefix, pr_matches_link, primary_pull_request,
     pull_request_chip_state, pull_requests, running_checks,
 };
-pub(super) use state::{
-    DetailMode, Open, cached_detail, close, open_default, open_link, parse_github_repo_slug, toggle_auto_wake,
-};
+pub(super) use state::{DetailMode, Open, cached_detail, open_link, parse_github_repo_slug, toggle_auto_wake};
 pub(in crate::screens) use surface::GitHubSurface;
 pub(super) use team::{pull_chips as team_pull_chips, pulls_of as team_pulls_of, under_line as team_pulls_under_line};
 
 use detail::{empty_state, issue_tone, item_detail_view, pr_glyph_tone, quiet};
-use state::browsable_projects;
+use repos::{Listing, Row, Rows, Source, listing};
 
 pub(super) fn browser_title() -> SharedString {
     tr("palette.cmd.github.title")
@@ -56,36 +54,35 @@ const READING: f32 = GH_READING;
 /// How wide the list is beside the one picked from it.
 const LIST: f32 = 340.0;
 
-/// The project GitHub overlay: lists PRs & Issues, of one project or all of them, and shows the
+/// The GitHub overlay: lists PRs & Issues, of one repository or all of every computer's, and shows the
 /// one picked in-app with Action Intents, beside the list where there is room, else instead of it.
 /// Its frame is made once, as it opens, and what it shows changes inside it: a frame made again
 /// would open again, fading in over the sessions under it.
-pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
+pub(super) fn screen(open: Open) -> impl IntoElement {
     when(
         move || open.is_open(),
         move || {
             let empty = computed(move || open.is_empty());
             if !is_desktop() {
-                return touch_sheet(host, open, empty).into_element();
+                return touch_sheet(open, empty).into_element();
             }
             focus_scope(
                 NavZone::Session,
                 move || open.is_open(),
                 true,
                 Some(Rc::new(move || {
-                    open.back(host);
+                    open.back();
                     true
                 })),
                 move || {
-                    let middle = dynamic(move || {
-                        (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open, false)))
-                    });
+                    let middle =
+                        dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(open, false))));
                     let tools = dynamic(move || {
                         (!empty.get()).then(|| {
                             small_icon_button(Icon::Refresh, || tr("app.screens_github.refresh_github"))
-                                .on_press(move || open.refresh(host))
+                                .on_press(move || open.refresh())
                                 .nav_focus_in_trap(0, 800, false, move || {
-                                    open.refresh(host);
+                                    open.refresh();
                                     true
                                 })
                         })
@@ -95,13 +92,11 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                             return untracked(no_repositories).into_element();
                         }
                         untracked(|| {
-                            for_form(move || {
-                                if panes() {
-                                    side_by_side(host, open).into_element()
-                                } else {
-                                    one_at_a_time(host, open)
-                                }
-                            })
+                            for_form(
+                                move || {
+                                    if panes() { side_by_side(open).into_element() } else { one_at_a_time(open) }
+                                },
+                            )
                             .into_element()
                         })
                     });
@@ -110,7 +105,7 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                         browser_title,
                         SharedString::default(),
                         Some(middle),
-                        move || open.back(host),
+                        move || open.back(),
                         tools,
                         Vec::new(),
                         body,
@@ -129,9 +124,14 @@ fn no_repositories() -> View {
     )
 }
 
-fn needs_github_sign_in(host: Host, open: Open) -> bool {
-    host.github_signed_in() == Some(false)
-        && open.project().map_or_else(|| browsable_projects(host).is_empty(), |id| state::is_on_github(host, &id))
+/// Whether GitHub's sign-in is what the list lacks: on the computer of the repository listed, or on the
+/// current one while no computer has a repository to list.
+fn needs_github_sign_in(open: Open) -> bool {
+    let signed_out = |host: crate::host::Host| host.github_signed_in() == Some(false);
+    match open.source() {
+        Some(of) => signed_out(of.host) && state::is_on_github(of.host, &of.project),
+        None => signed_out(open.desk().current()) && open.desk().browsable_repos().is_empty(),
+    }
 }
 
 /// Shown in place of the list when this computer's GitHub connector is signed out, instead of the
@@ -154,26 +154,25 @@ fn not_connected(open: Open) -> AnyElement {
 
 /// The list of pull requests or issues browsed, its filter and state above it. Its rows show which one is
 /// picked; a `chevron` on each says it opens instead of the list (no room beside it).
-fn list_pane(host: Host, open: Open, chevron: bool) -> View {
+fn list_pane(open: Open, chevron: bool) -> View {
     let query = signal(untracked(|| open.query()));
     let kind = computed(move || open.kind());
-    let all = computed(move || open.is_all_projects());
 
     let state_toggle = segmented(
         "app.screens_github.item_state",
         SegmentedStyle::Standard,
         vec![("open", None, crate::i18n::Tr("github.state.open")), ("all", None, crate::i18n::Tr("palette.scope.all"))],
         move || if open.is_all_states() { "all" } else { "open" },
-        move |picked| open.set_state_and_query(host, picked, query.get_untracked()),
+        move |picked| open.set_state_and_query(picked, query.get_untracked()),
     );
     let search = gh_search_input(
         move || query.get(),
         tr_string("app.screens_github.filter"),
         move |text| query.set(text),
-        move || open.set_query(host, query.get_untracked()),
+        move || open.set_query(query.get_untracked()),
         move || {
             query.set(String::new());
-            open.clear_query(host);
+            open.clear_query();
         },
     );
     let controls = view()
@@ -183,25 +182,22 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         .gap_2()
         .border_b_1()
         .border_color(crate::ui::paint::BORDER)
-        .child((!heads_in_bar()).then(|| heads(host, open, true)))
+        .child((!heads_in_bar()).then(|| heads(open, true)))
         .child(
             view().flex_row().items_center().gap_2().child(search).child(view().flex_shrink_0().child(state_toggle)),
         );
 
-    let listed = computed(move || host.github().with(|g| (g.list.clone(), g.list_loading, g.list_error.clone())));
-    let signed_out = computed(move || needs_github_sign_in(host, open));
+    let desk = open.desk();
+    let listed = computed(move || listing(desk, kind.get(), open.source().as_ref()));
+    let signed_out = computed(move || needs_github_sign_in(open));
     let items = dynamic(move || {
-        let (list, loading, list_error) = listed.get();
-        let kind = kind.get();
-        let all = all.get();
-        if loading && list.is_none() {
-            return quiet(tr("app.screens_github.loading_from_github"));
-        }
-        let Some(list) = list else {
-            if signed_out.get() {
-                return not_connected(open);
+        let (rows, notes) = match listed.get() {
+            Listing::Loading => return quiet(tr("app.screens_github.loading_from_github")),
+            Listing::Failed(_) if signed_out.get() => return not_connected(open),
+            Listing::Failed(why) if why.is_empty() => {
+                return quiet(tr("app.screens_github.could_not_load_github_items"));
             }
-            if let Some(why) = list_error.filter(|w| !w.trim().is_empty()) {
+            Listing::Failed(why) => {
                 return view()
                     .flex_1()
                     .py_6()
@@ -211,34 +207,32 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     .child(label(why, Type::Meta).text_center().text_pretty().text_color(crate::ui::paint::MUTED_FG))
                     .into_element();
             }
-            return quiet(tr("app.screens_github.could_not_load_github_items"));
+            Listing::Listed(rows, notes) => (rows, notes),
         };
-        let quota_note = (!list.note.is_empty()).then(|| {
-            let text = SharedString::from(list.note.clone());
+        let kind = if matches!(rows, Rows::Issues(_)) { GitHubKind::Issue } else { GitHubKind::PullRequest };
+        let notes = (!notes.is_empty()).then(|| {
+            let text = SharedString::from(notes);
             note(move || text.clone())
         });
-        let now_ms = host.now_ms();
-        let names: Vec<(ProjectId, String)> =
-            untracked(|| browsable_projects(host)).into_iter().map(|p| (p.id, p.name)).collect();
-        let shown = untracked(|| open.project());
-        let where_of = move |listed: &Option<ProjectId>| listed.clone().or_else(|| shown.clone());
-        let named = move |project: &Option<ProjectId>| {
-            let project = project.as_ref()?;
-            all.then(|| names.iter().find(|(id, _)| id == project).map(|(_, name)| name.clone()))?
+        let now_ms = desk.current().now_ms();
+        let all = untracked(|| open.is_all_projects());
+        let named = move |source: &Option<Source>| {
+            let source = source.as_ref().filter(|_| all)?;
+            let name = untracked(|| state::project_name(source.host, &source.project));
+            (!name.is_empty()).then(|| name.to_string())
         };
-        let is_picked = move |project: Option<ProjectId>, number: u64| {
-            let picked = computed(move || open.is_picked(project.as_ref(), kind, number));
+        let is_picked = move |source: Option<Source>, number: u64| {
+            let picked = computed(move || open.is_picked(source.as_ref(), kind, number));
             move || picked.get()
         };
-        let rows: Vec<AnyElement> = if kind == GitHubKind::Issue {
-            list.issues
+        let rows: Vec<AnyElement> = match rows {
+            Rows::Issues(issues) => issues
                 .into_iter()
-                .map(|issue| {
+                .map(|Row { source, item: issue }| {
                     let number = issue.number;
-                    let project = where_of(&issue.project);
                     let age =
                         if issue.updated_ms > 0 { timeline::brief(now_ms, issue.updated_ms) } else { String::new() };
-                    let mut parts: Vec<String> = named(&project).into_iter().collect();
+                    let mut parts: Vec<String> = named(&source).into_iter().collect();
                     if !issue.author.is_empty() {
                         parts.push(format!("@{}", issue.author));
                     }
@@ -252,7 +246,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                         "app.screens_github.issue_number_title",
                         &[("number", &issue.number), ("title", &issue.title)],
                     );
-                    let selected = is_picked(project.clone(), number);
+                    let selected = is_picked(source.clone(), number);
                     gh_item_row(
                         Icon::Issue,
                         issue_tone(&issue.state),
@@ -264,21 +258,19 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                         spoken,
                         selected,
                         chevron,
-                        move || open.pick_row(host, project.clone(), GitHubKind::Issue, number),
+                        move || open.pick_row(source.clone(), GitHubKind::Issue, number),
                     )
                     .into_element()
                 })
-                .collect()
-        } else {
-            list.pulls
+                .collect(),
+            Rows::Pulls(pulls) => pulls
                 .into_iter()
-                .map(|pull| {
+                .map(|Row { source, item: pull }| {
                     let number = pull.number;
-                    let project = where_of(&pull.project);
                     let (glyph, tone) = pr_glyph_tone(&pull.state, pull.draft);
                     let age =
                         if pull.updated_ms > 0 { timeline::brief(now_ms, pull.updated_ms) } else { String::new() };
-                    let mut parts: Vec<String> = named(&project).into_iter().collect();
+                    let mut parts: Vec<String> = named(&source).into_iter().collect();
                     if !pull.author.is_empty() {
                         parts.push(format!("@{}", pull.author));
                     }
@@ -290,7 +282,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                         &[("number", &pull.number), ("title", &pull.title)],
                     );
                     let pills = pull_pills(&pull);
-                    let selected = is_picked(project.clone(), number);
+                    let selected = is_picked(source.clone(), number);
                     gh_item_row(
                         glyph,
                         tone,
@@ -302,11 +294,11 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                         spoken,
                         selected,
                         chevron,
-                        move || open.pick_row(host, project.clone(), GitHubKind::PullRequest, number),
+                        move || open.pick_row(source.clone(), GitHubKind::PullRequest, number),
                     )
                     .into_element()
                 })
-                .collect()
+                .collect(),
         };
         if rows.is_empty() {
             let none = if kind == GitHubKind::Issue {
@@ -314,9 +306,9 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
             } else {
                 tr("app.screens_github.no_matching_pull_requests")
             };
-            return view().w_full().min_w(px(0.0)).gap_3().child(quota_note).child(quiet(none)).into_element();
+            return view().w_full().min_w(px(0.0)).gap_3().child(notes).child(quiet(none)).into_element();
         }
-        view().w_full().min_w(px(0.0)).gap_1().child(quota_note).children(rows).into_element()
+        view().w_full().min_w(px(0.0)).gap_1().child(notes).children(rows).into_element()
     });
 
     let rows = scroll()
@@ -383,7 +375,7 @@ fn heads_in_bar() -> bool {
 /// above the filter row in the list header), the kind segmented control stays on the same row and
 /// expands to the trailing edge so it aligns with the Open / All control below, letting long
 /// project names truncate inside the picker.
-fn heads(host: Host, open: Open, fill: bool) -> View {
+fn heads(open: Open, fill: bool) -> View {
     let kind = computed(move || open.kind());
     let ways = vec![
         ("pr", Some(Icon::PullRequest), crate::i18n::Tr("github.kind.pull_requests")),
@@ -392,7 +384,7 @@ fn heads(host: Host, open: Open, fill: bool) -> View {
     let chosen = move || if kind.get() == GitHubKind::Issue { "issue" } else { "pr" };
     let on_choose = move |picked: &'static str| {
         let next = if picked == "issue" { GitHubKind::Issue } else { GitHubKind::PullRequest };
-        open.set_kind(host, next);
+        open.set_kind(next);
     };
     let style = if fill { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
     let tabs = segmented("app.screens_github.github_kind", style, ways, chosen, on_choose);
@@ -402,26 +394,37 @@ fn heads(host: Host, open: Open, fill: bool) -> View {
         .items_center()
         .gap_2()
         .min_w(px(0.0))
-        .child(project_pick(host, open))
+        .child(project_pick(open))
         .child(view().flex_shrink_0().when(fill, |v| v.flex_grow(1.0)).child(tabs))
 }
 
-/// Which repository is listed, all of them first; none while there is
-/// only one.
-fn project_pick(host: Host, open: Open) -> impl IntoElement {
+/// Which repository is listed, all of them first; none while there is only one. One that several
+/// computers have is there once.
+fn project_pick(open: Open) -> impl IntoElement {
+    let repos = computed(move || open.desk().browsable_repos());
     let projects = computed(move || {
-        let each = browsable_projects(host).into_iter().map(|p| Pick {
-            key: p.id.0.into(),
-            name: p.name.into(),
-            about: "".into(),
-        });
         let all = Pick { key: "".into(), name: crate::i18n::tr("github.all_projects"), about: "".into() };
+        let each = repos.with(|repos| {
+            let pick = |repo: &crate::desk::MergedProject| Pick {
+                key: repo.key.clone(),
+                name: repo.project.name.clone().into(),
+                about: "".into(),
+            };
+            repos.iter().map(pick).collect::<Vec<_>>()
+        });
         std::iter::once(all).chain(each).collect::<Vec<_>>()
     });
-    let chosen = move || open.project().map_or_else(SharedString::default, |p| p.0.into());
+    let chosen = move || {
+        open.source()
+            .and_then(|of| {
+                repos.with(|repos| {
+                    repos.iter().find(|repo| repo.contains_copy(&of.host, &of.project)).map(|repo| repo.key.clone())
+                })
+            })
+            .unwrap_or_default()
+    };
     let choose = move |key: &SharedString| {
-        let project = (!key.is_empty()).then(|| ProjectId(key.to_string()));
-        open.set_project(host, project);
+        open.set_source(repos.with_untracked(|repos| repos.iter().find(|repo| repo.key == *key).map(Source::merged)));
     };
     let many = computed(move || projects.with(|all| all.len() > 2));
     when(
@@ -442,13 +445,13 @@ fn project_pick(host: Host, open: Open) -> impl IntoElement {
 /// Touch GitHub sheet: on tablets (`panes()`), shows list beside detail with swipe-left collapse
 /// and leading-edge swipe-right reveal; on phones (`!panes()`), pushes detail onto a native
 /// [`nav_stack`] so iOS/Android swipe-back returns to the list while pull-down dismisses the sheet.
-fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
+fn touch_sheet(open: Open, empty: Memo<bool>) -> impl IntoElement {
     let has_picked = computed(move || !empty.get() && open.has_picked());
     let list_hidden = linked_signal(move || {
         let _ = has_picked.get();
         false
     });
-    let close_all = move || close(host, open);
+    let close_all = move || open.close();
     let make_trail = move || {
         vec![
             BarButton::new(
@@ -456,7 +459,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
                 Icon::Refresh,
                 "arrow.clockwise",
                 || tr("app.screens_github.refresh_github"),
-                move || open.refresh(host),
+                move || open.refresh(),
             )
             .shown_when(move || !empty.get()),
             BarButton::new(
@@ -492,7 +495,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
                 if empty.get() {
                     return untracked(no_repositories).into_element();
                 }
-                untracked(|| side_by_side_touch(host, open, list_hidden, has_picked)).into_element()
+                untracked(|| side_by_side_touch(open, list_hidden, has_picked)).into_element()
             });
             let bar = PageBar::new(browser_title).lead(toggle).trail(make_trail());
             let root = stacked("github-split", Some(bar), close_all, sheet_page_body(body));
@@ -503,7 +506,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
             if empty.get() {
                 untracked(no_repositories).into_element()
             } else {
-                untracked(|| list_pane(host, open, true)).into_element()
+                untracked(|| list_pane(open, true)).into_element()
             }
         });
         let root = stacked(
@@ -521,9 +524,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
             );
             let title = SharedString::from(format!("#{}", target.number()));
             let bar = PageBar::new(move || title.clone()).trail(make_trail());
-            Some(untracked(|| {
-                stacked(key, Some(bar), move || open.clear_picked(host), sheet_page_body(detail_pane(host, open)))
-            }))
+            Some(untracked(|| stacked(key, Some(bar), move || open.clear_picked(), sheet_page_body(detail_pane(open)))))
         });
         result_sheet_stack(root, detail, close_all).into_element()
     })
@@ -531,7 +532,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
 
 /// Tablet side-by-side GitHub view: swipe left across the list pane to collapse it for wider PR
 /// reading, and swipe right from the leading edge of the detail pane to reveal it again.
-fn side_by_side_touch(host: Host, open: Open, list_hidden: LinkedSignal<bool>, has_picked: Memo<bool>) -> View {
+fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: Memo<bool>) -> View {
     let drag_x = animated_value(0.0);
     let slide_left = drag_x.node().interpolate(&[-LIST, 0.0], &[-LIST, 0.0]);
     let list = view()
@@ -561,7 +562,7 @@ fn side_by_side_touch(host: Host, open: Open, list_hidden: LinkedSignal<bool>, h
                 let _ = drag_x.spring(0.0, swipe_spring(event.velocity_x));
             }
         })
-        .child(list_pane(host, open, false));
+        .child(list_pane(open, false));
 
     let reveal_edge = when(
         move || list_hidden.get(),
@@ -595,14 +596,14 @@ fn side_by_side_touch(host: Host, open: Open, list_hidden: LinkedSignal<bool>, h
         .min_h(px(0.0))
         .relative()
         .overflow_hidden()
-        .child(detail_pane(host, open))
+        .child(detail_pane(open))
         .child(reveal_edge);
 
     view().flex_1().min_h(px(0.0)).flex_row().child(list).child(detail)
 }
 
 /// The list, and beside it the one picked from it.
-fn side_by_side(host: Host, open: Open) -> View {
+fn side_by_side(open: Open) -> View {
     let list = view()
         .w(px(LIST))
         .flex_shrink_0()
@@ -610,34 +611,35 @@ fn side_by_side(host: Host, open: Open) -> View {
         .overflow_hidden()
         .border_r_1()
         .border_color(crate::ui::paint::BORDER)
-        .child(list_pane(host, open, false));
+        .child(list_pane(open, false));
     view()
         .flex_1()
         .min_h(px(0.0))
         .flex_row()
         .child(list)
-        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).overflow_hidden().child(detail_pane(host, open)))
+        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).overflow_hidden().child(detail_pane(open)))
 }
 
 /// The list, or the one picked from it instead.
-fn one_at_a_time(host: Host, open: Open) -> AnyElement {
+fn one_at_a_time(open: Open) -> AnyElement {
     let shows_one = computed(move || open.has_picked());
     dynamic(move || {
         if shows_one.get() {
-            untracked(|| detail_pane(host, open)).into_element()
+            untracked(|| detail_pane(open)).into_element()
         } else {
-            untracked(|| list_pane(host, open, true)).into_element()
+            untracked(|| list_pane(open, true)).into_element()
         }
     })
     .into_element()
 }
 
 /// The pull request or issue picked, as it comes from GitHub, or what to pick while none is.
-fn detail_pane(host: Host, open: Open) -> impl IntoElement {
+fn detail_pane(open: Open) -> impl IntoElement {
     let picked = computed(move || open.picked_with_kind());
-    let detail = computed(move || host.github().with(|g| g.detail.clone()));
-    let loading = computed(move || host.github().with(|g| g.detail_loading));
-    let signed_out = computed(move || needs_github_sign_in(host, open));
+    let host = move || open.picked().map(|picked| picked.into_parts().0.host);
+    let detail = computed(move || host()?.github().with(|g| g.detail.clone()));
+    let loading = computed(move || host().is_some_and(|host| host.github().with(|g| g.detail_loading)));
+    let signed_out = computed(move || needs_github_sign_in(open));
     dynamic(move || {
         let Some((picked, kind)) = picked.get() else { return quiet("") };
         let Some(picked) = picked else {
@@ -660,8 +662,8 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
                 )
             };
         };
-        let (project, picked_kind, number) = picked.into_parts();
-        item_detail_view(host, DetailMode::Browser(open), project, picked_kind, number, detail, loading)
+        let (source, picked_kind, number) = picked.into_parts();
+        item_detail_view(source.host, DetailMode::Browser(open), source.project, picked_kind, number, detail, loading)
     })
 }
 

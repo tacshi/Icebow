@@ -1869,6 +1869,7 @@ mod tests {
         assert!(!should_schedule_cloud_remote_search("", CloudReposStatus::Ready, false, ""));
         let repo = CloudRepo {
             key: "repo:github.com/acme/alpha".into(),
+            computer: SharedString::default(),
             kind: icebow_proto::ForgeKind::GitHub,
             host: "github.com".into(),
             full_name: "acme/alpha".into(),

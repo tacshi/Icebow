@@ -1103,7 +1103,7 @@
       "loading_from_github": "正在加载…",
       "needs_approval": "需要批准",
       "new_commits": "有新提交",
-      "no_github_repositories_in_this_hosts_pro": "此主机上没有支持的仓库。",
+      "no_github_repositories_in_this_hosts_pro": "你的电脑上没有支持的仓库。",
       "no_issue_selected": "未选择议题",
       "no_matching_issues": "没有匹配的议题。",
       "no_matching_pull_requests": "没有匹配的拉取请求。",

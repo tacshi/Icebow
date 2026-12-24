@@ -1103,7 +1103,7 @@
       "loading_from_github": "Chargement…",
       "needs_approval": "Approbation requise",
       "new_commits": "Nouveaux commits",
-      "no_github_repositories_in_this_hosts_pro": "Aucun dépôt pris en charge sur cet hôte.",
+      "no_github_repositories_in_this_hosts_pro": "Aucun dépôt pris en charge sur vos ordinateurs.",
       "no_issue_selected": "Aucune issue sélectionnée",
       "no_matching_issues": "Aucune issue correspondante.",
       "no_matching_pull_requests": "Aucune pull request correspondante.",

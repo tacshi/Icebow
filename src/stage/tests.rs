@@ -238,7 +238,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         kind: GitHubKind::PullRequest,
         number: 385,
         repo: "tacshi/icebow",
-        origin_session: Some(&w1),
+        origin_session: Some((&h1, &w1)),
         detail_linked_sessions: std::slice::from_ref(&w1),
         detail_merged: true,
     };
@@ -246,9 +246,9 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &merged_probe,
         Some((&h1, &settled_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |id| (*id == w1).then(|| settled_w1.clone()),
+        |_, id| (*id == w1).then(|| settled_w1.clone()),
     ));
-    assert!(should_close_github_surface(&merged_probe, Some((&h1, &settled_w1)), None, |id| {
+    assert!(should_close_github_surface(&merged_probe, Some((&h1, &settled_w1)), None, |_, id| {
         (*id == w1).then(|| settled_w1.clone())
     }));
 
@@ -257,7 +257,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &merged_probe,
         Some((&h1, &active_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |id| (*id == w1).then(|| active_w1.clone()),
+        |_, id| (*id == w1).then(|| active_w1.clone()),
     ));
 
     // 3. Summary link marked MERGED closes even when GitHub detail is not cached yet.
@@ -266,7 +266,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         kind: GitHubKind::PullRequest,
         number: 385,
         repo: "tacshi/icebow",
-        origin_session: Some(&w1),
+        origin_session: Some((&h1, &w1)),
         detail_linked_sessions: &[],
         detail_merged: false,
     };
@@ -274,7 +274,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &uncached_probe,
         Some((&h1, &unsettled_w1_merged_link)),
         Some((&h1, &w2, Some(&active_w2))),
-        |id| (*id == w1).then(|| unsettled_w1_merged_link.clone()),
+        |_, id| (*id == w1).then(|| unsettled_w1_merged_link.clone()),
     ));
 
     // 4. Settled owner closes even when detail says OPEN (e.g. merged externally before refresh).
@@ -282,7 +282,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &uncached_probe,
         Some((&h1, &settled_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |id| (*id == w1).then(|| make_session("w1324", true, false, vec![pr_link(385, "tacshi/Icebow", "OPEN")])),
+        |_, id| (*id == w1).then(|| make_session("w1324", true, false, vec![pr_link(385, "tacshi/Icebow", "OPEN")])),
     ));
 
     // 5. Active (unsettled) owner + OPEN PR stays open when switching to another session.
@@ -290,7 +290,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &uncached_probe,
         Some((&h1, &active_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |id| (*id == w1).then(|| active_w1.clone()),
+        |_, id| (*id == w1).then(|| active_w1.clone()),
     ));
 
     // 6. Switching TO the owning session (or another session linked to the same PR) keeps it open.
@@ -298,22 +298,22 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &merged_probe,
         Some((&h1, &active_w2)),
         Some((&h1, &w1, Some(&settled_w1))),
-        |id| (*id == w1).then(|| settled_w1.clone()),
+        |_, id| (*id == w1).then(|| settled_w1.clone()),
     ));
     assert!(!should_close_github_surface(
         &merged_probe,
         Some((&h1, &settled_w1)),
         Some((&h1, &w2, Some(&active_w2_same_pr))),
-        |id| (*id == w1).then(|| settled_w1.clone()),
+        |_, id| (*id == w1).then(|| settled_w1.clone()),
     ));
 
     // 7. Same SessionId on a DIFFERENT host does not suppress closing.
-    assert!(should_close_github_surface(&merged_probe, Some((&h1, &settled_w1)), Some((&h2, &w1, None)), |id| {
+    assert!(should_close_github_surface(&merged_probe, Some((&h1, &settled_w1)), Some((&h2, &w1, None)), |_, id| {
         (*id == w1).then(|| settled_w1.clone())
     },));
 
     // 8. Merged PR left open while on w2 closes when later switching from w2 to w3.
-    assert!(should_close_github_surface(&merged_probe, Some((&h1, &active_w2)), Some((&h1, &w3, None)), |id| (*id
+    assert!(should_close_github_surface(&merged_probe, Some((&h1, &active_w2)), Some((&h1, &w3, None)), |_, id| (*id
         == w1)
         .then(|| settled_w1.clone()),));
 
@@ -324,7 +324,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         kind: GitHubKind::PullRequest,
         number: 385,
         repo: "tacshi/icebow",
-        origin_session: Some(&w1),
+        origin_session: Some((&h1, &w1)),
         detail_linked_sessions: &shared_owners,
         detail_merged: false,
     };
@@ -333,7 +333,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &shared_open_probe,
         Some((&h1, &settled_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |id| if *id == w1 { Some(make_session("w1324", true, false, Vec::new())) } else { Some(active_w3.clone()) },
+        |_, id| if *id == w1 { Some(make_session("w1324", true, false, Vec::new())) } else { Some(active_w3.clone()) },
     ));
 
     // 10. Standalone GitHub item with no owning session never auto-closes.
@@ -350,7 +350,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &standalone_probe,
         Some((&h1, &settled_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |_| None,
+        |_, _| None,
     ));
 
     // 11. Archived owner with an opened Issue closes when switching away.
@@ -359,7 +359,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         kind: GitHubKind::Issue,
         number: 42,
         repo: "tacshi/icebow",
-        origin_session: Some(&w1),
+        origin_session: Some((&h1, &w1)),
         detail_linked_sessions: &[],
         detail_merged: false,
     };
@@ -367,7 +367,7 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &issue_probe,
         Some((&h1, &archived_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |id| (*id == w1).then(|| archived_w1.clone()),
+        |_, id| (*id == w1).then(|| archived_w1.clone()),
     ));
 
     // 12. Unknown/missing session while PR is not merged does not spuriously close.
@@ -375,7 +375,18 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         &uncached_probe,
         Some((&h1, &active_w1)),
         Some((&h1, &w2, Some(&active_w2))),
-        |_| None,
+        |_, _| None,
+    ));
+
+    // 13. A PR shown by one computer for a session on another follows that session.
+    let lent_probe = GitHubSurfaceProbe { host: &h2, detail_linked_sessions: &[], ..merged_probe.clone() };
+    assert!(!should_close_github_surface(&lent_probe, None, Some((&h1, &w1, None)), |_, _| None));
+    assert!(should_close_github_surface(&lent_probe, None, Some((&h2, &w1, None)), |_, _| None));
+    assert!(should_close_github_surface(
+        &GitHubSurfaceProbe { host: &h2, ..uncached_probe.clone() },
+        None,
+        None,
+        |host, id| { (*host == h1 && *id == w1).then(|| settled_w1.clone()) }
     ));
 }
 
