@@ -1799,7 +1799,7 @@ impl Host {
     }
 
     pub(crate) fn serves(&self, port: u16) -> bool {
-        self.results.serves(port) || self.jobs.serves(port)
+        self.results.serves(port) || self.jobs.serves(port) || self.github.serves(port)
     }
 
     pub(crate) fn allows_tunnels(&self) -> bool {

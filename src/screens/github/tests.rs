@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use icebow_proto::{
     CheckItem, Ci, CiState, GitHubDetail, GitHubKind, GitHubLink, IssueDetail, IssueSummary, Mergeability, PrOffer,
     PrWatchState, Project, ProjectId, PullDetail, PullRequest, PullSummary, SessionId, SessionState, SessionSummary,
@@ -28,7 +30,7 @@ fn action_intent_prompts_carry_context_and_expected_head_sha_guard() {
             ..IssueSummary::default()
         },
         body: "Add dark tokens.".into(),
-        comments: Vec::new(),
+        ..IssueDetail::default()
     };
     let work = issue_work_prompt(&issue);
     assert!(work.contains("#18: Support dark theme") && work.contains("Add dark tokens."));
@@ -367,7 +369,7 @@ fn sanitizes_untrusted_github_markdown_images_and_validates_link_schemes() {
                Code span: `![Keep](/Users/victim/example.png)`\n\
                ```\n![InFence](/Users/victim/fenced.png)\n```\n\
                [badref]: /Users/victim/ref.png";
-    let clean = sanitize_github_markdown(raw);
+    let clean = sanitize_github_markdown(raw, &BTreeMap::new());
     assert!(clean.contains("![Shot](https://user-images.githubusercontent.com/1/ok.png)"));
     assert!(clean.contains("<img src=\"https://img.shields.io/badge/ok-green\">"));
     assert!(clean.contains("[Image: Leak]"));
@@ -380,7 +382,29 @@ fn sanitizes_untrusted_github_markdown_images_and_validates_link_schemes() {
     assert!(clean.contains("\\[badref]: /Users/victim/ref.png"));
 
     // `<img ...>` without `src` must terminate cleanly rather than looping on `>`.
-    assert_eq!(sanitize_github_markdown("<img alt=\"preview\"> <img alt>"), "[Image] [Image]");
+    assert_eq!(sanitize_github_markdown("<img alt=\"preview\"> <img alt>", &BTreeMap::new()), "[Image] [Image]");
+}
+
+#[test]
+fn pictures_the_host_serves_load_from_it_and_nothing_else_in_the_words_changes() {
+    let plate = "https://github.com/ada/icebow/blob/main/plate.png?raw=true";
+    let served = "http://127.0.0.1:4123/get/key/plate";
+    let pictures = BTreeMap::from([(plate.to_owned(), served.to_owned())]);
+    let shown = |text: &str| sanitize_github_markdown(text, &pictures);
+    for form in [
+        "Before ![The \u{e9}t\u{e9} plate](@ \"Plate\") after",
+        "![](<@>)",
+        "[![Plate](@)](https://github.com/ada/icebow)",
+        "<img width=\"40\" alt=\"Plate\" src=\"@\" />",
+        "<IMG src='@'> and <img src=@>",
+    ] {
+        assert_eq!(shown(&form.replace('@', plate)), form.replace('@', served));
+    }
+    for kept in [format!("See {plate}"), format!("[Plate]({plate})"), format!("`![Plate]({plate})`")] {
+        assert_eq!(shown(&kept), kept);
+    }
+    let other = "![Other](https://github.com/ada/icebow/blob/main/other.png)";
+    assert_eq!(shown(other), other);
 }
 
 #[test]

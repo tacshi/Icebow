@@ -16,6 +16,8 @@ pub(crate) enum Told {
     #[cfg_attr(not(test), allow(dead_code))]
     Json(String),
     File(PathBuf),
+    /// A picture by its media type and its bytes.
+    Picture(&'static str, Vec<u8>),
 }
 
 pub(crate) const GET: &str = "/get";
@@ -258,6 +260,15 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
                 reply.head_only = is_head;
                 reply
             }
+            Some(Told::Picture(kind, body)) => Reply {
+                status: "200 OK",
+                kind,
+                // An SVG opened as a page of its own runs nothing.
+                more: vec!["Content-Security-Policy: default-src 'none'; sandbox".to_owned()],
+                body,
+                file: None,
+                head_only: is_head,
+            },
             _ => Reply { head_only: is_head, ..Reply::plain("404 Not Found") },
         };
     }

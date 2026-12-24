@@ -120,6 +120,12 @@ async fn ask_json(folder: &Path, args: &[&str]) -> Result<Value> {
     serde_json::from_slice(&stdout).context("GitHub (`gh`) returned unexpected output.")
 }
 
+/// The file at `address`, a path of GitHub's API or a page of github.com, byte for byte.
+pub(crate) async fn raw(folder: &Path, address: &str) -> Result<Vec<u8>> {
+    // `gh` rewrites the bytes of an answer whose type says JSON, as `application/vnd.github.raw+json` does.
+    run_gh(folder, &["api", "--method", "GET", "-H", "Accept: application/vnd.github.raw", address], ASKS_FOR).await
+}
+
 /// Extracts `owner/repo` from a GitHub SSH or HTTPS remote URL.
 pub(crate) fn parse_github_slug(url: &str) -> Option<String> {
     fn valid_part(part: &str) -> bool {
@@ -565,7 +571,7 @@ pub(crate) async fn issue_detail(folder: &Path, repo: &str, number: u64) -> Resu
     let summary = parse_issue_summary(&told, &repo).context("Could not read issue details.")?;
     let body = told["body"].as_str().unwrap_or_default().to_owned();
     let comments = parse_comments(told["comments"].as_array().map(Vec::as_slice).unwrap_or_default());
-    Ok(IssueDetail { summary, body, comments })
+    Ok(IssueDetail { summary, body, comments, ..IssueDetail::default() })
 }
 
 /// A single-request GraphQL snapshot used by PR Watch.
@@ -1503,6 +1509,7 @@ fn parse_view_pull_detail(v: &Value, repo: &str) -> Option<PullDetail> {
         allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
         branch: BranchLeft::Kept,
         capabilities: icebow_proto::ForgeCapabilities::github(),
+        ..PullDetail::default()
     })
 }
 
@@ -1577,6 +1584,7 @@ fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
         allowed_merge_methods: allowed,
         branch: BranchLeft::Kept,
         capabilities: icebow_proto::ForgeCapabilities::github(),
+        ..PullDetail::default()
     })
 }
 

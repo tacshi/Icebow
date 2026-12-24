@@ -528,6 +528,7 @@ impl ForgeProvider for BitbucketProvider {
                 allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
                 branch: BranchLeft::Kept,
                 capabilities: ForgeCapabilities::bitbucket(),
+                ..PullDetail::default()
             };
             Ok((detail, merged))
         })
@@ -560,7 +561,12 @@ impl ForgeProvider for BitbucketProvider {
                 .and_then(|v| v["values"].as_array().cloned())
                 .unwrap_or_default();
             let comments = raw_comments.iter().filter_map(parse_comment).collect();
-            Ok(IssueDetail { summary, body: issue["content"]["raw"].as_str().unwrap_or_default().to_owned(), comments })
+            Ok(IssueDetail {
+                summary,
+                body: issue["content"]["raw"].as_str().unwrap_or_default().to_owned(),
+                comments,
+                ..IssueDetail::default()
+            })
         })
     }
 

@@ -1,6 +1,8 @@
 //! Untrusted GitHub Markdown sanitization, safe URL validation, in-app Markdown rendering, and
 //! action-intent prompt builders for pull requests and issues.
 
+use std::{collections::BTreeMap, ops::Range, rc::Rc};
+
 use icebow_proto::{IssueDetail, PullDetail};
 use nsh_core::prelude::*;
 
@@ -8,6 +10,10 @@ use crate::{
     host::Host,
     ui::{OpenLink, is_safe_http_url, reading_document},
 };
+
+/// Where the host serves the pictures GitHub gives only to who is signed in, by the address each is
+/// written with.
+pub(super) type Pictures = Rc<BTreeMap<String, String>>;
 
 pub(crate) fn issue_work_prompt(detail: &IssueDetail) -> String {
     let s = &detail.summary;
@@ -124,7 +130,8 @@ pub(in crate::screens) fn is_safe_markdown_link_url(url: &str) -> bool {
     trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:")) && trimmed.len() > 7
 }
 
-fn extract_img_tag_src(tag: &str) -> Option<String> {
+/// Where in `tag` the address of its picture is.
+fn img_tag_src(tag: &str) -> Option<Range<usize>> {
     let bytes = tag.as_bytes();
     let mut i = 4; // skip `<img`
     while i < bytes.len() {
@@ -162,7 +169,7 @@ fn extract_img_tag_src(tag: &str) -> Option<String> {
             while i < bytes.len() && bytes[i] != q {
                 i += 1;
             }
-            let v = &tag[s..i];
+            let v = s..i;
             if i < bytes.len() {
                 i += 1;
             }
@@ -172,16 +179,16 @@ fn extract_img_tag_src(tag: &str) -> Option<String> {
             while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                 i += 1;
             }
-            &tag[s..i]
+            s..i
         };
         if attr_name.eq_ignore_ascii_case("src") {
-            return Some(val.trim().to_owned());
+            return Some(val);
         }
     }
     None
 }
 
-fn sanitize_markdown_line_outside_code(line: &str) -> String {
+fn sanitize_markdown_line_outside_code(line: &str, pictures: &BTreeMap<String, String>) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
@@ -287,6 +294,14 @@ fn sanitize_markdown_line_outside_code(line: &str) -> String {
                         i = k;
                         continue;
                     }
+                    if let Some(served) = pictures.get(dest) {
+                        let at = j + 1 + line[j + 1..k].find(dest).unwrap_or(0);
+                        out.push_str(&line[i..at]);
+                        out.push_str(served);
+                        out.push_str(&line[at + dest.len()..k]);
+                        i = k;
+                        continue;
+                    }
                 }
             }
         }
@@ -313,9 +328,15 @@ fn sanitize_markdown_line_outside_code(line: &str) -> String {
                 k += 1;
             }
             let tag = &line[i..k];
-            let safe_src = extract_img_tag_src(tag).is_some_and(|src| is_safe_http_url(&src));
-            if !safe_src {
+            let Some(src) = img_tag_src(tag).filter(|src| is_safe_http_url(tag[src.clone()].trim())) else {
                 out.push_str("[Image]");
+                i = k;
+                continue;
+            };
+            if let Some(served) = pictures.get(tag[src.clone()].trim()) {
+                out.push_str(&tag[..src.start]);
+                out.push_str(served);
+                out.push_str(&tag[src.end..]);
                 i = k;
                 continue;
             }
@@ -329,8 +350,9 @@ fn sanitize_markdown_line_outside_code(line: &str) -> String {
 }
 
 /// Strips or neutralizes local/non-HTTP(S) image embeds (`file://`, `/abs/path`, relative paths)
-/// from untrusted GitHub PR/Issue Markdown outside fenced code blocks and inline code spans.
-pub(in crate::screens) fn sanitize_github_markdown(text: &str) -> String {
+/// from untrusted GitHub PR/Issue Markdown outside fenced code blocks and inline code spans, and
+/// points the embeds in `pictures` where the host serves them.
+pub(in crate::screens) fn sanitize_github_markdown(text: &str, pictures: &BTreeMap<String, String>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut fence: Option<(u8, usize)> = None;
     for (idx, line) in text.split('\n').enumerate() {
@@ -368,16 +390,16 @@ pub(in crate::screens) fn sanitize_github_markdown(text: &str) -> String {
         if fence.is_some() {
             out.push_str(line);
         } else {
-            out.push_str(&sanitize_markdown_line_outside_code(line));
+            out.push_str(&sanitize_markdown_line_outside_code(line, pictures));
         }
     }
     out
 }
 
-pub(super) fn gh_markdown(host: Host, text: String) -> View {
-    let sanitized = SharedString::from(sanitize_github_markdown(&text));
+pub(super) fn gh_markdown(host: Host, text: String, pictures: &Pictures) -> View {
+    let sanitized = SharedString::from(sanitize_github_markdown(&text, pictures));
     view().child(dynamic(move || {
-        provide_context(OpenLink(std::rc::Rc::new(|url, _, _| {
+        provide_context(OpenLink(Rc::new(|url, _, _| {
             if is_safe_markdown_link_url(url) {
                 drop(open_url(url.to_owned()));
             }

@@ -516,6 +516,7 @@ impl ForgeProvider for GitLabProvider {
                 allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge],
                 branch: BranchLeft::Kept,
                 capabilities: ForgeCapabilities::gitlab(),
+                ..PullDetail::default()
             };
             Ok((detail, merged))
         })
@@ -552,7 +553,12 @@ impl ForgeProvider for GitLabProvider {
                 .filter(|n| !n["system"].as_bool().unwrap_or(false))
                 .filter_map(parse_note_comment)
                 .collect();
-            Ok(IssueDetail { summary, body: issue["description"].as_str().unwrap_or_default().to_owned(), comments })
+            Ok(IssueDetail {
+                summary,
+                body: issue["description"].as_str().unwrap_or_default().to_owned(),
+                comments,
+                ..IssueDetail::default()
+            })
         })
     }
 
