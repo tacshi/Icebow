@@ -202,23 +202,74 @@ pub fn rex_label_is_default_for_local_machine(label: &str, raw_host: &str, machi
     label_slugs.iter().any(|ls| computer_slugs.iter().any(|cs| rex_short_host_matches_slug(ls, cs)))
 }
 
+/// Derives a canonical portable cross-device sync key for a routable Rex server endpoint.
+///
+/// Returns `None` for empty inputs or machine-local transports (`unix://`, `/path`, `localhost`,
+/// loopback IPs) so machine-local servers stay scoped to their owning computer and never leak
+/// across paired devices.
+pub fn canonical_rex_sync_key(raw_host: &str, default_port: u16, magic_dns_suffix: Option<&str>) -> Option<String> {
+    let s = raw_host.trim();
+    if s.is_empty() || rex_endpoint_is_local(s) {
+        return None;
+    }
+    if let Some(rest) = strip_scheme_ci(s, "ssh://") {
+        let normalized = rest.trim_end_matches('/').to_ascii_lowercase();
+        return (!normalized.is_empty()).then(|| format!("ssh://{normalized}"));
+    }
+    if let Some((scheme, rest, scheme_default_port)) = strip_scheme_ci(s, "https://")
+        .map(|r| ("https", r, 443_u16))
+        .or_else(|| strip_scheme_ci(s, "http://").map(|r| ("http", r, 80_u16)))
+    {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let (host_raw, explicit_port) = split_authority_host_port(authority);
+        let host = host_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() || is_loopback_host_name(&host) {
+            return None;
+        }
+        let port = explicit_port.unwrap_or(scheme_default_port);
+        return Some(format!("{scheme}://{host}:{port}"));
+    }
+    let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+    let (host_raw, explicit_port) = split_authority_host_port(authority);
+    let host = host_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || is_loopback_host_name(&host) {
+        return None;
+    }
+    let port = explicit_port.unwrap_or(if default_port == 0 { DEFAULT_REX_PORT } else { default_port });
+    let fqdn = if host.contains('.') {
+        host
+    } else if let Some(suffix) =
+        magic_dns_suffix.map(|v| v.trim().trim_matches('.').to_ascii_lowercase()).filter(|v| !v.is_empty())
+    {
+        format!("{host}.{suffix}")
+    } else {
+        host
+    };
+    Some(format!("{fqdn}:{port}"))
+}
+
 fn strip_scheme_ci<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
     s.get(..scheme.len())?.eq_ignore_ascii_case(scheme).then(|| &s[scheme.len()..])
 }
 
-fn split_authority_host(authority: &str) -> &str {
+fn split_authority_host_port(authority: &str) -> (&str, Option<u16>) {
     if let Some(rest) = authority.strip_prefix('[')
-        && let Some((host, _)) = rest.split_once(']')
+        && let Some((host, after)) = rest.split_once(']')
     {
-        return host;
+        let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (host, port);
     }
     if let Some((host, port_str)) = authority.rsplit_once(':')
         && !host.contains(':')
-        && port_str.parse::<u16>().is_ok()
+        && let Ok(port) = port_str.parse::<u16>()
     {
-        return host;
+        return (host, Some(port));
     }
-    authority
+    (authority, None)
+}
+
+fn split_authority_host(authority: &str) -> &str {
+    split_authority_host_port(authority).0
 }
 
 fn is_loopback_host_name(host: &str) -> bool {

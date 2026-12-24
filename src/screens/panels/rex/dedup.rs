@@ -17,7 +17,7 @@ use crate::{desk::Desk, host::Host};
 /// Identity attributes used to determine whether two Rex server entries (potentially reported by
 /// different Icebow hosts) refer to the same physical Rex server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RexServerIdentity {
+pub(in crate::screens) struct RexServerIdentity {
     pub server_host_id: Option<String>,
     pub host: String,
     pub port: u16,
@@ -47,7 +47,7 @@ impl RexServerIdentity {
         }
     }
 
-    pub(super) fn from_status(status: &RexHostStatus, magic_dns_suffix: Option<String>) -> Self {
+    pub(in crate::screens) fn from_status(status: &RexHostStatus, magic_dns_suffix: Option<String>) -> Self {
         Self {
             server_host_id: status
                 .server_host_id
@@ -198,7 +198,7 @@ fn remote_endpoints_match(a: &RemoteEndpointKey, b: &RemoteEndpointKey) -> bool 
 }
 
 /// Returns true when two Rex server identities refer to the same physical Rex server.
-pub(super) fn same_rex_server(a: &RexServerIdentity, b: &RexServerIdentity) -> bool {
+pub(in crate::screens) fn same_rex_server(a: &RexServerIdentity, b: &RexServerIdentity) -> bool {
     if let (Some(id_a), Some(id_b)) = (a.server_host_id.as_deref(), b.server_host_id.as_deref()) {
         return id_a == id_b;
     }
@@ -273,6 +273,7 @@ fn candidate_priority(
     (!host_connected, host_elsewhere, !is_local_rex_endpoint(raw_endpoint), discovered, host_idx, detail_idx)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_list_candidates(
     host: Host,
     host_idx: usize,
@@ -280,11 +281,17 @@ fn collect_list_candidates(
     suffix: Option<String>,
     list: &RexListSnapshot,
     untracked_read: bool,
+    allowed_ids: Option<&[String]>,
     out: &mut Vec<DedupCandidate<(Host, RexServerGroup)>>,
 ) {
     let host_elsewhere = host.elsewhere();
     for (detail_idx, detail) in list.hosts.iter().enumerate() {
         if detail.state != RexHostState::Connected {
+            continue;
+        }
+        if let Some(allowed) = allowed_ids
+            && !allowed.iter().any(|id| id == &detail.id)
+        {
             continue;
         }
         let identity = RexServerIdentity::from_detail(detail, suffix.clone());
@@ -326,10 +333,21 @@ pub(in crate::screens) fn collect_rex_servers(desk: Desk) -> Vec<(Host, RexServe
     let mut candidates = Vec::new();
     for (host_idx, host) in desk.hosts().into_iter().enumerate() {
         let host_connected = host.connected();
+        let allowed_ids: Option<Vec<String>> =
+            (!host_connected).then(|| desk.effective_rex_statuses(host).into_iter().map(|s| s.id).collect());
         let suffix = host.rex_magic_dns_suffix();
         host.rex_list().with(|list| {
             if let Some(l) = list.as_ref() {
-                collect_list_candidates(host, host_idx, host_connected, suffix, l, false, &mut candidates);
+                collect_list_candidates(
+                    host,
+                    host_idx,
+                    host_connected,
+                    suffix,
+                    l,
+                    false,
+                    allowed_ids.as_deref(),
+                    &mut candidates,
+                );
             }
         });
     }
@@ -344,10 +362,22 @@ pub(in crate::screens) fn collect_rex_servers_untracked(desk: Desk) -> Vec<(Host
     let mut candidates = Vec::new();
     for (host_idx, host) in desk.hosts().into_iter().enumerate() {
         let host_connected = host.connected();
+        let allowed_ids: Option<Vec<String>> = (!host_connected).then(|| {
+            nsh_core::prelude::untracked(|| desk.effective_rex_statuses(host)).into_iter().map(|s| s.id).collect()
+        });
         let suffix = host.rex_magic_dns_suffix_untracked();
         host.rex_list().with_untracked(|list| {
             if let Some(l) = list.as_ref() {
-                collect_list_candidates(host, host_idx, host_connected, suffix, l, true, &mut candidates);
+                collect_list_candidates(
+                    host,
+                    host_idx,
+                    host_connected,
+                    suffix,
+                    l,
+                    true,
+                    allowed_ids.as_deref(),
+                    &mut candidates,
+                );
             }
         });
     }
@@ -364,16 +394,27 @@ pub(in crate::screens) fn collect_rex_servers_with_fallback(desk: Desk) -> (Vec<
     for (host_idx, host) in desk.hosts().into_iter().enumerate() {
         let host_connected = host.connected();
         let host_elsewhere = host.elsewhere();
+        let allowed_ids: Option<Vec<String>> =
+            (!host_connected).then(|| desk.effective_rex_statuses(host).into_iter().map(|s| s.id).collect());
         let suffix = host.rex_magic_dns_suffix();
         let mut had_list = false;
         host.rex_list().with(|list| {
             if let Some(l) = list.as_ref() {
                 had_list = true;
-                collect_list_candidates(host, host_idx, host_connected, suffix.clone(), l, false, &mut list_candidates);
+                collect_list_candidates(
+                    host,
+                    host_idx,
+                    host_connected,
+                    suffix.clone(),
+                    l,
+                    false,
+                    allowed_ids.as_deref(),
+                    &mut list_candidates,
+                );
             }
         });
         if !had_list {
-            for (detail_idx, status) in host.rex_statuses().into_iter().enumerate() {
+            for (detail_idx, status) in desk.effective_rex_statuses(host).into_iter().enumerate() {
                 if !status.enabled || status.blocked_count == 0 {
                     continue;
                 }

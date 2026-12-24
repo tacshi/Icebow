@@ -13,6 +13,7 @@ use super::client::RexPerformRequest;
 
 const REX_CONFIG_FILE: &str = "rex.json";
 const REX_DISCOVERED_OVERRIDES_FILE: &str = "rex-discovered.json";
+const REX_SYNC_META_FILE: &str = "rex-sync.json";
 const BRACKETED_PASTE_START: &str = "\x1b[200~";
 const BRACKETED_PASTE_END: &str = "\x1b[201~";
 
@@ -276,6 +277,56 @@ pub(super) fn load_configs(home: &Path) -> Vec<RexHostConfig> {
 
 pub(super) fn save_configs(home: &Path, configs: &[RexHostConfig]) -> Result<()> {
     write_private_json(&config_path(home), configs)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct RexSyncMeta {
+    #[serde(default)]
+    pub updated_ms: HashMap<String, u64>,
+    #[serde(default)]
+    pub tombstones: HashMap<String, u64>,
+}
+
+fn now_sync_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |since| (since.as_millis() as u64).max(1))
+}
+
+fn bump_sync_ms(prev: u64) -> u64 {
+    now_sync_ms().max(prev.saturating_add(1))
+}
+
+impl RexSyncMeta {
+    pub fn prev_ts(&self, key: &str) -> u64 {
+        self.updated_ms.get(key).copied().unwrap_or(0).max(self.tombstones.get(key).copied().unwrap_or(0))
+    }
+
+    pub fn record_active(&mut self, key: String) -> u64 {
+        let next = bump_sync_ms(self.prev_ts(&key));
+        self.tombstones.remove(&key);
+        self.updated_ms.insert(key, next);
+        next
+    }
+
+    pub fn record_deleted(&mut self, key: String) -> u64 {
+        let next = bump_sync_ms(self.prev_ts(&key));
+        self.updated_ms.remove(&key);
+        self.tombstones.insert(key, next);
+        next
+    }
+}
+
+fn sync_meta_path(home: &Path) -> PathBuf {
+    home.join(REX_SYNC_META_FILE)
+}
+
+pub(super) fn load_sync_meta(home: &Path) -> RexSyncMeta {
+    std::fs::read(sync_meta_path(home)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+pub(super) fn save_sync_meta(home: &Path, meta: &RexSyncMeta) -> Result<()> {
+    write_private_json(&sync_meta_path(home), meta)
 }
 
 pub(super) fn load_discovered_overrides(home: &Path) -> HashMap<String, DiscoveredHostOverride> {

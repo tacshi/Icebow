@@ -46,8 +46,8 @@ use self::query::{
 use self::tab_drag::TabDragBridge;
 pub(in crate::screens) use self::{
     dedup::{
-        collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
-        collect_rex_servers_with_fallback,
+        RexServerIdentity, collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
+        collect_rex_servers_with_fallback, same_rex_server,
     },
     helpers::rex_pair_confirm_overlay,
     query::{
@@ -1176,11 +1176,13 @@ impl Open {
             let cur = self.active();
             let mobile_backgrounded = !is_desktop() && lifecycle() == Lifecycle::Background;
             let connected = cur.as_ref().is_some_and(|a| a.host().connected());
-            let rex_host_disabled = cur.as_ref().is_some_and(|a| match a {
-                ActiveRex::Pane { host, target } => host.rex_host_disabled(&target.host_id),
+            let rex_host_unavailable = cur.as_ref().is_some_and(|a| match a {
+                ActiveRex::Pane { host, target } => {
+                    host.rex_host_disabled(&target.host_id) || !host.rex_has_host(&target.host_id)
+                }
                 ActiveRex::Creating { .. } => false,
             });
-            let should_watch = connected && !mobile_backgrounded && !rex_host_disabled;
+            let should_watch = connected && !mobile_backgrounded && !rex_host_unavailable;
             let visible_blocks = match &cur {
                 Some(ActiveRex::Pane { host, target }) if should_watch => host.rex_list().with(|list| {
                     list.as_ref()
@@ -1491,6 +1493,29 @@ impl Open {
             }
             if changed {
                 untracked(|| self.acked.set(next));
+            }
+        });
+
+        // 8. Close any active Rex pane whose server was removed, and reset the sidebar tab back
+        // to Sessions when the last configured Rex server across paired computers disappears.
+        let had_rex = std::cell::Cell::new(false);
+        effect(move || {
+            let any_rex = desk.any_rex_shown();
+            let cur = self.active();
+            let active_removed = cur.as_ref().is_some_and(|a| match a {
+                ActiveRex::Pane { host, target } => !host.rex_has_host(&target.host_id),
+                ActiveRex::Creating { host, .. } => !any_rex && host.settings().is_some(),
+            });
+            let lost_all = had_rex.replace(any_rex) && !any_rex;
+            if active_removed || lost_all {
+                untracked(|| {
+                    if active_removed || (lost_all && self.is_active()) {
+                        self.close();
+                    }
+                    if lost_all {
+                        self.set_sidebar_tab(SidebarTab::Sessions);
+                    }
+                });
             }
         });
     }

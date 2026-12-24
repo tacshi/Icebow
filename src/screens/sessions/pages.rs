@@ -368,7 +368,7 @@ pub(super) fn column(
         let cur = host.get();
         palette_open.with(Option::is_some)
             || settings_open.with(Option::is_some)
-            || cur.pictures().is_some()
+            || super::pictures_host_of(desk, cur).is_some()
             || stage.is_open()
             || desk.glancing()
             || gh.is_open()
@@ -385,8 +385,8 @@ pub(super) fn column(
             settings::back(settings_open);
             return;
         }
-        if untracked(|| cur.pictures().is_some()) {
-            cur.close_pictures();
+        if let Some(pictures_host) = untracked(|| super::pictures_host_of(desk, cur)) {
+            pictures_host.close_pictures();
             return;
         }
         if untracked(|| stage.is_open()) {

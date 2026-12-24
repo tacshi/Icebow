@@ -1477,6 +1477,64 @@ impl Desk {
         self.persist_shared_config(next);
     }
 
+    /// Returns `host`'s Rex server statuses, filtering out entries already tombstoned in the
+    /// merged `SharedConfig` when `host` is currently offline (and will catch up on reconnect).
+    pub(crate) fn effective_rex_statuses(&self, host: Host) -> Vec<icebow_proto::RexHostStatus> {
+        let statuses = host.rex_statuses();
+        if statuses.is_empty() || host.connected() {
+            return statuses;
+        }
+        let shared = self.shared_config.get();
+        if shared.rex_hosts.is_empty() {
+            return statuses;
+        }
+        let host_shared = host.shared_config();
+        let suffix = host.rex_magic_dns_suffix();
+        let is_tombstoned = |status: &icebow_proto::RexHostStatus| -> bool {
+            let mut keys = Vec::new();
+            if let Some(k) = icebow_proto::canonical_rex_sync_key(&status.host, status.port, suffix.as_deref()) {
+                keys.push(k);
+            }
+            for ep in &status.endpoints {
+                if let Some(k) = icebow_proto::canonical_rex_sync_key(ep, status.port, suffix.as_deref()) {
+                    keys.push(k);
+                }
+            }
+            keys.iter().any(|k| {
+                let Some(entry) = shared.rex_hosts.get(k) else { return false };
+                if !entry.deleted {
+                    return false;
+                }
+                let local_ts =
+                    host_shared.as_ref().and_then(|hs| hs.rex_hosts.get(k)).map_or(1, |e| e.updated_ms.max(1));
+                entry.updated_ms >= local_ts
+            })
+        };
+        let mut tombstoned_parents: Vec<(String, String)> = Vec::new();
+        let mut kept: Vec<icebow_proto::RexHostStatus> = Vec::with_capacity(statuses.len());
+        for status in statuses {
+            if status.discovered_from.is_none() && is_tombstoned(&status) {
+                tombstoned_parents.push((status.id, status.label));
+            } else {
+                kept.push(status);
+            }
+        }
+        if !tombstoned_parents.is_empty() {
+            kept.retain(|s| {
+                s.discovered_from.as_deref().is_none_or(|parent| {
+                    !tombstoned_parents
+                        .iter()
+                        .any(|(pid, plabel)| pid.eq_ignore_ascii_case(parent) || plabel.eq_ignore_ascii_case(parent))
+                })
+            });
+        }
+        kept
+    }
+
+    pub(crate) fn any_rex_shown(&self) -> bool {
+        self.hosts().into_iter().any(|h| !self.effective_rex_statuses(h).is_empty())
+    }
+
     pub(crate) fn stage(&self) -> Stage {
         self.stage
     }

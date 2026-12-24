@@ -27,13 +27,16 @@ use crate::{
     looking::Looking,
     simulator::Simulators,
     terminal::{Shells, Start},
-    timeline::{self, Block, Folds, Going, Now, Viewed},
+    timeline::{self, Block, Folds, Going, Now},
 };
 
+#[cfg(test)]
+pub(crate) use pictures::image_preview_url_with;
+pub(crate) use pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image_path};
 pub(crate) use types::{
-    Background, CanvasKey, Files, ForgeReposCacheState, Gallery, GitHubAct, GitHubCache, IncomingPreviewCommand,
-    OpenedFile, Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel,
-    artifact_match_rank, canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact,
+    Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
+    Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
+    canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact,
     provide_downloads_override, remote_short_name, this_device,
 };
 use types::{
@@ -563,6 +566,8 @@ pub(crate) struct Host {
     reviewing: Signal<Option<Reviewing>>,
     /// A linked file open to display in Icebow.
     opened_file: Signal<Option<OpenedFile>>,
+    /// An image file read in flight, routed straight to the preview layer when ready.
+    pending_picture_file: Stored<Option<(SessionId, String)>>,
     read_file_in_flight: Stored<usize>,
     saved_linked: Signal<HashMap<(SessionId, String), Saved>>,
     /// Cached user-facing artifacts per session, ordered most recently modified first.
@@ -791,6 +796,7 @@ impl Host {
                 shown: signal(None),
                 reviewing: signal(None),
                 opened_file: signal(None),
+                pending_picture_file: stored(None),
                 read_file_in_flight: stored(0),
                 saved_linked: signal(HashMap::new()),
                 artifacts: signal(HashMap::new()),
@@ -1082,6 +1088,7 @@ impl Host {
         self.shown.set(None);
         self.reviewing.set(None);
         self.opened_file.set(None);
+        self.pending_picture_file.replace(None);
         self.read_file_in_flight.replace(0);
         self.saved_linked.set(HashMap::new());
         self.artifacts.set(HashMap::new());

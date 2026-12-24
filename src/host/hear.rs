@@ -484,6 +484,7 @@ impl Host {
             }
         });
         self.pending_artifact_open.replace(None);
+        self.pending_picture_file.replace(None);
         self.read_file_in_flight.replace(0);
         self.browse_queue.with(VecDeque::clear);
         self.tree.update(FileTree::clear_inflight);
@@ -983,6 +984,8 @@ impl Host {
                 paused_or_removed_rex_hosts.push(phost);
             }
         }
+        let next_rex_enabled: Vec<(String, bool)> =
+            settings.rex_hosts.iter().map(|h| (h.id.clone(), h.enabled)).collect();
         let next_rex: Vec<(String, icebow_proto::RexHostState, usize, usize)> =
             settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
         let has_connected_rex =
@@ -1022,6 +1025,34 @@ impl Host {
         self.drafts.clear_preferred_matching(self.place().home(), &new_session_options);
         self.settings.set(Some(settings));
         self.rex_clear_errors_for_hosts(&paused_or_removed_rex_hosts);
+        if next_rex_enabled.is_empty() {
+            if self.rex_list.with_untracked(Option::is_some) {
+                self.rex_list.set(None);
+            }
+        } else {
+            let needs_prune = self.rex_list.with_untracked(|cur| {
+                cur.as_ref().is_some_and(|list| {
+                    list.hosts.iter().any(|h| match next_rex_enabled.iter().find(|(id, _)| id == &h.id) {
+                        None => true,
+                        Some((_, false)) => h.enabled || h.state != icebow_proto::RexHostState::Disconnected,
+                        Some((_, true)) => false,
+                    })
+                })
+            });
+            if needs_prune {
+                self.rex_list.update(|cur| {
+                    if let Some(list) = cur.as_mut() {
+                        list.hosts.retain(|h| next_rex_enabled.iter().any(|(id, _)| id == &h.id));
+                        for h in &mut list.hosts {
+                            if next_rex_enabled.iter().any(|(id, enabled)| id == &h.id && !*enabled) {
+                                h.enabled = false;
+                                h.state = icebow_proto::RexHostState::Disconnected;
+                            }
+                        }
+                    }
+                });
+            }
+        }
         if prev_forges.is_some() && prev_forges.as_ref() != Some(&next_forges) {
             self.invalidate_forge_repos();
         }
@@ -1194,9 +1225,28 @@ impl Host {
         if superseded {
             return;
         }
-        let matches = self
-            .opened_file
-            .with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session && open.seen.is_none()));
+        let pending_picture = self
+            .pending_picture_file
+            .with(|slot| if slot.as_ref().is_some_and(|(of, _)| *of == session) { slot.take() } else { None });
+        if pending_picture.is_some() {
+            let name = SharedString::from(file.name.clone());
+            let path = file.path.clone();
+            let candidate = OpenedFile { session: session.clone(), path, name: name.clone(), loaded: Some(file), from };
+            let within_limit = candidate.loaded.as_ref().is_some_and(|loaded| loaded.bytes <= MAX_AUTO_IMAGE_PREVIEW);
+            if within_limit && let Some(url) = self.image_preview_url(&candidate) {
+                self.show_pictures(vec![(name, SharedString::from(url))], 0, Some(session));
+                return;
+            }
+            if candidate.from.is_none()
+                && candidate.loaded.as_ref().is_some_and(|loaded| icebow_proto::shows_kept_pictures(&loaded.text))
+                && self.sent_along.with_untracked(|all| !all.contains_key(&session))
+            {
+                self.ask(Call::Attached { session });
+            }
+            self.opened_file.set(Some(candidate));
+            return;
+        }
+        let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
         if matches {
             if from.is_none()
                 && icebow_proto::shows_kept_pictures(&file.text)
@@ -1206,7 +1256,7 @@ impl Host {
             }
             let name = SharedString::from(file.name.clone());
             let path = file.path.clone();
-            self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(file), from, seen: None }));
+            self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(file), from }));
         }
     }
 
@@ -1278,6 +1328,10 @@ impl Host {
         }
         if self.files.with_untracked(|files| files.as_ref().is_some_and(|files| files.from.is_none())) {
             self.files.set(None);
+            cleared = true;
+        }
+        if self.pending_picture_file.replace(None).is_some() {
+            self.read_file_in_flight.with(|n| *n = n.saturating_sub(1));
             cleared = true;
         }
         if self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.loaded.is_none())) {
