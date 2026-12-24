@@ -484,12 +484,14 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
     local_agents.into_iter().map(taker).collect()
 }
 
-fn take_agent(desk: Desk, key: &SharedString) {
+fn take_agent(desk: Desk, key: &SharedString) -> bool {
     let mut host = desk.current();
     if host.open_session().is_some() {
-        return host.switch_agent(key);
+        host.switch_agent(key);
+        return true;
     }
-    if untracked(|| desk.is_auto_routing())
+    let auto_routing = untracked(|| desk.is_auto_routing());
+    if auto_routing
         && let Some(target) = untracked(|| desk.routed_host_for(Some(key.as_str())))
         && target != host
     {
@@ -504,13 +506,20 @@ fn take_agent(desk: Desk, key: &SharedString) {
                 .flatten()
         });
         if let Some(target) = target {
-            desk.work_on(&target);
+            if !desk.work_on_for_agent(&target) {
+                return false;
+            }
             host = target;
         }
     }
-    let usual = host.settings().and_then(|settings| settings.taking);
-    let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
+    let agents = untracked(|| host.agents());
+    if !auto_routing && !agents.is_empty() && !agents.iter().any(|agent| agent.id == key.as_str()) {
+        return false;
+    }
+    let usual = untracked(|| host.settings().and_then(|settings| settings.taking));
+    let usual = agents.into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
     host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
+    true
 }
 
 struct ActiveComposerAgent {
@@ -648,8 +657,9 @@ fn choose_agent_option(desk: Desk, option: &SharedString, value: &SharedString) 
     let active = untracked(|| active_composer_agent(desk));
     if active.needs_take_before_choose
         && let Some(id) = active.id
+        && !take_agent(desk, &SharedString::from(id))
     {
-        take_agent(desk, &SharedString::from(id));
+        return;
     }
     desk.current().prefer(option, value);
 }
@@ -682,7 +692,9 @@ fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
         ways: move || ways_to_add(host()),
         on_add: move |way| add(desk, host(), desk.to_line(), way, remote_files_open),
         takers: move || agent_takers(desk),
-        on_take: move |key: &SharedString| take_agent(desk, key),
+        on_take: move |key: &SharedString| {
+            take_agent(desk, key);
+        },
         title: move || agent_menu_title(desk),
         options: move || agent_options(desk),
         on_open: move || host().look_settings(),
@@ -706,7 +718,9 @@ fn agent(desk: Desk) -> impl IntoElement {
     let host = move || desk.current();
     let prefs = desk.prefs();
     let takers = move || agent_takers(desk);
-    let take = move |key: &SharedString| take_agent(desk, key);
+    let take = move |key: &SharedString| {
+        take_agent(desk, key);
+    };
     let all = move || agent_options(desk);
     let title = move || agent_menu_title(desk);
     let named = move || active_composer_agent(desk).name;
@@ -715,8 +729,9 @@ fn agent(desk: Desk) -> impl IntoElement {
         name => name,
     };
     let pick_model = move |agent_key: &SharedString, option_key: &SharedString, model_key: &SharedString| {
-        take(agent_key);
-        host().prefer(option_key, model_key);
+        if take_agent(desk, agent_key) {
+            host().prefer(option_key, model_key);
+        }
     };
     let shows = move || !named().is_empty() || takers().len() > 1 || !all().is_empty();
     when(shows, move || {
@@ -1736,5 +1751,304 @@ mod tests {
         assert!(!built[0].own);
         assert_eq!(built[1].says.as_str(), "High");
         assert!(built[1].own);
+    }
+
+    #[test]
+    fn changing_model_branch_or_repo_does_not_cancel_unrelated_composer_selections() -> Result<(), String> {
+        use std::sync::{Mutex, OnceLock};
+
+        use icebow_client::{Link, Update};
+        use icebow_proto::{AgentOffer, Branching, ForgeKind, ForgeRemote, HostSettings, Project, ProjectId};
+        use nsh_core::prelude::*;
+        use nsh_engine::{EngineConfig, Points, Root};
+        use nsh_testing::Headless;
+
+        use super::{agent_takers, choose_agent_option, take_agent};
+        use crate::desk::Desk;
+
+        type BenchOutcome = Mutex<Option<Result<(), String>>>;
+        static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+        let result = RESULT.get_or_init(|| Mutex::new(None));
+        *result.lock().unwrap() = None;
+
+        fn make_project(id: &str, name: &str, slug: Option<&str>, branch: Option<&str>) -> Project {
+            Project {
+                id: ProjectId(id.into()),
+                name: name.into(),
+                path: format!("/code/{name}"),
+                repository: true,
+                branch: branch.map(str::to_owned),
+                github: slug.is_some(),
+                github_repo: slug.map(str::to_owned),
+                forge: slug.map(|_| ForgeKind::GitHub),
+                forge_host: slug.map(|_| "github.com".into()),
+                forge_repo: slug.map(str::to_owned),
+                added_ms: 0,
+                logo: None,
+                managed: false,
+            }
+        }
+
+        fn make_option(id: &str, category: &str, choices: &[(&str, &str)], current: &str, chosen: &str) -> AgentOption {
+            AgentOption {
+                id: id.into(),
+                name: id.into(),
+                about: String::new(),
+                category: category.into(),
+                choices: choices
+                    .iter()
+                    .map(|(v, n)| OptionChoice { value: (*v).into(), name: (*n).into(), about: String::new() })
+                    .collect(),
+                current: current.into(),
+                chosen: chosen.into(),
+            }
+        }
+
+        #[component]
+        fn ComposerIsolationBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let root = std::env::temp_dir().join(format!("icebow-composer-isolation-{}", std::process::id()));
+                let mac_home = root.join("mac");
+                let pc_home = root.join("pc");
+                let _ = std::fs::remove_dir_all(&root);
+                let _ = std::fs::create_dir_all(&mac_home);
+                let _ = std::fs::create_dir_all(&pc_home);
+
+                let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+                let hosts = desk.hosts();
+                let (mac, pc) = (hosts[0], hosts[1]);
+
+                let codex_mac_opts = vec![
+                    make_option("model", "model", &[("gpt-5.2", "GPT 5.2"), ("gpt-5.4", "GPT 5.4")], "gpt-5.2", ""),
+                    make_option("effort", "effort", &[("medium", "Medium"), ("high", "High")], "medium", ""),
+                ];
+                let codex_pc_opts = vec![
+                    make_option(
+                        "model",
+                        "model",
+                        &[("gpt-5.2", "GPT 5.2"), ("gpt-5.4", "GPT 5.4")],
+                        "gpt-5.2",
+                        "gpt-5.4",
+                    ),
+                    make_option("effort", "effort", &[("medium", "Medium"), ("high", "High")], "medium", "high"),
+                ];
+                let agy_opts = vec![make_option(
+                    "model",
+                    "model",
+                    &[("gemini-neon", "Gemini Neon"), ("gemini-carbon", "Gemini Carbon")],
+                    "gemini-neon",
+                    "",
+                )];
+                let claude_opts =
+                    vec![make_option("model", "model", &[("sonnet", "Sonnet 5.6"), ("opus", "Opus")], "sonnet", "")];
+
+                mac.hear_for_test(Update::Link(Link::Connected));
+                pc.hear_for_test(Update::Link(Link::Connected));
+                mac.hear_for_test(Update::ChoosesBranches(true));
+                pc.hear_for_test(Update::ChoosesBranches(true));
+                mac.hear_for_test(Update::SupportsManagedRepos(true));
+                pc.hear_for_test(Update::SupportsManagedRepos(false));
+
+                mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                    taking: Some("Antigravity".into()),
+                    options: agy_opts.clone(),
+                    agents: vec![
+                        AgentOffer {
+                            id: "agy".into(),
+                            name: "Antigravity".into(),
+                            found: true,
+                            signed_in: Some(true),
+                            options: agy_opts,
+                            ..AgentOffer::default()
+                        },
+                        AgentOffer {
+                            id: "codex-acp".into(),
+                            name: "Codex".into(),
+                            found: true,
+                            signed_in: Some(true),
+                            options: codex_mac_opts,
+                            ..AgentOffer::default()
+                        },
+                    ],
+                    ..HostSettings::default()
+                })));
+                pc.hear_for_test(Update::Settings(Box::new(HostSettings {
+                    taking: Some("Claude Code".into()),
+                    options: claude_opts.clone(),
+                    agents: vec![
+                        AgentOffer {
+                            id: "claude".into(),
+                            name: "Claude Code".into(),
+                            found: true,
+                            signed_in: Some(true),
+                            options: claude_opts,
+                            ..AgentOffer::default()
+                        },
+                        AgentOffer {
+                            id: "codex-acp".into(),
+                            name: "Codex".into(),
+                            found: true,
+                            signed_in: Some(true),
+                            options: codex_pc_opts,
+                            ..AgentOffer::default()
+                        },
+                    ],
+                    ..HostSettings::default()
+                })));
+
+                let mac_115 = make_project("m-115", "115Lab", Some("tacshi/115Lab"), Some("main"));
+                let mac_115_go = make_project("m-115-go", "115Lab (go)", None, Some("main"));
+                let pc_115 = make_project("p-115", "115Lab", Some("tacshi/115Lab"), Some("main"));
+
+                mac.hear_for_test(Update::Projects(vec![mac_115.clone(), mac_115_go.clone()]));
+                pc.hear_for_test(Update::Projects(vec![pc_115.clone()]));
+                pc.work_in(&pc_115.id);
+
+                let outcome = (|| -> Result<(), String> {
+                    // 1. Multi-project selection on Mac (`115Lab` + `115Lab (go)`): PC lacks `115Lab (go)`,
+                    //    so Claude Code on PC must NOT be offered and attempting to take it must not
+                    //    drop `115Lab (go)` or switch to PC.
+                    desk.start_in(&mac, &mac_115.id);
+                    mac.toggle_project(&mac_115_go.id);
+                    mac.choose_branching(Branching::Here);
+                    let takers = untracked(|| agent_takers(desk));
+                    if takers.iter().any(|t| t.key.as_str() == "claude") {
+                        return Err("PC-only Claude must not be offered when PC lacks one of the chosen repos".into());
+                    }
+                    if take_agent(desk, &SharedString::from("claude")) {
+                        return Err(
+                            "take_agent must refuse a remote provider that cannot host every chosen repo".into()
+                        );
+                    }
+                    if untracked(|| desk.current()) != mac {
+                        return Err("refused remote provider must not switch hosts".into());
+                    }
+                    if untracked(|| mac.chosen_ids()) != vec![mac_115.id.clone(), mac_115_go.id.clone()] {
+                        return Err("refused remote provider must keep all selected repos".into());
+                    }
+                    if untracked(|| mac.branching()) != Branching::Here {
+                        return Err("branch selection must stay intact".into());
+                    }
+
+                    // 2. Changing model on Mac keeps both repos and the branch selection.
+                    if !take_agent(desk, &SharedString::from("codex-acp")) {
+                        return Err("selecting local Codex should succeed".into());
+                    }
+                    choose_agent_option(desk, &SharedString::from("model"), &SharedString::from("gpt-5.4"));
+                    if untracked(|| mac.chosen_ids()) != vec![mac_115.id.clone(), mac_115_go.id.clone()] {
+                        return Err("changing model on local host must keep both repos".into());
+                    }
+                    if untracked(|| mac.branching()) != Branching::Here {
+                        return Err("changing model on local host must keep branch".into());
+                    }
+
+                    // 3. Changing branch never affects repo or model selection; background project
+                    //    metadata refresh on the same repo must not clear `Branching::Existing`.
+                    desk.start_in(&mac, &mac_115.id);
+                    mac.choose_branching(Branching::Existing { branch: "feat-port".into() });
+                    if untracked(|| mac.chosen_ids()) != vec![mac_115.id.clone()]
+                        || untracked(|| mac.next_agent()).as_deref() != Some("codex-acp")
+                    {
+                        return Err("changing branch must not affect repo or agent".into());
+                    }
+                    let mac_115_refreshed = make_project("m-115", "115Lab", Some("tacshi/115Lab"), Some("dev"));
+                    mac.hear_for_test(Update::Projects(vec![mac_115_refreshed, mac_115_go.clone()]));
+                    if untracked(|| mac.branching()) != (Branching::Existing { branch: "feat-port".into() }) {
+                        return Err("same-repo project refresh must not clear Existing branch choice".into());
+                    }
+
+                    // 4. Single shared git repo (`115Lab` on Mac & PC): switching to PC-only Claude
+                    //    switches to PC's `115Lab` and preserves `Branching::Existing`.
+                    if !take_agent(desk, &SharedString::from("claude")) {
+                        return Err("Claude should be available when both hosts have 115Lab".into());
+                    }
+                    if untracked(|| desk.current()) != pc {
+                        return Err("picking PC-only Claude on shared 115Lab should switch to PC".into());
+                    }
+                    if untracked(|| pc.chosen_ids()) != vec![pc_115.id.clone()] {
+                        return Err("switching to PC for Claude must keep 115Lab selected".into());
+                    }
+                    if untracked(|| pc.branching()) != (Branching::Existing { branch: "feat-port".into() }) {
+                        return Err("switching to PC for Claude must preserve branch selection".into());
+                    }
+
+                    // 5. Cloud repo selected on Mac while PC lacks ManagedRepos: changing model must
+                    //    stay on Mac and never cancel the cloud repo.
+                    let cloud = ForgeRemote {
+                        kind: ForgeKind::GitHub,
+                        host: "github.com".into(),
+                        repo: "nsgo-dev/nsgo".into(),
+                    };
+                    desk.start_in_cloud_repo(&mac, cloud.clone());
+                    if untracked(|| agent_takers(desk)).iter().any(|t| t.key.as_str() == "claude") {
+                        return Err("PC without ManagedRepos must not be offered for a cloud repo".into());
+                    }
+                    if take_agent(desk, &SharedString::from("claude")) {
+                        return Err("take_agent must not switch to a host that drops the cloud repo".into());
+                    }
+                    if untracked(|| desk.current()) != mac
+                        || untracked(|| mac.chosen_cloud_repo()) != Some(cloud.clone())
+                    {
+                        return Err("cloud repo selection must stay intact after refused remote model".into());
+                    }
+                    if !take_agent(desk, &SharedString::from("codex-acp")) {
+                        return Err("switching to local Codex on cloud repo should succeed".into());
+                    }
+                    if untracked(|| desk.current()) != mac || untracked(|| mac.chosen_cloud_repo()) != Some(cloud) {
+                        return Err("changing local provider must keep cloud repo selection".into());
+                    }
+
+                    // 6. Selecting a repo on another computer carries compatible provider/model and
+                    //    portable branch (`Here`), while clearing repo-specific `Existing` on a different repo.
+                    desk.start_in(&pc, &pc_115.id);
+                    if untracked(|| pc.next_agent()).as_deref() != Some("codex-acp") {
+                        return Err("start_in(&pc) should preserve Mac's compatible Codex provider".into());
+                    }
+                    choose_agent_option(desk, &SharedString::from("effort"), &SharedString::from("high"));
+                    pc.choose_branching(Branching::Here);
+                    desk.start_in(&mac, &mac_115_go.id);
+                    if untracked(|| desk.current()) != mac
+                        || untracked(|| mac.chosen_ids()) != vec![mac_115_go.id.clone()]
+                    {
+                        return Err("start_in on Mac should select 115Lab (go)".into());
+                    }
+                    if untracked(|| mac.branching()) != Branching::Here {
+                        return Err("portable branch (Here) must be preserved when switching repos across hosts".into());
+                    }
+                    if untracked(|| mac.next_agent()).as_deref() != Some("codex-acp") {
+                        return Err(
+                            "compatible agent (Codex) must be preserved when switching repos across hosts".into()
+                        );
+                    }
+                    let carried = untracked(|| mac.preferred());
+                    if !carried.iter().any(|c| c.id == "model" && c.value == "gpt-5.4") {
+                        return Err(format!("compatible model (gpt-5.4) must carry across hosts, got {carried:?}"));
+                    }
+                    if !carried.iter().any(|c| c.id == "effort" && c.value == "high") {
+                        return Err(format!("compatible effort (high) must carry across hosts, got {carried:?}"));
+                    }
+
+                    Ok(())
+                })();
+
+                let dir_to_clean = root.clone();
+                cleanup(move || {
+                    for host in untracked(|| desk.hosts()) {
+                        host.end();
+                    }
+                    let _ = std::fs::remove_dir_all(&dir_to_clean);
+                });
+
+                *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+                view().w(px(40.0)).h(px(20.0)).test_id("composer-isolation-done").child(text("done"))
+            })
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<ComposerIsolationBench>());
+        cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:composer-isolation-done")?;
+        drop(app);
+        result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
     }
 }

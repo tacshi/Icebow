@@ -807,6 +807,15 @@ impl Drafts {
         self.preferred.get()
     }
 
+    /// The new-session option overrides currently held for `home`, untracked.
+    pub(crate) fn preferred_for(&self, home: &Path) -> Vec<Chosen> {
+        if self.shown.with(|shown| shown.is_none() || matches!(shown, Some((shown_home, None)) if shown_home == home)) {
+            self.preferred.get_untracked()
+        } else {
+            self.preferred_aside.with(|all| all.get(home).cloned().unwrap_or_default())
+        }
+    }
+
     /// Chooses `value` for the agent's setting `option` in the new session, or nothing.
     pub(crate) fn prefer(&self, option: &str, value: &str) {
         self.preferred.update(|preferred| {

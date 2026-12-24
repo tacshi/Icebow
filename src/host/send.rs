@@ -521,6 +521,44 @@ impl Host {
         self.branching.set(Some(branching));
     }
 
+    /// The explicit branch choice kept on this host (`None` means the default: new from trunk).
+    pub(crate) fn explicit_branching(&self) -> Option<Branching> {
+        self.branching.get_untracked()
+    }
+
+    pub(crate) fn set_explicit_branching(&self, branching: Option<Branching>) {
+        if self.branching.get_untracked() != branching {
+            self.branching.set(branching);
+        }
+    }
+
+    /// Keeps only repo-agnostic branch choices (`Here`, `New { from: Trunk }`) when switching to
+    /// a different repository, dropping choices tied to a specific branch/PR of the previous repo.
+    pub(crate) fn portable_branching(branching: Option<Branching>) -> Option<Branching> {
+        match branching {
+            Some(Branching::Here) => Some(Branching::Here),
+            Some(Branching::New { from: Base::Trunk }) => Some(Branching::New { from: Base::Trunk }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn first_repository_id_untracked(&self) -> Option<ProjectId> {
+        let chosen = self.chosen.get_untracked();
+        self.projects.with_untracked(|all| {
+            chosen
+                .iter()
+                .find_map(|id| all.iter().find(|project| project.id == *id && project.repository))
+                .map(|project| project.id.clone())
+        })
+    }
+
+    pub(super) fn drop_repo_specific_branching_if_repo_changed(&self, prev_repo: Option<ProjectId>) {
+        if prev_repo != self.first_repository_id_untracked() {
+            let next = Self::portable_branching(self.branching.get_untracked());
+            self.set_explicit_branching(next);
+        }
+    }
+
     /// Whether a branch there already can be carried on: it goes in the one repository chosen.
     pub(crate) fn can_carry_on(&self) -> bool {
         self.chosen_repositories().len() == 1
@@ -550,8 +588,9 @@ impl Host {
     }
 
     /// Asks the first repository chosen about its branches whenever another is chosen or it
-    /// switches, so the next session's default knows whether its branch has work of its own. A
-    /// branch chosen to carry on was one of the repository before, and is let go.
+    /// switches, so the next session's default knows whether its branch has work of its own.
+    /// Repo-specific branch choices are cleared synchronously when the chosen repo changes rather
+    /// than here, so background branch refreshes and cross-host switches never clobber a choice.
     pub(super) fn ask_branches_when_chosen(self) {
         let host = self;
         let asked = computed(move || host.branches_asked());
@@ -559,12 +598,7 @@ impl Host {
             if let Some((project, _)) = asked.get()
                 && !host.ended.get_untracked()
             {
-                untracked(|| {
-                    if matches!(host.branching.get(), Some(Branching::Existing { .. })) {
-                        host.branching.set(None);
-                    }
-                    host.ask(Call::Branches { project })
-                });
+                untracked(|| host.ask(Call::Branches { project }));
             }
         });
     }
@@ -645,12 +679,14 @@ impl Host {
 
     pub(crate) fn work_in_projects(&self, projects: Vec<ProjectId>) {
         batch(|| {
+            let prev_repo = self.first_repository_id_untracked();
             let empty = projects.is_empty();
             self.chosen_cloud_repo.set(None);
             self.chosen.set(projects);
             if !empty {
                 self.chose_none_explicit.set(false);
             }
+            self.drop_repo_specific_branching_if_repo_changed(prev_repo);
         });
     }
 
@@ -675,9 +711,11 @@ impl Host {
 
     pub(crate) fn work_in_no_folder(&self) {
         batch(|| {
+            let prev_repo = self.first_repository_id_untracked();
             self.chosen.set(Vec::new());
             self.chosen_cloud_repo.set(None);
             self.chose_none_explicit.set(true);
+            self.drop_repo_specific_branching_if_repo_changed(prev_repo);
         });
     }
 
@@ -711,6 +749,7 @@ impl Host {
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
         batch(|| {
+            let prev_repo = self.first_repository_id_untracked();
             let mut became_empty = false;
             self.chosen_cloud_repo.set(None);
             self.chosen.update(|chosen| {
@@ -721,6 +760,7 @@ impl Host {
                 became_empty = chosen.is_empty();
             });
             self.chose_none_explicit.set(became_empty);
+            self.drop_repo_specific_branching_if_repo_changed(prev_repo);
         });
     }
 
@@ -1312,6 +1352,76 @@ impl Host {
         if self.agent.get_untracked() != agent {
             self.drafts.clear_preferred_for(self.place().home());
             self.agent.set(agent);
+        }
+    }
+
+    /// Active new-session provider id on this host (explicit choice, else host default `taking`),
+    /// untracked.
+    pub(crate) fn effective_new_session_agent_id(&self) -> Option<String> {
+        let agents = untracked(|| self.agents());
+        if let Some(chosen) = self.agent.get_untracked()
+            && agents.iter().any(|a| a.id == chosen)
+        {
+            return Some(chosen);
+        }
+        let usual = self.settings.with_untracked(|s| s.as_ref().and_then(|st| st.taking.clone()))?;
+        agents.into_iter().find(|a| a.name == usual).map(|a| a.id)
+    }
+
+    /// Effective `(option_id, value)` pairs for this host's active new-session provider (combining
+    /// draft overrides with persisted defaults), untracked.
+    pub(crate) fn effective_new_session_options(&self) -> Vec<Chosen> {
+        let preferred = self.drafts.preferred_for(self.place().home());
+        let options = self
+            .settings
+            .with_untracked(|settings| settings.as_ref().map(|s| self.new_session_options_of(s)).unwrap_or_default());
+        if options.is_empty() {
+            return preferred;
+        }
+        options
+            .iter()
+            .filter_map(|opt| {
+                let valid =
+                    |val: &String| opt.choices.is_empty() || opt.choices.iter().any(|choice| choice.value == *val);
+                let own = preferred.iter().find(|c| c.id == opt.id).map(|c| c.value.clone()).filter(valid);
+                let usual = Some(opt.chosen.clone()).filter(|v| !v.is_empty()).filter(valid);
+                let effective = own.or(usual).unwrap_or_else(|| opt.current.clone());
+                (!effective.is_empty()).then(|| Chosen { id: opt.id.clone(), value: effective })
+            })
+            .collect()
+    }
+
+    /// Carries `agent_id` and compatible `carried_options` onto this host as draft overrides
+    /// without mutating this host's persisted settings. No-op when `agent_id` is not enabled here.
+    pub(crate) fn apply_carried_agent(&self, agent_id: &str, carried_options: &[Chosen]) {
+        let agents = untracked(|| self.agents());
+        if !agents.iter().any(|a| a.id == agent_id) {
+            return;
+        }
+        let usual = self.settings.with_untracked(|s| s.as_ref().and_then(|st| st.taking.clone()));
+        let usual_id = agents.into_iter().find(|a| Some(&a.name) == usual.as_ref()).map(|a| a.id);
+        let next_agent = Some(agent_id.to_owned()).filter(|id| Some(id) != usual_id.as_ref());
+        self.choose_agent(next_agent);
+        let home = self.place().home().clone();
+        self.drafts.clear_preferred_for(&home);
+        let options = self
+            .settings
+            .with_untracked(|settings| settings.as_ref().map(|s| self.new_session_options_of(s)).unwrap_or_default());
+        for carried in carried_options {
+            let Some(opt) = options.iter().find(|o| o.id == carried.id) else {
+                if options.is_empty() {
+                    self.drafts.prefer_for(&home, &carried.id, &carried.value);
+                }
+                continue;
+            };
+            let valid = opt.choices.is_empty() || opt.choices.iter().any(|c| c.value == carried.value);
+            if !valid {
+                continue;
+            }
+            let target_default = if !opt.chosen.is_empty() { &opt.chosen } else { &opt.current };
+            if carried.value != *target_default {
+                self.drafts.prefer_for(&home, &carried.id, &carried.value);
+            }
         }
     }
 

@@ -278,20 +278,51 @@ impl Desk {
     /// Switches the active computer to `host` for composing a new session, preserving matching
     /// projects on `host`, else keeping `host`'s last active or most recent project selection
     /// rather than jumping to `No project` (unless `before` was explicitly in `No project`).
+    /// Also carries compatible branching and agent/option choices across the switch.
     pub(crate) fn work_on(&self, host: &Host) {
-        if untracked(|| !host.connected()) {
-            self.pinned_offline.replace(Some(host.place().home().clone()));
-        } else {
-            self.pinned_offline.replace(None);
-        }
+        let _ = self.switch_work_host(host, true, false);
+    }
+
+    /// Switches to `host` when picking a provider/model that only runs on `host`. Refuses the
+    /// switch (returning `false`) unless `host` can preserve every chosen project or cloud repo
+    /// without dropping any selection, and carries the composer's branch choice across.
+    pub(crate) fn work_on_for_agent(&self, host: &Host) -> bool {
+        self.switch_work_host(host, false, true)
+    }
+
+    fn switch_work_host(&self, host: &Host, carry_agent: bool, require_exact_target: bool) -> bool {
         let before = untracked(|| self.current());
-        if before != *host {
-            let next = untracked(|| {
-                let chosen = before.chosen_projects();
-                let cloud = before.chosen_cloud_repo();
-                let explicit_none = chosen.is_empty() && cloud.is_none() && before.chose_none_explicit();
-                let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
-                let existing = host.chosen_ids();
+        if before == *host {
+            if untracked(|| !host.connected()) {
+                self.pinned_offline.replace(Some(host.place().home().clone()));
+            } else {
+                self.pinned_offline.replace(None);
+            }
+            return true;
+        }
+        let resolved = untracked(|| {
+            let chosen = before.chosen_projects();
+            let cloud = before.chosen_cloud_repo();
+            let explicit_none = chosen.is_empty() && cloud.is_none() && before.chose_none_explicit();
+            let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
+            let existing = host.chosen_ids();
+            let next = if require_exact_target {
+                if !chosen.is_empty() {
+                    SwitchedTarget::Projects(projects::matching_canonical_projects(&chosen, &target)?)
+                } else if let Some(remote) = cloud.as_ref() {
+                    if let Some(id) = projects::match_remote_project(remote, &target) {
+                        SwitchedTarget::Projects(vec![id])
+                    } else if host.supports_managed_repos() && host.has_forge_host(&remote.host) {
+                        SwitchedTarget::CloudRepo(remote.clone())
+                    } else {
+                        return None;
+                    }
+                } else if explicit_none {
+                    SwitchedTarget::NoFolder
+                } else {
+                    return None;
+                }
+            } else {
                 resolve_switched_target(
                     explicit_none,
                     &chosen,
@@ -301,19 +332,53 @@ impl Desk {
                     host.supports_managed_repos(),
                     |forge_host| host.has_forge_host(forge_host),
                 )
-            });
-            batch(|| {
-                host.close_session();
-                match next {
-                    SwitchedTarget::NoFolder => host.work_in_no_folder(),
-                    SwitchedTarget::Projects(projects) => host.work_in_projects(projects),
-                    SwitchedTarget::CloudRepo(remote) => host.pick_cloud_repo(remote),
-                }
-                self.show(host);
-                self.reconcile_sidecars();
-            });
-            self.sync_draft_target();
+            };
+            let next_primary_project = match &next {
+                SwitchedTarget::Projects(ids) => ids.first().and_then(|id| target.iter().find(|p| &p.id == id)),
+                _ => None,
+            };
+            let next_primary_cloud = match &next {
+                SwitchedTarget::CloudRepo(remote) => Some(remote),
+                _ => None,
+            };
+            let same_primary = projects::same_primary_project(
+                chosen.first(),
+                cloud.as_ref(),
+                next_primary_project,
+                next_primary_cloud,
+            );
+            let before_branching = before.explicit_branching();
+            let carried_branching =
+                if same_primary { before_branching } else { Host::portable_branching(before_branching) };
+            let before_agent = carry_agent.then(|| before.effective_new_session_agent_id()).flatten();
+            let before_options =
+                if before_agent.is_some() { before.effective_new_session_options() } else { Vec::new() };
+            Some((next, carried_branching, before_agent, before_options))
+        });
+        let Some((next, carried_branching, before_agent, before_options)) = resolved else {
+            return false;
+        };
+        if untracked(|| !host.connected()) {
+            self.pinned_offline.replace(Some(host.place().home().clone()));
+        } else {
+            self.pinned_offline.replace(None);
         }
+        batch(|| {
+            host.close_session();
+            match next {
+                SwitchedTarget::NoFolder => host.work_in_no_folder(),
+                SwitchedTarget::Projects(projects) => host.work_in_projects(projects),
+                SwitchedTarget::CloudRepo(remote) => host.pick_cloud_repo(remote),
+            }
+            host.set_explicit_branching(carried_branching);
+            self.show(host);
+            self.reconcile_sidecars();
+        });
+        self.sync_draft_target();
+        if let Some(agent_id) = before_agent {
+            host.apply_carried_agent(&agent_id, &before_options);
+        }
+        true
     }
 
     /// Readies the Line for a folderless ("No project") session on `host`, closing whatever was open
@@ -336,23 +401,76 @@ impl Desk {
     /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
     pub(crate) fn start_in(&self, host: &Host, project: &ProjectId) {
         self.pinned_machine.set(None);
+        let carried = untracked(|| {
+            let before = self.current();
+            if before == *host {
+                return None;
+            }
+            let before_chosen = before.chosen_projects();
+            let before_cloud = before.chosen_cloud_repo();
+            let target_project = host.projects_added().into_iter().find(|p| &p.id == project);
+            let same_primary = projects::same_primary_project(
+                before_chosen.first(),
+                before_cloud.as_ref(),
+                target_project.as_ref(),
+                None,
+            );
+            let before_branching = before.explicit_branching();
+            let carried_branching =
+                if same_primary { before_branching } else { Host::portable_branching(before_branching) };
+            let before_agent = before.effective_new_session_agent_id();
+            let before_options =
+                if before_agent.is_some() { before.effective_new_session_options() } else { Vec::new() };
+            Some((carried_branching, before_agent, before_options))
+        });
         batch(|| {
             host.close_session();
             host.work_in(project);
+            if let Some((carried_branching, ..)) = &carried {
+                host.set_explicit_branching(carried_branching.clone());
+            }
             self.show(host);
             self.reconcile_sidecars();
         });
         self.sync_draft_target();
+        if let Some((_, Some(agent_id), before_options)) = carried {
+            host.apply_carried_agent(&agent_id, &before_options);
+        }
     }
 
     /// Readies the Line for a new session on a connected-forge cloud repository on `host`.
     pub(crate) fn start_in_cloud_repo(&self, host: &Host, remote: icebow_proto::ForgeRemote) {
         self.pinned_machine.set(None);
+        let carried = untracked(|| {
+            let before = self.current();
+            if before == *host {
+                return None;
+            }
+            let before_chosen = before.chosen_projects();
+            let before_cloud = before.chosen_cloud_repo();
+            let same_primary =
+                projects::same_primary_project(before_chosen.first(), before_cloud.as_ref(), None, Some(&remote));
+            let before_branching = before.explicit_branching();
+            let carried_branching =
+                if same_primary { before_branching } else { Host::portable_branching(before_branching) };
+            let before_agent = before.effective_new_session_agent_id();
+            let before_options =
+                if before_agent.is_some() { before.effective_new_session_options() } else { Vec::new() };
+            Some((carried_branching, before_agent, before_options))
+        });
         batch(|| {
             host.close_session();
             host.pick_cloud_repo(remote);
+            if let Some((carried_branching, ..)) = &carried {
+                host.set_explicit_branching(carried_branching.clone());
+            }
             self.show(host);
+            self.reconcile_sidecars();
         });
+        self.sync_draft_target();
+        if let Some((_, Some(agent_id), before_options)) = carried {
+            host.apply_carried_agent(&agent_id, &before_options);
+        }
     }
 
     /// Host home directory of the first host-local attachment in the composer, if any.
@@ -489,12 +607,19 @@ impl Desk {
         }
     }
 
-    /// Merged enabled providers across connected computers that have a matching checkout of the
-    /// currently chosen project(s) for a new session.
+    /// Merged enabled providers across connected computers that can host the exact chosen
+    /// project(s) or cloud repository without dropping any selection.
     pub(crate) fn merged_project_fleet_agents(&self) -> Vec<FleetAgent> {
         let current = self.current();
         let chosen = current.chosen_projects();
-        if chosen.is_empty() {
+        let cloud = current.chosen_cloud_repo();
+        if chosen.is_empty() && cloud.is_none() {
+            if !current.chosen_ids().is_empty() {
+                let (_, candidates) = self.routing_candidates();
+                let eligible: Vec<CandidateHost> =
+                    candidates.into_iter().filter(|c| c.home == *current.place().home()).collect();
+                return merge_project_agents(&eligible, current.place().home());
+            }
             return self.fleet_agents();
         }
         let (hosts, candidates) = self.routing_candidates();
@@ -509,7 +634,15 @@ impl Desk {
                     return false;
                 }
                 let target: Vec<Project> = host.projects().into_iter().map(|(p, _)| p).collect();
-                !projects::matching_projects(&chosen, &target).is_empty()
+                if !chosen.is_empty() {
+                    projects::matching_canonical_projects(&chosen, &target).is_some()
+                } else if let Some(remote) = cloud.as_ref() {
+                    projects::host_can_host_cloud_repo(remote, &target, host.supports_managed_repos(), |forge_host| {
+                        host.has_forge_host(forge_host)
+                    })
+                } else {
+                    false
+                }
             })
             .map(|(_, candidate)| candidate)
             .collect();
@@ -519,20 +652,30 @@ impl Desk {
     /// Enters `No project` mode with automatic fleet routing (unless a remote attachment pins a host).
     pub(crate) fn chat_auto(&self) {
         self.pinned_machine.set(None);
-        let target = untracked(|| {
-            if let Some(remote_home) = self.remote_attachment_host()
+        let (before, target, before_agent, before_options) = untracked(|| {
+            let current = self.current();
+            let before_agent = current.effective_new_session_agent_id();
+            let before_options =
+                if before_agent.is_some() { current.effective_new_session_options() } else { Vec::new() };
+            let target = if let Some(remote_home) = self.remote_attachment_host()
                 && let Some(host) = self.hosts().into_iter().find(|h| h.place().home() == &remote_home)
             {
-                return host;
-            }
-            let current = self.current();
-            let requested = current.next_agent().or_else(|| self.synced_default_agent());
-            let (hosts, candidates) = self.routing_candidates();
-            pick_host_for_agent(&candidates, requested.as_deref(), None, Some(current.place().home()))
-                .and_then(|idx| hosts.get(idx).copied())
-                .unwrap_or(current)
+                host
+            } else {
+                let requested = current.next_agent().or_else(|| self.synced_default_agent());
+                let (hosts, candidates) = self.routing_candidates();
+                pick_host_for_agent(&candidates, requested.as_deref(), None, Some(current.place().home()))
+                    .and_then(|idx| hosts.get(idx).copied())
+                    .unwrap_or(current)
+            };
+            (current, target, before_agent, before_options)
         });
         self.chat_on(&target);
+        if target != before
+            && let Some(agent_id) = before_agent
+        {
+            target.apply_carried_agent(&agent_id, &before_options);
+        }
     }
 
     /// Explicitly switches the composer to `host` and pins it while in `No project` mode.
