@@ -1180,10 +1180,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if !self.tasks.has_live_non_subagent() {
             speaking.finish_non_subagent_steps(turn, &self.did);
         }
-        let (message, plan) = speaking.end();
-        self.running_subagents = speaking.take_running_subagents();
-        self.subagent_poll_at = None;
+        let message = speaking.message();
         if let Some((prefix, exec_err)) = icebow_proto::session_error::split_executor_error(&message) {
+            let _ = speaking.end();
+            self.running_subagents = speaking.take_running_subagents();
+            self.subagent_poll_at = None;
             let why = self.executor_runtime_error_message(&exec_err);
             if !prefix.is_empty() {
                 (self.did)(turn, Did::Said(prefix.to_owned()));
@@ -1194,7 +1195,19 @@ impl<F: Fn(u64, Did)> Runner<F> {
             } else {
                 (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
             }
+        } else if let Some((prefix, out, said)) = speaking.take_terminal_out() {
+            let _ = speaking.end();
+            self.running_subagents = speaking.take_running_subagents();
+            self.subagent_poll_at = None;
+            if !prefix.is_empty() {
+                (self.did)(turn, Did::Said(prefix));
+            }
+            (self.did)(turn, Did::Saying(String::new()));
+            (self.did)(turn, Did::Out { out, said });
         } else {
+            let (message, plan) = speaking.end();
+            self.running_subagents = speaking.take_running_subagents();
+            self.subagent_poll_at = None;
             (self.did)(turn, Did::Finished(message));
             if let Some(plan) = plan {
                 (self.did)(turn, ended_on(plan, &self.options, turn));
@@ -1410,6 +1423,31 @@ impl<F: Fn(u64, Did)> Runner<F> {
             } else {
                 (self.did)(turn, Did::Failed { why: message, retryable: exec_err.retryable });
             }
+            return Ok(());
+        }
+        if self.follow.is_empty()
+            && self.steering.is_empty()
+            && let Some((prefix, out, said)) = speaking.take_terminal_out()
+        {
+            let turn = *turn;
+            if !self.tasks.has_live_subagent() {
+                speaking.finish_non_swarm_subagents(turn, &self.did);
+            }
+            if !self.tasks.has_live_non_subagent() {
+                speaking.finish_non_subagent_steps(turn, &self.did);
+            }
+            let _ = speaking.end();
+            self.running_subagents = speaking.take_running_subagents();
+            self.subagent_poll_at = None;
+            self.read_only_denied = None;
+            self.active_said = None;
+            self.start.words.clear();
+            self.doing = Doing::Idle;
+            if !prefix.is_empty() {
+                (self.did)(turn, Did::Said(prefix));
+            }
+            (self.did)(turn, Did::Saying(String::new()));
+            (self.did)(turn, Did::Out { out, said });
             return Ok(());
         }
         let plan_answered = std::mem::take(&mut self.plan_answered);
