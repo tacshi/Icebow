@@ -548,7 +548,7 @@ impl QuotaWindow {
     }
 }
 
-/// Provider-granted quota reset tickets (e.g. Codex `rateLimitResetCredits`).
+/// Provider-granted quota reset tickets (Codex `rateLimitResetCredits`, Claude limit resets).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ResetTickets {
     /// Number of reset tickets currently available to use.
