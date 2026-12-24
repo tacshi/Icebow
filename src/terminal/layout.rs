@@ -610,6 +610,27 @@ impl Tabs {
         true
     }
 
+    /// Moves tiled pane `pane` out of its split into a tab of its own right after the one it left,
+    /// and shows it. The agent's own pane stays in its pinned tab, and a pane alone in a tab stays.
+    pub(crate) fn break_pane(&mut self, pane: PaneId) -> bool {
+        let Some(at) = self.tabs.iter().position(|tab| tab.root.contains(pane)) else {
+            return false;
+        };
+        let tab = &self.tabs[at];
+        if tab.root.pane_count() < 2 || (tab.pinned && tab.id == pane) {
+            return false;
+        }
+        let shell = tab.root.shell_of(pane).flatten();
+        // A tab goes by the id of its first pane. When that is the pane that leaves, the tab keeps
+        // the id with its name, and the new tab gets one of its own.
+        let id = if self.has_tab_id(pane) { self.fresh() } else { pane };
+        self.close(pane);
+        self.tabs[at].zoomed = None;
+        self.shown = at + 1;
+        self.tabs.insert(self.shown, Tab { id, ..Tab::single(pane, shell, false) });
+        true
+    }
+
     pub(crate) fn opened(&mut self, pane: PaneId, shell: TerminalId) -> bool {
         if self.holds(&shell) {
             return false;
@@ -1322,6 +1343,39 @@ mod tests {
         // Normal shell tabs are always closable.
         let normal = tabs.new_tab();
         assert_eq!(tabs.active_tab_closable_focused(), Some(normal));
+    }
+
+    #[test]
+    fn breaking_a_pane_out_gives_it_a_tab_beside_the_one_it_left() {
+        let mut tabs = Tabs::default();
+        let p1 = tabs.new_tab();
+        assert!(!tabs.break_pane(p1), "a pane alone in its tab stays");
+        tabs.opened(p1, TerminalId("t1".into()));
+        let p2 = tabs.split(Across::Right).unwrap();
+        tabs.opened(p2, TerminalId("t2".into()));
+        let p3 = tabs.new_tab();
+
+        assert!(tabs.break_pane(p2));
+        assert_eq!(tabs.heads().iter().map(|h| h.first).collect::<Vec<_>>(), [p1, p2, p3]);
+        assert_eq!((tabs.shown(), tabs.focused()), (1, Some(p2)));
+        assert_eq!(tabs.focused_shell(), Some(TerminalId("t2".into())));
+
+        // The first pane of a tab leaves without taking the tab's identity with it.
+        assert!(tabs.merge_tab_into_pane(p2, p1, Across::Right, false));
+        assert!(tabs.break_pane(p1));
+        let ids: Vec<_> = tabs.heads().iter().map(|h| h.first).collect();
+        assert_eq!(ids[0], p1);
+        assert!(ids[1] != p1 && ids[1] != p2 && ids[1] != p3, "tab ids stay unique: {ids:?}");
+        assert_eq!(tabs.focused(), Some(p1));
+
+        // The agent's own pane keeps its pinned tab.
+        let w1 = SessionId("w1".into());
+        tabs.known(&[shell("t1"), shell("t2"), agent_of("w1")], Some(&w1));
+        tabs.show(0);
+        let agent = tabs.focused().unwrap();
+        let beside = tabs.split(Across::Right).unwrap();
+        assert!(!tabs.break_pane(agent));
+        assert!(tabs.break_pane(beside));
     }
 
     #[test]

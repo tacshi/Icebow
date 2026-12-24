@@ -11,7 +11,7 @@ use icebow_proto::{
 
 use super::{RexPaneRow, RexRowState, RexTarget, disambiguate_pane_titles, is_terminal_block, pane_tab_base_title};
 pub use crate::ui::pane_stage::PaneDropZone as DropZone;
-use crate::ui::pane_stage::{PaneDropPreview, hit_test_rect_drop_zone};
+use crate::ui::pane_stage::{PaneDropPreview, hit_test_rect_drop_zone, hit_test_rect_split_zone};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -171,6 +171,11 @@ pub struct DropTarget {
 }
 
 impl DropTarget {
+    fn at(slot: &PaneSlot, drop: PaneDropPreview) -> Self {
+        let [x, y, w, h] = drop.preview_rect;
+        Self { anchor_block_id: slot.pane.target.block_id.clone(), zone: drop.zone, preview_rect: Rect { x, y, w, h } }
+    }
+
     pub(super) fn preview(&self) -> PaneDropPreview {
         let r = self.preview_rect;
         PaneDropPreview { zone: self.zone, preview_rect: [r.x, r.y, r.w, r.h] }
@@ -605,13 +610,14 @@ pub fn hit_test_drop_target(slots: &[PaneSlot], dragged_block_id: &str, nx: f32,
         s.visible && s.floating.is_none() && s.pane.target.block_id != dragged_block_id && s.rect.contains(nx, ny)
     })?;
     let r = target.rect;
-    let preview = hit_test_rect_drop_zone([r.x, r.y, r.w, r.h], nx, ny)?;
-    let [px, py, pw, ph] = preview.preview_rect;
-    Some(DropTarget {
-        anchor_block_id: target.pane.target.block_id.clone(),
-        zone: preview.zone,
-        preview_rect: Rect { x: px, y: py, w: pw, h: ph },
-    })
+    Some(DropTarget::at(target, hit_test_rect_drop_zone([r.x, r.y, r.w, r.h], nx, ny)?))
+}
+
+/// Which half of which tiled pane a tab dragged to `(nx, ny)` over the shown window would take.
+pub(super) fn hit_test_tab_drop_target(slots: &[PaneSlot], nx: f32, ny: f32) -> Option<DropTarget> {
+    let target = slots.iter().find(|s| s.visible && s.floating.is_none() && s.rect.contains(nx, ny))?;
+    let r = target.rect;
+    Some(DropTarget::at(target, hit_test_rect_split_zone([r.x, r.y, r.w, r.h], nx, ny)?))
 }
 
 /// True when `label` looks like Rex's auto-generated default window name (e.g. `"Window 89abcdef"`).

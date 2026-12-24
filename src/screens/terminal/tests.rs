@@ -1134,18 +1134,50 @@ fn desktop_dragging_terminal_tab_into_pane_shows_preview_and_merges_without_remo
         "pane 2 and pane 3 should share the right column: p2={p2_final:?}, p3={p3_final:?}"
     );
 
-    // 5. Dragging the already-active tab into its own pane is ignored (no ghost or preview).
-    let tab1_b = app.screen().layout("id:terminal-tab-1")?.ok_or("missing tab 1")?.bounds;
-    let tab1_center = Point::new(
-        Points(tab1_b.origin.x.0 + tab1_b.size.width.0 * 0.5),
-        Points(tab1_b.origin.y.0 + tab1_b.size.height.0 * 0.5),
-    );
-    let delta_self = Point::new(Points(right_drop.x.0 - tab1_center.x.0), Points(right_drop.y.0 - tab1_center.y.0));
-    app.drag_and_hold("id:terminal-tab-1", delta_self, DragOptions::default())?;
+    // 5. The only tab left has no other tab to be split into, so it does not drag.
+    let to_right_drop = |app: &Headless, tab: &str| -> Result<Point<Points>, Box<dyn std::error::Error>> {
+        let b = app.screen().layout(tab)?.ok_or_else(|| format!("missing {tab}"))?.bounds;
+        Ok(Point::new(
+            Points(right_drop.x.0 - b.origin.x.0 - b.size.width.0 * 0.5),
+            Points(right_drop.y.0 - b.origin.y.0 - b.size.height.0 * 0.5),
+        ))
+    };
+    let delta = to_right_drop(&app, "id:terminal-tab-1")?;
+    app.drag_and_hold("id:terminal-tab-1", delta, DragOptions::default())?;
     app.settle();
-    assert!(app.screen().layout("id:terminal-drag-ghost")?.is_none(), "active tab must not start drag ghost");
-    assert!(app.screen().layout("id:terminal-drop-preview")?.is_none(), "active tab must not show drop preview");
+    assert!(app.screen().layout("id:terminal-drag-ghost")?.is_none(), "a lone tab must not start a drag");
     app.drop_held()?;
+
+    // 6. Dragging pane 3 up over the tab bar marks its tab-to-be, and letting go gives it that tab.
+    let header_b = app.screen().layout("id:bench-stage-header")?.ok_or("missing stage header")?.bounds;
+    let pill_b = app.screen().layout("id:terminal-pane-drag-3")?.ok_or("missing pane 3 pill")?.bounds;
+    let up = Point::new(
+        Points(0.0),
+        Points(header_b.origin.y.0 + header_b.size.height.0 * 0.5 - pill_b.origin.y.0 - pill_b.size.height.0 * 0.5),
+    );
+    app.drag_and_hold("id:terminal-pane-drag-3", up, DragOptions::default())?;
+    app.wait_for("id:terminal-new-tab-mark")?;
+    assert!(app.screen().layout("id:terminal-drop-preview")?.is_none(), "a tab-to-be must not preview a split");
+    app.drop_held()?;
+    app.wait_for("id:terminal-tab-3")?;
+    app.settle();
+    assert!(app.screen().layout("id:terminal-new-tab-mark")?.is_none());
+    assert_eq!(app.screen().count("id:terminal-split-divider")?, 0, "pane 3 must stand alone in its tab");
+
+    // 7. Its tab is now the shown one. Dragged onto the stage, it leaves that to tab 1 beside it,
+    //    comes back if the drag is cancelled, and splits tab 1's pane if it is dropped there.
+    let delta = to_right_drop(&app, "id:terminal-tab-3")?;
+    app.drag_and_hold("id:terminal-tab-3", delta, DragOptions::default())?;
+    app.wait_for("id:terminal-drop-preview")?;
+    app.wait_for("id:terminal-split-divider")?;
+    app.press_key("escape")?;
+    app.drop_held()?;
+    app.settle();
+    assert_eq!(app.screen().count("id:terminal-split-divider")?, 0, "a cancelled drag must show tab 3 again");
+    app.drag("id:terminal-tab-3", delta, DragOptions::default())?;
+    app.settle();
+    assert!(app.screen().layout("id:terminal-tab-3")?.is_none(), "tab 3 must become a pane");
+    assert_eq!(app.screen().count("id:terminal-split-divider")?, 2);
 
     Ok(())
 }

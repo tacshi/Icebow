@@ -1125,6 +1125,13 @@ impl Shells {
         }
     }
 
+    /// Moves a split pane out into a tab of its own and shows it.
+    pub(crate) fn break_pane(&self, pane: PaneId) {
+        if self.change(|tabs| tabs.break_pane(pane)) {
+            self.refocus();
+        }
+    }
+
     pub(crate) fn merge_tab_into_focused_pane(&self, source_tab: PaneId, across: Across, before: bool) -> bool {
         let Some(anchor) = self.tabs.with_untracked(Tabs::focused_tiled_pane) else {
             return false;

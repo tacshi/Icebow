@@ -1,11 +1,13 @@
 use crate::i18n::{tr, tr_string};
 use icebow_proto::{
-    Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexHostDetail, RexLayoutNode, RexListSnapshot, RexSplitDirection,
-    RexSplitSide, RexWindowInfo,
+    Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexHostDetail, RexLayoutNode, RexListSnapshot, RexSessionInfo,
+    RexSplitDirection, RexSplitSide, RexWindowInfo,
 };
 use nsh_core::{platform::Lifecycle, prelude::*, time::unix_ms};
 
 use super::{Host, RexCache, rex_feed};
+
+mod regroup;
 
 const PENDING_REX_OP_TTL_MS: f64 = 1500.0;
 const PENDING_ADD_INTENT_TTL_MS: f64 = 10_000.0;
@@ -106,6 +108,17 @@ pub(super) enum PendingRexOp {
         minimized: bool,
         focus: bool,
     },
+    /// All panes of `source` moved into a split beside `anchor_block`.
+    MergeWindow {
+        source: RexWindowInfo,
+        anchor_block: String,
+        direction: RexSplitDirection,
+        side: RexSplitSide,
+    },
+    /// `block` moved out of its split into a window of its own.
+    BreakPane {
+        block: String,
+    },
     ClosePane {
         block: String,
     },
@@ -170,8 +183,16 @@ impl PendingRexQueue {
                 (PendingRexOp::ZoomPane { .. }, PendingRexOp::ZoomPane { .. }) => false,
                 (PendingRexOp::FloatPane { block: eb, .. }, PendingRexOp::FloatPane { block: nb, .. }) => eb != nb,
                 (PendingRexOp::FloatPane { block: eb, .. }, PendingRexOp::MovePane { block: nb, .. }) => eb != nb,
-                (PendingRexOp::ResizeSplit { .. }, PendingRexOp::MovePane { .. } | PendingRexOp::SwapPanes { .. }) => {
-                    false
+                (
+                    PendingRexOp::ResizeSplit { .. },
+                    PendingRexOp::MovePane { .. }
+                    | PendingRexOp::SwapPanes { .. }
+                    | PendingRexOp::MergeWindow { .. }
+                    | PendingRexOp::BreakPane { .. },
+                ) => false,
+                (earlier, PendingRexOp::BreakPane { block }) => !op_places_block(earlier, block),
+                (earlier, PendingRexOp::MergeWindow { source, .. }) => {
+                    !source.block_ids.iter().any(|block| op_places_block(earlier, block))
                 }
                 (existing_op, PendingRexOp::ClosePane { block }) => !op_references_block(existing_op, block),
                 _ => true,
@@ -537,6 +558,19 @@ impl PendingRexQueue {
                         kept.push(entry);
                     }
                 }
+                PendingRexOp::MergeWindow { source, anchor_block, direction, side } => {
+                    let s = &mut h.sessions[s_idx];
+                    if !regroup::is_merged(s, source, anchor_block)
+                        && regroup::merge_window(s, source, anchor_block, *direction, *side)
+                    {
+                        kept.push(entry);
+                    }
+                }
+                PendingRexOp::BreakPane { block } => {
+                    if regroup::break_pane(&mut h.sessions[s_idx], block) {
+                        kept.push(entry);
+                    }
+                }
                 PendingRexOp::ClosePane { block } => {
                     let still_present = h.sessions[s_idx].blocks.iter().any(|b| b.block_id == *block)
                         || h.sessions[s_idx].windows.iter().any(|w| w.block_ids.iter().any(|b| b == block));
@@ -594,11 +628,27 @@ fn op_references_block(op: &PendingRexOp, block: &str) -> bool {
         PendingRexOp::MovePane { block: b, anchor_block, .. } => b == block || anchor_block == block,
         PendingRexOp::SwapPanes { block: a, other_block: b, .. } => a == block || b == block,
         PendingRexOp::ZoomPane { block: b, .. } | PendingRexOp::FloatPane { block: b, .. } => b == block,
-        PendingRexOp::ClosePane { block: b } | PendingRexOp::AddPane { block_id: b, .. } => b == block,
+        PendingRexOp::MergeWindow { source, anchor_block, .. } => {
+            anchor_block == block || source.block_ids.iter().any(|b| b == block)
+        }
+        PendingRexOp::ClosePane { block: b }
+        | PendingRexOp::BreakPane { block: b }
+        | PendingRexOp::AddPane { block_id: b, .. } => b == block,
         PendingRexOp::ResizeLayer { .. }
         | PendingRexOp::RaiseLayer { .. }
         | PendingRexOp::SetLayerState { .. }
         | PendingRexOp::CloseWindow { .. } => false,
+    }
+}
+
+/// Whether `op` decided which window or layer `block` stands in, which a later move overrules.
+fn op_places_block(op: &PendingRexOp, block: &str) -> bool {
+    match op {
+        PendingRexOp::MovePane { block: b, .. }
+        | PendingRexOp::FloatPane { block: b, .. }
+        | PendingRexOp::BreakPane { block: b } => b == block,
+        PendingRexOp::MergeWindow { source, .. } => source.block_ids.iter().any(|b| b == block),
+        _ => false,
     }
 }
 
@@ -691,7 +741,7 @@ fn apply_move_pane_to_window(
             layer.block_ids.retain(|b| b != block);
         }
         win.floating_layers.retain(|l| !l.block_ids.is_empty());
-        win.layout = Some(layout_insert_beside(layout, anchor_block, block, direction, side));
+        win.layout = Some(layout_insert_beside(layout, anchor_block, &layout_leaf(block), direction, side));
         win.focused_block_id = Some(block.to_owned());
         rebuild_window_block_ids(win);
         true
@@ -817,7 +867,8 @@ fn apply_add_pane_to_host(
                     ids.into_iter().next()
                 });
             if let Some(anchor) = resolved_anchor {
-                win.layout = Some(layout_insert_beside(layout, &anchor, block_id, direction, RexSplitSide::After));
+                win.layout =
+                    Some(layout_insert_beside(layout, &anchor, &layout_leaf(block_id), direction, RexSplitSide::After));
                 win.focused_block_id = Some(block_id.to_owned());
                 win.zoomed_block_id = None;
                 rebuild_window_block_ids(win);
@@ -827,23 +878,36 @@ fn apply_add_pane_to_host(
             win.layout = Some(layout);
         }
     }
+    push_solo_window(s, block_id);
+    true
+}
+
+/// Opens a window around `block_id` alone and shows it, under a stand-in id until Rex names it.
+fn push_solo_window(s: &mut RexSessionInfo, block_id: &str) {
     let window_id = pending_window_id(block_id);
     s.windows.push(RexWindowInfo {
         window_id: window_id.clone(),
         label: String::new(),
         focused_block_id: Some(block_id.to_owned()),
         zoomed_block_id: None,
-        layout: Some(RexLayoutNode::Block { block_id: block_id.to_owned() }),
+        layout: Some(layout_leaf(block_id)),
         block_ids: vec![block_id.to_owned()],
         floating_layers: Vec::new(),
     });
     s.active_window_id = Some(window_id);
-    true
 }
 
 fn apply_close_pane_to_host(h: &mut RexHostDetail, session: &str, block: &str) {
     let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session) else { return };
     s.blocks.retain(|b| b.block_id != block);
+    lift_block(s, block);
+    if s.blocks.is_empty() {
+        h.sessions.retain(|s| s.session_id != session);
+    }
+}
+
+/// Takes `block` out of the window holding it, and closes that window if nothing is left in it.
+fn lift_block(s: &mut RexSessionInfo, block: &str) {
     for win in &mut s.windows {
         if let Some(layout) = win.layout.take() {
             win.layout = layout_remove_block(layout, block);
@@ -864,9 +928,6 @@ fn apply_close_pane_to_host(h: &mut RexHostDetail, session: &str, block: &str) {
         }
     }
     s.windows.retain(|w| !w.block_ids.is_empty());
-    if s.blocks.is_empty() {
-        h.sessions.retain(|s| s.session_id != session);
-    }
 }
 
 fn apply_close_window_to_host(h: &mut RexHostDetail, session: &str, window: &str) {
@@ -921,17 +982,21 @@ pub(crate) fn layout_remove_block(node: RexLayoutNode, block_id: &str) -> Option
     }
 }
 
+fn layout_leaf(block_id: &str) -> RexLayoutNode {
+    RexLayoutNode::Block { block_id: block_id.to_owned() }
+}
+
 fn layout_insert_beside(
     node: RexLayoutNode,
     anchor_block: &str,
-    moved_block: &str,
+    moved: &RexLayoutNode,
     direction: RexSplitDirection,
     side: RexSplitSide,
 ) -> RexLayoutNode {
     match node {
         RexLayoutNode::Block { block_id } if block_id == anchor_block => {
             let anchor = Box::new(RexLayoutNode::Block { block_id });
-            let moved = Box::new(RexLayoutNode::Block { block_id: moved_block.to_owned() });
+            let moved = Box::new(moved.clone());
             let (before, after) = match side {
                 RexSplitSide::Before => (moved, anchor),
                 RexSplitSide::After => (anchor, moved),
@@ -943,8 +1008,8 @@ fn layout_insert_beside(
             split_id,
             direction: dir,
             ratio,
-            before: Box::new(layout_insert_beside(*before, anchor_block, moved_block, direction, side)),
-            after: Box::new(layout_insert_beside(*after, anchor_block, moved_block, direction, side)),
+            before: Box::new(layout_insert_beside(*before, anchor_block, moved, direction, side)),
+            after: Box::new(layout_insert_beside(*after, anchor_block, moved, direction, side)),
         },
     }
 }
@@ -960,7 +1025,7 @@ pub(crate) fn layout_move_block(
         return Some(root);
     }
     let stripped = layout_remove_block(root, block_id)?;
-    Some(layout_insert_beside(stripped, anchor_block, block_id, direction, side))
+    Some(layout_insert_beside(stripped, anchor_block, &layout_leaf(block_id), direction, side))
 }
 
 pub(crate) fn layout_swap_blocks(node: &mut RexLayoutNode, block_a: &str, block_b: &str) {

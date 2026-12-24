@@ -600,6 +600,29 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
     assert_eq!(encoded["method"], "rex.move_pane");
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), move_pane);
 
+    let merge_window = Frame::Req {
+        id: 543,
+        call: Call::RexMergeWindow {
+            host: "studio".into(),
+            session: "session:1".into(),
+            block: "block:2".into(),
+            anchor_block: "block:1".into(),
+            direction: crate::RexSplitDirection::Horizontal,
+            side: crate::RexSplitSide::After,
+        },
+    };
+    let encoded = wire(&merge_window);
+    assert_eq!(encoded["method"], "rex.merge_window");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), merge_window);
+
+    let break_pane = Frame::Req {
+        id: 544,
+        call: Call::RexBreakPane { host: "studio".into(), session: "session:1".into(), block: "block:2".into() },
+    };
+    let encoded = wire(&break_pane);
+    assert_eq!(encoded["method"], "rex.break_pane");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), break_pane);
+
     let swap_panes = Frame::Req {
         id: 543,
         call: Call::RexSwapPanes {

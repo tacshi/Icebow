@@ -13,6 +13,7 @@ mod prompt;
 mod query;
 mod sidebar;
 mod split;
+mod tab_drag;
 mod view;
 
 #[cfg(test)]
@@ -27,6 +28,7 @@ use icebow_proto::{
 use nsh_base::theme;
 use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
 
+use self::layout::hit_test_tab_drop_target;
 pub use self::layout::{
     DropTarget, FocusDir, PaneSlot, RexWindowView, SplitDivider, compute_window_slots, default_float_bounds,
     disambiguate_window_titles, fallback_after_pane_close, fallback_after_window_close, hit_test_drop_target,
@@ -41,6 +43,7 @@ use self::query::{
     server_group_from_detail_with, session_panes, session_panes_for_host, sibling_after_close, sort_server_groups,
     state_sort_rank, title_case_token, watched_blocks_for_list,
 };
+use self::tab_drag::TabDragBridge;
 pub(in crate::screens) use self::{
     dedup::{
         collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
@@ -555,6 +558,7 @@ pub(in crate::screens) struct Open {
     has_focus: Signal<bool>,
     surface_focused: Signal<bool>,
     acked: Signal<AckedRexStates>,
+    tab_drag: TabDragBridge,
 }
 
 impl Open {
@@ -571,7 +575,13 @@ impl Open {
             has_focus: signal(false),
             surface_focused: signal(false),
             acked: signal(AckedRexStates::default()),
+            tab_drag: TabDragBridge::new(),
         }
+    }
+
+    /// What the tab strip and the pane stage share while a tab or a pane is dragged between them.
+    fn tab_drag(self) -> TabDragBridge {
+        self.tab_drag
     }
 
     pub(in crate::screens) fn filter(self) -> RexFilter {

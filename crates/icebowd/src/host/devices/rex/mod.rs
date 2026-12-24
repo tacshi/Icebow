@@ -13,6 +13,7 @@ mod hub;
 mod inbound;
 mod outbound;
 mod query;
+mod regroup;
 mod stream;
 mod transport;
 mod watches;

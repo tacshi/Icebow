@@ -22,6 +22,8 @@ use crate::{
     },
 };
 
+pub mod tab_drag;
+
 pub const SPLIT_GUTTER: f32 = 6.0;
 pub const FLOAT_MIN_SHARE: f32 = 0.22;
 pub const DRAG_ACTIVATE_PX: f32 = 6.0;

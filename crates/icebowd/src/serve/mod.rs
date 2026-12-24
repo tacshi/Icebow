@@ -1300,6 +1300,8 @@ impl Connection {
                 | Call::RexAddPane { .. }
                 | Call::RexResizeSplit { .. }
                 | Call::RexMovePane { .. }
+                | Call::RexMergeWindow { .. }
+                | Call::RexBreakPane { .. }
                 | Call::RexSwapPanes { .. }
                 | Call::RexZoomPane { .. }
                 | Call::RexFloatPane { .. }

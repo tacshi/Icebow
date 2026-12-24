@@ -1,10 +1,10 @@
 //! Top-bar window/pane tabs, context strip, mobile pane menu, and blocked-attention banner.
 
+use crate::i18n::tr_string;
 use crate::i18n::{Tr, tr};
-use crate::i18n::{l, tr_string};
 use std::rc::Rc;
 
-use icebow_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, clean_rex_pwd};
+use icebow_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, RexSplitDirection, clean_rex_pwd};
 use nsh_base::{MenuButtonItem, input, tab as base_tab, tabs as base_tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
 
@@ -18,11 +18,13 @@ use crate::{
         disambiguate_pane_titles, disambiguate_window_titles, layout,
         prompt::{BlockedMode, PromptAction},
         split::rex_fit_chip,
+        tab_drag::{self, TabDragScene},
     },
     ui::{
         Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, compact, corner,
-        hint_on, icon, icon_of, icon_text_button, ink, label, panes, path_line, small, small_icon_button,
-        small_icon_button_of, system_menu,
+        hint_on, icon, icon_of, icon_text_button, ink, label,
+        pane_stage::tab_drag::{TabAction, TabDrag, TabPress, draggable_tab, new_tab_mark, tab_menu},
+        panes, path_line, small, small_icon_button, small_icon_button_of, system_menu,
     },
 };
 
@@ -81,202 +83,295 @@ pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElem
         };
         Some((host, target, windows))
     });
+    // The strip is built once per session and then follows it, so a tab stays the same element while
+    // it is dragged and the list or the shown pane changes underneath.
+    let session = computed(move || {
+        state.with(|s| s.as_ref().map(|(host, t, _)| (*host, t.host_id.clone(), t.session_id.clone())))
+    });
     dynamic(move || {
-        let (host, target, windows) = state.get()?;
-        let active_block = target.block_id.clone();
-        let add_target = target.clone();
-        let windows_for_close = windows.clone();
-        let close_active = active_block.clone();
+        let (host, ..) = session.get()?;
         Some(untracked(move || {
-            top_bar_windows_strip(
-                windows,
-                active_block,
-                move || host.rex_cache().with(|c| c.adding_pane),
-                move |picked| {
-                    open.focus_pane(desk, host, picked);
-                },
-                move || {
+            let windows = computed(move || state.with(|s| s.as_ref().map(|s| s.2.clone()).unwrap_or_default()));
+            let active_block_id =
+                computed(move || state.with(|s| s.as_ref().map(|s| s.1.block_id.clone()).unwrap_or_default()));
+            let actions = StripActions {
+                adding: Rc::new(move || host.rex_cache().with(|c| c.adding_pane)),
+                select: Rc::new(move |picked| open.focus_pane(desk, host, picked)),
+                add: Rc::new(move || {
+                    let Some((_, target, _)) = state.get_untracked() else { return };
                     let cwd = host.rex_cache().with_untracked(|c| {
-                        let key = add_target.key();
                         c.panes
-                            .get(&key)
+                            .get(&target.key())
                             .or(c.pane.as_ref())
                             .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
                     });
-                    add_pane_for_target(host, &add_target, cwd, RexAddMode::Window);
-                },
-                move |closed| {
-                    close_window_for_session(desk, host, open, &windows_for_close, &close_active, &closed);
-                },
-            )
+                    add_pane_for_target(host, &target, cwd, RexAddMode::Window);
+                }),
+                close: Rc::new(move |closed| {
+                    let active = active_block_id.get_untracked();
+                    windows.with_untracked(|all| close_window_for_session(desk, host, open, all, &active, &closed));
+                }),
+            };
+            let drag = TabDragScene { desk, host, open, windows };
+            top_bar_windows_strip(windows, active_block_id, actions, Some(drag))
         }))
     })
 }
 
-/// Pure desktop top-bar window strip: a single `+` button when 1 window exists, or a hairline
-/// divider, horizontally scrollable `nsh_base::tabs()` strip, and pinned `+` button for 2+ windows.
+/// What the window tabs do when they are used.
+#[derive(Clone)]
+pub(super) struct StripActions {
+    adding: Rc<dyn Fn() -> bool>,
+    select: Rc<dyn Fn(RexTarget)>,
+    add: Rc<dyn Fn()>,
+    close: Rc<dyn Fn(RexWindowView)>,
+}
+
+/// One window tab as the strip shows it.
+#[derive(Clone, PartialEq)]
+struct TabHead {
+    index: usize,
+    title: SharedString,
+    selected: bool,
+    window: RexWindowView,
+}
+
+impl TabHead {
+    fn all(windows: &[RexWindowView], active_block_id: &str) -> Vec<Self> {
+        let titles = disambiguate_window_titles(windows);
+        windows
+            .iter()
+            .zip(titles)
+            .enumerate()
+            .map(|(index, (window, title))| Self {
+                index,
+                title: title.into(),
+                selected: window.contains_block(active_block_id),
+                window: window.clone(),
+            })
+            .collect()
+    }
+
+    fn id(&self) -> &str {
+        if self.window.server_window { &self.window.window_id } else { &self.window.panes[0].target.block_id }
+    }
+
+    /// Spatial focus order among the tabs, below the `+` button's.
+    fn order(&self) -> u16 {
+        (100 + self.index * 10).min(185) as u16
+    }
+}
+
+/// Desktop top-bar window strip: a single `+` button when 1 window exists, or a hairline divider,
+/// horizontally scrollable `nsh_base::tabs()` strip, and pinned `+` button for 2+ windows. With
+/// `drag`, tabs can be dragged into the pane stage, and a pane dragged up here shows its tab-to-be.
 pub(super) fn top_bar_windows_strip(
-    windows: Vec<RexWindowView>,
-    active_block_id: String,
-    adding: impl Fn() -> bool + Copy + 'static,
-    on_select: impl Fn(RexTarget) + Clone + 'static,
-    on_add: impl Fn() + 'static,
-    on_close: impl Fn(RexWindowView) + Clone + 'static,
+    windows: Memo<Vec<RexWindowView>>,
+    active_block_id: Memo<String>,
+    actions: StripActions,
+    drag: Option<TabDragScene>,
 ) -> View {
-    let on_add = Rc::new(on_add);
-    let on_add_remote = on_add.clone();
+    let heads = computed(move || windows.with(|all| active_block_id.with(|active| TabHead::all(all, active))));
+    let many = move || windows.with(|all| all.len() > 1);
+
+    let (adding, adding_nav) = (actions.adding.clone(), actions.adding.clone());
+    let (add, add_remote) = (actions.add.clone(), actions.add.clone());
     let add_btn =
         small_icon_button(Icon::Plus, action_tooltip(|| tr("app.sessions_bars.new_tab"), ActionId::TerminalNewTab))
             .size(px(26.0))
             .flex_shrink_0()
             .test_id("rex-pane-add")
-            .disabled(adding)
-            .on_press(move || on_add())
+            .disabled(move || adding())
+            .on_press(move || add())
             .nav_focus_scoped_when(
                 NavZone::Session,
                 0,
                 190,
                 false,
-                move || !adding(),
+                move || !adding_nav(),
                 move || {
-                    on_add_remote();
+                    add_remote();
                     true
                 },
             );
 
-    if windows.len() <= 1 {
-        return view().flex_row().items_center().flex_shrink_0().window_drag(false).child(add_btn);
-    }
-
-    let titles = disambiguate_window_titles(&windows);
-    let tabs =
-        windows.into_iter().zip(titles).enumerate().map(move |(idx, (win, title))| {
-            let is_selected = win.contains_block(&active_block_id);
-            let order = (100 + idx * 10).min(185) as u16;
-            let state = win.aggregate_state();
-            let title_shared = SharedString::from(title.clone());
-            let spoken = SharedString::from(format!("{title}, {}", state.label()));
-            let tab_id = if win.server_window { win.window_id.clone() } else { win.panes[0].target.block_id.clone() };
-            let test_key = format!("rex-pane-tab-{tab_id}");
-            let close_key = format!("rex-pane-close-{tab_id}");
-            let pick_target = win.primary_pane().map(|p| p.target.clone());
-            let pick_target_remote = pick_target.clone();
-            let lead_glyph = win.primary_pane().map_or(Icon::Terminal, RexPaneRow::header_icon);
-            let close_window = win;
-            let close_window_remote = close_window.clone();
-            let on_select = on_select.clone();
-            let on_select_remote = on_select.clone();
-            let on_close = on_close.clone();
-            let on_close_remote = on_close.clone();
-
-            let lead = match state {
-                RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
-                    view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || state.dot_color()).into_element()
-                }
-                RexRowState::Done | RexRowState::Idle => {
-                    view().flex_shrink_0().child(icon(lead_glyph, 12.0)).into_element()
-                }
-            };
-
-            let close_tip = l(if close_window.panes.len() > 1 {
-                "app.view_chrome.close_this_tab"
-            } else {
-                "app.view_chrome.close_this_pane"
-            });
-            let close_btn = small_icon_button(Icon::Close, close_tip)
-                .size(px(20.0))
-                .test_id(&close_key)
-                .on_press(move || on_close(close_window.clone()))
-                .nav_focus_scoped(NavZone::Session, 0, order + 5, false, move || {
-                    on_close_remote(close_window_remote.clone());
-                    true
-                });
-
-            base_tab()
-                .selected(is_selected)
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(26.0))
-                .pl_2()
-                .pr_1()
-                .max_w(px(176.0))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .rounded(|| corner(Corner::Small))
-                .transition_colors()
-                .duration(INSTANT)
-                .ease_out()
-                .text_color(move || if is_selected { theme().foreground } else { theme().muted_foreground })
-                .hover(move |s| {
-                    if is_selected { s } else { s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.55)) }
-                })
-                .active(|s| s.bg(|| theme().border.opacity(0.7)))
-                .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
-                .test_id(&test_key)
-                .accessibility_label(move || Some(spoken.clone()))
-                .on_press(move || {
-                    if let Some(ref target) = pick_target {
-                        on_select(target.clone());
-                    }
-                })
-                .nav_focus_scoped(NavZone::Session, 0, order, false, move || {
-                    if let Some(ref target) = pick_target_remote {
-                        on_select_remote(target.clone());
-                    }
-                    true
-                })
-                .child(lead)
-                .child(
-                    label(move || title_shared.clone(), Type::Meta)
-                        .style_when(move || is_selected, |s| s.font_weight(STRONG))
-                        .number_of_lines(1_u32)
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0)),
-                )
-                .child(close_btn)
-        });
-
-    let tab_list = base_tabs()
-        .orientation(Some(Axis::Horizontal))
-        .accessibility_label(tr("app.view_chrome.session_tabs"))
-        .indicator_style(|s| s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted))
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .children(tabs);
-
-    let sep = when(
-        || !compact(),
-        || {
-            view()
-                .w(px(1.0))
-                .h(px(16.0))
-                .mx_0p5()
-                .flex_shrink_0()
-                .bg(|| theme().border.opacity(0.75))
-                .pointer_events(PointerEvents::None)
-        },
-    );
+    let tabs = when(many, move || {
+        let actions = actions.clone();
+        let tab_list = base_tabs()
+            .orientation(Some(Axis::Horizontal))
+            .accessibility_label(tr("app.view_chrome.session_tabs"))
+            .indicator_style(|s| s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(each(
+                move || heads.get(),
+                |head: &TabHead| (head.index, head.id().to_owned()),
+                move |head, _| window_tab(head, actions.clone(), drag),
+            ));
+        let sep = when(
+            || !compact(),
+            || {
+                view()
+                    .w(px(1.0))
+                    .h(px(16.0))
+                    .mx_0p5()
+                    .flex_shrink_0()
+                    .bg(|| theme().border.opacity(0.75))
+                    .pointer_events(PointerEvents::None)
+            },
+        );
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .test_id("rex-pane-tabs")
+            .child(sep)
+            .child(
+                scroll()
+                    .horizontal()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .label(Tr("app.view_chrome.session_tabs"))
+                    .child(tab_list),
+            )
+    });
 
     view()
         .flex_row()
         .items_center()
         .gap_1()
         .flex_shrink(2.0)
+        .style_when(move || !many(), |s| s.flex_shrink(0.0))
         .min_w(px(0.0))
         .window_drag(false)
-        .test_id("rex-pane-tabs")
-        .child(sep)
-        .child(
-            scroll()
-                .horizontal()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .label(Tr("app.view_chrome.session_tabs"))
-                .child(tab_list),
-        )
+        .child(tabs)
+        .child(drag.map(|scene| when(move || scene.bridge().pane_becomes_tab(), || new_tab_mark("rex-new-tab-mark"))))
         .child(add_btn)
+}
+
+fn window_tab(head: ReadSignal<TabHead>, actions: StripActions, drag: Option<TabDragScene>) -> AnyElement {
+    let (order, window_id, test_key, close_key) = head.with_untracked(|h| {
+        let id = h.id();
+        (h.order(), h.window.window_id.clone(), format!("rex-pane-tab-{id}"), format!("rex-pane-close-{id}"))
+    });
+    let selected = move || head.with(|h| h.selected);
+    let state = move || head.with(|h| h.window.aggregate_state());
+    let press = TabPress::default();
+
+    let choose: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(target) = head.with_untracked(|h| h.window.primary_pane().map(|p| p.target.clone())) {
+            (actions.select)(target);
+        }
+    });
+    let close: Rc<dyn Fn()> = Rc::new(move || (actions.close)(head.with_untracked(|h| h.window.clone())));
+
+    let lead = dynamic(move || {
+        Some(match state() {
+            RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
+                view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || state().dot_color()).into_element()
+            }
+            RexRowState::Done | RexRowState::Idle => {
+                let glyph = head.with(|h| h.window.primary_pane().map_or(Icon::Terminal, RexPaneRow::header_icon));
+                view().flex_shrink_0().child(icon(glyph, 12.0)).into_element()
+            }
+        })
+    });
+    let close_tip = move || {
+        tr(if head.with(|h| h.window.panes.len() > 1) {
+            "app.view_chrome.close_this_tab"
+        } else {
+            "app.view_chrome.close_this_pane"
+        })
+    };
+    let (close_press, close_remote) = (close.clone(), close.clone());
+    let close_btn = press
+        .guard_close(small_icon_button(Icon::Close, close_tip))
+        .size(px(20.0))
+        .test_id(&close_key)
+        .on_press(move || close_press())
+        .nav_focus_scoped(NavZone::Session, 0, order + 5, false, move || {
+            close_remote();
+            true
+        });
+
+    let (tab_press, choose_press) = (press.clone(), choose.clone());
+    let dimmed = window_id.clone();
+    let tab = base_tab()
+        .selected(selected)
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(26.0))
+        .pl_2()
+        .pr_1()
+        .max_w(px(176.0))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .rounded(|| corner(Corner::Small))
+        .transition_colors()
+        .duration(INSTANT)
+        .ease_out()
+        .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
+        .hover(
+            move |s| {
+                if selected() { s } else { s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.55)) }
+            },
+        )
+        .active(|s| s.bg(|| theme().border.opacity(0.7)))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+        .style_when(
+            move || drag.is_some_and(|scene| scene.bridge().drags(&dimmed)),
+            |s| s.opacity(0.55).cursor(Cursor::Grabbing),
+        )
+        .test_id(&test_key)
+        .accessibility_label(move || {
+            Some(SharedString::from(format!("{}, {}", head.with(|h| h.title.clone()), state().label())))
+        })
+        .on_press(move || {
+            if !tab_press.ended_drag() {
+                choose_press();
+            }
+        })
+        .nav_focus_scoped(NavZone::Session, 0, order, false, move || {
+            choose();
+            true
+        })
+        .child(lead)
+        .child(
+            label(move || head.with(|h| h.title.clone()), Type::Meta)
+                .style_when(selected, |s| s.font_weight(STRONG))
+                .number_of_lines(1_u32)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+        .child(close_btn);
+    let Some(scene) = drag else { return tab.into_element() };
+
+    let bridge = scene.bridge();
+    cleanup(move || bridge.forget(&window_id));
+    let gesture = TabDrag {
+        allowed: Rc::new(|| true),
+        start: Rc::new(move |page| {
+            let (window, title) = head.with_untracked(|h| (h.window.clone(), h.title.clone()));
+            scene.start(window, title, page);
+        }),
+        moved: Rc::new(move |page| scene.move_to(page)),
+        dropped: Rc::new(move |page| scene.finish(page)),
+        cancelled: Rc::new(move || tab_drag::cancel(scene.desk, scene.open)),
+    };
+    let act = move |action| match action {
+        TabAction::SplitRight => {
+            scene.split_into_shown(&head.with_untracked(|h| h.window.clone()), RexSplitDirection::Horizontal);
+        }
+        TabAction::SplitDown => {
+            scene.split_into_shown(&head.with_untracked(|h| h.window.clone()), RexSplitDirection::Vertical);
+        }
+        TabAction::Close => close(),
+    };
+    tab_menu(move || !selected(), act, draggable_tab(&press, gesture, tab)).into_element()
 }
 
 /// Convenience wrapper for single-pane-per-window strips (used by tests).
@@ -305,11 +400,17 @@ pub(in crate::screens::panels::rex) fn top_bar_panes_strip(
             }
         })
         .collect();
-    top_bar_windows_strip(windows, active_block_id, adding, on_select, on_add, move |win| {
-        if let Some(first) = win.panes.first() {
-            on_close(first.target.clone());
-        }
-    })
+    let actions = StripActions {
+        adding: Rc::new(adding),
+        select: Rc::new(on_select),
+        add: Rc::new(on_add),
+        close: Rc::new(move |win| {
+            if let Some(first) = win.panes.first() {
+                on_close(first.target.clone());
+            }
+        }),
+    };
+    top_bar_windows_strip(computed(move || windows.clone()), computed(move || active_block_id.clone()), actions, None)
 }
 
 /// Builds the mobile `•••` pane menu sections (session pane switcher plus pane actions, including

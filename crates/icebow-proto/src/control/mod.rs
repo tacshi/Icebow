@@ -1539,6 +1539,20 @@ pub enum Call {
         direction: RexSplitDirection,
         side: RexSplitSide,
     },
+    /// Moves every pane of the Rex window holding `block` into a split beside an anchor block in
+    /// another window of the same session, keeping the arrangement the panes had.
+    #[serde(rename = "rex.merge_window")]
+    RexMergeWindow {
+        host: String,
+        session: String,
+        block: String,
+        anchor_block: String,
+        direction: RexSplitDirection,
+        side: RexSplitSide,
+    },
+    /// Moves a Rex block out of its split into a window of its own.
+    #[serde(rename = "rex.break_pane")]
+    RexBreakPane { host: String, session: String, block: String },
     /// Swaps the positions of two Rex blocks in place (`session.swap_blocks`).
     #[serde(rename = "rex.swap_panes")]
     RexSwapPanes { host: String, session: String, block: String, other_block: String },

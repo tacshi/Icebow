@@ -15,7 +15,7 @@ use std::{
 
 use icebow_proto::{RexAddMode, RexSplitDirection, clean_rex_pwd};
 use nsh_base::{TerminalApi, TerminalEvent, theme};
-use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
+use nsh_core::{element::watch_measure, keymap::When, platform::Lifecycle, prelude::*};
 
 pub(super) use self::chrome::rex_fit_chip;
 #[cfg(test)]
@@ -122,6 +122,17 @@ pub(super) fn rex_split_stage(
         ghost_y: animated_value(0.0_f32),
     };
     let split_draft = signal(Option::<SplitResizeDraft>::None);
+    let tab_drag = open.tab_drag();
+    let stage_ref = element_ref();
+    if is_desktop() {
+        watch_measure(
+            move || stage_ref.node(),
+            move |m: &Measurement, _root: nsh_core::prelude::Size<Points>| {
+                tab_drag.place_stage(Some(Bounds { origin: m.page, size: m.frame.size }));
+            },
+        );
+        cleanup(move || tab_drag.place_stage(None));
+    }
 
     let layout_state = computed(move || {
         let win = active_window.get();
@@ -223,18 +234,21 @@ pub(super) fn rex_split_stage(
     });
 
     effect(move || {
-        if pane_drag.session.with(Option::is_some) || pane_drag.target.with(Option::is_some) {
+        if pane_drag.session.with(Option::is_some) || pane_drag.target.with(Option::is_some) || tab_drag.dragging() {
             untracked(|| {
                 let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
                 on_key_with("escape", opts, move |_| {
                     batch(|| {
                         pane_drag.session.set(None);
                         pane_drag.target.set(None);
+                        tab_drag.pane_let_go();
+                        super::tab_drag::cancel(desk, open);
                     });
                 });
             });
         }
     });
+    let (tab_label, tab_ghost_x, tab_ghost_y) = tab_drag.ghost();
 
     let host_for_div = host;
     let session_for_div = active_target;
@@ -296,6 +310,7 @@ pub(super) fn rex_split_stage(
     });
 
     view()
+        .element_ref(&stage_ref)
         .relative()
         .flex_1()
         .min_w(px(0.0))
@@ -348,7 +363,7 @@ pub(super) fn rex_split_stage(
             on_close_chip,
         ))
         .child(pane_drop_preview_overlay(
-            move || pane_drag.target.with(|t| t.as_ref().map(DropTarget::preview)),
+            move || pane_drag.target.get().or_else(|| tab_drag.target()).map(|t| t.preview()),
             room,
             "rex-drop-preview",
         ))
@@ -358,6 +373,7 @@ pub(super) fn rex_split_stage(
             pane_drag.ghost_y,
             "rex-drag-ghost",
         ))
+        .child(pane_drag_ghost_pill(tab_label, tab_ghost_x, tab_ghost_y, "rex-drag-ghost"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -904,6 +920,7 @@ fn rex_split_pane(
                 }
             });
 
+            let tab_drag = open.tab_drag();
             let drag_block_id = block_for_drag.clone();
             let suppress_header_press = Rc::new(Cell::new(false));
             let grant_suppress = suppress_header_press.clone();
@@ -981,6 +998,7 @@ fn rex_split_pane(
                     }
                     pane_drag.ghost_x.set(ghost_left);
                     pane_drag.ghost_y.set(ghost_top);
+                    tab_drag.pane_moved(cx, cy, sz.width.0, event.page);
                     let nx = if sz.width.0 > 1.0 { cx / sz.width.0 } else { -1.0 };
                     let ny = if sz.height.0 > 1.0 { cy / sz.height.0 } else { -1.0 };
                     let next_target =
@@ -995,6 +1013,7 @@ fn rex_split_pane(
                 let Some(st) = release_local.borrow_mut().take() else { return };
                 let drop_target = pane_drag.target.get_untracked();
                 let was_active = pane_drag.session.with_untracked(Option::is_some);
+                let becomes_tab = tab_drag.pane_let_go();
                 batch(|| {
                     if was_active {
                         pane_drag.session.set(None);
@@ -1008,7 +1027,13 @@ fn rex_split_pane(
                     open.focus_pane(desk, host_for_drop, target);
                     return;
                 }
-                if was_active && let Some(drop_target) = drop_target {
+                if was_active && becomes_tab {
+                    batch(|| {
+                        let RexTarget { host_id, session_id, block_id, .. } = target.clone();
+                        host_for_drop.rex_break_pane(host_id, session_id, block_id);
+                        open.pick(desk, host_for_drop, target);
+                    });
+                } else if was_active && let Some(drop_target) = drop_target {
                     match drop_target.split_placement() {
                         Some((dir, side)) => host_for_drop.rex_move_pane(
                             target.host_id,
@@ -1030,6 +1055,7 @@ fn rex_split_pane(
             .on_responder_terminate(move |_: &ResponderEvent| {
                 pill_terminate_lock.release();
                 terminate_local.borrow_mut().take();
+                tab_drag.pane_let_go();
                 batch(|| {
                     pane_drag.session.set(None);
                     pane_drag.target.set(None);
