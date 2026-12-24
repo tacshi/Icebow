@@ -4,12 +4,15 @@
 //!   Icebow never touches OpenAI credentials.
 //! - **Claude Code**: asks Claude Code's own CLI over stdio (`control_request` `get_usage`, the
 //!   same protocol T3 Code uses) so Claude handles Keychain access and token refresh itself; falls
-//!   back to Anthropic's OAuth usage endpoint if an older CLI lacks `get_usage`.
+//!   back to Anthropic's OAuth usage endpoint if an older CLI lacks `get_usage`. Its reset tickets
+//!   are the exception (see `claude_resets`).
 //! - **Antigravity**: asks Antigravity's own `agy` CLI (`agy usage --json`, falling back to
 //!   `agy -p /usage --output-format json` on `agy` 1.1.11..1.5.21), so Icebow never touches Google
 //!   OAuth credentials or private `cloudcode-pa` endpoints.
 //! - **Others**: records spent state and reset times passively when a turn reports a rate-limit
 //!   error (`Out::Spent`).
+
+mod claude_resets;
 
 use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
 
@@ -163,8 +166,8 @@ async fn codex(server: &[String], prefer_global: bool, cli_override: Option<&str
     parse_codex(&result, now_ms())
 }
 
-/// Redeems one provider-granted reset ticket (currently Codex `account/rateLimitResetCredit/consume`)
-/// and returns the refreshed quota snapshot when available.
+/// Redeems one provider-granted reset ticket (Codex `account/rateLimitResetCredit/consume`, or a
+/// Claude usage-limit reset) and returns the refreshed quota snapshot when available.
 pub(crate) async fn use_reset_ticket(
     id: &str,
     server: &[String],
@@ -174,6 +177,14 @@ pub(crate) async fn use_reset_ticket(
 ) -> anyhow::Result<Option<AgentQuota>> {
     match id {
         CODEX => codex_use_reset_ticket(server, prefer_global, cli_override, ticket_id).await,
+        CLAUDE => {
+            let clis = claude_cli_candidates(server, prefer_global, cli_override);
+            claude_resets::claim(&clis, ticket_id).await?;
+            Ok(match claude(server, prefer_global, cli_override).await {
+                QuotaOutcome::Available(quota) => Some(quota),
+                _ => None,
+            })
+        }
         _ => anyhow::bail!("This agent does not support redeeming reset tickets from Icebow."),
     }
 }
@@ -488,14 +499,20 @@ enum ClaudeCliOutcome {
 /// handles Keychain access and OAuth token refresh), ordering global `claude` vs `claude-agent-acp --cli`
 /// according to `prefer_global`, and falling back to `/api/oauth/usage` only if neither supports `get_usage`.
 async fn claude(server: &[String], prefer_global: bool, cli_override: Option<&str>) -> QuotaOutcome {
-    for candidate in claude_cli_candidates(server, prefer_global, cli_override) {
-        match claude_cli_quota(&candidate).await {
-            ClaudeCliOutcome::Available(quota) => return QuotaOutcome::Available(quota),
-            ClaudeCliOutcome::Unavailable => return QuotaOutcome::Unsupported,
-            ClaudeCliOutcome::Failed => {}
+    let clis = claude_cli_candidates(server, prefer_global, cli_override);
+    let mut quota = 'read: {
+        for cli in &clis {
+            match claude_cli_quota(cli).await {
+                ClaudeCliOutcome::Available(quota) => break 'read quota,
+                ClaudeCliOutcome::Unavailable => return QuotaOutcome::Unsupported,
+                ClaudeCliOutcome::Failed => {}
+            }
         }
-    }
-    claude_oauth_fallback().await.map_or(QuotaOutcome::Unavailable, QuotaOutcome::Available)
+        let Some(quota) = claude_oauth_fallback().await else { return QuotaOutcome::Unavailable };
+        quota
+    };
+    quota.reset_tickets = claude_resets::tickets(&clis).await;
+    QuotaOutcome::Available(quota)
 }
 
 fn has_managed_claude_mcp() -> bool {
