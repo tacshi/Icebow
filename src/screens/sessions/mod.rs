@@ -374,13 +374,16 @@ fn top(
                     let open_gh = move || github::open_default(desk.current(), ways.gh);
                     bindable(
                         ActionId::NavGitHub,
-                        small_icon_button(Icon::PullRequest, action_tooltip(|| "GitHub".into(), ActionId::NavGitHub))
-                            .test_id("open-github")
-                            .on_press(open_gh)
-                            .nav_focus_scoped(NavZone::Session, 0, 710, false, move || {
-                                open_gh();
-                                true
-                            }),
+                        small_icon_button(
+                            Icon::PullRequest,
+                            action_tooltip(github::browser_title, ActionId::NavGitHub),
+                        )
+                        .test_id("open-github")
+                        .on_press(open_gh)
+                        .nav_focus_scoped(NavZone::Session, 0, 710, false, move || {
+                            open_gh();
+                            true
+                        }),
                     )
                 },
             ))

@@ -335,6 +335,7 @@ fn remote_host_refreshes_computers_even_when_devices_event_keeps_same_ids_after_
 #[test]
 fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_on_reconnect() {
     let list_call = Call::GitHubList {
+        exclude_github: false,
         project: Some(ProjectId("p1".into())),
         kind: icebow_proto::GitHubKind::PullRequest,
         state: "open".into(),

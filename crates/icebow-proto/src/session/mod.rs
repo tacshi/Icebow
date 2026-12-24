@@ -733,6 +733,17 @@ pub struct Project {
 }
 
 impl Project {
+    /// Older hosts only set `github`. Newer hosts can set it for any forge remote.
+    pub fn can_browse_forge(&self, github_available: bool) -> bool {
+        self.repository
+            && match self.forge {
+                Some(ForgeKind::Unknown) => false,
+                Some(ForgeKind::GitHub) => github_available,
+                Some(_) => true,
+                None => self.github && github_available,
+            }
+    }
+
     /// Extracts the canonical `(host, owner/repo)` remote identity when this project has a known
     /// git forge remote. Returns `None` for local folders or hostless/unknown forges so unrelated
     /// local folders that happen to share a name are never merged automatically.
@@ -838,6 +849,27 @@ pub struct SessionSidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forge_browsing_only_requires_github_for_github_projects() {
+        let mut project: Project =
+            serde_json::from_str(r#"{"id":"p1","name":"repo","path":"/repo","repository":true}"#).unwrap();
+        assert!(!project.can_browse_forge(true));
+        project.github = true;
+        assert!(project.can_browse_forge(true));
+        assert!(!project.can_browse_forge(false));
+        project.forge = Some(ForgeKind::GitHub);
+        assert!(!project.can_browse_forge(false));
+        for kind in [ForgeKind::GitLab, ForgeKind::Codeberg] {
+            project.forge = Some(kind);
+            for legacy in [true, false] {
+                project.github = legacy;
+                assert!(project.can_browse_forge(false));
+            }
+        }
+        project.forge = Some(ForgeKind::Unknown);
+        assert!(!project.can_browse_forge(true));
+    }
 
     #[test]
     fn a_summary_reads_with_fields_it_does_not_know() {

@@ -443,7 +443,7 @@ fn github_button(desk: Desk, gh: github::Open) -> impl IntoElement {
             let open_gh = move || github::open_default(desk.current(), gh);
             bindable(
                 ActionId::NavGitHub,
-                foot_icon_button(Icon::PullRequest, action_tooltip(|| "GitHub".into(), ActionId::NavGitHub))
+                foot_icon_button(Icon::PullRequest, action_tooltip(github::browser_title, ActionId::NavGitHub))
                     .test_id("open-github")
                     .on_press(open_gh)
                     .nav_focus_scoped(NavZone::Sidebar, 30, 20, false, move || {

@@ -47,7 +47,11 @@ pub(in crate::screens) use surface::GitHubSurface;
 pub(super) use team::{pull_chips as team_pull_chips, pulls_of as team_pulls_of, under_line as team_pulls_under_line};
 
 use detail::{empty_state, issue_tone, item_detail_view, pr_glyph_tone, quiet};
-use state::on_github;
+use state::browsable_projects;
+
+pub(super) fn browser_title() -> SharedString {
+    tr("palette.cmd.github.title")
+}
 
 const READING: f32 = GH_READING;
 /// How wide the list is beside the one picked from it.
@@ -104,7 +108,7 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                     });
                     result_frame_with(
                         Icon::PullRequest,
-                        "GitHub",
+                        browser_title,
                         SharedString::default(),
                         Some(middle),
                         move || open.back(host),
@@ -124,6 +128,11 @@ fn no_repositories() -> View {
             .text_pretty()
             .text_color(|| theme().muted_foreground),
     )
+}
+
+fn needs_github_sign_in(host: Host, open: Open) -> bool {
+    host.github_signed_in() == Some(false)
+        && open.project().map_or_else(|| browsable_projects(host).is_empty(), |id| state::is_on_github(host, &id))
 }
 
 /// Shown in place of the list when this computer's GitHub connector is signed out, instead of the
@@ -181,7 +190,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         );
 
     let listed = computed(move || host.github().with(|g| (g.list.clone(), g.list_loading, g.list_error.clone())));
-    let signed_out = computed(move || host.github_signed_in() == Some(false));
+    let signed_out = computed(move || needs_github_sign_in(host, open));
     let items = dynamic(move || {
         let (list, loading, list_error) = listed.get();
         let kind = kind.get();
@@ -211,7 +220,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         });
         let now_ms = host.now_ms();
         let names: Vec<(ProjectId, String)> =
-            untracked(|| on_github(host)).into_iter().map(|p| (p.id, p.name)).collect();
+            untracked(|| browsable_projects(host)).into_iter().map(|p| (p.id, p.name)).collect();
         let shown = untracked(|| open.project());
         let where_of = move |listed: &Option<ProjectId>| listed.clone().or_else(|| shown.clone());
         let named = move |project: &Option<ProjectId>| {
@@ -398,12 +407,15 @@ fn heads(host: Host, open: Open, fill: bool) -> View {
         .child(view().flex_shrink_0().when(fill, |v| v.flex_grow(1.0)).child(tabs))
 }
 
-/// Which of the host's projects on GitHub is listed, all of them first; none while there is
+/// Which repository is listed, all of them first; none while there is
 /// only one.
 fn project_pick(host: Host, open: Open) -> impl IntoElement {
     let projects = computed(move || {
-        let each =
-            on_github(host).into_iter().map(|p| Pick { key: p.id.0.into(), name: p.name.into(), about: "".into() });
+        let each = browsable_projects(host).into_iter().map(|p| Pick {
+            key: p.id.0.into(),
+            name: p.name.into(),
+            about: "".into(),
+        });
         let all = Pick { key: "".into(), name: crate::i18n::tr("github.all_projects"), about: "".into() };
         std::iter::once(all).chain(each).collect::<Vec<_>>()
     });
@@ -483,7 +495,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
                 }
                 untracked(|| side_by_side_touch(host, open, list_hidden, has_picked)).into_element()
             });
-            let bar = PageBar::new(|| "GitHub".into()).lead(toggle).trail(make_trail());
+            let bar = PageBar::new(browser_title).lead(toggle).trail(make_trail());
             let root = stacked("github-split", Some(bar), close_all, sheet_page_body(body));
             return result_sheet_stack(root, None::<View>, close_all).into_element();
         }
@@ -497,7 +509,7 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
         });
         let root = stacked(
             "github-list",
-            Some(PageBar::new(|| "GitHub".into()).trail(make_trail())),
+            Some(PageBar::new(browser_title).trail(make_trail())),
             close_all,
             sheet_page_body(list_body),
         );
@@ -626,7 +638,7 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
     let picked = computed(move || open.picked_with_kind());
     let detail = computed(move || host.github().with(|g| g.detail.clone()));
     let loading = computed(move || host.github().with(|g| g.detail_loading));
-    let signed_out = computed(move || host.github_signed_in() == Some(false));
+    let signed_out = computed(move || needs_github_sign_in(host, open));
     dynamic(move || {
         let Some((picked, kind)) = picked.get() else { return quiet("") };
         let Some(picked) = picked else {

@@ -91,7 +91,7 @@ impl GitHub {
         bail!("No local repository matches {repo}.")
     }
 
-    /// Lists open/all PRs or issues for `project`, or across every project of the host on GitHub
+    /// Lists open/all PRs or issues for `project`, or across every supported repository
     /// (newest first) when none, each annotated with its project, linked Icebow sessions and
     /// last-reviewed head SHA.
     pub(super) async fn list(
@@ -100,6 +100,7 @@ impl GitHub {
         kind: GitHubKind,
         state: &str,
         query: &str,
+        exclude_github: bool,
     ) -> Result<GitHubList> {
         let projects = self.shared.store().projects()?;
         let wanted: Vec<_> = match project {
@@ -110,7 +111,10 @@ impl GitHub {
                 }
                 vec![found]
             }
-            None => projects.into_iter().filter(|p| p.repository && p.github).collect(),
+            None => {
+                let github = !exclude_github && super::setup::github_enabled(&self.shared);
+                projects.into_iter().filter(|p| p.can_browse_forge(github)).collect()
+            }
         };
         let Some(first) = wanted.first() else {
             return Ok(GitHubList::default());
@@ -130,7 +134,7 @@ impl GitHub {
         let mut failed = Vec::new();
         let mut why = None;
         while let Some(done) = asked.join_next().await {
-            let (at, heard) = done.context("Listing GitHub stopped.")?;
+            let (at, heard) = done.context("Listing repository items stopped.")?;
             match heard {
                 Ok(part) => {
                     list.pulls.extend(part.pulls);
@@ -161,7 +165,7 @@ impl GitHub {
                 return Err(why);
             }
             failed.sort();
-            let missing = format!("Could not list {} from GitHub.", failed.join(", "));
+            let missing = format!("Could not list items for {}.", failed.join(", "));
             note = if note.is_empty() { missing } else { format!("{note} {missing}") };
         }
         list.pulls.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(b.number.cmp(&a.number)));
