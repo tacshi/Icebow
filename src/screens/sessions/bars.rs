@@ -14,6 +14,7 @@ use super::super::{
 use super::chrome::{
     Showing, any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
     list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, quota_entries, showing, start_new_rex,
+    working_host,
 };
 use super::{dock, files, team};
 use crate::{
@@ -81,7 +82,32 @@ impl Bars {
         .shown_when(move || desk.current().has_host())
     }
 
+    /// The Screen button of the session's bar on tablets, for [`looking::toolbar_host`]'s screen.
     fn screen(self) -> BarButton {
+        let desk = self.desk;
+        let target = move || self.screen_host();
+        BarButton::new(
+            "look-at-screen",
+            Icon::Screen,
+            "monochrome:display",
+            move || target().map(looking::view_name).unwrap_or_default(),
+            move || {
+                if let Some(host) = untracked(target) {
+                    looking::look_at(desk, host);
+                }
+            },
+        )
+        .shown_when(move || target().is_some())
+        .waiting(move || target().is_some_and(|host| host.asking()), "display")
+        .open_while(move || looking::active_host(desk).is_some(), "display")
+    }
+
+    fn screen_host(self) -> Option<Host> {
+        looking::toolbar_host(self.desk, working_host(self.desk, self.rex))
+    }
+
+    /// The menu of every remote computer's screen on tablets; an empty one is not drawn.
+    fn screens(self) -> BarButton {
         let desk = self.desk;
         let actions = move || {
             looking::screen_hosts(desk)
@@ -97,17 +123,12 @@ impl Bars {
                 .collect()
         };
         BarButton::menu(
-            "look-at-screen",
+            "list-screens",
             Icon::Screen,
             "monochrome:display",
-            move || looking::button_name(desk),
+            l("app.screens_looking.view_a_computers_screen"),
             actions,
         )
-        .press_single()
-        .shown_when(move || !looking::screen_hosts(desk).is_empty())
-        .waiting(move || looking::any_asking(desk), "display")
-        .open_while(move || looking::active_host(desk).is_some(), "display")
-        .badge(move || looking::any_asking(desk).then_some(SharedString::default()))
     }
 
     /// The unified computer menu on phones: Screen (when available), Simulator (when available),
@@ -417,7 +438,7 @@ impl Bars {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(capsule([self.settings(), self.github(), self.apps()]))
+            .child(capsule([self.settings(), self.github(), self.screens(), self.apps()]))
             .child(self.primary_fab())
     }
 
@@ -465,6 +486,7 @@ impl Bars {
         let trail = [
             self.settings().shown_when(hidden),
             self.github().shown_when(hidden),
+            self.screens().shown_when(move || hidden() && self.screen_host().is_none()),
             self.apps().shown_when(hidden),
             team::bar_button(desk),
             files::bar_button(desk),

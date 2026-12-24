@@ -55,6 +55,8 @@ On multi-pane tablet layouts (`!is_desktop() && panes()`), splitting or zooming 
 
 The Screen viewer puts the live remote screen front and center. On desktop, it supports direct click, double-click, right-click, middle-click, live dragging, smooth scrolling, touchpad pinch-to-zoom (with sharp host-side cropping), and full hardware keyboard/shortcut forwarding (with global Icebow shortcut suspension while capturing) alongside a quiet bottom control strip for inline text typing, sticky modifiers, quick keys, and clipboard sharing. On mobile, it defaults to Virtual Trackpad mode (switchable with Direct Touch) with a crisp virtual cursor, pinch-to-zoom + auto-pan, a collapsible floating thumb-zone HUD (mode toggle, Drag-Lock, Right-Click, Live Keyboard, Shortcuts, Clipboard), a live-streaming keyboard bar with CJK/IME support, and subtle haptic feedback.
 
+**Where it opens from.** The session toolbar is about the work on show, so its Screen button opens only the screen of the computer the open session or Rex pane runs on, named in its tooltip, and is gone while that is this computer. A computer whose system is asking takes the button over, with the orange dot. Every other screen is reached from the list beside Settings and GitHub at the foot of the sidebar (always a list, even of one, so that a press never connects by surprise) and from the Command Palette (`View RockyMac’s screen`). Where the sidebar is hidden on a tablet, or the window is too narrow for it, the list moves to the bar and gives way to the session's Screen button. Phones keep Screen in the computer menu.
+
 ## Motion inventory
 
 | Change | Tool & tokens | Reduced motion |
@@ -69,6 +71,7 @@ The Screen viewer puts the live remote screen front and center. On desktop, it s
 | Clipboard & Shortcuts popover menus | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit from trigger) | Instant open/close |
 | Sticky modifier & one-shot right-click keycaps | Shared `key_toggle_button` primary fill & press scale (`INSTANT`, ease-out) | Instant fill, no scale |
 | Clipboard status feedback pill | Opacity transition (`INSTANT`, ease-out) in place | Instant show/hide |
+| Screens list from the sidebar foot or narrow bar | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) | Instant open/close |
 | Toolbar & control-strip buttons | Shared `button` / `small_icon_button` / `key_button` hover wash & press scale (`INSTANT`, ease-out) | No scale, instant wash |
 
 # Phone capsule composer

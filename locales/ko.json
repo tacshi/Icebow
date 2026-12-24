@@ -1131,7 +1131,6 @@
       "password_for_face_id": "Face ID용 암호",
       "save_password_for_face_id": "Face ID용 암호 저장",
       "screen": "화면",
-      "screen_a_computer_is_asking": "화면: 컴퓨터가 요청 중",
       "screen_computer_name": "화면 컴퓨터: %{name}",
       "text_keys": "텍스트 및 키",
       "the_computer": "컴퓨터",
@@ -1143,6 +1142,9 @@
       "unlock": "잠금 해제",
       "unlock_with_face_id": "Face ID로 잠금 해제",
       "unlock_your_computer": "컴퓨터 잠금 해제",
+      "view_a_computers_screen": "컴퓨터 화면 보기",
+      "view_names_screen": "%{name} 화면 보기",
+      "view_names_screen_asking": "%{name} 화면 보기: 시스템이 요청 중",
       "whole_screen": "전체 화면"
     },
     "screens_notices": {
@@ -1155,6 +1157,7 @@
       "1_file_to_save": "저장할 파일 1개",
       "all_n": "전체 %{n}개",
       "all_n_tab": "전체 %{n}개 · Tab",
+      "another_computers_screen": "다른 컴퓨터의 화면을 여기서 보기",
       "close_command_palette": "명령 팔레트 닫기",
       "code_hosts": "코드 호스트",
       "command_palette": "명령 팔레트",
@@ -1162,6 +1165,7 @@
       "commands": "명령",
       "computer_is_offline": "컴퓨터가 오프라인입니다.",
       "count_background_tasks": "백그라운드 작업 %{count}개",
+      "its_system_is_asking": "시스템이 요청 중",
       "n_changed_files": "변경된 파일 %{n}개",
       "n_files_to_save": "저장할 파일 %{n}개",
       "name_is_offline": "%{name}이(가) 오프라인입니다.",

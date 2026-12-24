@@ -1,7 +1,7 @@
-use crate::i18n::{Tr, plugin_dock_label, plugin_name, tr, tr_args, tr_args_string, tr_string};
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
-use icebow_proto::{Call, ForgeRemote, PluginDockIcon, ProjectId, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Call, ForgeRemote, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
@@ -9,7 +9,7 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::{ActionId, NavHandlers, NavMode, NavPriority, NavZone},
-    screens::{github, panels::rex, settings},
+    screens::{github, looking, panels::rex, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
@@ -117,6 +117,7 @@ enum EntryKind {
     Sidecar { host_idx: usize, id: SessionId, state: SessionState, connected: bool },
     RexPane { host_idx: usize, target: rex::RexTarget, blocked: bool, working: bool },
     PluginDock { host_idx: usize, plugin: String, canvas: String },
+    Screen { host_idx: usize, asking: bool },
     CreateSession(String),
     Command(CommandId),
 }
@@ -130,17 +131,6 @@ struct SidecarPaletteRow {
     subtitle: String,
     state: SessionState,
     connected: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DockPaletteRow {
-    host_idx: usize,
-    plugin: String,
-    plugin_name: String,
-    id: String,
-    label: String,
-    icon: PluginDockIcon,
-    canvas: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,7 +198,9 @@ impl Section {
 impl EntryKind {
     fn section(&self) -> Option<Section> {
         match self {
-            Self::Command(_) | Self::PluginDock { .. } | Self::Sidecar { .. } => Some(Section::Commands),
+            Self::Command(_) | Self::PluginDock { .. } | Self::Screen { .. } | Self::Sidecar { .. } => {
+                Some(Section::Commands)
+            }
             Self::RexPane { .. } => Some(Section::Rex),
             Self::Project { .. } => Some(Section::Repos),
             Self::CloudRepo { .. } => Some(Section::CodeHosts),
@@ -537,27 +529,12 @@ fn sidecar_matches_query(query: &str, item: &SidecarPaletteRow) -> bool {
 
 mod cloud;
 mod commands;
+mod dock;
+mod screens;
 use cloud::{CloudRepoPaletteRow, cloud_repo_entry, cloud_repo_matches, collect_cloud_repos};
 use commands::{PalettePlatform, build_commands, command_action};
-
-fn dock_entry(item: &DockPaletteRow) -> Entry {
-    Entry {
-        key: format!("dock:{}:{}:{}", item.host_idx, item.plugin, item.id),
-        title: tr_args_string("app.screens_palette.open_name_2", &[("name", &item.label)]),
-        subtitle: tr_args_string("app.screens_palette.plugin_app_name", &[("name", &item.plugin_name)]),
-        shortcut: "",
-        glyph: Icon::of_dock(item.icon),
-        kind: EntryKind::PluginDock {
-            host_idx: item.host_idx,
-            plugin: item.plugin.clone(),
-            canvas: item.canvas.clone(),
-        },
-    }
-}
-
-fn dock_matches_query(query: &str, item: &DockPaletteRow) -> bool {
-    matches_query(query, &[&item.label, &item.plugin, &item.plugin_name, &item.id, "plugin", "app", "dock"])
-}
+use dock::{DockPaletteRow, collect_dock, matching_dock};
+use screens::{ScreenPaletteRow, collect_screens, matching_screens};
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -582,6 +559,7 @@ fn build_entries(
         sessions,
         rex_panes,
         &[],
+        &[],
         has_open,
         open_pinned,
         open_muted,
@@ -600,6 +578,7 @@ fn build_entries_with_dock(
     sessions: &[SessionRow],
     rex_panes: &[RexPaletteRow],
     dock_items: &[DockPaletteRow],
+    screens: &[ScreenPaletteRow],
     has_open: bool,
     open_pinned: Option<bool>,
     open_muted: bool,
@@ -617,6 +596,7 @@ fn build_entries_with_dock(
         sessions,
         rex_panes,
         dock_items,
+        screens,
         has_open,
         open_pinned,
         open_muted,
@@ -637,6 +617,7 @@ fn build_entries_with_cloud(
     sessions: &[SessionRow],
     rex_panes: &[RexPaletteRow],
     dock_items: &[DockPaletteRow],
+    screens: &[ScreenPaletteRow],
     has_open: bool,
     open_pinned: Option<bool>,
     open_muted: bool,
@@ -654,7 +635,8 @@ fn build_entries_with_cloud(
                 .into_iter()
                 .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
                 .collect();
-        commands.extend(dock_items.iter().filter(|item| dock_matches_query(trimmed, item)).map(dock_entry));
+        commands.extend(matching_screens(trimmed, screens));
+        commands.extend(matching_dock(trimmed, dock_items));
         if !trimmed.is_empty() {
             commands.sort_by_key(|command| !matches_query(trimmed, &[&command.title]));
         }
@@ -763,13 +745,13 @@ fn build_entries_with_cloud(
             entry.shortcut = quick_shortcut(pos);
         }
     } else {
-        // Matching open-session sidecars and enabled plugin dock apps appear before the fallback prompt.
+        // Matching open-session sidecars, computers' screens and enabled plugin dock apps appear before
+        // the fallback prompt.
         let matching_sidecars: Vec<Entry> =
             results.sidecars.iter().filter(|item| sidecar_matches_query(trimmed, item)).map(sidecar_entry).collect();
         entries.extend(matching_sidecars);
-        let matching_dock: Vec<Entry> =
-            dock_items.iter().filter(|item| dock_matches_query(trimmed, item)).map(dock_entry).collect();
-        entries.extend(matching_dock);
+        entries.extend(matching_screens(trimmed, screens));
+        entries.extend(matching_dock(trimmed, dock_items));
         // Create session on the fly when user typed a query
         entries.push(Entry {
             key: format!("create:{trimmed}"),
@@ -858,6 +840,11 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
         EntryKind::PluginDock { host_idx, plugin, canvas } => {
             let host = hosts.get(*host_idx).copied().unwrap_or_else(|| desk.current());
             desk.open_dock_item(&host, plugin, canvas);
+        }
+        EntryKind::Screen { host_idx, .. } => {
+            if let Some(host) = hosts.get(*host_idx).copied() {
+                looking::look_at(desk, host);
+            }
         }
         EntryKind::CreateSession(prompt) => {
             batch(|| {
@@ -1141,7 +1128,8 @@ fn render_row(
     let dot = match entry.kind {
         EntryKind::Session { state: SessionState::Waiting, .. }
         | EntryKind::Sidecar { state: SessionState::Waiting, connected: true, .. }
-        | EntryKind::RexPane { blocked: true, .. } => Some(ink(Ink::Attention)),
+        | EntryKind::RexPane { blocked: true, .. }
+        | EntryKind::Screen { asking: true, .. } => Some(ink(Ink::Attention)),
         EntryKind::Session { state: SessionState::Running, .. }
         | EntryKind::Sidecar { state: SessionState::Running, connected: true, .. }
         | EntryKind::RexPane { working: true, .. } => Some(ink(Ink::Live)),
@@ -1298,30 +1286,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 if !github_enabled {
                     results.pull_request = None;
                 }
-                let dock_items: Vec<DockPaletteRow> = current
-                    .settings()
-                    .map(|s| {
-                        s.plugins
-                            .into_iter()
-                            .filter(|p| p.enabled)
-                            .flat_map(|p| {
-                                let pname = plugin_name(&p.id, &p.name).to_string();
-                                p.dock.into_iter().map(move |item| {
-                                    let label = plugin_dock_label(&item.plugin, &item.id, &item.label).to_string();
-                                    DockPaletteRow {
-                                        host_idx: 0,
-                                        plugin: item.plugin,
-                                        plugin_name: pname.clone(),
-                                        id: item.id,
-                                        label,
-                                        icon: item.icon,
-                                        canvas: item.canvas,
-                                    }
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let screens = collect_screens(actions.desk, &mut host_index);
+                let dock_items = collect_dock(current, &mut host_index);
                 let mut view = build_entries_with_dock(
                     current_mode,
                     &q,
@@ -1329,6 +1295,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     &[],
                     &[],
                     &dock_items,
+                    &screens,
                     has_open,
                     open_pinned,
                     open_muted,
@@ -1423,35 +1390,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 collected.sort_by_key(|item| (!item.row.is_blocked(), !item.row.needs_attention()));
                 collected
             };
-            let dock_items: Vec<DockPaletteRow> = if current_mode == Mode::Repos {
-                Vec::new()
+            let (dock_items, screens) = if current_mode == Mode::Repos {
+                (Vec::new(), Vec::new())
             } else {
-                let current = actions.desk.current();
-                let host_idx = host_index(current);
-                current
-                    .settings()
-                    .map(|s| {
-                        s.plugins
-                            .into_iter()
-                            .filter(|p| p.enabled)
-                            .flat_map(|p| {
-                                let pname = plugin_name(&p.id, &p.name).to_string();
-                                p.dock.into_iter().map(move |item| {
-                                    let label = plugin_dock_label(&item.plugin, &item.id, &item.label).to_string();
-                                    DockPaletteRow {
-                                        host_idx,
-                                        plugin: item.plugin,
-                                        plugin_name: pname.clone(),
-                                        id: item.id,
-                                        label,
-                                        icon: item.icon,
-                                        canvas: item.canvas,
-                                    }
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
+                (collect_dock(actions.desk.current(), &mut host_index), collect_screens(actions.desk, &mut host_index))
             };
             let open_results = if current_mode == Mode::Repos {
                 SessionResults::default()
@@ -1471,6 +1413,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 &rows,
                 &rex_panes,
                 &dock_items,
+                &screens,
                 false,
                 None,
                 false,

@@ -1131,7 +1131,6 @@
       "password_for_face_id": "用于 Face ID 的密码",
       "save_password_for_face_id": "为 Face ID 保存密码",
       "screen": "屏幕",
-      "screen_a_computer_is_asking": "屏幕：有电脑正在请求",
       "screen_computer_name": "屏幕电脑：%{name}",
       "text_keys": "文本与按键",
       "the_computer": "电脑",
@@ -1143,6 +1142,9 @@
       "unlock": "解锁",
       "unlock_with_face_id": "用 Face ID 解锁",
       "unlock_your_computer": "解锁你的电脑",
+      "view_a_computers_screen": "查看电脑屏幕",
+      "view_names_screen": "查看 %{name} 的屏幕",
+      "view_names_screen_asking": "查看 %{name} 的屏幕：系统正在请求",
       "whole_screen": "整个屏幕"
     },
     "screens_notices": {
@@ -1155,6 +1157,7 @@
       "1_file_to_save": "1 个待保存文件",
       "all_n": "全部 %{n} 个",
       "all_n_tab": "全部 %{n} 个 · Tab",
+      "another_computers_screen": "在这里查看另一台电脑的屏幕",
       "close_command_palette": "关闭命令面板",
       "code_hosts": "代码托管",
       "command_palette": "命令面板",
@@ -1162,6 +1165,7 @@
       "commands": "命令",
       "computer_is_offline": "电脑离线。",
       "count_background_tasks": "%{count} 个后台任务",
+      "its_system_is_asking": "系统正在请求",
       "n_changed_files": "%{n} 个已更改文件",
       "n_files_to_save": "%{n} 个待保存文件",
       "name_is_offline": "%{name} 离线。",

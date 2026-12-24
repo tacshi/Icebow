@@ -1131,7 +1131,6 @@
       "password_for_face_id": "Mot de passe pour Face ID",
       "save_password_for_face_id": "Enregistrer le mot de passe pour Face ID",
       "screen": "Écran",
-      "screen_a_computer_is_asking": "Écran : un ordinateur demande",
       "screen_computer_name": "Ordinateur affiché : %{name}",
       "text_keys": "Texte et touches",
       "the_computer": "L’ordinateur",
@@ -1143,6 +1142,9 @@
       "unlock": "Déverrouiller",
       "unlock_with_face_id": "Déverrouiller avec Face ID",
       "unlock_your_computer": "Déverrouiller votre ordinateur",
+      "view_a_computers_screen": "Voir l’écran d’un ordinateur",
+      "view_names_screen": "Voir l’écran de %{name}",
+      "view_names_screen_asking": "Voir l’écran de %{name} : son système demande",
       "whole_screen": "Écran entier"
     },
     "screens_notices": {
@@ -1155,6 +1157,7 @@
       "1_file_to_save": "1 fichier à enregistrer",
       "all_n": "Tous (%{n})",
       "all_n_tab": "Tous (%{n}) · Tab",
+      "another_computers_screen": "Voir l’écran d’un autre ordinateur depuis ici",
       "close_command_palette": "Fermer la palette de commandes",
       "code_hosts": "Hébergeurs de code",
       "command_palette": "Palette de commandes",
@@ -1162,6 +1165,7 @@
       "commands": "Commandes",
       "computer_is_offline": "L’ordinateur est hors ligne.",
       "count_background_tasks": "%{count} tâches en arrière-plan",
+      "its_system_is_asking": "Son système demande",
       "n_changed_files": "%{n} fichiers modifiés",
       "n_files_to_save": "%{n} fichiers à enregistrer",
       "name_is_offline": "%{name} est hors ligne.",

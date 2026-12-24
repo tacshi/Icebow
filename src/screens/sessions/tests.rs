@@ -936,3 +936,91 @@ fn quota_strip_aggregates_and_dedups_across_connected_computers() -> Result<(), 
     app.wait_for("ROCKYPC")?;
     Ok(())
 }
+
+#[test]
+fn the_toolbar_opens_the_screen_work_is_on_and_the_sidebar_lists_them_all() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{SessionId, SessionSummary};
+    use nsh_core::{
+        geometry::{Points, Size},
+        platform::{Idiom, Os},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::inbox::gone;
+    use crate::{desk::Desk, ui::pressable};
+
+    #[component]
+    fn ScreensHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-screens-{}", std::process::id()));
+            let homes = ["pc", "mac", "studio"].map(|name| root.join(name));
+            let _ = std::fs::remove_dir_all(&root);
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = Desk::test_with_homes(&homes);
+            let hosts = untracked(|| desk.hosts());
+            for (host, name) in hosts.iter().zip(["ROCKYPC", "RockyMac", "Studio"]) {
+                host.hear_for_test(Update::Host(name.into()));
+                host.hear_for_test(Update::Link(Link::Connected));
+                host.hear_for_test(Update::ShowsScreen(true));
+                host.hear_for_test(Update::Sessions(vec![SessionSummary {
+                    title: format!("Work on {name}"),
+                    ..gone(&SessionId(format!("w-{name}")))
+                }]));
+            }
+            let (pc, mac, studio) = (hosts[0], hosts[1], hosts[2]);
+            let open = move |host: crate::host::Host, id: &'static str| {
+                move || desk.open(host.place().home(), &SessionId(id.into()))
+            };
+            cleanup(move || {
+                for host in [pc, mac, studio] {
+                    host.end();
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            view()
+                .flex_1()
+                .child(super::sessions(desk))
+                .child(pressable().test_id("to-pc").size(px(10.0)).on_press(open(pc, "w-ROCKYPC")))
+                .child(pressable().test_id("to-mac").size(px(10.0)).on_press(open(mac, "w-RockyMac")))
+                .child(
+                    pressable()
+                        .test_id("studio-asks")
+                        .size(px(10.0))
+                        .on_press(move || studio.hear_for_test(Update::Asking { asking: true, at_computer: true })),
+                )
+        })
+    }
+
+    // A computer lists them in a popover at the sidebar's foot, a tablet in the menu of its capsule.
+    for (desktop, asking_row) in [(true, "label:Studio, its system is asking"), (false, "label:Studio (Asking)")] {
+        let mut cfg = EngineConfig::new(Root::of::<ScreensHarness>());
+        cfg.viewport = Size::new(Points(1280.0), Points(860.0));
+        if desktop {
+            cfg.environment.os = Os::Windows;
+            cfg.environment.idiom = Idiom::Desktop;
+        }
+        cfg.environment.reduce_motion = true;
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+        app.wait_for("id:list-screens")?;
+        app.press("id:to-pc")?;
+        app.settle();
+        assert_eq!(app.screen().count("id:look-at-screen")?, 0, "a session on this computer has no screen to open");
+
+        app.press("id:to-mac")?;
+        app.wait_for("label:View RockyMac\u{2019}s screen")?;
+
+        app.press("id:studio-asks")?;
+        app.wait_for("label:View Studio\u{2019}s screen: its system is asking")?;
+
+        app.press("id:list-screens")?;
+        app.wait_for(asking_row)?;
+        app.wait_for("label:RockyMac")?;
+    }
+    Ok(())
+}

@@ -6,7 +6,7 @@ use icebow_proto::{HostSettings, RexHostState, SessionSummary};
 use nsh_core::prelude::*;
 
 use super::super::{
-    github,
+    github, looking,
     panels::rex,
     settings::{self, Open},
 };
@@ -248,6 +248,14 @@ pub(super) fn beside(desk: Desk) -> bool {
     panes()
         && desk.side()
         && (desk.has_sessions() || showing(desk.current()) == Showing::Nothing || any_rex_shown(desk))
+}
+
+/// The computer the open Rex pane or session runs on; none on the start page.
+pub(super) fn working_host(desk: Desk, rex_open: rex::Open) -> Option<Host> {
+    match rex_open.active() {
+        Some(active) => Some(active.host()),
+        None => Some(desk.current()).filter(|host| host.open_session().is_some()),
+    }
 }
 
 pub(super) fn any_rex_shown(desk: Desk) -> bool {
@@ -587,6 +595,7 @@ pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoEl
         .gap_1()
         .child(settings_button(desk, open))
         .child(github_button(desk, gh))
+        .child(looking::list_button(desk, looking::ListPlace::Foot))
         .child(dock::side_foot_dock(desk));
     let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
     view()
@@ -612,6 +621,7 @@ pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl Into
         .gap_1()
         .child(settings_button(desk, open))
         .child(github_button(desk, gh))
+        .child(looking::list_button(desk, looking::ListPlace::Foot))
         .child(dock::corner_foot_dock(desk))
         .child(agents_update(desk))
 }

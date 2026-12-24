@@ -1131,7 +1131,6 @@
       "password_for_face_id": "Face ID 用のパスワード",
       "save_password_for_face_id": "Face ID 用にパスワードを保存",
       "screen": "画面",
-      "screen_a_computer_is_asking": "画面：コンピューターが要求しています",
       "screen_computer_name": "画面のコンピューター：%{name}",
       "text_keys": "テキストとキー",
       "the_computer": "コンピューター",
@@ -1143,6 +1142,9 @@
       "unlock": "ロック解除",
       "unlock_with_face_id": "Face ID でロック解除",
       "unlock_your_computer": "コンピューターのロックを解除",
+      "view_a_computers_screen": "コンピューターの画面を表示",
+      "view_names_screen": "%{name} の画面を表示",
+      "view_names_screen_asking": "%{name} の画面を表示：システムが確認を求めています",
       "whole_screen": "画面全体"
     },
     "screens_notices": {
@@ -1155,6 +1157,7 @@
       "1_file_to_save": "保存するファイル 1 件",
       "all_n": "すべて（%{n}）",
       "all_n_tab": "すべて（%{n}）· Tab",
+      "another_computers_screen": "別のコンピューターの画面をここから表示",
       "close_command_palette": "コマンドパレットを閉じる",
       "code_hosts": "コードホスト",
       "command_palette": "コマンドパレット",
@@ -1162,6 +1165,7 @@
       "commands": "コマンド",
       "computer_is_offline": "コンピューターはオフラインです。",
       "count_background_tasks": "バックグラウンドタスク %{count} 件",
+      "its_system_is_asking": "システムが確認を求めています",
       "n_changed_files": "変更ファイル %{n} 件",
       "n_files_to_save": "保存するファイル %{n} 件",
       "name_is_offline": "%{name} はオフラインです。",
