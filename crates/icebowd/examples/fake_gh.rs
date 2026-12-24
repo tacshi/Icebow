@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::{io::Write, process::Command};
 
 use serde_json::{Value, json};
 
@@ -64,7 +64,7 @@ fn fake_issues() -> Value {
         "url": "https://github.com/ada/storefront/issues/18",
         "state": "OPEN",
         "author": { "login": "bob" },
-        "body": "Please add dark theme tokens.",
+        "body": "Please add dark theme tokens.\n\n![Mock](https://github.com/ada/storefront/blob/main/docs/mock.png?raw=true)",
         "comments": [{ "id": "ic1", "author": { "login": "ada" }, "body": "On it!", "updatedAt": "2026-12-01T11:00:00Z" }],
         "updatedAt": "2026-12-01T11:00:00Z",
         "labels": [{ "name": "enhancement" }]
@@ -234,6 +234,10 @@ fn main() {
             let dir = common_dir();
             let _ = std::fs::write(dir.join("fake-reviewed"), format!("{num} {}", args.join(" ")));
             println!("Reviewed PR #{num}");
+            return;
+        }
+        ["api", .., "repos/ada/storefront/contents/docs/mock.png?ref=main"] => {
+            let _ = std::io::stdout().write_all(b"\x89PNG\r\n\x1a\nmock");
             return;
         }
         ["auth", "status", ..] => {

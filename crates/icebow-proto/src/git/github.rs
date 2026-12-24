@@ -1,5 +1,7 @@
 //! GitHub pull requests, issues, session links, and PR watch state shared between host and app.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{ProjectId, SessionId};
@@ -536,6 +538,10 @@ pub struct PullDetail {
     pub branch: BranchLeft,
     #[serde(default, skip_serializing_if = "ForgeCapabilities::is_empty")]
     pub capabilities: ForgeCapabilities,
+    /// Where the host serves the pictures the texts show that GitHub gives only to who is signed in,
+    /// by the address each is written with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pictures: BTreeMap<String, String>,
 }
 
 /// Full details of an issue shown in-app.
@@ -546,6 +552,10 @@ pub struct IssueDetail {
     pub body: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<GitHubComment>,
+    /// Where the host serves the pictures the texts show that GitHub gives only to who is signed in,
+    /// by the address each is written with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pictures: BTreeMap<String, String>,
 }
 
 /// One changed file in a pull request, with its diff stats and unified patch when available.
@@ -614,6 +624,16 @@ impl GitHubList {
 pub enum GitHubDetail {
     Pull(Box<PullDetail>),
     Issue(Box<IssueDetail>),
+}
+
+impl GitHubDetail {
+    /// Where the host serves the pictures its texts show, by the address each is written with.
+    pub fn pictures_mut(&mut self) -> &mut BTreeMap<String, String> {
+        match self {
+            Self::Pull(pull) => &mut pull.pictures,
+            Self::Issue(issue) => &mut issue.pictures,
+        }
+    }
 }
 
 /// One-tap offer surfaced on a session by PR Watch when `auto_wake` is off (or always for merge).

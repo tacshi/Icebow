@@ -580,6 +580,7 @@ impl ForgeProvider for ForgejoProvider {
                 allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
                 branch: BranchLeft::Kept,
                 capabilities: ForgeCapabilities::forgejo(),
+                ..PullDetail::default()
             };
             Ok((detail, merged))
         })
@@ -601,7 +602,12 @@ impl ForgeProvider for ForgejoProvider {
             let summary = parse_issue_summary(&issue, &remote).context("Forgejo/Gitea returned an invalid issue.")?;
             let raw_comments = self.fetch_comments(&remote, number).await.unwrap_or_default();
             let comments = raw_comments.iter().filter_map(parse_comment).collect();
-            Ok(IssueDetail { summary, body: issue["body"].as_str().unwrap_or_default().to_owned(), comments })
+            Ok(IssueDetail {
+                summary,
+                body: issue["body"].as_str().unwrap_or_default().to_owned(),
+                comments,
+                ..IssueDetail::default()
+            })
         })
     }
 

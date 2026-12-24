@@ -263,7 +263,7 @@ fn told_comments(comments: &[GitHubComment]) -> Option<String> {
 }
 
 fn told_issue(remote: &ForgeRemote, issue: &IssueDetail, now_ms: u64) -> String {
-    let IssueDetail { summary, body, comments } = issue;
+    let IssueDetail { summary, body, comments, .. } = issue;
     let head = format!(
         "{} issue #{}: {}\n{}\n{}",
         place(remote),

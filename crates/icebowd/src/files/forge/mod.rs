@@ -26,6 +26,7 @@ use icebow_proto::{
 pub(crate) use self::bitbucket::BitbucketProvider;
 pub(crate) use self::{
     auth::{ForgeConnectors, ForgeOAuthSource},
+    common::urls_in,
     github::GitHubProvider,
     plugin::{ForgeBridge, ForgeCallError, PluginForgeDecl},
     registry::ForgeRegistry,

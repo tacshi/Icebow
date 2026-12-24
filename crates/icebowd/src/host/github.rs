@@ -21,6 +21,7 @@ use rusqlite::params;
 use super::{
     git::{
         ci_watch::{CiHook, CiWatch},
+        pictures::Pictures,
         pr_links::{place_link, remote_of},
     },
     sessions::Sessions,
@@ -40,11 +41,17 @@ const LISTED: usize = 30;
 pub(super) struct GitHub {
     shared: Arc<Shared>,
     forge: Arc<ForgeRegistry>,
+    pictures: Pictures,
 }
 
 impl GitHub {
     pub(super) fn new(shared: Arc<Shared>, forge: Arc<ForgeRegistry>) -> Arc<Self> {
-        Arc::new(Self { shared, forge })
+        Arc::new(Self { shared, forge, pictures: Pictures::new() })
+    }
+
+    /// Whether `port` is where the pictures of pull requests and issues are served.
+    pub(super) fn serves(&self, port: u16) -> bool {
+        self.pictures.serves(port)
     }
 
     pub(super) fn project_folder(&self, project: &ProjectId) -> Result<PathBuf> {
@@ -179,14 +186,14 @@ impl GitHub {
         let folder = self.project_folder(project)?;
         let forge = &self.forge;
         let remote = self.forge.detect_remote(&folder).unwrap_or_default();
-        match kind {
+        let mut detail = match kind {
             GitHubKind::Issue => {
                 let mut detail = forge.issue_detail(ForgeCtx::of(&folder), number).await?;
                 let linked = self.shared.store().linked_sessions_map(&remote, GitHubKind::Issue)?;
                 if let Some(sessions) = linked.get(&number) {
                     detail.summary.linked_sessions = sessions.clone();
                 }
-                Ok(GitHubDetail::Issue(Box::new(detail)))
+                GitHubDetail::Issue(Box::new(detail))
             }
             _ => {
                 let (mut detail, merged) = forge.pull(ForgeCtx::of(&folder), number).await?;
@@ -201,9 +208,11 @@ impl GitHub {
                     detail.summary.linked_sessions = sessions.clone();
                 }
                 detail.summary.reviewed_head_sha = reviewed.get(&number).cloned();
-                Ok(GitHubDetail::Pull(Box::new(detail)))
+                GitHubDetail::Pull(Box::new(detail))
             }
-        }
+        };
+        self.pictures.place(&folder, &mut detail);
+        Ok(detail)
     }
 
     /// Links a PR/MR or issue to `session`, hydrating title/url/repo/forge from the forge when omitted.

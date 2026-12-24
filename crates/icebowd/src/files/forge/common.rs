@@ -86,7 +86,7 @@ pub(super) fn encode_path_segment(raw: &str) -> String {
 }
 
 /// The web URLs in `text`, without the markup or punctuation around them.
-pub(super) fn urls_in(text: &str) -> Vec<&str> {
+pub(crate) fn urls_in(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(pos) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {

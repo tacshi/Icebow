@@ -1481,6 +1481,18 @@ impl Keeper {
         }
     }
 
+    /// Points the pictures of `detail` where this device reaches them; one it cannot reach keeps
+    /// the address it is written with.
+    fn reach_pictures(&mut self, detail: &mut icebow_proto::GitHubDetail) {
+        detail.pictures_mut().retain(|_, address| match self.result_address(address) {
+            Some(reached) => {
+                *address = reached;
+                true
+            }
+            None => false,
+        });
+    }
+
     fn result_address(&mut self, address: &str) -> Option<String> {
         let resolve = || {
             let (port, path) = address.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
@@ -1719,13 +1731,15 @@ impl Keeper {
                     emit(&self.hear, Update::GitHubList(Box::new(list)));
                 }
                 if let Some(detail) = value.get("detail")
-                    && let Ok(detail) = serde_json::from_value(detail.clone())
+                    && let Ok(mut detail) = serde_json::from_value(detail.clone())
                 {
+                    self.reach_pictures(&mut detail);
                     emit(&self.hear, Update::GitHubDetail(Box::new(detail)));
                 }
                 if let Some(acted) = value.get("acted")
-                    && let Ok(acted) = serde_json::from_value(acted.clone())
+                    && let Ok(mut acted) = serde_json::from_value(acted.clone())
                 {
+                    self.reach_pictures(&mut acted);
                     emit(&self.hear, Update::GitHubActed(Box::new(acted)));
                 }
                 let check_log = &value["check_log"];

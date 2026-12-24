@@ -324,6 +324,9 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     });
     let GitHubDetail::Issue(issue) = *detail else { panic!("expected issue detail") };
     assert_eq!(issue.summary.number, 18);
+    let served = &issue.pictures["https://github.com/ada/storefront/blob/main/docs/mock.png?raw=true"];
+    let picture = icebow_client::fetch_bytes(served, 1024).expect("the host fetches a private picture with gh");
+    assert_eq!(picture, b"\x89PNG\r\n\x1a\nmock");
 
     let pr_link = GitHubLink {
         kind: GitHubKind::PullRequest,
