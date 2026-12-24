@@ -1125,7 +1125,6 @@
       "password_for_face_id": "Contraseña para Face ID",
       "save_password_for_face_id": "Guardar contraseña para Face ID",
       "screen": "Pantalla",
-      "screen_a_computer_is_asking": "Pantalla: un equipo está pidiendo",
       "screen_computer_name": "Equipo en pantalla: %{name}",
       "text_keys": "Texto y teclas",
       "the_computer": "El equipo",
@@ -1137,6 +1136,9 @@
       "unlock": "Desbloquear",
       "unlock_with_face_id": "Desbloquear con Face ID",
       "unlock_your_computer": "Desbloquea tu equipo",
+      "view_a_computers_screen": "Ver la pantalla de un equipo",
+      "view_names_screen": "Ver la pantalla de %{name}",
+      "view_names_screen_asking": "Ver la pantalla de %{name}: su sistema está pidiendo",
       "whole_screen": "Pantalla completa"
     },
     "screens_notices": {
@@ -1149,6 +1151,7 @@
       "1_file_to_save": "1 archivo por guardar",
       "all_n": "Todos (%{n})",
       "all_n_tab": "Todos (%{n}) · Tab",
+      "another_computers_screen": "Mira la pantalla de otro equipo desde aquí",
       "close_command_palette": "Cerrar la paleta de comandos",
       "code_hosts": "Alojamientos de código",
       "command_palette": "Paleta de comandos",
@@ -1156,6 +1159,7 @@
       "commands": "Comandos",
       "computer_is_offline": "El equipo está sin conexión.",
       "count_background_tasks": "%{count} tareas en segundo plano",
+      "its_system_is_asking": "Su sistema está pidiendo",
       "n_changed_files": "%{n} archivos modificados",
       "n_files_to_save": "%{n} archivos por guardar",
       "name_is_offline": "%{name} está sin conexión.",

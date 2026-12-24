@@ -1125,7 +1125,6 @@
       "password_for_face_id": "用於 Face ID 的密碼",
       "save_password_for_face_id": "為 Face ID 儲存密碼",
       "screen": "螢幕",
-      "screen_a_computer_is_asking": "螢幕：有電腦正在要求",
       "screen_computer_name": "螢幕電腦：%{name}",
       "text_keys": "文字與按鍵",
       "the_computer": "電腦",
@@ -1137,6 +1136,9 @@
       "unlock": "解鎖",
       "unlock_with_face_id": "用 Face ID 解鎖",
       "unlock_your_computer": "解鎖你的電腦",
+      "view_a_computers_screen": "檢視電腦螢幕",
+      "view_names_screen": "檢視 %{name} 的螢幕",
+      "view_names_screen_asking": "檢視 %{name} 的螢幕：系統正在要求",
       "whole_screen": "整個螢幕"
     },
     "screens_notices": {
@@ -1149,6 +1151,7 @@
       "1_file_to_save": "1 個待儲存檔案",
       "all_n": "全部 %{n} 個",
       "all_n_tab": "全部 %{n} 個 · Tab",
+      "another_computers_screen": "在這裡檢視另一台電腦的螢幕",
       "close_command_palette": "關閉指令面板",
       "code_hosts": "程式碼託管",
       "command_palette": "指令面板",
@@ -1156,6 +1159,7 @@
       "commands": "指令",
       "computer_is_offline": "電腦離線。",
       "count_background_tasks": "%{count} 個背景工作",
+      "its_system_is_asking": "系統正在要求",
       "n_changed_files": "%{n} 個已變更檔案",
       "n_files_to_save": "%{n} 個待儲存檔案",
       "name_is_offline": "%{name} 離線。",

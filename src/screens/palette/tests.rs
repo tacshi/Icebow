@@ -1,3 +1,5 @@
+use icebow_proto::PluginDockIcon;
+
 use super::*;
 
 #[test]
@@ -652,6 +654,7 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         &[],
         &[],
         &dock_items,
+        &[],
         false,
         None,
         false,
@@ -672,6 +675,7 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         &[],
         &[],
         &dock_items,
+        &[],
         false,
         None,
         false,
@@ -684,6 +688,43 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         &searched.entries[0].kind,
         EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
     ));
+}
+
+#[test]
+fn palette_views_another_computers_screen_by_its_name() {
+    let none = SessionResults::default();
+    let screens = [(1, "RockyMac", false), (2, "Studio", true)].map(|(host_idx, name, asking)| ScreenPaletteRow {
+        host_idx,
+        computer: name.into(),
+        title: format!("View {name}\u{2019}s screen"),
+        asking,
+    });
+    let found = |mode, query| {
+        let desktop = PalettePlatform::desktop_default();
+        let view = build_entries_with_dock(
+            mode,
+            query,
+            &[],
+            &[],
+            &[],
+            &[],
+            &screens,
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
+        view.entries.into_iter().filter(|entry| matches!(entry.kind, EntryKind::Screen { .. })).collect::<Vec<_>>()
+    };
+    assert_eq!(found(Mode::Commands, "").len(), 2);
+    assert_eq!(found(Mode::Commands, "view screen").len(), 2);
+    let mac = found(Mode::All, "rockymac");
+    assert_eq!(mac.len(), 1);
+    assert_eq!(mac[0].kind, EntryKind::Screen { host_idx: 1, asking: false });
+    assert!(found(Mode::All, "").is_empty(), "the empty search stays on sessions and repos");
 }
 
 #[test]
@@ -743,6 +784,7 @@ fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
         &[],
         &[],
         &[],
+        &[],
         false,
         None,
         false,
@@ -767,6 +809,7 @@ fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
         &[],
         &[],
         &[],
+        &[],
         false,
         None,
         false,
@@ -786,6 +829,7 @@ fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
         &[],
         &cloud,
         false,
+        &[],
         &[],
         &[],
         &[],
@@ -835,6 +879,7 @@ fn palette_browse_cloud_command_and_cloud_first_repos_and_partial_remote_search(
         &local,
         &cloud,
         true,
+        &[],
         &[],
         &[],
         &[],

@@ -1125,7 +1125,6 @@
       "password_for_face_id": "Password for Face ID",
       "save_password_for_face_id": "Save password for Face ID",
       "screen": "Screen",
-      "screen_a_computer_is_asking": "Screen: a computer is asking",
       "screen_computer_name": "Screen computer: %{name}",
       "text_keys": "Text & keys",
       "the_computer": "The computer",
@@ -1137,6 +1136,9 @@
       "unlock": "Unlock",
       "unlock_with_face_id": "Unlock with Face ID",
       "unlock_your_computer": "Unlock your computer",
+      "view_a_computers_screen": "View a computer’s screen",
+      "view_names_screen": "View %{name}’s screen",
+      "view_names_screen_asking": "View %{name}’s screen: its system is asking",
       "whole_screen": "Whole screen"
     },
     "screens_notices": {
@@ -1149,6 +1151,7 @@
       "1_file_to_save": "1 file to save",
       "all_n": "All %{n}",
       "all_n_tab": "All %{n} · Tab",
+      "another_computers_screen": "See another computer’s screen from here",
       "close_command_palette": "Close command palette",
       "code_hosts": "Code hosts",
       "command_palette": "Command palette",
@@ -1156,6 +1159,7 @@
       "commands": "Commands",
       "computer_is_offline": "Computer is offline.",
       "count_background_tasks": "%{count} background tasks",
+      "its_system_is_asking": "Its system is asking",
       "n_changed_files": "%{n} changed files",
       "n_files_to_save": "%{n} files to save",
       "name_is_offline": "%{name} is offline.",

@@ -21,7 +21,7 @@ use bars::Bars;
 use chrome::{
     WhereListed, agents_quota_sheet, any_rex_shown, away_badge_for, bar_title, beside, corner_foot,
     effective_sidebar_tab, new_session, new_session_label, open_search, rex_filter_control, rex_total_blocked_count,
-    side_foot, sidebar_tab_bar, tablet_foot,
+    side_foot, sidebar_tab_bar, tablet_foot, working_host,
 };
 use feed::open_session_link;
 use files::looked_at;
@@ -347,7 +347,8 @@ fn top(
             .child(new_button(desk, field, ways.composing, ways.rex, || false))
             .child(search)
     });
-    let screen = looking::toolbar_button(desk);
+    let working = move || working_host(desk, ways.rex);
+    let screen = looking::toolbar_button(desk, working);
     let gear = (!panes()).then(|| {
         let open_settings = move || open.set(Some(settings::first(desk)));
         view()
@@ -383,6 +384,11 @@ fn top(
                             }),
                     )
                 },
+            ))
+            // One Screen button at a time in the same bar: the open screen's own switcher lists the rest.
+            .child(when(
+                move || looking::toolbar_host(desk, working()).is_none(),
+                move || looking::list_button(desk, looking::ListPlace::Bar),
             ))
     });
     let away = move || {
