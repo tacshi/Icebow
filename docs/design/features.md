@@ -436,7 +436,7 @@ Delegated parallel subagents (`subagents_card` in `src/ui/session/turn/subagents
 | Sub-step row arrival on straight rail | `motion::tree_row_arrives` (opacity `0→1`, `TranslateY` `4→0`, `BASE`, ease-out) | Instant appear |
 | Rail & header glyph tone shift (`Live` → `Success` / `Attention` / `Failed`) | `transition_colors` (`BASE`, ease-out) | Instant color swap |
 | Active sub-step label luminance sweep | GPU `shader_effect` (`SHIMMER_WGSL`, calm `0.45` highlight over `sample_content`, active step only) | Static `foreground` text |
-| Branch completion auto-collapse & manual toggle | Scoped `LayoutAnimation` (`GLIDE`, `BASE`, ease-in-out) on the branch/card container after `300ms` settle beat | Instant expand/collapse |
+| Branch completion auto-collapse & manual toggle | Updates layout in place (no `LayoutAnimation` jump); revealed Brief/Result drawer fades in with `line_arrives` (`BASE`, ease-out), matching `step_drawer` and `todos_card` | Instant expand/collapse |
 | Live per-agent & cluster header elapsed timer (`0.3s` → `14m 42s`) | No motion (in-place `tabular_nums()` update at 100ms while active, frozen on settle) | Same |
 | Cluster header, agent row, Copy & Stop button hover/press | Shared button/pressable hover wash & `press_scale` (`INSTANT`, ease-out) | Instant wash, no scale |
 

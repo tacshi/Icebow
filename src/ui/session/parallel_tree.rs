@@ -142,13 +142,13 @@ pub struct TreeStep {
 
 /// Formats an elapsed duration in compact tabular-numeral style (`0.3s`, `4.7s`, `1m 12s`).
 pub fn format_elapsed_ms(ms: u64) -> SharedString {
-    if ms < 60_000 {
+    if ms < 59_950 {
         let tenths = (ms + 50) / 100;
         let secs = tenths / 10;
         let frac = tenths % 10;
         SharedString::from(format!("{secs}.{frac}s"))
     } else if ms < 3_600_000 {
-        let total_secs = ms / 1000;
+        let total_secs = ms.max(60_000) / 1000;
         let mins = total_secs / 60;
         let secs = total_secs % 60;
         SharedString::from(format!("{mins}m {secs:02}s"))
@@ -197,45 +197,40 @@ pub fn concise_outcome(text: &str) -> Option<SharedString> {
 }
 
 /// Creates a lightweight wall-clock signal (`unix_ms`) that ticks every 100ms only while
-/// `active()` holds, stopping immediately once all agents settle.
+/// `active()` holds (and the enclosing pane is visible), stopping immediately once all agents
+/// settle. Memoizing the active predicate ensures upstream list updates do not re-run the effect
+/// and cancel the spawned timer loop while work is still running.
 pub fn live_clock_ms(active: impl Fn() -> bool + Copy + 'static) -> Signal<u64> {
     let now = signal(unix_ms().max(0.0) as u64);
-    let running = signal(false);
+    let pane_active = crate::keybindings::PaneActive::current();
+    let should_tick = computed(move || active() && pane_active.is_none_or(|gate| gate.get()));
     effect(move || {
-        let is_active = active();
-        if is_active && !running.get_untracked() {
-            running.set(true);
-            let _ = now.try_set(unix_ms().max(0.0) as u64);
-            spawn(async move {
-                while untracked(|| running.try_get()).unwrap_or(false) {
-                    timer(TICK_MS).await;
-                    if !untracked(|| running.try_get()).unwrap_or(false) {
-                        break;
-                    }
-                    if !now.try_set(unix_ms().max(0.0) as u64) {
-                        break;
-                    }
-                }
-            });
-        } else if !is_active && running.get_untracked() {
-            running.set(false);
+        if !should_tick.get() {
+            return;
         }
+        let _ = now.try_set(unix_ms().max(0.0) as u64);
+        spawn(async move {
+            loop {
+                timer(TICK_MS).await;
+                if !now.try_set(unix_ms().max(0.0) as u64) {
+                    break;
+                }
+            }
+        });
     });
     now
 }
 
 /// Tracks whether an agent row should remain briefly expanded right after transitioning live from
 /// `Running` → settled, and whether it just settled live (for the crisp mark settle animation),
-/// before auto-collapsing smoothly with `LayoutAnimation`.
-pub fn auto_collapse_hold(
-    is_active: impl Fn() -> bool + Copy + 'static,
-    slot_ref: ElementRef,
-) -> (Signal<bool>, Signal<bool>) {
-    let was_active = signal(untracked(is_active));
+/// before auto-collapsing in place.
+pub fn auto_collapse_hold(is_active: impl Fn() -> bool + Copy + 'static) -> (Signal<bool>, Signal<bool>) {
+    let active = computed(is_active);
+    let was_active = signal(active.get_untracked());
     let holding = signal(false);
     let settled_live = signal(false);
     effect(move || {
-        let now_active = is_active();
+        let now_active = active.get();
         let prev = was_active.get_untracked();
         if prev && !now_active {
             was_active.set(false);
@@ -246,7 +241,6 @@ pub fn auto_collapse_hold(
                 holding.set(true);
                 spawn(async move {
                     timer(AUTO_COLLAPSE_DELAY).await;
-                    motion::tree_branch_glides(slot_ref);
                     let _ = holding.try_set(false);
                 });
             }
@@ -518,6 +512,9 @@ mod tests {
         assert_eq!(format_elapsed_ms(0).as_str(), "0.0s");
         assert_eq!(format_elapsed_ms(340).as_str(), "0.3s");
         assert_eq!(format_elapsed_ms(4_740).as_str(), "4.7s");
+        assert_eq!(format_elapsed_ms(59_949).as_str(), "59.9s");
+        assert_eq!(format_elapsed_ms(59_950).as_str(), "1m 00s");
+        assert_eq!(format_elapsed_ms(60_000).as_str(), "1m 00s");
         assert_eq!(format_elapsed_ms(72_000).as_str(), "1m 12s");
         assert_eq!(format_elapsed_ms(3_660_000).as_str(), "1h 01m");
 
@@ -526,5 +523,78 @@ mod tests {
             Some("3 bikes over 80 Nm")
         );
         assert_eq!(concise_outcome("   \n  "), None);
+    }
+
+    #[test]
+    fn live_clock_keeps_ticking_when_upstream_state_updates_while_active() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ClockBench() -> impl IntoElement {
+            let runs = signal(vec![true, true]);
+            let any_running = move || runs.with(|list| list.iter().any(|&r| r));
+            let clock = live_clock_ms(any_running);
+            let settled_one = signal(false);
+            let pre_ticks = signal(0_u32);
+            let post_ticks = signal(0_u32);
+            effect(move || {
+                let _ = clock.get();
+                if settled_one.get_untracked() {
+                    post_ticks.update(|n| *n += 1);
+                } else {
+                    pre_ticks.update(|n| *n += 1);
+                }
+            });
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .child(
+                        nsh_base::button()
+                            .on_press(move || {
+                                settled_one.set(true);
+                                runs.set(vec![false, true]);
+                            })
+                            .child(text("Settle One")),
+                    )
+                    .child(text(move || format!("pre:{} post:{}", pre_ticks.get(), post_ticks.get())))
+            })
+        }
+
+        let config = EngineConfig::new(Root::of::<ClockBench>());
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        // Wait for at least two clock reads, then mutate upstream `runs` while `any_running` stays true.
+        app.wait_for("text:/pre:([2-9]|[1-9][0-9]+) post:0/")?;
+        app.press("text:Settle One")?;
+        // Clock must keep ticking after the upstream update (regression: previously froze forever).
+        app.wait_for("text:/post:([3-9]|[1-9][0-9]+)/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn auto_collapse_hold_completes_when_upstream_state_updates_during_hold() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn CollapseBench() -> impl IntoElement {
+            let state = signal((true, 0_u32));
+            let (holding, settled) = auto_collapse_hold(move || state.with(|s| s.0));
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .child(nsh_base::button().on_press(move || state.set((false, 1))).child(text("Finish")))
+                    .child(nsh_base::button().on_press(move || state.set((false, 2))).child(text("Update")))
+                    .child(text(move || format!("holding:{} settled:{}", holding.get(), settled.get())))
+            })
+        }
+
+        let config = EngineConfig::new(Root::of::<CollapseBench>());
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:holding:false settled:false")?;
+        app.press("text:Finish")?;
+        app.wait_for("text:holding:true settled:true")?;
+        // Updating the upstream signal while settled must not cancel the 300ms auto-collapse timer.
+        app.press("text:Update")?;
+        app.wait_for("text:holding:false settled:true")?;
+        Ok(())
     }
 }
