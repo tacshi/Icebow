@@ -314,6 +314,9 @@ pub struct SharedConfig {
     pub instructions: BTreeMap<String, SyncedPiece>,
     #[serde(default, skip_serializing_if = "is_default_synced_text")]
     pub own_words: SyncedText,
+    /// Provider ID → model ID → words. The empty model ID applies to all models.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scoped_words: BTreeMap<String, BTreeMap<String, SyncedText>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forges: BTreeMap<String, SyncedForge>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -483,6 +486,20 @@ impl SharedConfig {
             |p| p.updated_ms,
             is_active_instruction_piece,
         );
+        for (provider, scopes) in &incoming.scoped_words {
+            if provider.is_empty() || !scopes.values().any(|words| words.updated_ms > 0) {
+                continue;
+            }
+            let current = self.scoped_words.entry(provider.clone()).or_default();
+            for (model, words) in scopes {
+                if words.updated_ms > 0
+                    && current.get(model).is_none_or(|old| lww_wins(old.updated_ms, old, words.updated_ms, words))
+                {
+                    current.insert(model.clone(), words.clone());
+                    changed = true;
+                }
+            }
+        }
         changed |= merge_lww_map(&mut self.forges, &incoming.forges, |f| f.updated_ms, |_, f| f.updated_ms > 0);
         changed |= merge_lww_map(&mut self.oauth_apps, &incoming.oauth_apps, |a| a.updated_ms, |_, a| a.updated_ms > 0);
         changed |= merge_lww_map(&mut self.connectors, &incoming.connectors, |c| c.updated_ms, |_, c| c.updated_ms > 0);
@@ -567,6 +584,24 @@ mod tests {
         assert!(parsed.forges.is_empty());
         assert!(parsed.oauth_apps.is_empty());
         assert!(parsed.connectors.is_empty());
+    }
+
+    #[test]
+    fn scoped_words_merge_independently_and_clearing_survives_stale_sync() {
+        let mut mac = SharedConfig::default();
+        let scopes = mac.scoped_words.entry("a".into()).or_default();
+        scopes.insert(String::new(), SyncedText { updated_ms: 1, text: "all".into() });
+        scopes.insert("m".into(), SyncedText { updated_ms: 2, text: "old".into() });
+        let mut pc = SharedConfig::default();
+        pc.scoped_words
+            .entry("a".into())
+            .or_default()
+            .insert("m".into(), SyncedText { updated_ms: 3, text: String::new() });
+        let stale = mac.clone();
+        assert!(mac.merge(&pc));
+        assert!(!mac.merge(&stale));
+        assert_eq!(mac.scoped_words["a"][""].text, "all");
+        assert!(mac.scoped_words["a"]["m"].text.is_empty());
     }
 
     #[test]

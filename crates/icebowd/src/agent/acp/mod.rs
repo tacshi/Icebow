@@ -112,6 +112,20 @@ impl Said {
     }
 }
 
+// ACP reports the active model only after session/new and can change it between turns.
+fn prepend_model_words(
+    options: &[AgentOption],
+    words: &std::collections::BTreeMap<String, String>,
+    request: &mut String,
+) {
+    if let Some(model) = options.iter().find(|o| o.kind() == Some(icebow_proto::OptionKind::Model))
+        && !model.current.is_empty()
+        && let Some(text) = words.get(&model.current)
+    {
+        request.insert_str(0, &format!("Model instructions for this turn only:\n{}\n\nUser request:\n", text.trim()));
+    }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
@@ -873,6 +887,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(said.turn, Did::Woke(String::new()));
         }
         self.active_said = Some(said.clone());
+        prepend_model_words(&self.options, &self.start.model_words, &mut said.text);
         let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
         self.answering = said.of;
         self.stopping = None;

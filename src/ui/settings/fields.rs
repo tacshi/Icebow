@@ -548,16 +548,18 @@ const WORDS: (f32, f32) = (88.0, 280.0);
 /// typed and Cancel lets it go; once their words differ from `icebows`, Icebow's own (none for
 /// words wholly theirs), a button puts Icebow's back.
 pub fn kept_words(
+    typed: Signal<Option<String>>,
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
     icebows: impl Fn() -> SharedString + Copy + 'static,
     invites: impl IntoReactive<String>,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> View {
-    kept_words_with(name, kept, icebows, invites, on_keep, None::<View>)
+    kept_words_with(typed, name, kept, icebows, invites, on_keep, None::<View>)
 }
 
 pub(super) fn kept_words_with<E>(
+    typed: Signal<Option<String>>,
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
     icebows: impl Fn() -> SharedString + Copy + 'static,
@@ -565,7 +567,7 @@ pub(super) fn kept_words_with<E>(
     on_keep: impl Fn(String) + Copy + 'static,
     leading: impl IntoChild<E>,
 ) -> View {
-    let typing = Typing::new(kept, on_keep);
+    let typing = Typing { typed, kept, on_keep };
     let field = input()
         .multiline(true)
         .value(move || typing.shown())

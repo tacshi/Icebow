@@ -89,6 +89,7 @@ const INSTRUCTION_DELETED: &str = "instruction-deleted:";
 /// LWW timestamp (ms) for a changeable instruction piece, by its id.
 const INSTRUCTION_AT: &str = "instruction-at:";
 /// The person's own words, told agents after Icebow's.
+const SCOPED_WORDS: &str = "scoped-words:";
 const OWN_WORDS: &str = "own-words";
 /// LWW timestamp (ms) for `own-words`.
 const OWN_WORDS_AT: &str = "own-words-at";
@@ -108,6 +109,9 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
         piece.updated_ms = piece.updated_ms.min(max_ms);
     }
     config.own_words.updated_ms = config.own_words.updated_ms.min(max_ms);
+    for words in config.scoped_words.values_mut().flat_map(|models| models.values_mut()) {
+        words.updated_ms = words.updated_ms.min(max_ms);
+    }
     for forge in config.forges.values_mut() {
         forge.updated_ms = forge.updated_ms.min(max_ms);
     }
@@ -386,6 +390,20 @@ impl Setup {
         self.taking_by(&self.choice())
     }
 
+    pub(super) fn scoped_words(&self, session: &SessionId) -> BTreeMap<String, String> {
+        let choice = self.choice_for(session);
+        let id = match choice.as_str() {
+            AGENT_AUTO if self.given.is_some() => AGENT_CUSTOM.to_owned(),
+            AGENT_AUTO => self.steady_auto_id().unwrap_or_default(),
+            _ => choice,
+        };
+        let models: BTreeMap<String, SyncedText> = self
+            .setting(&format!("{SCOPED_WORDS}{id}"))
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        models.into_iter().filter(|(_, w)| !w.text.trim().is_empty()).map(|(key, w)| (key, w.text)).collect()
+    }
+
     pub(super) fn taking_for(&self, session: &SessionId) -> Option<(String, Vec<String>)> {
         self.taking_by(&self.choice_for(session))
     }
@@ -560,7 +578,7 @@ impl Setup {
 
     /// Builds the full cross-device LWW snapshot for this host (instructions + own_words).
     pub(super) fn shared_config(&self) -> SharedConfig {
-        let (instructions, own_words, pinned_dock, agents) = Settings::read(&self.shared, |s| {
+        let (instructions, own_words, scoped_words, pinned_dock, agents) = Settings::read(&self.shared, |s| {
             let mut instructions = BTreeMap::new();
             for id in told::changeable_ids() {
                 let raw_words = s.get(&format!("{INSTRUCTION}{id}"))?;
@@ -605,13 +623,21 @@ impl Setup {
                 None => SyncedStringList::default(),
             };
             let agents = Self::read_synced_agent_prefs(s)?;
-            Ok((instructions, own_words, pinned_dock, agents))
+            let scoped_words = s
+                .under(SCOPED_WORDS)?
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    Some((key.strip_prefix(SCOPED_WORDS)?.to_owned(), serde_json::from_str(&value).ok()?))
+                })
+                .collect();
+            Ok((instructions, own_words, scoped_words, pinned_dock, agents))
         })
         .unwrap_or_default();
 
         SharedConfig {
             instructions,
             own_words,
+            scoped_words,
             forges: self.forges.synced_snapshot(),
             oauth_apps: self.connectors.synced_apps(),
             connectors: self.connectors.synced_accounts(),
@@ -637,7 +663,10 @@ impl Setup {
 
         let mut any_applied = false;
 
-        if merged.instructions != before.instructions || merged.own_words != before.own_words {
+        if merged.instructions != before.instructions
+            || merged.own_words != before.own_words
+            || merged.scoped_words != before.scoped_words
+        {
             any_applied |= Settings::write(&self.shared, |s| {
                 let mut wrote = false;
                 for (id, piece) in &merged.instructions {
@@ -672,6 +701,15 @@ impl Setup {
                     wrote = true;
                 }
 
+                for (provider, models) in &merged.scoped_words {
+                    if before.scoped_words.get(provider) != Some(models) {
+                        for words in models.values() {
+                            told::own(&words.text)?;
+                        }
+                        s.set(&format!("{SCOPED_WORDS}{provider}"), &serde_json::to_string(models)?)?;
+                        wrote = true;
+                    }
+                }
                 if merged.own_words != before.own_words {
                     let checked = told::own(&merged.own_words.text)?;
                     if checked.is_empty() {

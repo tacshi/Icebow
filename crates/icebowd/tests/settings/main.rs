@@ -239,6 +239,36 @@ fn a_session_hands_over_files_and_a_device_saves_them() {
 }
 
 #[test]
+fn scoped_words_reach_only_the_selected_provider_and_model() {
+    let home = home("scoped-words");
+    let _host = common::host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let mut config = icebow_proto::SharedConfig::default();
+    let words = |text: &str| icebow_proto::SyncedText { updated_ms: 123, text: text.to_owned() };
+    config.own_words = words("Global rule.");
+    let custom = config.scoped_words.entry(AGENT_CUSTOM.into()).or_default();
+    custom.insert(String::new(), words("Provider rule."));
+    custom.insert("default".into(), words("Use rg."));
+    custom.insert("unused".into(), words("Wrong model."));
+    config.scoped_words.entry("other".into()).or_default().insert(String::new(), words("Wrong provider."));
+    assert!(own.does(Call::SyncConfig { config }));
+    settings_where(&updates, |s| s.own_words == "Global rule.");
+    assert!(own.send("Say what were you told", &[], None, None));
+    let told = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.starts_with("Told: ") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(told.contains("Global rule.\n\nProvider rule.") && !told.contains("Wrong provider."), "{told}");
+    assert!(own.send("echo prompt", &[], None, None));
+    let prompt = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("echo prompt") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(prompt.contains("Use rg.") && !prompt.contains("Wrong model."), "{prompt}");
+}
+
+#[test]
 fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them() {
     let home = home("words");
     let _host = common::host_with_agent(&home);

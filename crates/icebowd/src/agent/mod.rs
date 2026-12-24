@@ -209,6 +209,7 @@ pub(crate) struct Start {
     pub desktop: Option<Desktop>,
     /// What Icebow tells the agent after its own system prompt.
     pub told: String,
+    pub model_words: BTreeMap<String, String>,
     /// What came before in the session, for an agent that opens a session of its own afresh in it:
     /// told before what the person says first.
     pub before: Option<Before>,

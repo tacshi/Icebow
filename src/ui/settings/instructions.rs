@@ -203,6 +203,7 @@ fn habit(
                     true
                 });
             let words = kept_words_with(
+                signal(None),
                 name.clone(),
                 kept,
                 icebows,
