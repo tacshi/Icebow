@@ -789,7 +789,7 @@ fn is_rex_shell_prompt_title(title: &str) -> bool {
 fn rex_name_looks_like_coding_agent(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
     const KNOWN_AGENTS: &[&str] =
-        &["claude", "codex", "opencode", "aider", "gemini", "amp", "goose", "cursor", "antigravity", "agy"];
+        &["claude", "codex", "opencode", "aider", "gemini", "amp", "goose", "cursor", "antigravity", "agy", "grok"];
     low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|tok| !tok.is_empty()).any(|tok| KNOWN_AGENTS.contains(&tok))
 }
 

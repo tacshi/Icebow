@@ -36,6 +36,9 @@ pub(crate) struct Dialect {
     /// Whether the agent expects appended system prompt words under `_meta.antigravity` in
     /// addition to standard ACP `systemPrompt`.
     pub(super) append_meta_antigravity_prompt: bool,
+    /// Whether the agent takes appended system prompt words as `_meta.rules`, as Grok Build does in
+    /// place of ACP `systemPrompt`.
+    pub(super) append_meta_rules: bool,
     /// Whether the agent advertised native `session/compact` RPC support in `agentCapabilities`
     /// (ACP v1) or `capabilities` (ACP v2).
     pub(super) native_compact_rpc: bool,
@@ -152,6 +155,7 @@ impl Dialect {
             is_antigravity,
             powershell_on_windows: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
+            append_meta_rules: agent["_meta"]["grokShell"] == true,
             native_compact_rpc,
             confirm_model_on_open: is_antigravity,
         }
@@ -163,6 +167,9 @@ impl Dialect {
         place["systemPrompt"] = json!({ "mode": "append", "content": [{ "type": "text", "text": told }] });
         if self.append_meta_antigravity_prompt {
             place["_meta"]["antigravity"]["systemPrompt"]["append"] = json!(told);
+        }
+        if self.append_meta_rules {
+            place["_meta"]["rules"] = json!(told);
         }
     }
 
@@ -183,6 +190,9 @@ impl Dialect {
         if bin == "droid" || bin.ends_with("-droid") || joined.contains("factory-droid") {
             env.push(("DROID_DISABLE_AUTO_UPDATE", "true"));
             env.push(("FACTORY_DROID_AUTO_UPDATE_ENABLED", "false"));
+        }
+        if bin == "grok" || joined.contains("@xai-official/grok") {
+            env.push(("GROK_DISABLE_AUTOUPDATER", "1"));
         }
         env
     }
@@ -323,6 +333,11 @@ mod tests {
         assert!(d_agy.powershell_on_windows);
         assert!(d_agy.append_meta_antigravity_prompt);
         assert!(d_agy.confirm_model_on_open);
+
+        let grok = Dialect::from_initialize(&json!({ "_meta": { "grokShell": true } }));
+        let mut place_grok = json!({ "cwd": "/tmp" });
+        grok.apply_system_prompt(&mut place_grok, "be concise");
+        assert_eq!(place_grok["_meta"]["rules"], "be concise");
 
         let mut place_agy = json!({ "cwd": "/tmp" });
         d_agy.apply_system_prompt(&mut place_agy, "be concise");
