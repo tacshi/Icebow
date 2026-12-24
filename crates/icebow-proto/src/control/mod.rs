@@ -375,7 +375,10 @@ pub enum Call {
     OpenPr { session: SessionId, open: bool },
     #[serde(rename = "github.list")]
     GitHubList {
-        /// None lists them across every project of the host on GitHub.
+        /// Skip GitHub in an all-projects request when the client knows it is signed out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exclude_github: bool,
+        /// None lists items across the host's supported repositories.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
         kind: GitHubKind,

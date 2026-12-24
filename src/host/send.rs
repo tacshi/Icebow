@@ -1512,13 +1512,13 @@ impl Host {
         self.github
     }
 
-    /// Whether the GitHub browser entry point should be shown for this host: enabled, its GitHub
-    /// connector not known to be signed out, and at least one project has a GitHub remote.
+    pub(crate) fn github_available(&self) -> bool {
+        self.github_enabled() && self.github_signed_in() != Some(false)
+    }
+
     pub(crate) fn github_shown(&self) -> bool {
-        self.has_host()
-            && self.github_enabled()
-            && self.github_signed_in() != Some(false)
-            && self.projects().into_iter().any(|(project, _)| project.github)
+        let github = self.github_available();
+        self.has_host() && self.projects.with(|projects| projects.iter().any(|p| p.can_browse_forge(github)))
     }
 
     pub(crate) fn now_ms(&self) -> f64 {

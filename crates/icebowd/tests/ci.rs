@@ -318,6 +318,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     assert!(project.github, "a project with a GitHub origin remote is marked github=true");
 
     assert!(device.does(Call::GitHubList {
+        exclude_github: false,
         project: Some(project.id.clone()),
         kind: GitHubKind::PullRequest,
         state: "open".into(),
@@ -367,6 +368,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
     assert!(done.pr_watch.as_ref().is_some_and(|w| w.number == 12 && !w.auto_wake));
 
     assert!(device.does(Call::GitHubList {
+        exclude_github: false,
         project: None,
         kind: GitHubKind::PullRequest,
         state: "open".into(),

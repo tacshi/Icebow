@@ -269,7 +269,7 @@ pub(super) fn project_repo_slug(host: Host, project: &ProjectId) -> String {
     untracked(|| host.projects())
         .into_iter()
         .find(|(p, _)| &p.id == project)
-        .and_then(|(p, _)| p.github_repo)
+        .and_then(|(p, _)| p.forge_repo.or(p.github_repo))
         .unwrap_or_default()
         .to_lowercase()
 }
@@ -468,9 +468,10 @@ pub(super) fn pull_needs_auto_poll(detail: &PullDetail, live: &PrLiveSignal) -> 
         || live.head_sha_differs_from(&detail.summary.head_sha)
 }
 
-/// The host's projects on GitHub, most recently worked in first.
-pub(super) fn on_github(host: Host) -> Vec<Project> {
-    host.projects_by_recent().into_iter().filter_map(|(p, _)| p.github.then_some(p)).collect()
+/// Browsable repositories, most recently worked in first.
+pub(super) fn browsable_projects(host: Host) -> Vec<Project> {
+    let github = host.github_available();
+    host.projects_by_recent().into_iter().filter_map(|(p, _)| p.can_browse_forge(github).then_some(p)).collect()
 }
 
 pub(super) fn project_name(host: Host, project: &ProjectId) -> SharedString {
@@ -481,9 +482,9 @@ pub(super) fn project_name(host: Host, project: &ProjectId) -> SharedString {
         .unwrap_or_default()
 }
 
-/// Opens the GitHub view on the pull requests of every project on GitHub, or of the only one.
+/// Opens all repositories together, or the sole available repository.
 pub(in crate::screens) fn open_default(host: Host, open: Open) {
-    let projects = untracked(|| on_github(host));
+    let projects = untracked(|| browsable_projects(host));
     if projects.is_empty() {
         host.github().set(GitHubCache::default());
         open.set(Some(GitHubPage::Empty));
@@ -508,6 +509,7 @@ fn browse(host: Host, open: Open, next: Browse) {
         b.project != next.project || b.kind != next.kind || b.state != next.state || b.query != next.query
     });
     let call = Call::GitHubList {
+        exclude_github: next.project.is_none() && !untracked(|| host.github_available()),
         project: next.project.clone(),
         kind: next.kind,
         state: next.state.clone(),

@@ -999,8 +999,8 @@ impl Host {
                 }
                 None => Ok(Value::Null),
             },
-            Call::GitHubList { project, kind, state, query } => {
-                Ok(json!({ "list": self.github.list(project.as_ref(), kind, &state, &query).await? }))
+            Call::GitHubList { project, kind, state, query, exclude_github } => {
+                Ok(json!({ "list": self.github.list(project.as_ref(), kind, &state, &query, exclude_github).await? }))
             }
             Call::GitHubDetail { project, kind, number } => {
                 Ok(json!({ "detail": self.github.detail(&project, kind, number).await? }))
