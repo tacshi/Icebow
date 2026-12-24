@@ -822,3 +822,174 @@ fn read_log_tail_discards_partial_first_line_including_split_utf8_codepoints() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn desktop_network_merges_paired_computer_rex_servers_into_one_section() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{SharedConfig, SyncedRexHost};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn DesktopNetworkRexBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(bench_content)
+    }
+
+    fn bench_content() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-settings-rex-merged-{}", std::process::id()));
+        let mac_home = root.join("mac");
+        let pc_home = root.join("pc");
+        let _ = std::fs::create_dir_all(&mac_home);
+        let _ = std::fs::create_dir_all(&pc_home);
+        let desk = Desk::test_with_homes(&[mac_home, pc_home]);
+        let hosts = untracked(|| desk.hosts());
+        let mac = hosts[0];
+        let pc = hosts[1];
+
+        let embedded_on = TailscaleStatus {
+            embedded: Some(EmbeddedTailscaleStatus {
+                available: true,
+                enabled: true,
+                state: EmbeddedTailscaleState::Running,
+                dns_name: Some("icebow-rockymac.taild4099.ts.net".into()),
+                ..EmbeddedTailscaleStatus::default()
+            }),
+            ..TailscaleStatus::default()
+        };
+
+        let mac_rex = RexHostStatus {
+            id: "rockymac-rex".into(),
+            label: "rockymac-rex".into(),
+            host: "rockymac-rex.taild4099.ts.net".into(),
+            port: 443,
+            enabled: true,
+            state: RexHostState::Connected,
+            client_label: Some("icebow".into()),
+            session_count: 1,
+            is_local: true,
+            ..RexHostStatus::default()
+        };
+        let bwg_ok = RexHostStatus {
+            id: "bwg".into(),
+            label: "BWG".into(),
+            host: "ssh://shibang@66.112.219.194".into(),
+            port: 443,
+            enabled: true,
+            state: RexHostState::Connected,
+            client_label: Some("icebow-rockymac".into()),
+            session_count: 1,
+            icon: Some("cloud".into()),
+            discovered_from: Some("rockymac-rex".into()),
+            ..RexHostStatus::default()
+        };
+        let pc_rex = RexHostStatus {
+            id: "rockymac-rex".into(),
+            label: "rockymac-rex".into(),
+            host: "rockymac-rex.taild4099.ts.net".into(),
+            port: 443,
+            enabled: true,
+            state: RexHostState::Connected,
+            client_label: Some("icebow-rockypc".into()),
+            session_count: 1,
+            is_local: false,
+            ..RexHostStatus::default()
+        };
+        let bwg_err = RexHostStatus {
+            id: "bwg".into(),
+            label: "BWG".into(),
+            host: "ssh://shibang@66.112.219.194".into(),
+            port: 443,
+            enabled: true,
+            state: RexHostState::Error,
+            error: Some("SSH key missing on PC".into()),
+            icon: Some("cloud".into()),
+            discovered_from: Some("rockymac-rex".into()),
+            ..RexHostStatus::default()
+        };
+
+        mac.hear_for_test(Update::Link(Link::Connected));
+        pc.hear_for_test(Update::Link(Link::Connected));
+        pc.hear_for_test(Update::Host("ROCKYPC".into()));
+        mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+            name: "RockyMac".into(),
+            relays: "tailscale".into(),
+            tailscale: embedded_on.clone(),
+            rex_hosts: vec![mac_rex, bwg_ok],
+            ..HostSettings::default()
+        })));
+        pc.hear_for_test(Update::Settings(Box::new(HostSettings {
+            name: "ROCKYPC".into(),
+            relays: "tailscale".into(),
+            tailscale: embedded_on,
+            rex_hosts: vec![pc_rex, bwg_err],
+            ..HostSettings::default()
+        })));
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            mac.end();
+            pc.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        let open: super::Open = signal(Some(super::NETWORK));
+        let any_shown = move || format!("any_rex={}", desk.any_rex_shown());
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(text(any_shown))
+            .child(
+                nsh_base::button()
+                    .test_id("remove-mac-and-offline-pc-tombstone")
+                    .on_press(move || {
+                        // Simulate ROCKYPC going offline while RockyMac removes rockymac-rex and
+                        // writes a SharedConfig tombstone: both the unified Settings list and
+                        // `desk.any_rex_shown()` must hide the tombstoned server immediately.
+                        pc.hear_for_test(Update::Link(Link::Connecting));
+                        mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                            name: "RockyMac".into(),
+                            relays: "tailscale".into(),
+                            rex_hosts: Vec::new(),
+                            ..HostSettings::default()
+                        })));
+                        desk.update_shared_config(|cfg: &mut SharedConfig| {
+                            cfg.rex_hosts.insert(
+                                "rockymac-rex.taild4099.ts.net:443".into(),
+                                SyncedRexHost { updated_ms: 500, deleted: true, ..Default::default() },
+                            );
+                        });
+                    })
+                    .child(text("Tombstone remove")),
+            )
+            .child(super::network::network(desk, Some(mac), open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<DesktopNetworkRexBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.idiom = Idiom::Desktop;
+    cfg.viewport = nsh_core::Size::new(Points(1100.0), Points(900.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // Both paired computers collapse into one unified `Rex` card (no separate `Rex · ROCKYPC`),
+    // showing 2/2 connected (RockyMac's connected BWG wins over ROCKYPC's SSH error).
+    app.wait_for("text:any_rex=true")?;
+    app.wait_for("text:2/2")?;
+    assert_eq!(app.screen().count("text:Rex · ROCKYPC")?, 0);
+    assert_eq!(app.screen().count("text:SSH key missing on PC")?, 0);
+    assert_eq!(app.screen().count("id:rex-host-menu")?, 2);
+
+    // Tombstoning the server while ROCKYPC is offline immediately hides both the server and its
+    // discovered child (BWG) so the Rex sidebar tab disappears without waiting for ROCKYPC.
+    app.press("id:remove-mac-and-offline-pc-tombstone")?;
+    app.wait_for("text:any_rex=false")?;
+    assert_eq!(app.screen().count("id:rex-host-menu")?, 0);
+
+    Ok(())
+}

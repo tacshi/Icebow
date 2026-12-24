@@ -4,10 +4,69 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConnectorCredential, ConnectorStatus, ForgeKind, valid_plugin_id};
+use crate::{ConnectorCredential, ConnectorStatus, DEFAULT_REX_PORT, ForgeKind, valid_plugin_id};
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn default_rex_port() -> u16 {
+    DEFAULT_REX_PORT
+}
+
+fn is_default_rex_port(port: &u16) -> bool {
+    *port == DEFAULT_REX_PORT
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+/// Synced LWW configuration for one routable user-configured Rex server (keyed by canonical
+/// portable endpoint key from [`crate::canonical_rex_sync_key`]).
+///
+/// Purely machine-local transports (`unix://`, loopback) are omitted from `SharedConfig` so they
+/// remain scoped to their owning computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedRexHost {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<String>,
+    #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
+    pub port: u16,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notify_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+impl Default for SyncedRexHost {
+    fn default() -> Self {
+        Self {
+            updated_ms: 0,
+            label: String::new(),
+            host: String::new(),
+            endpoints: Vec::new(),
+            port: DEFAULT_REX_PORT,
+            enabled: true,
+            notify_blocked: true,
+            icon: None,
+            deleted: false,
+        }
+    }
 }
 
 /// Synced LWW state of one changeable Icebow instruction piece.
@@ -359,6 +418,8 @@ pub struct SharedConfig {
     pub pinned_dock: SyncedStringList,
     #[serde(default, skip_serializing_if = "SyncedAgentPrefs::is_empty")]
     pub agents: SyncedAgentPrefs,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rex_hosts: BTreeMap<String, SyncedRexHost>,
 }
 
 fn lww_wins<T: Serialize + PartialEq>(current_ms: u64, current: &T, incoming_ms: u64, incoming: &T) -> bool {
@@ -488,17 +549,20 @@ impl SharedConfig {
             + self.forges.len()
             + self.oauth_apps.len()
             + self.connectors.len()
-            + self.plugins.len();
+            + self.plugins.len()
+            + self.rex_hosts.len();
         self.instructions.retain(|id, p| is_active_instruction_piece(id, p));
         self.forges.retain(|id, f| !id.trim().is_empty() && f.updated_ms > 0);
         self.oauth_apps.retain(|id, a| !id.trim().is_empty() && a.updated_ms > 0);
         self.connectors.retain(|id, c| !id.trim().is_empty() && c.updated_ms > 0);
         self.plugins.retain(|id, p| valid_plugin_id(id) && p.updated_ms > 0);
+        self.rex_hosts.retain(|id, r| !id.trim().is_empty() && r.updated_ms > 0);
         let mut changed = self.instructions.len()
             + self.forges.len()
             + self.oauth_apps.len()
             + self.connectors.len()
             + self.plugins.len()
+            + self.rex_hosts.len()
             != before;
         for plugin in self.plugins.values_mut() {
             changed |= plugin.normalize();
@@ -565,6 +629,7 @@ impl SharedConfig {
             changed = true;
         }
         changed |= self.agents.merge(&incoming.agents);
+        changed |= merge_lww_map(&mut self.rex_hosts, &incoming.rex_hosts, |r| r.updated_ms, |_, r| r.updated_ms > 0);
         changed
     }
 }
@@ -809,5 +874,52 @@ mod tests {
         let dbg = format!("{entry:?}");
         assert!(!dbg.contains("lin_api_super_secret"));
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn shared_config_rex_hosts_merge_and_canonical_keys_converge() {
+        assert_eq!(
+            crate::canonical_rex_sync_key("rockymac-rex.taild4099.ts.net", 443, None).as_deref(),
+            Some("rockymac-rex.taild4099.ts.net:443")
+        );
+        assert_eq!(
+            crate::canonical_rex_sync_key("rockymac-rex", 443, Some("taild4099.ts.net")).as_deref(),
+            Some("rockymac-rex.taild4099.ts.net:443")
+        );
+        assert_eq!(
+            crate::canonical_rex_sync_key("SSH://Shibang@66.112.219.194/", 443, None).as_deref(),
+            Some("ssh://shibang@66.112.219.194")
+        );
+        assert_eq!(crate::canonical_rex_sync_key("unix:///tmp/rex.sock", 443, None), None);
+        assert_eq!(crate::canonical_rex_sync_key("http://127.0.0.1:7297", 443, None), None);
+        assert_eq!(crate::canonical_rex_sync_key("localhost:7297", 443, None), None);
+
+        let key = "rockymac-rex.taild4099.ts.net:443".to_owned();
+        let mut mac = SharedConfig::default();
+        mac.rex_hosts.insert(key.clone(), SyncedRexHost { updated_ms: 200, deleted: true, ..Default::default() });
+        mac.rex_hosts.insert("inert".into(), SyncedRexHost::default());
+
+        let mut pc = SharedConfig::default();
+        pc.rex_hosts.insert(
+            key.clone(),
+            SyncedRexHost {
+                updated_ms: 100,
+                label: "rockymac-rex".into(),
+                host: "rockymac-rex.taild4099.ts.net".into(),
+                ..Default::default()
+            },
+        );
+
+        let mut ab = mac.clone();
+        ab.merge(&pc);
+        let mut ba = pc.clone();
+        ba.merge(&mac);
+        assert_eq!(ab, ba);
+        assert!(!ab.merge(&pc));
+        assert!(ab.rex_hosts[&key].deleted);
+        assert!(!ab.rex_hosts.contains_key("inert"));
+
+        let roundtrip: SharedConfig = serde_json::from_str(&serde_json::to_string(&ab).unwrap()).unwrap();
+        assert_eq!(roundtrip, ab);
     }
 }

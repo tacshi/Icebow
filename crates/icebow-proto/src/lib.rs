@@ -84,10 +84,10 @@ pub use settings::{
     ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo,
     RexFloatingLayerInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot,
     RexPairInfo, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome,
-    RexWindowInfo, SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd,
-    extract_https_urls, is_rex_agent_pane, is_rex_safe_reply_back_pane, match_option_choice, parse_rex_pair_url,
-    rex_endpoint_is_local, rex_endpoint_matches_machine, rex_host_requires_tailscale,
-    rex_label_is_default_for_local_machine, suggest_rex_host_icon,
+    RexWindowInfo, SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus, active_option_name,
+    canonical_rex_sync_key, clean_rex_pwd, extract_https_urls, is_rex_agent_pane, is_rex_safe_reply_back_pane,
+    match_option_choice, parse_rex_pair_url, rex_endpoint_is_local, rex_endpoint_matches_machine,
+    rex_host_requires_tailscale, rex_label_is_default_for_local_machine, suggest_rex_host_icon,
 };
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
@@ -110,7 +110,7 @@ pub use stage::{
 pub use sync::{
     MAX_INSTRUCTION_CHARS, MAX_TEMPLATE_CHARS, ProviderInstructions, SharedConfig, SyncedAgentPrefs, SyncedBool,
     SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp, SyncedPiece, SyncedPlugin, SyncedPluginSource,
-    SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
+    SyncedRexHost, SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
 };
 pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};
 pub use wire::{

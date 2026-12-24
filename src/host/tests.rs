@@ -1581,3 +1581,84 @@ fn rex_add_pane_splices_split_atomically_and_reconciles_stale_snapshots() -> Res
     app.wait_for("text:rex-add-split-ok")?;
     Ok(())
 }
+
+#[test]
+fn hear_settings_prunes_removed_and_disabled_rex_hosts_immediately() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::Update;
+    use icebow_proto::{HostSettings, RexHostDetail, RexHostState, RexHostStatus, RexListSnapshot};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RexPruneHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-rex-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::new(signal(home.clone()));
+        let host = Host::start_test(Place::Here(home.clone()), shared);
+
+        let status = |id: &str, enabled: bool| RexHostStatus {
+            id: id.into(),
+            label: id.into(),
+            host: format!("{id}.tail.ts.net"),
+            enabled,
+            state: if enabled { RexHostState::Connected } else { RexHostState::Disconnected },
+            ..RexHostStatus::default()
+        };
+        let detail = |id: &str| RexHostDetail {
+            id: id.into(),
+            label: id.into(),
+            host: format!("{id}.tail.ts.net"),
+            enabled: true,
+            state: RexHostState::Connected,
+            ..RexHostDetail::default()
+        };
+
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            rex_hosts: vec![status("mac-rex", true), status("cloud-rex", true)],
+            ..HostSettings::default()
+        })));
+        host.rex_list().set(Some(RexListSnapshot {
+            hosts: vec![detail("mac-rex"), detail("cloud-rex")],
+            ..RexListSnapshot::default()
+        }));
+        assert!(host.rex_shown());
+        assert!(host.rex_has_host("mac-rex"));
+        assert!(host.rex_has_host("cloud-rex"));
+
+        // Removing `mac-rex` and pausing `cloud-rex` prunes `mac-rex` and marks `cloud-rex`
+        // disconnected in `rex_list` without waiting for a separate `RexList` round-trip.
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            rex_hosts: vec![status("cloud-rex", false)],
+            ..HostSettings::default()
+        })));
+        assert!(host.rex_shown());
+        assert!(!host.rex_has_host("mac-rex"));
+        assert!(host.rex_has_host("cloud-rex"));
+        assert!(host.rex_host_disabled("cloud-rex"));
+        host.rex_list().with_untracked(|list| {
+            let hosts = &list.as_ref().expect("remaining host kept in rex_list").hosts;
+            assert_eq!(hosts.len(), 1);
+            assert_eq!(hosts[0].id, "cloud-rex");
+            assert!(!hosts[0].enabled);
+            assert_eq!(hosts[0].state, RexHostState::Disconnected);
+        });
+
+        // Removing the last Rex host clears `rex_list` to `None` and flips `rex_shown()` off.
+        host.hear_for_test(Update::Settings(Box::default()));
+        assert!(!host.rex_shown());
+        assert!(!host.rex_has_host("cloud-rex"));
+        assert!(host.rex_list().with_untracked(Option::is_none));
+
+        host.end();
+        let _ = std::fs::remove_dir_all(&home);
+        view().child(text("rex-prune-ok"))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RexPruneHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:rex-prune-ok")?;
+    Ok(())
+}

@@ -6,18 +6,21 @@ use icebow_proto::{DEFAULT_REX_PORT, EmbeddedTailscaleState, RexHostState, RexHo
 use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
 
-use super::rex_section_visible;
+use super::{super::workspace::offline_sync_note, rex_section_visible};
 use crate::{
     desk::Desk,
     host::Host,
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     keybindings::{NavZone, focus_scope},
-    screens::rex_host_presentation,
+    screens::{
+        panels::rex::{RexServerIdentity, same_rex_server},
+        rex_host_presentation,
+    },
     ui::{
-        Corner, Icon, Ink, NavFocusable, Pick, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button,
-        corner, glides, group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable,
-        rex_settings_header, rex_settings_icon_button, rex_settings_server_row, row_button, rule, rule_inset,
-        scope_pick, small_icon_button, system_menu,
+        Corner, Icon, Ink, NavFocusable, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button, corner,
+        glides, group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable, rex_settings_header,
+        rex_settings_icon_button, rex_settings_server_row, row_button, rule, rule_inset, small_icon_button,
+        system_menu,
     },
 };
 
@@ -410,7 +413,151 @@ fn rex_icon_picker_row(
     }))
 }
 
-pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
+#[derive(Clone, PartialEq, Eq)]
+struct MergedRexTarget {
+    host: Host,
+    status: RexHostStatus,
+    tsnet_running: bool,
+    magic_dns_suffix: Option<String>,
+    host_idx: usize,
+    status_idx: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct MergedRexServer {
+    key: String,
+    primary: MergedRexTarget,
+    targets: Vec<MergedRexTarget>,
+}
+
+fn host_tsnet_running(host: Host) -> bool {
+    host.settings()
+        .and_then(|s| s.tailscale.embedded)
+        .is_some_and(|e| e.enabled && e.state == EmbeddedTailscaleState::Running)
+}
+
+fn status_sync_keys(status: &RexHostStatus, suffix: Option<&str>) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(k) = icebow_proto::canonical_rex_sync_key(&status.host, status.port, suffix) {
+        keys.push(k);
+    }
+    for ep in &status.endpoints {
+        if let Some(k) = icebow_proto::canonical_rex_sync_key(ep, status.port, suffix)
+            && !keys.iter().any(|existing| existing == &k)
+        {
+            keys.push(k);
+        }
+    }
+    keys
+}
+
+fn same_merged_target(a: &MergedRexTarget, b: &MergedRexTarget) -> bool {
+    let id_a = RexServerIdentity::from_status(&a.status, a.magic_dns_suffix.clone());
+    let id_b = RexServerIdentity::from_status(&b.status, b.magic_dns_suffix.clone());
+    if same_rex_server(&id_a, &id_b) {
+        return true;
+    }
+    let keys_a = status_sync_keys(&a.status, a.magic_dns_suffix.as_deref());
+    let keys_b = status_sync_keys(&b.status, b.magic_dns_suffix.as_deref());
+    keys_a.iter().any(|ka| keys_b.iter().any(|kb| ka == kb))
+}
+
+fn target_display_priority(t: &MergedRexTarget) -> (u8, bool, bool, bool, usize, usize) {
+    let connected_host = t.host.connected();
+    let needs_ts = icebow_proto::rex_host_requires_tailscale(&t.status.host);
+    let state_rank = if !connected_host {
+        4
+    } else if !t.status.enabled {
+        3
+    } else if needs_ts && !t.tsnet_running {
+        2
+    } else {
+        match t.status.state {
+            RexHostState::Connected => 0,
+            RexHostState::Connecting => 1,
+            RexHostState::Error | RexHostState::Disconnected => 2,
+        }
+    };
+    (
+        state_rank,
+        t.host.elsewhere(),
+        t.status.discovered_from.is_some(),
+        !icebow_proto::rex_endpoint_is_local(&t.status.host),
+        t.host_idx,
+        t.status_idx,
+    )
+}
+
+fn merge_rex_servers(desk: Desk, hosts: &[Host]) -> Vec<MergedRexServer> {
+    let mut all: Vec<MergedRexTarget> = Vec::new();
+    for (host_idx, &host) in hosts.iter().enumerate() {
+        if !host.has_host() {
+            continue;
+        }
+        let tsnet_running = host_tsnet_running(host);
+        let magic_dns_suffix = host.rex_magic_dns_suffix();
+        for (status_idx, status) in desk.effective_rex_statuses(host).into_iter().enumerate() {
+            all.push(MergedRexTarget {
+                host,
+                status,
+                tsnet_running,
+                magic_dns_suffix: magic_dns_suffix.clone(),
+                host_idx,
+                status_idx,
+            });
+        }
+    }
+
+    let mut groups: Vec<Vec<MergedRexTarget>> = Vec::new();
+    for target in all {
+        if let Some(group) = groups.iter_mut().find(|g| g.iter().any(|existing| same_merged_target(existing, &target)))
+        {
+            group.push(target);
+        } else {
+            groups.push(vec![target]);
+        }
+    }
+
+    let mut out: Vec<MergedRexServer> = groups
+        .into_iter()
+        .map(|mut targets| {
+            targets.sort_by_key(target_display_priority);
+            let primary = targets[0].clone();
+            let key = targets
+                .iter()
+                .find_map(|t| status_sync_keys(&t.status, t.magic_dns_suffix.as_deref()).into_iter().next())
+                .or_else(|| {
+                    targets.iter().find_map(|t| t.status.server_host_id.clone().filter(|s| !s.trim().is_empty()))
+                })
+                .unwrap_or_else(|| format!("{}::{}", primary.host.key(), primary.status.id));
+            MergedRexServer { key, primary, targets }
+        })
+        .collect();
+    out.sort_by_key(|m| {
+        let all_discovered = m.targets.iter().all(|t| t.status.discovered_from.is_some());
+        (all_discovered, m.primary.host_idx, m.primary.status_idx)
+    });
+    out
+}
+
+pub(super) fn unified_rex_section(desk: Desk, own: Option<Host>, owning: Signal<bool>) -> impl IntoElement {
+    effect(move || {
+        for host in desk.hosts() {
+            if host.has_host() && host.elsewhere() && host.connected() && untracked(|| host.settings().is_none()) {
+                host.look_settings();
+            }
+        }
+    });
+
+    let visible = move || match own {
+        Some(local) => rex_section_visible(local.settings().as_ref(), owning.get()) || desk.any_rex_shown(),
+        None => desk.hosts().into_iter().any(|h| h.has_host() && rex_section_visible(h.settings().as_ref(), false)),
+    };
+
+    when(visible, move || unified_rex_group(desk, own))
+}
+
+fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
     let show_add = signal(false);
     let show_advanced = signal(false);
     let show_qr_scanner = signal(false);
@@ -421,23 +568,26 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let draft_icon = signal(Option::<String>::None);
     let form_error = signal(Option::<String>::None);
 
-    let editing_host_id = signal(Option::<String>::None);
+    let editing_row_key = signal(Option::<String>::None);
     let edit_label = signal(String::new());
     let edit_icon = signal(String::new());
     let edit_endpoints = signal(String::new());
     let edit_error = signal(Option::<String>::None);
 
-    let remote_host = own.elsewhere();
-    if remote_host && untracked(|| own.connected() && own.settings().is_none()) {
-        own.look_settings();
-    }
-
-    let tsnet_running = move || {
-        own.settings()
-            .and_then(|s| s.tailscale.embedded)
-            .is_some_and(|e| e.enabled && e.state == EmbeddedTailscaleState::Running)
+    let action_host = move || -> Option<Host> {
+        let hosts = desk.hosts();
+        own.filter(|h| h.connected() && host_tsnet_running(*h))
+            .or_else(|| own.filter(|h| h.connected()))
+            .or_else(|| hosts.iter().copied().find(|h| h.has_host() && h.connected() && host_tsnet_running(*h)))
+            .or_else(|| hosts.iter().copied().find(|h| h.has_host() && h.connected()))
+            .or(own)
+            .or_else(|| hosts.into_iter().find(|h| h.has_host()))
     };
-    let rex_hosts = move || own.settings().map(|s| s.rex_hosts).unwrap_or_default();
+    let any_connected_host = move || desk.hosts().into_iter().any(|h| h.has_host() && h.connected());
+    let tsnet_running = move || desk.hosts().into_iter().any(|h| h.has_host() && host_tsnet_running(h));
+    let merged_rows = computed(move || merge_rex_servers(desk, &desk.hosts()));
+    let merged_statuses =
+        move || merged_rows.with(|rows| rows.iter().map(|m| m.primary.status.clone()).collect::<Vec<_>>());
 
     let reset_form = move || {
         draft_host.set(String::new());
@@ -503,29 +653,47 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         form_error.set(None);
         show_add.set(false);
         reset_form();
-        own.rex_add_host_full(label_opt, raw_host_in, port, fallbacks, icon_opt);
+        if let Some(target) = untracked(action_host) {
+            target.rex_add_host_full(label_opt, raw_host_in, port, fallbacks, icon_opt);
+        }
     };
 
     let header_pill = move || -> Option<(bool, SharedString)> {
-        let hosts = rex_hosts();
-        if (remote_host && !own.connected()) || hosts.is_empty() {
+        if !any_connected_host() {
             return None;
         }
-        let connected = hosts.iter().filter(|h| h.enabled && h.state == RexHostState::Connected).count();
-        Some((connected > 0, SharedString::from(format!("{connected}/{}", hosts.len()))))
+        merged_rows.with(|rows| {
+            if rows.is_empty() {
+                return None;
+            }
+            let connected = rows
+                .iter()
+                .filter(|m| {
+                    m.primary.host.connected()
+                        && m.primary.status.enabled
+                        && m.primary.status.state == RexHostState::Connected
+                })
+                .count();
+            Some((connected > 0, SharedString::from(format!("{connected}/{}", rows.len()))))
+        })
     };
 
     let header_subtitle = move || -> SharedString {
-        let hosts = rex_hosts();
-        if remote_host && !own.connected() {
-            let computer = own.computer_name();
-            return tr_args("settings.network.rex.subtitle.offline", &[("computer", &computer)]);
+        let hosts = merged_statuses();
+        let connected = any_connected_host();
+        if !connected {
+            if let Some(target) = action_host() {
+                let computer = target.computer_name();
+                return tr_args("settings.network.rex.subtitle.offline", &[("computer", &computer)]);
+            }
+            return tr("settings.network.rex.subtitle.none");
         }
         let ts_on = tsnet_running();
         let all_need_ts = !hosts.is_empty() && hosts.iter().all(|h| icebow_proto::rex_host_requires_tailscale(&h.host));
+        let remote_only = own.is_none();
         if !ts_on && (hosts.is_empty() || all_need_ts) {
-            if remote_host {
-                let computer = own.computer_name();
+            if remote_only && let Some(target) = action_host() {
+                let computer = target.computer_name();
                 return if hosts.is_empty() {
                     tr_args("settings.network.rex.subtitle.remote_enable_ts", &[("computer", &computer)])
                 } else {
@@ -541,7 +709,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         if hosts.is_empty() {
             return tr("settings.network.rex.subtitle.none");
         }
-        if remote_host {
+        if remote_only {
             tr("settings.network.rex.subtitle.remote_connected")
         } else {
             tr("settings.network.rex.subtitle.connected")
@@ -557,8 +725,10 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             } else {
                 form_error.set(None);
                 show_add.set(true);
-                if untracked(tsnet_running) {
-                    own.refresh_rex_tailnet_peers();
+                if untracked(tsnet_running)
+                    && let Some(target) = untracked(action_host)
+                {
+                    target.refresh_rex_tailnet_peers();
                 }
             }
         };
@@ -566,35 +736,23 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             if show_add.get() {
                 row_button(Tr("common.close"), false)
                     .test_id("rex-add-server")
-                    .disabled(move || remote_host && !own.connected())
+                    .disabled(move || !any_connected_host())
                     .accessibility_label(|| Some(tr("settings.network.rex.close_add_a11y")))
                     .on_press(toggle_add)
-                    .nav_focus_in_trap_when(
-                        2,
-                        51,
-                        false,
-                        move || !remote_host || own.connected(),
-                        move || {
-                            toggle_add();
-                            true
-                        },
-                    )
+                    .nav_focus_in_trap_when(2, 51, false, any_connected_host, move || {
+                        toggle_add();
+                        true
+                    })
                     .into_element()
             } else {
                 let plus = rex_settings_icon_button(|| Icon::Plus, || false, || tr("settings.network.rex.add_server"))
                     .test_id("rex-add-server")
-                    .disabled(move || remote_host && !own.connected())
+                    .disabled(move || !any_connected_host())
                     .on_press(toggle_add)
-                    .nav_focus_in_trap_when(
-                        2,
-                        51,
-                        false,
-                        move || !remote_host || own.connected(),
-                        move || {
-                            toggle_add();
-                            true
-                        },
-                    );
+                    .nav_focus_in_trap_when(2, 51, false, any_connected_host, move || {
+                        toggle_add();
+                        true
+                    });
                 if is_desktop() {
                     plus.child(hint_on(|| tr("settings.network.rex.add_server"), Placement::Top)).into_element()
                 } else {
@@ -603,25 +761,25 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
             }
         });
         let open_rex_btn = when(
-            move || !rex_hosts().is_empty(),
+            move || !merged_rows.with(Vec::is_empty),
             move || {
                 row_button(Tr("common.open"), false)
                     .test_id("rex-settings-open")
-                    .disabled(move || remote_host && !own.connected())
+                    .disabled(move || !any_connected_host())
                     .accessibility_label(|| Some(tr("settings.network.rex.open_a11y")))
                     .on_press(move || {
-                        desk.request_rex(Some(own));
+                        let preferred = merged_rows.with_untracked(|rows| {
+                            rows.iter().find(|m| m.primary.host.connected()).map(|m| m.primary.host)
+                        });
+                        desk.request_rex(preferred.or_else(|| untracked(action_host)));
                     })
-                    .nav_focus_in_trap_when(
-                        2,
-                        50,
-                        false,
-                        move || !remote_host || own.connected(),
-                        move || {
-                            desk.request_rex(Some(own));
-                            true
-                        },
-                    )
+                    .nav_focus_in_trap_when(2, 50, false, any_connected_host, move || {
+                        let preferred = merged_rows.with_untracked(|rows| {
+                            rows.iter().find(|m| m.primary.host.connected()).map(|m| m.primary.host)
+                        });
+                        desk.request_rex(preferred.or_else(|| untracked(action_host)));
+                        true
+                    })
             },
         );
         let controls = view().flex_row().items_center().gap_1p5().child(open_rex_btn).child(add_btn);
@@ -733,12 +891,15 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
 
             let tailnet_picker = when(tsnet_running, move || {
                 let peers_view = dynamic(move || {
-                    let emb = own.settings().and_then(|s| s.tailscale.embedded).unwrap_or_default();
-                    let peers = own.rex_tailnet_peers();
-                    let configured = rex_hosts();
+                    let Some(peer_host) = action_host() else {
+                        return view();
+                    };
+                    let emb = peer_host.settings().and_then(|s| s.tailscale.embedded).unwrap_or_default();
+                    let peers = peer_host.rex_tailnet_peers();
+                    let configured = merged_statuses();
                     let suggestions =
                         rex_peer_suggestions(&peers, &configured, emb.dns_name.as_deref(), emb.hostname.as_deref());
-                    let loading = own.rex_peers_loading();
+                    let loading = peer_host.rex_peers_loading();
                     if loading && suggestions.is_empty() {
                         return view().child(
                             label(Tr("settings.network.rex.looking_peers"), Type::Micro)
@@ -765,48 +926,50 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         let a11y = tr_args("settings.network.rex.connect_peer_a11y", &[("name", &peer_label)]);
                         let peer_label_nav = peer_label.clone();
                         let target_host_nav = target_host.clone();
-                        chips =
-                            chips.child(
-                                pressable()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .h(px(if crate::ui::fingers() { 38.0 } else { 30.0 }))
-                                    .px_2p5()
-                                    .rounded(|| corner(Corner::Medium))
-                                    .border_1()
-                                    .border_color(|| theme().border)
-                                    .bg(|| theme().background)
-                                    .hover(|s| s.bg(|| theme().muted))
-                                    .accessibility_label(move || Some(a11y.clone()))
-                                    .on_press(move || {
-                                        form_error.set(None);
-                                        show_add.set(false);
-                                        reset_form();
-                                        own.rex_add_host(Some(peer_label.clone()), target_host.clone(), None);
-                                    })
-                                    .nav_focus_in_trap(2, 55, false, move || {
-                                        form_error.set(None);
-                                        show_add.set(false);
-                                        reset_form();
-                                        own.rex_add_host(Some(peer_label_nav.clone()), target_host_nav.clone(), None);
-                                        true
-                                    })
-                                    .child(view().size(px(6.0)).rounded_full().bg(move || {
-                                        if online { ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
-                                    }))
-                                    .child(
-                                        label(move || chip_text.clone(), Type::Micro)
-                                            .font_weight(if online { STRONG } else { FontWeight::NORMAL })
-                                            .text_color(move || {
+                        chips = chips.child(
+                            pressable()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .h(px(if crate::ui::fingers() { 38.0 } else { 30.0 }))
+                                .px_2p5()
+                                .rounded(|| corner(Corner::Medium))
+                                .border_1()
+                                .border_color(|| theme().border)
+                                .bg(|| theme().background)
+                                .hover(|s| s.bg(|| theme().muted))
+                                .accessibility_label(move || Some(a11y.clone()))
+                                .on_press(move || {
+                                    form_error.set(None);
+                                    show_add.set(false);
+                                    reset_form();
+                                    peer_host.rex_add_host(Some(peer_label.clone()), target_host.clone(), None);
+                                })
+                                .nav_focus_in_trap(2, 55, false, move || {
+                                    form_error.set(None);
+                                    show_add.set(false);
+                                    reset_form();
+                                    peer_host.rex_add_host(Some(peer_label_nav.clone()), target_host_nav.clone(), None);
+                                    true
+                                })
+                                .child(view().size(px(6.0)).rounded_full().bg(move || {
+                                    if online { ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
+                                }))
+                                .child(
+                                    label(move || chip_text.clone(), Type::Micro)
+                                        .font_weight(if online { STRONG } else { FontWeight::NORMAL })
+                                        .text_color(
+                                            move || {
                                                 if online { theme().foreground } else { theme().muted_foreground }
-                                            }),
-                                    ),
-                            );
+                                            },
+                                        ),
+                                ),
+                        );
                     }
                     chips
                 });
 
+                let peers_loading = move || action_host().is_some_and(|h| h.rex_peers_loading());
                 view()
                     .gap_1p5()
                     .child(
@@ -818,7 +981,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             .child(
                                 row_button(
                                     move || {
-                                        if own.rex_peers_loading() {
+                                        if peers_loading() {
                                             tr("settings.network.rex.refreshing")
                                         } else {
                                             tr("common.refresh")
@@ -826,16 +989,22 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                     },
                                     false,
                                 )
-                                .disabled(move || own.rex_peers_loading())
+                                .disabled(peers_loading)
                                 .accessibility_label(|| Some(tr("settings.network.rex.refresh_peers_a11y")))
-                                .on_press(move || own.refresh_rex_tailnet_peers())
+                                .on_press(move || {
+                                    if let Some(target) = untracked(action_host) {
+                                        target.refresh_rex_tailnet_peers();
+                                    }
+                                })
                                 .nav_focus_in_trap_when(
                                     2,
                                     54,
                                     false,
-                                    move || !own.rex_peers_loading(),
+                                    move || !peers_loading(),
                                     move || {
-                                        own.refresh_rex_tailnet_peers();
+                                        if let Some(target) = untracked(action_host) {
+                                            target.refresh_rex_tailnet_peers();
+                                        }
                                         true
                                     },
                                 ),
@@ -966,39 +1135,39 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     );
 
     let resolved_titles = computed(move || {
-        rex_hosts()
-            .into_iter()
-            .map(|h| {
-                let (title, _, _) = rex_host_presentation(
-                    own,
-                    &h.host,
-                    &h.label,
-                    h.icon.as_deref(),
-                    h.discovered_from.as_deref(),
-                    h.is_local,
-                );
-                (h.label.to_ascii_lowercase(), title)
-            })
-            .collect::<std::collections::HashMap<String, String>>()
+        merged_rows.with(|rows| {
+            rows.iter()
+                .map(|m| {
+                    let h = &m.primary.status;
+                    let (title, _, _) = rex_host_presentation(
+                        m.primary.host,
+                        &h.host,
+                        &h.label,
+                        h.icon.as_deref(),
+                        h.discovered_from.as_deref(),
+                        h.is_local,
+                    );
+                    (h.label.to_ascii_lowercase(), title)
+                })
+                .collect::<std::collections::HashMap<String, String>>()
+        })
     });
     let host_list = when(
-        move || !rex_hosts().is_empty(),
+        move || !merged_rows.with(Vec::is_empty),
         move || {
             each(
-                rex_hosts,
-                |h: &RexHostStatus| h.id.clone(),
-                move |item: ReadSignal<RexHostStatus>, idx: ReadSignal<usize>| {
-                    let id = item.with_untracked(|h| h.id.clone());
-                    let id_toggle = stored(id.clone());
-                    let id_notify = stored(id.clone());
-                    let id_remove = stored(id);
+                move || merged_rows.get(),
+                |m: &MergedRexServer| m.key.clone(),
+                move |item: ReadSignal<MergedRexServer>, idx: ReadSignal<usize>| {
                     dynamic(move || {
-                        let host_item = item.get();
+                        let merged = item.get();
                         let idx = idx.get();
-                        let ts_on = tsnet_running();
+                        let primary_host = merged.primary.host;
+                        let host_item = &merged.primary.status;
+                        let ts_on = merged.primary.tsnet_running;
                         let enabled = host_item.enabled;
                         let notify_blocked = host_item.notify_blocked;
-                        let (tone, status_tag, error_detail) = rex_host_compact_status(&host_item, ts_on);
+                        let (tone, status_tag, error_detail) = rex_host_compact_status(host_item, ts_on);
                         let base_endpoint = if host_item.port == DEFAULT_REX_PORT || host_item.host.contains("://") {
                             host_item.host.clone()
                         } else {
@@ -1013,6 +1182,9 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                 &[("endpoint", &base_endpoint), ("count", &count)],
                             )
                         };
+                        let local_only_remote = primary_host.elsewhere()
+                            && icebow_proto::rex_endpoint_is_local(&host_item.host)
+                            && host_item.endpoints.iter().all(|ep| icebow_proto::rex_endpoint_is_local(ep));
                         let endpoint = match host_item.discovered_from.as_deref() {
                             Some(parent) => resolved_titles.with(|titles| {
                                 let parent_display =
@@ -1022,12 +1194,24 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                     &[("endpoint", &base_endpoint), ("parent", &parent_display)],
                                 )
                             }),
+                            None if local_only_remote => {
+                                let parent_display = primary_host.computer_name();
+                                tr_args_string(
+                                    "settings.network.rex.endpoint_via",
+                                    &[("endpoint", &base_endpoint), ("parent", &parent_display)],
+                                )
+                            }
                             None => with_fallbacks,
                         };
-                        let can_edit = host_item.discovered_from.is_none();
-                        let can_remove = can_edit && !remote_host;
+                        let edit_source = merged
+                            .targets
+                            .iter()
+                            .filter(|t| t.status.discovered_from.is_none())
+                            .min_by_key(|t| (!t.host.connected(), t.host.elsewhere()));
+                        let can_edit = edit_source.is_some();
+                        let can_remove = can_edit;
                         let (title, effective_icon, is_local) = rex_host_presentation(
-                            own,
+                            primary_host,
                             &host_item.host,
                             &host_item.label,
                             host_item.icon.as_deref(),
@@ -1042,39 +1226,94 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             .then(|| host_item.client_label.clone().unwrap_or_else(|| "icebow".to_owned()));
                         let cli_command = connected_label.as_ref().map(|label| format!("rex -C {label} actions"));
                         let mcp_config = connected_label.as_deref().map(rex_mcp_config_snippet);
-                        let edit_trigger: Option<Rc<dyn Fn()>> = can_edit.then(|| {
-                            let host_id_edit = host_item.id.clone();
-                            let cur_label = host_item.label.clone();
+                        let row_key = merged.key.clone();
+                        let edit_trigger: Option<Rc<dyn Fn()>> = edit_source.map(|src| {
+                            let row_key_edit = row_key.clone();
+                            let cur_label = src.status.label.clone();
                             let cur_icon = effective_icon.clone().unwrap_or_else(|| {
                                 icebow_proto::suggest_rex_host_icon(
-                                    &host_item.host,
-                                    &host_item.label,
-                                    host_item.is_local,
+                                    &src.status.host,
+                                    &src.status.label,
+                                    src.status.is_local,
                                 )
                                 .to_owned()
                             });
-                            let mut all_eps = vec![base_endpoint.clone()];
-                            all_eps.extend(host_item.endpoints.clone());
+                            let src_base = if src.status.port == DEFAULT_REX_PORT || src.status.host.contains("://") {
+                                src.status.host.clone()
+                            } else {
+                                format!("{}:{}", src.status.host, src.status.port)
+                            };
+                            let mut all_eps = vec![src_base];
+                            all_eps.extend(src.status.endpoints.clone());
                             let cur_eps = all_eps.join(", ");
                             Rc::new(move || {
                                 edit_label.set(cur_label.clone());
                                 edit_icon.set(cur_icon.clone());
                                 edit_endpoints.set(cur_eps.clone());
                                 edit_error.set(None);
-                                editing_host_id.set(Some(host_id_edit.clone()));
+                                editing_row_key.set(Some(row_key_edit.clone()));
                             }) as Rc<dyn Fn()>
                         });
+                        let toggle_enabled = move |on: bool| {
+                            item.with_untracked(|m| {
+                                let mut sent = false;
+                                for t in &m.targets {
+                                    if t.host.connected() {
+                                        t.host.rex_set_enabled(&t.status.id, on);
+                                        sent = true;
+                                    }
+                                }
+                                if !sent {
+                                    m.primary.host.rex_set_enabled(&m.primary.status.id, on);
+                                }
+                            });
+                        };
+                        let remove_server = move || {
+                            item.with_untracked(|m| {
+                                let configured: Vec<(Host, String)> = m
+                                    .targets
+                                    .iter()
+                                    .filter(|t| t.status.discovered_from.is_none())
+                                    .map(|t| (t.host, t.status.id.clone()))
+                                    .collect();
+                                let mut sent = false;
+                                for (host, id) in &configured {
+                                    if host.connected() {
+                                        host.rex_remove_host(id);
+                                        sent = true;
+                                    }
+                                }
+                                if !sent && let Some((host, id)) = configured.first() {
+                                    host.rex_remove_host(id);
+                                }
+                            });
+                        };
                         let menu = rex_server_menu(
                             title.clone(),
                             enabled,
                             can_remove,
                             cli_command,
                             mcp_config,
-                            move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
+                            toggle_enabled,
                             edit_trigger,
-                            move |key| own.say(tr(key)),
-                            move || id_remove.with(|id| own.rex_remove_host(id)),
+                            move |key| item.with_untracked(|m| m.primary.host.say(tr(key))),
+                            remove_server,
                         );
+                        let toggle_notify = move || {
+                            item.with_untracked(|m| {
+                                let next = !m.primary.status.notify_blocked;
+                                let mut sent = false;
+                                for t in &m.targets {
+                                    if t.host.connected() {
+                                        t.host.rex_set_notify_blocked(&t.status.id, next);
+                                        sent = true;
+                                    }
+                                }
+                                if !sent {
+                                    m.primary.host.rex_set_notify_blocked(&m.primary.status.id, next);
+                                }
+                            });
+                        };
                         let bell = enabled.then(|| {
                             let bell_spoken = if notify_blocked {
                                 tr_args("settings.network.rex.alerts_on_a11y", &[("title", &title)])
@@ -1088,9 +1327,9 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                 move || bell_spoken.clone(),
                             )
                             .test_id(&bell_test_id)
-                            .on_press(move || id_notify.with(|id| own.rex_set_notify_blocked(id, !notify_blocked)))
+                            .on_press(toggle_notify)
                             .nav_focus_in_trap(2, 59, false, move || {
-                                id_notify.with(|id| own.rex_set_notify_blocked(id, !notify_blocked));
+                                toggle_notify();
                                 true
                             });
                             if is_desktop() {
@@ -1106,12 +1345,10 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         });
                         let actions = view().flex_row().items_center().gap_1p5().child(bell).child(menu);
                         let divider = if idx == 0 { rule() } else { rule_inset() };
-                        let row_host_id = host_item.id.clone();
+                        let row_key_match = row_key;
                         let inline_editor =
-                            when(move || editing_host_id.with(|cur| cur.as_deref() == Some(row_host_id.as_str())), {
-                                let save_id = host_item.id.clone();
+                            when(move || editing_row_key.with(|cur| cur.as_deref() == Some(row_key_match.as_str())), {
                                 move || {
-                                    let save_id = save_id.clone();
                                     let h = if crate::ui::fingers() { crate::ui::touch_target() } else { 34.0 };
                                     let edit_field = move |val: Signal<String>, placeholder: &'static str| {
                                         input()
@@ -1183,7 +1420,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                                 .gap_2()
                                                 .child(
                                                     button(Variant::Default, Size::Xs, Tr("common.cancel"))
-                                                        .on_press(move || editing_host_id.set(None)),
+                                                        .on_press(move || editing_row_key.set(None)),
                                                 )
                                                 .child(
                                                     button(Variant::Primary, Size::Xs, Tr("common.save"))
@@ -1200,13 +1437,24 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                                             }
                                                             let lbl = edit_label.get_untracked();
                                                             let ic = edit_icon.get_untracked();
-                                                            own.rex_update_host(
-                                                                &save_id,
-                                                                (!lbl.trim().is_empty()).then_some(lbl),
-                                                                (!ic.trim().is_empty()).then_some(ic),
-                                                                Some(eps),
-                                                            );
-                                                            editing_host_id.set(None);
+                                                            item.with_untracked(|m| {
+                                                                let target = m
+                                                                    .targets
+                                                                    .iter()
+                                                                    .filter(|t| t.status.discovered_from.is_none())
+                                                                    .min_by_key(|t| {
+                                                                        (!t.host.connected(), t.host.elsewhere())
+                                                                    });
+                                                                if let Some(t) = target {
+                                                                    t.host.rex_update_host(
+                                                                        &t.status.id,
+                                                                        (!lbl.trim().is_empty()).then_some(lbl),
+                                                                        (!ic.trim().is_empty()).then_some(ic),
+                                                                        Some(eps),
+                                                                    );
+                                                                }
+                                                            });
+                                                            editing_row_key.set(None);
                                                         }),
                                                 ),
                                         )
@@ -1230,64 +1478,16 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         },
     );
 
-    let group_title = move || -> SharedString {
-        if remote_host {
-            SharedString::from(format!("Rex \u{00b7} {}", own.computer_name()))
-        } else {
-            SharedString::from("Rex")
-        }
-    };
-    let footnote = when(
-        move || rex_hosts().iter().any(|h| h.enabled),
-        || group_footnote(Tr("settings.network.rex.alerts_footnote")),
-    );
-    group_of_with_footnote(group_title, view().child(header_row).child(add_editor).child(host_list), footnote)
-}
-
-pub(super) fn mobile_rex_section(desk: Desk) -> impl IntoElement {
-    effect(move || {
-        for host in desk.hosts() {
-            if host.has_host() && host.elsewhere() && host.connected() && untracked(|| host.settings().is_none()) {
-                host.look_settings();
-            }
-        }
-    });
-    let ts_hosts = move || {
-        desk.hosts()
-            .into_iter()
-            .filter(|host| host.has_host() && rex_section_visible(host.settings().as_ref(), false))
-            .collect::<Vec<_>>()
-    };
-    let shown = signal(untracked(|| desk.current()));
-    when(
-        move || !ts_hosts().is_empty(),
-        move || {
-            let effective = move || {
-                let hosts = ts_hosts();
-                let cur = shown.get();
-                if hosts.contains(&cur) { cur } else { hosts.into_iter().next().unwrap_or(cur) }
-            };
-            let all = move || {
-                ts_hosts()
-                    .into_iter()
-                    .map(|host| Pick { key: host.key(), name: host.computer_name(), about: SharedString::default() })
-                    .collect::<Vec<_>>()
-            };
-            let choose = move |key: &SharedString| {
-                if let Some(host) = ts_hosts().into_iter().find(|host| host.key() == *key) {
-                    shown.set(host);
-                }
-            };
-            let which = when(
-                move || ts_hosts().len() > 1,
-                move || {
-                    scope_pick("settings.network.rex.computer", Icon::Computer, all, move || effective().key(), choose)
-                },
-            );
-            view().child(which).child(dynamic(move || {
-                let host = effective();
-                untracked(|| rex_group(desk, host).into_element())
-            }))
-        },
+    let footnote = view()
+        .gap_1()
+        .child(when(
+            move || merged_rows.with(|rows| rows.iter().any(|m| m.primary.status.enabled)),
+            || group_footnote(Tr("settings.network.rex.alerts_footnote")),
+        ))
+        .child(view().px_1().child(offline_sync_note(desk)));
+    group_of_with_footnote(
+        || SharedString::from("Rex"),
+        view().child(header_row).child(add_editor).child(host_list),
+        footnote,
     )
 }

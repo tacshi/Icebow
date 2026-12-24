@@ -983,6 +983,8 @@ impl Host {
                 paused_or_removed_rex_hosts.push(phost);
             }
         }
+        let next_rex_enabled: Vec<(String, bool)> =
+            settings.rex_hosts.iter().map(|h| (h.id.clone(), h.enabled)).collect();
         let next_rex: Vec<(String, icebow_proto::RexHostState, usize, usize)> =
             settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
         let has_connected_rex =
@@ -1022,6 +1024,34 @@ impl Host {
         self.drafts.clear_preferred_matching(self.place().home(), &new_session_options);
         self.settings.set(Some(settings));
         self.rex_clear_errors_for_hosts(&paused_or_removed_rex_hosts);
+        if next_rex_enabled.is_empty() {
+            if self.rex_list.with_untracked(Option::is_some) {
+                self.rex_list.set(None);
+            }
+        } else {
+            let needs_prune = self.rex_list.with_untracked(|cur| {
+                cur.as_ref().is_some_and(|list| {
+                    list.hosts.iter().any(|h| match next_rex_enabled.iter().find(|(id, _)| id == &h.id) {
+                        None => true,
+                        Some((_, false)) => h.enabled || h.state != icebow_proto::RexHostState::Disconnected,
+                        Some((_, true)) => false,
+                    })
+                })
+            });
+            if needs_prune {
+                self.rex_list.update(|cur| {
+                    if let Some(list) = cur.as_mut() {
+                        list.hosts.retain(|h| next_rex_enabled.iter().any(|(id, _)| id == &h.id));
+                        for h in &mut list.hosts {
+                            if next_rex_enabled.iter().any(|(id, enabled)| id == &h.id && !*enabled) {
+                                h.enabled = false;
+                                h.state = icebow_proto::RexHostState::Disconnected;
+                            }
+                        }
+                    }
+                });
+            }
+        }
         if prev_forges.is_some() && prev_forges.as_ref() != Some(&next_forges) {
             self.invalidate_forge_repos();
         }
