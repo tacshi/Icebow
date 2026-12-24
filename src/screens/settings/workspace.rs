@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The switch for what GitHub adds to Icebow, here for one computer and in Connectors for all.
-pub(super) const GITHUB_SHOWN: &str = "Show pull requests, issues, and checks";
+pub(super) const GITHUB_SHOWN: Tr = Tr("settings.projects.github_shown");
 
 pub(crate) type Open = Signal<Option<&'static str>>;
 
@@ -459,7 +459,7 @@ fn projects_on(host: Host) -> impl IntoElement {
         );
         let github_on = move || host.github_enabled();
         let github_toggle = setting(
-            Tr("settings.projects.github_shown"),
+            GITHUB_SHOWN,
             "",
             toggle(GITHUB_SHOWN, github_on, move |on| host.set("github", if on { "true" } else { "false" })),
             false,

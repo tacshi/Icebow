@@ -202,13 +202,9 @@ pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
 
         if cli.as_ref().is_some_and(|c| c.authenticated) {
             let shown_row = setting(
-                Tr(GITHUB_SHOWN),
+                GITHUB_SHOWN,
                 "",
-                toggle(
-                    Tr(GITHUB_SHOWN),
-                    move || github_enabled(st.desk),
-                    move |on| set_github_enabled_all(st.desk, on),
-                ),
+                toggle(GITHUB_SHOWN, move || github_enabled(st.desk), move |on| set_github_enabled_all(st.desk, on)),
                 false,
             );
             return view()
