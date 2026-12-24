@@ -1349,3 +1349,173 @@ fn watched_blocks_for_list_includes_adjacent_windows_on_tablet_and_adjacent_pane
         vec!["block:blocked", "block:working", "block:fourth"]
     );
 }
+
+#[test]
+fn pane_error_strip_can_be_dismissed_and_hides_when_host_is_disconnected() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::Update;
+    use icebow_proto::{HostSettings, RexHostStatus, RexLayoutNode, RexWindowInfo};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    fn settings_with_bwg(enabled: bool) -> HostSettings {
+        HostSettings {
+            rex_hosts: vec![RexHostStatus {
+                id: "bwg".into(),
+                label: "BWG".into(),
+                host: "ssh://shibang@66.112.219.194".into(),
+                endpoints: Vec::new(),
+                port: 0,
+                enabled,
+                notify_blocked: false,
+                state: if enabled { RexHostState::Connected } else { RexHostState::Disconnected },
+                client_label: None,
+                client_id: None,
+                session_count: usize::from(enabled),
+                blocked_count: 0,
+                error: None,
+                icon: None,
+                discovered_from: Some("This Mac".into()),
+                server_host_id: None,
+                is_local: false,
+            }],
+            ..HostSettings::default()
+        }
+    }
+
+    #[component]
+    fn PaneErrorBannerBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(bench_content)
+    }
+
+    fn bench_content() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-rex-error-strip-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::super::Open::new();
+
+        let mut snap = sample_snapshot();
+        snap.hosts[0].id = "bwg".into();
+        snap.hosts[0].label = "BWG".into();
+        snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "w1".into(),
+            focused_block_id: Some("block:idle".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+            block_ids: vec!["block:idle".into()],
+            floating_layers: Vec::new(),
+        }];
+        host.hear_for_test(Update::Settings(Box::new(settings_with_bwg(true))));
+        host.rex_list().set(Some(snap));
+        host.rex_cache().update(|r| {
+            let key = ("bwg".to_owned(), "sess:1".to_owned(), "block:idle".to_owned());
+            r.panes.insert(
+                key,
+                RexPaneSnapshot {
+                    host_id: "bwg".into(),
+                    host: "BWG".into(),
+                    session_id: "sess:1".into(),
+                    block_id: "block:idle".into(),
+                    title: Some("zsh".into()),
+                    pwd: Some("/home/shibang/Downloads".into()),
+                    output: "$ ls\n".into(),
+                    ..RexPaneSnapshot::default()
+                },
+            );
+        });
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "bwg".into(),
+                host_label: "BWG".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: "block:idle".into(),
+                block_label: "shell".into(),
+            },
+        );
+        host.hear_for_test(Update::RexError {
+            host_id: "bwg".into(),
+            session_id: "sess:1".into(),
+            block_id: "block:idle".into(),
+            error: "Rex host `BWG` (ssh://shibang@66.112.219.194) is not connected: connection dropped".into(),
+        });
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("trigger-error")
+                            .on_press(move || {
+                                host.hear_for_test(Update::RexError {
+                                    host_id: "bwg".into(),
+                                    session_id: "sess:1".into(),
+                                    block_id: "block:idle".into(),
+                                    error: "Rex host `BWG` (ssh://shibang@66.112.219.194) is not connected: not connected yet"
+                                        .into(),
+                                });
+                            })
+                            .child(text("Trigger error")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("disconnect-bwg")
+                            .on_press(move || {
+                                host.hear_for_test(Update::Settings(Box::new(settings_with_bwg(false))));
+                            })
+                            .child(text("Disconnect BWG")),
+                    ),
+            )
+            .child(super::super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PaneErrorBannerBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.idiom = Idiom::Desktop;
+    cfg.viewport = nsh_core::Size::new(Points(1100.0), Points(720.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // 1. Real error on an enabled host shows the error banner with Reconnect and a dismiss `x` button.
+    app.wait_for("id:rex-pane-error-strip-block:idle")?;
+    app.wait_for("id:rex-pane-error-reconnect-block:idle")?;
+    app.wait_for("id:rex-pane-error-dismiss-block:idle")?;
+
+    // 2. Clicking the `x` dismiss button hides the banner cleanly.
+    app.press("id:rex-pane-error-dismiss-block:idle")?;
+    assert_eq!(app.screen().count("id:rex-pane-error-strip-block:idle")?, 0);
+
+    // 3. Re-triggering an error displays the banner again while enabled.
+    app.press("id:trigger-error")?;
+    app.wait_for("id:rex-pane-error-strip-block:idle")?;
+
+    // 4. Disconnecting (pausing) BWG immediately hides the banner...
+    app.press("id:disconnect-bwg")?;
+    assert_eq!(app.screen().count("id:rex-pane-error-strip-block:idle")?, 0);
+
+    // 5. ...and any subsequent RexError arriving while BWG is disconnected stays suppressed.
+    app.press("id:trigger-error")?;
+    assert_eq!(app.screen().count("id:rex-pane-error-strip-block:idle")?, 0);
+
+    Ok(())
+}

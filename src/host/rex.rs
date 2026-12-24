@@ -1080,15 +1080,86 @@ impl Host {
     }
 
     pub(crate) fn rex_remove_host(&self, id: &str) {
+        self.rex_clear_host_errors(id);
         if !self.ask(Call::RexRemoveHost { id: id.to_owned() }) {
             self.say(tr("common.host_did_not_hear"));
         }
     }
 
     pub(crate) fn rex_set_enabled(&self, id: &str, enabled: bool) {
+        if !enabled {
+            self.rex_clear_host_errors(id);
+        }
         if !self.ask(Call::RexSetEnabled { id: id.to_owned(), enabled }) {
             self.say(tr("common.host_did_not_hear"));
         }
+    }
+
+    /// Returns `true` when the Rex host matching `host_id` is configured/discovered on this Icebow
+    /// host and currently intentionally disconnected (`enabled == false`).
+    pub(crate) fn rex_host_disabled(&self, host_id: &str) -> bool {
+        self.settings.with(|s| {
+            s.as_ref().is_some_and(|st| {
+                st.rex_hosts.iter().find(|h| rex_status_matches_host(h, host_id)).is_some_and(|h| !h.enabled)
+            })
+        })
+    }
+
+    pub(super) fn rex_host_disabled_untracked(&self, host_id: &str) -> bool {
+        self.settings.with_untracked(|s| {
+            s.as_ref().is_some_and(|st| {
+                st.rex_hosts.iter().find(|h| rex_status_matches_host(h, host_id)).is_some_and(|h| !h.enabled)
+            })
+        })
+    }
+
+    /// Dismisses the cached error banner for one Rex pane without altering its terminal snapshot.
+    pub(crate) fn rex_dismiss_pane_error(&self, key: &(String, String, String)) {
+        self.rex.update(|r| {
+            r.pane_errors.retain(|(h, s, b), _| {
+                !((h == &key.0 || h.eq_ignore_ascii_case(&key.0)) && s == &key.1 && b == &key.2)
+            });
+            if r.pane_target
+                .as_ref()
+                .is_some_and(|(h, s, b)| (h == &key.0 || h.eq_ignore_ascii_case(&key.0)) && s == &key.1 && b == &key.2)
+            {
+                r.pane_error = None;
+            }
+        });
+    }
+
+    pub(crate) fn rex_clear_host_errors(&self, host_query: &str) {
+        let mut names = vec![host_query.to_owned()];
+        self.settings.with_untracked(|s| {
+            if let Some(st) = s.as_ref()
+                && let Some(matched) = st.rex_hosts.iter().find(|h| rex_status_matches_host(h, host_query))
+            {
+                names.push(matched.id.clone());
+                names.push(matched.label.clone());
+                names.push(matched.host.clone());
+            }
+        });
+        self.rex_clear_errors_for_hosts(&names);
+    }
+
+    pub(super) fn rex_clear_errors_for_hosts(&self, host_names: &[String]) {
+        if host_names.is_empty() {
+            return;
+        }
+        let matches = |candidate: &str| host_names.iter().any(|n| !n.is_empty() && n.eq_ignore_ascii_case(candidate));
+        let needs_clear = self.rex.with_untracked(|r| {
+            r.pane_errors.keys().any(|(h, _, _)| matches(h))
+                || (r.pane_error.is_some() && r.pane_target.as_ref().is_some_and(|(h, _, _)| matches(h)))
+        });
+        if !needs_clear {
+            return;
+        }
+        self.rex.update(|r| {
+            r.pane_errors.retain(|(h, _, _), _| !matches(h));
+            if r.pane_target.as_ref().is_some_and(|(h, _, _)| matches(h)) {
+                r.pane_error = None;
+            }
+        });
     }
 
     pub(crate) fn rex_set_notify_blocked(&self, id: &str, notify_blocked: bool) {
@@ -2144,6 +2215,12 @@ impl Host {
             });
         }
     }
+}
+
+fn rex_status_matches_host(status: &icebow_proto::RexHostStatus, host_query: &str) -> bool {
+    status.id.eq_ignore_ascii_case(host_query)
+        || status.label.eq_ignore_ascii_case(host_query)
+        || status.host.eq_ignore_ascii_case(host_query)
 }
 
 #[test]

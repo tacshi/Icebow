@@ -1209,7 +1209,7 @@ fn phone_rex_pane(
 
     let overlay_key = pane_key;
     let status_overlay = dynamic(move || {
-        if host.rex_stream_ready_for(&overlay_key) {
+        if host.rex_stream_ready_for(&overlay_key) || host.rex_host_disabled(&overlay_key.0) {
             return None;
         }
         let pane_error = host.rex_cache().with(|c| {

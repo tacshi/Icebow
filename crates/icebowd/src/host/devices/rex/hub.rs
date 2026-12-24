@@ -73,6 +73,11 @@ pub(super) trait RexStreamBackend: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<OpenedStream>>;
     fn read_vt_fallback(&self, key: BlockKey) -> BoxFuture<'static, Result<(BlockKey, Vec<u8>)>>;
     fn resize(&self, key: &BlockKey, cols: u16, rows: u16) -> Result<()>;
+    /// Returns `true` when the Rex host has been intentionally disconnected/paused or removed
+    /// so the stream hub parks cleanly instead of retrying and emitting connection errors.
+    fn is_host_paused(&self, _host: &str) -> bool {
+        false
+    }
 }
 
 /// Drop guard that unsubscribes a watcher synchronously when its connection or watch ends.
@@ -444,6 +449,24 @@ impl RexStreamHub {
         }
     }
 
+    /// Wakes any upstream stream loops belonging to `host_id` (or `host_label`) and clears their
+    /// cached error so an intentional disconnect parks cleanly without emitting errors and a
+    /// subsequent reconnect resumes immediately.
+    pub(crate) fn wake_host(&self, host_id: &str, host_label: Option<&str>) {
+        let matches = |candidate: &str| {
+            candidate.eq_ignore_ascii_case(host_id)
+                || host_label.is_some_and(|lbl| !lbl.is_empty() && candidate.eq_ignore_ascii_case(lbl))
+        };
+        let mut blocks = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, entry) in blocks.iter_mut() {
+            let hit = matches(&key.0) || entry.resolved_key.as_ref().is_some_and(|rk| matches(&rk.0));
+            if hit && let Some(upstream) = entry.upstream.as_mut() {
+                upstream.last_error = None;
+                upstream.refresh_notify.notify_one();
+            }
+        }
+    }
+
     fn spawn_upstream(
         self: &Arc<Self>,
         entry_key: BlockKey,
@@ -457,6 +480,16 @@ impl RexStreamHub {
             let mut resume_state: Option<(BlockKey, RexDataTarget, [u8; 16], u64)> = None;
 
             loop {
+                if hub.backend.is_host_paused(&open_key.0) {
+                    if !hub.on_stream_paused(&entry_key, generation) {
+                        return;
+                    }
+                    resume_state = None;
+                    backoff = INITIAL_BACKOFF;
+                    refresh_notify.notified().await;
+                    continue;
+                }
+
                 let opened = if let Some((r_key, target, token, offset)) = resume_state.take() {
                     match hub.backend.resume_stream(r_key, target, token, offset).await {
                         Ok(stream) => Ok((stream, false)),
@@ -519,6 +552,15 @@ impl RexStreamHub {
                         }
                     }
                     Err(stream_err) => {
+                        if hub.backend.is_host_paused(&open_key.0) {
+                            if !hub.on_stream_paused(&entry_key, generation) {
+                                return;
+                            }
+                            resume_state = None;
+                            backoff = INITIAL_BACKOFF;
+                            refresh_notify.notified().await;
+                            continue;
+                        }
                         if !hub.on_stream_closed(&entry_key, generation) {
                             return;
                         }
@@ -529,6 +571,15 @@ impl RexStreamHub {
                                 }
                             }
                             Err(_) => {
+                                if hub.backend.is_host_paused(&open_key.0) {
+                                    if !hub.on_stream_paused(&entry_key, generation) {
+                                        return;
+                                    }
+                                    resume_state = None;
+                                    backoff = INITIAL_BACKOFF;
+                                    refresh_notify.notified().await;
+                                    continue;
+                                }
                                 let msg = format!("{stream_err:#}");
                                 if !hub.on_stream_error(&entry_key, generation, msg) {
                                     return;
@@ -631,6 +682,22 @@ impl RexStreamHub {
         let Some(upstream) = entry.upstream.as_mut().filter(|u| u.generation == generation) else {
             return false;
         };
+        if upstream.healthy {
+            upstream.healthy = false;
+            broadcast_event(entry, HubEvent::Healthy(false));
+        }
+        keep_upstream_if_live_watchers(entry)
+    }
+
+    fn on_stream_paused(&self, key: &BlockKey, generation: u64) -> bool {
+        let mut blocks = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = blocks.get_mut(key) else {
+            return false;
+        };
+        let Some(upstream) = entry.upstream.as_mut().filter(|u| u.generation == generation) else {
+            return false;
+        };
+        upstream.last_error = None;
         if upstream.healthy {
             upstream.healthy = false;
             broadcast_event(entry, HubEvent::Healthy(false));
@@ -1218,5 +1285,82 @@ mod tests {
 
         assert!(!hub.is_already_sized(&key, Some(wid), (120, 40)));
         assert!(hub.is_already_sized(&key, Some(wid), (90, 28)));
+    }
+
+    #[tokio::test]
+    async fn paused_host_parks_without_emitting_error_and_resumes_on_wake() {
+        use std::sync::atomic::AtomicBool;
+
+        struct PausableBackend {
+            inner: MockBackend,
+            paused: AtomicBool,
+        }
+
+        impl RexStreamBackend for PausableBackend {
+            fn open_stream(&self, key: BlockKey) -> BoxFuture<'static, Result<OpenedStream>> {
+                if self.paused.load(Ordering::SeqCst) {
+                    return Box::pin(async { Err(anyhow::anyhow!("Rex host is not connected: not connected yet")) });
+                }
+                self.inner.open_stream(key)
+            }
+
+            fn resume_stream(
+                &self,
+                key: BlockKey,
+                target: RexDataTarget,
+                reconnect_token: [u8; 16],
+                bytes_received: u64,
+            ) -> BoxFuture<'static, Result<OpenedStream>> {
+                if self.paused.load(Ordering::SeqCst) {
+                    return Box::pin(async { Err(anyhow::anyhow!("Rex host is not connected: not connected yet")) });
+                }
+                self.inner.resume_stream(key, target, reconnect_token, bytes_received)
+            }
+
+            fn read_vt_fallback(&self, _key: BlockKey) -> BoxFuture<'static, Result<(BlockKey, Vec<u8>)>> {
+                Box::pin(async { Err(anyhow::anyhow!("Rex host is not connected: not connected yet")) })
+            }
+
+            fn resize(&self, key: &BlockKey, cols: u16, rows: u16) -> Result<()> {
+                self.inner.resize(key, cols, rows)
+            }
+
+            fn is_host_paused(&self, _host: &str) -> bool {
+                self.paused.load(Ordering::SeqCst)
+            }
+        }
+
+        let backend = Arc::new(PausableBackend { inner: MockBackend::default(), paused: AtomicBool::new(false) });
+        let hub = RexStreamHub::new(backend.clone());
+        let key: BlockKey = ("bwg".into(), "session:1".into(), "block:1".into());
+
+        // Start a live stream while enabled.
+        let mut watcher = hub.subscribe(key.clone(), true, Some((120, 40)), false);
+        assert_eq!(next_output(&mut watcher).await, (b"GHOSTSNP-snap-0".to_vec(), true, Some(100)));
+
+        // User clicks Disconnect: host becomes paused and `wake_host` interrupts the active stream.
+        backend.paused.store(true, Ordering::SeqCst);
+        hub.wake_host("bwg", Some("BWG"));
+
+        // Drain any Healthy(false) transition and verify NO HubEvent::Error is emitted while paused.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(120);
+        loop {
+            match tokio::time::timeout_at(deadline, watcher.recv()).await {
+                Ok(Some(HubEvent::Healthy(_))) => continue,
+                Ok(Some(HubEvent::Error { error, .. })) => {
+                    panic!("paused host must not emit HubEvent::Error, got: {error}");
+                }
+                Ok(Some(HubEvent::Output { .. })) => continue,
+                Ok(None) => panic!("watcher closed unexpectedly"),
+                Err(_) => break,
+            }
+        }
+        assert_eq!(backend.inner.open_count.load(Ordering::SeqCst), 1, "paused host must not retry open_stream");
+
+        // User clicks Connect: unpause and wake host -> fresh snapshot streams immediately.
+        backend.paused.store(false, Ordering::SeqCst);
+        hub.wake_host("bwg", Some("BWG"));
+        assert_eq!(next_output(&mut watcher).await, (b"GHOSTSNP-snap-1".to_vec(), true, Some(101)));
+        assert_eq!(backend.inner.open_count.load(Ordering::SeqCst), 2);
     }
 }
