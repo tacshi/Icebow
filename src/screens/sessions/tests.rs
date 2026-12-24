@@ -938,7 +938,7 @@ fn quota_strip_aggregates_and_dedups_across_connected_computers() -> Result<(), 
 }
 
 #[test]
-fn the_toolbar_opens_the_screen_work_is_on_and_the_sidebar_lists_them_all() -> Result<(), String> {
+fn the_sidebar_lists_remote_screens_without_a_toolbar_button_or_current_label() -> Result<(), String> {
     use icebow_client::{Link, Update};
     use icebow_proto::{SessionId, SessionSummary};
     use nsh_core::{
@@ -1010,10 +1010,15 @@ fn the_toolbar_opens_the_screen_work_is_on_and_the_sidebar_lists_them_all() -> R
         app.wait_for("id:list-screens")?;
         app.press("id:to-pc")?;
         app.settle();
-        assert_eq!(app.screen().count("id:look-at-screen")?, 0, "a session on this computer has no screen to open");
+        assert_eq!(app.screen().count("id:look-at-screen")?, 0, "no screen button in the session toolbar");
 
         app.press("id:to-mac")?;
-        app.wait_for("label:View RockyMac\u{2019}s screen")?;
+        app.settle();
+        assert_eq!(
+            app.screen().count("id:look-at-screen")?,
+            0,
+            "remote sessions do not add a duplicate screen button in the session toolbar"
+        );
 
         app.press("id:studio-asks")?;
         app.wait_for("label:View Studio\u{2019}s screen: its system is asking")?;
@@ -1021,6 +1026,11 @@ fn the_toolbar_opens_the_screen_work_is_on_and_the_sidebar_lists_them_all() -> R
         app.press("id:list-screens")?;
         app.wait_for(asking_row)?;
         app.wait_for("label:RockyMac")?;
+        assert_eq!(
+            app.screen().count("Current")?,
+            0,
+            "the remote screen list must not label a remote computer as Current"
+        );
     }
     Ok(())
 }

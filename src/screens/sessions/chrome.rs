@@ -250,14 +250,6 @@ pub(super) fn beside(desk: Desk) -> bool {
         && (desk.has_sessions() || showing(desk.current()) == Showing::Nothing || any_rex_shown(desk))
 }
 
-/// The computer the open Rex pane or session runs on; none on the start page.
-pub(super) fn working_host(desk: Desk, rex_open: rex::Open) -> Option<Host> {
-    match rex_open.active() {
-        Some(active) => Some(active.host()),
-        None => Some(desk.current()).filter(|host| host.open_session().is_some()),
-    }
-}
-
 pub(super) fn any_rex_shown(desk: Desk) -> bool {
     desk.hosts().into_iter().any(|h| h.rex_shown())
 }
