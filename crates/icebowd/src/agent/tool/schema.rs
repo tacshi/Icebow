@@ -144,11 +144,11 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": CLAIM,
-            "description": "Claims an exclusive local resource (screen, simulator, shared build folder, branch push) \
-                            right before use. Waits if held, or returns holder after `seconds`. Auto-releases on turn \
-                            end; call release_claim immediately after short steps (never hold screen/simulator claims \
-                            while building or preparing). Replies with this computer's live load (free RAM, CPU, \
-                            queued Rust compiles).",
+            "description": "Claims an exclusive local resource (screen, simulator, branch push) right before use. \
+                            Not for Cargo builds: Cargo locks its target folder itself. Waits if held, or returns \
+                            holder after `seconds`. Auto-releases on turn end; call release_claim immediately after \
+                            short steps (never hold screen/simulator claims while building or preparing). Replies with \
+                            this computer's live load (free RAM, CPU, queued Rust compiles).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

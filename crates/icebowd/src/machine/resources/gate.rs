@@ -1,8 +1,8 @@
 //! The queue of rustc-gate on this computer: which Rust workspace-crate compiles run, and which wait
 //! for their turn.
 //!
-//! rustc-gate is a Cargo `rustc-workspace-wrapper` that lets a set number of workspace-crate compiles
-//! (usually one) run at a time across every session and worktree, as each can take gigabytes of RAM.
+//! rustc-gate is a Cargo `rustc-workspace-wrapper` that lets as many workspace-crate compiles run at
+//! a time as the computer's free RAM holds, across every session and worktree: each can take gigabytes.
 //! While one of its processes lives it keeps `active/<pid>.lock` locked, and says how it stands in
 //! `active/<pid>.status`: `waiting` or `compiling`, since when in Unix seconds, the crate, and the
 //! folder Cargo ran it in, separated by tabs. A status whose lock nobody holds was left by a process
