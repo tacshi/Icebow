@@ -12,8 +12,8 @@ use std::{
 };
 
 use icebow_proto::{
-    Base, BranchLeft, Branching, Call, CheckItem, ForgeCapabilities, GitHubComment, GitHubDetail, GitHubKind,
-    GitHubLink, IssueDetail, IssueSummary, MergeMethod, Mergeability, ProjectId, PullDetail, PullSummary,
+    Base, BranchLeft, Branching, Call, CheckItem, Chosen, ForgeCapabilities, GitHubComment, GitHubDetail, GitHubKind,
+    GitHubLink, IssueDetail, IssueSummary, MergeMethod, Mergeability, OptionKind, ProjectId, PullDetail, PullSummary,
     ReviewDecision, ReviewThread, Saying, SessionId,
 };
 use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange, theme};
@@ -219,8 +219,6 @@ fn start_session(
     prompt: String,
 ) {
     let (agent, preferred) = untracked(|| (host.next_agent(), host.preferred()));
-    mode.after_session_open(host);
-    mode.desk().show(&host);
     let saying = Saying {
         text: prompt,
         projects: vec![project],
@@ -230,6 +228,12 @@ fn start_session(
         links: vec![link],
         ..Saying::default()
     };
+    send_session(host, mode, saying);
+}
+
+fn send_session(host: Host, mode: DetailMode, saying: Saying) {
+    mode.after_session_open(host);
+    mode.desk().show(&host);
     let _ = host.ask(Call::Send(saying));
 }
 
@@ -1383,6 +1387,112 @@ fn next_pr_tab(current: &'static str, dir: isize) -> Option<&'static str> {
     (0..TABS.len() as isize).contains(&next).then(|| TABS[next as usize])
 }
 
+fn review_picker(host: Host, reviewing: Signal<bool>, start: impl Fn(String, Vec<Chosen>) + Copy + 'static) -> View {
+    let provider = signal(String::new());
+    let model = signal(String::new());
+    let agents = computed(move || host.agents());
+    let active = computed(move || {
+        let id = provider.get();
+        agents.with(|all| match all.as_slice() {
+            [only] => Some(only.id.clone()),
+            _ => all.iter().find(|a| a.id == id).map(|a| a.id.clone()),
+        })
+    });
+    let option = computed(move || {
+        let id = active.get()?;
+        agents.with(|all| {
+            let agent = all.iter().find(|a| a.id == id)?;
+            agent.options.iter().find(|o| o.kind() == Some(OptionKind::Model) && !o.choices.is_empty()).cloned()
+        })
+    });
+    let no_models = move || option.with(Option::is_none);
+    let providers = pick(
+        PickStyle::Compact,
+        || tr("sessions.asks.errand.provider"),
+        move || {
+            agents
+                .get()
+                .into_iter()
+                .map(|a| Pick { key: a.id.into(), name: a.name.into(), about: SharedString::default() })
+                .collect()
+        },
+        move || active.get().map_or_else(|| tr("sessions.asks.errand.provider"), SharedString::from),
+        move || agents.with(|all| all.len() < 2),
+        move |key| {
+            model.set(String::new());
+            provider.set(key.to_string());
+        },
+    );
+    let choices = pick(
+        PickStyle::Compact,
+        || tr("sessions.asks.errand.model"),
+        move || {
+            option
+                .get()
+                .into_iter()
+                .flat_map(|o| o.choices)
+                .map(|c| Pick { key: c.value.into(), name: c.name.into(), about: c.about.into() })
+                .collect()
+        },
+        move || {
+            if active.get().is_some() && no_models() {
+                tr("common.default")
+            } else if model.get().is_empty() {
+                tr("sessions.asks.errand.model")
+            } else {
+                model.get().into()
+            }
+        },
+        no_models,
+        move |key| model.set(key.to_string()),
+    );
+    let selection = move || {
+        let id = active.get()?;
+        let chosen = option.with(|opt| {
+            let Some(opt) = opt else { return Some(Vec::new()) };
+            let value = model.get();
+            (!value.is_empty() && opt.choices.iter().any(|c| c.value == value))
+                .then(|| vec![Chosen { id: opt.id.clone(), value }])
+        })?;
+        Some((id, chosen))
+    };
+    let confirm = move || {
+        let Some((id, chosen)) = untracked(selection) else { return false };
+        reviewing.set(false);
+        start(id, chosen);
+        true
+    };
+    let cancel = move || {
+        reviewing.set(false);
+        true
+    };
+    on_key_with("escape", KeyOptions { when: When::NotEditing, ..KeyOptions::default() }, move |_| {
+        cancel();
+    });
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(providers)
+        .child(choices)
+        .child(
+            button(Variant::Primary, Size::Sm, Tr("app.github_detail.review_pr"))
+                .disabled(move || selection().is_none())
+                .on_press(move || {
+                    confirm();
+                })
+                .nav_focus_ring_in_scope_when(3, 30, false, move || selection().is_some(), confirm),
+        )
+        .child(
+            button(Variant::Default, Size::Sm, Tr("common.cancel"))
+                .on_press(move || {
+                    cancel();
+                })
+                .nav_focus_in_scope(3, 40, false, cancel),
+        )
+}
+
 /// What the foot of a pull request not merged offers: whether it merges without conflicts while
 /// it is open, the sessions to start on it, and merging it in place without shifting the footer's
 /// height or nesting another card.
@@ -1568,11 +1678,34 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
     let has_conflicts = is_open && s.mergeable == Mergeability::Conflicting;
     let review_variant = if show_merge || has_conflicts { Variant::Default } else { Variant::Primary };
 
+    let reviewing = signal(false);
+    let review_confirm = when(
+        move || reviewing.get(),
+        move || {
+            review_picker(host, reviewing, move |agent, chosen| {
+                send_session(
+                    host,
+                    mode,
+                    Saying {
+                        text: review_prompt.get(),
+                        projects: vec![proj_rev.get()],
+                        chosen,
+                        agent: Some(agent),
+                        branching: Some(b_rev.get()),
+                        links: vec![link_for_review.get()],
+                        ..Saying::default()
+                    },
+                );
+            })
+        },
+    );
     let resting = when(
-        move || !merging.get(),
+        move || !merging.get() && !reviewing.get(),
         move || {
             let do_review = move || {
-                start_session(host, mode, proj_rev.get(), link_for_review.get(), b_rev.get(), review_prompt.get());
+                host.look_settings();
+                toggled.set(true);
+                reviewing.set(true);
                 true
             };
             let do_carry = move || {
@@ -1674,7 +1807,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
         },
     );
 
-    view().child(resting).child(merge_confirm)
+    view().child(resting).child(merge_confirm).child(review_confirm)
 }
 
 /// Whether an open pull request merges into its base without conflicts, as GitHub's merge box
@@ -1792,6 +1925,88 @@ mod tests {
     use nsh_core::color::rgb;
 
     use super::*;
+
+    #[test]
+    fn review_picker_requires_a_matching_model_and_only_starts_on_confirmation() {
+        use icebow_client::Update;
+        use icebow_proto::{AgentOffer, AgentOption, HostSettings, OptionChoice};
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ReviewHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-review-picker-{}", std::process::id()));
+            let desk = crate::desk::Desk::test_with_homes(&[home]);
+            let host = desk.hosts()[0];
+            let agent = |name: &str| AgentOffer {
+                id: name.to_lowercase(),
+                name: name.into(),
+                found: true,
+                options: vec![AgentOption {
+                    id: format!("{name}-model"),
+                    category: "model".into(),
+                    choices: vec![OptionChoice {
+                        value: "shared".into(),
+                        name: "Shared model".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            host.hear_for_test(Update::Settings(Box::new(HostSettings {
+                agents: vec![agent("First"), agent("Second")],
+                ..Default::default()
+            })));
+            let reviewing = signal(false);
+            let result = signal(SharedString::default());
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .justify_end()
+                    .child(label(move || result.get(), Type::Body))
+                    .child(button(Variant::Default, Size::Sm, "Open").on_press(move || reviewing.set(true)))
+                    .child(when(
+                        move || reviewing.get(),
+                        move || {
+                            review_picker(host, reviewing, move |id, chosen| {
+                                result.set(format!("{} {} {}", id, chosen[0].id, chosen[0].value).into());
+                            })
+                        },
+                    ))
+            })
+        }
+        let mut config = EngineConfig::new(Root::of::<ReviewHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(720.0), Points(640.0));
+        let mut app = Headless::start(config).unwrap();
+        let press = |app: &mut Headless, selector: &str| {
+            app.wait_for(selector).unwrap();
+            app.press(selector).unwrap();
+        };
+        for cancel in [true, false] {
+            press(&mut app, "text:Open");
+            press(&mut app, "text:Provider");
+            press(&mut app, "label:Provider: First");
+            press(&mut app, "text:Model");
+            press(&mut app, "label:Model: Shared model");
+            if cancel {
+                press(&mut app, "text:Cancel");
+                app.wait_for_gone("text:Cancel", Duration::from_secs(2)).unwrap();
+                assert_eq!(app.screen().count("text:first First-model shared").unwrap(), 0);
+            }
+        }
+        app.wait_for_gone("label:Provider: Second", Duration::from_secs(2)).unwrap();
+        press(&mut app, "label:Provider: First");
+        press(&mut app, "label:Provider: Second");
+        app.wait_for("text:Model").unwrap();
+        assert!(app.press("text:Review PR").is_err());
+        press(&mut app, "text:Model");
+        press(&mut app, "label:Model: Shared model");
+        press(&mut app, "text:Review PR");
+        app.wait_for("text:second Second-model shared").unwrap();
+    }
 
     fn thread(path: &str, line: Option<u32>, resolved: bool) -> ReviewThread {
         ReviewThread {
