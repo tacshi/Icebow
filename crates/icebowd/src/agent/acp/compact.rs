@@ -280,7 +280,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let session = self.session.as_mut().context("an agent session was just opened")?;
         let is_v2 = session.wire.dialect().is_v2();
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
-        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
+        let asked = session.wire.say(&session.id, said.blocks(session.wire.dialect().images, &said.text)).await?;
         self.stopping = None;
         self.start.words.clear();
         self.doing = Doing::Compacting {
@@ -323,7 +323,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }),
         );
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
-        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
+        let asked = session.wire.say(&session.id, said.blocks(session.wire.dialect().images, &said.text)).await?;
         self.stopping = None;
         self.start.words.clear();
         self.doing = Doing::Compacting {

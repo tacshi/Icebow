@@ -18,8 +18,8 @@ use crate::{
     i18n::{Tr, said, tr, tr_args, tr_args_string},
     ui::{
         Allowance, FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, allowances,
-        button, file_size, forge_tile, group_of, habits, kept_words, label, note, row_button, scope_pick, setting,
-        spaced, toggle, workings,
+        button, file_size, forge_tile, group_of, habits, label, note, row_button, scope_pick, setting, spaced, toggle,
+        workings,
     },
 };
 
@@ -107,7 +107,6 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
     let pieces = move || sync::synced_instructions(desk);
     let kind =
         move |changeable: bool| move || pieces().into_iter().filter(|piece| piece.changeable == changeable).collect();
-    let own = move || SharedString::from(sync::synced_own_words(desk));
     let keep = move |id: &str, words: String| sync::set_synced_instruction_words(desk, id, words);
     let switch = move |id: &str, off: bool| sync::set_synced_instruction_off(desk, id, off);
     let delete = move |id: &str| sync::set_synced_instruction_deleted(desk, id, true);
@@ -143,13 +142,7 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
         tr_args("settings.instructions.file_single", &[("file", &file)])
     };
     let all = move || {
-        let own_words = kept_words(
-            tr("app.settings_workspace.your_own_words"),
-            own,
-            SharedString::default,
-            Tr("settings.instructions.own_words_placeholder"),
-            move |words| sync::set_synced_own_words(desk, words),
-        );
+        let own_words = super::instruction_scope::editor(desk);
         view()
             .child(group_of(Tr("settings.instructions.what_told"), habits(kind(true), keep, switch, delete, restore)))
             .child(group_of(

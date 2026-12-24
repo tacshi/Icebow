@@ -239,6 +239,92 @@ fn a_session_hands_over_files_and_a_device_saves_them() {
 }
 
 #[test]
+fn scoped_words_apply_once_to_mid_turn_steering() {
+    let home = home("scoped-steering");
+    let mut cmd = scripted_agent();
+    cmd.push("--v2".into());
+    let _host = common::host_with(&home, cmd);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let mut config = icebow_proto::SharedConfig::default();
+    config
+        .scoped_words
+        .entry(AGENT_CUSTOM.into())
+        .or_default()
+        .models
+        .insert("default".into(), icebow_proto::SyncedText { updated_ms: 1, text: "Use rg.".into() });
+    assert!(own.does(Call::SyncConfig { config }));
+    settings_where(&updates, |s| {
+        s.shared_config.as_ref().is_some_and(|cfg| cfg.scoped_words.contains_key(AGENT_CUSTOM))
+    });
+    assert!(own.send("Work steadily", &[], None, None));
+    let session = until(&updates, |update| match update {
+        Update::Saying { session, text } if text.contains("Waiting") => Some(session.clone()),
+        _ => None,
+    });
+    assert!(own.send("Adjust the plan now", &[], Some(&session), None));
+    let heard = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("Heard while working") => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(heard.matches("Use rg.").count(), 1, "{heard}");
+    assert!(heard.ends_with("Adjust the plan now"), "{heard}");
+}
+
+#[test]
+fn scoped_words_reach_only_the_selected_provider_and_model() {
+    let home = home("scoped-words");
+    let _host = common::host_with_agent(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let mut config = icebow_proto::SharedConfig::default();
+    let words = |text: &str| icebow_proto::SyncedText { updated_ms: 123, text: text.to_owned() };
+    config.own_words = words("Global rule.");
+    let custom = config.scoped_words.entry(AGENT_CUSTOM.into()).or_default();
+    custom.all_models = words("Provider rule.");
+    custom.models.insert("default".into(), words("Use rg."));
+    custom.models.insert("unused".into(), words("Wrong model."));
+    custom.models.insert("invalid".into(), words(&"x".repeat(icebow_proto::MAX_INSTRUCTION_CHARS + 1)));
+    config.scoped_words.entry("other".into()).or_default().all_models = words("Wrong provider.");
+    assert!(own.does(Call::SyncConfig { config }));
+    let snapshot = settings_where(&updates, |s| s.own_words == "Global rule.");
+    let mut config = snapshot.shared_config.unwrap();
+    assert!(!config.scoped_words[AGENT_CUSTOM].models.contains_key("invalid"));
+    assert!(own.send("Say what were you told", &[], None, None));
+    let told = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.starts_with("Told: ") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(told.contains("Global rule.\n\nProvider rule.") && !told.contains("Wrong provider."), "{told}");
+    let session = sessions_when(&updates, ended).remove(0).id;
+    assert!(own.send("echo prompt", &[], Some(&session), None));
+    let prompt = until(&updates, |update| match update {
+        Update::Message { text, .. } if text.contains("echo prompt") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(prompt.contains("Use rg.") && !prompt.contains("Wrong model."), "{prompt}");
+    sessions_when(&updates, ended);
+    for (updated_ms, text) in [(124, "Use grep."), (125, "")] {
+        let scope = config.scoped_words.get_mut(AGENT_CUSTOM).unwrap();
+        scope.models.insert("default".into(), icebow_proto::SyncedText { updated_ms, text: text.into() });
+        assert!(own.does(Call::SyncConfig { config: config.clone() }));
+        settings_where(&updates, |s| {
+            s.shared_config
+                .as_ref()
+                .is_some_and(|cfg| cfg.scoped_words[AGENT_CUSTOM].models["default"].updated_ms == updated_ms)
+        });
+        assert!(own.send("echo prompt", &[], Some(&session), None));
+        let prompt = until(&updates, |update| match update {
+            Update::Message { text, .. } if text.contains("echo prompt") => Some(text.clone()),
+            _ => None,
+        });
+        assert!(!prompt.contains("Use rg."), "{prompt}");
+        assert_eq!(prompt.contains("Use grep."), !text.is_empty(), "{prompt}");
+        sessions_when(&updates, ended);
+    }
+}
+
+#[test]
 fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them() {
     let home = home("words");
     let _host = common::host_with_agent(&home);

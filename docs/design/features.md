@@ -195,6 +195,12 @@ Rex tab rows in the sidebar and mobile list mirror the Rex client's stacked app-
 | Cutout ring border tint on row selection | Follows row surface color via `transition_colors` (`INSTANT`, ease-out) | Instant |
 | Pane header tool glyph ↔ drag handle (`Icon::Move`) | Shared `pane_lead_icon` opacity cross-fade (`INSTANT`, ease-out) on hover / drag | Instant swap |
 
+# Settings → Instructions
+
+In `Your own words`, choosing a provider reveals its model picker. Changing providers resets the model to `All models`. Both pickers stay fixed until the user saves or cancels a draft. The preview combines global, provider and model text in that order, including the draft. Each scope syncs independently and remains editable by ID if a paired computer stops advertising it.
+
+Provider instructions join the system prompt at session creation. Icebow reads the active model’s current instructions when sending each request, including steering and queued follow-ups. Edits and deletions apply to the next request in running sessions.
+
 # Settings → Connectors
 
 `Settings → Connectors` (`src/screens/settings/connectors/mod.rs`) presents one account list that syncs across all paired computers—no per-computer switcher, no token jargon, no permanently exposed forms. Non-secret connection metadata and deletion tombstones sync via `SharedConfig` LWW rules while credentials stay strictly inside each host's OS Keychain (`SecretVault`) and relay in memory over encrypted `icebow/2` when paired hosts are both online.

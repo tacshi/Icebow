@@ -3,6 +3,7 @@ mod archived;
 mod connectors;
 mod general;
 mod guide;
+mod instruction_scope;
 mod network;
 mod own_relay;
 mod paired;

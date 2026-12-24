@@ -1295,6 +1295,7 @@ impl Sessions {
             browser: browser.clone(),
             desktop,
             told,
+            instructions: self.setup.scoped_words(session),
             before,
             guardian: self.setup.guardian(),
             read_only,
@@ -1353,6 +1354,11 @@ impl Sessions {
                 None => true,
             };
             if ready {
+                let words = start.instructions.read().all_models.text;
+                if !words.trim().is_empty() {
+                    start.told.push_str("\n\n");
+                    start.told.push_str(words.trim());
+                }
                 host.plugin_before_agent_spawn(&session, &agent_name, &mut start).await;
                 host.attend(&session, id, command, start, asked).await;
             }
