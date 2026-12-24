@@ -65,6 +65,13 @@ struct Ways {
     palette: palette::Open,
 }
 
+pub(super) fn pictures_host_of(desk: Desk, preferred: Host) -> Option<Host> {
+    if preferred.pictures().is_some() {
+        return Some(preferred);
+    }
+    desk.hosts().into_iter().find(|host| host.pictures().is_some())
+}
+
 impl Ways {
     /// Whether something lies over the pane: Glance, or what lies over the list too.
     fn covered(&self) -> bool {
@@ -87,7 +94,7 @@ impl Ways {
             || self.palette.with(Option::is_some);
         self.open.with(Option::is_some)
             || over
-            || host.pictures().is_some()
+            || pictures_host_of(self.desk, host).is_some()
             || looking::active_host(self.desk).is_some()
     }
 
@@ -104,7 +111,7 @@ impl Ways {
             || self.quota.get()
             || self.palette.with(Option::is_some)
             || host.background().is_some()
-            || host.pictures().is_some()
+            || pictures_host_of(self.desk, host).is_some()
             || looking::active_host(self.desk).is_some()
     }
 
@@ -119,7 +126,7 @@ impl Ways {
             self.desk.glancing(),
             host.background().is_some(),
             host.tray().is_some(),
-            host.pictures().is_some(),
+            pictures_host_of(self.desk, host).is_some(),
             looking::active_host(self.desk).is_some(),
         ];
         flags.into_iter().enumerate().fold(0_u16, |mask, (bit, on)| mask | (u16::from(on) << bit))
@@ -151,8 +158,8 @@ impl Ways {
             return self.quota.set(false);
         }
         let host = self.desk.current();
-        if untracked(|| host.pictures().is_some()) {
-            return host.close_pictures();
+        if let Some(pictures_host) = untracked(|| pictures_host_of(self.desk, host)) {
+            return pictures_host.close_pictures();
         }
         if !covered {
             self.desk.stage().close();
@@ -671,10 +678,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let host = speaks_to.get();
         host.background().is_some().then_some(host)
     });
-    let pictures_host = computed(move || {
-        let host = speaks_to.get();
-        host.pictures().is_some().then_some(host)
-    });
+    let pictures_host = computed(move || pictures_host_of(desk, speaks_to.get()));
     let cycle_nav_mode = move || {
         let kb = desk.keybindings();
         let next = kb.nav().cycle_mode(untracked(|| right_stage.is_open()));
@@ -717,10 +721,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 untracked(|| background::background(host).into_element())
             })
         }))
+        .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(dynamic(move || {
             pictures_host.get().map(|host| untracked(|| looked_at(desk, host, field).into_element()))
         }))
-        .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(looking::screen(desk))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, ways.gh.settings()))

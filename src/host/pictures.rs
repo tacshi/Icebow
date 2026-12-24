@@ -20,6 +20,60 @@ pub(super) fn percent_decode(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
+/// Largest image auto-loaded into the preview layer / inline viewer without an explicit user tap.
+pub(crate) const MAX_AUTO_IMAGE_PREVIEW: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn is_image_name(name: &str) -> bool {
+    let Some(ext) = Path::new(name).extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("png")
+        || ext.eq_ignore_ascii_case("jpg")
+        || ext.eq_ignore_ascii_case("jpeg")
+        || ext.eq_ignore_ascii_case("gif")
+        || ext.eq_ignore_ascii_case("webp")
+        || (cfg!(any(target_os = "macos", target_os = "ios")) && ext.eq_ignore_ascii_case("heic"))
+}
+
+pub(crate) fn is_image_path(raw: &str) -> bool {
+    is_image_name(&linked_file_name(raw))
+}
+
+fn legacy_kept_image_url(loaded: &ShownFile, from: &str) -> Option<String> {
+    if !loaded.markdown || loaded.text.is_empty() {
+        return None;
+    }
+    let mut found = None;
+    let _ = icebow_proto::change_pictures(&loaded.text, |address| {
+        if found.is_none()
+            && let Some(kept) = HandedFile::from_words(address)
+        {
+            found = Some(icebow_client::address(from, &kept));
+        }
+        None
+    });
+    found
+}
+
+pub(crate) fn image_preview_url_with(
+    open: &OpenedFile,
+    attached_from: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let loaded = open.loaded.as_ref()?;
+    if !is_image_name(&loaded.name) {
+        return None;
+    }
+    if let Some(from) = open.from.as_deref()
+        && !loaded.download.is_empty()
+        && let Some(url) = icebow_client::file_url(from, &loaded.download)
+    {
+        return Some(url);
+    }
+    let attached = if open.from.is_some() { None } else { attached_from() };
+    let from = open.from.as_deref().or(attached.as_deref())?;
+    legacy_kept_image_url(loaded, from)
+}
+
 pub(super) fn linked_file_name(raw: &str) -> String {
     let without_frag = raw.split_once('#').map_or(raw, |(path, _)| path);
     let without_query = without_frag.split_once('?').map_or(without_frag, |(path, _)| path);
@@ -344,9 +398,30 @@ impl Host {
         });
     }
 
+    pub(crate) fn image_preview_url(&self, open: &OpenedFile) -> Option<String> {
+        image_preview_url_with(open, || self.attached_from(&open.session))
+    }
+
     /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
-    /// file), to display, open, or download in Icebow.
+    /// file), to display, open, or download in Icebow. Image files stay off `opened_file` while
+    /// loading so they can open directly in the preview layer without disturbing the Stage.
     pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
+        if is_image_path(path) {
+            // If an earlier non-image file read was still loading, drop its placeholder so it
+            // won't stay stuck on "Opening..." once superseded by this image request.
+            if self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.loaded.is_none())) {
+                self.opened_file.set(None);
+            }
+            self.pending_picture_file.replace(Some((session.clone(), path.to_owned())));
+            if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
+                self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
+            } else {
+                self.pending_picture_file.replace(None);
+                self.say(tr("common.host_did_not_hear"));
+            }
+            return;
+        }
+        self.pending_picture_file.replace(None);
         let name = SharedString::from(linked_file_name(path));
         self.opened_file.set(Some(OpenedFile {
             session: session.clone(),
@@ -354,7 +429,6 @@ impl Host {
             name,
             loaded: None,
             from: None,
-            seen: None,
         }));
         if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
             self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
@@ -362,33 +436,6 @@ impl Host {
             self.opened_file.set(None);
             self.say(tr("common.host_did_not_hear"));
         }
-    }
-
-    /// Shows picture `at` of `all` where files open: the copy kept when its step looked at it, so
-    /// nothing is asked of the host.
-    pub(crate) fn show_seen(&self, session: &SessionId, all: Vec<Viewed>, at: usize) {
-        let Some(picture) = all.get(at).cloned() else { return };
-        let path = picture.file.as_ref().map_or_else(|| picture.name.to_string(), ToString::to_string);
-        self.opened_file.set(Some(OpenedFile {
-            session: session.clone(),
-            path: picture.address.to_string(),
-            name: picture.name.clone(),
-            loaded: Some(ShownFile {
-                name: picture.name.to_string(),
-                path,
-                text: String::new(),
-                markdown: false,
-                language: String::new(),
-                cut: false,
-                lines: None,
-                can_open: false,
-                bytes: 0,
-                binary: true,
-                download: String::new(),
-            }),
-            from: None,
-            seen: Some(Gallery { all, at }),
-        }));
     }
 
     pub(crate) fn opened_file(&self) -> Option<OpenedFile> {

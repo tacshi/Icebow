@@ -67,7 +67,7 @@ pub(crate) struct Back {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Going {
-    /// A picture a step looked at, among those of its stretch, opened in the stage.
+    /// A picture a step looked at, among those of its stretch, opened in the preview layer.
     Picture {
         all: Vec<Viewed>,
         at: usize,
@@ -139,13 +139,11 @@ pub(crate) struct Picture {
     pub own: bool,
 }
 
-/// A picture a step looked at, as the stage shows it and turns to the others of its stretch.
+/// A picture a step looked at, shown in the preview layer alongside the others of its stretch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Viewed {
     pub name: SharedString,
     pub address: SharedString,
-    /// The file the step named, when it named one.
-    pub file: Option<SharedString>,
 }
 
 /// Loading or upload state of a picture sent with a user message.

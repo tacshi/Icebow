@@ -14,7 +14,6 @@ use nsh_core::prelude::*;
 use crate::{
     host::Host,
     prefs::Prefs,
-    timeline::Viewed,
     ui::{Icon, LineField},
 };
 
@@ -1315,7 +1314,13 @@ impl Stage {
     }
 
     /// Reads `path` (a linked file of `session` on `host`) and opens it in the Right Stage.
+    /// Image paths bypass the Stage and route straight to the preview layer once ready (falling
+    /// back to the Stage automatically only if oversized or not directly previewable).
     pub(crate) fn open_file_in_stage(&self, host: Host, session: &SessionId, path: &str) {
+        if crate::host::is_image_path(path) {
+            host.read_file(session, path);
+            return;
+        }
         batch(|| {
             if let Some(prev) = self.file_host.get_untracked()
                 && prev != host
@@ -1323,19 +1328,6 @@ impl Stage {
                 prev.close_file();
             }
             host.read_file(session, path);
-            self.sync_file_in_stage(host);
-        });
-    }
-
-    /// Opens picture `at` of `all`, as its step saw it, where files open.
-    pub(crate) fn open_picture_in_stage(&self, host: Host, session: &SessionId, all: Vec<Viewed>, at: usize) {
-        batch(|| {
-            if let Some(prev) = self.file_host.get_untracked()
-                && prev != host
-            {
-                prev.close_file();
-            }
-            host.show_seen(session, all, at);
             self.sync_file_in_stage(host);
         });
     }
@@ -1717,8 +1709,13 @@ impl Stage {
     }
 
     /// Reads `path`, a file in the listed session's folders, and shows it inside the Folder tab.
+    /// Image files open in the preview layer instead so the folder listing stays in place.
     pub(crate) fn open_folder_file(&self, path: &str) {
         let Some((host, session)) = self.folder.get_untracked() else { return };
+        if crate::host::is_image_path(path) {
+            host.read_file(&session, path);
+            return;
+        }
         if self.is_surface_open(&SurfaceId::file()) {
             self.close_surface(&SurfaceId::file());
         }

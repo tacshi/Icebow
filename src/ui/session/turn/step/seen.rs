@@ -130,6 +130,7 @@ fn card(
     path: impl Fn() -> SharedString + Copy + 'static,
     on_look: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
+    let name = move || sight().picture().map(|picture| picture.name).unwrap_or_default();
     let seen = move || matches!(sight(), Sight::Seen(..));
     let address = move || sight().picture().map(|picture| picture.address).unwrap_or_default();
     let title = move || -> SharedString {
@@ -162,7 +163,7 @@ fn card(
                 .rounded(|| tokens::corner(Corner::Medium))
                 .overflow_hidden()
                 .bg(|| theme().muted)
-                .accessibility_label(|| Some(tr("sessions.turn.step.open_in_stage")))
+                .accessibility_label(move || Some(tr_args("sessions.turn.look_at", &[("name", &name())])))
                 .on_press(move || on_look(untracked(address)))
                 .child(
                     image(move || ImageSrc::from(address())).w_full().h(px(CARD_HIGH)).object_fit(ResizeMode::Contain),

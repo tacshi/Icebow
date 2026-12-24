@@ -1581,3 +1581,132 @@ fn rex_add_pane_splices_split_atomically_and_reconciles_stale_snapshots() -> Res
     app.wait_for("text:rex-add-split-ok")?;
     Ok(())
 }
+
+#[test]
+fn image_file_reads_open_preview_layer_without_disturbing_stage_and_fallback_when_oversized() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    assert!(is_image_path("file:///Users/ada/one.png#L1"));
+    assert!(is_image_path(r"C:\Users\ada\AppData\shot%202.JPEG?v=1"));
+    assert!(!is_image_path("file:///Users/ada/walkthrough.md#L10"));
+    assert!(!is_image_path("/Users/ada/diagram.svg"));
+
+    #[component]
+    fn ImagePreviewRoutingHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-image-preview-routing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host_id = HostId("f".repeat(64));
+        icebow_link::pair_with(&home, &host_id, &["127.0.0.1:4433".into()], "RockyMac").unwrap();
+
+        let shown = signal(home.clone());
+        let shared = Shared::new(shown);
+        let host = Host::start_test_with_cache(Place::Elsewhere { home: home.clone(), code: None }, shared);
+        host.hear_for_test(Update::Link(Link::Connected));
+
+        let session = SessionId("w-img1".into());
+        let existing_doc = OpenedFile {
+            session: session.clone(),
+            path: "/repo/plan.md".into(),
+            name: "plan.md".into(),
+            loaded: Some(ShownFile {
+                name: "plan.md".into(),
+                path: "/repo/plan.md".into(),
+                text: "# Plan".into(),
+                markdown: true,
+                language: "markdown".into(),
+                cut: false,
+                lines: None,
+                can_open: true,
+                bytes: 6,
+                binary: false,
+                download: String::new(),
+            }),
+            from: None,
+        };
+        host.opened_file.set(Some(existing_doc.clone()));
+
+        // 1. A previewable image within MAX_AUTO_IMAGE_PREVIEW opens directly in `host.pictures()`
+        // without displacing the already-open Stage file.
+        host.pending_picture_file.replace(Some((session.clone(), "/repo/one.png#L1".into())));
+        host.read_file_in_flight.replace(1);
+        host.hear_for_test(Update::FileRead {
+            session: session.clone(),
+            file: Box::new(ShownFile {
+                name: "one.png".into(),
+                path: "/repo/one.png".into(),
+                text: String::new(),
+                markdown: false,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open: true,
+                bytes: 245_000,
+                binary: true,
+                download: "linked/0123456789abcdef0123456789abcdef/one.png".into(),
+            }),
+            from: Some("http://127.0.0.1:41234/get/0123456789abcdef/".into()),
+        });
+        assert_eq!(host.opened_file().as_ref(), Some(&existing_doc), "Stage file must stay untouched");
+        let shown_pics = host.pictures().expect("image file should open directly in preview layer");
+        assert_eq!(shown_pics.first, 0);
+        assert_eq!(shown_pics.said_in.as_ref(), Some(&session));
+        assert_eq!(
+            shown_pics.all,
+            vec![(
+                SharedString::from("one.png"),
+                SharedString::from(
+                    "http://127.0.0.1:41234/get/0123456789abcdef/linked/0123456789abcdef0123456789abcdef/one.png"
+                ),
+            )]
+        );
+        host.close_pictures();
+
+        // 2. A problem while an image read is pending clears only the pending image read, keeping
+        // the existing Stage file intact.
+        host.pending_picture_file.replace(Some((session.clone(), "/repo/missing.png".into())));
+        host.read_file_in_flight.replace(1);
+        host.hear_for_test(Update::Refused("File not found".into()));
+        assert!(host.pending_picture_file.with(|slot| slot.is_none()));
+        assert_eq!(host.opened_file().as_ref(), Some(&existing_doc));
+        assert!(host.pictures().is_none());
+
+        // 3. An oversized image (> MAX_AUTO_IMAGE_PREVIEW) falls back to `opened_file` (Stage) so
+        // the explicit opt-in preview/download card can handle it.
+        host.pending_picture_file.replace(Some((session.clone(), "/repo/huge.png".into())));
+        host.read_file_in_flight.replace(1);
+        host.hear_for_test(Update::FileRead {
+            session: session.clone(),
+            file: Box::new(ShownFile {
+                name: "huge.png".into(),
+                path: "/repo/huge.png".into(),
+                text: String::new(),
+                markdown: false,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open: true,
+                bytes: MAX_AUTO_IMAGE_PREVIEW + 1,
+                binary: true,
+                download: "linked/0123456789abcdef0123456789abcdef/huge.png".into(),
+            }),
+            from: Some("http://127.0.0.1:41234/get/0123456789abcdef/".into()),
+        });
+        assert!(host.pictures().is_none(), "oversized image must not auto-open in preview layer");
+        let fallback = host.opened_file().expect("oversized image should fall back to opened_file");
+        assert_eq!(fallback.name.as_ref(), "huge.png");
+
+        host.end();
+        let _ = std::fs::remove_dir_all(&home);
+        view().child(text("image-preview-routing-ok"))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<ImagePreviewRoutingHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:image-preview-routing-ok")?;
+    Ok(())
+}
