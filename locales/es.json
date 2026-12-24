@@ -3486,6 +3486,7 @@
       "additional": "Instrucciones adicionales para esta selección",
       "preview": "Ver instrucciones combinadas",
       "hide_preview": "Ocultar vista previa",
+      "shorten": "Reduce el texto a %{limit} caracteres o menos.",
       "own_words_placeholder": "Cualquier indicación para todos los agentes, como «Responde en español.»",
       "summary": "Se añade a las instrucciones de cada agente al iniciar una sesión (hasta %{words} palabras). Se sincroniza entre tus equipos vinculados.",
       "too_old": "Icebow en %{host} es demasiado antiguo para mostrar sus instrucciones. Actualízalo allí.",

@@ -109,7 +109,11 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
         piece.updated_ms = piece.updated_ms.min(max_ms);
     }
     config.own_words.updated_ms = config.own_words.updated_ms.min(max_ms);
-    for words in config.scoped_words.values_mut().flat_map(|models| models.values_mut()) {
+    for words in config
+        .scoped_words
+        .values_mut()
+        .flat_map(|scope| std::iter::once(&mut scope.all_models).chain(scope.models.values_mut()))
+    {
         words.updated_ms = words.updated_ms.min(max_ms);
     }
     for forge in config.forges.values_mut() {
@@ -390,18 +394,22 @@ impl Setup {
         self.taking_by(&self.choice())
     }
 
-    pub(super) fn scoped_words(&self, session: &SessionId) -> BTreeMap<String, String> {
+    pub(super) fn scoped_words(&self, session: &SessionId) -> agent::InstructionSource {
         let choice = self.choice_for(session);
         let id = match choice.as_str() {
             AGENT_AUTO if self.given.is_some() => AGENT_CUSTOM.to_owned(),
             AGENT_AUTO => self.steady_auto_id().unwrap_or_default(),
             _ => choice,
         };
-        let models: BTreeMap<String, SyncedText> = self
-            .setting(&format!("{SCOPED_WORDS}{id}"))
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        models.into_iter().filter(|(_, w)| !w.text.trim().is_empty()).map(|(key, w)| (key, w.text)).collect()
+        let shared = self.shared.clone();
+        let key = format!("{SCOPED_WORDS}{id}");
+        agent::InstructionSource(Arc::new(move || {
+            Settings::read(&shared, |s| s.get(&key))
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default()
+        }))
     }
 
     pub(super) fn taking_for(&self, session: &SessionId) -> Option<(String, Vec<String>)> {
@@ -655,6 +663,9 @@ impl Setup {
             .saturating_add(60_000);
         let mut sanitized = incoming.clone();
         clamp_timestamps(&mut sanitized, max_ms);
+        sanitized.instructions.retain(|_, piece| {
+            piece.yours.as_ref().is_none_or(|text| text.chars().count() <= icebow_proto::MAX_TEMPLATE_CHARS)
+        });
         let before = self.shared_config();
         let mut merged = before.clone();
         if !merged.merge(&sanitized) {
@@ -703,9 +714,6 @@ impl Setup {
 
                 for (provider, models) in &merged.scoped_words {
                     if before.scoped_words.get(provider) != Some(models) {
-                        for words in models.values() {
-                            told::own(&words.text)?;
-                        }
                         s.set(&format!("{SCOPED_WORDS}{provider}"), &serde_json::to_string(models)?)?;
                         wrote = true;
                     }

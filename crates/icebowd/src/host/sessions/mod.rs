@@ -1295,7 +1295,7 @@ impl Sessions {
             browser: browser.clone(),
             desktop,
             told,
-            model_words: self.setup.scoped_words(session),
+            instructions: self.setup.scoped_words(session),
             before,
             guardian: self.setup.guardian(),
             read_only,
@@ -1354,7 +1354,8 @@ impl Sessions {
                 None => true,
             };
             if ready {
-                if let Some(words) = start.model_words.remove("") {
+                let words = start.instructions.read().all_models.text;
+                if !words.trim().is_empty() {
                     start.told.push_str("\n\n");
                     start.told.push_str(words.trim());
                 }

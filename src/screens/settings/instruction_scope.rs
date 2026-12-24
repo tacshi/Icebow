@@ -7,7 +7,7 @@ use super::{agents::usual_agent, sync};
 use crate::{
     desk::Desk,
     i18n::{Tr, tr, tr_string},
-    ui::{Pick, PickStyle, kept_words, note, pick, row_button, setting},
+    ui::{Pick, PickStyle, draft_differs, kept_words, note, pick, row_button, setting},
 };
 
 fn choices(desk: Desk, provider: &str) -> Vec<Pick> {
@@ -37,11 +37,13 @@ fn choices(desk: Desk, provider: &str) -> Vec<Pick> {
             }
         }
     }
-    for (id, models) in desk.shared_config().scoped_words {
-        if provider.is_empty() && models.values().any(|w| !w.text.is_empty()) {
+    for (id, scope) in desk.shared_config().scoped_words {
+        if provider.is_empty()
+            && (!scope.all_models.text.is_empty() || scope.models.values().any(|w| !w.text.is_empty()))
+        {
             names.entry(id.clone()).or_insert(id);
         } else if provider == id {
-            for (model, words) in models {
+            for (model, words) in scope.models {
                 if !words.text.is_empty() {
                     names.entry(model.clone()).or_insert(model);
                 }
@@ -70,7 +72,7 @@ fn words(desk: Desk, provider: &str, model: &str) -> String {
     desk.shared_config()
         .scoped_words
         .get(provider)
-        .and_then(|models| models.get(model))
+        .and_then(|scope| scope.for_model(model))
         .map(|words| words.text.clone())
         .unwrap_or_default()
 }
@@ -81,7 +83,7 @@ pub(super) fn editor(desk: Desk) -> View {
     let draft = signal(None::<String>);
     let preview = signal(false);
     let saved = move || SharedString::from(words(desk, &provider.get(), &model.get()));
-    let dirty = move || draft.with(|d| d.as_ref().is_some_and(|text| text.trim() != saved().trim()));
+    let dirty = move || draft_differs(draft, saved);
     let providers = pick(
         PickStyle::Standard,
         || tr("settings.instructions.provider"),
@@ -129,12 +131,7 @@ pub(super) fn editor(desk: Desk) -> View {
                 sync::set_synced_own_words(desk, text);
             } else {
                 desk.update_shared_config(|config| {
-                    let entry = config
-                        .scoped_words
-                        .entry(id.to_string())
-                        .or_default()
-                        .entry(model.get().to_string())
-                        .or_default();
+                    let entry = config.scoped_words.entry(id.to_string()).or_default().for_model_mut(&model.get());
                     entry.updated_ms = sync::bump_ms(entry.updated_ms);
                     entry.text = text;
                 });

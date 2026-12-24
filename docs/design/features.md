@@ -196,7 +196,7 @@ Rex tab rows in the sidebar and mobile list mirror the Rex client's stacked app-
 
 In `Your own words`, choosing a provider reveals its model picker. Changing providers resets the model to `All models`. Both pickers stay fixed until the user saves or cancels a draft. The preview combines global, provider and model text in that order, including the draft. Each scope syncs independently and remains editable by ID if a paired computer stops advertising it.
 
-Provider instructions join the system prompt at session creation. Icebow adds model instructions to each new request after the agent reports its active model, so the selection can change between turns.
+Provider instructions join the system prompt at session creation. Icebow reads the active model’s current instructions when sending each request, including steering and queued follow-ups. Edits and deletions apply to the next request in running sessions.
 
 # Settings → Connectors
 

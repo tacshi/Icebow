@@ -322,7 +322,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -407,7 +407,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -566,7 +566,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -711,7 +711,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -937,7 +937,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -1097,7 +1097,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -1225,7 +1225,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -1360,7 +1360,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: true,
@@ -1452,7 +1452,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -1570,7 +1570,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: false,
             read_only: false,
@@ -1754,7 +1754,7 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
             browser: None,
             desktop: None,
             told: String::new(),
-            model_words: Default::default(),
+            instructions: Default::default(),
             before: None,
             guardian: true,
             read_only: false,
@@ -1885,13 +1885,17 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
 
 #[test]
 fn scoped_words_follow_the_active_model_without_altering_the_request() {
-    let words = std::collections::BTreeMap::from([("small".into(), "Use rg".into())]);
+    let source = crate::agent::InstructionSource(std::sync::Arc::new(|| {
+        let mut scope = icebow_proto::ProviderInstructions::default();
+        scope.for_model_mut("small").text = "Use rg".into();
+        scope
+    }));
     let mut option = AgentOption { id: "model".into(), current: "small".into(), ..Default::default() };
-    let mut request = "Find a file".to_owned();
-    prepend_model_words(std::slice::from_ref(&option), &words, &mut request);
+    let said = Said { turn: 1, of: None, text: "Find a file".into(), files: vec![], wakes: true };
+    let first = said.prompt(false, std::slice::from_ref(&option), &source);
+    let request = first[0]["text"].as_str().unwrap();
     assert!(request.contains("Use rg") && request.ends_with("Find a file"));
+    assert_eq!(said.prompt(false, std::slice::from_ref(&option), &source), first);
     option.current = "large".into();
-    let mut next = "Find another file".to_owned();
-    prepend_model_words(&[option], &words, &mut next);
-    assert_eq!(next, "Find another file");
+    assert_eq!(said.prompt(false, &[option], &source)[0]["text"], "Find a file");
 }

@@ -100,29 +100,31 @@ fn picture(file: &std::path::Path) -> Option<Value> {
 }
 
 impl Said {
-    fn prompt(&self, pictures: bool) -> Vec<Value> {
+    // Build from the original request on every send. A refused steer can be retried as a follow-up.
+    fn prompt(&self, pictures: bool, options: &[AgentOption], source: &super::InstructionSource) -> Vec<Value> {
+        let model = options.iter().find(|o| o.kind() == Some(icebow_proto::OptionKind::Model));
+        if let Some(model) = model
+            && let Some(words) = source.read().models.get(&model.current)
+            && !words.text.trim().is_empty()
+        {
+            let text = format!(
+                "Model instructions for this turn only:\n{}\n\nUser request:\n{}",
+                words.text.trim(),
+                self.text
+            );
+            return self.blocks(pictures, &text);
+        }
+        self.blocks(pictures, &self.text)
+    }
+
+    fn blocks(&self, pictures: bool, text: &str) -> Vec<Value> {
         let with = |file: &std::path::PathBuf| {
             let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let link = json!({ "type": "resource_link", "uri": crate::attached::address(file), "name": name });
             std::iter::once(link).chain(picture(file).filter(|_| pictures))
         };
-        let text =
-            (!self.text.is_empty() || self.files.is_empty()).then(|| json!({ "type": "text", "text": self.text }));
+        let text = (!text.is_empty() || self.files.is_empty()).then(|| json!({ "type": "text", "text": text }));
         text.into_iter().chain(self.files.iter().flat_map(with)).collect()
-    }
-}
-
-// ACP reports the active model only after session/new and can change it between turns.
-fn prepend_model_words(
-    options: &[AgentOption],
-    words: &std::collections::BTreeMap<String, String>,
-    request: &mut String,
-) {
-    if let Some(model) = options.iter().find(|o| o.kind() == Some(icebow_proto::OptionKind::Model))
-        && !model.current.is_empty()
-        && let Some(text) = words.get(&model.current)
-    {
-        request.insert_str(0, &format!("Model instructions for this turn only:\n{}\n\nUser request:\n", text.trim()));
     }
 }
 
@@ -887,8 +889,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(said.turn, Did::Woke(String::new()));
         }
         self.active_said = Some(said.clone());
-        prepend_model_words(&self.options, &self.start.model_words, &mut said.text);
-        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
+        let asked = session
+            .wire
+            .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))
+            .await?;
         self.answering = said.of;
         self.stopping = None;
         self.read_only_denied = None;
@@ -920,7 +924,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             let session = self.session.as_mut().context("a turn goes on in an open agent")?;
             let is_v2 = session.wire.dialect().is_v2();
-            let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
+            let asked = session
+                .wire
+                .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))
+                .await?;
             *wait = PromptWait::start(asked, is_v2);
             self.answering = said.of;
             return Ok(());
@@ -1503,7 +1510,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         let steering = json!({ "idleBehavior": "promptRequired" });
                         let params = json!({
                             "sessionId": session.id,
-                            "prompt": said.prompt(session.wire.dialect().images),
+                            "prompt": said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions),
                             "_meta": { "steering": steering }
                         });
                         let id = session.wire.request(STEER, params).await?;
@@ -1520,7 +1527,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         }
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let is_v2 = session.wire.dialect().is_v2();
-                        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
+                        let asked = session
+                            .wire
+                            .say(
+                                &session.id,
+                                said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions),
+                            )
+                            .await?;
                         *wait = PromptWait::steer(asked, is_v2);
                         Ok(())
                     }
@@ -1638,7 +1651,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.prepend_folder_notice(&mut said);
         let session = self.session.as_mut().context("a turn runs in an open agent")?;
         let is_v2 = session.wire.dialect().is_v2();
-        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
+        let asked = session
+            .wire
+            .say(&session.id, said.prompt(session.wire.dialect().images, &self.options, &self.start.instructions))
+            .await?;
         self.doing = Doing::Prompted { turn, wait: PromptWait::steer(asked, is_v2), speaking };
         Ok(())
     }

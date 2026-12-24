@@ -3486,6 +3486,7 @@
       "additional": "為目前選項新增指令",
       "preview": "預覽合併後的指令",
       "hide_preview": "隱藏預覽",
+      "shorten": "請縮短至 %{limit} 個字元以內。",
       "own_words_placeholder": "希望所有代理都了解的事項，例如「請使用繁體中文回覆。」",
       "summary": "在工作階段開始時附加至各代理的指令中，最多 %{words} 詞，並於已配對電腦間同步。",
       "too_old": "%{host} 上的 Icebow 版本過舊，無法查看其代理指令，請先更新。",

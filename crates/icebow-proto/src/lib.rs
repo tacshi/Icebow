@@ -108,8 +108,9 @@ pub use stage::{
     },
 };
 pub use sync::{
-    SharedConfig, SyncedAgentPrefs, SyncedBool, SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp,
-    SyncedPiece, SyncedPlugin, SyncedPluginSource, SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
+    MAX_INSTRUCTION_CHARS, MAX_TEMPLATE_CHARS, ProviderInstructions, SharedConfig, SyncedAgentPrefs, SyncedBool,
+    SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp, SyncedPiece, SyncedPlugin, SyncedPluginSource,
+    SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
 };
 pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};
 pub use wire::{

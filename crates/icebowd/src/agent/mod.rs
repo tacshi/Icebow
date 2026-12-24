@@ -192,6 +192,28 @@ impl std::fmt::Debug for WorkspaceConflictCheck {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct InstructionSource(pub Arc<dyn Fn() -> icebow_proto::ProviderInstructions + Send + Sync>);
+
+impl InstructionSource {
+    pub fn read(&self) -> icebow_proto::ProviderInstructions {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for InstructionSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InstructionSource(..)")
+    }
+}
+
+#[cfg(test)]
+impl Default for InstructionSource {
+    fn default() -> Self {
+        Self(Arc::new(Default::default))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Start {
     pub folders: Vec<PathBuf>,
@@ -209,7 +231,7 @@ pub(crate) struct Start {
     pub desktop: Option<Desktop>,
     /// What Icebow tells the agent after its own system prompt.
     pub told: String,
-    pub model_words: BTreeMap<String, String>,
+    pub instructions: InstructionSource,
     /// What came before in the session, for an agent that opens a session of its own afresh in it:
     /// told before what the person says first.
     pub before: Option<Before>,

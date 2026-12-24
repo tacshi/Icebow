@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::Instruction;
+use icebow_proto::{Instruction, MAX_INSTRUCTION_CHARS as OWN_WORDS, MAX_TEMPLATE_CHARS as PIECE_WORDS};
 use serde::{Deserialize, Serialize};
 
 /// The sessions a piece is told to.
@@ -126,9 +126,6 @@ const PIECES: [Piece; 9] = [
     ),
 ];
 
-/// How long the person's words in place of a piece may be, and their own words, in characters.
-const PIECE_WORDS: usize = 4_000;
-const OWN_WORDS: usize = 10_000;
 /// How much of their AGENTS.md is told, in characters.
 const OWN_FILE: usize = 40_000;
 

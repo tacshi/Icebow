@@ -9,7 +9,7 @@ use super::rows::row_button;
 #[cfg(test)]
 use crate::ui::tokens::Ink;
 use crate::{
-    i18n::Tr,
+    i18n::{Tr, tr_args},
     ui::{
         button::{NavFocusable, Size, Variant, button},
         motion,
@@ -45,7 +45,7 @@ where
     }
 
     fn differs(self) -> bool {
-        self.typed.with(|typed| typed.as_ref().is_some_and(|typed| typed.trim() != (self.kept)().trim()))
+        draft_differs(self.typed, self.kept)
     }
 
     fn keep(self) {
@@ -544,6 +544,10 @@ pub(crate) fn text_edit_drawer(
 /// How tall a field of words starts, and how tall it grows before it scrolls.
 const WORDS: (f32, f32) = (88.0, 280.0);
 
+pub fn draft_differs(typed: Signal<Option<String>>, kept: impl Fn() -> SharedString) -> bool {
+    typed.with(|value| value.as_ref().is_some_and(|text| text.trim() != kept().trim()))
+}
+
 /// Words the person may change, in a field of several lines called `name`: Save keeps what they
 /// typed and Cancel lets it go; once their words differ from `icebows`, Icebow's own (none for
 /// words wholly theirs), a button puts Icebow's back.
@@ -568,6 +572,15 @@ pub(super) fn kept_words_with<E>(
     leading: impl IntoChild<E>,
 ) -> View {
     let typing = Typing { typed, kept, on_keep };
+    let limit = move || {
+        if icebows().is_empty() { icebow_proto::MAX_INSTRUCTION_CHARS } else { icebow_proto::MAX_TEMPLATE_CHARS }
+    };
+    let too_long = move || typed.with(|value| value.as_ref().is_some_and(|text| text.trim().chars().count() > limit()));
+    let can_save = move || typing.differs() && !too_long();
+    let warning = when(too_long, move || {
+        label(move || tr_args("settings.instructions.shorten", &[("limit", &limit())]), Type::Step)
+            .text_color(|| theme().destructive)
+    });
     let field = input()
         .multiline(true)
         .value(move || typing.shown())
@@ -613,18 +626,12 @@ pub(super) fn kept_words_with<E>(
         },
     );
     let save = button(Variant::Default, Size::Sm, Tr("common.save"))
-        .disabled(move || !typing.differs())
+        .disabled(move || !can_save())
         .on_press(move || typing.keep())
-        .nav_focus_in_scope_when(
-            2,
-            150,
-            false,
-            move || typing.differs(),
-            move || {
-                typing.keep();
-                true
-            },
-        );
+        .nav_focus_in_scope_when(2, 150, false, can_save, move || {
+            typing.keep();
+            true
+        });
     let acts = view()
         .flex_row()
         .flex_wrap()
@@ -635,5 +642,5 @@ pub(super) fn kept_words_with<E>(
         .child(back)
         .child(cancel)
         .child(save);
-    view().gap_2().child(field).child(acts)
+    view().gap_2().child(field).child(warning).child(acts)
 }

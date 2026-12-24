@@ -28,7 +28,37 @@ pub struct SyncedPiece {
     pub deleted: bool,
 }
 
-/// Synced LWW text value (used for the person's own global instructions).
+pub const MAX_TEMPLATE_CHARS: usize = 4_000;
+pub const MAX_INSTRUCTION_CHARS: usize = 10_000;
+
+/// Keep the original empty key on the wire for provider-wide instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProviderInstructions {
+    #[serde(default, rename = "", skip_serializing_if = "is_default_synced_text")]
+    pub all_models: SyncedText,
+    #[serde(flatten)]
+    pub models: BTreeMap<String, SyncedText>,
+}
+
+impl ProviderInstructions {
+    pub fn for_model(&self, model: &str) -> Option<&SyncedText> {
+        if model.is_empty() { Some(&self.all_models) } else { self.models.get(model) }
+    }
+
+    pub fn for_model_mut(&mut self, model: &str) -> &mut SyncedText {
+        if model.is_empty() { &mut self.all_models } else { self.models.entry(model.to_owned()).or_default() }
+    }
+}
+
+fn merge_instruction(current: &mut SyncedText, incoming: &SyncedText) -> bool {
+    if lww_wins(current.updated_ms, current, incoming.updated_ms, incoming) {
+        *current = incoming.clone();
+        return true;
+    }
+    false
+}
+
+/// Synced LWW text value.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SyncedText {
     /// Milliseconds since Unix epoch when this text was last changed. `0` means untouched default.
@@ -314,9 +344,9 @@ pub struct SharedConfig {
     pub instructions: BTreeMap<String, SyncedPiece>,
     #[serde(default, skip_serializing_if = "is_default_synced_text")]
     pub own_words: SyncedText,
-    /// Provider ID → model ID → words. The empty model ID applies to all models.
+    /// Custom instructions by provider ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub scoped_words: BTreeMap<String, BTreeMap<String, SyncedText>>,
+    pub scoped_words: BTreeMap<String, ProviderInstructions>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forges: BTreeMap<String, SyncedForge>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -487,16 +517,19 @@ impl SharedConfig {
             is_active_instruction_piece,
         );
         for (provider, scopes) in &incoming.scoped_words {
-            if provider.is_empty() || !scopes.values().any(|words| words.updated_ms > 0) {
+            if provider.trim().is_empty() {
                 continue;
             }
-            let current = self.scoped_words.entry(provider.clone()).or_default();
-            for (model, words) in scopes {
-                if words.updated_ms > 0
-                    && current.get(model).is_none_or(|old| lww_wins(old.updated_ms, old, words.updated_ms, words))
-                {
-                    current.insert(model.clone(), words.clone());
-                    changed = true;
+            let valid =
+                |words: &SyncedText| words.updated_ms > 0 && words.text.chars().count() <= MAX_INSTRUCTION_CHARS;
+            if valid(&scopes.all_models) {
+                let current = self.scoped_words.entry(provider.clone()).or_default();
+                changed |= merge_instruction(&mut current.all_models, &scopes.all_models);
+            }
+            for (model, words) in &scopes.models {
+                if !model.is_empty() && valid(words) {
+                    let current = self.scoped_words.entry(provider.clone()).or_default();
+                    changed |= merge_instruction(current.models.entry(model.clone()).or_default(), words);
                 }
             }
         }
@@ -519,9 +552,8 @@ impl SharedConfig {
                 }
             }
         }
-        if lww_wins(self.own_words.updated_ms, &self.own_words, incoming.own_words.updated_ms, &incoming.own_words) {
-            self.own_words = incoming.own_words.clone();
-            changed = true;
+        if incoming.own_words.text.chars().count() <= MAX_INSTRUCTION_CHARS {
+            changed |= merge_instruction(&mut self.own_words, &incoming.own_words);
         }
         if lww_wins(
             self.pinned_dock.updated_ms,
@@ -587,21 +619,38 @@ mod tests {
     }
 
     #[test]
+    fn scoped_words_preserve_the_wire_format_and_isolate_oversized_updates() {
+        let mut config = SharedConfig::default();
+        let mut incoming = SharedConfig::default();
+        let scope = incoming.scoped_words.entry("agent".into()).or_default();
+        scope.all_models = SyncedText { updated_ms: 1, text: "文".repeat(MAX_INSTRUCTION_CHARS) };
+        scope.models.insert("large".into(), SyncedText { updated_ms: 1, text: "x".repeat(MAX_INSTRUCTION_CHARS + 1) });
+        let json = serde_json::to_value(&incoming).unwrap();
+        assert_eq!(json["scoped_words"]["agent"][""]["updated_ms"], 1);
+        assert_eq!(serde_json::from_value::<SharedConfig>(json).unwrap(), incoming);
+        assert!(config.merge(&incoming));
+        assert_eq!(config.scoped_words["agent"].all_models.text.chars().count(), MAX_INSTRUCTION_CHARS);
+        assert!(config.scoped_words["agent"].models.is_empty());
+        assert!(!config.merge(&incoming));
+    }
+
+    #[test]
     fn scoped_words_merge_independently_and_clearing_survives_stale_sync() {
         let mut mac = SharedConfig::default();
         let scopes = mac.scoped_words.entry("a".into()).or_default();
-        scopes.insert(String::new(), SyncedText { updated_ms: 1, text: "all".into() });
-        scopes.insert("m".into(), SyncedText { updated_ms: 2, text: "old".into() });
+        scopes.all_models = SyncedText { updated_ms: 1, text: "all".into() };
+        scopes.models.insert("m".into(), SyncedText { updated_ms: 2, text: "old".into() });
         let mut pc = SharedConfig::default();
         pc.scoped_words
             .entry("a".into())
             .or_default()
+            .models
             .insert("m".into(), SyncedText { updated_ms: 3, text: String::new() });
         let stale = mac.clone();
         assert!(mac.merge(&pc));
         assert!(!mac.merge(&stale));
-        assert_eq!(mac.scoped_words["a"][""].text, "all");
-        assert!(mac.scoped_words["a"]["m"].text.is_empty());
+        assert_eq!(mac.scoped_words["a"].all_models.text, "all");
+        assert!(mac.scoped_words["a"].models["m"].text.is_empty());
     }
 
     #[test]
