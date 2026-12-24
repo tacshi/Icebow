@@ -11,8 +11,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ArtifactFile, FileChangeKind, FileListing, HandedFile, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn,
-    SessionId, ShownFile,
+    ArtifactFile, FileChangeKind, FileListing, HandedFile, Item, Opener, Patched, PatchedFile, PatchedProject,
+    PatchedTurn, SessionId, ShownFile, StepKind, StepStatus,
 };
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ use crate::{
     files::{self, How},
     machine::editors::Editor,
     router::{self, Told},
-    store::{Kept, Store},
+    store::{Kept, Store, Timed},
 };
 
 /// File `path` of `folders` (from the first, as words name it), and the folder it is in; `None`
@@ -137,6 +137,73 @@ pub(super) fn session_attached_roots(icebow_home: &Path, attached_files: &[Hande
         .filter(|file| file.at.len() == 16 && file.at.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|file| icebow_home.join("attached").join(&file.at))
         .collect()
+}
+
+/// Canonical paths of image files that completed file-reading steps in a session actually viewed.
+/// Each entry is an exact file (never its parent directory), so users can review images an agent
+/// viewed outside the project tree (such as screenshots in a temp directory) without exposing
+/// sibling files.
+pub(super) fn session_viewed_images(items: &[Timed], folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = Vec::new();
+    for timed in items {
+        let Item::Step { detail: Some(detail), .. } = &timed.item else {
+            continue;
+        };
+        if detail.status != StepStatus::Done || detail.kind != Some(StepKind::Read) {
+            continue;
+        }
+        let Some(step_file) = detail.file.as_ref() else {
+            continue;
+        };
+        let raw = step_file.path.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let candidate = attached::path_at(raw)
+            .or_else(|| {
+                detail.cwd.as_deref().and_then(attached::path_at).map(|cwd| cwd.join(raw)).filter(|path| path.is_file())
+            })
+            .or_else(|| folders.iter().map(|folder| folder.join(raw)).find(|path| path.is_file()));
+        let Some(path) = candidate else {
+            continue;
+        };
+        if image_mime_for(&path).is_none() {
+            continue;
+        }
+        if let Ok(canon) = path.canonicalize()
+            && canon.is_file()
+            && !seen.contains(&canon)
+        {
+            seen.push(canon);
+        }
+    }
+    seen
+}
+
+fn resolve_viewed_image_path(viewed: &[PathBuf], folders: &[PathBuf], raw_path: &str) -> Option<ReadableFile> {
+    let (clean, _) = split_fragment(raw_path.trim());
+    if clean.is_empty() || viewed.is_empty() {
+        return None;
+    }
+    let decoded = (!clean.starts_with("file://")).then(|| percent_decode_path(clean)).flatten();
+    for candidate_str in std::iter::once(clean).chain(decoded.as_deref()) {
+        let path = attached::path_at(candidate_str)
+            .or_else(|| folders.iter().map(|folder| folder.join(candidate_str)).find(|path| path.is_file()));
+        let Some(path) = path else {
+            continue;
+        };
+        if image_mime_for(&path).is_none() {
+            continue;
+        }
+        if let Ok(canon) = path.canonicalize()
+            && canon.is_file()
+            && viewed.contains(&canon)
+        {
+            let folder = canon.parent().map(Path::to_path_buf).unwrap_or_else(|| canon.clone());
+            return Some(ReadableFile { folder, file: canon, lines: None });
+        }
+    }
+    None
 }
 
 /// Directories owned exclusively by `session` that relative links (such as `./app.dmg` or
@@ -1235,6 +1302,17 @@ impl Results {
             bail!("That session is no longer on this host.")
         }
         let (found, picture_roots) = self.resolve_session_file(session, path)?;
+        let found = match found {
+            Some(found) => Some(found),
+            None => {
+                let (folders, items) = {
+                    let store = self.store();
+                    (store.folders(session).unwrap_or_default(), store.items_after(session, None).unwrap_or_default())
+                };
+                let viewed = session_viewed_images(&items, &folders);
+                resolve_viewed_image_path(&viewed, &folders, path)
+            }
+        };
         let ReadableFile { file, lines, .. } =
             found.context("That file is not available to display from this session.")?;
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
@@ -1844,6 +1922,59 @@ mod tests {
         assert!(is_known_binary_file(&received_zip));
         assert!(is_known_binary_file(&attached_pdf));
         assert!(!is_known_binary_file(&walkthrough));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn viewed_image_fallback_allows_exact_agent_read_images_only() {
+        let tmp = std::env::temp_dir().join(format!("icebow-viewed-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let project = tmp.join("project");
+        let temp_r2 = tmp.join("temp-r2");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&temp_r2).unwrap();
+
+        let viewed_png = temp_r2.join("av.png");
+        let sibling_png = temp_r2.join("other.png");
+        let failed_png = temp_r2.join("failed.png");
+        let secret_txt = temp_r2.join("secret.txt");
+        for path in [&viewed_png, &sibling_png, &failed_png] {
+            std::fs::write(path, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        }
+        std::fs::write(&secret_txt, "secret").unwrap();
+
+        let step_item = |seq: u64, status: StepStatus, path: &Path| Timed {
+            seq: icebow_proto::Seq(seq),
+            at: 1,
+            item: Item::Step {
+                text: format!("Read {}", path.display()),
+                moment: false,
+                detail: Some(icebow_proto::StepDetail {
+                    id: format!("s{seq}"),
+                    status,
+                    kind: Some(StepKind::Read),
+                    file: Some(icebow_proto::StepFile { path: path.to_string_lossy().into_owned(), lines: None }),
+                    ..icebow_proto::StepDetail::default()
+                }),
+            },
+        };
+        let items = vec![
+            step_item(1, StepStatus::Done, &viewed_png),
+            step_item(2, StepStatus::Failed, &failed_png),
+            step_item(3, StepStatus::Done, &secret_txt),
+        ];
+        let folders = vec![project];
+        let viewed = session_viewed_images(&items, &folders);
+
+        assert_eq!(viewed, vec![viewed_png.canonicalize().unwrap()]);
+        assert_eq!(
+            resolve_viewed_image_path(&viewed, &folders, &viewed_png.to_string_lossy()).map(|r| r.file),
+            Some(viewed_png.canonicalize().unwrap())
+        );
+        assert!(resolve_viewed_image_path(&viewed, &folders, &sibling_png.to_string_lossy()).is_none());
+        assert!(resolve_viewed_image_path(&viewed, &folders, &failed_png.to_string_lossy()).is_none());
+        assert!(resolve_viewed_image_path(&viewed, &folders, &secret_txt.to_string_lossy()).is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

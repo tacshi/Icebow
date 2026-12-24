@@ -401,12 +401,39 @@ fn picture(block: &Value, read: Option<&String>, of: &str, opens: bool) -> Optio
             if !crate::attached::looks_like_image(kind, &bytes) {
                 return None;
             }
-            confined = !(opens && read.and_then(|read| crate::attached::path_at(read)).as_ref() == Some(&path));
+            let same_read = read.and_then(|read| crate::attached::path_at(read)).is_some_and(|named| {
+                named == path
+                    || std::fs::canonicalize(&named)
+                        .ok()
+                        .zip(std::fs::canonicalize(&path).ok())
+                        .is_some_and(|(a, b)| a == b)
+            });
+            confined = !(opens && same_read);
             (kind.to_owned(), bytes, Some(path.to_string_lossy().into_owned()))
         }
         _ => return None,
     };
     (!bytes.is_empty()).then(|| super::Picture { kind, bytes, read, of: Some(of.to_owned()), confined })
+}
+
+/// Reads an image file directly when a completed file-reading tool call viewed it without echoing
+/// the image bytes or a `resource_link` in ACP `content`.
+fn picture_from_read(read: &str, cwd: Option<&str>, of: &str) -> Option<super::Picture> {
+    let path =
+        crate::attached::path_at(read).or_else(|| cwd.and_then(crate::attached::path_at).map(|dir| dir.join(read)))?;
+    let kind = picture_kind(None, Some(&path))?;
+    std::fs::metadata(&path).ok().filter(|about| about.is_file() && about.len() <= MOST_PICTURE)?;
+    let bytes = std::fs::read(&path).ok()?;
+    if !crate::attached::looks_like_image(kind, &bytes) {
+        return None;
+    }
+    (!bytes.is_empty()).then(|| super::Picture {
+        kind: kind.to_owned(),
+        bytes,
+        read: Some(path.to_string_lossy().into_owned()),
+        of: Some(of.to_owned()),
+        confined: false,
+    })
 }
 
 /// Tracks a streaming thought line-by-line so only standalone bold heading lines (`**Heading**`)
@@ -1017,7 +1044,16 @@ impl Turn {
             false => block["type"] == "resource_link" && linked_picture(block).is_some(),
         };
         let pictures: Vec<&Value> = blocks.into_iter().filter(shows).collect();
-        call.fresh_pictures(&pictures, |block, read, of, opens| picture(block, read, of, opens).map(Shown::Picture))
+        let fresh = call
+            .fresh_pictures(&pictures, |block, read, of, opens| picture(block, read, of, opens).map(Shown::Picture));
+        if !fresh.is_empty() {
+            return fresh;
+        }
+        call.take_completed_read_path()
+            .and_then(|(id, path, cwd)| picture_from_read(path, cwd, id))
+            .map(Shown::Picture)
+            .into_iter()
+            .collect()
     }
 
     fn steps_for(&mut self, update: &Value) -> (Option<EmittedStep>, Vec<EmittedStep>) {

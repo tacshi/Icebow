@@ -8,7 +8,7 @@ use nsh_base::{ButtonElement, switch, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{NavFocusable, Size, Variant, button, focus_ring, glyph_tile, mobile_hit_slop},
+    button::{NavFocusable, Size, Variant, button, focus_ring, glyph_tile, icon_text_button_of, mobile_hit_slop},
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
@@ -454,6 +454,46 @@ fn row_toggle_button_inner(says: Reactive<SharedString>, active: BoolFn) -> Butt
     button(Variant::Default, Size::Sm, says)
         .selected(active)
         .style_when(active, |s| s.bg(crate::ui::paint::MUTED).border_color(crate::ui::paint::RING))
+}
+
+/// A soft icon+label toggle button (such as `Preview combined instructions`) that stays on the
+/// standard `Size::Sm` geometry without competing visually with a commit button on the same row.
+pub fn soft_toggle_button(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    says: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    soft_toggle_button_inner(glyph, says.into_reactive(), stored(Rc::new(active)))
+}
+
+fn soft_toggle_button_inner(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    says: Reactive<SharedString>,
+    active: BoolFn,
+) -> ButtonElement {
+    let active = move || active.get()();
+    icon_text_button_of(Variant::Soft, Size::Sm, glyph, says)
+        .border_1()
+        .border_color(move || if active() { theme().border } else { transparent_black().into() })
+        .selected(active)
+        .style_when(active, |s| s.bg(crate::ui::paint::MUTED))
+}
+
+/// Inset read-only preview surface inside a Settings card (e.g. combined custom instructions),
+/// visually distinct from an editable input while keeping text selectable.
+pub fn preview_box(body: impl IntoReactive<SharedString>) -> View {
+    view()
+        .p_3()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(|| theme().muted.opacity(0.45))
+        .child(
+            label(body.into_reactive(), Type::Step)
+                .text_pretty()
+                .selectable(true)
+                .text_color(crate::ui::paint::FOREGROUND),
+        )
 }
 
 /// Visual tone for the status dot inside [`card_status_header`].

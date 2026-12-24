@@ -482,6 +482,11 @@ impl Call {
         }
     }
 
+    fn opens_file(&self) -> bool {
+        self.kind == "read"
+            || file_verb(self.effective_tool(), &self.kind, self.append, self.writes, self.patches) == Some("Read")
+    }
+
     /// Yields pictures newly returned by this call, passing the file path it read from if known,
     /// the call's id, and whether it is a call that reads.
     pub(super) fn fresh_pictures<T>(
@@ -489,10 +494,23 @@ impl Call {
         pictures: &[&Value],
         mut make: impl FnMut(&Value, Option<&String>, &str, bool) -> Option<T>,
     ) -> Vec<T> {
-        let (read, id, opens) = (self.read.as_ref(), self.id.as_str(), self.kind == "read");
+        let opens = self.opens_file();
+        let (read, id) = (self.read.as_ref(), self.id.as_str());
         let fresh = pictures.iter().skip(self.pictured).filter_map(|block| make(block, read, id, opens)).collect();
         self.pictured = self.pictured.max(pictures.len());
         fresh
+    }
+
+    /// When a file-reading call finishes without returning any image content block (e.g. a
+    /// provider that omits image bytes from ACP `tool_call_update.content`), returns
+    /// `(id, path, cwd)` once so the host can keep a copy of the image the agent just viewed.
+    pub(super) fn take_completed_read_path(&mut self) -> Option<(&str, &str, Option<&str>)> {
+        if self.pictured > 0 || !self.ended || self.status != StepStatus::Done || !self.opens_file() {
+            return None;
+        }
+        let path = self.read.as_deref().or_else(|| self.file.as_ref().map(|file| file.path.as_str()))?;
+        self.pictured = 1;
+        Some((self.id.as_str(), path, self.cwd.as_deref()))
     }
 
     pub(super) fn hear(&mut self, kind: &str, update: &Value, is_proposed: bool) -> Option<EmittedStep> {

@@ -496,3 +496,88 @@ fn settings_search_ignores_raw_translation_keys() {
     assert!(network.found("network"), "must match localized display name");
     assert!(network.found("proxy"), "must match holds keywords");
 }
+
+#[test]
+fn custom_instructions_preview_shares_action_row_with_save_and_toggles_preview_box() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::{
+        fields::kept_words_with,
+        rows::{preview_box, soft_toggle_button},
+    };
+    use crate::ui::Icon;
+
+    #[component]
+    fn InstructionsBench() -> impl IntoElement {
+        let saved = signal(SharedString::from("Respect format tools"));
+        let draft = signal(None::<String>);
+        let preview = signal(false);
+        let body = move || {
+            let toggle = soft_toggle_button(
+                move || if preview.get() { Icon::EyeOff } else { Icon::Eye },
+                move || SharedString::from(if preview.get() { "Hide preview" } else { "Preview" }),
+                move || preview.get(),
+            )
+            .test_id("preview-toggle")
+            .on_press(move || preview.update(|open| *open = !*open));
+            let editor = kept_words_with(
+                draft,
+                SharedString::from("Your own words"),
+                move || saved.get(),
+                SharedString::default,
+                "Add instructions".to_owned(),
+                move |next| saved.set(SharedString::from(next)),
+                toggle,
+            );
+            view()
+                .w_full()
+                .p_4()
+                .gap_2()
+                .child(editor)
+                .child(when(move || preview.get(), move || preview_box(move || saved.get()).test_id("preview-box")))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    for (os, width) in [(Os::Ios, 390.0), (Os::MacOs, 640.0)] {
+        let mut cfg = EngineConfig::new(Root::of::<InstructionsBench>());
+        cfg.environment.os = os;
+        cfg.viewport = nsh_core::Size::new(Points(width), Points(640.0));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:preview-toggle")?;
+
+        let field = app.screen().layout("label:Your own words")?.ok_or("missing field")?.bounds;
+        let toggle = app.screen().layout("id:preview-toggle")?.ok_or("missing preview-toggle")?.bounds;
+        let save = app.screen().layout("role:button[Save]")?.ok_or("missing Save")?.bounds;
+
+        assert!(
+            (toggle.origin.y.0 - save.origin.y.0).abs() <= 0.5,
+            "{os:?}: preview toggle ({toggle:?}) and Save ({save:?}) must share one row"
+        );
+        assert!(
+            (toggle.origin.x.0 - field.origin.x.0).abs() <= 0.5,
+            "{os:?}: preview toggle ({toggle:?}) must align with field leading edge ({field:?})"
+        );
+        assert!(
+            ((save.origin.x.0 + save.size.width.0) - (field.origin.x.0 + field.size.width.0)).abs() <= 0.5,
+            "{os:?}: Save ({save:?}) must align with field trailing edge ({field:?})"
+        );
+        assert!(
+            toggle.size.width.0 < field.size.width.0 * 0.7,
+            "{os:?}: preview toggle must not stretch full width ({toggle:?} vs {field:?})"
+        );
+
+        assert!(app.screen().layout("id:preview-box")?.is_none());
+        app.press("id:preview-toggle")?;
+        app.wait_for("id:preview-box")?;
+        app.press("id:preview-toggle")?;
+        assert!(app.screen().layout("id:preview-box")?.is_none());
+    }
+    Ok(())
+}

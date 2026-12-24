@@ -12,7 +12,7 @@ use crate::{
         button::{NavFocusable, Size, Variant, button},
         motion,
         text::{Type, label},
-        tokens::{self},
+        tokens::{self, Ink},
     },
 };
 
@@ -548,19 +548,9 @@ pub fn draft_differs(typed: Signal<Option<String>>, kept: impl Fn() -> SharedStr
 
 /// Words the person may change, in a field of several lines called `name`: Save keeps what they
 /// typed and Cancel lets it go; once their words differ from `icebows`, Icebow's own (none for
-/// words wholly theirs), a button puts Icebow's back.
-pub fn kept_words(
-    typed: Signal<Option<String>>,
-    name: SharedString,
-    kept: impl Fn() -> SharedString + Copy + 'static,
-    icebows: impl Fn() -> SharedString + Copy + 'static,
-    invites: impl IntoReactive<String>,
-    on_keep: impl Fn(String) + Copy + 'static,
-) -> View {
-    kept_words_with(typed, name, kept, icebows, invites, on_keep, None::<View>)
-}
-
-pub(super) fn kept_words_with<E>(
+/// words wholly theirs), a button puts Icebow's back, and `leading` sits at the start of the same
+/// action row.
+pub fn kept_words_with<E>(
     typed: Signal<Option<String>>,
     name: SharedString,
     kept: impl Fn() -> SharedString + Copy + 'static,
@@ -623,22 +613,30 @@ pub(super) fn kept_words_with<E>(
             )
         },
     );
+    let scale = motion::press_scale(false);
     let save = button(Variant::Default, Size::Sm, Tr("common.save"))
         .disabled(move || !can_save())
+        .style_when(can_save, |s| {
+            s.bg(crate::ui::paint::PRIMARY)
+                .border_color(crate::ui::paint::PRIMARY)
+                .text_color(crate::ui::paint::PRIMARY_FG)
+        })
+        .hover(move |s| {
+            s.bg(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().muted })
+                .border_color(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().border })
+        })
+        .active(move |s| {
+            s.bg(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().border })
+                .border_color(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().border })
+                .scale(scale)
+        })
         .on_press(move || typing.keep())
         .nav_focus_in_scope_when(2, 150, false, can_save, move || {
             typing.keep();
             true
         });
-    let acts = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(leading)
-        .child(view().flex_1())
-        .child(back)
-        .child(cancel)
-        .child(save);
+    let trailing =
+        view().flex_row().items_center().justify_end().flex_grow(1.0).gap_2().child(back).child(cancel).child(save);
+    let acts = view().flex_row().flex_wrap().items_center().justify_between().gap_2().child(leading).child(trailing);
     view().gap_2().child(field).child(warning).child(acts)
 }
