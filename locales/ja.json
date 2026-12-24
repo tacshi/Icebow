@@ -1103,7 +1103,7 @@
       "loading_from_github": "読み込み中…",
       "needs_approval": "承認が必要",
       "new_commits": "新しいコミット",
-      "no_github_repositories_in_this_hosts_pro": "このホストに対応するリポジトリがありません。",
+      "no_github_repositories_in_this_hosts_pro": "お使いのコンピューターに対応するリポジトリがありません。",
       "no_issue_selected": "イシューが未選択です",
       "no_matching_issues": "一致するイシューはありません。",
       "no_matching_pull_requests": "一致するプルリクエストはありません。",

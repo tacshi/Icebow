@@ -227,10 +227,10 @@ impl Bars {
             &PULL_REQUEST,
             || "GitHub".into(),
             move || {
-                github::open_default(desk.current(), gh);
+                gh.open_default();
             },
         )
-        .shown_when(move || desk.current().github_shown())
+        .shown_when(move || desk.github_shown())
     }
 
     fn apps(self) -> BarButton {

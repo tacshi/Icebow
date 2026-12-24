@@ -7,18 +7,19 @@ use icebow_proto::{
 };
 use nsh_core::prelude::*;
 
+use super::repos::{Source, hosts_to_ask};
 use crate::{
     desk::Desk,
-    host::{GitHubCache, Host},
+    host::{GitHubCache, Host, canonical_remote_key},
     screens::settings,
     stage::{Presentation, SurfaceContext, SurfaceId},
     ui::{is_safe_http_url, panes},
 };
 
-/// A pull request or an issue picked from the list, and the project it is in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A pull request or an issue picked from the list, and the repository it is in.
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::screens) struct Picked {
-    project: ProjectId,
+    source: Source,
     kind: GitHubKind,
     number: u64,
 }
@@ -32,16 +33,16 @@ impl Picked {
         self.number
     }
 
-    pub(super) fn into_parts(self) -> (ProjectId, GitHubKind, u64) {
-        (self.project, self.kind, self.number)
+    pub(super) fn into_parts(self) -> (Source, GitHubKind, u64) {
+        (self.source, self.kind, self.number)
     }
 }
 
-/// What the GitHub view lists, from which project (all of them when none), and the one picked
+/// What the GitHub view lists, from which repository (every computer's when none), and the one picked
 /// from it, shown beside it where there is room, else instead of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::screens) struct Browse {
-    project: Option<ProjectId>,
+    source: Option<Source>,
     kind: GitHubKind,
     state: String,
     query: String,
@@ -49,15 +50,15 @@ pub(in crate::screens) struct Browse {
 }
 
 impl Browse {
-    fn of(project: Option<ProjectId>, kind: GitHubKind) -> Self {
-        Self { project, kind, state: "open".to_owned(), query: String::new(), picked: None }
+    fn of(source: Option<Source>, kind: GitHubKind) -> Self {
+        Self { source, kind, state: "open".to_owned(), query: String::new(), picked: None }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::screens) enum GitHubPage {
     Empty,
-    Browse(Browse),
+    Browse(Box<Browse>),
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +81,10 @@ impl Open {
     /// Opens Settings → Connectors at GitHub's sign-in dialog.
     pub(super) fn connect_github(self) {
         self.settings.connect("github");
+    }
+
+    pub(super) fn desk(self) -> Desk {
+        self.desk
     }
 
     pub(in crate::screens) fn is_open(&self) -> bool {
@@ -115,9 +120,10 @@ impl Open {
         })
     }
 
-    pub(super) fn project(self) -> Option<ProjectId> {
+    /// The one repository listed, if not all are.
+    pub(super) fn source(self) -> Option<Source> {
         self.page.with(|page| match page {
-            Some(GitHubPage::Browse(b)) => b.project.clone(),
+            Some(GitHubPage::Browse(b)) => b.source.clone(),
             _ => None,
         })
     }
@@ -130,83 +136,154 @@ impl Open {
     }
 
     pub(super) fn is_all_projects(self) -> bool {
-        self.page.with(|page| matches!(page, Some(GitHubPage::Browse(b)) if b.project.is_none()))
+        self.page.with(|page| matches!(page, Some(GitHubPage::Browse(b)) if b.source.is_none()))
     }
 
     pub(super) fn is_all_states(self) -> bool {
         self.page.with(|page| matches!(page, Some(GitHubPage::Browse(b)) if b.state == "all"))
     }
 
-    pub(super) fn is_picked(self, project: Option<&ProjectId>, kind: GitHubKind, number: u64) -> bool {
+    pub(super) fn is_picked(self, source: Option<&Source>, kind: GitHubKind, number: u64) -> bool {
         self.page.with(|page| match page {
             Some(GitHubPage::Browse(b)) => {
-                b.picked.as_ref().is_some_and(|p| p.kind == kind && p.number == number && Some(&p.project) == project)
+                let same = |p: &Picked| source.is_some_and(|source| p.source.same_repo(source));
+                b.picked.as_ref().is_some_and(|p| p.kind == kind && p.number == number && same(p))
             }
             _ => false,
         })
     }
 
-    pub(super) fn set_state_and_query(self, host: Host, state: &str, query: String) {
-        browse_with(host, self, |b| {
+    pub(super) fn set_state_and_query(self, state: &str, query: String) {
+        self.browse_with(|b| {
             b.state = state.to_owned();
             b.query = query;
         });
     }
 
-    pub(super) fn set_query(self, host: Host, query: String) {
-        browse_with(host, self, |b| b.query = query);
+    pub(super) fn set_query(self, query: String) {
+        self.browse_with(|b| b.query = query);
     }
 
-    pub(super) fn clear_query(self, host: Host) {
-        browse_with(host, self, |b| b.query.clear());
+    pub(super) fn clear_query(self) {
+        self.browse_with(|b| b.query.clear());
     }
 
-    pub(super) fn set_kind(self, host: Host, kind: GitHubKind) {
-        browse_with(host, self, |b| b.kind = kind);
+    pub(super) fn set_kind(self, kind: GitHubKind) {
+        self.browse_with(|b| b.kind = kind);
     }
 
-    pub(super) fn set_project(self, host: Host, project: Option<ProjectId>) {
-        browse_with(host, self, |b| {
-            if project.as_ref().is_some_and(|p| b.picked.as_ref().is_some_and(|picked| picked.project != *p)) {
-                b.picked = None;
-            }
-            b.project = project;
-        });
+    pub(super) fn set_source(self, source: Option<Source>) {
+        let elsewhere = |picked: &Picked| source.as_ref().is_some_and(|s| !picked.source.same_repo(s));
+        if untracked(|| self.picked()).as_ref().is_some_and(elsewhere) {
+            self.pick(None);
+        }
+        self.browse_with(|b| b.source = source);
     }
 
-    /// A row pressed: the pull request or issue it is, in its project, picked; one listed by a
+    /// A row pressed: the pull request or issue it is, in its repository, picked; one listed by a
     /// host that does not say which project it is in cannot be.
-    pub(super) fn pick_row(self, host: Host, project: Option<ProjectId>, kind: GitHubKind, number: u64) {
-        if let Some(project) = project {
-            pick(host, self, Some(Picked { project, kind, number }));
+    pub(super) fn pick_row(self, source: Option<Source>, kind: GitHubKind, number: u64) {
+        if let Some(source) = source {
+            self.pick(Some(Picked { source, kind, number }));
         }
     }
 
-    pub(super) fn clear_picked(self, host: Host) {
-        pick(host, self, None);
+    pub(super) fn clear_picked(self) {
+        self.pick(None);
     }
 
-    /// Opens the GitHub view on one pull request or issue, beside the list of its project.
+    /// Opens the GitHub view on one pull request or issue of `host`, beside the list of its project.
     pub(super) fn open_item(self, host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
-        browse(host, self, Browse::of(Some(project.clone()), kind));
-        pick(host, self, Some(Picked { project, kind, number }));
+        let source = untracked(|| Source::of(host, project));
+        self.browse(Browse::of(Some(source.clone()), kind));
+        self.pick(Some(Picked { source, kind, number }));
     }
 
     /// Asks GitHub again for the list shown, and the one picked from it.
-    pub(super) fn refresh(self, host: Host) {
+    pub(super) fn refresh(self) {
         let Some(now) = untracked(browsed(self)) else { return };
-        browse(host, self, now.clone());
-        if let Some(Picked { project, kind, number }) = now.picked {
-            fetch_detail(host, project, kind, number);
+        self.browse(now.clone());
+        if let Some(Picked { source, kind, number }) = now.picked {
+            fetch_detail(source.host, source.project, kind, number);
         }
     }
 
     /// From a pull request or an issue shown instead of the list back to the list; else the
     /// overlay closes.
-    pub(super) fn back(self, host: Host) {
+    pub(super) fn back(self) {
         match untracked(browsed(self)) {
-            Some(Browse { picked: Some(_), .. }) if !panes() => pick(host, self, None),
-            _ => close(host, self),
+            Some(Browse { picked: Some(_), .. }) if !panes() => self.pick(None),
+            _ => self.close(),
+        }
+    }
+
+    /// Opens all repositories together, or the sole available repository.
+    pub(in crate::screens) fn open_default(self) {
+        let repos = untracked(|| self.desk.browsable_repos());
+        if repos.is_empty() {
+            self.set(Some(GitHubPage::Empty));
+            return;
+        }
+        let only = if let [only] = repos.as_slice() { Some(Source::merged(only)) } else { None };
+        self.browse(Browse::of(only, GitHubKind::PullRequest));
+    }
+
+    /// What the GitHub view browses now, asked of GitHub: a repository's own computer lists it, and
+    /// all of them are listed by as few computers as have them. Another list does not show the last one
+    /// while it comes, as if they were what was asked; the same list asked again stays until the new
+    /// one is here.
+    fn browse(self, next: Browse) {
+        let fresh = untracked(browsed(self)).is_none_or(|b| {
+            b.source != next.source || b.kind != next.kind || b.state != next.state || b.query != next.query
+        });
+        let asked = match &next.source {
+            Some(source) => vec![source.host],
+            None => untracked(|| hosts_to_ask(self.desk)),
+        };
+        batch(|| {
+            for host in untracked(|| self.desk.hosts()) {
+                if asked.contains(&host) {
+                    ask_list(host, &next, fresh);
+                } else {
+                    forget_list(host);
+                }
+            }
+            self.set(Some(GitHubPage::Browse(Box::new(next))));
+        });
+    }
+
+    /// Changes what is browsed with `change`, and asks GitHub for the list it makes.
+    fn browse_with(self, change: impl FnOnce(&mut Browse)) {
+        if let Some(mut next) = untracked(browsed(self)) {
+            change(&mut next);
+            self.browse(next);
+        }
+    }
+
+    /// Picks a pull request or an issue, asked of GitHub, and shows it (beside the list if there is
+    /// room), or none, back to the list alone.
+    fn pick(self, picked: Option<Picked>) {
+        let Some(mut now) = untracked(browsed(self)) else { return };
+        let before = std::mem::replace(&mut now.picked, picked.clone());
+        self.set(Some(GitHubPage::Browse(Box::new(now))));
+        if let Some(before) = before
+            && picked.as_ref().is_none_or(|next| next.source.host != before.source.host)
+        {
+            forget_detail(before.source.host);
+        }
+        if let Some(Picked { source, kind, number }) = picked {
+            fetch_detail(source.host, source.project, kind, number);
+        }
+    }
+
+    pub(in crate::screens) fn close(self) {
+        let picked = untracked(|| self.picked());
+        self.set(None);
+        for host in untracked(|| self.desk.hosts()) {
+            forget_list(host);
+        }
+        if let Some(picked) = picked {
+            forget_detail(picked.source.host);
         }
     }
 
@@ -218,7 +295,14 @@ impl Open {
         self.page.set(page);
     }
 
-    fn open_in_stage(self, host: Host, project: ProjectId, kind: GitHubKind, number: u64, session: Option<SessionId>) {
+    fn open_in_stage(
+        self,
+        host: Host,
+        project: ProjectId,
+        kind: GitHubKind,
+        number: u64,
+        session: Option<(Host, SessionId)>,
+    ) {
         self.desk.stage().open_github_item_in_stage(host, project, kind, number, session);
     }
 }
@@ -244,9 +328,9 @@ impl DetailMode {
         }
     }
 
-    pub(super) fn after_session_open(self, host: Host) {
+    pub(super) fn after_session_open(self) {
         match self {
-            Self::Browser(open) => close(host, open),
+            Self::Browser(open) => open.close(),
             Self::Stage(desk, ctx) => match ctx.presentation.get_untracked() {
                 Presentation::Sheet => desk.stage().close_surface(&SurfaceId::github()),
                 Presentation::Full => {
@@ -468,12 +552,6 @@ pub(super) fn pull_needs_auto_poll(detail: &PullDetail, live: &PrLiveSignal) -> 
         || live.head_sha_differs_from(&detail.summary.head_sha)
 }
 
-/// Browsable repositories, most recently worked in first.
-pub(super) fn browsable_projects(host: Host) -> Vec<Project> {
-    let github = host.github_available();
-    host.projects_by_recent().into_iter().filter_map(|(p, _)| p.can_browse_forge(github).then_some(p)).collect()
-}
-
 pub(super) fn project_name(host: Host, project: &ProjectId) -> SharedString {
     host.projects()
         .into_iter()
@@ -482,41 +560,16 @@ pub(super) fn project_name(host: Host, project: &ProjectId) -> SharedString {
         .unwrap_or_default()
 }
 
-/// Opens all repositories together, or the sole available repository.
-pub(in crate::screens) fn open_default(host: Host, open: Open) {
-    let projects = untracked(|| browsable_projects(host));
-    if projects.is_empty() {
-        host.github().set(GitHubCache::default());
-        open.set(Some(GitHubPage::Empty));
-        return;
-    }
-    let project = (projects.len() == 1).then(|| projects[0].id.clone());
-    host.github().update(|g| {
-        g.detail = None;
-        g.detail_target = None;
-        g.detail_loading = false;
-        g.asked = None;
-    });
-    browse(host, open, Browse::of(project, GitHubKind::PullRequest));
-}
-
-/// What the GitHub view browses now, asked of GitHub. Another list does not show the last one
-/// while it comes, as if they were what was asked; the same list asked again stays until the new
-/// one is here.
-fn browse(host: Host, open: Open, next: Browse) {
-    let before = untracked(browsed(open));
-    let fresh = before.is_none_or(|b| {
-        b.project != next.project || b.kind != next.kind || b.state != next.state || b.query != next.query
-    });
+fn ask_list(host: Host, of: &Browse, fresh: bool) {
     let call = Call::GitHubList {
-        exclude_github: next.project.is_none() && !untracked(|| host.github_available()),
-        project: next.project.clone(),
-        kind: next.kind,
-        state: next.state.clone(),
-        query: next.query.clone(),
+        exclude_github: of.source.is_none() && !untracked(|| host.github_available()),
+        project: of.source.as_ref().map(|source| source.project.clone()),
+        kind: of.kind,
+        state: of.state.clone(),
+        query: of.query.clone(),
     };
     host.github().update(|g| {
-        if fresh {
+        if fresh || g.list_request.is_none() {
             g.list = None;
         }
         g.list_loading = true;
@@ -524,7 +577,6 @@ fn browse(host: Host, open: Open, next: Browse) {
         g.list_interrupted = false;
         g.list_error = None;
     });
-    open.set(Some(GitHubPage::Browse(next)));
     if !host.ask(call) {
         host.github().update(|g| {
             g.list_loading = false;
@@ -534,38 +586,37 @@ fn browse(host: Host, open: Open, next: Browse) {
     }
 }
 
+/// What `host` was asked to list is no longer shown: only the computers with a request are.
+fn forget_list(host: Host) {
+    if host.github().with_untracked(|g| g.list_request.is_some()) {
+        host.github().update(|g| {
+            g.list_loading = false;
+            g.list_request = None;
+            g.list_interrupted = false;
+            g.list_error = None;
+        });
+    }
+}
+
+/// The pull request or issue `host` was asked for is no longer shown, nor takes an answer.
+fn forget_detail(host: Host) {
+    host.github().update(|g| {
+        g.detail = None;
+        g.detail_target = None;
+        g.detail_loading = false;
+        g.detail_request = None;
+        g.detail_interrupted = false;
+        g.detail_error = None;
+        g.asked = None;
+    });
+}
+
 /// What the GitHub view browses, if it is open on a list.
 fn browsed(open: Open) -> impl Fn() -> Option<Browse> + Copy {
     move || match open.get() {
-        Some(GitHubPage::Browse(b)) => Some(b),
+        Some(GitHubPage::Browse(b)) => Some(*b),
         _ => None,
     }
-}
-
-/// Changes what is browsed with `change`, and asks GitHub for the list it makes.
-fn browse_with(host: Host, open: Open, change: impl FnOnce(&mut Browse)) {
-    if let Some(mut next) = untracked(browsed(open)) {
-        change(&mut next);
-        browse(host, open, next);
-    }
-}
-
-/// Picks a pull request or an issue, asked of GitHub, and shows it (beside the list if there is
-/// room), or none, back to the list alone.
-fn pick(host: Host, open: Open, picked: Option<Picked>) {
-    let Some(mut now) = untracked(browsed(open)) else { return };
-    now.picked = picked.clone();
-    open.set(Some(GitHubPage::Browse(now)));
-    let Some(Picked { project, kind, number }) = picked else {
-        host.github().update(|g| {
-            g.detail = None;
-            g.detail_target = None;
-            g.detail_loading = false;
-            g.asked = None;
-        });
-        return;
-    };
-    fetch_detail(host, project, kind, number);
 }
 
 pub(in crate::screens) fn cached_detail(
@@ -579,11 +630,37 @@ pub(in crate::screens) fn cached_detail(
     (repo, detail)
 }
 
+/// The connected computer, and its project, that can show `link` when the one its session is on has no
+/// checkout of its repository.
+fn link_elsewhere(desk: Desk, link: &GitHubLink) -> Option<(Host, ProjectId)> {
+    let remotes = link_remotes(link);
+    let has = |repo: &Project| repo.canonical_repo_key().is_some_and(|key| remotes.contains(&key));
+    let found = desk.browsable_repos().into_iter().find(|repo| repo.host.connected() && has(&repo.project))?;
+    Some((found.host, found.project.id))
+}
+
+/// The canonical keys of the repository `link` is to: the one its address names, and the one it was
+/// linked under, which differ once the repository is renamed.
+pub(super) fn link_remotes(link: &GitHubLink) -> Vec<String> {
+    let named = parse_github_repo_slug(&link.url).map(|slug| canonical_remote_key("github.com", &slug));
+    let address = link.url.split_once("://").and_then(|(_, rest)| rest.split('/').next()).unwrap_or_default();
+    let forge = match link.forge_host.trim() {
+        "" if link.forge.is_github() => "github.com",
+        "" => address,
+        host => host,
+    };
+    let linked = (!forge.is_empty() && !link.repo.is_empty()).then(|| canonical_remote_key(forge, &link.repo));
+    named.into_iter().chain(linked).collect()
+}
+
+/// Opens `link` of `session` on `host` in the Stage, or in the browser when no computer has its
+/// repository.
 pub(in crate::screens) fn open_link(host: Host, open: Open, link: &GitHubLink, session: &SessionSummary) {
     let projects: Vec<_> = untracked(|| host.projects()).into_iter().map(|(p, _)| p).collect();
-    if let Some(project) = resolve_link_project(&projects, link, &session.projects) {
-        fetch_detail(host, project.clone(), link.kind, link.number);
-        open.open_in_stage(host, project, link.kind, link.number, Some(session.id.clone()));
+    let here = resolve_link_project(&projects, link, &session.projects).map(|project| (host, project));
+    if let Some((at, project)) = here.or_else(|| untracked(|| link_elsewhere(open.desk, link))) {
+        fetch_detail(at, project.clone(), link.kind, link.number);
+        open.open_in_stage(at, project, link.kind, link.number, Some((host, session.id.clone())));
     } else if is_safe_http_url(&link.url) {
         drop(open_url(link.url.clone()));
     }
@@ -695,21 +772,6 @@ pub(super) fn resolve_link_project(
         }
     }
     None
-}
-
-pub(in crate::screens) fn close(host: Host, open: Open) {
-    open.set(None);
-    host.github().update(|g| {
-        g.list_loading = false;
-        g.list_request = None;
-        g.list_interrupted = false;
-        g.list_error = None;
-        g.detail_loading = false;
-        g.detail_request = None;
-        g.detail_interrupted = false;
-        g.detail_error = None;
-        g.asked = None;
-    });
 }
 
 pub(in crate::screens) fn toggle_auto_wake(host: Host, session: &SessionId, auto_wake: bool) {

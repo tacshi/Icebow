@@ -157,13 +157,13 @@ fn close_settled_surfaces(
                 kind: item.kind,
                 number: item.number,
                 repo: &repo,
-                origin_session: item.session.as_ref(),
+                origin_session: item.session.as_ref().map(|(host, id)| (host, id)),
                 detail_linked_sessions: linked,
                 detail_merged,
             };
             let prev_ref = prev_summary.as_ref().map(|(h, s)| (h, s));
             let active_ref = active_summary.as_ref().map(|(h, id, s)| (*h, *id, s.as_ref()));
-            if should_close_github_surface(&probe, prev_ref, active_ref, |id| item.host.session(id)) {
+            if should_close_github_surface(&probe, prev_ref, active_ref, |host, id| host.session(id)) {
                 stage.close_opened_github_item();
             }
         }

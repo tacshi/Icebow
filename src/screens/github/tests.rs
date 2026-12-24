@@ -13,8 +13,8 @@ use super::{
         pr_review_prompt, sanitize_github_markdown,
     },
     state::{
-        DetailMode, Open, parse_github_repo_slug, pr_live_signal, pull_needs_auto_poll, resolve_link_project,
-        resolve_project,
+        DetailMode, Open, link_remotes, parse_github_repo_slug, pr_live_signal, pull_needs_auto_poll,
+        resolve_link_project, resolve_project,
     },
 };
 
@@ -212,6 +212,26 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         ),
         Some(ProjectId("p_lab".into()))
     );
+}
+
+#[test]
+fn a_link_names_its_repository_the_same_way_on_every_computer() {
+    let link = |forge, url: &str, repo: &str| GitHubLink {
+        forge,
+        url: url.into(),
+        repo: repo.into(),
+        ..GitHubLink::default()
+    };
+    let github = icebow_proto::ForgeKind::GitHub;
+    assert_eq!(
+        link_remotes(&link(github, "https://github.com/tacshi/Icebow/pull/205", "tacshi/OldName")),
+        ["github.com/tacshi/icebow", "github.com/tacshi/oldname"]
+    );
+    assert_eq!(
+        link_remotes(&link(icebow_proto::ForgeKind::Gitea, "https://git.a.internal/infra/ops/pulls/3", "infra/ops")),
+        ["git.a.internal/infra/ops"]
+    );
+    assert!(link_remotes(&link(github, "", "")).is_empty());
 }
 
 #[test]

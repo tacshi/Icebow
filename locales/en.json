@@ -1103,7 +1103,7 @@
       "loading_from_github": "Loading…",
       "needs_approval": "Needs approval",
       "new_commits": "New commits",
-      "no_github_repositories_in_this_hosts_pro": "No supported repositories on this host.",
+      "no_github_repositories_in_this_hosts_pro": "No supported repositories on your computers.",
       "no_issue_selected": "No issue selected",
       "no_matching_issues": "No matching issues.",
       "no_matching_pull_requests": "No matching pull requests.",

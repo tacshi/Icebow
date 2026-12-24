@@ -1103,7 +1103,7 @@
       "loading_from_github": "불러오는 중…",
       "needs_approval": "승인 필요",
       "new_commits": "새 커밋",
-      "no_github_repositories_in_this_hosts_pro": "이 호스트에 지원되는 저장소가 없습니다.",
+      "no_github_repositories_in_this_hosts_pro": "내 컴퓨터에 지원되는 저장소가 없습니다.",
       "no_issue_selected": "선택한 이슈 없음",
       "no_matching_issues": "일치하는 이슈가 없습니다.",
       "no_matching_pull_requests": "일치하는 풀 리퀘스트가 없습니다.",

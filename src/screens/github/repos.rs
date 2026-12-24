@@ -1,0 +1,227 @@
+//! The repositories of every computer, as the GitHub view lists them: which computers are asked, and
+//! what each one lists put together, a pull request or an issue listed by two of them shown once.
+
+use std::collections::{HashMap, HashSet};
+
+use icebow_proto::{GitHubKind, IssueSummary, ProjectId, PullSummary};
+use nsh_core::prelude::*;
+
+use crate::{
+    desk::{Desk, MergedProject, needed, project_key},
+    host::Host,
+    i18n::tr_args_string,
+};
+
+/// A repository, and the computer that answers for it.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Source<H = Host> {
+    pub(super) host: H,
+    pub(super) project: ProjectId,
+    /// The same for every copy of the repository, on whichever computer.
+    repo: SharedString,
+}
+
+impl<H> Source<H> {
+    pub(super) fn same_repo(&self, other: &Self) -> bool {
+        self.repo == other.repo
+    }
+}
+
+impl Source {
+    pub(super) fn of(host: Host, project: ProjectId) -> Self {
+        let found = host.projects().into_iter().find(|(p, _)| p.id == project);
+        let repo = found.map_or_else(
+            || SharedString::from(format!("folder:{}:{}", host.key(), project.0)),
+            |(p, _)| project_key(&host.key(), &p),
+        );
+        Self { host, project, repo }
+    }
+
+    pub(super) fn merged(repo: &MergedProject) -> Self {
+        Self { host: repo.host, project: repo.project.id.clone(), repo: project_key(&repo.host.key(), &repo.project) }
+    }
+}
+
+/// A pull request or an issue listed, and its repository, which an older host does not tell.
+#[derive(Clone, PartialEq)]
+pub(super) struct Row<T, H = Host> {
+    pub(super) source: Option<Source<H>>,
+    pub(super) item: T,
+}
+
+trait Item {
+    fn project(&self) -> Option<&ProjectId>;
+    fn number(&self) -> u64;
+    fn updated_ms(&self) -> u64;
+}
+
+impl Item for PullSummary {
+    fn project(&self) -> Option<&ProjectId> {
+        self.project.as_ref()
+    }
+    fn number(&self) -> u64 {
+        self.number
+    }
+    fn updated_ms(&self) -> u64 {
+        self.updated_ms
+    }
+}
+
+impl Item for IssueSummary {
+    fn project(&self) -> Option<&ProjectId> {
+        self.project.as_ref()
+    }
+    fn number(&self) -> u64 {
+        self.number
+    }
+    fn updated_ms(&self) -> u64 {
+        self.updated_ms
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Rows {
+    Pulls(Vec<Row<PullSummary>>),
+    Issues(Vec<Row<IssueSummary>>),
+}
+
+impl Rows {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Pulls(rows) => rows.is_empty(),
+            Self::Issues(rows) => rows.is_empty(),
+        }
+    }
+}
+
+/// How far the list asked for has come.
+#[derive(Clone, PartialEq)]
+pub(super) enum Listing {
+    Loading,
+    /// No computer listed anything, and why.
+    Failed(String),
+    /// What came so far, and what to know about the rest.
+    Listed(Rows, String),
+}
+
+/// The computers in the order their copy of a repository is taken: the current one, then the other
+/// connected ones, then those that are not.
+fn by_preference(desk: Desk) -> Vec<Host> {
+    let current = desk.current();
+    let mut hosts: Vec<Host> = desk.hosts().into_iter().filter(Host::has_host).collect();
+    hosts.sort_by_key(|host| (!host.connected(), *host != current));
+    hosts
+}
+
+/// The computers to ask for every repository: only those with one that none before them has, as each
+/// asks the forge again for all of its own.
+pub(super) fn hosts_to_ask(desk: Desk) -> Vec<Host> {
+    let held = by_preference(desk).into_iter().map(|host| {
+        let github = host.github_available();
+        let projects = host.projects().into_iter().filter(|(p, _)| p.can_browse_forge(github));
+        (host, projects.map(|(p, _)| project_key(&host.key(), &p)).collect())
+    });
+    needed(held)
+}
+
+/// What the computers asked have listed. `only` is the repository asked for, if not all were.
+pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Listing {
+    let mut asked = by_preference(desk);
+    asked.retain(|host| host.github().with(|g| g.list_request.is_some()));
+    let several = asked.len() > 1;
+    let mut loading = false;
+    let mut lists = Vec::new();
+    let mut notes = Vec::new();
+    for host in asked {
+        let (list, coming, error) = host.github().with(|g| (g.list.clone(), g.list_loading, g.list_error.clone()));
+        loading |= coming;
+        let told = match &list {
+            Some(list) => list.note.clone(),
+            None if coming => String::new(),
+            None if several && !host.connected() => {
+                notes.push(tr_args_string("sessions.link.peers_offline", &[("names", &host.computer_name())]));
+                String::new()
+            }
+            None => error.unwrap_or_default(),
+        };
+        if !told.trim().is_empty() {
+            notes.push(if several { format!("{}: {told}", host.computer_name()) } else { told });
+        }
+        lists.extend(list.map(|list| (host, list)));
+    }
+    let note = notes.join("\n");
+    if lists.is_empty() {
+        return if loading { Listing::Loading } else { Listing::Failed(note) };
+    }
+    let rows = if kind == GitHubKind::Issue {
+        Rows::Issues(gather(lists.into_iter().map(|(host, list)| (host, list.issues)), only))
+    } else {
+        Rows::Pulls(gather(lists.into_iter().map(|(host, list)| (host, list.pulls)), only))
+    };
+    if loading && rows.is_empty() { Listing::Loading } else { Listing::Listed(rows, note) }
+}
+
+fn gather<T: Item>(lists: impl Iterator<Item = (Host, Vec<T>)>, only: Option<&Source>) -> Vec<Row<T>> {
+    let stamped = lists.map(|(host, items)| {
+        let key = host.key();
+        let repos: HashMap<ProjectId, SharedString> =
+            host.projects().into_iter().map(|(p, _)| (p.id.clone(), project_key(&key, &p))).collect();
+        let source_of = |item: &T| {
+            let Some(project) = item.project() else { return only.cloned() };
+            let repo = repos.get(project)?.clone();
+            Some(Source { host, project: project.clone(), repo })
+        };
+        items.into_iter().map(|item| Row { source: source_of(&item), item }).collect()
+    });
+    interleave(stamped.collect())
+}
+
+/// Puts `lists` together, newest first, the first of two that list the same one kept. Each list keeps
+/// its own order, so a row does not move when only what it says changes.
+fn interleave<T: Item, H>(lists: Vec<Vec<Row<T, H>>>) -> Vec<Row<T, H>> {
+    let mut seen = HashSet::new();
+    let mut lists: Vec<_> = lists
+        .into_iter()
+        .map(|mut rows| {
+            rows.retain(|row| {
+                row.source.as_ref().is_none_or(|source| seen.insert((source.repo.clone(), row.item.number())))
+            });
+            rows.into_iter().peekable()
+        })
+        .collect();
+    let mut all = Vec::new();
+    loop {
+        let heads = lists.iter_mut().enumerate().filter_map(|(at, rows)| {
+            rows.peek().map(|row| ((row.item.updated_ms(), row.item.number()), std::cmp::Reverse(at)))
+        });
+        let Some((_, std::cmp::Reverse(newest))) = heads.max() else { return all };
+        all.extend(lists[newest].next());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(host: &'static str, repo: &str, number: u64, updated_ms: u64) -> Row<PullSummary, &'static str> {
+        Row {
+            source: Some(Source { host, project: ProjectId(format!("{host}-{repo}")), repo: repo.to_owned().into() }),
+            item: PullSummary { number, updated_ms, ..PullSummary::default() },
+        }
+    }
+
+    #[test]
+    fn lists_are_put_together_newest_first_with_a_shared_repository_listed_once() {
+        let pc = vec![row("pc", "icebow", 707, 50), row("pc", "115go", 3, 20)];
+        let mac = vec![row("mac", "nsh", 9, 60), row("mac", "icebow", 707, 50), row("mac", "nsh", 3, 10)];
+        let all: Vec<_> =
+            interleave(vec![pc, mac]).into_iter().map(|r| (r.source.unwrap().host, r.item.number)).collect();
+        assert_eq!(all, [("mac", 9), ("pc", 707), ("pc", 3), ("mac", 3)]);
+    }
+
+    #[test]
+    fn rows_without_a_repository_are_all_kept() {
+        let untold = |number| Row::<_, &str> { source: None, item: PullSummary { number, ..PullSummary::default() } };
+        assert_eq!(interleave(vec![vec![untold(1)], vec![untold(1)]]).len(), 2);
+    }
+}

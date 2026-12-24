@@ -1103,7 +1103,7 @@
       "loading_from_github": "Cargando…",
       "needs_approval": "Requiere aprobación",
       "new_commits": "Commits nuevos",
-      "no_github_repositories_in_this_hosts_pro": "No hay repositorios compatibles en este equipo.",
+      "no_github_repositories_in_this_hosts_pro": "No hay repositorios compatibles en tus equipos.",
       "no_issue_selected": "Ninguna incidencia seleccionada",
       "no_matching_issues": "No hay incidencias coincidentes.",
       "no_matching_pull_requests": "No hay pull requests coincidentes.",

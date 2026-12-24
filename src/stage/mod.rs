@@ -288,7 +288,7 @@ pub(crate) struct GitHubSurfaceProbe<'a, H> {
     pub kind: GitHubKind,
     pub number: u64,
     pub repo: &'a str,
-    pub origin_session: Option<&'a SessionId>,
+    pub origin_session: Option<(&'a H, &'a SessionId)>,
     pub detail_linked_sessions: &'a [SessionId],
     pub detail_merged: bool,
 }
@@ -302,42 +302,36 @@ fn github_link_matches(link: &GitHubLink, repo: &str, kind: GitHubKind, number: 
 /// Whether the opened GitHub Stage surface should auto-close after switching from `prev` to
 /// `active`.
 ///
-/// Closes only when the item belongs to at least one session on its host (its opening session, a
+/// Closes only when the item belongs to at least one session (its opening session, a
 /// `linked_sessions` entry from GitHub detail, or a matching link on `prev`), does not belong to
 /// `active`, and either is a merged pull request or every owning session is settled/archived.
 pub(crate) fn should_close_github_surface<'a, H: PartialEq>(
     item: &GitHubSurfaceProbe<'a, H>,
     prev: Option<(&'a H, &'a SessionSummary)>,
     active: Option<(&'a H, &'a SessionId, Option<&'a SessionSummary>)>,
-    mut lookup_session: impl FnMut(&SessionId) -> Option<SessionSummary>,
+    mut lookup_session: impl FnMut(&H, &SessionId) -> Option<SessionSummary>,
 ) -> bool {
-    let mut owners: Vec<SessionId> = Vec::new();
-    let mut push_owner = |id: &SessionId| {
-        if !owners.contains(id) {
-            owners.push(id.clone());
+    let mut owners: Vec<(&H, &SessionId)> = item.origin_session.into_iter().collect();
+    let mut push_owner = |host: &'a H, id: &'a SessionId| {
+        if !owners.contains(&(host, id)) {
+            owners.push((host, id));
         }
     };
-    if let Some(origin) = item.origin_session {
-        push_owner(origin);
-    }
     for linked in item.detail_linked_sessions {
-        push_owner(linked);
+        push_owner(item.host, linked);
     }
     if let Some((prev_host, prev_summary)) = prev
-        && prev_host == item.host
         && prev_summary.links.iter().any(|l| github_link_matches(l, item.repo, item.kind, item.number))
     {
-        push_owner(&prev_summary.id);
+        push_owner(prev_host, &prev_summary.id);
     }
 
     if owners.is_empty() {
         return false;
     }
 
-    if let Some((active_host, active_id, active_summary)) = active
-        && active_host == item.host
-    {
-        if owners.iter().any(|id| id == active_id) {
+    if let Some((active_host, active_id, active_summary)) = active {
+        if owners.contains(&(active_host, active_id)) {
             return false;
         }
         if active_summary
@@ -352,8 +346,8 @@ pub(crate) fn should_close_github_surface<'a, H: PartialEq>(
     }
 
     let mut all_settled = true;
-    for owner in &owners {
-        let Some(summary) = lookup_session(owner) else {
+    for (host, id) in owners {
+        let Some(summary) = lookup_session(host, id) else {
             all_settled = false;
             continue;
         };
@@ -637,8 +631,9 @@ pub(crate) struct OpenedGitHubItem {
     pub project: ProjectId,
     pub kind: GitHubKind,
     pub number: u64,
-    /// Session from which this item was opened in the Right Stage, if any.
-    pub session: Option<SessionId>,
+    /// Session from which this item was opened in the Right Stage, if any, and the computer it is on,
+    /// which need not be the one that shows the item.
+    pub session: Option<(Host, SessionId)>,
 }
 
 /// A live loopback dev server preview currently open in the Right Stage.
@@ -1490,7 +1485,7 @@ impl Stage {
         project: ProjectId,
         kind: GitHubKind,
         number: u64,
-        session: Option<SessionId>,
+        session: Option<(Host, SessionId)>,
     ) {
         batch(|| {
             self.dismiss_glance();

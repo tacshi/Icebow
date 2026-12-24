@@ -1103,7 +1103,7 @@
       "loading_from_github": "載入中…",
       "needs_approval": "需要核准",
       "new_commits": "有新提交",
-      "no_github_repositories_in_this_hosts_pro": "此主機上沒有支援的儲存庫。",
+      "no_github_repositories_in_this_hosts_pro": "你的電腦上沒有支援的儲存庫。",
       "no_issue_selected": "未選擇議題",
       "no_matching_issues": "沒有符合的議題。",
       "no_matching_pull_requests": "沒有符合的拉取請求。",

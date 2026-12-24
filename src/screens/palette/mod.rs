@@ -910,7 +910,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                 }
             }
             CommandId::ToggleGlance => desk.set_glancing(!untracked(|| desk.glancing())),
-            CommandId::OpenGitHub => github::open_default(desk.current(), gh),
+            CommandId::OpenGitHub => gh.open_default(),
             CommandId::OpenRex => {
                 let host = untracked(|| {
                     desk.hosts()
@@ -1223,10 +1223,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         host.rex_refresh_list(None);
                     }
                 }
-                let current = actions.desk.current();
-                if current.supports_managed_repos() && current.has_any_forge_connected() {
-                    current.look_forge_repos(false);
-                }
+                actions.desk.look_cloud_repos(false);
             });
         }
     });
@@ -1277,7 +1274,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let open_pinned = open_session.as_ref().filter(|s| !s.archived && s.role.is_none()).map(|s| s.pinned);
                 let open_muted = open_session.as_ref().is_some_and(|s| actions.desk.is_muted(&current, &s.id));
                 let github_enabled = current.github_enabled();
-                let github_shown = current.github_shown();
+                let github_shown = actions.desk.github_shown();
                 let rex_shown = current.rex_shown();
                 let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
                 results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
@@ -1401,7 +1398,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
                 SessionResults { sidecars, ..SessionResults::default() }
             };
-            let cloud_repos = collect_cloud_repos(actions.desk.current(), &mut host_index);
+            let cloud_repos = collect_cloud_repos(actions.desk, &mut host_index);
             let view = build_entries_with_cloud(
                 current_mode,
                 &q,
@@ -1485,7 +1482,14 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             if let Some(entry) = view.entries.get(index) {
                 if matches!(entry.kind, EntryKind::Command(CommandId::BrowseCloudRepos)) {
                     let current = actions.desk.current();
-                    if !current.supports_managed_repos() {
+                    if !actions.desk.cloud_hosts().is_empty() {
+                        cloud_first.set(true);
+                        query.set(String::new());
+                        open.set(Some(Mode::Repos));
+                        selected.set(0);
+                        list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
+                        actions.desk.look_cloud_repos(false);
+                    } else if !current.supports_managed_repos() {
                         close();
                         let device = current.computer_name();
                         let msg = if actions.desk.several() && !device.is_empty() {
@@ -1494,19 +1498,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             tr("app.line_picker.update_icebow_cloud")
                         };
                         current.say(msg);
-                    } else if !current.has_any_forge_connected() {
+                    } else {
                         if mobile {
                             dismiss_keyboard();
                         }
                         close();
                         actions.settings.set(Some(settings::CONNECTORS));
-                    } else {
-                        cloud_first.set(true);
-                        query.set(String::new());
-                        open.set(Some(Mode::Repos));
-                        selected.set(0);
-                        list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
-                        current.look_forge_repos(false);
                     }
                     return;
                 }
@@ -1708,10 +1705,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let query_empty = query.with(|q| q.trim().is_empty());
                 if palette_view.entries.is_empty() {
                     row_refs.replace(Vec::new());
-                    let cloud_busy = actions.desk.current().forge_repos_state();
+                    let cloud_busy = actions.desk.cloud_repos();
                     let empty_copy = match current_mode {
                         Mode::Commands => tr("app.screens_palette.no_matching_commands"),
-                        Mode::Repos if cloud_busy.searching_remote => tr("app.line_picker.searching_code_hosts"),
+                        Mode::Repos if cloud_busy.searching => tr("app.line_picker.searching_code_hosts"),
                         Mode::Repos if cloud_busy.loading => tr("app.line_picker.looking_up_repositories"),
                         Mode::Repos if palette_view.total_repos == 0 => tr("app.screens_palette.no_repos_added_yet"),
                         Mode::Repos => tr("app.screens_palette.no_matching_repos"),
