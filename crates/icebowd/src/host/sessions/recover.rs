@@ -121,6 +121,9 @@ pub(super) struct QuietControl {
     /// Set by `nudge_quiet` immediately before sending `Ask::Steer` so `attend()` records a
     /// quiet check-in rather than an unacknowledged user steer.
     pub(super) pending_check_in: Option<Instant>,
+    /// Set by `send_inner` immediately before sending `Ask::Steer` so `checks.tick()` never
+    /// re-emits a dismissed stall warning before `attend()` consumes the steer.
+    pub(super) pending_steer: Option<(Instant, u64)>,
 }
 
 /// What the agent of a retried turn is told.
@@ -183,14 +186,23 @@ impl Watch {
         *self = Self { turn: Some(turn), ..Self::default() };
     }
 
-    /// Records that the person sent a mid-turn steer. Preserves the earliest unacknowledged steer
-    /// timestamp so repeated nudges do not keep postponing the warning, while waking any snooze.
+    /// Records that the person sent a mid-turn steer. Preserves an active unacknowledged steer
+    /// timestamp while still inside the `STEER_WARN_AFTER` grace window so rapid follow-ups do not
+    /// keep postponing the warning; once that window has elapsed, a new message starts a fresh
+    /// grace window so the dismissed warning card stays hidden until the agent fails to respond to
+    /// the new message too.
     pub(super) fn steered(&mut self) {
+        self.steered_at(Instant::now(), now_ms());
+    }
+
+    pub(super) fn steered_at(&mut self, now: Instant, ms: u64) {
         if self.turn.is_some() {
             self.snoozed_until = None;
             self.checked_in_at = None;
-            if self.steered.is_none() {
-                self.steered = Some((Instant::now(), now_ms()));
+            let keep_earlier =
+                self.steered.is_some_and(|(earlier, _)| now.saturating_duration_since(earlier) < STEER_WARN_AFTER);
+            if !keep_earlier {
+                self.steered = Some((now, ms));
             }
         }
     }
@@ -325,9 +337,10 @@ impl Watch {
             });
         }
 
-        if let Some((steered_at, steered_ms)) = self.steered
-            && now.saturating_duration_since(steered_at) >= STEER_WARN_AFTER
-        {
+        if let Some((steered_at, steered_ms)) = self.steered {
+            if now.saturating_duration_since(steered_at) < STEER_WARN_AFTER {
+                return WatchState::Active;
+            }
             return WatchState::Warn(StallWarning {
                 since_ms: steered_ms,
                 retry_at_ms: 0,
@@ -1187,6 +1200,52 @@ mod tests {
         watch.heard(&Did::Saying("Still uploading".into()));
         assert!(watch.steered.is_none());
         assert_eq!(watch.evaluate(watch.heard + Duration::from_secs(30), true), WatchState::Active);
+    }
+
+    #[test]
+    fn sending_a_message_during_a_quiet_turn_suppresses_the_stale_warning_until_steer_grace_elapses() {
+        let mut watch = Watch::default();
+        watch.began(1);
+        watch.heard(&Did::Step {
+            text: "Run remote screen UI test".into(),
+            detail: Some(StepDetail {
+                id: "cmd_1".into(),
+                status: StepStatus::Running,
+                kind: Some(StepKind::Command),
+                ..StepDetail::default()
+            }),
+            update: false,
+        });
+
+        // After 5m quiet, the tool stall warning is active.
+        let warned_at = watch.heard + TOOL_WARN_AFTER;
+        assert!(matches!(
+            watch.evaluate(warned_at, true),
+            WatchState::Warn(w) if !w.steered && w.step == "Run remote screen UI test"
+        ));
+
+        // User sends a new message ("stop the tests"): the old 5m warning must stay dismissed
+        // during the STEER_WARN_AFTER grace window rather than falling through on the next tick.
+        let sent_1 = warned_at + Duration::from_secs(5);
+        watch.steered_at(sent_1, 500_000);
+        assert_eq!(watch.evaluate(sent_1 + Duration::from_secs(15), true), WatchState::Active);
+        assert_eq!(watch.evaluate(sent_1 + Duration::from_secs(44), true), WatchState::Active);
+
+        // Once STEER_WARN_AFTER elapses without a reply, the steered warning appears.
+        let steer_warned_at = sent_1 + STEER_WARN_AFTER;
+        assert!(matches!(
+            watch.evaluate(steer_warned_at, true),
+            WatchState::Warn(w) if w.steered && w.since_ms == 500_000 && w.step == "Run remote screen UI test"
+        ));
+
+        // Sending another message after the steer warning already fired starts a fresh grace window.
+        let sent_2 = steer_warned_at + Duration::from_secs(10);
+        watch.steered_at(sent_2, 555_000);
+        assert_eq!(watch.evaluate(sent_2 + Duration::from_secs(15), true), WatchState::Active);
+        assert!(matches!(
+            watch.evaluate(sent_2 + STEER_WARN_AFTER, true),
+            WatchState::Warn(w) if w.steered && w.since_ms == 555_000
+        ));
     }
 
     #[test]

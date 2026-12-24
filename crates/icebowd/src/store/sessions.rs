@@ -1305,10 +1305,10 @@ fn record_steered_items(
     }
     let added = 1 + i64::from(before.is_some());
     let sql = if queued.is_some() {
-        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3
+        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3, stall_warning = NULL
          WHERE id = ?1 AND state = 'running' RETURNING items, turns"
     } else {
-        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3
+        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3, stall_warning = NULL
          WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items, turns"
     };
     let updated: Option<(Seq, i64)> =

@@ -62,11 +62,15 @@ impl Sessions {
             tokio::select! {
                 () = &mut agent, if there => there = false,
                 _ = checks.tick(), if stall_after.is_some() => {
-                    let (can_nudge, snooze_until, pending_check_in) = {
+                    let (can_nudge, snooze_until, pending_quiet_action) = {
                         let mut live_map = self.live();
                         if let Some(live) = live_map.get_mut(session).filter(|l| l.id == id) {
                             live.last_progress = Instant::now();
-                            (live.steers, live.quiet.snooze_until.take(), live.quiet.pending_check_in.is_some())
+                            (
+                                live.steers,
+                                live.quiet.snooze_until.take(),
+                                live.quiet.pending_check_in.is_some() || live.quiet.pending_steer.is_some(),
+                            )
                         } else {
                             (false, None, false)
                         }
@@ -75,7 +79,7 @@ impl Sessions {
                         watch.snooze_until(until);
                         warning_shown = false;
                     }
-                    if pending_check_in {
+                    if pending_quiet_action {
                         warning_shown = false;
                         continue;
                     }
@@ -137,16 +141,24 @@ impl Sessions {
                         });
                     }
                     Some(Ask::Steer { turn, text, files }) => {
-                        let check_in_at = self
+                        let (check_in_at, steer_at) = self
                             .live()
                             .get_mut(session)
                             .filter(|live| live.id == id)
-                            .and_then(|live| live.quiet.pending_check_in.take());
+                            .map(|live| (live.quiet.pending_check_in.take(), live.quiet.pending_steer.take()))
+                            .unwrap_or((None, None));
                         if let Some(at) = check_in_at {
                             watch.mark_check_in(at);
                             warning_shown = false;
                         } else {
-                            watch.steered();
+                            match steer_at {
+                                Some((at, at_ms)) => watch.steered_at(at, at_ms),
+                                None => watch.steered(),
+                            }
+                            if warning_shown {
+                                self.keep_stall_warning(session, None);
+                                warning_shown = false;
+                            }
                         }
                         let _ = to_agent.as_ref().map(|to| to.send(Ask::Steer { turn, text, files }));
                     }
