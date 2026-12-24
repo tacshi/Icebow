@@ -7,7 +7,6 @@ use icebow_proto::{
 use nsh_base::{
     ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view,
     text_view::{CustomNode, MarkdownOptions},
-    theme,
 };
 use nsh_core::{prelude::*, time::unix_ms};
 
@@ -53,7 +52,7 @@ use crate::{
         line::{ChipSurface, Fill, Naming},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -89,12 +88,12 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
         .gap_3()
         .px_3p5()
         .py_3()
-        .rounded(|| tokens::corner(Corner::Large))
-        .bg(|| theme().card)
+        .rounded(crate::ui::paint::CORNER_LG)
+        .bg(crate::ui::paint::CARD)
         .border_1()
-        .border_color(|| theme().border)
-        .hover(|s| s.bg(|| theme().muted))
-        .active(|s| s.bg(|| theme().border))
+        .border_color(crate::ui::paint::BORDER)
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(tr_args("sessions.turn.canvas.open_a11y", &[("title", &title())])))
         .on_press(move || {
@@ -113,14 +112,14 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
                 .gap_2p5()
                 .min_w_0()
                 .flex_1()
-                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Canvas, 16.0)))
+                .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Canvas, 16.0)))
                 .child(
                     view()
                         .min_w_0()
                         .flex_1()
                         .gap_0p5()
                         .child(label(title, Type::Step).font_weight(STRONG))
-                        .child(label(subtitle, Type::Meta).text_color(|| theme().muted_foreground)),
+                        .child(label(subtitle, Type::Meta).text_color(crate::ui::paint::MUTED_FG)),
                 ),
         )
         .child(
@@ -128,7 +127,7 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(label(Tr("common.open"), Type::Micro))
                 .child(icon(Icon::ChevronRight, 14.0)),
         );
@@ -225,7 +224,7 @@ fn when_said(at: impl Fn() -> u64 + 'static, now: ReadSignal<f64>) -> impl IntoE
                 0 => SharedString::default(),
                 at => ago(now.get(), at).into(),
             };
-            label(says, Type::Meta).px_1().number_of_lines(1).text_color(|| theme().muted_foreground)
+            label(says, Type::Meta).px_1().number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
         },
     )
 }
@@ -334,16 +333,41 @@ fn prose(words: impl Fn() -> SharedString + 'static) -> TextViewElement {
 }
 
 fn styled(shown: TextViewElement) -> TextViewElement {
-    shown.text_size(px(tokens::prose())).line_height(px(tokens::prose_line())).text_color(|| theme().foreground)
+    shown.text_size(px(tokens::prose())).line_height(px(tokens::prose_line())).text_color(crate::ui::paint::FOREGROUND)
 }
 
+type BlocksFn = Stored<Rc<dyn Fn() -> Rc<Vec<Block>>>>;
+type LookAllFn = Rc<dyn Fn(Vec<(SharedString, SharedString)>, usize)>;
+
 #[derive(Clone, Copy)]
-struct TurnActions<Ask, Look, Go, Run, Read> {
-    ask: Ask,
-    look: Look,
-    go: Go,
-    run: Run,
-    read: Read,
+pub(super) struct TurnActions {
+    ask: Stored<Rc<dyn Fn(Quote)>>,
+    look: Stored<LookAllFn>,
+    go: Stored<Rc<dyn Fn(Going)>>,
+    run: Stored<Rc<dyn Fn(SharedString)>>,
+    read: Stored<Rc<dyn Fn(SharedString)>>,
+}
+
+impl TurnActions {
+    pub(super) fn ask(self, quote: Quote) {
+        self.ask.get()(quote);
+    }
+
+    pub(super) fn look(self, shown: Vec<(SharedString, SharedString)>, at: usize) {
+        self.look.get()(shown, at);
+    }
+
+    pub(super) fn go(self, going: Going) {
+        self.go.get()(going);
+    }
+
+    pub(super) fn run(self, cmd: SharedString) {
+        self.run.get()(cmd);
+    }
+
+    pub(super) fn read(self, words: SharedString) {
+        self.read.get()(words);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -449,18 +473,35 @@ pub fn history(
     on_run: impl Fn(SharedString) + Copy + 'static,
     on_read: impl Fn(SharedString) + Copy + 'static,
 ) -> impl IntoElement {
-    let now = every(MINUTES);
-    let on_look = move |shown: Vec<(SharedString, SharedString)>, at: usize| {
-        let all = pictures_in(&untracked(blocks));
+    let blocks: BlocksFn = stored(Rc::new(blocks));
+    let on_look_rc: LookAllFn = Rc::new(move |shown, at| {
+        let all = pictures_in(&untracked(move || blocks.get()()));
         let pressed = shown.get(at).map(|(_, address)| address.clone());
         match pressed.and_then(|pressed| all.iter().position(|(_, address)| *address == pressed)) {
             Some(at) => on_look(all, at),
             None => on_look(shown, at),
         }
+    });
+    let acts = TurnActions {
+        ask: stored(Rc::new(on_ask)),
+        look: stored(Rc::clone(&on_look_rc)),
+        go: stored(Rc::new(on_go)),
+        run: stored(Rc::new(on_run)),
+        read: stored(Rc::new(on_read)),
     };
+    history_inner(blocks, sessions, on_look_rc, acts)
+}
+
+fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAllFn, acts: TurnActions) -> View {
+    let blocks = move || blocks.get()();
+    let on_ask = move |quote| acts.ask(quote);
+    let on_look = move |shown, at| acts.look(shown, at);
+    let on_go = move |going| acts.go(going);
+    let on_run = move |cmd| acts.run(cmd);
+    let now = every(MINUTES);
     let unfolded = use_context::<Unfolded>().unwrap_or_else(Unfolded::local);
     let chip_layout = ChipSurface::provide();
-    words::provide(sessions, Rc::new(on_look));
+    words::provide(sessions, on_look_rc);
     provide_context(parts());
     const INITIAL_WINDOW: usize = 24;
     const HYDRATE_STEP: usize = 24;
@@ -812,7 +853,7 @@ pub fn history(
                 compaction_divider(shown, on_go).into_element()
             }
             Shape::Work => {
-                let shown = move || {
+                let shown = computed(move || {
                     block.with(|(_, block)| match block {
                         Block::Work(work) => work.clone(),
                         _ => Work {
@@ -825,13 +866,9 @@ pub fn history(
                             subagents_live: false,
                         },
                     })
-                };
+                });
                 let at = block.with_untracked(|((at, _), _)| *at);
-                let default_open = move || shown().default_open();
-                let (open, fold) =
-                    (move || unfolded.open(at, default_open()), move || unfolded.fold(at, default_open()));
-                let acts = TurnActions { ask: on_ask, look: on_look, go: on_go, run: on_run, read: on_read };
-                work(at, shown, unfolded, open, fold, acts).into_element()
+                work(at, shown, unfolded, acts).into_element()
             }
         }
     };
@@ -892,7 +929,7 @@ pub fn brief_text(words: impl Fn() -> SharedString + 'static, step: Type) -> Tex
     .gap_1p5()
     .text_size(px(step.size()))
     .line_height(px((step.size() * 1.5).round()))
-    .text_color(|| theme().foreground)
+    .text_color(crate::ui::paint::FOREGROUND)
 }
 
 /// The agent's words to read on their own, as the plan it asks to carry out: drawn as its answers

@@ -47,7 +47,7 @@ use super::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Corner},
 };
 
 const LINE: f32 = 20.0;
@@ -219,11 +219,11 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                             .size(px(side))
                             .flex_shrink_0()
                             .when(capsule, |v| v.rounded_full())
-                            .when(!capsule, |v| v.rounded(|| tokens::corner(Corner::Small)))
+                            .when(!capsule, |v| v.rounded(crate::ui::paint::CORNER_SM))
                             .overflow_hidden()
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::CARD)
                             .child(
                                 image(src)
                                     .size_full()
@@ -234,21 +234,19 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                             .into_element(),
                         None => view()
                             .flex_shrink_0()
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                             .child(icon(Icon::Photo, 13.0))
                             .into_element(),
                     }
                 })
                 .into_element()
             }
-            (None, Some(_)) => view()
-                .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
-                .child(icon(Icon::At, 13.0))
-                .into_element(),
+            (None, Some(_)) => {
+                view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::At, 13.0)).into_element()
+            }
             (None, None) => view()
                 .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon(Icon::Quote, 13.0))
                 .into_element(),
         };
@@ -261,8 +259,8 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                 let lead_pad = if has_picture { ((capsule_h - 24.0) / 2.0).max(6.0) } else { 12.0 };
                 v.h(px(capsule_h)).pl(px(lead_pad)).pr_0().rounded_full()
             })
-            .when(!capsule, |v| v.pl_2p5().pr_0().rounded(|| tokens::corner(Corner::Medium)))
-            .bg(|| theme().muted)
+            .when(!capsule, |v| v.pl_2p5().pr_0().rounded(crate::ui::paint::CORNER_MD))
+            .bg(crate::ui::paint::MUTED)
             .accessible(true)
             .label(name)
             .child(mark)
@@ -271,7 +269,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                     .font_weight(STRONG)
                     .number_of_lines(1)
                     .flex_shrink_0()
-                    .text_color(|| theme().foreground)
+                    .text_color(crate::ui::paint::FOREGROUND)
             }))
             .child(
                 label(said, Type::Step)
@@ -279,7 +277,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                     .flex_grow(move || if replied() { 0.0_f32 } else { 1.0 })
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
             .child(when(replied, move || {
                 label(reply, Type::Step)
@@ -287,7 +285,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                     .flex_grow(1.0)
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
-                    .text_color(|| theme().foreground)
+                    .text_color(crate::ui::paint::FOREGROUND)
             }))
             .child({
                 let gone_nav = gone.clone();
@@ -296,7 +294,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                         .rounded_full()
                 } else {
                     small_icon_button(Icon::Close, || tr("app.ui_line.ask_without_this"))
-                        .rounded(|| tokens::corner(Corner::Medium))
+                        .rounded(crate::ui::paint::CORNER_MD)
                 };
                 close
                     .on_press(move || quotes.update(|quotes| quotes.retain(|kept| kept.words != gone)))
@@ -310,6 +308,32 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
         move || quotes.with(|quotes| !quotes.is_empty()),
         move || view().gap_1().child(each(move || quotes.get(), |quote: &Quote| quote.words.clone(), one.clone())),
     )
+}
+
+struct LineInner {
+    draft: Signal<String>,
+    quotes: Signal<Vec<Quote>>,
+    predicts: Stored<Rc<dyn Fn() -> Option<SharedString>>>,
+    asks: Reactive<SharedString>,
+    handle: LineField,
+    ready: Stored<Rc<dyn Fn() -> bool>>,
+    on_send: Stored<Rc<dyn Fn(String)>>,
+    on_talk: Option<Box<dyn Fn()>>,
+    talking: Option<Signal<bool>>,
+    voice_level: Option<Signal<f32>>,
+    stop: Option<Stop>,
+    over: Option<AnyElement>,
+    has_files: Option<Box<dyn Fn() -> bool>>,
+    on_files: Option<Box<dyn Fn(Given)>>,
+    on_choose_files: Option<Box<dyn Fn()>>,
+    takes_return: Option<Box<dyn Fn() -> bool>>,
+    naming: Option<Naming>,
+    picture_at: Option<PictureAt>,
+    spell_check: Option<Rc<dyn Fn() -> bool>>,
+    adds: Option<AnyElement>,
+    agent: Option<AnyElement>,
+    scope: Option<AnyElement>,
+    capsule: bool,
 }
 
 impl<Predicts, Asks, Ready, Send> Line<Predicts, Asks, Ready, Send>
@@ -365,495 +389,542 @@ where
             picture_at,
             spell_check,
         } = self;
-        if let Some(naming) = &naming {
-            provide_context(naming.clone());
-        }
-        let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
-        let fingers = tokens::fingers();
-        let capsule_action = capsule_action_size();
-        let least = if capsule { capsule_action } else { tokens::control() };
-        let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
-        let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
-        let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_sidecar().is_some()));
-        // A memo: the buttons that follow it change only when the Line empties or fills, not
-        // with every letter typed.
-        let empty = computed(move || {
-            draft.with(|text| text.trim().is_empty())
-                && !handle.is_composing()
-                && !replied()
-                && !has_role_quote()
-                && !attached.get()
-        });
-        let empty = move || empty.get();
-        let send = move || {
-            handle.sync();
-            let text = draft.get_untracked().trim().to_owned();
-            if (!text.is_empty() || untracked(replied) || untracked(has_role_quote) || untracked(|| attached.get()))
-                && ready()
-            {
-                batch(|| {
-                    draft.set(String::new());
-                    on_send(text);
-                });
-            }
-        };
-        let blank = signal(true);
-        let ghost = move || predicts().filter(|_| blank.get());
-        let has_prediction = computed(move || ghost().is_some());
-        let take = move || {
-            if let Some(whole) = ghost() {
-                draft.set(whole.to_string());
-                handle.focus();
-            }
-        };
-        let accepted_prediction = signal(0_u64);
-        effect(move || {
-            if accepted_prediction.get() > 0 {
-                untracked(take);
-            }
-        });
-        let size = tokens::prose();
-        let returned = signal(0_u64);
-        let takes_return: Option<Rc<dyn Fn() -> bool>> = takes_return.map(Rc::from);
-        let takes = takes_return.clone();
-        effect(move || {
-            if returned.get() > 0 {
-                untracked(|| {
-                    if !takes.as_ref().is_some_and(|takes| takes()) {
-                        send();
-                    }
-                });
-            }
-        });
-        // A software keyboard's return while offers show picks the chosen one; it never sends.
-        effect(move || {
-            if handle.soft_picked() > 0
-                && let Some(takes) = takes_return.as_ref()
-            {
-                untracked(|| takes());
-            }
-        });
-        let chose_files = signal(0_u64);
-        effect(move || {
-            if chose_files.get() > 0
-                && let Some(choose) = on_choose_files.as_ref()
-            {
-                untracked(choose);
-            }
-        });
-        let asks = asks.into_reactive();
-        let editor_asks = asks.clone();
-        let placeholder = move || {
-            if capsule || ghost().is_some() { String::new() } else { editor_asks.get().to_string() }
-        };
-        let field = Composer {
+        build_line(LineInner {
             draft,
-            returned,
-            chose_files,
-            blank,
+            quotes,
+            predicts: stored(Rc::new(predicts)),
+            asks: asks.into_reactive(),
             handle,
-            on_files: on_files.clone(),
+            ready: stored(Rc::new(ready)),
+            on_send: stored(Rc::new(on_send)),
+            on_talk,
+            talking,
+            voice_level,
+            stop,
+            over,
+            has_files,
+            on_files,
+            on_choose_files,
+            takes_return,
             naming,
+            picture_at,
             spell_check,
-            has_prediction,
-            accepted_prediction,
+            adds: adds.map(IntoElement::into_element),
+            agent: agent.map(IntoElement::into_element),
+            scope: scope.map(IntoElement::into_element),
+            capsule,
+        })
+    }
+}
+
+fn build_line(inner: LineInner) -> View {
+    let LineInner {
+        draft,
+        quotes,
+        predicts,
+        asks,
+        handle,
+        ready,
+        on_send,
+        on_talk,
+        talking,
+        voice_level,
+        stop,
+        over,
+        has_files,
+        on_files,
+        on_choose_files,
+        takes_return,
+        naming,
+        picture_at,
+        spell_check,
+        adds,
+        agent,
+        scope,
+        capsule,
+    } = inner;
+    let predicts = move || predicts.get()();
+    let ready = move || ready.get()();
+    let on_send = move |text| on_send.get()(text);
+    if let Some(naming) = &naming {
+        provide_context(naming.clone());
+    }
+    let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
+    let fingers = tokens::fingers();
+    let capsule_action = capsule_action_size();
+    let least = if capsule { capsule_action } else { tokens::control() };
+    let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
+    let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
+    let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_sidecar().is_some()));
+    // A memo: the buttons that follow it change only when the Line empties or fills, not
+    // with every letter typed.
+    let empty = computed(move || {
+        draft.with(|text| text.trim().is_empty())
+            && !handle.is_composing()
+            && !replied()
+            && !has_role_quote()
+            && !attached.get()
+    });
+    let empty = move || empty.get();
+    let send = move || {
+        handle.sync();
+        let text = draft.get_untracked().trim().to_owned();
+        if (!text.is_empty() || untracked(replied) || untracked(has_role_quote) || untracked(|| attached.get()))
+            && ready()
+        {
+            batch(|| {
+                draft.set(String::new());
+                on_send(text);
+            });
         }
-        .build(placeholder, size, LINE, least, capsule);
-        let capsule_placeholder = capsule.then(|| {
-            let asks = asks.clone();
-            when(
-                move || blank.get() && ghost().is_none(),
-                move || {
-                    let asks = asks.clone();
-                    view()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top_0()
-                        .h(px(least))
-                        .pl_1p5()
-                        .pr_1()
-                        .flex_row()
-                        .items_center()
-                        .overflow_hidden()
-                        .pointer_events(PointerEvents::None)
-                        .child(
-                            text(move || asks.get())
-                                .text_size(px(size))
-                                .number_of_lines(1_u32)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .pointer_events(PointerEvents::None)
-                                .text_color(|| theme().muted_foreground),
-                        )
-                },
-            )
-        });
-        let ghost_overlay = when(
-            move || ghost().is_some(),
+    };
+    let blank = signal(true);
+    let ghost = move || predicts().filter(|_| blank.get());
+    let has_prediction = computed(move || ghost().is_some());
+    let take = move || {
+        if let Some(whole) = ghost() {
+            draft.set(whole.to_string());
+            handle.focus();
+        }
+    };
+    let accepted_prediction = signal(0_u64);
+    effect(move || {
+        if accepted_prediction.get() > 0 {
+            untracked(take);
+        }
+    });
+    let size = tokens::prose();
+    let returned = signal(0_u64);
+    let takes_return: Option<Rc<dyn Fn() -> bool>> = takes_return.map(Rc::from);
+    let takes = takes_return.clone();
+    effect(move || {
+        if returned.get() > 0 {
+            untracked(|| {
+                if !takes.as_ref().is_some_and(|takes| takes()) {
+                    send();
+                }
+            });
+        }
+    });
+    // A software keyboard's return while offers show picks the chosen one; it never sends.
+    effect(move || {
+        if handle.soft_picked() > 0
+            && let Some(takes) = takes_return.as_ref()
+        {
+            untracked(|| takes());
+        }
+    });
+    let chose_files = signal(0_u64);
+    effect(move || {
+        if chose_files.get() > 0
+            && let Some(choose) = on_choose_files.as_ref()
+        {
+            untracked(choose);
+        }
+    });
+    let editor_asks = asks.clone();
+    let placeholder = move || {
+        if capsule || ghost().is_some() { String::new() } else { editor_asks.get().to_string() }
+    };
+    let field = Composer {
+        draft,
+        returned,
+        chose_files,
+        blank,
+        handle,
+        on_files: on_files.clone(),
+        naming,
+        spell_check,
+        has_prediction,
+        accepted_prediction,
+    }
+    .build(placeholder, size, LINE, least, capsule);
+    let capsule_placeholder = capsule.then(|| {
+        let asks = asks.clone();
+        when(
+            move || blank.get() && ghost().is_none(),
             move || {
-                let scale = motion::press_scale(true);
+                let asks = asks.clone();
                 view()
                     .absolute()
                     .left_0()
                     .right_0()
                     .top_0()
                     .h(px(least))
-                    .when(capsule, |v| v.pl_1p5().pr_1())
-                    .when(!capsule, |v| v.px_3())
+                    .pl_1p5()
+                    .pr_1()
                     .flex_row()
                     .items_center()
                     .overflow_hidden()
-                    .pointer_events(PointerEvents::BoxNone)
+                    .pointer_events(PointerEvents::None)
                     .child(
-                        text(move || ghost().unwrap_or_default())
+                        text(move || asks.get())
                             .text_size(px(size))
                             .number_of_lines(1_u32)
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
                             .pointer_events(PointerEvents::None)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
-                    .child((!fingers).then(|| {
-                        let kb = crate::keybindings::current_keybindings();
-                        let badge = move || {
-                            kb.and_then(|kb| {
-                                let info =
-                                    kb.primary_badge_info(crate::keybindings::ActionId::ComposerAcceptPrediction)?;
-                                if info.plugin_icon.is_some() && kb.nav().mode() != crate::keybindings::NavMode::Session
-                                {
-                                    return None;
-                                }
-                                Some(info)
-                            })
-                        };
-                        let plugin_icon = move || badge().and_then(|b| b.plugin_icon).map(Icon::of_input_plugin);
-                        let hint_text =
-                            move || badge().map(|b| b.label).unwrap_or_else(|| SharedString::from("\u{21e5} Tab"));
-                        let btn = nsh_base::button()
-                            .h(px(22.0))
-                            .px_1p5()
-                            .flex_row()
-                            .flex_shrink_0()
-                            .items_center()
-                            .justify_center()
-                            .gap_0p5()
-                            .rounded(|| tokens::corner(Corner::Small))
-                            .pointer_events(PointerEvents::Auto)
-                            .text_color(|| theme().muted_foreground.opacity(0.7))
-                            .transition_all()
-                            .duration(motion::INSTANT)
-                            .ease_out()
-                            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                            .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale))
-                            .focus_visible(|s| {
-                                s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0))
-                            })
-                            .accessibility_label(|| Some(tr("app.ui_line.use_suggestion")))
-                            .on_press(take)
-                            .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 800, false, move || {
-                                take();
-                                true
-                            })
-                            .child(dynamic(move || plugin_icon().map(|ic| icon(ic, 10.0))))
-                            .child(label(hint_text, Type::Micro).font_weight(FontWeight::MEDIUM));
-                        view().ml(px(2.0)).flex_shrink_0().pointer_events(PointerEvents::Auto).child(
-                            crate::ui::button::bindable(crate::keybindings::ActionId::ComposerAcceptPrediction, btn),
-                        )
-                    }))
             },
-        );
-        let field =
-            view().relative().flex_1().min_w(px(0.0)).child(field).child(capsule_placeholder).child(ghost_overlay);
-        let offer = when(
-            move || ghost().is_some(),
-            move || {
-                let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
-                handle.bind_while_focused(move || on_key_with("tab", takes, move |_| take()));
-                if fingers {
-                    // A whole finger's target, drawn as a small outlined pill beside the
-                    // suggestion, the way the desktop shows its Tab hint: a filled block
-                    // the field's height read as a second field.
-                    let pill = view()
-                        .h(px(26.0))
-                        .px_2p5()
-                        .flex_row()
-                        .items_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .child(
-                            label(Tr("app.ui_line.use"), Type::Meta)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(|| theme().muted_foreground),
-                        );
-                    let btn_h = if capsule { capsule_action } else { tokens::small() };
-                    let reach_y = ((tokens::touch_target() - btn_h) / 2.0).max(0.0);
-                    nsh_base::button()
-                        .h(px(btn_h))
-                        .hit_slop(EdgeInsets { top: px(reach_y), bottom: px(reach_y), ..Default::default() })
-                        .pl_1()
-                        .justify_center()
-                        .rounded_full()
-                        .active(|s| s.opacity(0.6))
-                        .on_press(take)
-                        .child(pill)
-                        .into_element()
-                } else {
-                    view().into_element()
-                }
-            },
-        );
-        let field = view().flex_row().items_center().gap_2().child(field).child(offer);
-        let (going, on_stop) = match stop {
-            Some(Stop { going, on_stop }) => (Some(going), Some(on_stop)),
-            None => (None, None),
-        };
-        let going = computed(move || going.as_ref().is_some_and(|going| going()));
-        let listening = move || talking.is_some_and(|sig| sig.get());
-        let stops = move || !listening() && going.get() && empty();
-        let line_owner = Owner::current();
-        let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(|talk| {
-            let talk: Rc<dyn Fn()> = Rc::from(talk);
-            Rc::new(move || line_owner.run(|| talk())) as Rc<dyn Fn()>
-        });
-        let can_talk = on_talk.is_some();
-        let talks = move || !listening() && !stops() && can_talk && fingers && empty();
-        let show_commit = move || !listening() || !empty();
-        let glyph = move || match (stops(), talks()) {
-            (true, _) => Icon::Stop,
-            (_, true) => Icon::Talk,
-            _ => Icon::Send,
-        };
-        let name = move || match (stops(), talks()) {
-            (true, _) => tr("app.ui_line.stop"),
-            (_, true) => tr("app.ui_line.talk"),
-            _ => tr("app.ui_line.send"),
-        };
-        let talk_commit = on_talk.clone();
-        let on_stop: Option<Rc<dyn Fn()>> = on_stop.map(Rc::from);
-        let stops_memo = computed(stops);
-        let commit_id = handle.id;
-        let commit = when(show_commit, move || {
-            let on_stop = on_stop.clone();
-            let talk_commit = talk_commit.clone();
-            // Keep one stable button instance across `stops` / `talks` / `send` state transitions
-            // so taps never land on a mid-remount button when a turn completes right before press.
-            let do_commit = Rc::new(move || match (&on_stop, &talk_commit) {
-                (Some(stop), _) if stops() => stop(),
-                (_, Some(talk)) if talks() => talk(),
-                _ => send(),
-            });
-            let do_commit_press = Rc::clone(&do_commit);
-            let do_commit_remote = Rc::clone(&do_commit);
-            let is_disabled = move || !ready() || (!stops() && !talks() && empty());
-            let state_marker = dynamic(move || {
-                let suffix = if stops_memo.get() { "stop" } else { "send" };
-                view()
-                    .absolute()
-                    .inset(px(0.0))
-                    .pointer_events(PointerEvents::None)
-                    .test_id(&format!("{commit_id}-{suffix}"))
-            });
-            let btn = if capsule { capsule_commit_icon_button(glyph, name) } else { commit_icon_button(glyph, name) }
-                .disabled(is_disabled)
-                .on_press(move || do_commit_press())
-                .nav_focus_ring_scoped_when(
-                    crate::keybindings::NavZone::Session,
-                    1,
-                    900,
-                    false,
-                    move || !is_disabled(),
-                    move || {
-                        do_commit_remote();
-                        true
-                    },
+        )
+    });
+    let ghost_overlay = when(
+        move || ghost().is_some(),
+        move || {
+            let scale = motion::press_scale(true);
+            view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top_0()
+                .h(px(least))
+                .when(capsule, |v| v.pl_1p5().pr_1())
+                .when(!capsule, |v| v.px_3())
+                .flex_row()
+                .items_center()
+                .overflow_hidden()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    text(move || ghost().unwrap_or_default())
+                        .text_size(px(size))
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .pointer_events(PointerEvents::None)
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
-                .child(state_marker);
-            crate::ui::button::bindable(crate::keybindings::ActionId::ComposerSend, btn)
-        });
-        let talk_pill = on_talk.clone();
-        let listening_pill = when(listening, move || {
-            let talk_pill = talk_pill.clone();
-            let bars: [(f32, f32); 5] = [(4.0, 0.38), (7.0, 0.78), (5.0, 0.56), (8.0, 1.0), (4.5, 0.48)];
-            let mut waveform =
-                view().flex_row().items_center().gap(px(2.5)).h(px(18.0)).accessibility_elements_hidden(true);
-            for (idle, weight) in bars {
-                waveform = waveform.child(
-                    view()
-                        .w(px(3.0))
-                        .h(move || {
-                            let level = voice_level.map_or(0.0, |sig| sig.get()).clamp(0.0, 1.0);
-                            let h = if reduce_motion() {
-                                idle
-                            } else {
-                                (idle + level * (18.0 - idle) * weight).clamp(4.0, 18.0)
-                            };
-                            px(h)
+                .child((!fingers).then(|| {
+                    let kb = crate::keybindings::current_keybindings();
+                    let badge = move || {
+                        kb.and_then(|kb| {
+                            let info = kb.primary_badge_info(crate::keybindings::ActionId::ComposerAcceptPrediction)?;
+                            if info.plugin_icon.is_some() && kb.nav().mode() != crate::keybindings::NavMode::Session {
+                                return None;
+                            }
+                            Some(info)
                         })
-                        .rounded_full()
-                        .bg(|| theme().destructive)
+                    };
+                    let plugin_icon = move || badge().and_then(|b| b.plugin_icon).map(Icon::of_input_plugin);
+                    let hint_text =
+                        move || badge().map(|b| b.label).unwrap_or_else(|| SharedString::from("\u{21e5} Tab"));
+                    let btn = nsh_base::button()
+                        .h(px(22.0))
+                        .px_1p5()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .gap_0p5()
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .pointer_events(PointerEvents::Auto)
+                        .text_color(|| theme().muted_foreground.opacity(0.7))
                         .transition_all()
                         .duration(motion::INSTANT)
-                        .ease_out(),
-                );
-            }
-            let pill_height = if capsule { capsule_action } else { 34.0_f32 };
-            let scale = motion::press_scale(false);
-            let talk_pill_remote = talk_pill.clone();
-            let pill = nsh_base::button()
-                .h(px(pill_height))
-                .px_3()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .gap_2()
-                .rounded_full()
-                .border_1()
-                .border_color(|| theme().destructive.opacity(0.32))
-                .bg(|| theme().destructive.opacity(0.14))
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(|| theme().destructive.opacity(0.20)))
-                .active(move |s| s.bg(|| theme().destructive.opacity(0.26)).scale(scale))
-                .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0)))
-                .accessibility_label(|| Some(tr("app.ui_line.stop_listening")))
-                .on_press(move || {
-                    if let Some(talk) = talk_pill.as_ref() {
-                        talk();
-                    }
-                })
-                .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 850, false, move || {
-                    if let Some(talk) = talk_pill_remote.as_ref() {
-                        talk();
-                    }
-                    true
-                })
-                .child(waveform)
-                .child(
-                    label(Tr("common.done"), Type::Meta)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(|| theme().destructive),
-                );
-            if is_desktop() {
-                pill
+                        .ease_out()
+                        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                        .active(move |s| {
+                            s.bg(crate::ui::paint::BORDER).text_color(crate::ui::paint::FOREGROUND).scale(scale)
+                        })
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+                        .accessibility_label(|| Some(tr("app.ui_line.use_suggestion")))
+                        .on_press(take)
+                        .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 800, false, move || {
+                            take();
+                            true
+                        })
+                        .child(dynamic(move || plugin_icon().map(|ic| icon(ic, 10.0))))
+                        .child(label(hint_text, Type::Micro).font_weight(FontWeight::MEDIUM));
+                    view()
+                        .ml(px(2.0))
+                        .flex_shrink_0()
+                        .pointer_events(PointerEvents::Auto)
+                        .child(crate::ui::button::bindable(crate::keybindings::ActionId::ComposerAcceptPrediction, btn))
+                }))
+        },
+    );
+    let field = view().relative().flex_1().min_w(px(0.0)).child(field).child(capsule_placeholder).child(ghost_overlay);
+    let offer = when(
+        move || ghost().is_some(),
+        move || {
+            let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
+            handle.bind_while_focused(move || on_key_with("tab", takes, move |_| take()));
+            if fingers {
+                // A whole finger's target, drawn as a small outlined pill beside the
+                // suggestion, the way the desktop shows its Tab hint: a filled block
+                // the field's height read as a second field.
+                let pill = view()
+                    .h(px(26.0))
+                    .px_2p5()
+                    .flex_row()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .child(
+                        label(Tr("app.ui_line.use"), Type::Meta)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(crate::ui::paint::MUTED_FG),
+                    );
+                let btn_h = if capsule { capsule_action } else { tokens::small() };
+                let reach_y = ((tokens::touch_target() - btn_h) / 2.0).max(0.0);
+                nsh_base::button()
+                    .h(px(btn_h))
+                    .hit_slop(EdgeInsets { top: px(reach_y), bottom: px(reach_y), ..Default::default() })
+                    .pl_1()
+                    .justify_center()
+                    .rounded_full()
+                    .active(|s| s.opacity(0.6))
+                    .on_press(take)
+                    .child(pill)
+                    .into_element()
             } else {
-                let reach = ((tokens::touch_target() - pill_height) / 2.0).max(0.0);
-                pill.hit_slop(EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) })
+                view().into_element()
             }
+        },
+    );
+    let field = view().flex_row().items_center().gap_2().child(field).child(offer);
+    let (going, on_stop) = match stop {
+        Some(Stop { going, on_stop }) => (Some(going), Some(on_stop)),
+        None => (None, None),
+    };
+    let going = computed(move || going.as_ref().is_some_and(|going| going()));
+    let listening = move || talking.is_some_and(|sig| sig.get());
+    let stops = move || !listening() && going.get() && empty();
+    let line_owner = Owner::current();
+    let on_talk: Option<Rc<dyn Fn()>> = on_talk.map(|talk| {
+        let talk: Rc<dyn Fn()> = Rc::from(talk);
+        Rc::new(move || line_owner.run(|| talk())) as Rc<dyn Fn()>
+    });
+    let can_talk = on_talk.is_some();
+    let talks = move || !listening() && !stops() && can_talk && fingers && empty();
+    let show_commit = move || !listening() || !empty();
+    let glyph = move || match (stops(), talks()) {
+        (true, _) => Icon::Stop,
+        (_, true) => Icon::Talk,
+        _ => Icon::Send,
+    };
+    let name = move || match (stops(), talks()) {
+        (true, _) => tr("app.ui_line.stop"),
+        (_, true) => tr("app.ui_line.talk"),
+        _ => tr("app.ui_line.send"),
+    };
+    let talk_commit = on_talk.clone();
+    let on_stop: Option<Rc<dyn Fn()>> = on_stop.map(Rc::from);
+    let stops_memo = computed(stops);
+    let commit_id = handle.id;
+    let commit = when(show_commit, move || {
+        let on_stop = on_stop.clone();
+        let talk_commit = talk_commit.clone();
+        // Keep one stable button instance across `stops` / `talks` / `send` state transitions
+        // so taps never land on a mid-remount button when a turn completes right before press.
+        let do_commit = Rc::new(move || match (&on_stop, &talk_commit) {
+            (Some(stop), _) if stops() => stop(),
+            (_, Some(talk)) if talks() => talk(),
+            _ => send(),
         });
-        let talk_extra = on_talk.map(|talk| {
-            when(
-                move || can_talk && fingers && !listening() && !talks(),
+        let do_commit_press = Rc::clone(&do_commit);
+        let do_commit_remote = Rc::clone(&do_commit);
+        let is_disabled = move || !ready() || (!stops() && !talks() && empty());
+        let state_marker = dynamic(move || {
+            let suffix = if stops_memo.get() { "stop" } else { "send" };
+            view()
+                .absolute()
+                .inset(px(0.0))
+                .pointer_events(PointerEvents::None)
+                .test_id(&format!("{commit_id}-{suffix}"))
+        });
+        let btn = if capsule { capsule_commit_icon_button(glyph, name) } else { commit_icon_button(glyph, name) }
+            .disabled(is_disabled)
+            .on_press(move || do_commit_press())
+            .nav_focus_ring_scoped_when(
+                crate::keybindings::NavZone::Session,
+                1,
+                900,
+                false,
+                move || !is_disabled(),
                 move || {
-                    let talk = talk.clone();
-                    if capsule {
-                        capsule_secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk"))
-                            .on_press(move || talk())
-                    } else {
-                        secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk")).on_press(move || talk())
-                    }
+                    do_commit_remote();
+                    true
                 },
             )
-        });
-        let capsule_pad = capsule_inset();
-        let capsule_radius = capsule_height() / 2.0;
-        let line = view()
-            .when(capsule, |v| v.flex_1().min_w(px(0.0)).p(px(capsule_pad)).rounded(px(capsule_radius)))
-            .when(!capsule, |v| v.p_2p5().rounded(|| tokens::corner(Corner::Largest)))
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out();
-        // The phone capsule floats over the timeline, so it is of glass (frosted where there is
-        // none), whose edge the system draws: no ring of our own on top of it.
-        let line = if capsule && uses_native_glass() {
-            frosted(line)
-        } else {
-            let line = if capsule { frosted(line) } else { line.border_1().bg(|| theme().card) };
-            line.border_color(|| theme().border)
-                .focus_within(|s| {
-                    s.border_color(|| theme().ring).outline(px(2.0)).outline_color(|| theme().ring.opacity(0.14))
-                })
-                .style_when(listening, |s| s.border_color(|| theme().destructive.opacity(0.45)))
-        };
-        let held = signal(false);
-        let line = match on_files {
-            Some(on_files) => line
-                .on_file_drag_enter(move |_: &nsh_core::element::FileDragEvent| held.set(true))
-                .on_file_drag_leave(move || held.set(false))
-                .on_file_drop(move |files: &FileDropEvent| {
-                    held.set(false);
-                    let found = files.uris.iter().filter_map(|uri| dropped(uri)).collect();
-                    on_files(Given { found, ..Given::default() });
-                })
-                .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| tokens::ink(Ink::Selection))),
-            None => line,
-        };
-        let about = quotes_going_with(quotes, picture_at, capsule);
-        super::layout::register_line_composer();
-        if capsule {
-            if let Some(sig) = super::layout::line_scope_height_signal() {
-                let _ = sig.try_set(0.0);
-            }
-            let actions = view()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .gap_1p5()
-                .child(listening_pill)
-                .child(talk_extra)
-                .child(commit);
-            let inner_row = view().flex_row().items_end().gap_0p5().child(field.flex_1().min_w(px(0.0))).child(actions);
-            let pill = line.test_id("phone-composer-capsule").gap(px(capsule_pad)).child(about).child(inner_row);
-            let plus = adds.map(|plus| view().flex_shrink_0().child(plus));
-            let row = view().flex_row().items_end().gap_2().child(plus).child(pill);
-            let scope_row = scope.map(|scope| view().flex_row().items_center().min_w(px(0.0)).px_1().child(scope));
-            return view().gap_1p5().child(over).child(scope_row).child(row);
+            .child(state_marker);
+        crate::ui::button::bindable(crate::keybindings::ActionId::ComposerSend, btn)
+    });
+    let talk_pill = on_talk.clone();
+    let listening_pill = when(listening, move || {
+        let talk_pill = talk_pill.clone();
+        let bars: [(f32, f32); 5] = [(4.0, 0.38), (7.0, 0.78), (5.0, 0.56), (8.0, 1.0), (4.5, 0.48)];
+        let mut waveform =
+            view().flex_row().items_center().gap(px(2.5)).h(px(18.0)).accessibility_elements_hidden(true);
+        for (idle, weight) in bars {
+            waveform = waveform.child(
+                view()
+                    .w(px(3.0))
+                    .h(move || {
+                        let level = voice_level.map_or(0.0, |sig| sig.get()).clamp(0.0, 1.0);
+                        let h = if reduce_motion() {
+                            idle
+                        } else {
+                            (idle + level * (18.0 - idle) * weight).clamp(4.0, 18.0)
+                        };
+                        px(h)
+                    })
+                    .rounded_full()
+                    .bg(crate::ui::paint::DESTRUCTIVE)
+                    .transition_all()
+                    .duration(motion::INSTANT)
+                    .ease_out(),
+            );
         }
-        // On a touch screen a press beside the buttons is still in the Line: it puts the keyboard
-        // in the field rather than away, as a press anywhere else does.
-        let between = view().flex_1().self_stretch().accessibility_elements_hidden(true);
-        let between = match is_desktop() {
-            true => between,
-            false => between.on_press(move || handle.focus()),
-        };
-        let actions = view()
+        let pill_height = if capsule { capsule_action } else { 34.0_f32 };
+        let scale = motion::press_scale(false);
+        let talk_pill_remote = talk_pill.clone();
+        let pill = nsh_base::button()
+            .h(px(pill_height))
+            .px_3()
             .flex_row()
             .flex_shrink_0()
             .items_center()
             .gap_2()
+            .rounded_full()
+            .border_1()
+            .border_color(|| theme().destructive.opacity(0.32))
+            .bg(|| theme().destructive.opacity(0.14))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().destructive.opacity(0.20)))
+            .active(move |s| s.bg(|| theme().destructive.opacity(0.26)).scale(scale))
+            .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0)))
+            .accessibility_label(|| Some(tr("app.ui_line.stop_listening")))
+            .on_press(move || {
+                if let Some(talk) = talk_pill.as_ref() {
+                    talk();
+                }
+            })
+            .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 850, false, move || {
+                if let Some(talk) = talk_pill_remote.as_ref() {
+                    talk();
+                }
+                true
+            })
+            .child(waveform)
+            .child(
+                label(Tr("common.done"), Type::Meta)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(crate::ui::paint::DESTRUCTIVE),
+            );
+        if is_desktop() {
+            pill
+        } else {
+            let reach = ((tokens::touch_target() - pill_height) / 2.0).max(0.0);
+            pill.hit_slop(EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) })
+        }
+    });
+    let talk_extra = on_talk.map(|talk| {
+        when(
+            move || can_talk && fingers && !listening() && !talks(),
+            move || {
+                let talk = talk.clone();
+                if capsule {
+                    capsule_secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk")).on_press(move || talk())
+                } else {
+                    secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk")).on_press(move || talk())
+                }
+            },
+        )
+    });
+    let capsule_pad = capsule_inset();
+    let capsule_radius = capsule_height() / 2.0;
+    let line = view()
+        .when(capsule, |v| v.flex_1().min_w(px(0.0)).p(px(capsule_pad)).rounded(px(capsule_radius)))
+        .when(!capsule, |v| v.p_2p5().rounded(|| tokens::corner(Corner::Largest)))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out();
+    // The phone capsule floats over the timeline, so it is of glass (frosted where there is
+    // none), whose edge the system draws: no ring of our own on top of it.
+    let line = if capsule && uses_native_glass() {
+        frosted(line)
+    } else {
+        let line = if capsule { frosted(line) } else { line.border_1().bg(crate::ui::paint::CARD) };
+        line.border_color(crate::ui::paint::BORDER)
+            .focus_within(|s| {
+                s.border_color(crate::ui::paint::RING).outline(px(2.0)).outline_color(|| theme().ring.opacity(0.14))
+            })
+            .style_when(listening, |s| s.border_color(|| theme().destructive.opacity(0.45)))
+    };
+    let held = signal(false);
+    let line = match on_files {
+        Some(on_files) => line
+            .on_file_drag_enter(move |_: &nsh_core::element::FileDragEvent| held.set(true))
+            .on_file_drag_leave(move || held.set(false))
+            .on_file_drop(move |files: &FileDropEvent| {
+                held.set(false);
+                let found = files.uris.iter().filter_map(|uri| dropped(uri)).collect();
+                on_files(Given { found, ..Given::default() });
+            })
+            .style_when(move || held.get(), |s| s.border_color(crate::ui::paint::RING).bg(crate::ui::paint::SELECTION)),
+        None => line,
+    };
+    let about = quotes_going_with(quotes, picture_at, capsule);
+    super::layout::register_line_composer();
+    if capsule {
+        if let Some(sig) = super::layout::line_scope_height_signal() {
+            let _ = sig.try_set(0.0);
+        }
+        let actions = view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1p5()
             .child(listening_pill)
             .child(talk_extra)
             .child(commit);
-        let controls = view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(actions);
-        let line = line.gap_1().child(about).child(over).child(field).child(controls);
-        match scope {
-            Some(scope) => {
-                let scope_height = super::layout::line_scope_height_signal();
-                if let Some(sig) = scope_height {
-                    cleanup(move || {
-                        let _ = sig.try_set(0.0);
-                    });
-                }
-                let row = view()
-                    .flex_row()
-                    .items_center()
-                    .min_w(px(0.0))
-                    .px_1p5()
-                    .on_layout(move |bounds: &Bounds<Points>| {
-                        if let Some(sig) = scope_height {
-                            let h = bounds.size.height.0;
-                            if (sig.get_untracked() - h).abs() > 0.5 {
-                                sig.set(h);
-                            }
-                        }
-                    })
-                    .child(scope);
-                view().gap_1().child(line).child(row)
+        let inner_row = view().flex_row().items_end().gap_0p5().child(field.flex_1().min_w(px(0.0))).child(actions);
+        let pill = line.test_id("phone-composer-capsule").gap(px(capsule_pad)).child(about).child(inner_row);
+        let plus = adds.map(|plus| view().flex_shrink_0().child(plus));
+        let row = view().flex_row().items_end().gap_2().child(plus).child(pill);
+        let scope_row = scope.map(|scope| view().flex_row().items_center().min_w(px(0.0)).px_1().child(scope));
+        return view().gap_1p5().child(over).child(scope_row).child(row);
+    }
+    // On a touch screen a press beside the buttons is still in the Line: it puts the keyboard
+    // in the field rather than away, as a press anywhere else does.
+    let between = view().flex_1().self_stretch().accessibility_elements_hidden(true);
+    let between = match is_desktop() {
+        true => between,
+        false => between.on_press(move || handle.focus()),
+    };
+    let actions =
+        view().flex_row().flex_shrink_0().items_center().gap_2().child(listening_pill).child(talk_extra).child(commit);
+    let controls = view().flex_row().items_center().gap_1().child(adds).child(agent).child(between).child(actions);
+    let line = line.gap_1().child(about).child(over).child(field).child(controls);
+    match scope {
+        Some(scope) => {
+            let scope_height = super::layout::line_scope_height_signal();
+            if let Some(sig) = scope_height {
+                cleanup(move || {
+                    let _ = sig.try_set(0.0);
+                });
             }
-            None => line,
+            let row = view()
+                .flex_row()
+                .items_center()
+                .min_w(px(0.0))
+                .px_1p5()
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    if let Some(sig) = scope_height {
+                        let h = bounds.size.height.0;
+                        if (sig.get_untracked() - h).abs() > 0.5 {
+                            sig.set(h);
+                        }
+                    }
+                })
+                .child(scope);
+            view().gap_1().child(line).child(row)
         }
+        None => line,
     }
 }
 

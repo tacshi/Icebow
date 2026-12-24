@@ -11,7 +11,7 @@ use crate::{
     desk::Desk,
     i18n::{Tr, tr, tr_args},
     keybindings::{NavZone, focus_scope},
-    ui::{Corner, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, label, mono},
+    ui::{NavFocusable, STRONG, Size, Type, Variant, button, icon, label, mono},
 };
 
 pub(super) fn empty_state_with_action(
@@ -70,7 +70,7 @@ pub(super) fn empty_state_with_action(
         .items_center()
         .justify_center()
         .child(
-            label(move || says.clone(), Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground),
+            label(move || says.clone(), Type::Meta).text_center().text_pretty().text_color(crate::ui::paint::MUTED_FG),
         )
         .child(url_controls)
         .child(button(Variant::Default, Size::Sm, action_title).on_press(move || on_press()).nav_focus_in_scope(
@@ -148,7 +148,7 @@ pub(in crate::screens) fn rex_pair_confirm_overlay(desk: Desk) -> impl IntoEleme
             })),
             move || {
                 let addr_rows =
-                    view().gap_1().p_2p5().rounded(|| corner(Corner::Medium)).bg(|| theme().muted).children(
+                    view().gap_1().p_2p5().rounded(crate::ui::paint::CORNER_MD).bg(crate::ui::paint::MUTED).children(
                         addresses.iter().enumerate().map(|(idx, addr)| {
                             let text = SharedString::from(addr.clone());
                             let tag = if idx == 0 {
@@ -168,7 +168,7 @@ pub(in crate::screens) fn rex_pair_confirm_overlay(desk: Desk) -> impl IntoEleme
                                         .min_w(px(0.0))
                                         .truncate(),
                                 )
-                                .child(label(move || tag.clone(), Type::Micro).text_color(|| theme().muted_foreground))
+                                .child(label(move || tag.clone(), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
                         }),
                     );
 
@@ -178,11 +178,11 @@ pub(in crate::screens) fn rex_pair_confirm_overlay(desk: Desk) -> impl IntoEleme
                         .max_w(px(390.0))
                         .p_4()
                         .gap_3()
-                        .rounded(|| corner(Corner::Large))
+                        .rounded(crate::ui::paint::CORNER_LG)
                         .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().popover)
-                        .text_color(|| theme().popover_foreground)
+                        .border_color(crate::ui::paint::BORDER)
+                        .bg(crate::ui::paint::POPOVER)
+                        .text_color(crate::ui::paint::POPOVER_FG)
                         .shadow_lg()
                         .test_id("rex-pair-confirm-dialog")
                         .child(view().flex_row().items_center().gap_2().child(icon(glyph, 18.0)).child(
@@ -193,14 +193,14 @@ pub(in crate::screens) fn rex_pair_confirm_overlay(desk: Desk) -> impl IntoEleme
                                 .gap_0p5()
                                 .child(label(SharedString::from(server_name.clone()), Type::Step).font_weight(STRONG))
                                 .child(target_note.clone().map(|note| {
-                                    label(move || note.clone(), Type::Micro).text_color(|| theme().muted_foreground)
+                                    label(move || note.clone(), Type::Micro).text_color(crate::ui::paint::MUTED_FG)
                                 })),
                         )
                         .child(addr_rows)
                         .child(
                             label(Tr("settings.network.rex.pair_confirm_warning"), Type::Micro)
                                 .text_pretty()
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .child(
                             view()

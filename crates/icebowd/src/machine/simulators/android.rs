@@ -40,7 +40,9 @@ pub(super) struct Android {
 
 impl Android {
     pub(super) fn of_this_machine() -> Self {
-        let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|port| port.parse().ok());
+        let port = crate::current_host_overrides()
+            .and_then(|o| o.adb_server_port)
+            .or_else(|| std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|port| port.parse().ok()));
         Self::at(port.unwrap_or(PORT))
     }
 

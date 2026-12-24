@@ -14,7 +14,7 @@ use crate::{
         icons::{Icon, icon, icon_of},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner},
+        tokens::{self},
     },
 };
 
@@ -55,10 +55,10 @@ pub(super) fn compaction_divider(
     let lead = dynamic(move || match shown().status {
         CompactionStatus::InProgress => compacting_glyph(12.0),
         CompactionStatus::Failed => {
-            view().text_color(|| theme().destructive).child(icon(Icon::Close, 12.0)).into_element()
+            view().text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 12.0)).into_element()
         }
         CompactionStatus::Completed | CompactionStatus::Cancelled | CompactionStatus::Unknown => {
-            view().text_color(|| theme().muted_foreground).child(icon(Icon::Shrink, 12.0)).into_element()
+            view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Shrink, 12.0)).into_element()
         }
     });
 
@@ -77,18 +77,18 @@ pub(super) fn compaction_divider(
                 .min_w(px(0.0))
                 .style_with(move |s| {
                     if is_failed() {
-                        s.text_color(|| theme().destructive)
+                        s.text_color(crate::ui::paint::DESTRUCTIVE)
                     } else if is_running() {
-                        s.text_color(|| theme().foreground)
+                        s.text_color(crate::ui::paint::FOREGROUND)
                     } else {
-                        s.text_color(|| theme().muted_foreground)
+                        s.text_color(crate::ui::paint::MUTED_FG)
                     }
                 }),
         )
         .child(when(has_summary, move || {
             view()
                 .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon_of(move || if expanded.get() { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0))
         }));
 
@@ -109,7 +109,7 @@ pub(super) fn compaction_divider(
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|h| h.bg(|| theme().muted))
+        .hover(|h| h.bg(crate::ui::paint::MUTED))
         .active(|a| a.bg(|| theme().border.opacity(0.45)))
         .focus_visible(focus_ring)
         .disabled(move || !has_summary())
@@ -153,10 +153,10 @@ pub(super) fn compaction_divider(
                 .px_3p5()
                 .py_2p5()
                 .gap_1p5()
-                .rounded(|| tokens::corner(Corner::Medium))
-                .bg(|| theme().card)
+                .rounded(crate::ui::paint::CORNER_MD)
+                .bg(crate::ui::paint::CARD)
                 .border_1()
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
                 .child(
                     view()
                         .flex_row()
@@ -166,15 +166,15 @@ pub(super) fn compaction_divider(
                         .child(
                             label(Tr("sessions.turn.compaction.summary_title"), Type::Micro)
                                 .font_weight(STRONG)
-                                .text_color(|| theme().foreground),
+                                .text_color(crate::ui::paint::FOREGROUND),
                         )
-                        .child(label(trigger_text, Type::Micro).text_color(|| theme().muted_foreground)),
+                        .child(label(trigger_text, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
                 )
                 .child(
                     text_view()
                         .text_size(px(tokens::prose() - 1.5))
                         .line_height(px(tokens::prose_line() - 2.0))
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                         .markdown(move || Some(summary_text())),
                 )
         },

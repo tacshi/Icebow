@@ -9,9 +9,9 @@ use nsh_core::prelude::*;
 use crate::{
     keybindings::{NavMode, NavZone, Preset, focus_scope},
     ui::{
-        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
-        overlay_presence, palette_closes, palette_opens, pressable, remote_strip_arrives, remote_strip_moves, rule,
-        small_icon_button, status_note,
+        INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, icon, label, mono, overlay_presence,
+        palette_closes, palette_opens, pressable, remote_strip_arrives, remote_strip_moves, rule, small_icon_button,
+        status_note,
     },
 };
 
@@ -44,14 +44,18 @@ pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElemen
                     .py_1p5()
                     .rounded_full()
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .test_id("remote-connected-banner")
                     .child(
                         view().flex_shrink_0().text_color(|| crate::ui::ink(Ink::Live)).child(icon(Icon::Remote, 14.0)),
                     )
-                    .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground))
+                    .child(
+                        label(title, Type::Step)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(crate::ui::paint::FOREGROUND),
+                    )
                     .child(
                         button(Variant::Primary, Size::Xs, "Use TV Remote")
                             .test_id("remote-prompt-accept")
@@ -173,12 +177,9 @@ pub(crate) fn remote_mode_pill(
             let paused_chip = when(
                 move || plugin.paused(),
                 move || {
-                    view()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_full()
-                        .bg(|| theme().muted)
-                        .child(label("Paused", Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
+                    view().px_2().py_0p5().rounded_full().bg(crate::ui::paint::MUTED).child(
+                        label("Paused", Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND),
+                    )
                 },
             );
             view().flex_shrink_0().mr_1().window_drag(false).child(
@@ -193,12 +194,12 @@ pub(crate) fn remote_mode_pill(
                     .rounded_full()
                     .border_1()
                     .border_color(border_col)
-                    .bg(|| theme().card)
+                    .bg(crate::ui::paint::CARD)
                     .transition_colors()
                     .duration(INSTANT)
                     .ease_out()
                     .hover(|s| s.border_color(|| theme().muted_foreground.opacity(0.65)))
-                    .active(|s| s.bg(|| theme().muted))
+                    .active(|s| s.bg(crate::ui::paint::MUTED))
                     .test_id("remote-mode-indicator")
                     .accessibility_label(move || Some(SharedString::from(format!("TV remote mode: {}", mode_name()))))
                     .on_press(on_cycle_mode)
@@ -216,7 +217,7 @@ pub(crate) fn remote_mode_pill(
                     .child(paused_chip)
                     .child(when(
                         move || !expanded(),
-                        move || label("Hold \u{2302}", Type::Micro).px_0p5().text_color(|| theme().muted_foreground),
+                        move || label("Hold \u{2302}", Type::Micro).px_0p5().text_color(crate::ui::paint::MUTED_FG),
                     )),
             )
         },
@@ -376,11 +377,11 @@ pub(crate) fn remote_mode_hint_strip(
                                     .text_color(move || remote_mode_icon_color(plugin))
                                     .child(icon(Icon::Remote, 12.0)),
                             )
-                            .child(label(zone_label, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
+                            .child(label(zone_label, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)),
                     )
                     .child(
                         label(hints, Type::Micro)
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                             .number_of_lines(1_u32)
                             .flex_shrink(1.0)
                             .min_w_0(),
@@ -425,11 +426,11 @@ fn hud_legend_row(keys: &'static str, desc: impl Fn() -> SharedString + 'static)
                 .py_0p5()
                 .rounded_full()
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().muted)
-                .child(mono(keys, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground)),
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::MUTED)
+                .child(mono(keys, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)),
         )
-        .child(label(desc, Type::Step).text_color(|| theme().muted_foreground).flex_1().text_right())
+        .child(label(desc, Type::Step).text_color(crate::ui::paint::MUTED_FG).flex_1().text_right())
 }
 
 /// Translucent on-screen TV remote button cheat sheet toggled by holding Menu (`ActionId::NavGuide`).
@@ -519,10 +520,10 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                             .max_w(px(440.0))
                             .p_4()
                             .gap_2()
-                            .rounded(|| corner(Corner::Large))
+                            .rounded(crate::ui::paint::CORNER_LG)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::CARD)
                             .shadow_lg()
                             .test_id("remote-hud-overlay")
                             .child(
@@ -559,7 +560,7 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                                             }),
                                     ),
                             )
-                            .child(label(status_text, Type::Meta).text_color(|| theme().muted_foreground))
+                            .child(label(status_text, Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                             .child(
                                 view()
                                     .mt_1()

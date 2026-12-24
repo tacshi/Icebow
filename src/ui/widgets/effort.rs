@@ -11,7 +11,6 @@ use crate::{
         motion,
         settings::choices::Pick,
         text::{STRONG, Type, label},
-        tokens::{self, Corner},
     },
 };
 
@@ -120,8 +119,8 @@ pub fn effort_control(
             nsh_base::button()
                 .flex_shrink_0()
                 .px_1p5()
-                .rounded(|| tokens::corner(Corner::Small))
-                .hover(|s| s.bg(|| theme().muted))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .accessibility_label(move || Some(tr("app.line_agent.use_default")))
                 .on_press(press)
@@ -129,7 +128,7 @@ pub fn effort_control(
                     press();
                     true
                 })
-                .child(label(Tr("app.line_agent.use_default"), Type::Micro).text_color(|| theme().muted_foreground))
+                .child(label(Tr("app.line_agent.use_default"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
         },
     );
 
@@ -143,7 +142,7 @@ pub fn effort_control(
                 .number_of_lines(1)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .text_color(|| theme().muted_foreground),
+                .text_color(crate::ui::paint::MUTED_FG),
         )
         .child(label(move || shown.with(Effort::says), Type::Step).font_weight(STRONG).number_of_lines(1))
         .child(view().flex_1())
@@ -160,7 +159,7 @@ pub fn effort_control(
                             .number_of_lines(1)
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(hint_with_detail(of, SharedString::default, Placement::Top, Some("reasoning-model-tooltip")))
             },
@@ -178,7 +177,7 @@ pub fn effort_control(
             view().h(px(16.0)).child(
                 label(move || shown.with(Effort::about), Type::Micro)
                     .number_of_lines(1)
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
         },
     );
@@ -250,15 +249,15 @@ fn steps_track(
                 }
             })
             .track_style(|s| s.h(px(TRACK_H)).justify_center())
-            .indicator_style(|s| s.h(px(RAIL_H)).w_full().rounded_full().bg(|| theme().border))
-            .range_style(|s| s.rounded_full().bg(|| theme().primary))
+            .indicator_style(|s| s.h(px(RAIL_H)).w_full().rounded_full().bg(crate::ui::paint::BORDER))
+            .range_style(|s| s.rounded_full().bg(crate::ui::paint::PRIMARY))
             .thumb_style(move |s| {
                 let s = s
                     .size(px(THUMB))
                     .rounded_full()
-                    .bg(|| theme().card)
+                    .bg(crate::ui::paint::CARD)
                     .border_2()
-                    .border_color(|| theme().primary)
+                    .border_color(crate::ui::paint::PRIMARY)
                     .shadow_xs();
                 if at().is_none() { s.opacity(0.0) } else { s }
             });
@@ -283,11 +282,11 @@ fn steps_track(
             .flex_row()
             .items_center()
             .justify_center()
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .focus_visible(focus_ring)
             .selected(chosen)
             .accessibility_label(spoken)
@@ -298,9 +297,9 @@ fn steps_track(
             })
             .child(label(name, Type::Micro).number_of_lines(1).style_with(move |s| {
                 if chosen() {
-                    s.font_weight(STRONG).text_color(|| theme().foreground)
+                    s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
                 } else {
-                    s.font_weight(FontWeight::NORMAL).text_color(|| theme().muted_foreground)
+                    s.font_weight(FontWeight::NORMAL).text_color(crate::ui::paint::MUTED_FG)
                 }
             }))
     });

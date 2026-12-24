@@ -21,8 +21,8 @@ use crate::{
         tab_drag::{self, TabDragScene},
     },
     ui::{
-        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, compact, corner,
-        hint_on, icon, icon_of, icon_text_button, ink, label,
+        INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, compact, hint_on, icon,
+        icon_of, icon_text_button, ink, label,
         pane_stage::tab_drag::{TabAction, TabDrag, TabPress, draggable_tab, new_tab_mark, tab_menu},
         panes, path_line, small, small_icon_button, small_icon_button_of, system_menu,
     },
@@ -200,7 +200,9 @@ pub(super) fn top_bar_windows_strip(
         let tab_list = base_tabs()
             .orientation(Some(Axis::Horizontal))
             .accessibility_label(tr("app.view_chrome.session_tabs"))
-            .indicator_style(|s| s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted))
+            .indicator_style(|s| {
+                s.top(px(0.0)).bottom(px(0.0)).rounded(crate::ui::paint::CORNER_SM).bg(crate::ui::paint::MUTED)
+            })
             .flex_row()
             .items_center()
             .gap_1()
@@ -310,16 +312,14 @@ fn window_tab(head: ReadSignal<TabHead>, actions: StripActions, drag: Option<Tab
         .max_w(px(176.0))
         .flex_shrink_0()
         .overflow_hidden()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_colors()
         .duration(INSTANT)
         .ease_out()
         .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
-        .hover(
-            move |s| {
-                if selected() { s } else { s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.55)) }
-            },
-        )
+        .hover(move |s| {
+            if selected() { s } else { s.text_color(crate::ui::paint::FOREGROUND).bg(|| theme().muted.opacity(0.55)) }
+        })
         .active(|s| s.bg(|| theme().border.opacity(0.7)))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
         .style_when(
@@ -625,8 +625,8 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
             .items_center()
             .gap_1()
             .flex_shrink_0()
-            .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
-            .child(label(Tr("app.view_chrome.live"), Type::Micro).text_color(|| theme().muted_foreground))
+            .child(view().size(px(6.0)).rounded_full().bg(crate::ui::paint::LIVE))
+            .child(label(Tr("app.view_chrome.live"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
     });
 
     let pwd_el = (!pwd_shared.is_empty())
@@ -743,7 +743,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
                 if copied.get() { tr("common.copied") } else { tr("app.view_chrome.copy_terminal_output") }
             },
         )
-        .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
+        .style_when(move || copied.get(), |s| s.text_color(crate::ui::paint::SUCCESS))
         .test_id("rex-copy-output")
         .disabled(move || !has_output())
         .on_press(on_copy)
@@ -765,8 +765,8 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
             .size(px(small()))
             .items_center()
             .justify_center()
-            .rounded(|| corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
             .child(icon_of(|| Icon::More, 16.0));
         let active_block_for_items = active_block;
         system_menu(
@@ -892,7 +892,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                 .number_of_lines(if desktop { 2_u32 } else { 3 })
                 .flex_1()
                 .min_w(px(0.0))
-                .text_color(|| ink(Ink::AttentionText)),
+                .text_color(crate::ui::paint::ATTENTION_TEXT),
         )
         .child({
             let dismiss_remote = dismiss_cb.clone();
@@ -1047,10 +1047,10 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                     .min_h(px(input_height))
                     .justify_center()
                     .px_3()
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .child(
                         input()
                             .w_full()
@@ -1063,7 +1063,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                             .on_change(move |text: &str| reply_draft.set(text.to_owned()))
                             .on_submit(move |_: &str| submit_enter())
                             .text_size(px(14.0))
-                            .text_color(|| theme().foreground),
+                            .text_color(crate::ui::paint::FOREGROUND),
                     ),
             )
             .child(
@@ -1133,7 +1133,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
         .gap_2()
         .border_b_1()
         .border_color(|| ink(Ink::Attention).opacity(0.35))
-        .bg(|| ink(Ink::AttentionWash))
+        .bg(crate::ui::paint::ATTENTION_WASH)
         .test_id("rex-attention-banner")
         .child(header)
         .child(body)

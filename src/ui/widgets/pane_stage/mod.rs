@@ -17,7 +17,7 @@ use crate::{
         icons::{Icon, icon, icon_of},
         motion::INSTANT,
         text::{STRONG, Type, label},
-        tokens::{Corner, Ink, corner, ink, touch_target},
+        tokens::{Ink, ink, touch_target},
         widgets::terminal::pager_page_stride,
     },
 };
@@ -365,7 +365,7 @@ pub fn pane_actions_view(
                     pane_header_icon_button(Icon::FloatPane, || tr("app.widgets_pane_stage.dock_pane"))
                         .rounded_full()
                         .bg(|| theme().ring.opacity(0.16))
-                        .text_color(|| theme().ring)
+                        .text_color(crate::ui::paint::RING)
                         .disabled(move || !can_float())
                         .test_id(ids.float.as_ref())
                         .on_press(move || on_float())
@@ -433,7 +433,7 @@ pub fn pane_actions_view(
                     )
                     .rounded_full()
                     .bg(|| theme().ring.opacity(0.16))
-                    .text_color(|| theme().ring)
+                    .text_color(crate::ui::paint::RING)
                     .test_id(ids.zoom_restore.as_ref())
                     .on_press(move || on_zoom())
                     .nav_focus_scoped(nav_zone, 1, 150, true, move || {
@@ -749,7 +749,7 @@ pub fn pane_minimized_floating_bar(
                                             bottom: px(if desktop { 0.0 } else { 3.0 }),
                                             left: px(0.0),
                                         })
-                                        .text_color(|| theme().foreground)
+                                        .text_color(crate::ui::paint::FOREGROUND)
                                         .accessibility_label(tr_args_string(
                                             "app.widgets_pane_stage.restore_floating_pane_name",
                                             &[("name", &title_shared)],
@@ -820,9 +820,9 @@ pub fn pane_drop_preview_overlay(
                 .z_index(PANE_Z_DROP_PREVIEW)
                 .items_center()
                 .justify_center()
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_2()
-                .border_color(|| theme().ring)
+                .border_color(crate::ui::paint::RING)
                 .bg(|| theme().ring.opacity(0.14))
                 .pointer_events(PointerEvents::None)
                 .test_id(test_id)
@@ -830,7 +830,7 @@ pub fn pane_drop_preview_overlay(
                     view()
                         .px_2p5()
                         .py_1()
-                        .rounded(|| corner(Corner::Medium))
+                        .rounded(crate::ui::paint::CORNER_MD)
                         .border_1()
                         .border_color(|| theme().ring.opacity(0.45))
                         .bg(|| theme().card.opacity(0.95))
@@ -838,7 +838,7 @@ pub fn pane_drop_preview_overlay(
                         .child(
                             label(move || caption.clone(), Type::Micro)
                                 .font_weight(STRONG)
-                                .text_color(|| theme().foreground),
+                                .text_color(crate::ui::paint::FOREGROUND),
                         ),
                 ),
         )
@@ -869,19 +869,19 @@ pub fn pane_drag_ghost_pill(
                 .px_2p5()
                 .max_w(px(240.0))
                 .overflow_hidden()
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
                 .border_color(|| theme().ring.opacity(0.5))
                 .bg(|| theme().card.opacity(0.96))
                 .shadow_lg()
                 .pointer_events(PointerEvents::None)
                 .test_id(test_id)
-                .child(view().text_color(|| theme().ring).child(icon_of(|| Icon::Move, 12.0)))
+                .child(view().text_color(crate::ui::paint::RING).child(icon_of(|| Icon::Move, 12.0)))
                 .child(
                     label(move || text.clone(), Type::Micro)
                         .font_weight(STRONG)
                         .number_of_lines(1_u32)
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                 ),
         )
     })
@@ -957,14 +957,14 @@ pub fn pane_drag_pill_shell(
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .overflow_hidden()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_colors()
         .duration(INSTANT)
         .ease_out()
         .text_color(move || if is_focused() { theme().foreground } else { theme().muted_foreground })
         .style_when(can_drag, |s| s.cursor(Cursor::Grab))
         .hover(move |h| if can_drag() { h.bg(|| theme().muted.opacity(0.75)) } else { h })
-        .style_when(is_dragging, |s| s.cursor(Cursor::Grabbing).bg(|| theme().muted))
+        .style_when(is_dragging, |s| s.cursor(Cursor::Grabbing).bg(crate::ui::paint::MUTED))
         .test_id(test_id)
         .child(lead_icon)
         .child(
@@ -978,7 +978,7 @@ pub fn pane_drag_pill_shell(
             move || !secondary_path().is_empty(),
             move || {
                 label(secondary_path, title_type)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .number_of_lines(1_u32)
                     .flex_shrink(2.0)
                     .min_w(px(0.0))
@@ -995,7 +995,7 @@ pub fn pane_header_shell(test_id: &str) -> View {
         .gap_1()
         .h(px(pane_head_height()))
         .px_2()
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .border_b_1()
         .border_color(|| theme().border.opacity(0.45))
         .focusable(false)
@@ -1070,15 +1070,15 @@ pub fn pane_card_shell(
         .bind_translate_x(move_tx)
         .bind_translate_y(move_ty)
         .overflow_hidden()
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .transition_colors()
         .duration(INSTANT)
         .ease_out()
         .style_when(move || page_delta().is_none(), |s| s.hidden())
         .style_when(move || page_delta().is_some_and(|d| d != 0), |s| s.pointer_events(PointerEvents::None))
         .accessibility_elements_hidden(move || page_delta().is_some_and(|d| d != 0))
-        .style_when(move || framed() && !is_floating(), |s| s.rounded(|| corner(Corner::Medium)).border_1())
-        .style_when(is_floating, |s| s.rounded(|| corner(Corner::Large)).border_1().shadow_lg())
+        .style_when(move || framed() && !is_floating(), |s| s.rounded(crate::ui::paint::CORNER_MD).border_1())
+        .style_when(is_floating, |s| s.rounded(crate::ui::paint::CORNER_LG).border_1().shadow_lg())
         .style_when(move || framed() && is_blocked(), |s| s.border_color(|| ink(Ink::Attention).opacity(0.65)))
         .style_when(
             move || framed() && !is_floating() && !is_blocked() && is_focused(),

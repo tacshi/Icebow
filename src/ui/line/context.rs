@@ -17,7 +17,7 @@ use crate::{
         layout::{BarButton, PageBar, stack, stacked},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -235,12 +235,12 @@ fn trigger_chip(
         .gap_1p5()
         .h(px(tokens::small()))
         .px_2()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .style_when(open, |s| s.bg(|| theme().muted))
-        .hover(|s| s.bg(|| theme().muted))
+        .style_when(open, |s| s.bg(crate::ui::paint::MUTED))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .active(|s| s.bg(|| theme().border.opacity(0.45)))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(trigger_spoken(&snapshot())))
@@ -290,7 +290,7 @@ fn popover_body(
     let bar = when(
         move || snapshot().size > 0,
         move || {
-            view().w_full().h(px(4.0)).rounded_full().overflow_hidden().bg(|| theme().muted).child(
+            view().w_full().h(px(4.0)).rounded_full().overflow_hidden().bg(crate::ui::paint::MUTED).child(
                 view()
                     .h_full()
                     .rounded_full()
@@ -306,8 +306,8 @@ fn popover_body(
 
     let stats = view()
         .gap_0p5()
-        .child(label(tokens_line, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground))
-        .child(when(has_meta, move || label(meta_line, Type::Micro).text_color(|| theme().muted_foreground)));
+        .child(label(tokens_line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
+        .child(when(has_meta, move || label(meta_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG)));
 
     let field = input()
         .test_id("compact-focus-input")
@@ -326,11 +326,11 @@ fn popover_body(
         .h(px(tokens::small() + 4.0))
         .px_2p5()
         .text_size(px(if tokens::fingers() { 16.0 } else { 13.0 }))
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
-        .text_color(|| theme().foreground)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::BACKGROUND)
+        .text_color(crate::ui::paint::FOREGROUND)
         .focus_visible(focus_ring);
 
     let actions = view()
@@ -375,7 +375,7 @@ fn popover_body(
     let busy_note = when(working, move || {
         label(Tr("app.line_context.wait_for_the_current_turn_to_finish_befo"), Type::Micro)
             .text_pretty()
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
     });
 
     view().gap_2p5().child(header).child(bar).child(stats).child(field).child(actions).child(busy_note)
@@ -486,7 +486,7 @@ where
                     .flex_1()
                     .min_w(px(0.0))
                     .number_of_lines(1)
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
             .child(
                 button(Variant::Default, ButtonSize::Sm, || tr("app.line_context.compact"))

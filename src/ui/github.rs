@@ -11,7 +11,7 @@ use super::{
     icons::{Icon, icon},
     motion, status,
     text::{STRONG, Type, label, mono, printout},
-    tokens::{self, Corner, Ink, corner},
+    tokens::{self, Ink},
 };
 
 /// Maximum reading column width for GitHub detail header, body, and footer.
@@ -132,7 +132,7 @@ fn gh_status_with(glyph: View, says: impl Into<SharedString>, then: Option<Share
     let says: SharedString = says.into();
     let single = then.is_none();
     let then =
-        then.map(|then| label(move || then.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground));
+        then.map(|then| label(move || then.clone(), Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG));
     let mark = if single { glyph } else { view().flex_shrink_0().pt_0p5().child(glyph) };
     let row = view().flex_row().gap_2().min_h(px(20.0));
     let row = if single { row.items_center() } else { row.items_start() };
@@ -170,13 +170,13 @@ pub fn gh_merge_summary(says: impl Fn() -> SharedString + Copy + 'static, short_
                 .items_baseline()
                 .gap_1p5()
                 .child(label(says, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-                .child(label("\u{b7}", Type::Meta).flex_shrink_0().text_color(|| theme().muted_foreground))
+                .child(label("\u{b7}", Type::Meta).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG))
                 .child(
                     mono(move || short_sha.clone(), Type::Meta)
                         .tabular_nums()
                         .number_of_lines(1)
                         .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 ),
         )
 }
@@ -187,8 +187,8 @@ pub fn gh_detail_foot<M>(content: impl IntoChild<M>) -> View {
     view()
         .flex_shrink_0()
         .border_t_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::BACKGROUND)
         .test_id("gh-detail-foot")
         .child(view().w_full().max_w(px(GH_READING)).self_center().px_5().py_3().child(content))
 }
@@ -204,7 +204,7 @@ pub fn gh_badge(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) ->
         .gap_1()
         .px_2()
         .py_0p5()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(move || tone.bg())
         .text_color(move || tone.fg())
         .accessible(true)
@@ -220,9 +220,9 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
         .flex_shrink_0()
         .px_1p5()
         .py_0p5()
-        .rounded(|| corner(Corner::Small))
-        .bg(|| theme().muted)
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(label(move || text.clone(), Type::Meta))
 }
 
@@ -236,7 +236,7 @@ pub fn gh_session_link(id: impl Into<SharedString>) -> ButtonElement {
         .flex_shrink_0()
         .items_center()
         .px_0p5()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .hit_slop(EdgeInsets::all(px(reach)))
         .text_color(|| tokens::ink(Ink::Link))
         .underline()
@@ -271,7 +271,7 @@ pub fn gh_item_row(
     let num = SharedString::from(format!("#{number}"));
     let min_h = if tokens::fingers() { tokens::touch_target() } else { 40.0 };
     let when_label = (!age.is_empty()).then(|| {
-        label(move || age.clone(), Type::Micro).tabular_nums().text_color(|| theme().muted_foreground).flex_shrink_0()
+        label(move || age.clone(), Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG).flex_shrink_0()
     });
     let top = view()
         .flex_row()
@@ -281,14 +281,14 @@ pub fn gh_item_row(
         .child(
             label(move || num.clone(), Type::Step)
                 .tabular_nums()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .flex_shrink_0(),
         )
         .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(when_label);
     let meta_line = (!meta.is_empty()).then(|| {
         label(move || meta.clone(), Type::Meta)
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .number_of_lines(1)
             .w_full()
             .min_w(px(0.0))
@@ -299,7 +299,7 @@ pub fn gh_item_row(
         view()
             .flex_shrink_0()
             .self_center()
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .child(icon(Icon::ChevronRight, 14.0))
     });
     let on_press = Rc::new(on_press);
@@ -315,14 +315,14 @@ pub fn gh_item_row(
         .gap_2p5()
         .px_2p5()
         .py_2()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .selected(selected)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-        .style_when(selected, |s| s.bg(|| tokens::ink(Ink::Selection)))
-        .active(|s| s.bg(|| theme().border))
+        .style_when(selected, |s| s.bg(crate::ui::paint::SELECTION))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
         .on_press(move || on_press())
@@ -390,7 +390,7 @@ pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: Sh
                 .gap_0p5()
                 .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(2).text_pretty())
                 .child((!of.is_empty()).then(|| {
-                    label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
+                    label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
                 })),
         )
         .child(shows);
@@ -411,7 +411,7 @@ pub fn gh_check_row(
     let state_s = SharedString::from(state.clone());
     let spoken = SharedString::from(format!("{name}: {state}"));
     let end = has_url
-        .then(|| view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::External, 13.0)));
+        .then(|| view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::External, 13.0)));
     nsh_base::button()
         .w_full()
         .disabled(move || !has_url)
@@ -420,12 +420,12 @@ pub fn gh_check_row(
         .gap_2()
         .px_2p5()
         .py_1p5()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .active(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
         .on_press({
@@ -504,7 +504,8 @@ fn gh_detail_tabs_with_remote(
                 .text_color(move || tone.fg())
                 .child(label(move || text.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
         });
-        let indicator = view().h(px(2.0)).w_full().rounded_full().style_when(on, |s| s.bg(|| theme().foreground));
+        let indicator =
+            view().h(px(2.0)).w_full().rounded_full().style_when(on, |s| s.bg(crate::ui::paint::FOREGROUND));
         let tab_btn = tab()
             .flex_shrink_0()
             .selected(on)
@@ -512,14 +513,14 @@ fn gh_detail_tabs_with_remote(
             .min_h(px(min_h))
             .px_2p5()
             .justify_between()
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_colors()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.text_color(|| theme().foreground))
+            .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
             .active(|s| s.bg(|| theme().muted.opacity(0.6)))
             .focus_visible(focus_ring)
-            .style_when(on, |s| s.text_color(|| theme().foreground))
+            .style_when(on, |s| s.text_color(crate::ui::paint::FOREGROUND))
             .accessibility_label(move || Some(spoken.clone()))
             .child(view().h(px(2.0)))
             .child(
@@ -572,15 +573,15 @@ pub fn gh_comment_card(author: String, age: String, body: View) -> View {
         SharedString::from(if author.is_empty() { tr_string("app.ui_github.comment") } else { format!("@{author}") });
     let when_label = (!age.is_empty()).then(|| {
         let age = SharedString::from(age);
-        label(move || age.clone(), Type::Micro).tabular_nums().text_color(|| theme().muted_foreground).flex_shrink_0()
+        label(move || age.clone(), Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG).flex_shrink_0()
     });
     view()
         .w_full()
         .overflow_hidden()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .child(
             view()
                 .flex_row()
@@ -589,14 +590,14 @@ pub fn gh_comment_card(author: String, age: String, body: View) -> View {
                 .px_3()
                 .py_2()
                 .border_b_1()
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
                 .bg(|| theme().muted.opacity(0.35))
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon(Icon::Comment, 13.0))
                 .child(
                     label(move || who.clone(), Type::Meta)
                         .font_weight(STRONG)
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                         .number_of_lines(1)
                         .flex_1()
                         .min_w(px(0.0)),
@@ -635,7 +636,7 @@ pub fn gh_review_thread_card(
                 let age = SharedString::from(age);
                 label(move || age.clone(), Type::Micro)
                     .tabular_nums()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .flex_shrink_0()
             });
             let row = view()
@@ -657,16 +658,16 @@ pub fn gh_review_thread_card(
                         .child(when_label),
                 )
                 .child(body);
-            if idx > 0 { row.border_t_1().border_color(|| theme().border) } else { row }
+            if idx > 0 { row.border_t_1().border_color(crate::ui::paint::BORDER) } else { row }
         })
         .collect();
     view()
         .w_full()
         .overflow_hidden()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .child(
             view()
                 .flex_row()
@@ -675,9 +676,9 @@ pub fn gh_review_thread_card(
                 .px_3()
                 .py_2()
                 .border_b_1()
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
                 .bg(|| theme().muted.opacity(0.35))
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon(file_icon, 13.0))
                 .child(mono(move || where_s.clone(), Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)))
                 .child(resolved_pill),
@@ -741,12 +742,12 @@ pub fn gh_check_log_row(
         .gap_2()
         .px_2p5()
         .py_1p5()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .active(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(on_toggle)
@@ -757,7 +758,7 @@ pub fn gh_check_log_row(
         .child(view().flex_shrink_0().text_color(|| GitHubTone::Danger.fg()).child(icon(Icon::Conflict, 14.0)))
         .child(label(move || name_s.clone(), Type::Step).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(label(move || state_s.clone(), Type::Meta).text_color(|| GitHubTone::Danger.fg()).flex_shrink_0())
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(dynamic(move || {
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(dynamic(move || {
             icon(if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()
         })));
     let head = view().flex_row().items_center().gap_1().child(trigger).child(external);
@@ -768,7 +769,7 @@ pub fn gh_check_log_row(
                 .px_3()
                 .py_3()
                 .child(
-                    label(Tr("app.ui_github.loading_failure_logs"), Type::Meta).text_color(|| theme().muted_foreground),
+                    label(Tr("app.ui_github.loading_failure_logs"), Type::Meta).text_color(crate::ui::paint::MUTED_FG),
                 )
                 .into_element(),
             GhCheckLogState::Loaded(text) => {
@@ -783,7 +784,7 @@ pub fn gh_check_log_row(
                     .child(
                         label(Tr("app.ui_github.failure_log"), Type::Micro)
                             .font_weight(STRONG)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(
                         button(Variant::Default, Size::Sm, copy_label)
@@ -802,7 +803,7 @@ pub fn gh_check_log_row(
             GhCheckLogState::Error(why) => view()
                 .p_3()
                 .gap_2()
-                .child(label(move || why.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
+                .child(label(move || why.clone(), Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG))
                 .child(
                     button(Variant::Default, Size::Sm, Tr("common.retry"))
                         .self_start()
@@ -817,10 +818,10 @@ pub fn gh_check_log_row(
         view()
             .mt_1()
             .overflow_hidden()
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
             .child(body)
     });
     view().w_full().child(head).child(drawer)
@@ -909,7 +910,7 @@ pub fn gh_file_diff_card(
         .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-        .active(|s| s.bg(|| theme().border))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(on_toggle)
@@ -917,11 +918,11 @@ pub fn gh_file_diff_card(
             on_toggle();
             true
         })
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(dynamic(move || {
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(dynamic(move || {
             icon(if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0).into_element()
         })))
         .child(mono(letter, Type::Meta).font_weight(STRONG).text_color(move || tone.fg()).flex_shrink_0())
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::of_file(&path), 14.0)))
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::of_file(&path), 14.0)))
         .child(mono(move || path_s.clone(), Type::Meta).number_of_lines(1).flex_1().min_w(px(0.0)))
         .child(comment_pill)
         .child(add_label)
@@ -936,7 +937,7 @@ pub fn gh_file_diff_card(
                 .py_3()
                 .child(
                     label(Tr("app.ui_github.diff_not_available_binary_or_large_file"), Type::Meta)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .into_element()
         } else {
@@ -964,17 +965,17 @@ pub fn gh_file_diff_card(
         };
         let thread_views = threads();
         let threads_part = (!thread_views.is_empty())
-            .then(|| view().border_t_1().border_color(|| theme().border).p_3().gap_2().children(thread_views));
-        view().border_t_1().border_color(|| theme().border).child(diff_part).child(threads_part)
+            .then(|| view().border_t_1().border_color(crate::ui::paint::BORDER).p_3().gap_2().children(thread_views));
+        view().border_t_1().border_color(crate::ui::paint::BORDER).child(diff_part).child(threads_part)
     });
 
     view()
         .w_full()
         .overflow_hidden()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .child(head)
         .child(body)
 }
@@ -1012,9 +1013,9 @@ pub fn gh_comment_composer(
         .px_3()
         .py_2()
         .border_t_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .bg(|| theme().muted.opacity(0.25))
-        .child(label(Tr("app.ui_github.markdown_supported"), Type::Micro).text_color(|| theme().muted_foreground))
+        .child(label(Tr("app.ui_github.markdown_supported"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
         .child(
             button(Variant::Primary, Size::Sm, says)
                 .disabled(move || !can_send())
@@ -1035,14 +1036,14 @@ pub fn gh_comment_composer(
     view()
         .w_full()
         .overflow_hidden()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .focus_within(|s| s.border_color(|| theme().ring))
+        .focus_within(|s| s.border_color(crate::ui::paint::RING))
         .child(field)
         .child(bar)
 }
@@ -1070,13 +1071,13 @@ pub fn gh_section_toggle(
         .items_center()
         .gap_1p5()
         .px_2()
-        .rounded(|| corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-        .active(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(move || on_toggle())
@@ -1116,15 +1117,15 @@ pub fn gh_search_input(
         .h(px(tokens::control()))
         .pl_2p5()
         .pr_0p5()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .focus_within(|s| s.border_color(|| theme().ring))
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 14.0)))
+        .focus_within(|s| s.border_color(crate::ui::paint::RING))
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Search, 14.0)))
         .child(
             input()
                 .flex_1()
@@ -1159,7 +1160,7 @@ mod tests {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(label("Session:", Type::Meta).text_color(|| theme().muted_foreground))
+                .child(label("Session:", Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                 .child(gh_session_link("w39").on_press(move || opened.set("opened:w39".into())))
                 .child(label(move || opened.get(), Type::Meta).test_id("opened"))
         };

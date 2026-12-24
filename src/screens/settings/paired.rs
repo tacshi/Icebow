@@ -2,7 +2,6 @@
 //! SSH host, and remote unlock password storage.
 
 use icebow_proto::{Call, Device, DeviceId, HostId, THIS_COMPUTER};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::workspace::Open;
@@ -433,7 +432,7 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
                 label(move || SharedString::from(desk.pairing_error().unwrap_or_default()), Type::Step)
                     .text_center()
                     .text_pretty()
-                    .text_color(|| theme().destructive)
+                    .text_color(crate::ui::paint::DESTRUCTIVE)
             },
         );
         let says = move || {

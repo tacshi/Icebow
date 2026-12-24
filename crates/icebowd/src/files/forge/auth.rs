@@ -777,10 +777,13 @@ impl ForgeConnectors {
 }
 
 fn find_cli_binary(name: &str) -> OsString {
-    if name == "gh"
-        && let Some(explicit) = std::env::var_os("ICEBOW_GH").filter(|v| !v.is_empty())
-    {
-        return explicit;
+    if name == "gh" {
+        if let Some(explicit) = crate::current_host_overrides().and_then(|o| o.gh.clone()) {
+            return explicit.into_os_string();
+        }
+        if let Some(explicit) = std::env::var_os("ICEBOW_GH").filter(|v| !v.is_empty()) {
+            return explicit;
+        }
     }
     #[cfg(unix)]
     {

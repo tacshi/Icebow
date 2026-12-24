@@ -18,13 +18,17 @@ fn repo_plugin_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn configure_plugin_host(home: &std::path::Path) {
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    overrides.plugin_sandbox_off = cfg!(not(any(target_os = "macos", target_os = "linux", target_os = "windows")));
+    icebowd::set_host_overrides(home, overrides);
+}
+
 #[test]
 fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    unsafe {
-        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
-    }
     let home = std::env::temp_dir().join(format!("icebowd-plugins-it-{}", std::process::id()));
+    configure_plugin_host(&home);
     let ext_dir = std::env::temp_dir().join(format!("icebowd-plugins-ext-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&ext_dir);
@@ -938,11 +942,8 @@ fn http_get_sync(url: &str, range: Option<&str>) -> (u16, String, Vec<u8>) {
 
 #[test]
 fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    unsafe {
-        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
-    }
     let home = std::env::temp_dir().join(format!("icebowd-mobile-ota-it-{}", std::process::id()));
+    configure_plugin_host(&home);
     let ext_dir = std::env::temp_dir().join(format!("icebowd-mobile-ota-ext-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&ext_dir);
@@ -1251,14 +1252,10 @@ fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
 
 #[test]
 fn mobile_ota_one_click_build_and_serve_builds_when_missing_and_skips_when_fresh() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    unsafe {
-        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
-    }
-
     let tmp = std::env::temp_dir().join(format!("icebowd-mobile-ota-build-it-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
+    configure_plugin_host(&home);
     let proj_dir = home.join("worktrees").join("w1").join("app-repo");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&proj_dir).unwrap();
@@ -1493,14 +1490,10 @@ console.log('Built fake Icebow.apk #' + next);
 
 #[test]
 fn mobile_ota_has_no_default_build_script_and_runs_custom_per_project_configs() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    unsafe {
-        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
-    }
-
     let tmp = std::env::temp_dir().join(format!("icebowd-mobile-ota-perproj-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
+    configure_plugin_host(&home);
     let proj_a = home.join("worktrees").join("w1").join("app-alpha");
     let proj_b = home.join("worktrees").join("w2").join("app-beta");
     std::fs::create_dir_all(&home).unwrap();
@@ -1701,14 +1694,10 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/android/Beta.apk'))
 
 #[test]
 fn mobile_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() {
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    unsafe {
-        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
-    }
-
     let tmp = std::env::temp_dir().join(format!("icebowd-mobile-ota-suggest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
+    configure_plugin_host(&home);
     let proj = home.join("worktrees").join("w1").join("Icebow");
     let outside = tmp.join("outside");
     let custom_plugin_dir = tmp.join("custom-plugin");

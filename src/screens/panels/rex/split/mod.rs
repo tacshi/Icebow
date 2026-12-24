@@ -634,16 +634,20 @@ fn rex_split_pane(
         {
             let retry_key = overlay_key.clone();
             return Some(
-                view().absolute().inset(px(0.0)).items_center().justify_center().bg(|| theme().background).child(
-                    empty_state_with_action(err, tr("common.reconnect"), move || {
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .bg(crate::ui::paint::BACKGROUND)
+                    .child(empty_state_with_action(err, tr("common.reconnect"), move || {
                         host.rex_refresh_stream(
                             retry_key.0.clone(),
                             retry_key.1.clone(),
                             retry_key.2.clone(),
                             Some(DEFAULT_READ_LINES),
                         );
-                    }),
-                ),
+                    })),
             );
         }
         if snapshot.is_none() {
@@ -656,7 +660,7 @@ fn rex_split_pane(
                     .pointer_events(PointerEvents::None)
                     .child(
                         label(Tr("app.rex_split.connecting_to_rex_terminal"), Type::Meta)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     ),
             );
         }
@@ -694,7 +698,7 @@ fn rex_split_pane(
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1_u32)
-                        .text_color(|| theme().destructive),
+                        .text_color(crate::ui::paint::DESTRUCTIVE),
                 )
                 .child(
                     view()

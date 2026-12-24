@@ -6,15 +6,13 @@ use nsh_core::{AutoFill, element::IntoChild, prelude::*};
 #[cfg(test)]
 use super::rows::note;
 use super::rows::row_button;
-#[cfg(test)]
-use crate::ui::tokens::Ink;
 use crate::{
     i18n::{Tr, tr_args},
     ui::{
         button::{NavFocusable, Size, Variant, button},
         motion,
         text::{Type, label},
-        tokens::{self, Corner},
+        tokens::{self},
     },
 };
 
@@ -77,8 +75,8 @@ fn styled_input(placeholder: impl IntoReactive<String>, field_label: SharedStrin
         .text_size(px(Size::Md.text().size()))
         .rounded(|| tokens::corner(Size::Md.corner()))
         .border_1()
-        .border_color(|| theme().border)
-        .focus(|s| s.border_color(|| theme().ring))
+        .border_color(crate::ui::paint::BORDER)
+        .focus(|s| s.border_color(crate::ui::paint::RING))
         .bg(|| if tokens::grouped() { theme().card } else { theme().background });
     if is_desktop() {
         // Settings hold names and keys; Windows would rewrite them.
@@ -210,7 +208,7 @@ pub(super) fn masked_secret_field(
         move || {
             let mut row = view().flex_row().flex_wrap().items_center().gap_2();
             if show_dot {
-                row = row.child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Success)));
+                row = row.child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::SUCCESS));
             }
             row.child(note(saved_note).flex_1().min_w(px(120.0)))
                 .child(row_button(change_lbl, false).on_press(move || editing.set(true)).nav_focus_in_scope(
@@ -312,13 +310,13 @@ fn drawer_header(
         .child(
             label(move || crate::i18n::tr_or_literal(title), Type::Meta)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .flex_1()
                 .min_w(px(0.0)),
         )
         .child(
             label(move || crate::i18n::tr_or_literal(if kept() { saved_hint } else { unset_hint }), Type::Micro)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .flex_shrink_0(),
         )
 }
@@ -327,8 +325,8 @@ fn drawer_shell<H: IntoElement, F: IntoElement, A: IntoElement>(header: H, field
     view()
         .gap_2()
         .p_2p5()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::MUTED)
         .child(header)
         .child(field)
         .child(actions)
@@ -579,7 +577,7 @@ pub(super) fn kept_words_with<E>(
     let can_save = move || typing.differs() && !too_long();
     let warning = when(too_long, move || {
         label(move || tr_args("settings.instructions.shorten", &[("limit", &limit())]), Type::Step)
-            .text_color(|| theme().destructive)
+            .text_color(crate::ui::paint::DESTRUCTIVE)
     });
     let field = input()
         .multiline(true)
@@ -594,11 +592,11 @@ pub(super) fn kept_words_with<E>(
         .px_3()
         .py_2()
         .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .focus(|s| s.border_color(|| theme().ring))
-        .bg(|| theme().background);
+        .border_color(crate::ui::paint::BORDER)
+        .focus(|s| s.border_color(crate::ui::paint::RING))
+        .bg(crate::ui::paint::BACKGROUND);
     let theirs = move || !icebows().is_empty() && kept().trim() != icebows().trim();
     let back = when(
         move || theirs() && !typing.differs(),

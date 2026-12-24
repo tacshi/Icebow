@@ -22,7 +22,7 @@ use crate::{
         motion::{INSTANT, press_scale, words_rise},
         settings::choices::Pick,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink, corner},
+        tokens::{self},
         widgets::effort::{Effort, effort_control},
     },
 };
@@ -97,6 +97,22 @@ pub struct SidecarRouteBar<
     pub on_pick_context: PickContext,
 }
 
+type PickOptStrFn = Stored<Rc<dyn Fn(Option<&str>)>>;
+type PickAccessFn = Stored<Rc<dyn Fn(SidecarAccess, bool)>>;
+
+struct SidecarRouteBarInner {
+    handle: Stored<Rc<dyn Fn() -> SharedString>>,
+    agent_name: Stored<Rc<dyn Fn() -> SharedString>>,
+    model_label: Stored<Rc<dyn Fn() -> SharedString>>,
+    models: Stored<Rc<dyn Fn() -> Vec<SidecarOptionChoice>>>,
+    efforts: Stored<Rc<dyn Fn() -> Vec<SidecarOptionChoice>>>,
+    context_mode: Stored<Rc<dyn Fn() -> SidecarContextMode>>,
+    remote: Stored<Rc<dyn Fn() -> Option<SharedString>>>,
+    on_pick_model: PickOptStrFn,
+    on_pick_effort: PickOptStrFn,
+    on_pick_context: Stored<Rc<dyn Fn(SidecarContextMode)>>,
+}
+
 impl<Handle, Agent, ModelLabel, Models, Efforts, Context, Remote, PickModel, PickEffort, PickContext>
     SidecarRouteBar<Handle, Agent, ModelLabel, Models, Efforts, Context, Remote, PickModel, PickEffort, PickContext>
 where
@@ -124,67 +140,104 @@ where
             on_pick_effort,
             on_pick_context,
         } = self;
+        build_sidecar_route_bar(SidecarRouteBarInner {
+            handle: stored(Rc::new(handle)),
+            agent_name: stored(Rc::new(agent_name)),
+            model_label: stored(Rc::new(model_label)),
+            models: stored(Rc::new(models)),
+            efforts: stored(Rc::new(efforts)),
+            context_mode: stored(Rc::new(context_mode)),
+            remote: stored(Rc::new(remote)),
+            on_pick_model: stored(Rc::new(on_pick_model)),
+            on_pick_effort: stored(Rc::new(on_pick_effort)),
+            on_pick_context: stored(Rc::new(on_pick_context)),
+        })
+    }
+}
 
-        let prefix = view()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .child(
-                view()
-                    .size(px(16.0))
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .text_color(|| theme().foreground)
-                    .child(icon_of(move || Icon::of_agent(&agent_name()), 14.0)),
-            )
-            .child(
-                label(move || SharedString::from(format!("@{}", handle())), Type::Meta)
-                    .font_weight(STRONG)
-                    .text_color(|| theme().foreground),
-            );
+fn build_sidecar_route_bar(bar: SidecarRouteBarInner) -> AnyElement {
+    let SidecarRouteBarInner {
+        handle,
+        agent_name,
+        model_label,
+        models,
+        efforts,
+        context_mode,
+        remote,
+        on_pick_model,
+        on_pick_effort,
+        on_pick_context,
+    } = bar;
+    let handle = move || handle.get()();
+    let agent_name = move || agent_name.get()();
+    let model_label = move || model_label.get()();
+    let models = move || models.get()();
+    let efforts = move || efforts.get()();
+    let context_mode = move || context_mode.get()();
+    let remote = move || remote.get()();
+    let on_pick_model = move |choice: Option<&str>| on_pick_model.get()(choice);
+    let on_pick_effort = move |choice: Option<&str>| on_pick_effort.get()(choice);
+    let on_pick_context = move |mode| on_pick_context.get()(mode);
 
-        let has_model_menu = computed(move || !models().is_empty() || !efforts().is_empty());
-        let model_picker = when(
-            move || has_model_menu.get(),
-            move || build_model_picker(handle, model_label, models, efforts, on_pick_model, on_pick_effort),
+    let prefix = view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .child(
+            view()
+                .size(px(16.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .text_color(crate::ui::paint::FOREGROUND)
+                .child(icon_of(move || Icon::of_agent(&agent_name()), 14.0)),
+        )
+        .child(
+            label(move || SharedString::from(format!("@{}", handle())), Type::Meta)
+                .font_weight(STRONG)
+                .text_color(crate::ui::paint::FOREGROUND),
         );
 
-        let context_picker = build_context_picker(handle, context_mode, on_pick_context);
+    let has_model_menu = computed(move || !models().is_empty() || !efforts().is_empty());
+    let model_picker = when(
+        move || has_model_menu.get(),
+        move || build_model_picker(handle, model_label, models, efforts, on_pick_model, on_pick_effort),
+    );
 
-        let dest_text = move || match remote() {
-            Some(computer) if !computer.is_empty() => {
-                tr_args("app.line_sidecar.computer_right_pane", &[("computer", &computer)])
-            }
-            _ => tr("app.line_sidecar.right_pane"),
-        };
-        let destination = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
-            label(dest_text, Type::Meta)
-                .number_of_lines(1)
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .text_color(|| theme().muted_foreground),
-        );
+    let context_picker = build_context_picker(handle, context_mode, on_pick_context);
 
-        let route = view()
-            .flex_row()
-            .items_center()
-            .gap_0p5()
-            .px_3()
-            .min_w(px(0.0))
-            .child(prefix)
-            .child(when(move || has_model_menu.get(), dot))
-            .child(model_picker)
-            .child(dot())
-            .child(context_picker)
-            .child(destination);
-        let bar = view().test_id("sidecar-route-pill");
-        if super::afloat() {
-            super::afloat_surface(bar.py_1p5().rounded_full().child(route)).into_element()
-        } else {
-            bar.gap_1p5().child(route).child(hairline()).into_element()
+    let dest_text = move || match remote() {
+        Some(computer) if !computer.is_empty() => {
+            tr_args("app.line_sidecar.computer_right_pane", &[("computer", &computer)])
         }
+        _ => tr("app.line_sidecar.right_pane"),
+    };
+    let destination = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
+        label(dest_text, Type::Meta)
+            .number_of_lines(1)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .text_color(crate::ui::paint::MUTED_FG),
+    );
+
+    let route = view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .px_3()
+        .min_w(px(0.0))
+        .child(prefix)
+        .child(when(move || has_model_menu.get(), dot))
+        .child(model_picker)
+        .child(dot())
+        .child(context_picker)
+        .child(destination);
+    let bar = view().test_id("sidecar-route-pill");
+    if super::afloat() {
+        super::afloat_surface(bar.py_1p5().rounded_full().child(route)).into_element()
+    } else {
+        bar.gap_1p5().child(route).child(hairline()).into_element()
     }
 }
 
@@ -281,7 +334,7 @@ fn build_model_picker(
         };
         row()
             .selected(chosen)
-            .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .style_when(chosen, |s| s.bg(crate::ui::paint::SELECTION))
             .active(|s| s.bg(|| theme().border.opacity(0.45)))
             .accessibility_label(spoken_row)
             .on_press(move || {
@@ -299,14 +352,14 @@ fn build_model_picker(
                     .min_w(px(0.0))
                     .child(label(name, Type::Step).number_of_lines(1).style_with(move |s| {
                         if chosen() {
-                            s.font_weight(STRONG).text_color(|| theme().foreground)
+                            s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
                         } else {
-                            s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
+                            s.font_weight(FontWeight::NORMAL).text_color(crate::ui::paint::FOREGROUND)
                         }
                     }))
                     .child(when(
                         move || !about().is_empty(),
-                        move || label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
+                        move || label(about, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG),
                     )),
             )
             .child(tick(15.0, chosen))
@@ -422,7 +475,7 @@ fn build_context_picker(
             let initial_chosen = untracked(chosen);
             row()
                 .selected(chosen)
-                .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
+                .style_when(chosen, |s| s.bg(crate::ui::paint::SELECTION))
                 .active(|s| s.bg(|| theme().border.opacity(0.45)))
                 .accessibility_label({
                     let title = title.clone();
@@ -449,12 +502,12 @@ fn build_context_picker(
                         .min_w(px(0.0))
                         .child(label(title.clone(), Type::Step).number_of_lines(1).style_with(move |s| {
                             if chosen() {
-                                s.font_weight(STRONG).text_color(|| theme().foreground)
+                                s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
                             } else {
-                                s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
+                                s.font_weight(FontWeight::NORMAL).text_color(crate::ui::paint::FOREGROUND)
                             }
                         }))
-                        .child(label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                        .child(label(about, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)),
                 )
                 .child(tick(15.0, chosen))
         });
@@ -577,6 +630,17 @@ pub struct SidecarAccessPicker<Handle, Access, Computer, CanRetry, Pick> {
     pub on_pick: Pick,
 }
 
+struct SidecarAccessPickerInner {
+    handle: Stored<Rc<dyn Fn() -> SharedString>>,
+    access: Stored<Rc<dyn Fn() -> SidecarAccess>>,
+    computer: Stored<Rc<dyn Fn() -> Option<SharedString>>>,
+    can_retry: Stored<Rc<dyn Fn() -> bool>>,
+    align: Align,
+    zone: NavZone,
+    test_id: SharedString,
+    on_pick: PickAccessFn,
+}
+
 impl<Handle, Access, Computer, CanRetry, Pick> SidecarAccessPicker<Handle, Access, Computer, CanRetry, Pick>
 where
     Handle: Fn() -> SharedString + Copy + 'static,
@@ -587,100 +651,160 @@ where
 {
     pub fn build(self) -> AnyElement {
         let Self { handle, access, computer, can_retry, align, zone, test_id, on_pick } = self;
-        let spoken = move || {
-            let who = handle();
-            let who = who.trim_start_matches('@');
-            tr_args("app.line_sidecar.permissions_for_who_access", &[("who", &who), ("access", &access().label())])
-        };
-        let scale = press_scale(false);
-        let trigger_id = test_id.clone();
-        let trigger = move |open: Signal<bool>| {
-            let tid = trigger_id.clone();
-            let mut chip = pressable()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(22.0))
-                .px_1p5()
-                .flex_shrink_0()
-                .rounded(|| corner(Corner::Small))
-                .transition_all()
-                .duration(INSTANT)
-                .style_when(move || open.get(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .style_when(
-                    move || !open.get(),
-                    |s| s.bg(|| theme().muted.opacity(0.45)).text_color(|| theme().muted_foreground),
-                )
-                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                .active(move |s| s.scale(scale))
-                .accessibility_label(move || Some(spoken()))
-                .child(icon_of(move || if access() == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit }, 11.0))
-                .child(
-                    label(move || SharedString::from(access().label()), Type::Micro)
-                        .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(1),
-                )
-                .child(icon(Icon::ChevronDown, 10.0));
-            if !tid.is_empty() {
-                chip = chip.test_id(&tid);
-            }
-            chip
-        };
+        build_sidecar_access_picker(SidecarAccessPickerInner {
+            handle: stored(Rc::new(handle)),
+            access: stored(Rc::new(access)),
+            computer: stored(Rc::new(computer)),
+            can_retry: stored(Rc::new(can_retry)),
+            align,
+            zone,
+            test_id,
+            on_pick: stored(Rc::new(on_pick)),
+        })
+    }
+}
 
-        if !is_desktop() {
-            let dummy = signal(false);
-            let chip = trigger(dummy);
-            let items = move || live_access_menu_items(access(), computer().as_deref(), can_retry());
-            let take = move |id: &str| {
-                if id == "retry:workspace" {
-                    on_pick(SidecarAccess::Workspace, true);
-                } else if let Some(raw) = id.strip_prefix("access:")
-                    && let Some(parsed) = SidecarAccess::parse(raw)
-                {
-                    on_pick(parsed, false);
-                }
-            };
-            return system_menu(spoken, items, take, chip).flex_shrink_0().into_element();
+fn build_sidecar_access_picker(picker: SidecarAccessPickerInner) -> AnyElement {
+    let SidecarAccessPickerInner { handle, access, computer, can_retry, align, zone, test_id, on_pick } = picker;
+    let handle = move || handle.get()();
+    let access = move || access.get()();
+    let computer = move || computer.get()();
+    let can_retry = move || can_retry.get()();
+    let on_pick = move |next, retry| on_pick.get()(next, retry);
+    let spoken = move || {
+        let who = handle();
+        let who = who.trim_start_matches('@');
+        tr_args("app.line_sidecar.permissions_for_who_access", &[("who", &who), ("access", &access().label())])
+    };
+    let scale = press_scale(false);
+    let trigger_id = test_id.clone();
+    let trigger = move |open: Signal<bool>| {
+        let tid = trigger_id.clone();
+        let mut chip = pressable()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(22.0))
+            .px_1p5()
+            .flex_shrink_0()
+            .rounded(crate::ui::paint::CORNER_SM)
+            .transition_all()
+            .duration(INSTANT)
+            .style_when(move || open.get(), |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+            .style_when(
+                move || !open.get(),
+                |s| s.bg(|| theme().muted.opacity(0.45)).text_color(crate::ui::paint::MUTED_FG),
+            )
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+            .active(move |s| s.scale(scale))
+            .accessibility_label(move || Some(spoken()))
+            .child(icon_of(move || if access() == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit }, 11.0))
+            .child(
+                label(move || SharedString::from(access().label()), Type::Micro)
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1),
+            )
+            .child(icon(Icon::ChevronDown, 10.0));
+        if !tid.is_empty() {
+            chip = chip.test_id(&tid);
         }
+        chip
+    };
 
-        let listed = signal(false);
-        let chip = trigger(listed).nav_focus_scoped(zone, 0, 490, false, move || {
-            listed.update(|open| *open = !*open);
-            true
-        });
-        let popover_id = if test_id.is_empty() {
-            SharedString::from("sidecar-live-access-picker")
-        } else {
-            SharedString::from(format!("{test_id}-popover"))
+    if !is_desktop() {
+        let dummy = signal(false);
+        let chip = trigger(dummy);
+        let items = move || live_access_menu_items(access(), computer().as_deref(), can_retry());
+        let take = move |id: &str| {
+            if id == "retry:workspace" {
+                on_pick(SidecarAccess::Workspace, true);
+            } else if let Some(raw) = id.strip_prefix("access:")
+                && let Some(parsed) = SidecarAccess::parse(raw)
+            {
+                on_pick(parsed, false);
+            }
         };
-        let list = move || {
-            let remote_comp = computer();
-            let choices = access_choices(remote_comp.as_deref());
-            let access_rows = choices.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
-                let chosen = move || access() == mode;
-                let initial_chosen = untracked(chosen);
-                let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
-                row()
-                    .selected(chosen)
-                    .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                    .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                    .accessibility_label({
-                        let title = title.clone();
-                        move || {
-                            Some(if chosen() {
-                                tr_args("app.line_sidecar.title_chosen", &[("title", &title)])
+        return system_menu(spoken, items, take, chip).flex_shrink_0().into_element();
+    }
+
+    let listed = signal(false);
+    let chip = trigger(listed).nav_focus_scoped(zone, 0, 490, false, move || {
+        listed.update(|open| *open = !*open);
+        true
+    });
+    let popover_id = if test_id.is_empty() {
+        SharedString::from("sidecar-live-access-picker")
+    } else {
+        SharedString::from(format!("{test_id}-popover"))
+    };
+    let list = move || {
+        let remote_comp = computer();
+        let choices = access_choices(remote_comp.as_deref());
+        let access_rows = choices.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
+            let chosen = move || access() == mode;
+            let initial_chosen = untracked(chosen);
+            let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
+            row()
+                .selected(chosen)
+                .style_when(chosen, |s| s.bg(crate::ui::paint::SELECTION))
+                .active(|s| s.bg(|| theme().border.opacity(0.45)))
+                .accessibility_label({
+                    let title = title.clone();
+                    move || {
+                        Some(if chosen() {
+                            tr_args("app.line_sidecar.title_chosen", &[("title", &title)])
+                        } else {
+                            title.clone()
+                        })
+                    }
+                })
+                .on_press(move || {
+                    listed.set(false);
+                    on_pick(mode, false);
+                })
+                .nav_focus_scoped(zone, idx as u8, 0, initial_chosen, move || {
+                    listed.set(false);
+                    on_pick(mode, false);
+                    true
+                })
+                .child(
+                    view()
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .text_color(crate::ui::paint::MUTED_FG)
+                        .child(icon(glyph, 13.0)),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(label(title.clone(), Type::Step).number_of_lines(1).style_with(move |s| {
+                            if chosen() {
+                                s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
                             } else {
-                                title.clone()
-                            })
-                        }
-                    })
+                                s.font_weight(FontWeight::NORMAL).text_color(crate::ui::paint::FOREGROUND)
+                            }
+                        }))
+                        .child(label(about, Type::Micro).number_of_lines(2).text_color(crate::ui::paint::MUTED_FG)),
+                )
+                .child(tick(15.0, chosen))
+        });
+
+        let retry_block = when(can_retry, move || {
+            view().gap_0p5().child(section_rule()).child(
+                row()
+                    .test_id("sidecar-access-retry")
+                    .active(|s| s.bg(|| theme().border.opacity(0.45)))
+                    .accessibility_label(|| Some(tr("app.line_sidecar.switch_to_workspace_and_retry")))
                     .on_press(move || {
                         listed.set(false);
-                        on_pick(mode, false);
+                        on_pick(SidecarAccess::Workspace, true);
                     })
-                    .nav_focus_scoped(zone, idx as u8, 0, initial_chosen, move || {
+                    .nav_focus_scoped(zone, 10, 0, false, move || {
                         listed.set(false);
-                        on_pick(mode, false);
+                        on_pick(SidecarAccess::Workspace, true);
                         true
                     })
                     .child(
@@ -689,106 +813,63 @@ where
                             .flex_shrink_0()
                             .items_center()
                             .justify_center()
-                            .text_color(|| theme().muted_foreground)
-                            .child(icon(glyph, 13.0)),
+                            .text_color(crate::ui::paint::FOREGROUND)
+                            .child(icon(Icon::Refresh, 13.0)),
                     )
                     .child(
                         view()
                             .flex_1()
                             .min_w(px(0.0))
-                            .child(label(title.clone(), Type::Step).number_of_lines(1).style_with(move |s| {
-                                if chosen() {
-                                    s.font_weight(STRONG).text_color(|| theme().foreground)
-                                } else {
-                                    s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
-                                }
-                            }))
                             .child(
-                                label(about, Type::Micro).number_of_lines(2).text_color(|| theme().muted_foreground),
+                                label(Tr("app.line_sidecar.workspace_retry"), Type::Step)
+                                    .font_weight(STRONG)
+                                    .number_of_lines(1)
+                                    .text_color(crate::ui::paint::FOREGROUND),
+                            )
+                            .child(
+                                label(Tr("app.line_sidecar.allow_edits_commands_then_retry"), Type::Micro)
+                                    .number_of_lines(1)
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             ),
-                    )
-                    .child(tick(15.0, chosen))
-            });
+                    ),
+            )
+        });
 
-            let retry_block = when(can_retry, move || {
-                view().gap_0p5().child(section_rule()).child(
-                    row()
-                        .test_id("sidecar-access-retry")
-                        .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                        .accessibility_label(|| Some(tr("app.line_sidecar.switch_to_workspace_and_retry")))
-                        .on_press(move || {
-                            listed.set(false);
-                            on_pick(SidecarAccess::Workspace, true);
-                        })
-                        .nav_focus_scoped(zone, 10, 0, false, move || {
-                            listed.set(false);
-                            on_pick(SidecarAccess::Workspace, true);
-                            true
-                        })
-                        .child(
-                            view()
-                                .size(px(16.0))
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .text_color(|| theme().foreground)
-                                .child(icon(Icon::Refresh, 13.0)),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .child(
-                                    label(Tr("app.line_sidecar.workspace_retry"), Type::Step)
-                                        .font_weight(STRONG)
-                                        .number_of_lines(1)
-                                        .text_color(|| theme().foreground),
-                                )
-                                .child(
-                                    label(Tr("app.line_sidecar.allow_edits_commands_then_retry"), Type::Micro)
-                                        .number_of_lines(1)
-                                        .text_color(|| theme().muted_foreground),
-                                ),
-                        ),
-                )
-            });
+        let body = view()
+            .gap_0p5()
+            .child(heading(tr("app.line_sidecar.permissions")))
+            .children(access_rows)
+            .child(retry_block);
+        card(CARD_W).test_id(&popover_id).child(body)
+    };
 
-            let body = view()
-                .gap_0p5()
-                .child(heading(tr("app.line_sidecar.permissions")))
-                .children(access_rows)
-                .child(retry_block);
-            card(CARD_W).test_id(&popover_id).child(body)
-        };
-
-        super::motion::animate_popover(
-            popover()
-                .open(move || Some(listed.get()))
-                .on_open_change(move |event: &PopoverEvent| {
-                    if let PopoverEvent::OpenChange(open, _) = event {
-                        listed.set(*open);
-                    }
-                })
-                .placement(Placement::Bottom)
-                .align(align)
-                .offset(px(6.0))
-                .margin(px(tokens::MARGIN))
-                .trigger(chip)
-                .child(focus_scope(
-                    zone,
-                    move || listed.get(),
-                    true,
-                    Some(Rc::new(move || {
-                        listed.set(false);
-                        true
-                    })),
-                    list,
-                )),
-            Placement::Bottom,
-            align,
-        )
-        .into_element()
-    }
+    super::motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Bottom)
+            .align(align)
+            .offset(px(6.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(chip)
+            .child(focus_scope(
+                zone,
+                move || listed.get(),
+                true,
+                Some(Rc::new(move || {
+                    listed.set(false);
+                    true
+                })),
+                list,
+            )),
+        Placement::Bottom,
+        align,
+    )
+    .into_element()
 }
 
 /// Contextual recovery strip docked above the Right Stage sidecar reply bar whenever the latest
@@ -800,6 +881,13 @@ pub struct SidecarBlockedBar<Count, Reason, AllowRetry, Dismiss> {
     pub on_dismiss: Dismiss,
 }
 
+struct SidecarBlockedBarInner {
+    count: Stored<Rc<dyn Fn() -> usize>>,
+    reason: Stored<Rc<dyn Fn() -> SharedString>>,
+    on_allow_retry: Stored<Rc<dyn Fn()>>,
+    on_dismiss: Stored<Rc<dyn Fn()>>,
+}
+
 impl<Count, Reason, AllowRetry, Dismiss> SidecarBlockedBar<Count, Reason, AllowRetry, Dismiss>
 where
     Count: Fn() -> usize + Copy + 'static,
@@ -809,54 +897,72 @@ where
 {
     pub fn build(self) -> AnyElement {
         let Self { count, reason, on_allow_retry, on_dismiss } = self;
-        let summary = move || {
-            let n = count();
-            if n <= 1 {
-                tr("app.line_sidecar.blocked_in_read_only")
-            } else {
-                tr_args("app.line_sidecar.blocked_n_actions_in_read_only", &[("n", &n)])
-            }
-        };
-        let detail = move || {
-            let why = reason();
-            if why.is_empty() { summary() } else { SharedString::from(format!("{} \u{00b7} {why}", summary())) }
-        };
-        let strip = view()
-            .test_id("sidecar-blocked-bar")
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2p5()
-            .py_1p5()
-            .border_t_1()
-            .border_color(|| theme().border.opacity(0.65))
-            .bg(|| theme().muted.opacity(0.4))
-            .child(view().flex_shrink_0().text_color(|| theme().destructive).child(icon(Icon::ShieldBlocked, 13.0)))
-            .child(
-                label(detail, Type::Micro).flex_1().min_w(px(0.0)).number_of_lines(1).text_color(|| theme().foreground),
-            )
-            .child(
-                button(Variant::Default, ButtonSize::Sm, || tr("app.line_sidecar.allow_retry"))
-                    .test_id("sidecar-blocked-allow-retry")
-                    .on_press(on_allow_retry)
-                    .nav_focus_scoped(NavZone::Stage, 1, 70, false, move || {
-                        on_allow_retry();
-                        true
-                    }),
-            )
-            .child(
-                small_icon_button(Icon::Close, || tr("app.line_sidecar.dismiss_read_only_notice"))
-                    .test_id("sidecar-blocked-dismiss")
-                    .on_press(on_dismiss)
-                    .nav_focus_scoped(NavZone::Stage, 1, 72, false, move || {
-                        on_dismiss();
-                        true
-                    }),
-            );
-        let rises = motion().entering(words_rise());
-        strip.bind_motion(&rises).into_element()
+        build_sidecar_blocked_bar(SidecarBlockedBarInner {
+            count: stored(Rc::new(count)),
+            reason: stored(Rc::new(reason)),
+            on_allow_retry: stored(Rc::new(on_allow_retry)),
+            on_dismiss: stored(Rc::new(on_dismiss)),
+        })
     }
+}
+
+fn build_sidecar_blocked_bar(bar: SidecarBlockedBarInner) -> AnyElement {
+    let SidecarBlockedBarInner { count, reason, on_allow_retry, on_dismiss } = bar;
+    let count = move || count.get()();
+    let reason = move || reason.get()();
+    let on_allow_retry = move || on_allow_retry.get()();
+    let on_dismiss = move || on_dismiss.get()();
+    let summary = move || {
+        let n = count();
+        if n <= 1 {
+            tr("app.line_sidecar.blocked_in_read_only")
+        } else {
+            tr_args("app.line_sidecar.blocked_n_actions_in_read_only", &[("n", &n)])
+        }
+    };
+    let detail = move || {
+        let why = reason();
+        if why.is_empty() { summary() } else { SharedString::from(format!("{} \u{00b7} {why}", summary())) }
+    };
+    let strip = view()
+        .test_id("sidecar-blocked-bar")
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .border_t_1()
+        .border_color(|| theme().border.opacity(0.65))
+        .bg(|| theme().muted.opacity(0.4))
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::ShieldBlocked, 13.0)))
+        .child(
+            label(detail, Type::Micro)
+                .flex_1()
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .text_color(crate::ui::paint::FOREGROUND),
+        )
+        .child(
+            button(Variant::Default, ButtonSize::Sm, || tr("app.line_sidecar.allow_retry"))
+                .test_id("sidecar-blocked-allow-retry")
+                .on_press(on_allow_retry)
+                .nav_focus_scoped(NavZone::Stage, 1, 70, false, move || {
+                    on_allow_retry();
+                    true
+                }),
+        )
+        .child(
+            small_icon_button(Icon::Close, || tr("app.line_sidecar.dismiss_read_only_notice"))
+                .test_id("sidecar-blocked-dismiss")
+                .on_press(on_dismiss)
+                .nav_focus_scoped(NavZone::Stage, 1, 72, false, move || {
+                    on_dismiss();
+                    true
+                }),
+        );
+    let rises = motion().entering(words_rise());
+    strip.bind_motion(&rises).into_element()
 }
 
 #[cfg(test)]

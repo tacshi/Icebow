@@ -35,8 +35,8 @@ use crate::{
         hit_test_tab_drop_target,
     },
     ui::{
-        Corner, Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type, corner, icon,
-        label, pager_edge_translate_x, pager_page_stride, pager_spring,
+        Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type, icon, label,
+        pager_edge_translate_x, pager_page_stride, pager_spring,
         pane_stage::{
             DRAG_ACTIVATE_PX, MinimizedPaneChip, PaneActionIds, PaneDividerGeometry, SPLIT_GUTTER, SharedPaneActions,
             StageDragLock, bind_frozen_terminal_size, pane_actions_view, pane_card_shell, pane_card_z_index,
@@ -730,9 +730,9 @@ fn pane(
                     .flex_shrink_0()
                     .px_1()
                     .py(px(1.0))
-                    .rounded(|| corner(Corner::Small))
-                    .bg(|| theme().muted)
-                    .child(label(Tr("app.screens_terminal.local"), Type::Micro).text_color(|| theme().muted_foreground))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .bg(crate::ui::paint::MUTED)
+                    .child(label(Tr("app.screens_terminal.local"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
             }))
             .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
                 if can_drag_tiled() {

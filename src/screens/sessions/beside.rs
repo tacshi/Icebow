@@ -23,8 +23,8 @@ use crate::{
     keybindings::NavZone,
     stage::{Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, SidecarAccessPicker, SidecarBlockedBar, Type, corner,
-        hint_with_detail, icon_of, ink, label,
+        INSTANT, Icon, Ink, NavFocusable, STRONG, SidecarAccessPicker, SidecarBlockedBar, Type, hint_with_detail,
+        icon_of, ink, label,
     },
 };
 
@@ -206,7 +206,7 @@ impl Surface for SessionSurface {
                 move || {
                     view()
                         .flex_shrink_0()
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                         .child(icon_of(move || Icon::of_agent(&sidecar_agent().unwrap_or_default()), 13.0))
                 },
             ))
@@ -221,7 +221,7 @@ impl Surface for SessionSurface {
                         .min_w(px(0.0))
                         .max_w(px(160.0))
                         .tabular_nums()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                 },
             ));
         if is_desktop() {
@@ -279,12 +279,12 @@ impl Surface for SessionSurface {
                         .gap_1()
                         .h(px(24.0))
                         .px_2()
-                        .rounded(|| corner(Corner::Small))
+                        .rounded(crate::ui::paint::CORNER_SM)
                         .bg(|| theme().muted.opacity(0.55))
                         .transition_colors()
                         .duration(INSTANT)
-                        .text_color(|| theme().foreground)
-                        .hover(|s| s.bg(|| theme().muted))
+                        .text_color(crate::ui::paint::FOREGROUND)
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
                         .test_id("stage-session-swap")
                         .accessibility_label(|| Some(tr("app.sessions_beside.swap_with_main_session")))
                         .on_press(move || swap_beside(desk))
@@ -424,15 +424,18 @@ fn sidecar_switcher(
                         .h(px(24.0))
                         .px_2()
                         .flex_shrink_0()
-                        .rounded(|| corner(Corner::Small))
+                        .rounded(crate::ui::paint::CORNER_SM)
                         .transition_colors()
                         .duration(INSTANT)
-                        .style_when(move || is_active, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                        .style_when(
+                            move || is_active,
+                            |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND),
+                        )
                         .style_when(
                             move || !is_active,
-                            |s| s.bg(|| theme().background).text_color(|| theme().muted_foreground),
+                            |s| s.bg(crate::ui::paint::BACKGROUND).text_color(crate::ui::paint::MUTED_FG),
                         )
-                        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
                         .selected(move || is_active)
                         .test_id(&format!("stage-sidecar-tab-{handle}"))
                         .accessibility_label(move || {
@@ -480,7 +483,7 @@ fn sidecar_switcher(
                 .flex_shrink_0()
                 .border_b(px(1.0))
                 .border_color(|| theme().border.opacity(0.6))
-                .bg(|| theme().background)
+                .bg(crate::ui::paint::BACKGROUND)
                 .test_id("stage-sidecar-switcher")
                 .child(view().flex_row().items_center().gap_1().px_2p5().py_1p5().child(pills))
         },

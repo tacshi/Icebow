@@ -75,7 +75,7 @@ pub fn settings_list(
     let last = parts.len().saturating_sub(1);
     let row = move |(at, part): (usize, Part)| {
         let opens = (!beside).then(|| {
-            view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0))
+            view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 16.0))
         });
         let named = view()
             .flex_1()
@@ -84,7 +84,7 @@ pub fn settings_list(
             .flex_row()
             .items_center()
             .gap_3()
-            .style_when(move || at < last, |s| s.border_b(px(0.5)).border_color(|| theme().border))
+            .style_when(move || at < last, |s| s.border_b(px(0.5)).border_color(crate::ui::paint::BORDER))
             .child(label(move || part.display_name(), Type::Body).flex_1().min_w(px(0.0)).number_of_lines(1))
             .child(opens);
         nsh_base::button()
@@ -94,11 +94,11 @@ pub fn settings_list(
             .h(px(ROW))
             .mx(px(-8.0))
             .px_2()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .focus_visible(focus_ring)
-            .active(|s| s.bg(|| theme().border))
+            .active(|s| s.bg(crate::ui::paint::BORDER))
             .selected(move || chosen() == Some(part.key))
-            .style_when(move || chosen() == Some(part.key), |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .style_when(move || chosen() == Some(part.key), |s| s.bg(crate::ui::paint::SELECTION))
             .accessibility_label(move || Some(part.display_name()))
             .on_press(move || on_show(part.key))
             .child(glyph_tile(part.glyph))
@@ -174,8 +174,8 @@ pub fn settings_frame<B>(
         .flex_row()
         .items_center()
         .gap_2()
-        .child(label(Tr("settings.title"), Type::Body).text_color(|| theme().muted_foreground).flex_shrink_0())
-        .child(label("/", Type::Body).text_color(|| theme().muted_foreground).flex_shrink_0())
+        .child(label(Tr("settings.title"), Type::Body).text_color(crate::ui::paint::MUTED_FG).flex_shrink_0())
+        .child(label("/", Type::Body).text_color(crate::ui::paint::MUTED_FG).flex_shrink_0())
         .child(
             label(section.clone(), Type::Body)
                 .flex_1()
@@ -192,7 +192,7 @@ pub fn settings_frame<B>(
         .pl(move || px(sides()))
         .pr_2p5()
         .border_b(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(crumbs)
         .child(icon_button(Icon::Close, l("app.ui_settings.close_settings")).on_press(on_close).nav_focus_in_trap(
             0,
@@ -232,8 +232,8 @@ pub fn settings_frame<B>(
         .overflow_hidden()
         .rounded(|| tokens::corner(Corner::Largest))
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::BACKGROUND)
         .shadow_2xl()
         .bind_motion(card_motion)
         .test_id("settings")
@@ -282,15 +282,15 @@ fn part_tab(
         .gap_2p5()
         .h(px(tokens::control()))
         .px(px(if marked { 10.0 } else { 12.0 }))
-        .rounded(|| tokens::corner(Corner::Medium))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_MD)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
         .focus_visible(focus_ring)
-        .active(|s| s.bg(|| theme().border))
-        .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)).text_color(|| theme().foreground))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
+        .style_when(chosen, |s| s.bg(crate::ui::paint::SELECTION).text_color(crate::ui::paint::FOREGROUND))
         .nav_focus_in_trap(1, 0, initial_chosen, move || {
             on_show(part.key);
             true
@@ -315,11 +315,11 @@ fn beside(
             .gap_2p5()
             .px_2p5()
             .py_2()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
             .border_color(|| theme().border.opacity(0.6))
             .bg(|| theme().card.opacity(0.8))
-            .hover(|s| s.bg(|| theme().card).border_color(|| theme().border))
+            .hover(|s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::BORDER))
             .focus_visible(focus_ring)
             .test_id("settings-host-status")
             .accessibility_label(move || {
@@ -335,12 +335,12 @@ fn beside(
                 view()
                     .size(px(28.0))
                     .flex_shrink_0()
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .bg(|| theme().muted)
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .bg(crate::ui::paint::MUTED)
                     .items_center()
                     .justify_center()
                     .relative()
-                    .child(view().text_color(|| theme().foreground).child(icon(Icon::Computer, 14.0)))
+                    .child(view().text_color(crate::ui::paint::FOREGROUND).child(icon(Icon::Computer, 14.0)))
                     .child(view().absolute().bottom(px(3.0)).right(px(3.0)).size(px(7.0)).rounded_full().bg(
                         move || if status().online { tokens::ink(Ink::Live) } else { tokens::ink(Ink::Attention) },
                     )),
@@ -353,7 +353,7 @@ fn beside(
                     .child(
                         label(move || status().detail, Type::Micro)
                             .number_of_lines(1)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     ),
             );
     let typed = signal(String::new());
@@ -394,7 +394,7 @@ fn beside(
         .flex_shrink_0()
         .bg(|| theme().muted.opacity(0.45))
         .border_r(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(view().px_2().pt_2p5().pb_1().child(host_card))
         .child(view().px_2().pt_1().pb_1p5().child(search))
         .child(scroll().flex_1().child(view().px_2().pb_3().child(listed)))
@@ -406,7 +406,7 @@ fn part_heading(name: &'static str) -> Text {
         .px_2p5()
         .pt_4()
         .pb_1()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
 }
 
 /// The key that does something, as the keyboard shows it.
@@ -419,11 +419,11 @@ fn key_hint(key: &'static str) -> View {
         .px_1()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
-        .child(mono(key, Type::Micro).text_color(|| theme().muted_foreground))
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::BACKGROUND)
+        .child(mono(key, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
 }
 
 /// The parts of Settings across its top, in a window with no room for them beside the part shown.
@@ -445,7 +445,7 @@ fn across(
         .fading_edge_length(|| nsh_core::FadingEdge::both(px(16.0)))
         .flex_shrink_0()
         .border_b(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(names)
 }
 

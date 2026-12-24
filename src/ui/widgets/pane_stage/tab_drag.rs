@@ -12,7 +12,6 @@ use crate::{
     ui::{
         icons::{Icon, icon_of},
         text::{Type, label},
-        tokens::{Corner, corner},
     },
 };
 
@@ -124,10 +123,10 @@ pub fn tab_menu(
         .popup_style(|s| {
             s.p_1()
                 .min_w(px(184.0))
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .shadow_lg()
         })
         .items(move || offered().into_iter().map(|a| MenuButtonItem::new(a.key(), a.name())).collect::<Vec<_>>())
@@ -147,8 +146,8 @@ pub fn tab_menu(
                     .on_select(move || act(action))
                     .px_3()
                     .py_1p5()
-                    .rounded(|| corner(Corner::Small))
-                    .hover(|s| s.bg(|| theme().muted))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
                     .child(label(move || action.name(), Type::Step))
             },
         ))
@@ -169,9 +168,9 @@ pub fn new_tab_mark(test_id: &'static str) -> View {
         .gap_1()
         .h(px(26.0))
         .px_2()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
-        .border_color(|| theme().ring)
+        .border_color(crate::ui::paint::RING)
         .bg(|| theme().ring.opacity(0.14))
         .pointer_events(PointerEvents::None)
         .test_id(test_id)

@@ -16,7 +16,7 @@ use crate::{
         motion,
         session::turn::brief_text,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -225,14 +225,15 @@ fn choice_chip(
         .px_2p5()
         .py_1()
         .min_h(px(min_h))
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(move || if selected() { theme().accent } else { theme().muted.opacity(0.45) })
         .text_color(move || if selected() { theme().accent_foreground } else { theme().muted_foreground })
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .hover(move |s| {
-            s.bg(move || if selected() { theme().accent } else { theme().muted }).text_color(|| theme().foreground)
+            s.bg(move || if selected() { theme().accent } else { theme().muted })
+                .text_color(crate::ui::paint::FOREGROUND)
         })
         .selected(selected)
         .focus_visible(focus_ring)
@@ -270,7 +271,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
                 .collect();
             view()
                 .gap_1()
-                .child(label(Tr("sessions.asks.errand.provider"), Type::Micro).text_color(|| theme().muted_foreground))
+                .child(label(Tr("sessions.asks.errand.provider"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
                 .child(view().flex_row().flex_wrap().gap_1p5().children(chips))
         },
     );
@@ -306,7 +307,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
             sections.push(
                 view()
                     .gap_1()
-                    .child(label(Tr("sessions.asks.errand.model"), Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(label(Tr("sessions.asks.errand.model"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
                     .child(view().flex_row().flex_wrap().gap_1p5().children(chips)),
             );
         }
@@ -341,7 +342,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
                     .gap_1()
                     .child(
                         label(SharedString::from(effort_opt.name.clone()), Type::Micro)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(view().flex_row().flex_wrap().gap_1p5().children(chips)),
             );
@@ -350,8 +351,8 @@ fn picker_panel(selection: ErrandSelection) -> View {
     });
 
     view()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().card)
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::CARD)
         .border_1()
         .border_color(|| theme().border.opacity(0.8))
         .p_2p5()
@@ -371,7 +372,7 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         Some((text, low)) => view()
             .px_2()
             .py_0p5()
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .bg(move || if low { tokens::ink(Ink::AttentionWash) } else { theme().muted })
             .child(
                 label(move || text.clone(), Type::Micro)
@@ -391,15 +392,15 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         .px_3()
         .py_1p5()
         .min_h(px(min_h))
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().card)
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::CARD)
         .border_1()
         .border_color(move || if open.get() { theme().ring.opacity(0.65) } else { theme().border })
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(move |s| if can_swap { s.bg(|| theme().muted) } else { s })
+        .hover(move |s| if can_swap { s.bg(crate::ui::paint::MUTED) } else { s })
         .disabled(move || !can_swap)
         .disabled_style(|s| s)
         .focus_visible(focus_ring)
@@ -443,7 +444,7 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
                 .flex_1()
                 .child(
                     view()
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                         .flex_shrink_0()
                         .child(icon_of(move || Icon::of_agent(&selection.agent_name()), 15.0)),
                 )
@@ -458,7 +459,7 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         .child(view().flex_row().items_center().gap_1p5().flex_shrink_0().child(quota_badge).child(can_swap.then(
             || {
                 view()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon_of(move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0))
             },
         )));
@@ -474,8 +475,8 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
     let prompt_box = (!prompt.is_empty()).then(|| {
         let prompt = stored(prompt);
         view()
-            .rounded(|| tokens::corner(Corner::Small))
-            .bg(|| theme().card)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .bg(crate::ui::paint::CARD)
             .border_1()
             .border_color(|| theme().border.opacity(0.65))
             .px_3()

@@ -473,7 +473,7 @@ fn mobile_pull_down_opens_touch_command_palette_and_avoids_keyboard_and_safe_are
     bench.project("Icebow");
     bench.project("Leaflet");
 
-    let mut config = EngineConfig::new(Root::of::<icebow::App>().links_json(include_str!("../../nsh.json")));
+    let mut config = EngineConfig::new(bench.root());
     config.viewport = Size::new(Points(390.0), Points(844.0));
     config.environment.os = nsh_core::platform::Os::Ios;
     config.environment.idiom = nsh_core::platform::Idiom::Phone;

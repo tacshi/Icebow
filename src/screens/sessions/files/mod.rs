@@ -23,9 +23,8 @@ use crate::{
         FilesTab, Presentation, Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec,
     },
     ui::{
-        BarAction, BarButton, Corner, GhDetailTab, GitHubTone, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG,
-        Type, action_tooltip, bindable, corner, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button,
-        touch_target,
+        BarAction, BarButton, GhDetailTab, GitHubTone, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type,
+        action_tooltip, bindable, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button, touch_target,
     },
 };
 use changes::ChangesTab;
@@ -232,7 +231,7 @@ impl FilesSurface {
                         .child(
                             view()
                                 .flex_shrink_0()
-                                .text_color(|| theme().muted_foreground)
+                                .text_color(crate::ui::paint::MUTED_FG)
                                 .child(icon_of(|| Icon::Folder, 13.0)),
                         )
                         .child(label(Tr("app.line_along.files"), Type::Meta).font_weight(STRONG).flex_shrink_0())
@@ -293,14 +292,14 @@ impl FilesSurface {
                         .gap(px(if desktop { 4.0 } else { 6.0 }))
                         .pl(px(if desktop { 8.0 } else { 10.0 }))
                         .pr(px(if desktop { 4.0 } else { 6.0 }))
-                        .rounded(|| corner(Corner::Small))
+                        .rounded(crate::ui::paint::CORNER_SM)
                         .hit_slop(EdgeInsets {
                             top: px(tab_v_slop),
                             right: px(0.0),
                             bottom: px(tab_v_slop),
                             left: px(0.0),
                         })
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                         .role(AccessibilityRole::Tab)
                         .selected(|| true)
                         .accessibility_label(|| Some(tr("app.line_along.files")))
@@ -352,8 +351,8 @@ fn header_tab(
             .flex_shrink_0()
             .px_1p5()
             .rounded_full()
-            .bg(|| theme().muted)
-            .text_color(|| theme().muted_foreground)
+            .bg(crate::ui::paint::MUTED)
+            .text_color(crate::ui::paint::MUTED_FG)
             .child(label(move || count.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
     });
     tab()
@@ -365,12 +364,12 @@ fn header_tab(
         .gap_1p5()
         .h(px(26.0))
         .px_2()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_colors()
         .duration(INSTANT)
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.6)))
-        .style_when(on, |s| s.text_color(|| theme().foreground).bg(|| theme().muted))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND).bg(|| theme().muted.opacity(0.6)))
+        .style_when(on, |s| s.text_color(crate::ui::paint::FOREGROUND).bg(crate::ui::paint::MUTED))
         .accessibility_label(move || Some(spoken.clone()))
         .test_id(match key {
             FOLDER => "files-tab-folder",
@@ -426,9 +425,9 @@ fn inline_tab(
         .hit_slop(EdgeInsets { top: px(v_slop), right: px(0.0), bottom: px(v_slop), left: px(0.0) })
         .transition_colors()
         .duration(INSTANT)
-        .text_color(|| theme().muted_foreground)
-        .hover(|s| s.text_color(|| theme().foreground))
-        .style_when(on, |s| s.text_color(|| theme().foreground).bg(|| ink(Ink::SegmentActive)))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
+        .style_when(on, |s| s.text_color(crate::ui::paint::FOREGROUND).bg(|| ink(Ink::SegmentActive)))
         .accessibility_label(move || Some(spoken.clone()))
         .test_id(match key {
             FOLDER => "files-tab-folder",

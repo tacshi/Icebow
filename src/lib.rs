@@ -61,8 +61,105 @@ fn android_components(components: &nsh::Components) {
     scanner::register(components);
 }
 
+/// How Icebow resolves its local `icebowd` host program on startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LocalDaemon {
+    /// Discover `icebowd` normally (`ICEBOW_DAEMON`, app bundle, `PATH`, or development target).
+    #[default]
+    Discover,
+    /// Do not auto-start or stop a local `icebowd` program.
+    Disabled,
+    /// Run this explicit `icebowd` executable or wrapper script.
+    Program(std::path::PathBuf),
+}
+
+/// Optional startup overrides for [`app_root`], used by headless integration tests to run isolated
+/// app instances in parallel without mutating process-wide environment variables or statics.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    /// Overrides the local data folder (`~/.icebow` / `ICEBOW_HOME`).
+    pub home: Option<std::path::PathBuf>,
+    /// Controls local `icebowd` binary discovery and auto-start lifecycle commands.
+    pub daemon: LocalDaemon,
+    /// Overrides the local downloads folder where handed and linked files are saved.
+    pub downloads: Option<std::path::PathBuf>,
+}
+
+impl StartOptions {
+    /// Creates default startup options with no overrides.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Overrides the local data folder (`~/.icebow`).
+    pub fn with_home(mut self, home: impl Into<std::path::PathBuf>) -> Self {
+        self.home = Some(home.into());
+        self
+    }
+
+    /// Overrides how the local `icebowd` daemon program is resolved.
+    pub fn with_daemon(mut self, daemon: LocalDaemon) -> Self {
+        self.daemon = daemon;
+        self
+    }
+
+    /// Overrides where downloaded files are saved on this device.
+    pub fn with_downloads(mut self, downloads: impl Into<std::path::PathBuf>) -> Self {
+        self.downloads = Some(downloads.into());
+        self
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct AppWithProps {
+    #[prop(default)]
+    home: Prop<Option<String>>,
+    #[prop(default)]
+    daemon_enabled: Prop<bool>,
+    #[prop(default)]
+    daemon_program: Prop<Option<String>>,
+    #[prop(default)]
+    downloads: Prop<Option<String>>,
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
+    app_body(StartOptions::default())
+}
+
+#[component]
+fn AppWith(props: AppWithProps) -> impl IntoElement {
+    let home = props.home.get_untracked().map(std::path::PathBuf::from);
+    let daemon = if !props.daemon_enabled.get_untracked() {
+        LocalDaemon::Disabled
+    } else if let Some(program) = props.daemon_program.get_untracked() {
+        LocalDaemon::Program(std::path::PathBuf::from(program))
+    } else {
+        LocalDaemon::Discover
+    };
+    let downloads = props.downloads.get_untracked().map(std::path::PathBuf::from);
+    app_body(StartOptions { home, daemon, downloads })
+}
+
+/// Builds a [`nsh_core::element::Root`] running Icebow with explicit startup overrides.
+pub fn app_root(options: StartOptions) -> nsh_core::element::Root {
+    let home = options.home.map(|p| p.to_string_lossy().into_owned());
+    let (daemon_enabled, daemon_program) = match options.daemon {
+        LocalDaemon::Discover => (true, None),
+        LocalDaemon::Disabled => (false, None),
+        LocalDaemon::Program(path) => (true, Some(path.to_string_lossy().into_owned())),
+    };
+    let downloads = options.downloads.map(|p| p.to_string_lossy().into_owned());
+    nsh_core::element::Root::new::<AppWith>(move || AppWithProps {
+        home: Prop::new(home.clone()),
+        daemon_enabled: Prop::new(daemon_enabled),
+        daemon_program: Prop::new(daemon_program.clone()),
+        downloads: Prop::new(downloads.clone()),
+    })
+}
+
+fn app_body(options: StartOptions) -> impl IntoElement {
     let _engine_guard = stored(diagnostics::EngineUnwindGuard::desktop());
     i18n::ensure_registered();
     ui::take_the_systems_colours();
@@ -82,7 +179,7 @@ pub fn App() -> impl IntoElement {
             });
         }
     };
-    let desk = screens::start(show);
+    let desk = screens::start_with(show, options);
     desk.keybindings().set_wake_app_handler(show);
     on_reopen(show);
     let mut bar = TitleBarOptions::default();

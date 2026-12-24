@@ -3,6 +3,8 @@ mod qr;
 mod screen;
 mod secrets;
 
+use std::rc::Rc;
+
 use crate::i18n::l;
 use crate::i18n::{Tr, tr, tr_args};
 use icebow_link::{Invitation, Ticket};
@@ -23,7 +25,7 @@ use super::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self},
 };
 use crate::scanner::{Seen, scanner, scans};
 
@@ -54,12 +56,12 @@ fn action(glyph: Icon, says: impl IntoReactive<SharedString>) -> ButtonElement {
         .items_center()
         .gap_2p5()
         .p_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
-        .active(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .child(tile(glyph))
         .child(label(says, Type::Step).font_weight(STRONG))
@@ -71,10 +73,23 @@ fn tile(glyph: Icon) -> View {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(icon(glyph, 16.0))
+}
+
+type RemoveDeviceFn = Stored<Rc<dyn Fn(&SharedString)>>;
+type RenameDeviceFn = Stored<Rc<dyn Fn(&SharedString, String)>>;
+type CopyTicketFn = Stored<Rc<dyn Fn(&Ticket)>>;
+
+struct DevicesInner {
+    devices: Stored<Rc<dyn Fn() -> Vec<Paired>>>,
+    code: Stored<Rc<dyn Fn() -> Option<Invitation>>>,
+    on_invite: Stored<Rc<dyn Fn()>>,
+    on_remove: RemoveDeviceFn,
+    on_name: RenameDeviceFn,
+    on_copy: CopyTicketFn,
 }
 
 impl<List, Code, Invite, Remove, Name, Copy> Devices<List, Code, Invite, Remove, Name, Copy>
@@ -88,147 +103,163 @@ where
 {
     pub fn rows(self) -> View {
         let Self { devices, code, on_invite, on_remove, on_name, on_copy } = self;
-        let device = move |device: ReadSignal<Paired>, _| {
-            let key = device.with_untracked(|device| device.key.clone());
-            let named_key = key.clone();
-            let here = move || device.with(|device| device.here);
-            let state = label(
-                move || if here() { tr("app.ui_devices.here_now") } else { tr("app.ui_devices.away") },
-                Type::Micro,
-            )
-            .style_with(move |s| {
-                if here() { s.text_color(|| tokens::ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
-            });
-            let typed = signal(None::<String>);
-            let blur_key = named_key.clone();
-            let input_ref = element_ref();
-            let cancel_ref = input_ref;
-            let name = input()
-                .element_ref(&input_ref)
-                .auto_correct(false)
-                .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
-                .on_change(move |text: &str| typed.set(Some(text.to_owned())))
-                .on_submit(move |_: &str| {
-                    if let Some(name) = typed.get_untracked() {
-                        typed.set(None);
-                        let trimmed = name.trim();
-                        if !trimmed.is_empty() {
-                            on_name(&named_key, trimmed.to_owned());
-                        }
-                    }
-                    dismiss_keyboard();
-                })
-                .on_blur(move || {
-                    if let Some(name) = typed.get_untracked() {
-                        typed.set(None);
-                        let trimmed = name.trim();
-                        let current = device.with_untracked(|d| d.name.to_string());
-                        if !trimmed.is_empty() && trimmed != current {
-                            on_name(&blur_key, trimmed.to_owned());
-                        }
-                    }
-                })
-                .on_key_down(move |ev: &KeyEvent| {
-                    if matches!(ev.key.as_str(), "Escape" | "Esc") {
-                        typed.set(None);
-                        cancel_ref.blur();
-                    }
-                })
-                .label(Tr("app.ui_devices.device_name"))
-                .caret_color(|| color(theme().ring))
-                .h(px(22.0))
-                .mx(px(-4.0))
-                .px_1()
-                .text_size(px(13.0))
-                .font_weight(STRONG)
-                .rounded(|| tokens::corner(Corner::Small))
-                .hover(|s| s.bg(|| theme().muted))
-                .focus(|s| s.bg(|| theme().muted));
-            let named = view().flex_1().min_w(px(0.0)).child(name).child(state);
-            let key_nav = key.clone();
-            let remove = small_icon_button(Icon::Close, move || {
-                tr_args("app.ui_devices.remove_name", &[("name", &device.with(|device| device.name.clone()))])
-            })
-            .on_press(move || on_remove(&key))
-            .nav_focus_in_scope(2, 15, false, move || {
-                on_remove(&key_nav);
-                true
-            });
-            view().flex_row().items_center().gap_2p5().p_1p5().child(tile(Icon::Phone)).child(named).child(remove)
-        };
-        let none = when(
-            move || devices().is_empty(),
-            || {
-                label(Tr("app.ui_devices.no_other_devices_yet"), Type::Step)
-                    .px_1p5()
-                    .pb_1p5()
-                    .text_pretty()
-                    .text_color(|| theme().muted_foreground)
-            },
-        );
-        let adding = dynamic(move || match code() {
-            None => action(Icon::Plus, Tr("app.ui_devices.add_a_device"))
-                .on_press(on_invite)
-                .nav_focus_in_scope(2, 20, false, move || {
-                    on_invite();
-                    true
-                })
-                .into_element(),
-            Some(offered) => {
-                shows_secret();
-                let Invitation { code, long } = offered;
-                let long_nav = long.clone();
-                let spoken: Vec<String> = code.digits().chars().map(String::from).collect();
-                let shown = label(SharedString::from(code.to_string()), Type::Head)
-                    .self_center()
-                    .text_size(px(30.0))
-                    .font_weight(STRONG)
-                    .tabular_nums()
-                    .selectable(true)
-                    .accessible(true)
-                    .label(tr_args("app.ui_devices.pairing_code_code", &[("code", &spoken.join(" "))]))
-                    .test_id("pairing-digits");
-                let picture = qr_code(&code.link(), CODE_ACROSS, Tr("app.ui_devices.pairing_code_to_scan"))
-                    .map(|picture| view().items_center().child(picture.test_id("pairing-code")));
-                let ways = view()
-                    .flex_row()
-                    .justify_center()
-                    .gap_2()
-                    .child(
-                        button(Variant::Default, Size::Sm, Tr("app.ui_devices.copy_a_long_code"))
-                            .on_press(move || on_copy(&long))
-                            .nav_focus_in_scope(2, 21, false, move || {
-                                on_copy(&long_nav);
-                                true
-                            }),
-                    )
-                    .child(
-                        button(Variant::Default, Size::Sm, Tr("app.ui_devices.new_code"))
-                            .on_press(on_invite)
-                            .nav_focus_in_scope(2, 22, false, move || {
-                                on_invite();
-                                true
-                            }),
-                    );
-                let muted = |says: Tr| label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground);
-                view()
-                    .gap_2p5()
-                    .p_1p5()
-                    .child(muted(Tr("app.devices.type_this_code")))
-                    .child(shown)
-                    .child(picture)
-                    .child(ways)
-                    .child(muted(Tr("app.ui_devices.a_long_code_pairs_a_computer_on_another")).text_center())
-                    .into_element()
-            }
-        });
-        view()
-            .gap_0p5()
-            .child(none)
-            .child(each(devices, |device: &Paired| device.key.clone(), device))
-            .child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border))
-            .child(adding)
+        build_devices_rows(DevicesInner {
+            devices: stored(Rc::new(devices)),
+            code: stored(Rc::new(code)),
+            on_invite: stored(Rc::new(on_invite)),
+            on_remove: stored(Rc::new(on_remove)),
+            on_name: stored(Rc::new(on_name)),
+            on_copy: stored(Rc::new(on_copy)),
+        })
     }
+}
+
+fn build_devices_rows(inner: DevicesInner) -> View {
+    let DevicesInner { devices, code, on_invite, on_remove, on_name, on_copy } = inner;
+    let devices = move || devices.get()();
+    let code = move || code.get()();
+    let on_invite = move || on_invite.get()();
+    let on_remove = move |key: &SharedString| on_remove.get()(key);
+    let on_name = move |key: &SharedString, name| on_name.get()(key, name);
+    let on_copy = move |ticket: &Ticket| on_copy.get()(ticket);
+    let device = move |device: ReadSignal<Paired>, _| {
+        let key = device.with_untracked(|device| device.key.clone());
+        let named_key = key.clone();
+        let here = move || device.with(|device| device.here);
+        let state =
+            label(move || if here() { tr("app.ui_devices.here_now") } else { tr("app.ui_devices.away") }, Type::Micro)
+                .style_with(move |s| {
+                    if here() { s.text_color(crate::ui::paint::LIVE) } else { s.text_color(crate::ui::paint::MUTED_FG) }
+                });
+        let typed = signal(None::<String>);
+        let blur_key = named_key.clone();
+        let input_ref = element_ref();
+        let cancel_ref = input_ref;
+        let name = input()
+            .element_ref(&input_ref)
+            .auto_correct(false)
+            .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
+            .on_change(move |text: &str| typed.set(Some(text.to_owned())))
+            .on_submit(move |_: &str| {
+                if let Some(name) = typed.get_untracked() {
+                    typed.set(None);
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        on_name(&named_key, trimmed.to_owned());
+                    }
+                }
+                dismiss_keyboard();
+            })
+            .on_blur(move || {
+                if let Some(name) = typed.get_untracked() {
+                    typed.set(None);
+                    let trimmed = name.trim();
+                    let current = device.with_untracked(|d| d.name.to_string());
+                    if !trimmed.is_empty() && trimmed != current {
+                        on_name(&blur_key, trimmed.to_owned());
+                    }
+                }
+            })
+            .on_key_down(move |ev: &KeyEvent| {
+                if matches!(ev.key.as_str(), "Escape" | "Esc") {
+                    typed.set(None);
+                    cancel_ref.blur();
+                }
+            })
+            .label(Tr("app.ui_devices.device_name"))
+            .caret_color(|| color(theme().ring))
+            .h(px(22.0))
+            .mx(px(-4.0))
+            .px_1()
+            .text_size(px(13.0))
+            .font_weight(STRONG)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .focus(|s| s.bg(crate::ui::paint::MUTED));
+        let named = view().flex_1().min_w(px(0.0)).child(name).child(state);
+        let key_nav = key.clone();
+        let remove = small_icon_button(Icon::Close, move || {
+            tr_args("app.ui_devices.remove_name", &[("name", &device.with(|device| device.name.clone()))])
+        })
+        .on_press(move || on_remove(&key))
+        .nav_focus_in_scope(2, 15, false, move || {
+            on_remove(&key_nav);
+            true
+        });
+        view().flex_row().items_center().gap_2p5().p_1p5().child(tile(Icon::Phone)).child(named).child(remove)
+    };
+    let none = when(
+        move || devices().is_empty(),
+        || {
+            label(Tr("app.ui_devices.no_other_devices_yet"), Type::Step)
+                .px_1p5()
+                .pb_1p5()
+                .text_pretty()
+                .text_color(crate::ui::paint::MUTED_FG)
+        },
+    );
+    let adding = dynamic(move || match code() {
+        None => action(Icon::Plus, Tr("app.ui_devices.add_a_device"))
+            .on_press(on_invite)
+            .nav_focus_in_scope(2, 20, false, move || {
+                on_invite();
+                true
+            })
+            .into_element(),
+        Some(offered) => {
+            shows_secret();
+            let Invitation { code, long } = offered;
+            let long_nav = long.clone();
+            let spoken: Vec<String> = code.digits().chars().map(String::from).collect();
+            let shown = label(SharedString::from(code.to_string()), Type::Head)
+                .self_center()
+                .text_size(px(30.0))
+                .font_weight(STRONG)
+                .tabular_nums()
+                .selectable(true)
+                .accessible(true)
+                .label(tr_args("app.ui_devices.pairing_code_code", &[("code", &spoken.join(" "))]))
+                .test_id("pairing-digits");
+            let picture = qr_code(&code.link(), CODE_ACROSS, Tr("app.ui_devices.pairing_code_to_scan"))
+                .map(|picture| view().items_center().child(picture.test_id("pairing-code")));
+            let ways = view()
+                .flex_row()
+                .justify_center()
+                .gap_2()
+                .child(
+                    button(Variant::Default, Size::Sm, Tr("app.ui_devices.copy_a_long_code"))
+                        .on_press(move || on_copy(&long))
+                        .nav_focus_in_scope(2, 21, false, move || {
+                            on_copy(&long_nav);
+                            true
+                        }),
+                )
+                .child(
+                    button(Variant::Default, Size::Sm, Tr("app.ui_devices.new_code"))
+                        .on_press(on_invite)
+                        .nav_focus_in_scope(2, 22, false, move || {
+                            on_invite();
+                            true
+                        }),
+                );
+            let muted = |says: Tr| label(says, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG);
+            view()
+                .gap_2p5()
+                .p_1p5()
+                .child(muted(Tr("app.devices.type_this_code")))
+                .child(shown)
+                .child(picture)
+                .child(ways)
+                .child(muted(Tr("app.ui_devices.a_long_code_pairs_a_computer_on_another")).text_center())
+                .into_element()
+        }
+    });
+    view()
+        .gap_0p5()
+        .child(none)
+        .child(each(devices, |device: &Paired| device.key.clone(), device))
+        .child(view().h(px(1.0)).mx_1p5().my_1().bg(crate::ui::paint::BORDER))
+        .child(adding)
 }
 
 fn no_scan(seen: &Seen) -> Option<SharedString> {
@@ -263,16 +294,16 @@ pub fn pairing(
                 .h(px(cell.1))
                 .items_center()
                 .justify_center()
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .text_size(px(cell.2))
                 .font_weight(STRONG)
                 .tabular_nums()
         })
         .cell_class("focus:border-ring")
-        .caret_style(move |s| s.w(px(1.5)).h(px(cell.2)).bg(|| theme().foreground));
+        .caret_style(move |s| s.w(px(1.5)).h(px(cell.2)).bg(crate::ui::paint::FOREGROUND));
     let ready = move || !tried() && code.with(|code| code.len() == DIGITS as usize);
     let says = move || tr(if tried() { "app.devices.pairing" } else { "app.ui_devices.pair" });
     let pair = button(Variant::Primary, Size::Md, says)
@@ -289,7 +320,7 @@ pub fn pairing(
             label(move || trouble.get().unwrap_or_default(), Type::Step)
                 .text_center()
                 .text_pretty()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         },
     );
     if !scans() {
@@ -365,11 +396,7 @@ pub fn pairing(
             let caption =
                 move || tr(if read.get() { "app.devices.pairing" } else { "app.ui_devices.no_code_in_view_yet" });
             let caption = label(caption, Type::Step).style_with(move |s| {
-                if read.get() {
-                    s.text_color(|| tokens::ink(Ink::Live))
-                } else {
-                    s.text_color(|| theme().muted_foreground)
-                }
+                if read.get() { s.text_color(crate::ui::paint::LIVE) } else { s.text_color(crate::ui::paint::MUTED_FG) }
             });
             let cancel = button(Variant::Default, Size::Md, Tr("common.cancel"))
                 .on_press(move || looking.set(false))

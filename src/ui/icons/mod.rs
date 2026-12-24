@@ -606,6 +606,10 @@ pub fn icon(icon: Icon, size: f32) -> Svg {
 }
 
 pub fn icon_of(icon: impl Fn() -> Icon + 'static, size: f32) -> Svg {
+    icon_of_inner(Box::new(icon), size)
+}
+
+fn icon_of_inner(icon: Box<dyn Fn() -> Icon>, size: f32) -> Svg {
     svg(move || icon().source()).size(px(size)).flex_shrink_0()
 }
 

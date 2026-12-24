@@ -45,8 +45,8 @@ use crate::{
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     timeline::CanvasCard,
     ui::{
-        Corner, Icon, Ink, LineField, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon,
-        icon_text_button, ink, label, mono, small_icon_button, small_icon_button_of, tool_button,
+        Icon, Ink, LineField, NavFocusable, STRONG, Size, Type, Variant, button, icon, icon_text_button, ink, label,
+        mono, small_icon_button, small_icon_button_of, tool_button,
     },
 };
 
@@ -957,7 +957,7 @@ impl Surface for CanvasSurface {
             .min_h(px(0.0))
             .w_full()
             .overflow_hidden()
-            .bg(|| theme().background)
+            .bg(crate::ui::paint::BACKGROUND)
             .child(share_drawer)
             .child(when(
                 move || error_msg.get().is_some(),
@@ -969,14 +969,14 @@ impl Surface for CanvasSurface {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .bg(|| theme().card)
+                        .bg(crate::ui::paint::CARD)
                         .border_b_1()
-                        .border_color(|| theme().border)
+                        .border_color(crate::ui::paint::BORDER)
                         .child(
                             label(move || SharedString::from(error_msg.get().unwrap_or_default()), Type::Meta)
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .child(
                             button(Variant::Default, Size::Sm, Tr("app.screens_preview.reload"))
@@ -1234,7 +1234,7 @@ fn inline_canvas_card(
         .gap_2()
         .px_3()
         .py_2()
-        .style_when(move || !collapsed.get(), |s| s.border_b_1().border_color(|| theme().border))
+        .style_when(move || !collapsed.get(), |s| s.border_b_1().border_color(crate::ui::paint::BORDER))
         .child(
             view()
                 .flex_row()
@@ -1245,7 +1245,7 @@ fn inline_canvas_card(
                 .child(
                     view()
                         .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .child(dynamic(move || icon(if is_mcp_app() { Icon::Plugin } else { Icon::Canvas }, 15.0))),
                 )
                 .child(
@@ -1260,12 +1260,12 @@ fn inline_canvas_card(
                         .flex_shrink_0()
                         .px_1p5()
                         .py_0p5()
-                        .rounded(|| corner(Corner::Small))
-                        .bg(|| theme().muted)
-                        .child(label(Tr("app.screens_canvas.app"), Type::Micro).text_color(|| theme().muted_foreground))
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .bg(crate::ui::paint::MUTED)
+                        .child(label(Tr("app.screens_canvas.app"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
                 }))
                 .child(when(has_rev, move || {
-                    label(rev_label, Type::Micro).flex_shrink_0().text_color(|| theme().muted_foreground)
+                    label(rev_label, Type::Micro).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG)
                 })),
         )
         .child(
@@ -1374,7 +1374,7 @@ fn inline_canvas_card(
                         .bg(|| theme().muted.opacity(0.35))
                         .child(
                             label(Tr("app.screens_canvas.viewing_in_side_panel"), Type::Meta)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .child(
                             button(Variant::Default, Size::Xs, Tr("app.screens_canvas.return_inline"))
@@ -1409,7 +1409,7 @@ fn inline_canvas_card(
                 });
                 view()
                     .w_full()
-                    .bg(|| theme().background)
+                    .bg(crate::ui::paint::BACKGROUND)
                     .child(when(
                         move || error_msg.get().is_some(),
                         move || {
@@ -1420,14 +1420,14 @@ fn inline_canvas_card(
                                 .gap_2()
                                 .px_3()
                                 .py_2()
-                                .bg(|| theme().card)
+                                .bg(crate::ui::paint::CARD)
                                 .border_b_1()
-                                .border_color(|| theme().border)
+                                .border_color(crate::ui::paint::BORDER)
                                 .child(
                                     label(move || SharedString::from(error_msg.get().unwrap_or_default()), Type::Meta)
                                         .flex_1()
                                         .min_w(px(0.0))
-                                        .text_color(|| theme().muted_foreground),
+                                        .text_color(crate::ui::paint::MUTED_FG),
                                 )
                                 .child(
                                     button(Variant::Default, Size::Xs, Tr("app.screens_preview.reload"))
@@ -1451,10 +1451,10 @@ fn inline_canvas_card(
 
     view()
         .w_full()
-        .rounded(|| corner(Corner::Large))
-        .bg(|| theme().card)
+        .rounded(crate::ui::paint::CORNER_LG)
+        .bg(crate::ui::paint::CARD)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .overflow_hidden()
         .test_id("inline-canvas-card")
         .child(header)

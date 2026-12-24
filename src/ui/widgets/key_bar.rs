@@ -24,12 +24,12 @@ fn keycap_base(min_width: f32) -> ButtonElement {
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .hit_slop(EdgeInsets { top: px(reach_y), right: px(2.0), bottom: px(reach_y), left: px(2.0) })
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .active(move |s| s.bg(crate::ui::paint::MUTED).scale(scale))
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.45))
 }
@@ -63,7 +63,7 @@ pub fn key_icon_toggle_button(
         .px_2()
         .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .selected(armed)
-        .style_when(armed, |s| s.bg(|| theme().primary).text_color(|| theme().primary_foreground))
+        .style_when(armed, |s| s.bg(crate::ui::paint::PRIMARY).text_color(crate::ui::paint::PRIMARY_FG))
         .child(icon(glyph, 15.0))
 }
 
@@ -78,7 +78,7 @@ pub fn key_toggle_button(
         .px_2p5()
         .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .selected(armed)
-        .style_when(armed, |s| s.bg(|| theme().primary).text_color(|| theme().primary_foreground))
+        .style_when(armed, |s| s.bg(crate::ui::paint::PRIMARY).text_color(crate::ui::paint::PRIMARY_FG))
         .child(
             label(crate::i18n::tr_or_literal(caption), Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1),
         )
@@ -99,11 +99,11 @@ pub fn key_circle_button(
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .active(move |s| s.bg(crate::ui::paint::MUTED).scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .on_press(on_press)
@@ -130,7 +130,7 @@ pub fn key_attach_menu_button(
         .rounded_full()
         .items_center()
         .justify_center()
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .child(dynamic(move || {
             if uploading() { status::muted_ring(14.0).into_element() } else { icon(Icon::Attach, 15.0).into_element() }
         }));
@@ -282,8 +282,8 @@ pub fn key_direction_wheel(
         .justify_center()
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
-        .bg(|| theme().primary)
-        .text_color(|| theme().primary_foreground)
+        .bg(crate::ui::paint::PRIMARY)
+        .text_color(crate::ui::paint::PRIMARY_FG)
         .shadow_md()
         .transition_all()
         .duration(motion::INSTANT)
@@ -374,10 +374,7 @@ where
                     .pointer_events(PointerEvents::None)
                     .test_id("terminal-key-bar-target")
                     .child(
-                        view()
-                            .flex_shrink_0()
-                            .text_color(|| theme().muted_foreground)
-                            .child(icon(Icon::Terminal, 13.0)),
+                        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Terminal, 13.0)),
                     )
                     .child(
                         label(label_fn, Type::Meta)
@@ -385,7 +382,7 @@ where
                             .number_of_lines(1)
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(key_bar_divider())
             },
@@ -439,7 +436,7 @@ where
         .items_center()
         .px_2p5()
         .py_1p5()
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .style_when(tokens::panes, |s| s.border_t_1().border_color(|| theme().border.opacity(0.5)))
         .test_id("terminal-key-bar")
         .child(row)

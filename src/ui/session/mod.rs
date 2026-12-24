@@ -1,5 +1,4 @@
 use crate::i18n::tr_args;
-use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
 mod asks;
@@ -30,7 +29,6 @@ use crate::ui::{
     icons::Icon,
     motion,
     text::{STRONG, Type, label},
-    tokens::{self, Corner},
 };
 
 pub fn unfolded<D>(detail: impl IntoChild<D>) -> View {
@@ -72,7 +70,7 @@ pub fn waiting_list<S>(
     };
     view()
         .gap_1p5()
-        .child(label(heading, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+        .child(label(heading, Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG))
         .child(view().gap_1().child(each(all, |waiting: &Waiting| waiting.key.clone(), row)))
         .child(send)
 }
@@ -80,9 +78,9 @@ pub fn waiting_list<S>(
 pub fn picture(src: impl Fn() -> SharedString + 'static, name: impl Fn() -> SharedString + 'static) -> View {
     view()
         .h(px(320.0))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .overflow_hidden()
-        .bg(|| theme().muted)
+        .bg(crate::ui::paint::MUTED)
         .accessible(true)
         .label(move || tr_args("app.layout_pictures.picture_name", &[("name", &name())]))
         .child(

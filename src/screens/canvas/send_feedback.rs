@@ -254,7 +254,7 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
                 .px_3()
                 .pt_2()
                 .pb(move || px(if is_desktop() { 8.0 } else { 8.0 + safe_area().bottom.0 }))
-                .bg(|| theme().card)
+                .bg(crate::ui::paint::CARD)
                 .border_t_1()
                 .border_color(move || if is_failed() { theme().destructive.opacity(0.45) } else { theme().border })
                 .role(AccessibilityRole::Status)
@@ -311,20 +311,20 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
                                                 .flex_shrink_0()
                                                 .px_1p5()
                                                 .rounded_full()
-                                                .bg(|| theme().muted)
+                                                .bg(crate::ui::paint::MUTED)
                                                 .test_id("canvas-sent-count")
                                                 .child(
                                                     label(count_text, Type::Micro)
                                                         .tabular_nums()
                                                         .font_weight(STRONG)
-                                                        .text_color(|| theme().muted_foreground),
+                                                        .text_color(crate::ui::paint::MUTED_FG),
                                                 )
                                         })),
                                 )
                                 .child(when(has_detail, move || {
                                     label(detail, Type::Meta)
                                         .number_of_lines(1)
-                                        .text_color(|| theme().muted_foreground)
+                                        .text_color(crate::ui::paint::MUTED_FG)
                                         .test_id("canvas-sent-preview")
                                 })),
                         ),

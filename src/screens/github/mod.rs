@@ -7,7 +7,6 @@ use crate::i18n::{Tr, tr, tr_args};
 use std::rc::Rc;
 
 use icebow_proto::{CheckRollup, GitHubKind, Mergeability, ProjectId, PullSummary, ReviewDecision};
-use nsh_base::theme;
 use nsh_core::{
     element::{LinkedSignal, linked_signal},
     prelude::*,
@@ -126,7 +125,7 @@ fn no_repositories() -> View {
     view().flex_1().items_center().justify_center().px_6().child(
         label(Tr("app.screens_github.no_github_repositories_in_this_hosts_pro"), Type::Meta)
             .text_pretty()
-            .text_color(|| theme().muted_foreground),
+            .text_color(crate::ui::paint::MUTED_FG),
     )
 }
 
@@ -183,7 +182,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         .py_2p5()
         .gap_2()
         .border_b_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child((!heads_in_bar()).then(|| heads(host, open, true)))
         .child(
             view().flex_row().items_center().gap_2().child(search).child(view().flex_shrink_0().child(state_toggle)),
@@ -209,7 +208,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     .px_6()
                     .items_center()
                     .justify_center()
-                    .child(label(why, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
+                    .child(label(why, Type::Meta).text_center().text_pretty().text_color(crate::ui::paint::MUTED_FG))
                     .into_element();
             }
             return quiet(tr("app.screens_github.could_not_load_github_items"));
@@ -541,7 +540,7 @@ fn side_by_side_touch(host: Host, open: Open, list_hidden: LinkedSignal<bool>, h
         .min_h(px(0.0))
         .overflow_hidden()
         .border_r_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .test_id("github-list-pane")
         .style_when(move || list_hidden.get(), |s| s.hidden())
         .bind_translate_x(&slide_left)
@@ -610,7 +609,7 @@ fn side_by_side(host: Host, open: Open) -> View {
         .min_h(px(0.0))
         .overflow_hidden()
         .border_r_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(list_pane(host, open, false));
     view()
         .flex_1()

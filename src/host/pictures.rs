@@ -500,9 +500,10 @@ impl Host {
         let host = *self;
         let download = loaded.download.clone();
         let display_name = loaded.name.clone();
+        let folder = downloads();
         self.saved_linked.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
         self.task(async move {
-            let fetched = off_thread(move || icebow_client::save(&from, &download, &downloads())).await;
+            let fetched = off_thread(move || icebow_client::save(&from, &download, &folder)).await;
             let (now, saved_place, says) = Self::saved_outcome(&display_name, fetched);
             if let Some(place) = &saved_place {
                 if cfg!(any(target_os = "ios", target_os = "android")) {

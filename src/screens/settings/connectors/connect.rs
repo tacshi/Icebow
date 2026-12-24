@@ -2,14 +2,13 @@
 //! apps, and custom servers.
 
 use icebow_proto::ForgeKind;
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string, tr_or_literal, tr_string},
     screens::settings::workspace::GITHUB_SHOWN,
     ui::{
-        Corner, Icon, NavFocusable, Size, Type, Variant, button, check_option, corner, dialog_frame, glyph_tile, icon,
+        Icon, NavFocusable, Size, Type, Variant, button, check_option, dialog_frame, glyph_tile, icon,
         icon_text_button, label, mono, note, provider_tile, rule, setting, settings_input, toggle,
     },
 };
@@ -27,7 +26,7 @@ use super::manage::github_sign_out;
 use super::{ConnectorsState, Modal, NavRowSpec, connected_public_forges, labeled, nav_row};
 
 pub(super) fn picker_section(title: impl IntoReactive<SharedString>, rows: View) -> View {
-    view().gap_1().child(label(title, Type::Meta).px_1().text_color(|| theme().muted_foreground)).child(rows)
+    view().gap_1().child(label(title, Type::Meta).px_1().text_color(crate::ui::paint::MUTED_FG)).child(rows)
 }
 
 pub(super) fn add_modal(st: ConnectorsState) -> AnyElement {
@@ -229,7 +228,7 @@ pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .child(icon(Icon::Refresh, 12.0))
                         .child(label(Tr("settings.connectors.github.waiting"), Type::Micro)),
                 )
@@ -348,8 +347,8 @@ pub(super) fn copy_box(st: ConnectorsState, text: String, size: Type, focus: u16
         .gap_2()
         .px_3()
         .py_2()
-        .rounded(|| corner(Corner::Medium))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::MUTED)
         .child(mono(text.clone(), size).flex_1().min_w(px(0.0)))
         .child(
             icon_text_button(Variant::Default, Size::Xs, Icon::Copy, move || {
@@ -451,7 +450,7 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
                     .child(rule().flex_1())
                     .child(
                         label(Tr("settings.connectors.or_paste_key"), Type::Micro)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(rule().flex_1()),
             )

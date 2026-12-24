@@ -4,7 +4,6 @@
 use crate::i18n::{Tr, tr, tr_args};
 use icebow_client::Link;
 use icebow_proto::ProjectId;
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::super::{
@@ -248,7 +247,7 @@ fn nothing(
                     .mt_5()
                     .pt_4()
                     .border_t(px(1.0))
-                    .border_color(|| theme().border)
+                    .border_color(crate::ui::paint::BORDER)
                     .gap_2()
                     .items_start()
                     .child(note(hint))
@@ -422,7 +421,7 @@ pub(super) fn column(
                 let body = view()
                     .flex_1()
                     .min_h(px(0.0))
-                    .bg(|| theme().background)
+                    .bg(crate::ui::paint::BACKGROUND)
                     .shared_bounds(move || {
                         if !panes() && os() != nsh_core::platform::Os::Ios { hero_key.clone() } else { None }
                     })
@@ -664,7 +663,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     let listed = move || {
         let head = label(Tr("app.sessions_pages.where_to_run"), Type::Meta)
             .font_weight(STRONG)
-            .text_color(|| theme().muted_foreground);
+            .text_color(crate::ui::paint::MUTED_FG);
         let chat_shortcut = desktop.then(|| if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" });
         let just_chat = just_chat_row(chat_subtitle, folderless, chat_shortcut, choose_chat);
         let pinned_row = dynamic(move || pinned.get().map(|entry| project(signal(entry).read_only()).into_element()));

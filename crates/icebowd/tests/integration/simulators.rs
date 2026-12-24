@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use std::{
     io::{Read, Write},
@@ -62,8 +62,11 @@ fn fake_adb() -> (u16, Arc<Mutex<Vec<String>>>) {
 #[test]
 fn a_running_emulator_is_listed_to_a_device_that_sees_it_and_taps_it() {
     let (port, asked) = fake_adb();
-    unsafe { std::env::set_var("ANDROID_ADB_SERVER_PORT", port.to_string()) };
     let home = home("simulators");
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    overrides.adb_server_port = Some(port);
+    icebowd::set_host_overrides(&home, overrides);
     let _host = host(&home, 10);
     let (person, updates) = device(&home);
     connected(&updates);

@@ -105,9 +105,8 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
 
 #[test]
 fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_own() -> Result<(), String> {
-    let bench = Bench::new("carried");
-    let gh = built("examples/fake_gh");
-    let _told = Told::that(&[("ICEBOW_GH", gh.as_os_str())]);
+    let mut bench = Bench::new("carried");
+    bench.use_fake_gh();
     let _host = bench.host(5);
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;

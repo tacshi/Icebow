@@ -12,7 +12,7 @@ use crate::{
     host::RexSizeMismatch,
     keybindings::NavZone,
     ui::{
-        Corner, INSTANT, Icon, NavFocusable, Type, corner, hint_on, icon, icon_of, mono,
+        INSTANT, Icon, NavFocusable, Type, hint_on, icon, icon_of, mono,
         pane_stage::{
             self, PaneActionIds, SharedPaneActions, pane_action_btn_size, pane_action_btn_slop, pane_action_icon_size,
         },
@@ -61,12 +61,12 @@ pub(in crate::screens::panels::rex) fn rex_fit_chip(
         .border_1()
         .border_color(|| theme().border.opacity(0.85))
         .bg(|| theme().muted.opacity(0.75))
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_colors()
         .duration(INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).border_color(|| theme().foreground.opacity(0.25)))
-        .active(move |s| s.bg(|| theme().muted).scale(scale))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).border_color(|| theme().foreground.opacity(0.25)))
+        .active(move |s| s.bg(crate::ui::paint::MUTED).scale(scale))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
         .accessibility_label(move || Some(spoken.clone()))
         .test_id(test_id)
@@ -75,7 +75,7 @@ pub(in crate::screens::panels::rex) fn rex_fit_chip(
             on_remote_cb();
             true
         })
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::FitScreen, icon_size)))
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::FitScreen, icon_size)))
         .child(mono(move || cols_label.clone(), Type::Micro).tabular_nums().number_of_lines(1_u32));
 
     if desktop {
@@ -187,8 +187,8 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                 .hit_slop(EdgeInsets::all(px(pane_action_btn_slop())))
                 .items_center()
                 .justify_center()
-                .rounded(|| corner(Corner::Small))
-                .text_color(|| theme().muted_foreground)
+                .rounded(crate::ui::paint::CORNER_SM)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon_of(|| Icon::More, pane_action_icon_size()));
             system_menu(
                 || tr("app.split_chrome.pane_actions"),

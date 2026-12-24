@@ -13,9 +13,7 @@ use crate::{
     desk::Desk,
     host::{FileTree, Host},
     keybindings::NavZone,
-    ui::{
-        Corner, Icon, Ink, NavFocusable, Type, corner, icon, ink, label, note, small_icon_button, tool_button, waiting,
-    },
+    ui::{Icon, NavFocusable, Type, icon, label, note, small_icon_button, tool_button, waiting},
 };
 
 const INDENT: f32 = 14.0;
@@ -301,9 +299,9 @@ impl FolderTab {
                         .min_h(px(if is_desktop() { 30.0 } else { 38.0 }))
                         .px_2p5()
                         .py_1()
-                        .rounded(|| corner(Corner::Small))
+                        .rounded(crate::ui::paint::CORNER_SM)
                         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-                        .active(|s| s.bg(|| theme().border))
+                        .active(|s| s.bg(crate::ui::paint::BORDER))
                         .accessibility_label(spoken)
                         .test_id("files-attached-row")
                         .on_press(open_attached)
@@ -314,7 +312,7 @@ impl FolderTab {
                         .child(
                             view()
                                 .flex_shrink_0()
-                                .text_color(|| theme().muted_foreground)
+                                .text_color(crate::ui::paint::MUTED_FG)
                                 .child(icon(Icon::Attach, 14.0)),
                         )
                         .child(
@@ -328,14 +326,14 @@ impl FolderTab {
                                 .flex_shrink_0()
                                 .px_1p5()
                                 .rounded_full()
-                                .bg(|| theme().muted)
-                                .text_color(|| theme().muted_foreground)
+                                .bg(crate::ui::paint::MUTED)
+                                .text_color(crate::ui::paint::MUTED_FG)
                                 .child(label(count_text, Type::Micro).tabular_nums().font_weight(crate::ui::STRONG)),
                         )
                         .child(
                             view()
                                 .flex_shrink_0()
-                                .text_color(|| theme().muted_foreground)
+                                .text_color(crate::ui::paint::MUTED_FG)
                                 .child(icon(Icon::ChevronRight, 12.0)),
                         ),
                 )
@@ -362,7 +360,7 @@ impl FolderTab {
                 view().w(px(12.0)).into_element()
             } else {
                 let glyph = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-                view().w(px(12.0)).text_color(|| theme().muted_foreground).child(icon(glyph, 11.0)).into_element()
+                view().w(px(12.0)).text_color(crate::ui::paint::MUTED_FG).child(icon(glyph, 11.0)).into_element()
             };
             let glyph = if entry.is_dir { Icon::Folder } else { Icon::of_file(&entry.name) };
             let mark = status_kind(entry.status).map(|kind| {
@@ -376,7 +374,7 @@ impl FolderTab {
                 .number_of_lines(1)
                 .flex_1()
                 .min_w(px(0.0))
-                .style_when(move || entry.hidden, |s| s.text_color(|| theme().muted_foreground));
+                .style_when(move || entry.hidden, |s| s.text_color(crate::ui::paint::MUTED_FG));
             let selected = {
                 let path = entry.path.clone();
                 move || !entry.is_dir && stage.folder_file().is_some_and(|shown| same_path(&shown, &path))
@@ -393,28 +391,28 @@ impl FolderTab {
                 .pl(px(8.0 + depth as f32 * INDENT))
                 .pr_2p5()
                 .py_1()
-                .rounded(|| corner(Corner::Small))
-                .active(|s| s.bg(|| theme().border))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .active(|s| s.bg(crate::ui::paint::BORDER))
                 .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-                .style_when(selected.clone(), |s| s.bg(|| theme().muted))
+                .style_when(selected.clone(), |s| s.bg(crate::ui::paint::MUTED))
                 .selected(selected)
                 .accessibility_label(entry.path.clone())
                 .child(chevron)
-                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 14.0)))
+                .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(glyph, 14.0)))
                 .child(named)
                 .child(mark);
             let under = waiting.then(|| {
                 label(Tr("app.files_folder.listing"), Type::Meta)
                     .pl(px(34.0 + (depth + 1) as f32 * INDENT))
                     .py_0p5()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             });
             let unreadable = unreadable.map(|why| {
                 label(why, Type::Meta)
                     .pl(px(34.0 + (depth + 1) as f32 * INDENT))
                     .pr_2p5()
                     .py_0p5()
-                    .text_color(|| ink(Ink::AttentionText))
+                    .text_color(crate::ui::paint::ATTENTION_TEXT)
             });
             view().child(row).child(under).child(unreadable).into_element()
         };
@@ -441,8 +439,8 @@ impl FolderTab {
             .py_1p5()
             .border_t_1()
             .border_color(|| theme().border.opacity(0.6))
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Computer, 12.0)))
-            .child(label(place, Type::Micro).number_of_lines(1).min_w(px(0.0)).text_color(|| theme().muted_foreground));
+            .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Computer, 12.0)))
+            .child(label(place, Type::Micro).number_of_lines(1).min_w(px(0.0)).text_color(crate::ui::paint::MUTED_FG));
         view()
             .flex_1()
             .min_h(px(0.0))

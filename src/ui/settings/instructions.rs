@@ -20,7 +20,7 @@ use crate::{
         icons::{Icon, icon, icon_of},
         motion,
         text::{Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -108,7 +108,7 @@ fn habit(
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .max_w(relative(1.0))
-                .style_when(off, |s| s.text_color(|| theme().muted_foreground)),
+                .style_when(off, |s| s.text_color(crate::ui::paint::MUTED_FG)),
         )
         .child(when(
             move || !off() && piece.with(|piece| piece.yours.is_some()),
@@ -119,7 +119,7 @@ fn habit(
             || pill(Tr("app.settings_instructions.updated"), false),
         ));
     let meta =
-        label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
+        label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
     let fold = nsh_base::button()
         .flex_1()
         .min_w(px(0.0))
@@ -135,7 +135,7 @@ fn habit(
             open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) });
             true
         })
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(chevron, 14.0)))
         .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(title).child(meta));
     let switch = view().flex_shrink_0().pl_2().child(toggle(
         tr_args_string("app.settings_instructions.use_name", &[("name", &name)]),
@@ -168,8 +168,8 @@ fn habit(
                     view()
                         .gap_1p5()
                         .p_3()
-                        .rounded(|| tokens::corner(Corner::Medium))
-                        .bg(|| tokens::ink(Ink::AttentionWash))
+                        .rounded(crate::ui::paint::CORNER_MD)
+                        .bg(crate::ui::paint::ATTENTION_WASH)
                         .child(label(
                             Tr("app.settings_instructions.icebows_own_words_for_this_changed_since"),
                             Type::Step,
@@ -177,7 +177,7 @@ fn habit(
                         .child(
                             label(text(|piece| piece.icebows.clone()), Type::Step)
                                 .text_pretty()
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .child(
                             view().flex_row().child(
@@ -218,7 +218,7 @@ fn habit(
     view()
         .test_id(&at)
         .mx(px(-10.0))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .overflow_hidden()
         .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
         .child(head)
@@ -243,21 +243,21 @@ fn restore_templates(
         .gap_1p5()
         .pl_2p5()
         .pr_2()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .text_color(|| theme().foreground)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .selected(move || listed.get())
-        .style_when(move || listed.get(), |s| s.bg(|| theme().muted))
+        .style_when(move || listed.get(), |s| s.bg(crate::ui::paint::MUTED))
         .accessibility_label(move || Some(spoken()))
         .child(label(trigger_text, Type::Step).number_of_lines(1))
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronDown, 14.0)));
     if !is_desktop() {
         let items = move || {
             let list = removed();
@@ -281,11 +281,11 @@ fn restore_templates(
                 .gap_2()
                 .px_2p5()
                 .py_1p5()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(|s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .accessibility_label(move || {
                     Some(tr_args("app.settings_instructions.restore_name", &[("name", &name())]))
@@ -310,11 +310,11 @@ fn restore_templates(
                         .items_center()
                         .px_2p5()
                         .py_1p5()
-                        .rounded(|| tokens::corner(Corner::Small))
+                        .rounded(crate::ui::paint::CORNER_SM)
                         .transition_all()
                         .duration(motion::INSTANT)
                         .ease_out()
-                        .hover(|s| s.bg(|| theme().muted))
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
                         .focus_visible(focus_ring)
                         .accessibility_label(tr("app.settings_instructions.restore_all"))
                         .on_press(move || {
@@ -340,10 +340,10 @@ fn restore_templates(
             .child(restore_all);
         view()
             .w(px(tokens::floating(240.0)))
-            .rounded(|| tokens::corner(Corner::Large))
+            .rounded(crate::ui::paint::CORNER_LG)
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
             .shadow_lg()
             .overflow_hidden()
             .child(scroll().max_h(px(PICK_LIST)).child(choices))
@@ -402,9 +402,8 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
                 Some(SharedString::from(format!("{name}. {state}")))
             }
         };
-        let meta = label(move || piece.with(piece_meta), Type::Meta)
-            .number_of_lines(1)
-            .text_color(|| theme().muted_foreground);
+        let meta =
+            label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
         let fold = nsh_base::button()
             .w_full()
             .flex_row()
@@ -423,7 +422,7 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
                 open.update(|open| *open = if opened.get_untracked() { None } else { Some(id.get()) });
                 true
             })
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
+            .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(chevron, 14.0)))
             .child(
                 view()
                     .flex_1()
@@ -438,7 +437,7 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
                 view().pl(px(34.0)).pr_2p5().pb_3().pt_0p5().child(
                     label(move || SharedString::from(piece.with(|piece| piece.icebows.clone())), Type::Step)
                         .text_pretty()
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
             },
         );
@@ -446,7 +445,7 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
         let item = view()
             .test_id(&at_id)
             .mx(px(-10.0))
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .overflow_hidden()
             .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
             .child(fold)

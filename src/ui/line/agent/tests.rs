@@ -281,7 +281,7 @@ fn PickerBench() -> impl IntoElement {
     let takers_stored = stored(takers);
     let options_stored = stored(options);
     let content = move || {
-        view().flex_1().items_start().justify_end().p_6().bg(|| theme().background).child(
+        view().flex_1().items_start().justify_end().p_6().bg(crate::ui::paint::BACKGROUND).child(
             AgentMenu {
                 takers: move || takers_stored.with(|f| f()),
                 on_take,
@@ -474,7 +474,7 @@ fn LongModelPickerBench() -> impl IntoElement {
     };
     let options_stored = stored(options);
     let content = move || {
-        view().flex_1().items_start().justify_end().p_6().bg(|| theme().background).child(
+        view().flex_1().items_start().justify_end().p_6().bg(crate::ui::paint::BACKGROUND).child(
             AgentMenu {
                 takers: Vec::new,
                 on_take: |_: &SharedString| {},

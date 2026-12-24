@@ -22,7 +22,7 @@ use crate::{
         button::{NavFocusable, focus_ring},
         icons::data_url,
         text::{Type, label},
-        tokens::{self, Corner},
+        tokens::{self},
     },
 };
 
@@ -61,8 +61,8 @@ pub(super) fn drawn(
     let card = nsh_base::button()
         .w_full()
         .p_3()
-        .rounded(|| tokens::corner(Corner::Large))
-        .bg(|| theme().card)
+        .rounded(crate::ui::paint::CORNER_LG)
+        .bg(crate::ui::paint::CARD)
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
         .on_press(move || on_look(vec![shot(&untracked(shown))], 0))
@@ -75,7 +75,7 @@ pub(super) fn drawn(
         .gap_1p5()
         .child(when(
             move || !shown().title.is_empty(),
-            move || label(move || shown().title, Type::Meta).text_color(|| theme().muted_foreground),
+            move || label(move || shown().title, Type::Meta).text_color(crate::ui::paint::MUTED_FG),
         ))
         .child(card)
 }
@@ -234,9 +234,9 @@ fn carded(
         .label(spoken)
         .child(when(
             move || !title().is_empty(),
-            move || label(title, Type::Meta).text_color(|| theme().muted_foreground),
+            move || label(title, Type::Meta).text_color(crate::ui::paint::MUTED_FG),
         ))
-        .child(view().p_3().rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).child(picture))
+        .child(view().p_3().rounded(crate::ui::paint::CORNER_LG).bg(crate::ui::paint::CARD).child(picture))
 }
 
 #[cfg(test)]

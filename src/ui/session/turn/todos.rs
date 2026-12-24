@@ -11,7 +11,7 @@ use crate::{
         motion,
         status::crisp_ring,
         text::{Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -54,14 +54,14 @@ fn ring(counts: impl Fn() -> (usize, usize) + Copy + 'static) -> impl IntoElemen
 fn mark(state: TodoState, live: bool) -> AnyElement {
     let slot = view().size(px(MARK)).items_center().justify_center();
     match state {
-        TodoState::Done => slot.text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element(),
-        TodoState::Skipped => {
-            slot.text_color(|| theme().muted_foreground).child(icon(Icon::Minus, 14.0)).into_element()
+        TodoState::Done => slot.text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 14.0)).into_element(),
+        TodoState::Skipped => slot.text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Minus, 14.0)).into_element(),
+        TodoState::Failed => {
+            slot.text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 13.0)).into_element()
         }
-        TodoState::Failed => slot.text_color(|| theme().destructive).child(icon(Icon::Close, 13.0)).into_element(),
         TodoState::Going if live => slot.child(crisp_ring(Ink::Live, 12.0)).into_element(),
         TodoState::Going => slot
-            .child(view().size(px(9.0)).rounded_full().border_1().border_color(|| tokens::ink(Ink::Live)))
+            .child(view().size(px(9.0)).rounded_full().border_1().border_color(crate::ui::paint::LIVE))
             .into_element(),
         TodoState::Waiting => slot
             .child(
@@ -80,9 +80,9 @@ fn row(item: ReadSignal<(usize, Todo)>, live: bool) -> View {
     });
     let written =
         label(words, Type::Step).flex_1().min_w(px(0.0)).line_height(px(ROW)).style_with(move |s| match state() {
-            TodoState::Done | TodoState::Skipped => s.text_color(|| theme().muted_foreground).line_through(),
-            TodoState::Going => s.text_color(|| theme().foreground).font_weight(FontWeight::MEDIUM),
-            TodoState::Waiting | TodoState::Failed => s.text_color(|| theme().foreground),
+            TodoState::Done | TodoState::Skipped => s.text_color(crate::ui::paint::MUTED_FG).line_through(),
+            TodoState::Going => s.text_color(crate::ui::paint::FOREGROUND).font_weight(FontWeight::MEDIUM),
+            TodoState::Waiting | TodoState::Failed => s.text_color(crate::ui::paint::FOREGROUND),
         });
     view()
         .flex_row()
@@ -132,8 +132,8 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
         })
         .child(ring(counts))
         .child(label(headline, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).font_weight(FontWeight::MEDIUM))
-        .child(label(tally, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground))
-        .child(view().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+        .child(label(tally, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
+        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(chevron, 14.0)));
     let keyed = move || items().into_iter().enumerate().collect::<Vec<_>>();
     let list = when(
         move || open.get(),
@@ -147,10 +147,10 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
         },
     );
     view()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .overflow_hidden()
         .test_id("todos")
         .child(head)

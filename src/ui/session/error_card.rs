@@ -14,7 +14,7 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         text::{STRONG, Type, label, mono},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -113,12 +113,12 @@ fn details_section(
             .ml(px(-6.0))
             .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
             .self_start()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
             .active(|s| s.bg(|| theme().border.opacity(0.6)))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
@@ -157,12 +157,12 @@ fn details_section(
                     .px_2()
                     .h(px(copy_h))
                     .when(!is_desktop(), |b| b.hit_slop(mobile_hit_slop(copy_h, tokens::touch_target())))
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .text_color(|| theme().muted_foreground)
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .transition_all()
                     .duration(motion::INSTANT)
                     .ease_out()
-                    .hover(|s| s.bg(|| theme().accent).text_color(|| theme().foreground))
+                    .hover(|s| s.bg(|| theme().accent).text_color(crate::ui::paint::FOREGROUND))
                     .active(|s| s.bg(|| theme().border.opacity(0.6)))
                     .focus_visible(focus_ring)
                     .accessibility_label(move || {
@@ -212,11 +212,11 @@ fn details_section(
                                     .number_of_lines(1)
                                     .flex_shrink(1.0)
                                     .min_w(px(0.0))
-                                    .text_color(|| theme().muted_foreground)
+                                    .text_color(crate::ui::paint::MUTED_FG)
                             },
                         )
                         .otherwise(|| {
-                            label(Tr("sessions.error.raw_error"), Type::Micro).text_color(|| theme().muted_foreground)
+                            label(Tr("sessions.error.raw_error"), Type::Micro).text_color(crate::ui::paint::MUTED_FG)
                         }),
                     )
                     .child(copy_btn);
@@ -231,7 +231,7 @@ fn details_section(
                         view()
                             .w_full()
                             .min_w_0()
-                            .rounded(|| tokens::corner(Corner::Medium))
+                            .rounded(crate::ui::paint::CORNER_MD)
                             .bg(|| theme().muted.opacity(0.55))
                             .px_3()
                             .py_2()
@@ -241,7 +241,7 @@ fn details_section(
                                 mono(move || detail().unwrap_or_default(), Type::Micro)
                                     .w_full()
                                     .selectable(true)
-                                    .text_color(|| theme().foreground),
+                                    .text_color(crate::ui::paint::FOREGROUND),
                             ),
                     )
             },
@@ -272,18 +272,18 @@ pub(super) fn executor_error_card(
         .items_center()
         .gap_1p5()
         .child(view().flex_shrink_0().text_color(move || tone().icon_fg()).child(icon_of(icon_kind, 14.0)))
-        .child(label(title, Type::Step).font_weight(STRONG).text_color(|| theme().foreground))
+        .child(label(title, Type::Step).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
         .child(status_badge(badge, tone));
 
     let card = view()
         .test_id("agent-error-card")
         .w_full()
         .flex_row()
-        .rounded(|| tokens::corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .overflow_hidden()
-        .bg(|| theme().card)
+        .bg(crate::ui::paint::CARD)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(view().w(px(3.5)).flex_shrink_0().bg(move || tone().accent()))
         .child(
             view()
@@ -293,7 +293,7 @@ pub(super) fn executor_error_card(
                 .py_2p5()
                 .gap_1p5()
                 .child(header)
-                .child(label(guidance, Type::Step).text_pretty().text_color(|| theme().muted_foreground))
+                .child(label(guidance, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG))
                 .child(details_section(detail, host)),
         );
 
@@ -356,7 +356,7 @@ pub fn stopped_strip<A>(
             .items_center()
             .gap_1p5()
             .child(view().flex_shrink_0().text_color(move || tone().icon_fg()).child(icon_of(icon_kind, 14.0)))
-            .child(label(title, Type::Step).font_weight(STRONG).text_color(|| theme().foreground))
+            .child(label(title, Type::Step).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
             .child(status_badge(badge, tone))
     });
 
@@ -364,7 +364,7 @@ pub fn stopped_strip<A>(
         .gap_1()
         .style_with(|s| if tokens::compact() { s.w_full() } else { s.flex_1().min_w(px(0.0)) })
         .child(header)
-        .child(label(body_text, Type::Step).text_pretty().text_color(|| theme().muted_foreground));
+        .child(label(body_text, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG));
 
     let main_row = view()
         .style_with(|s| {
@@ -384,11 +384,11 @@ pub fn stopped_strip<A>(
         .w_full()
         .style_when(is_card, |s| {
             s.flex_row()
-                .rounded(|| tokens::corner(Corner::Large))
+                .rounded(crate::ui::paint::CORNER_LG)
                 .overflow_hidden()
-                .bg(|| theme().card)
+                .bg(crate::ui::paint::CARD)
                 .border_1()
-                .border_color(|| theme().border)
+                .border_color(crate::ui::paint::BORDER)
         })
         .child(stripe)
         .child(
@@ -426,14 +426,14 @@ pub fn stall_warning_strip<A>(
         .items_center()
         .gap_1p5()
         .child(view().flex_shrink_0().text_color(move || tone().icon_fg()).child(icon_of(|| Icon::Conflict, 14.0)))
-        .child(label(move || title.get(), Type::Step).font_weight(STRONG).text_color(|| theme().foreground))
+        .child(label(move || title.get(), Type::Step).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
         .child(status_badge(badge_opt, tone));
 
     let copy_col = view()
         .w_full()
         .gap_1()
         .child(header)
-        .child(label(move || body.get(), Type::Step).text_pretty().text_color(|| theme().muted_foreground));
+        .child(label(move || body.get(), Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG));
 
     let main_row = view().w_full().flex_col().items_start().gap_2p5().child(copy_col).child(action);
 
@@ -441,11 +441,11 @@ pub fn stall_warning_strip<A>(
         .test_id("stall-warning")
         .w_full()
         .flex_row()
-        .rounded(|| tokens::corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .overflow_hidden()
-        .bg(|| theme().card)
+        .bg(crate::ui::paint::CARD)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(view().w(px(3.5)).flex_shrink_0().bg(move || tone().accent()))
         .child(view().flex_1().min_w_0().px_3p5().py_2p5().child(main_row))
 }

@@ -13,7 +13,6 @@ use std::{
 };
 
 use icebow_proto::{Call, SessionId, SessionState, SessionSummary};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
@@ -34,9 +33,9 @@ use crate::{
     keybindings::{ActionId, Keybindings, NavHandlers, NavMode, NavPriority, NavZone},
     timeline::brief,
     ui::{
-        Act, Corner, Face, Icon, Ink, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionFoldTone,
-        SessionRow, Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, corner, fold, group, icon, ink, label,
-        mono, nested_tree, offering,
+        Act, Face, Icon, Ink, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionFoldTone, SessionRow,
+        Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, fold, group, icon, ink, label, mono, nested_tree,
+        offering,
     },
 };
 
@@ -257,8 +256,8 @@ impl RemoteSidebarNav {
         let focused = move || self.is_focused(&stored_key.get());
         view()
             .element_ref(&row_ref)
-            .rounded(|| corner(Corner::Medium))
-            .style_when(focused, |s| s.bg(|| ink(Ink::Selection)).border_1().border_color(|| ink(Ink::Live)))
+            .rounded(crate::ui::paint::CORNER_MD)
+            .style_when(focused, |s| s.bg(crate::ui::paint::SELECTION).border_1().border_color(crate::ui::paint::LIVE))
             .child(content)
             .into_element()
     }
@@ -288,7 +287,10 @@ impl RemoteSidebarNav {
             .rounded_bl(move || if last_bl() { inner_r() } else { px(0.0) })
             .rounded_br(move || if last_br() { inner_r() } else { px(0.0) })
             .style_when(focused, |s| {
-                s.bg(|| ink(Ink::Selection)).outline(px(2.0)).outline_color(|| ink(Ink::Live)).outline_offset(px(-2.0))
+                s.bg(crate::ui::paint::SELECTION)
+                    .outline(px(2.0))
+                    .outline_color(|| ink(Ink::Live))
+                    .outline_offset(px(-2.0))
             })
             .child(content)
             .into_element()
@@ -550,84 +552,88 @@ fn build_inbox(
             ))
     };
     let open_repos_for_row = on_open_repos.clone();
-    let remote_new_row =
-        when(
-            move || nav.in_sidebar_zone() && desk.current().has_host(),
-            move || {
-                let new_row =
-                    nsh_base::button()
-                        .w_full()
+    let remote_new_row = when(
+        move || nav.in_sidebar_zone() && desk.current().has_host(),
+        move || {
+            let new_row = nsh_base::button()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2p5()
+                .py_2()
+                .rounded(crate::ui::paint::CORNER_MD)
+                .border_1()
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
+                .style_when(
+                    move || nav.is_focused(&NavKey::NewSession),
+                    |s| s.bg(crate::ui::paint::SELECTION).border_color(crate::ui::paint::LIVE),
+                )
+                .test_id("remote-nav-new-session")
+                .on_press(move || {
+                    kb.dispatch_action(ActionId::SessionNew);
+                    kb.nav().set_mode(NavMode::Session);
+                })
+                .child(
+                    view()
                         .flex_row()
                         .items_center()
-                        .justify_between()
                         .gap_2()
-                        .px_2p5()
-                        .py_2()
-                        .rounded(|| corner(Corner::Medium))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
-                        .style_when(
-                            move || nav.is_focused(&NavKey::NewSession),
-                            |s| s.bg(|| ink(Ink::Selection)).border_color(|| ink(Ink::Live)),
-                        )
-                        .test_id("remote-nav-new-session")
-                        .on_press(move || {
-                            kb.dispatch_action(ActionId::SessionNew);
-                            kb.nav().set_mode(NavMode::Session);
-                        })
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(view().text_color(|| ink(Ink::Live)).child(icon(Icon::Compose, 14.0)))
-                                .child(label(Tr("app.sessions_inbox.new_session"), Type::Step).font_weight(STRONG)),
-                        )
-                        .child(view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
-                            mono("OK", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
-                        ));
-                let open_repos_btn = open_repos_for_row.clone();
-                let repo_row =
-                    nsh_base::button()
-                        .w_full()
+                        .child(view().text_color(crate::ui::paint::LIVE).child(icon(Icon::Compose, 14.0)))
+                        .child(label(Tr("app.sessions_inbox.new_session"), Type::Step).font_weight(STRONG)),
+                )
+                .child(
+                    view()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(crate::ui::paint::MUTED)
+                        .child(mono("OK", Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG)),
+                );
+            let open_repos_btn = open_repos_for_row.clone();
+            let repo_row = nsh_base::button()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2p5()
+                .py_2()
+                .rounded(crate::ui::paint::CORNER_MD)
+                .border_1()
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
+                .style_when(
+                    move || nav.is_focused(&NavKey::NewInRepo),
+                    |s| s.bg(crate::ui::paint::SELECTION).border_color(crate::ui::paint::LIVE),
+                )
+                .test_id("remote-nav-new-repo")
+                .on_press(move || {
+                    if let Some(cb) = open_repos_btn.as_ref() {
+                        cb();
+                    }
+                })
+                .child(
+                    view()
                         .flex_row()
                         .items_center()
-                        .justify_between()
                         .gap_2()
-                        .px_2p5()
-                        .py_2()
-                        .rounded(|| corner(Corner::Medium))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
-                        .style_when(
-                            move || nav.is_focused(&NavKey::NewInRepo),
-                            |s| s.bg(|| ink(Ink::Selection)).border_color(|| ink(Ink::Live)),
-                        )
-                        .test_id("remote-nav-new-repo")
-                        .on_press(move || {
-                            if let Some(cb) = open_repos_btn.as_ref() {
-                                cb();
-                            }
-                        })
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 14.0)))
-                                .child(label(Tr("app.sessions_inbox.new_in_repo"), Type::Step).font_weight(STRONG)),
-                        )
-                        .child(view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
-                            mono("OK", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
-                        ));
-                view()
-                    .gap_1p5()
-                    .child(nav.track(NavKey::NewSession, new_row))
-                    .child(nav.track(NavKey::NewInRepo, repo_row))
-            },
-        );
+                        .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Folder, 14.0)))
+                        .child(label(Tr("app.sessions_inbox.new_in_repo"), Type::Step).font_weight(STRONG)),
+                )
+                .child(
+                    view()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(crate::ui::paint::MUTED)
+                        .child(mono("OK", Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG)),
+                );
+            view().gap_1p5().child(nav.track(NavKey::NewSession, new_row)).child(nav.track(NavKey::NewInRepo, repo_row))
+        },
+    );
     let session_groups = view()
         .gap_3()
         .child(remote_new_row)
@@ -685,7 +691,7 @@ fn build_inbox(
                 label(Tr("sessions.empty.no_sessions"), Type::Meta)
                     .px_3p5()
                     .py_2()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
         .child(when(
@@ -694,7 +700,7 @@ fn build_inbox(
                 label(Tr("sessions.empty.all_caught_up"), Type::Meta)
                     .px_3p5()
                     .py_2()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         ));
     let rex_groups = view()
@@ -734,7 +740,7 @@ fn build_inbox(
                             },
                             Type::Meta,
                         )
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(
                         button(Variant::Default, Size::Sm, move || {
@@ -767,7 +773,7 @@ fn build_inbox(
                         tr("app.sessions_inbox.no_rex_servers_configured")
                     }
                 };
-                label(text, Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground)
+                label(text, Type::Meta).px_3p5().py_2().text_color(crate::ui::paint::MUTED_FG)
             },
         ));
     let folds = view().gap_3().child(when(

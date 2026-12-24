@@ -17,7 +17,7 @@ use crate::{
         settings::projects::{FolderBrowser, Listing},
         status::project_mark,
         text::{STRONG, Type, label, path_line},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -59,11 +59,11 @@ fn matches_session_place(place: &SessionPlace, query: &str) -> bool {
 }
 
 fn muted(says: impl IntoReactive<SharedString>, kind: Type) -> Text {
-    label(says, kind).text_color(|| theme().muted_foreground)
+    label(says, kind).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn rule() -> View {
-    view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border)
+    view().h(px(1.0)).mx_1p5().my_1().bg(crate::ui::paint::BORDER)
 }
 
 /// Selected folder pill inside `SessionContextPicker`: every selected folder can be removed with
@@ -82,13 +82,13 @@ fn session_selected_pill(
         .flex_row()
         .items_center()
         .gap_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .text_color(|| theme().foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(crate::ui::paint::BORDER))
         .active(move |s| s.scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(remove_label()))
@@ -97,9 +97,9 @@ fn session_selected_pill(
             on_toggle(&key_nav, false);
             true
         })
-        .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Live)))
+        .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::LIVE))
         .child(label(name, Type::Micro).font_weight(STRONG).number_of_lines(1).max_w(px(140.0)))
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Close, 11.0)));
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Close, 11.0)));
     if desktop {
         pill = pill.h(px(24.0)).pl_2().pr_1p5().child(hint_on(remove_label, Placement::Top));
     } else {
@@ -153,13 +153,13 @@ fn session_entry_row(
         .items_center()
         .gap_2p5()
         .p_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .style_when(move || !focused() && ticked(), |s| s.bg(|| theme().muted.opacity(0.55)))
-        .style_when(focused, |s| s.bg(|| tokens::ink(Ink::Selection)))
-        .hover(|s| s.bg(|| theme().muted))
+        .style_when(focused, |s| s.bg(crate::ui::paint::SELECTION))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .selected(ticked)
         .accessibility_label(spoken)
@@ -187,6 +187,18 @@ fn session_entry_row(
     view().element_ref(&reach).flex_row().items_center().child(row)
 }
 
+type ToggleSessionPlaceFn = Stored<Rc<dyn Fn(&SharedString, bool)>>;
+
+struct SessionContextPickerInner {
+    places: Stored<Rc<dyn Fn() -> Vec<SessionPlace>>>,
+    working: Stored<Rc<dyn Fn() -> bool>>,
+    browsed: Stored<Rc<dyn Fn() -> bool>>,
+    on_toggle: ToggleSessionPlaceFn,
+    on_add: Stored<Rc<dyn Fn()>>,
+    browser: crate::ui::settings::projects::ErasedFolderBrowser,
+    listed: Signal<bool>,
+}
+
 impl<Places, Working, Browsed, Toggle, Add, Said, Open, Take>
     SessionContextPicker<Places, Working, Browsed, Toggle, Add, Said, Open, Take>
 where
@@ -201,305 +213,18 @@ where
 {
     fn build_inner(self, trigger: Option<ButtonElement>) -> AnyElement {
         let Self { places, working, browsed, on_toggle, on_add, browser, listed } = self;
-        let browsing = signal(false);
-        let query = signal(String::new());
-        let highlighted = signal(0usize);
-        let navigated = signal(false);
-        let escaped = signal(false);
-
-        let chosen_places = computed(move || places().into_iter().filter(|p| p.chosen).collect::<Vec<_>>());
-        let filtered = computed(move || {
-            let list = places();
-            query.with(|q| list.into_iter().filter(|p| matches_session_place(p, q)).collect::<Vec<_>>())
-        });
-        let total_len = move || filtered.with(Vec::len);
-        let clear_search = move || {
-            query.set(String::new());
-            highlighted.set(0);
-            navigated.set(false);
-        };
-        let reset = move || {
-            browsing.set(false);
-            clear_search();
-        };
-        let close = move || {
-            listed.set(false);
-            reset();
-        };
-        let searching = move || !query.with(String::is_empty);
-        let show_highlight = move || searching() || navigated.get();
-        let toggle = move |key: &SharedString, include: bool| {
-            on_toggle(key, include);
-            let at = filtered.with_untracked(|list| list.iter().position(|p| p.key == *key));
-            if let Some(at) = at {
-                highlighted.set(at);
-            }
-        };
-        let add = move || {
-            if browsed() {
-                (browser.on_open)(None);
-                browsing.set(true);
-            } else {
-                on_add();
-            }
-        };
-        let on_key = move |key: &str| match key {
-            "ArrowDown" | "ArrowUp" => {
-                let len = total_len();
-                if len == 0 {
-                    return;
-                }
-                let at = highlighted.get_untracked();
-                let to = match (show_highlight(), key) {
-                    (false, _) => 0,
-                    (true, "ArrowDown") => (at + 1).min(len - 1),
-                    (true, _) => at.saturating_sub(1),
-                };
-                highlighted.set(to);
-                navigated.set(true);
-            }
-            "Enter" if show_highlight() => {
-                let at = highlighted.get_untracked();
-                let picked = filtered.with_untracked(|list| list.get(at).cloned());
-                if let Some(place) = picked {
-                    toggle(&place.key, !place.chosen);
-                }
-            }
-            "Escape" if searching() => {
-                clear_search();
-                escaped.set(true);
-            }
-            _ => {}
-        };
-
-        let folders_view = move || {
-            let has_any = move || !places().is_empty();
-            let active_count = move || chosen_places.with(Vec::len);
-            let header = is_desktop().then(move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_1p5()
-                    .py_1()
-                    .child(muted(tr("app.line_session_picker.session_folders"), Type::Meta).font_weight(STRONG))
-                    .child(when(
-                        move || active_count() > 1,
-                        move || muted(move || SharedString::from(format!("{} active", active_count())), Type::Micro),
-                    ))
-            });
-            let search_bar = when(has_any, move || {
-                let typed = move || query.get();
-                let on_type = move |text: String| {
-                    query.set(text);
-                    highlighted.set(0);
-                    escaped.set(false);
-                };
-                view().mx_1().mb_1().child(keyed_search(
-                    element_ref(),
-                    Tr("app.line_picker.search_folders"),
-                    typed,
-                    on_type,
-                    clear_search,
-                    on_key,
-                    is_desktop(),
-                ))
-            });
-            let show_selected_strip = move || {
-                let q = query.get();
-                let filtering = !q.trim().is_empty();
-                chosen_places.with(|list| {
-                    list.len() > 1 || (filtering && list.iter().any(|place| !matches_session_place(place, &q)))
-                })
-            };
-            let selected_strip = when(show_selected_strip, move || {
-                view()
-                    .gap_1()
-                    .child(
-                        view()
-                            .test_id("session-where-selected")
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .px_1()
-                            .pt_0p5()
-                            .child(each(
-                                move || chosen_places.get(),
-                                |place: &SessionPlace| place.key.clone(),
-                                move |item: ReadSignal<SessionPlace>, _| session_selected_pill(item, toggle),
-                            )),
-                    )
-                    .child(rule())
-            });
-            let entries = each(
-                move || filtered.get(),
-                |place: &SessionPlace| place.key.clone(),
-                move |item: ReadSignal<SessionPlace>, at: ReadSignal<usize>| {
-                    session_entry_row(item, move || show_highlight() && highlighted.get() == at.get(), toggle)
-                },
-            );
-            let empty = when(
-                move || total_len() == 0,
-                move || {
-                    let says = move || {
-                        if searching() {
-                            tr("app.line_picker.no_matching_folders")
-                        } else {
-                            tr("app.line_picker.no_projects_yet")
-                        }
-                    };
-                    muted(says, Type::Step).px_1p5().py_1p5().text_pretty()
-                },
-            );
-            let turn_note = when(working, move || {
-                muted(tr("app.line_session_picker.search_and_permissions_update_now_agent"), Type::Micro)
-                    .px_1p5()
-                    .py_1()
-                    .text_pretty()
-            });
-            let adding = view().child(rule()).child(
-                tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), view(), view())
-                    .on_press(add)
-                    .nav_focus_in_trap(200, 10, false, move || {
-                        add();
-                        true
-                    }),
-            );
-            view()
-                .gap_0p5()
-                .child(header)
-                .child(search_bar)
-                .child(selected_strip)
-                .child(
-                    scroll()
-                        .max_h(px(SECTIONS))
-                        .label(Tr("app.line_session_picker.session_folders"))
-                        .child(view().gap_0p5().child(empty).child(entries)),
-                )
-                .child(turn_note)
-                .child(adding)
-        };
-
-        let shown = move || {
-            dynamic(move || {
-                if browsing.get() {
-                    browser.build(move || browsing.set(false)).into_element()
-                } else {
-                    folders_view().into_element()
-                }
-            })
-        };
-
-        if !is_desktop() || trigger.is_none() {
-            let title = move || {
-                if browsing.get() {
-                    tr("app.line_picker.add_a_folder_2")
-                } else {
-                    tr("app.line_session_picker.session_folders")
-                }
-            };
-            let sheet_view = move || {
-                let done =
-                    BarButton::new("done-session-folders", Icon::Check, "checkmark", || tr("common.done"), close);
-                let keyboard = || keyboard_height().0 > 0.0;
-                let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
-                    view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .px_safe_area()
-                        .pb_safe_area()
-                        .style_when(keyboard, |s| s.pb(px(0.0)))
-                        .child(view().p_4().child(shown())),
-                );
-                let page = stacked("session-where", Some(PageBar::new(title).trail([done])), || {}, body);
-                dialog()
-                    .presentation(ModalPresentation::FormSheet)
-                    .detents(vec![SheetDetent::Medium, SheetDetent::Large])
-                    .grabber(true)
-                    .on_cancel(close)
-                    .child(stack(page, None::<View>))
-            };
-            return view()
-                .flex_row()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .items_center()
-                .child(trigger.map(|btn| btn.on_press(move || listed.set(true))))
-                .child(when(move || listed.get(), sheet_view))
-                .into_element();
-        }
-
-        let button = trigger.expect("checked above");
-        let list = move || {
-            focus_scope(
-                NavZone::Session,
-                move || listed.get(),
-                true,
-                Some(Rc::new(move || {
-                    if browsing.get_untracked() {
-                        browsing.set(false);
-                    } else {
-                        listed.set(false);
-                        reset();
-                    }
-                    true
-                })),
-                move || {
-                    let shown = shown();
-                    view()
-                        .w(px(tokens::floating(320.0)))
-                        .p_1p5()
-                        .gap_0p5()
-                        .rounded(|| tokens::corner(Corner::Large))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
-                        .shadow_lg()
-                        .child(shown)
-                },
-            )
-        };
-        super::motion::animate_popover(
-            popover()
-                .open(move || Some(listed.get()))
-                .close_on_escape(move || !searching() && !escaped.get())
-                .on_open_change(move |event: &PopoverEvent| match event {
-                    PopoverEvent::OpenChange(open, _) => {
-                        listed.set(*open);
-                        if !*open {
-                            reset();
-                        }
-                    }
-                    PopoverEvent::Cancel => {
-                        if searching() {
-                            clear_search();
-                        }
-                        escaped.set(false);
-                    }
-                    _ => {}
-                })
-                .placement(Placement::Top)
-                .align(Align::Start)
-                .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
-                .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
-                    let next = !listed.get_untracked();
-                    listed.set(next);
-                    if !next {
-                        reset();
-                    }
-                    true
-                }))
-                .child(dynamic(list)),
-            Placement::Top,
-            Align::Start,
+        build_session_context_picker(
+            SessionContextPickerInner {
+                places: stored(Rc::new(places)),
+                working: stored(Rc::new(working)),
+                browsed: stored(Rc::new(browsed)),
+                on_toggle: stored(Rc::new(on_toggle)),
+                on_add: stored(Rc::new(on_add)),
+                browser: browser.erase(),
+                listed,
+            },
+            trigger,
         )
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .into_element()
     }
 
     pub fn build(self, button: ButtonElement) -> AnyElement {
@@ -509,6 +234,313 @@ where
     pub fn build_sheet(self) -> AnyElement {
         self.build_inner(None)
     }
+}
+
+fn build_session_context_picker(picker: SessionContextPickerInner, trigger: Option<ButtonElement>) -> AnyElement {
+    let SessionContextPickerInner { places, working, browsed, on_toggle, on_add, browser, listed } = picker;
+    let places = move || places.get()();
+    let working = move || working.get()();
+    let browsed = move || browsed.get()();
+    let on_toggle = move |key: &SharedString, include| on_toggle.get()(key, include);
+    let on_add = move || on_add.get()();
+    let browsing = signal(false);
+    let query = signal(String::new());
+    let highlighted = signal(0usize);
+    let navigated = signal(false);
+    let escaped = signal(false);
+
+    let chosen_places = computed(move || places().into_iter().filter(|p| p.chosen).collect::<Vec<_>>());
+    let filtered = computed(move || {
+        let list = places();
+        query.with(|q| list.into_iter().filter(|p| matches_session_place(p, q)).collect::<Vec<_>>())
+    });
+    let total_len = move || filtered.with(Vec::len);
+    let clear_search = move || {
+        query.set(String::new());
+        highlighted.set(0);
+        navigated.set(false);
+    };
+    let reset = move || {
+        browsing.set(false);
+        clear_search();
+    };
+    let close = move || {
+        listed.set(false);
+        reset();
+    };
+    let searching = move || !query.with(String::is_empty);
+    let show_highlight = move || searching() || navigated.get();
+    let toggle = move |key: &SharedString, include: bool| {
+        on_toggle(key, include);
+        let at = filtered.with_untracked(|list| list.iter().position(|p| p.key == *key));
+        if let Some(at) = at {
+            highlighted.set(at);
+        }
+    };
+    let add = move || {
+        if browsed() {
+            browser.open(None);
+            browsing.set(true);
+        } else {
+            on_add();
+        }
+    };
+    let on_key = move |key: &str| match key {
+        "ArrowDown" | "ArrowUp" => {
+            let len = total_len();
+            if len == 0 {
+                return;
+            }
+            let at = highlighted.get_untracked();
+            let to = match (show_highlight(), key) {
+                (false, _) => 0,
+                (true, "ArrowDown") => (at + 1).min(len - 1),
+                (true, _) => at.saturating_sub(1),
+            };
+            highlighted.set(to);
+            navigated.set(true);
+        }
+        "Enter" if show_highlight() => {
+            let at = highlighted.get_untracked();
+            let picked = filtered.with_untracked(|list| list.get(at).cloned());
+            if let Some(place) = picked {
+                toggle(&place.key, !place.chosen);
+            }
+        }
+        "Escape" if searching() => {
+            clear_search();
+            escaped.set(true);
+        }
+        _ => {}
+    };
+
+    let folders_view = move || {
+        let has_any = move || !places().is_empty();
+        let active_count = move || chosen_places.with(Vec::len);
+        let header = is_desktop().then(move || {
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_1p5()
+                .py_1()
+                .child(muted(tr("app.line_session_picker.session_folders"), Type::Meta).font_weight(STRONG))
+                .child(when(
+                    move || active_count() > 1,
+                    move || muted(move || SharedString::from(format!("{} active", active_count())), Type::Micro),
+                ))
+        });
+        let search_bar = when(has_any, move || {
+            let typed = move || query.get();
+            let on_type = move |text: String| {
+                query.set(text);
+                highlighted.set(0);
+                escaped.set(false);
+            };
+            view().mx_1().mb_1().child(keyed_search(
+                element_ref(),
+                Tr("app.line_picker.search_folders"),
+                typed,
+                on_type,
+                clear_search,
+                on_key,
+                is_desktop(),
+            ))
+        });
+        let show_selected_strip = move || {
+            let q = query.get();
+            let filtering = !q.trim().is_empty();
+            chosen_places.with(|list| {
+                list.len() > 1 || (filtering && list.iter().any(|place| !matches_session_place(place, &q)))
+            })
+        };
+        let selected_strip = when(show_selected_strip, move || {
+            view()
+                .gap_1()
+                .child(
+                    view()
+                        .test_id("session-where-selected")
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .pt_0p5()
+                        .child(each(
+                            move || chosen_places.get(),
+                            |place: &SessionPlace| place.key.clone(),
+                            move |item: ReadSignal<SessionPlace>, _| session_selected_pill(item, toggle),
+                        )),
+                )
+                .child(rule())
+        });
+        let entries = each(
+            move || filtered.get(),
+            |place: &SessionPlace| place.key.clone(),
+            move |item: ReadSignal<SessionPlace>, at: ReadSignal<usize>| {
+                session_entry_row(item, move || show_highlight() && highlighted.get() == at.get(), toggle)
+            },
+        );
+        let empty = when(
+            move || total_len() == 0,
+            move || {
+                let says = move || {
+                    if searching() {
+                        tr("app.line_picker.no_matching_folders")
+                    } else {
+                        tr("app.line_picker.no_projects_yet")
+                    }
+                };
+                muted(says, Type::Step).px_1p5().py_1p5().text_pretty()
+            },
+        );
+        let turn_note = when(working, move || {
+            muted(tr("app.line_session_picker.search_and_permissions_update_now_agent"), Type::Micro)
+                .px_1p5()
+                .py_1()
+                .text_pretty()
+        });
+        let adding = view().child(rule()).child(
+            tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), view(), view())
+                .on_press(add)
+                .nav_focus_in_trap(200, 10, false, move || {
+                    add();
+                    true
+                }),
+        );
+        view()
+            .gap_0p5()
+            .child(header)
+            .child(search_bar)
+            .child(selected_strip)
+            .child(
+                scroll()
+                    .max_h(px(SECTIONS))
+                    .label(Tr("app.line_session_picker.session_folders"))
+                    .child(view().gap_0p5().child(empty).child(entries)),
+            )
+            .child(turn_note)
+            .child(adding)
+    };
+
+    let shown = move || {
+        dynamic(move || {
+            if browsing.get() {
+                browser.build(move || browsing.set(false)).into_element()
+            } else {
+                folders_view().into_element()
+            }
+        })
+    };
+
+    if !is_desktop() || trigger.is_none() {
+        let title = move || {
+            if browsing.get() {
+                tr("app.line_picker.add_a_folder_2")
+            } else {
+                tr("app.line_session_picker.session_folders")
+            }
+        };
+        let sheet_view = move || {
+            let done = BarButton::new("done-session-folders", Icon::Check, "checkmark", || tr("common.done"), close);
+            let keyboard = || keyboard_height().0 > 0.0;
+            let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .px_safe_area()
+                    .pb_safe_area()
+                    .style_when(keyboard, |s| s.pb(px(0.0)))
+                    .child(view().p_4().child(shown())),
+            );
+            let page = stacked("session-where", Some(PageBar::new(title).trail([done])), || {}, body);
+            dialog()
+                .presentation(ModalPresentation::FormSheet)
+                .detents(vec![SheetDetent::Medium, SheetDetent::Large])
+                .grabber(true)
+                .on_cancel(close)
+                .child(stack(page, None::<View>))
+        };
+        return view()
+            .flex_row()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .items_center()
+            .child(trigger.map(|btn| btn.on_press(move || listed.set(true))))
+            .child(when(move || listed.get(), sheet_view))
+            .into_element();
+    }
+
+    let button = trigger.expect("checked above");
+    let list = move || {
+        focus_scope(
+            NavZone::Session,
+            move || listed.get(),
+            true,
+            Some(Rc::new(move || {
+                if browsing.get_untracked() {
+                    browsing.set(false);
+                } else {
+                    listed.set(false);
+                    reset();
+                }
+                true
+            })),
+            move || {
+                let shown = shown();
+                view()
+                    .w(px(tokens::floating(320.0)))
+                    .p_1p5()
+                    .gap_0p5()
+                    .rounded(crate::ui::paint::CORNER_LG)
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
+                    .shadow_lg()
+                    .child(shown)
+            },
+        )
+    };
+    super::motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            .close_on_escape(move || !searching() && !escaped.get())
+            .on_open_change(move |event: &PopoverEvent| match event {
+                PopoverEvent::OpenChange(open, _) => {
+                    listed.set(*open);
+                    if !*open {
+                        reset();
+                    }
+                }
+                PopoverEvent::Cancel => {
+                    if searching() {
+                        clear_search();
+                    }
+                    escaped.set(false);
+                }
+                _ => {}
+            })
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .offset(px(8.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
+                let next = !listed.get_untracked();
+                listed.set(next);
+                if !next {
+                    reset();
+                }
+                true
+            }))
+            .child(dynamic(list)),
+        Placement::Top,
+        Align::Start,
+    )
+    .flex_row()
+    .flex_shrink(1.0)
+    .min_w(px(0.0))
+    .into_element()
 }
 
 #[cfg(test)]

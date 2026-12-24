@@ -19,9 +19,8 @@ use crate::{
     },
     stage::SurfaceId,
     ui::{
-        Corner, Ink, NavFocusable, Pick, PickStyle, STRONG, Size, Type, Variant, button, corner, ink, label, note,
-        pick, plugin_scorecard_strip, plugin_secret_field, plugin_update_box, quiet_kept_field, row_button, setting,
-        toggle,
+        Ink, NavFocusable, Pick, PickStyle, STRONG, Size, Type, Variant, button, ink, label, note, pick,
+        plugin_scorecard_strip, plugin_secret_field, plugin_update_box, quiet_kept_field, row_button, setting, toggle,
     },
 };
 
@@ -155,7 +154,7 @@ pub(super) fn plugin_details(
                                     .flex_1()
                                     .child(view().size(px(6.0)).rounded_full().bg(entry_dot).flex_shrink_0())
                                     .child(label(host_name, Type::Meta).font_weight(STRONG))
-                                    .child(label(status_line, Type::Micro).text_color(|| theme().muted_foreground)),
+                                    .child(label(status_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
                             )
                             .child(
                                 view()
@@ -219,18 +218,20 @@ pub(super) fn plugin_details(
                             ),
                     )
                     .child(when(has_host_trouble, move || {
-                        view().pl(px(14.0)).child(label(host_trouble, Type::Micro).text_color(|| theme().destructive))
+                        view()
+                            .pl(px(14.0))
+                            .child(label(host_trouble, Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
                     }))
             };
             view()
                 .gap_1p5()
                 .p_2p5()
-                .rounded(|| corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .bg(|| theme().muted.opacity(0.35))
                 .child(
                     label(Tr("settings.agents.computers"), Type::Micro)
                         .font_weight(STRONG)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .child(each(host_entries, |e: &HostPluginEntry| e.home.to_string_lossy().into_owned(), one_host))
         })
@@ -320,7 +321,7 @@ pub(super) fn plugin_details(
                     false,
                 ))
                 .child(when(has_owner_warning, move || {
-                    label(owner_warning, Type::Micro).text_color(|| ink(Ink::AttentionText))
+                    label(owner_warning, Type::Micro).text_color(crate::ui::paint::ATTENTION_TEXT)
                 }))
         })
     };
@@ -344,7 +345,7 @@ pub(super) fn plugin_details(
                             )
                         })
                     };
-                    label(line, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)
+                    label(line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG)
                 };
                 view().gap_1().child(each(schedules, |s: &PluginScheduleSummary| s.id.clone(), one_sched))
             },
@@ -632,7 +633,7 @@ pub(super) fn plugin_details(
                                     tr("settings.plugins.secret.unset_remote")
                                 }
                             };
-                            label(status, Type::Micro).text_color(|| theme().muted_foreground).into_element()
+                            label(status, Type::Micro).text_color(crate::ui::paint::MUTED_FG).into_element()
                         }
                     });
                     view()
@@ -726,18 +727,18 @@ pub(super) fn plugin_details(
             } else {
                 tr_args("settings.plugins.update.staged_many", &[("version", &prev.next_version), ("count", &count)])
             };
-            box_el = box_el.child(label(files_line, Type::Micro).text_color(|| theme().muted_foreground));
+            box_el = box_el.child(label(files_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG));
             if prev.warnings.is_empty() {
                 box_el = box_el.child(
                     label(Tr("settings.plugins.update.no_new_permissions"), Type::Micro)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 );
             } else {
                 for w in prev.warnings {
                     box_el = box_el.child(
                         label(tr_args("settings.plugins.update.permission_notice", &[("warning", &w)]), Type::Micro)
                             .font_weight(STRONG)
-                            .text_color(|| theme().foreground),
+                            .text_color(crate::ui::paint::FOREGROUND),
                     );
                 }
             }
@@ -919,7 +920,7 @@ pub(super) fn plugin_details(
         .pt_1()
         .pb_3()
         .pl(px(15.0))
-        .child(label(source_line, Type::Micro).text_color(|| theme().muted_foreground))
+        .child(label(source_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
         .child(computers_section)
         .child(update_panel)
         .child(scorecard)

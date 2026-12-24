@@ -17,7 +17,7 @@ use crate::{
         settings::projects::{FolderBrowser, Listing},
         status::{Reach, computer_glyph, project_mark},
         text::{STRONG, Type, label, path_line},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 use cloud::{
@@ -167,17 +167,17 @@ fn computer_subtitle(says: &str, count: usize, match_note: Option<&str>) -> Shar
 fn tick(ticked: impl Fn() -> bool + 'static) -> View {
     view()
         .size(px(18.0))
-        .text_color(|| tokens::ink(Ink::Live))
+        .text_color(crate::ui::paint::LIVE)
         .style_when(move || !ticked(), |s| s.opacity(0.0))
         .child(icon(Icon::Check, 18.0))
 }
 
 fn muted(says: impl IntoReactive<SharedString>, kind: Type) -> Text {
-    label(says, kind).text_color(|| theme().muted_foreground)
+    label(says, kind).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn rule() -> View {
-    view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border)
+    view().h(px(1.0)).mx_1p5().my_1().bg(crate::ui::paint::BORDER)
 }
 
 fn spoken(name: SharedString, chosen: bool) -> Option<SharedString> {
@@ -206,13 +206,13 @@ fn switcher(
         .test_id("where-device")
         .flex_row()
         .items_center()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(|| theme().muted.opacity(0.75))
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .active(|s| s.bg(|| theme().border.opacity(0.65)))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(tr_args("app.line_picker.switch_device_name", &[("name", &name())])))
@@ -229,7 +229,7 @@ fn switcher(
             .px_2()
             .child(reach_dot(here))
             .child(label(name, Type::Meta).font_weight(STRONG).number_of_lines(1).max_w(px(130.0)))
-            .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 12.0)));
+            .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronDown, 12.0)));
     }
     let named = view()
         .flex_row()
@@ -244,7 +244,7 @@ fn switcher(
         .flex_shrink_0()
         .items_center()
         .gap_1()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(muted(tr("app.line_picker.switch"), Type::Meta))
         .child(icon(Icon::ChevronRight, 14.0));
     switch.justify_between().gap_2().min_h(px(tokens::touch_target())).px_3().child(named).child(switch_to)
@@ -255,8 +255,8 @@ fn device_badge(name: SharedString) -> View {
         .flex_shrink_0()
         .px_1p5()
         .py_0p5()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
         .child(muted(name, Type::Micro).number_of_lines(1))
 }
 
@@ -318,13 +318,13 @@ fn selected_pill(
         .flex_row()
         .items_center()
         .gap_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
-        .bg(|| theme().muted)
-        .text_color(|| theme().foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().border))
+        .hover(|s| s.bg(crate::ui::paint::BORDER))
         .active(move |s| s.scale(scale))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(unselect()))
@@ -333,9 +333,9 @@ fn selected_pill(
             on_toggle(&computer_key_nav, &place_key_nav);
             true
         })
-        .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Live)))
+        .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::LIVE))
         .child(label(name, Type::Micro).font_weight(STRONG).number_of_lines(1).max_w(px(140.0)))
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Close, 11.0)));
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Close, 11.0)));
     if desktop {
         pill = pill.h(px(24.0)).pl_2().pr_1p5().child(hint_on(unselect, Placement::Top));
     } else {
@@ -381,7 +381,7 @@ fn entry_row(
         .items_center()
         .gap_2p5()
         .p_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .focus_visible(focus_ring)
         .selected(ticked)
         .accessibility_label(move || spoken_entry(name(), spoken_device.as_ref(), ticked()))
@@ -434,7 +434,7 @@ fn entry_row(
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .text_color(
                     move || {
                         if ticked() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.65) }
@@ -470,15 +470,30 @@ fn entry_row(
         .flex_row()
         .items_center()
         .gap_0p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .style_when(move || !focused() && ticked(), |s| s.bg(|| theme().muted.opacity(0.55)))
-        .style_when(focused, |s| s.bg(|| tokens::ink(Ink::Selection)))
-        .hover(|s| s.bg(|| theme().muted))
+        .style_when(focused, |s| s.bg(crate::ui::paint::SELECTION))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .child(main)
         .child(accessory)
+}
+
+type ChooseComputerFn = Stored<Rc<dyn Fn(&SharedString)>>;
+type PickPlaceFn = Stored<Rc<dyn Fn(&SharedString, &SharedString)>>;
+
+struct WherePickerInner {
+    computers: Stored<Rc<dyn Fn() -> Vec<Computer>>>,
+    on_choose: ChooseComputerFn,
+    on_pick: PickPlaceFn,
+    on_toggle: PickPlaceFn,
+    on_chat: Stored<Rc<dyn Fn()>>,
+    on_add: Stored<Rc<dyn Fn()>>,
+    browser: crate::ui::settings::projects::ErasedFolderBrowser,
+    listed: Signal<bool>,
+    cloud: Option<CloudReposPicker>,
 }
 
 impl<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, Take>
@@ -496,538 +511,556 @@ where
 {
     pub fn build(self, button: ButtonElement) -> AnyElement {
         let Self { computers, on_choose, on_pick, on_toggle, on_chat, on_add, browser, listed, cloud } = self;
-        let has_cloud_picker = cloud.is_some();
-        let mode = signal(Mode::Folders);
-        let query = signal(String::new());
-        let highlighted = signal(0usize);
-        let navigated = signal(false);
-        let cloud_query = signal(String::new());
-        let cloud_highlighted = signal(0usize);
-        let cloud_navigated = signal(false);
-        // Escape handled by an inner field or sub-view: suppress the popover's close for this key.
-        let escaped = signal(false);
-        let remote_search_seq = stored(0_u64);
-        let last_remote_query = stored(String::new());
-        let cloud = stored(cloud);
-        let cloud_view = computed(move || {
-            let state_fn = cloud.with(|c| c.as_ref().map(|p| p.state.clone()));
-            state_fn.map(|f| f()).unwrap_or_default()
+        build_where_picker(
+            WherePickerInner {
+                computers: stored(Rc::new(computers)),
+                on_choose: stored(Rc::new(on_choose)),
+                on_pick: stored(Rc::new(on_pick)),
+                on_toggle: stored(Rc::new(on_toggle)),
+                on_chat: stored(Rc::new(on_chat)),
+                on_add: stored(Rc::new(on_add)),
+                browser: browser.erase(),
+                listed,
+                cloud,
+            },
+            button,
+        )
+    }
+}
+
+fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyElement {
+    let WherePickerInner { computers, on_choose, on_pick, on_toggle, on_chat, on_add, browser, listed, cloud } = picker;
+    let computers = move || computers.get()();
+    let on_choose = move |key: &SharedString| on_choose.get()(key);
+    let on_pick = move |device: &SharedString, place: &SharedString| on_pick.get()(device, place);
+    let on_toggle = move |device: &SharedString, place: &SharedString| on_toggle.get()(device, place);
+    let on_chat = move || on_chat.get()();
+    let on_add = move || on_add.get()();
+    let has_cloud_picker = cloud.is_some();
+    let mode = signal(Mode::Folders);
+    let query = signal(String::new());
+    let highlighted = signal(0usize);
+    let navigated = signal(false);
+    let cloud_query = signal(String::new());
+    let cloud_highlighted = signal(0usize);
+    let cloud_navigated = signal(false);
+    // Escape handled by an inner field or sub-view: suppress the popover's close for this key.
+    let escaped = signal(false);
+    let remote_search_seq = stored(0_u64);
+    let last_remote_query = stored(String::new());
+    let cloud = stored(cloud);
+    let cloud_view = computed(move || {
+        let state_fn = cloud.with(|c| c.as_ref().map(|p| p.state.clone()));
+        state_fn.map(|f| f()).unwrap_or_default()
+    });
+    effect(move || {
+        if listed.get()
+            && cloud_view.with_untracked(CloudReposView::ready)
+            && let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone()))
+        {
+            on_open(false);
+        }
+    });
+    let several = move || computers().len() > 1;
+    let chosen = move || {
+        let list = computers();
+        active_computer(&list).cloned()
+    };
+    let chosen_places = computed(move || {
+        chosen()
+            .map(|c| {
+                let ckey = c.key;
+                c.places.into_iter().filter(|p| p.chosen).map(|p| (ckey.clone(), p)).collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    });
+    let has_active_chosen = move || chosen_places.with(|list| !list.is_empty());
+    let filtered = computed(move || {
+        let list = computers();
+        query.with(|query| visible_entries(&list, query))
+    });
+    let has_cloud_chosen = move || {
+        cloud_view.with(|v| v.ready() && (v.chosen_name.is_some() || v.repos.iter().any(|r| r.chosen && !r.local)))
+    };
+    effect(move || {
+        if !listed.get() || mode.get() != Mode::CloudRepos {
+            last_remote_query.with(String::clear);
+            return;
+        }
+        let q = cloud_query.get();
+        let trimmed = q.trim().to_owned();
+        if trimmed.is_empty() {
+            last_remote_query.with(String::clear);
+            return;
+        }
+        let (status, has_cached) = cloud_view.with(|v| {
+            let (remote, local) = split_cloud_repos(&v.repos, &trimmed);
+            (v.status, !remote.is_empty() || !local.is_empty())
         });
-        effect(move || {
-            if listed.get()
-                && cloud_view.with_untracked(CloudReposView::ready)
-                && let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone()))
+        let should_search =
+            last_remote_query.with(|last| should_schedule_cloud_remote_search(&trimmed, status, has_cached, last));
+        if !should_search {
+            return;
+        }
+        let Some(on_search_remote) = cloud.with(|c| c.as_ref().map(|p| p.on_search_remote.clone())) else {
+            return;
+        };
+        last_remote_query.with(|last| last.clone_from(&trimmed));
+        let next_seq = remote_search_seq.with(|s| {
+            *s = s.wrapping_add(1);
+            *s
+        });
+        set_timeout(std::time::Duration::from_millis(300), move || {
+            if remote_search_seq.with(|s| *s == next_seq)
+                && listed.get_untracked()
+                && mode.get_untracked() == Mode::CloudRepos
             {
-                on_open(false);
+                on_search_remote(trimmed);
             }
         });
-        let several = move || computers().len() > 1;
-        let chosen = move || {
-            let list = computers();
-            active_computer(&list).cloned()
-        };
-        let chosen_places = computed(move || {
-            chosen()
-                .map(|c| {
-                    let ckey = c.key;
-                    c.places.into_iter().filter(|p| p.chosen).map(|p| (ckey.clone(), p)).collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+    });
+    let local_total_len = move || filtered.with(|(active, other)| active.len() + other.len());
+    let clear_search = move || {
+        query.set(String::new());
+        highlighted.set(0);
+        navigated.set(false);
+    };
+    let clear_cloud_search = move || {
+        cloud_query.set(String::new());
+        cloud_highlighted.set(0);
+        cloud_navigated.set(false);
+    };
+    let leave_cloud = move || {
+        clear_cloud_search();
+        mode.set(Mode::Folders);
+    };
+    let reset = move || {
+        mode.set(Mode::Folders);
+        clear_search();
+        clear_cloud_search();
+    };
+    let close = move || {
+        listed.set(false);
+        reset();
+    };
+    let mark_escaped = move || {
+        escaped.set(true);
+        set_timeout(std::time::Duration::from_millis(0), move || {
+            let _ = escaped.try_set(false);
         });
-        let has_active_chosen = move || chosen_places.with(|list| !list.is_empty());
-        let filtered = computed(move || {
-            let list = computers();
-            query.with(|query| visible_entries(&list, query))
-        });
-        let has_cloud_chosen = move || {
-            cloud_view.with(|v| v.ready() && (v.chosen_name.is_some() || v.repos.iter().any(|r| r.chosen && !r.local)))
-        };
+    };
+    let open_cloud = move || {
+        let status = cloud_view.with_untracked(|v| v.status);
+        if !matches!(status, CloudReposStatus::Ready | CloudReposStatus::NoCodeHost) {
+            return;
+        }
+        let carried = if status == CloudReposStatus::Ready { query.get_untracked() } else { String::new() };
+        cloud_query.set(carried);
+        cloud_highlighted.set(0);
+        cloud_navigated.set(false);
+        mode.set(Mode::CloudRepos);
+        if status == CloudReposStatus::Ready
+            && let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone()))
+        {
+            on_open(false);
+        }
+    };
+    let searching = move || !query.with(String::is_empty);
+    // The highlight shows once something is typed or the arrow keys moved it; Enter takes it
+    // only then.
+    let show_highlight = move || searching() || navigated.get();
+    let pick = move |computer: &SharedString, place: &SharedString| {
+        on_pick(computer, place);
+        close();
+    };
+    let toggle = move |computer: &SharedString, place: &SharedString| {
+        on_toggle(computer, place);
+        let id = format!("{computer}:{place}");
+        let at =
+            filtered.with_untracked(|(active, other)| active.iter().chain(other).position(|e| e.id().as_str() == id));
+        if let Some(at) = at {
+            highlighted.set(at);
+        }
+    };
+    let add = move || match chosen() {
+        Some(computer) if computer.browsed => {
+            browser.open(None);
+            mode.set(Mode::Browsing);
+        }
+        Some(_) => on_add(),
+        None => {}
+    };
+    if is_desktop() {
+        let folders_open = computed(move || listed.get() && mode.get() == Mode::Folders);
         effect(move || {
-            if !listed.get() || mode.get() != Mode::CloudRepos {
-                last_remote_query.with(String::clear);
-                return;
-            }
-            let q = cloud_query.get();
-            let trimmed = q.trim().to_owned();
-            if trimmed.is_empty() {
-                last_remote_query.with(String::clear);
-                return;
-            }
-            let (status, has_cached) = cloud_view.with(|v| {
-                let (remote, local) = split_cloud_repos(&v.repos, &trimmed);
-                (v.status, !remote.is_empty() || !local.is_empty())
-            });
-            let should_search =
-                last_remote_query.with(|last| should_schedule_cloud_remote_search(&trimmed, status, has_cached, last));
-            if !should_search {
-                return;
-            }
-            let Some(on_search_remote) = cloud.with(|c| c.as_ref().map(|p| p.on_search_remote.clone())) else {
-                return;
-            };
-            last_remote_query.with(|last| last.clone_from(&trimmed));
-            let next_seq = remote_search_seq.with(|s| {
-                *s = s.wrapping_add(1);
-                *s
-            });
-            set_timeout(std::time::Duration::from_millis(300), move || {
-                if remote_search_seq.with(|s| *s == next_seq)
-                    && listed.get_untracked()
-                    && mode.get_untracked() == Mode::CloudRepos
-                {
-                    on_search_remote(trimmed);
-                }
-            });
-        });
-        let local_total_len = move || filtered.with(|(active, other)| active.len() + other.len());
-        let clear_search = move || {
-            query.set(String::new());
-            highlighted.set(0);
-            navigated.set(false);
-        };
-        let clear_cloud_search = move || {
-            cloud_query.set(String::new());
-            cloud_highlighted.set(0);
-            cloud_navigated.set(false);
-        };
-        let leave_cloud = move || {
-            clear_cloud_search();
-            mode.set(Mode::Folders);
-        };
-        let reset = move || {
-            mode.set(Mode::Folders);
-            clear_search();
-            clear_cloud_search();
-        };
-        let close = move || {
-            listed.set(false);
-            reset();
-        };
-        let mark_escaped = move || {
-            escaped.set(true);
-            set_timeout(std::time::Duration::from_millis(0), move || {
-                let _ = escaped.try_set(false);
-            });
-        };
-        let open_cloud = move || {
-            let status = cloud_view.with_untracked(|v| v.status);
-            if !matches!(status, CloudReposStatus::Ready | CloudReposStatus::NoCodeHost) {
-                return;
-            }
-            let carried = if status == CloudReposStatus::Ready { query.get_untracked() } else { String::new() };
-            cloud_query.set(carried);
-            cloud_highlighted.set(0);
-            cloud_navigated.set(false);
-            mode.set(Mode::CloudRepos);
-            if status == CloudReposStatus::Ready
-                && let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone()))
-            {
-                on_open(false);
-            }
-        };
-        let searching = move || !query.with(String::is_empty);
-        // The highlight shows once something is typed or the arrow keys moved it; Enter takes it
-        // only then.
-        let show_highlight = move || searching() || navigated.get();
-        let pick = move |computer: &SharedString, place: &SharedString| {
-            on_pick(computer, place);
-            close();
-        };
-        let toggle = move |computer: &SharedString, place: &SharedString| {
-            on_toggle(computer, place);
-            let id = format!("{computer}:{place}");
-            let at = filtered
-                .with_untracked(|(active, other)| active.iter().chain(other).position(|e| e.id().as_str() == id));
-            if let Some(at) = at {
-                highlighted.set(at);
-            }
-        };
-        let add = move || match chosen() {
-            Some(computer) if computer.browsed => {
-                (browser.on_open)(None);
-                mode.set(Mode::Browsing);
-            }
-            Some(_) => on_add(),
-            None => {}
-        };
-        if is_desktop() {
-            let folders_open = computed(move || listed.get() && mode.get() == Mode::Folders);
-            effect(move || {
-                if folders_open.get() {
-                    untracked(|| {
-                        let options = KeyOptions { when: When::Always, ..KeyOptions::default() };
-                        on_key_with("mod+enter", options, move |_| {
-                            if !show_highlight() {
-                                return;
-                            }
-                            let at = highlighted.get_untracked();
-                            let picked = filtered.with_untracked(|(active, other)| {
-                                if at < active.len() {
-                                    Some((active[at].clone(), false))
-                                } else {
-                                    other.get(at - active.len()).cloned().map(|e| (e, true))
-                                }
-                            });
-                            if let Some((entry, other_device)) = picked {
-                                if other_device {
-                                    pick(&entry.computer_key, &entry.place.key);
-                                } else {
-                                    toggle(&entry.computer_key, &entry.place.key);
-                                }
+            if folders_open.get() {
+                untracked(|| {
+                    let options = KeyOptions { when: When::Always, ..KeyOptions::default() };
+                    on_key_with("mod+enter", options, move |_| {
+                        if !show_highlight() {
+                            return;
+                        }
+                        let at = highlighted.get_untracked();
+                        let picked = filtered.with_untracked(|(active, other)| {
+                            if at < active.len() {
+                                Some((active[at].clone(), false))
+                            } else {
+                                other.get(at - active.len()).cloned().map(|e| (e, true))
                             }
                         });
+                        if let Some((entry, other_device)) = picked {
+                            if other_device {
+                                pick(&entry.computer_key, &entry.place.key);
+                            } else {
+                                toggle(&entry.computer_key, &entry.place.key);
+                            }
+                        }
                     });
-                }
-            });
-        }
-        let on_key = move |key: &str| match key {
-            "ArrowDown" | "ArrowUp" => {
-                let len = local_total_len();
-                if len == 0 {
-                    return;
-                }
-                let at = highlighted.get_untracked();
-                // The first press shows the highlight where it starts, on the first folder.
-                let to = match (show_highlight(), key) {
-                    (false, _) => 0,
-                    (true, "ArrowDown") => (at + 1).min(len - 1),
-                    (true, _) => at.saturating_sub(1),
-                };
-                highlighted.set(to);
-                navigated.set(true);
-            }
-            "Enter" if show_highlight() => {
-                let at = highlighted.get_untracked();
-                let picked = filtered.with_untracked(|(active, other)| active.iter().chain(other).nth(at).cloned());
-                if let Some(entry) = picked {
-                    pick(&entry.computer_key, &entry.place.key);
-                } else if searching() && has_cloud_picker && cloud_view.with_untracked(CloudReposView::ready) {
-                    open_cloud();
-                }
-            }
-            "Escape" if searching() => {
-                clear_search();
-                mark_escaped();
-            }
-            _ => {}
-        };
-
-        let folders_view = move || {
-            let has_any_places = move || computers().iter().any(|computer| !computer.places.is_empty());
-            let active_entries = move || filtered.with(|(active, _)| active.clone());
-            let other_entries = move || filtered.with(|(_, other)| other.clone());
-            let active_len = move || filtered.with(|(active, _)| active.len());
-
-            let active_name = move || chosen().map(|computer| computer.name).unwrap_or_default();
-            let active_here = move || chosen().is_some_and(|computer| computer.here);
-            let open_devices = move || mode.set(Mode::Devices);
-
-            let header = if is_desktop() {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_1p5()
-                    .py_1()
-                    .child(muted(tr("app.line_picker.where_to_work"), Type::Meta).font_weight(STRONG))
-                    .child(when(several, move || switcher(active_name, active_here, open_devices)))
-                    .into_element()
-            } else {
-                when(several, move || view().pb_1().child(switcher(active_name, active_here, open_devices)))
-                    .into_element()
-            };
-
-            let search_bar = when(has_any_places, move || {
-                let typed = move || query.get();
-                let on_type = move |text: String| {
-                    query.set(text);
-                    highlighted.set(0);
-                    escaped.set(false);
-                };
-                // On a phone the keyboard would cover the list as the sheet opens.
-                view().mx_1().mb_1().child(keyed_search(
-                    element_ref(),
-                    Tr("app.line_picker.search_folders"),
-                    typed,
-                    on_type,
-                    clear_search,
-                    on_key,
-                    is_desktop(),
-                ))
-            });
-
-            let show_selected_strip = move || {
-                let q = query.get();
-                let filtering = !q.trim().is_empty();
-                chosen_places.with(|list| {
-                    list.len() > 1 || (filtering && list.iter().any(|(_, place)| !matches_place(place, &q)))
-                })
-            };
-            let selected_strip = when(show_selected_strip, move || {
-                view()
-                    .gap_1()
-                    .child(
-                        view()
-                            .test_id("where-selected")
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .px_1()
-                            .pt_0p5()
-                            .child(each(
-                                move || chosen_places.get(),
-                                |(ckey, place): &(SharedString, Place)| format!("{ckey}:{}", place.key),
-                                move |item: ReadSignal<(SharedString, Place)>, _| selected_pill(item, toggle),
-                            )),
-                    )
-                    .child(rule())
-            });
-
-            let active_list = each(
-                active_entries,
-                |entry: &Entry| entry.id(),
-                move |entry: ReadSignal<Entry>, at: ReadSignal<usize>| {
-                    entry_row(
-                        entry,
-                        false,
-                        move || show_highlight() && highlighted.get() == at.get(),
-                        has_active_chosen,
-                        pick,
-                        toggle,
-                    )
-                },
-            );
-            let other_section = when(
-                move || filtered.with(|(_, other)| !other.is_empty()),
-                move || {
-                    view()
-                        .gap_0p5()
-                        .child(when(move || active_len() > 0, rule))
-                        .child(
-                            muted(tr("app.line_picker.other_devices"), Type::Micro)
-                                .font_weight(STRONG)
-                                .px_1p5()
-                                .py_0p5(),
-                        )
-                        .child(each(
-                            other_entries,
-                            |entry: &Entry| entry.id(),
-                            move |entry: ReadSignal<Entry>, at: ReadSignal<usize>| {
-                                let focused = move || show_highlight() && highlighted.get() == active_len() + at.get();
-                                entry_row(entry, true, focused, has_active_chosen, pick, toggle)
-                            },
-                        ))
-                },
-            );
-
-            let just_chat = when(
-                move || !searching(),
-                move || {
-                    let chat_chosen = move || !has_active_chosen() && !has_cloud_chosen();
-                    let row = tile_row(
-                        glyph_tile(Icon::Agent),
-                        tr("app.line_picker.no_project"),
-                        muted(tr("app.line_picker.full_agent_not_tied_to_a_folder"), Type::Micro),
-                        tick(chat_chosen),
-                    )
-                    .test_id("where-just-chat")
-                    .selected(chat_chosen)
-                    .style_when(chat_chosen, |s| s.bg(|| theme().muted.opacity(0.55)))
-                    .accessibility_label(move || spoken(tr("app.line_picker.no_project"), chat_chosen()))
-                    .on_press(move || {
-                        on_chat();
-                        close();
-                    })
-                    .nav_focus_in_trap(1, 10, untracked(chat_chosen), move || {
-                        on_chat();
-                        close();
-                        true
-                    });
-                    view().gap_0p5().child(row).child(when(move || active_len() > 0, rule))
-                },
-            );
-
-            let empty = when(
-                move || local_total_len() == 0,
-                move || {
-                    let says = move || empty_says(searching(), several().then(active_name));
-                    muted(says, Type::Step).px_1p5().py_1p5().text_pretty()
-                },
-            );
-
-            let desktop = is_desktop();
-            let on = when(several, move || muted(active_name, Type::Meta));
-            let add_row = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), on, view())
-                .test_id("where-add-folder")
-                .when(!desktop, |b| b.min_h(px(tokens::touch_target())))
-                .on_press(add)
-                .nav_focus_in_trap(200, 10, false, move || {
-                    add();
-                    true
                 });
-            let cloud_row =
-                has_cloud_picker.then(|| cloud_entry_row(cloud_view, query, several, active_name, open_cloud));
-            let footer_actions = view().gap_0p5().child(rule()).child(cloud_row).child(add_row);
-
-            view()
-                .gap_0p5()
-                .child(header)
-                .child(search_bar)
-                .child(selected_strip)
-                .child(
-                    scroll()
-                        .max_h(px(SECTIONS))
-                        .label(Tr("app.line_picker.where_to_work"))
-                        .child(view().gap_0p5().child(just_chat).child(empty).child(active_list).child(other_section)),
-                )
-                .child(footer_actions)
-        };
-
-        let devices_view = move || {
-            let pick = move |key: &SharedString| {
-                on_choose(key);
-                reset();
+            }
+        });
+    }
+    let on_key = move |key: &str| match key {
+        "ArrowDown" | "ArrowUp" => {
+            let len = local_total_len();
+            if len == 0 {
+                return;
+            }
+            let at = highlighted.get_untracked();
+            // The first press shows the highlight where it starts, on the first folder.
+            let to = match (show_highlight(), key) {
+                (false, _) => 0,
+                (true, "ArrowDown") => (at + 1).min(len - 1),
+                (true, _) => at.saturating_sub(1),
             };
-            let back = nsh_base::button()
-                .test_id("where-devices-back")
+            highlighted.set(to);
+            navigated.set(true);
+        }
+        "Enter" if show_highlight() => {
+            let at = highlighted.get_untracked();
+            let picked = filtered.with_untracked(|(active, other)| active.iter().chain(other).nth(at).cloned());
+            if let Some(entry) = picked {
+                pick(&entry.computer_key, &entry.place.key);
+            } else if searching() && has_cloud_picker && cloud_view.with_untracked(CloudReposView::ready) {
+                open_cloud();
+            }
+        }
+        "Escape" if searching() => {
+            clear_search();
+            mark_escaped();
+        }
+        _ => {}
+    };
+
+    let folders_view = move || {
+        let has_any_places = move || computers().iter().any(|computer| !computer.places.is_empty());
+        let active_entries = move || filtered.with(|(active, _)| active.clone());
+        let other_entries = move || filtered.with(|(_, other)| other.clone());
+        let active_len = move || filtered.with(|(active, _)| active.len());
+
+        let active_name = move || chosen().map(|computer| computer.name).unwrap_or_default();
+        let active_here = move || chosen().is_some_and(|computer| computer.here);
+        let open_devices = move || mode.set(Mode::Devices);
+
+        let header = if is_desktop() {
+            view()
                 .flex_row()
                 .items_center()
-                .gap_1()
+                .justify_between()
+                .gap_2()
                 .px_1p5()
                 .py_1()
-                .rounded(|| tokens::corner(Corner::Small))
-                .text_color(|| theme().foreground)
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(|| theme().muted))
-                .focus_visible(focus_ring)
-                .accessibility_label(tr("app.line_picker.back_to_folders"))
-                .on_press(move || mode.set(Mode::Folders))
-                .nav_focus_scoped(NavZone::Session, 0, 0, false, move || {
-                    mode.set(Mode::Folders);
-                    true
-                })
-                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronLeft, 15.0)))
-                .child(label(Tr("app.line_picker.devices"), Type::Step).font_weight(STRONG));
-
-            view().gap_0p5().child(view().flex_row().items_center().child(back)).child(rule()).child(
-                scroll().max_h(px(SECTIONS)).label(Tr("app.line_picker.devices")).child(view().gap_0p5().child(each(
-                    computers,
-                    |computer: &Computer| computer.key.clone(),
-                    move |computer: ReadSignal<Computer>, _| computer_row(computer, pick),
-                ))),
-            )
+                .child(muted(tr("app.line_picker.where_to_work"), Type::Meta).font_weight(STRONG))
+                .child(when(several, move || switcher(active_name, active_here, open_devices)))
+                .into_element()
+        } else {
+            when(several, move || view().pb_1().child(switcher(active_name, active_here, open_devices))).into_element()
         };
 
-        let shown = move || {
-            let active_name = move || chosen().map(|computer| computer.name).unwrap_or_default();
-            dynamic(move || match mode.get() {
-                Mode::Folders => folders_view().into_element(),
-                Mode::Devices => devices_view().into_element(),
-                Mode::Browsing => browser.build(move || mode.set(Mode::Folders)).into_element(),
-                Mode::CloudRepos => cloud_repos_view(
-                    cloud,
-                    cloud_view,
-                    cloud_query,
-                    cloud_highlighted,
-                    cloud_navigated,
-                    last_remote_query,
-                    several,
-                    active_name,
-                    leave_cloud,
-                    close,
-                    mark_escaped,
+        let search_bar = when(has_any_places, move || {
+            let typed = move || query.get();
+            let on_type = move |text: String| {
+                query.set(text);
+                highlighted.set(0);
+                escaped.set(false);
+            };
+            // On a phone the keyboard would cover the list as the sheet opens.
+            view().mx_1().mb_1().child(keyed_search(
+                element_ref(),
+                Tr("app.line_picker.search_folders"),
+                typed,
+                on_type,
+                clear_search,
+                on_key,
+                is_desktop(),
+            ))
+        });
+
+        let show_selected_strip = move || {
+            let q = query.get();
+            let filtering = !q.trim().is_empty();
+            chosen_places
+                .with(|list| list.len() > 1 || (filtering && list.iter().any(|(_, place)| !matches_place(place, &q))))
+        };
+        let selected_strip = when(show_selected_strip, move || {
+            view()
+                .gap_1()
+                .child(
+                    view()
+                        .test_id("where-selected")
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .pt_0p5()
+                        .child(each(
+                            move || chosen_places.get(),
+                            |(ckey, place): &(SharedString, Place)| format!("{ckey}:{}", place.key),
+                            move |item: ReadSignal<(SharedString, Place)>, _| selected_pill(item, toggle),
+                        )),
                 )
-                .into_element(),
-            })
+                .child(rule())
+        });
+
+        let active_list = each(
+            active_entries,
+            |entry: &Entry| entry.id(),
+            move |entry: ReadSignal<Entry>, at: ReadSignal<usize>| {
+                entry_row(
+                    entry,
+                    false,
+                    move || show_highlight() && highlighted.get() == at.get(),
+                    has_active_chosen,
+                    pick,
+                    toggle,
+                )
+            },
+        );
+        let other_section = when(
+            move || filtered.with(|(_, other)| !other.is_empty()),
+            move || {
+                view()
+                    .gap_0p5()
+                    .child(when(move || active_len() > 0, rule))
+                    .child(
+                        muted(tr("app.line_picker.other_devices"), Type::Micro).font_weight(STRONG).px_1p5().py_0p5(),
+                    )
+                    .child(each(
+                        other_entries,
+                        |entry: &Entry| entry.id(),
+                        move |entry: ReadSignal<Entry>, at: ReadSignal<usize>| {
+                            let focused = move || show_highlight() && highlighted.get() == active_len() + at.get();
+                            entry_row(entry, true, focused, has_active_chosen, pick, toggle)
+                        },
+                    ))
+            },
+        );
+
+        let just_chat = when(
+            move || !searching(),
+            move || {
+                let chat_chosen = move || !has_active_chosen() && !has_cloud_chosen();
+                let row = tile_row(
+                    glyph_tile(Icon::Agent),
+                    tr("app.line_picker.no_project"),
+                    muted(tr("app.line_picker.full_agent_not_tied_to_a_folder"), Type::Micro),
+                    tick(chat_chosen),
+                )
+                .test_id("where-just-chat")
+                .selected(chat_chosen)
+                .style_when(chat_chosen, |s| s.bg(|| theme().muted.opacity(0.55)))
+                .accessibility_label(move || spoken(tr("app.line_picker.no_project"), chat_chosen()))
+                .on_press(move || {
+                    on_chat();
+                    close();
+                })
+                .nav_focus_in_trap(1, 10, untracked(chat_chosen), move || {
+                    on_chat();
+                    close();
+                    true
+                });
+                view().gap_0p5().child(row).child(when(move || active_len() > 0, rule))
+            },
+        );
+
+        let empty = when(
+            move || local_total_len() == 0,
+            move || {
+                let says = move || empty_says(searching(), several().then(active_name));
+                muted(says, Type::Step).px_1p5().py_1p5().text_pretty()
+            },
+        );
+
+        let desktop = is_desktop();
+        let on = when(several, move || muted(active_name, Type::Meta));
+        let add_row = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), on, view())
+            .test_id("where-add-folder")
+            .when(!desktop, |b| b.min_h(px(tokens::touch_target())))
+            .on_press(add)
+            .nav_focus_in_trap(200, 10, false, move || {
+                add();
+                true
+            });
+        let cloud_row = has_cloud_picker.then(|| cloud_entry_row(cloud_view, query, several, active_name, open_cloud));
+        let footer_actions = view().gap_0p5().child(rule()).child(cloud_row).child(add_row);
+
+        view()
+            .gap_0p5()
+            .child(header)
+            .child(search_bar)
+            .child(selected_strip)
+            .child(
+                scroll()
+                    .max_h(px(SECTIONS))
+                    .label(Tr("app.line_picker.where_to_work"))
+                    .child(view().gap_0p5().child(just_chat).child(empty).child(active_list).child(other_section)),
+            )
+            .child(footer_actions)
+    };
+
+    let devices_view = move || {
+        let pick = move |key: &SharedString| {
+            on_choose(key);
+            reset();
         };
-        if !is_desktop() {
-            return sheet(button, listed, mode, reset, shown).into_element();
-        }
-        let list = move || {
-            focus_scope(
-                NavZone::Session,
-                move || listed.get(),
-                true,
-                Some(Rc::new(move || {
-                    if mode.get_untracked() == Mode::CloudRepos {
-                        leave_cloud();
+        let back = nsh_base::button()
+            .test_id("where-devices-back")
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_1p5()
+            .py_1()
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::FOREGROUND)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .focus_visible(focus_ring)
+            .accessibility_label(tr("app.line_picker.back_to_folders"))
+            .on_press(move || mode.set(Mode::Folders))
+            .nav_focus_scoped(NavZone::Session, 0, 0, false, move || {
+                mode.set(Mode::Folders);
+                true
+            })
+            .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronLeft, 15.0)))
+            .child(label(Tr("app.line_picker.devices"), Type::Step).font_weight(STRONG));
+
+        view().gap_0p5().child(view().flex_row().items_center().child(back)).child(rule()).child(
+            scroll().max_h(px(SECTIONS)).label(Tr("app.line_picker.devices")).child(view().gap_0p5().child(each(
+                computers,
+                |computer: &Computer| computer.key.clone(),
+                move |computer: ReadSignal<Computer>, _| computer_row(computer, pick),
+            ))),
+        )
+    };
+
+    let shown = move || {
+        let active_name = move || chosen().map(|computer| computer.name).unwrap_or_default();
+        dynamic(move || match mode.get() {
+            Mode::Folders => folders_view().into_element(),
+            Mode::Devices => devices_view().into_element(),
+            Mode::Browsing => browser.build(move || mode.set(Mode::Folders)).into_element(),
+            Mode::CloudRepos => cloud_repos_view(
+                cloud,
+                cloud_view,
+                cloud_query,
+                cloud_highlighted,
+                cloud_navigated,
+                last_remote_query,
+                several,
+                active_name,
+                leave_cloud,
+                close,
+                mark_escaped,
+            )
+            .into_element(),
+        })
+    };
+    if !is_desktop() {
+        return sheet(button, listed, mode, reset, shown).into_element();
+    }
+    let list = move || {
+        focus_scope(
+            NavZone::Session,
+            move || listed.get(),
+            true,
+            Some(Rc::new(move || {
+                if mode.get_untracked() == Mode::CloudRepos {
+                    leave_cloud();
+                } else if mode.get_untracked() != Mode::Folders {
+                    mode.set(Mode::Folders);
+                } else {
+                    listed.set(false);
+                    reset();
+                }
+                true
+            })),
+            move || {
+                let shown = shown();
+                view()
+                    .w(px(tokens::floating(320.0)))
+                    .p_1p5()
+                    .gap_0p5()
+                    .rounded(crate::ui::paint::CORNER_LG)
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
+                    .shadow_lg()
+                    .child(shown)
+            },
+        )
+    };
+    motion::animate_popover(
+        popover()
+            .open(move || Some(listed.get()))
+            // Escape clears what is typed or leaves a sub-view first, and only then closes the popover.
+            .close_on_escape(move || mode.get() == Mode::Folders && !searching() && !escaped.get())
+            .on_open_change(move |event: &PopoverEvent| match event {
+                PopoverEvent::OpenChange(open, _) => {
+                    listed.set(*open);
+                    if !*open {
+                        reset();
+                    }
+                }
+                PopoverEvent::Cancel => {
+                    if escaped.get_untracked() {
+                        escaped.set(false);
+                    } else if mode.get_untracked() == Mode::CloudRepos {
+                        if !cloud_query.with_untracked(String::is_empty) {
+                            clear_cloud_search();
+                        } else {
+                            leave_cloud();
+                        }
                     } else if mode.get_untracked() != Mode::Folders {
                         mode.set(Mode::Folders);
-                    } else {
-                        listed.set(false);
-                        reset();
+                    } else if searching() {
+                        clear_search();
                     }
-                    true
-                })),
-                move || {
-                    let shown = shown();
-                    view()
-                        .w(px(tokens::floating(320.0)))
-                        .p_1p5()
-                        .gap_0p5()
-                        .rounded(|| tokens::corner(Corner::Large))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
-                        .shadow_lg()
-                        .child(shown)
-                },
-            )
-        };
-        motion::animate_popover(
-            popover()
-                .open(move || Some(listed.get()))
-                // Escape clears what is typed or leaves a sub-view first, and only then closes the popover.
-                .close_on_escape(move || mode.get() == Mode::Folders && !searching() && !escaped.get())
-                .on_open_change(move |event: &PopoverEvent| match event {
-                    PopoverEvent::OpenChange(open, _) => {
-                        listed.set(*open);
-                        if !*open {
-                            reset();
-                        }
-                    }
-                    PopoverEvent::Cancel => {
-                        if escaped.get_untracked() {
-                            escaped.set(false);
-                        } else if mode.get_untracked() == Mode::CloudRepos {
-                            if !cloud_query.with_untracked(String::is_empty) {
-                                clear_cloud_search();
-                            } else {
-                                leave_cloud();
-                            }
-                        } else if mode.get_untracked() != Mode::Folders {
-                            mode.set(Mode::Folders);
-                        } else if searching() {
-                            clear_search();
-                        }
-                    }
-                    _ => {}
-                })
-                .placement(Placement::Top)
-                .align(Align::Start)
-                .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
-                .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
-                    let next = !listed.get_untracked();
-                    listed.set(next);
-                    if !next {
-                        reset();
-                    }
-                    true
-                }))
-                .child(dynamic(list)),
-            Placement::Top,
-            Align::Start,
-        )
-        .flex_row()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .into_element()
-    }
+                }
+                _ => {}
+            })
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .offset(px(8.0))
+            .margin(px(tokens::MARGIN))
+            .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
+                let next = !listed.get_untracked();
+                listed.set(next);
+                if !next {
+                    reset();
+                }
+                true
+            }))
+            .child(dynamic(list)),
+        Placement::Top,
+        Align::Start,
+    )
+    .flex_row()
+    .flex_shrink(1.0)
+    .min_w(px(0.0))
+    .into_element()
 }
 
 /// What the folder list says with nothing in it: whether something is typed, and the chosen
@@ -1151,10 +1184,10 @@ where
                         .w(px(tokens::floating(280.0)))
                         .p_1p5()
                         .gap_0p5()
-                        .rounded(|| tokens::corner(Corner::Large))
+                        .rounded(crate::ui::paint::CORNER_LG)
                         .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
+                        .border_color(crate::ui::paint::BORDER)
+                        .bg(crate::ui::paint::CARD)
                         .shadow_lg()
                         .child(muted(tr("app.line_picker.machine"), Type::Meta).font_weight(STRONG).px_1p5().py_1())
                         .child(rows())

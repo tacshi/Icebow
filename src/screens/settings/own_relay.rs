@@ -9,8 +9,8 @@ use nsh_core::prelude::*;
 use crate::{
     i18n::{Tr, tr, tr_args, tr_string},
     ui::{
-        Corner, Ink, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, grouped, ink,
-        label, mono, note, row_button, rule, segmented, touch_target,
+        NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, grouped, label, mono, note,
+        row_button, rule, segmented, touch_target,
     },
 };
 
@@ -76,9 +76,9 @@ fn styled_text_input(
         .h(|| px(if fingers() { touch_target() } else { 36.0 }))
         .px_3()
         .text_size(|| px(if fingers() { 16.0 } else { 14.0 }))
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .bg(|| if grouped() { theme().card } else { theme().background })
 }
 
@@ -206,16 +206,17 @@ pub(super) fn own_relay_panel(
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| ink(Ink::Success)))
+                    .child(view().size(px(7.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::SUCCESS))
                     .child(
                         label(
                             move || tr_args("settings.network.own_relay.connected_ms", &[("ms", &latency_ms)]),
                             Type::Meta,
                         )
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                     ),
-                ProbeState::Err(err) => view()
-                    .child(label(SharedString::from(err), Type::Meta).text_pretty().text_color(|| theme().destructive)),
+                ProbeState::Err(err) => view().child(
+                    label(SharedString::from(err), Type::Meta).text_pretty().text_color(crate::ui::paint::DESTRUCTIVE),
+                ),
                 ProbeState::Idle | ProbeState::Testing => view(),
             })
         },
@@ -307,9 +308,11 @@ pub(super) fn own_relay_panel(
                         view()
                             .p_3()
                             .gap_2()
-                            .rounded(|| corner(Corner::Medium))
+                            .rounded(crate::ui::paint::CORNER_MD)
                             .bg(|| if grouped() { theme().background } else { theme().muted })
-                            .child(mono(command_text, Type::Micro).text_color(|| theme().foreground).text_pretty())
+                            .child(
+                                mono(command_text, Type::Micro).text_color(crate::ui::paint::FOREGROUND).text_pretty(),
+                            )
                             .child(view().flex_row().justify_end().child(copy_btn)),
                     )
                     .child(note(Tr("settings.network.own_relay.dns_note"))),

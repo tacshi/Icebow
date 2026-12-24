@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use icebow_proto::{Quote, StepStatus, session_error::parse_executor_error};
+use icebow_proto::{StepStatus, session_error::parse_executor_error};
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
@@ -24,7 +24,7 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         text::{Type, label},
-        tokens::{self, Corner},
+        tokens::{self},
     },
 };
 
@@ -128,33 +128,26 @@ fn gathered(work_at: usize, shown: Vec<(usize, Entry)>, live: bool) -> Vec<(usiz
     }
     lines
 }
-fn lines<Ask, LookFn, Go, Run, Read>(
+fn lines(
     work_at: usize,
-    all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
-    live: impl Fn() -> bool + Copy + 'static,
-    subagents_live: impl Fn() -> bool + Copy + 'static,
+    all: Memo<Vec<(usize, Entry)>>,
+    live: Memo<bool>,
+    subagents_live: Memo<bool>,
     unfolded: Unfolded,
-    acts: TurnActions<Ask, LookFn, Go, Run, Read>,
-) -> View
-where
-    Ask: Fn(Quote) + Copy + 'static,
-    LookFn: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
-    Go: Fn(Going) + Copy + 'static,
-    Run: Fn(SharedString) + Copy + 'static,
-    Read: Fn(SharedString) + Copy + 'static,
-{
+    acts: TurnActions,
+) -> View {
     let keyed = computed(move || {
-        gathered(work_at, all(), subagents_live())
+        gathered(work_at, all.get(), subagents_live.get())
             .into_iter()
             .map(|(at, line)| ((at, line.look()), line))
             .collect::<Vec<_>>()
     });
-    let seen = computed(move || viewed(&all()));
+    let seen = computed(move || all.with(|all| viewed(all)));
     let warm = signal(0_u32);
     let on_look = move |address: SharedString| {
         let pictures: Vec<Viewed> = seen.get_untracked().into_iter().map(|(_, picture)| picture).collect();
         if let Some(at) = pictures.iter().position(|picture| picture.address == address) {
-            (acts.go)(Going::Picture { all: pictures, at });
+            acts.go(Going::Picture { all: pictures, at });
         }
     };
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
@@ -163,7 +156,11 @@ where
         let entry_at = line.with_untracked(|((at, _), _)| *at);
         match line.with_untracked(|((_, look), _)| *look) {
             Look::Words => {
-                return view().bind_motion(&arrives).py_1p5().child(note(words, acts.ask, acts.run)).into_element();
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1p5()
+                    .child(note(words, move |q| acts.ask(q), move |c| acts.run(c)))
+                    .into_element();
             }
             Look::Error => {
                 let err = move || {
@@ -183,7 +180,11 @@ where
                         Line::Entry(_) | Line::Subagents(_) => Vec::new(),
                     })
                 };
-                return view().bind_motion(&arrives).py_1p5().child(shots(run, acts.look)).into_element();
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1p5()
+                    .child(shots(run, move |shown, at| acts.look(shown, at)))
+                    .into_element();
             }
             Look::Subagents => {
                 let runs = move || {
@@ -197,7 +198,7 @@ where
                     .py_1p5()
                     .child(subagents_card(
                         runs,
-                        subagents_live,
+                        move || subagents_live.get(),
                         move |k| unfolded.step_open(k),
                         move |k| unfolded.fold_step(k),
                     ))
@@ -217,7 +218,7 @@ where
                     .into_element();
             }
             Look::Proposal => {
-                let read = move || (acts.read)(words());
+                let read = move || acts.read(words());
                 return view().bind_motion(&arrives).py_1p5().child(plan_tile(words, read)).into_element();
             }
             Look::Step => {}
@@ -231,7 +232,7 @@ where
         let detail = move || {
             line.with(|(_, line)| match line {
                 Line::Entry(Entry::Step { detail, .. }) => detail.clone().map(|mut d| {
-                    if !live() && d.status == StepStatus::Running {
+                    if !live.get() && d.status == StepStatus::Running {
                         d.status = StepStatus::Done;
                     }
                     d
@@ -250,8 +251,19 @@ where
                 all.iter().filter(|(of, _)| of.as_deref() == Some(id.as_str())).map(|(_, p)| p.clone()).collect()
             })
         };
-        on_rail(seen_step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go, pictures, on_look, warm))
-            .into_element()
+        on_rail(seen_step_row(
+            words,
+            detail,
+            times,
+            is_moment,
+            expanded,
+            on_toggle,
+            move |g| acts.go(g),
+            pictures,
+            on_look,
+            warm,
+        ))
+        .into_element()
     };
     view().child(each(move || keyed.get(), |keyed: &((usize, Look), Line)| keyed.0, line))
 }
@@ -298,11 +310,11 @@ fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'stati
     let look_nav = Rc::clone(&look);
     nsh_base::button()
         .flex_shrink_0()
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .overflow_hidden()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::MUTED)
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(tr_args("sessions.turn.look_at", &[("name", &name())])))
         .on_press(move || look())
@@ -350,7 +362,7 @@ fn on_rail(row: View) -> View {
                 .bottom(px(0.0))
                 .test_id("step-rail")
                 .w(px(1.0))
-                .bg(|| theme().border),
+                .bg(crate::ui::paint::BORDER),
         )
         .child(row)
 }
@@ -391,11 +403,11 @@ fn head(
         .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
         .self_start()
         .max_w(relative(1.0))
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
         .duration(motion::INSTANT)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-        .active(|s| s.bg(|| theme().border))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .disabled(move || !folds())
         .accessibility_label(move || {
@@ -416,7 +428,7 @@ fn head(
             view()
                 .w(px(DOT_SLOT))
                 .items_center()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(when(folds, move || {
                     icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0)
                 })),
@@ -427,11 +439,13 @@ fn head(
                 .min_w(px(0.0))
                 .number_of_lines(1)
                 .tabular_nums()
-                .text_color(|| theme().muted_foreground),
+                .text_color(crate::ui::paint::MUTED_FG),
         )
         .child(when(
             move || failed.get() > 0,
-            move || label(failures, Type::Meta).flex_shrink_0().tabular_nums().text_color(|| theme().destructive),
+            move || {
+                label(failures, Type::Meta).flex_shrink_0().tabular_nums().text_color(crate::ui::paint::DESTRUCTIVE)
+            },
         ))
 }
 
@@ -506,12 +520,12 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .pr_1p5()
             .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
             .w_full()
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-            .active(|s| s.bg(|| theme().muted))
+            .active(|s| s.bg(crate::ui::paint::MUTED))
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(on_toggle)
@@ -521,16 +535,22 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             })
             .child(step_glyph(live_kind, || StepStatus::Running, live_line_h))
             .child(computer_chip(detail))
-            .child(label(base, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).text_color(|| theme().foreground))
+            .child(
+                label(base, Type::Step)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_color(crate::ui::paint::FOREGROUND),
+            )
             .child(diff_badges(doing))
             .child(when(
                 move || stretch().from_ms != 0,
-                move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+                move || label(took, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
             ))
             .child(
                 view()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
             )
     })
@@ -547,12 +567,12 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .number_of_lines(1)
-                    .text_color(|| theme().foreground),
+                    .text_color(crate::ui::paint::FOREGROUND),
             )
             .child(diff_badges(doing))
             .child(when(
                 move || stretch().from_ms != 0,
-                move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+                move || label(took, Type::Meta).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
             ))
     });
     view()
@@ -596,39 +616,26 @@ impl Unfolded {
     }
 }
 
-pub(super) fn work<Ask, LookFn, Go, Run, Read>(
-    work_at: usize,
-    stretch: impl Fn() -> Work + Copy + 'static,
-    unfolded: Unfolded,
-    open: impl Fn() -> bool + Copy + 'static,
-    on_fold: impl Fn() + 'static,
-    acts: TurnActions<Ask, LookFn, Go, Run, Read>,
-) -> impl IntoElement
-where
-    Ask: Fn(Quote) + Copy + 'static,
-    LookFn: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
-    Go: Fn(Going) + Copy + 'static,
-    Run: Fn(SharedString) + Copy + 'static,
-    Read: Fn(SharedString) + Copy + 'static,
-{
-    let live = computed(move || stretch().stands == Stands::Live);
-    let live = move || live.get();
-    let subagents_live = computed(move || stretch().subagents_live);
-    let subagents_live = move || subagents_live.get();
-    let shown = move || stretch().shown(open());
-    let any = computed(move || !shown().is_empty());
+pub(super) fn work(work_at: usize, stretch: Memo<Work>, unfolded: Unfolded, acts: TurnActions) -> impl IntoElement {
+    let default_open = move || stretch.with(Work::default_open);
+    let open = move || unfolded.open(work_at, default_open());
+    let on_fold = move || unfolded.fold(work_at, default_open());
+    let live = computed(move || stretch.with(|work| work.stands == Stands::Live));
+    let subagents_live = computed(move || stretch.with(|work| work.subagents_live));
+    let shown = computed(move || stretch.with(|work| work.shown(open())));
+    let any = computed(move || shown.with(|entries| !entries.is_empty()));
     view()
         .gap_1p5()
-        .child(head(stretch, open, on_fold))
+        .child(head(move || stretch.get(), open, on_fold))
         .child(when(
-            move || any.get() || live(),
+            move || any.get() || live.get(),
             move || {
                 view()
                     .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
-                    .child(when(live, move || on_rail(going(work_at, stretch, unfolded))))
+                    .child(when(move || live.get(), move || on_rail(going(work_at, move || stretch.get(), unfolded))))
             },
         ))
-        .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
+        .child(when(move || !live.get(), || view().mt_1p5().h(px(1.0)).bg(crate::ui::paint::BORDER)))
 }
 
 #[cfg(test)]

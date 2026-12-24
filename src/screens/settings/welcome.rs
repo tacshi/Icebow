@@ -24,8 +24,8 @@ use crate::{
     host::Host,
     i18n::{Tr, l, tr, tr_args, tr_count},
     ui::{
-        Corner, Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
-        corner, group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
+        Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
+        group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
     },
 };
 
@@ -287,9 +287,9 @@ fn role_card(
         .gap_2()
         .px_5()
         .py_6()
-        .rounded(|| corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
         .accessibility_label(move || Some(SharedString::from(format!("{}. {}", tr(name.0), tr(about.0)))))
         .test_id(test_id)
@@ -314,9 +314,9 @@ fn art_here() -> impl IntoElement {
         .px_1()
         .py_0p5()
         .rounded_full()
-        .bg(|| theme().background)
-        .child(icon(Icon::Agent, 16.0).text_color(|| theme().primary))
-        .child(icon(Icon::Agent, 16.0).text_color(|| theme().primary));
+        .bg(crate::ui::paint::BACKGROUND)
+        .child(icon(Icon::Agent, 16.0).text_color(crate::ui::paint::PRIMARY))
+        .child(icon(Icon::Agent, 16.0).text_color(crate::ui::paint::PRIMARY));
     view().child(icon(Icon::Computer, 44.0)).child(agents)
 }
 
@@ -330,15 +330,15 @@ fn art_there() -> impl IntoElement {
             .px_1()
             .py_0p5()
             .rounded_full()
-            .bg(|| theme().background)
-            .child(icon(Icon::Agent, 16.0).text_color(|| theme().primary)),
+            .bg(crate::ui::paint::BACKGROUND)
+            .child(icon(Icon::Agent, 16.0).text_color(crate::ui::paint::PRIMARY)),
     );
     view()
         .flex_row()
         .items_center()
         .gap_2()
-        .child(icon(Icon::Computer, 32.0).text_color(|| theme().muted_foreground))
-        .child(icon(Icon::ChevronRight, 16.0).text_color(|| theme().muted_foreground))
+        .child(icon(Icon::Computer, 32.0).text_color(crate::ui::paint::MUTED_FG))
+        .child(icon(Icon::ChevronRight, 16.0).text_color(crate::ui::paint::MUTED_FG))
         .child(far)
 }
 
@@ -386,7 +386,7 @@ fn asked<B>(
         .gap_1p5()
         .child(counted.map(|(step, total)| {
             label(move || tr_args("settings.welcome.step_of", &[("step", &step), ("total", &total)]), Type::Meta)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         }))
         .child(label(title, Type::Head).font_weight(FontWeight::SEMIBOLD))
         .child(note(about));
@@ -413,7 +413,7 @@ fn page<B, F>(
         .px_5()
         .py_4()
         .border_t(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(view().w_full().max_w(px(MEASURE)).child(under));
     view().flex_1().min_h(px(0.0)).child(asked(counted, title, about, body)).child(foot)
 }

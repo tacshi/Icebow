@@ -24,7 +24,14 @@ pub(super) fn keeps(phone: bool) -> PathBuf {
 
 /// Where this device keeps its hosts, once a desk has started: what runs outside NSH's engine, as
 /// a notice's answer does, cannot ask NSH for its data folder.
-pub(super) static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static KEPT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+pub(super) fn record_kept_home(home: &Path, isolated: bool) {
+    let mut guard = KEPT.write().unwrap_or_else(|e| e.into_inner());
+    if !isolated || guard.is_none() {
+        *guard = Some(home.to_path_buf());
+    }
+}
 
 /// The folder under `base` this device keeps the host `id` in.
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -36,8 +43,8 @@ pub(crate) fn home_of_in(base: &Path, id: &HostId) -> Option<PathBuf> {
 /// The folder this device keeps the host `id` in, once a desk has started.
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
-    let home = KEPT.get()?;
-    home_of_in(home, id)
+    let home = KEPT.read().unwrap_or_else(|e| e.into_inner()).clone()?;
+    home_of_in(&home, id)
 }
 
 pub(super) fn dev_daemon_candidates(
@@ -92,12 +99,23 @@ fn daemon() -> Option<PathBuf> {
     beside.or_else(on_path).or_else(built)
 }
 
-fn keep_host_running() -> Result<(), String> {
-    let Some(program) = daemon() else {
+fn daemon_program(daemon_mode: &crate::LocalDaemon) -> Option<PathBuf> {
+    match daemon_mode {
+        crate::LocalDaemon::Discover => daemon(),
+        crate::LocalDaemon::Disabled => None,
+        crate::LocalDaemon::Program(path) => Some(path.clone()).filter(|program| program.is_file()),
+    }
+}
+
+fn keep_host_running(home_override: Option<PathBuf>, daemon_mode: crate::LocalDaemon) -> Result<(), String> {
+    let Some(program) = daemon_program(&daemon_mode) else {
         return Err(tr_string("app.desk_hosts.icebow_could_not_find_its_host_installin"));
     };
     let mut start = std::process::Command::new(&program);
     start.arg("start").stdin(std::process::Stdio::null());
+    if let Some(home) = home_override {
+        start.env("ICEBOW_HOME", home);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut start, CREATE_NO_WINDOW);
     let told = start
@@ -111,10 +129,13 @@ fn keep_host_running() -> Result<(), String> {
     Err(if why.is_empty() { tr_string("app.desk_hosts.it_stopped_as_soon_as_it_started") } else { why.to_owned() })
 }
 
-fn stop_host_running() {
-    let Some(program) = daemon() else { return };
+fn stop_host_running(home_override: Option<PathBuf>, daemon_mode: crate::LocalDaemon) {
+    let Some(program) = daemon_program(&daemon_mode) else { return };
     let mut stop = std::process::Command::new(&program);
     stop.arg("stop").stdin(std::process::Stdio::null());
+    if let Some(home) = home_override {
+        stop.env("ICEBOW_HOME", home);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut stop, CREATE_NO_WINDOW);
     let _ = stop.output();
@@ -193,10 +214,13 @@ impl Desk {
         let starting = self.starting;
         let own_sig = self.own;
         let own_host_sig = self.own_host;
+        let home_override = self.home_override.get();
+        let daemon_mode = self.daemon.get();
         starting.set(asked.clone());
         let asks = async move {
             let cut_short = || Err(tr_string("app.desk_hosts.starting_it_was_cut_short"));
-            let started = off_thread(keep_host_running).await.unwrap_or_else(cut_short);
+            let started =
+                off_thread(move || keep_host_running(home_override, daemon_mode)).await.unwrap_or_else(cut_short);
             let still_current = || {
                 own_sig.get_untracked()
                     && own_host_sig.get_untracked() == Some(own)
@@ -315,9 +339,11 @@ impl Desk {
             }
             let tsnet = self.client_tsnet;
             let own_sig = self.own;
+            let home_override = self.home_override.get();
+            let daemon_mode = self.daemon.get();
             self.owner.run(|| {
                 drop(spawn(async move {
-                    off_thread(stop_host_running).await;
+                    off_thread(move || stop_host_running(home_override, daemon_mode)).await;
                     if !own_sig.get_untracked() {
                         tsnet.resume_after_local_host_stopped();
                     }

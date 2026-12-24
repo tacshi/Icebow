@@ -17,8 +17,8 @@ use crate::{
     keybindings::{ActionId, CardPriority, NavZone, current_keybindings},
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Corner, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, corner,
-        icon_of, ink, label, plan_name, quotes_going, reading, small_icon_button_of,
+        Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, icon_of, ink, label,
+        plan_name, quotes_going, reading, small_icon_button_of,
     },
 };
 
@@ -73,11 +73,11 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
             .max_h(px(160.0))
             .px_3()
             .py_2()
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
             .border_color(|| theme().border.opacity(0.0))
             .bg(|| theme().muted.opacity(0.55))
-            .focus(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+            .focus(|s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::RING))
             .style_with(|s| s.text_size(px(if compact() { 16.0 } else { 14.0 })));
         view().gap_2p5().child(quotes_going(quotes)).child(field)
     });
@@ -86,7 +86,7 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
         || {
             label(Tr("app.panels_review.type_changes_in_the_line_or_select_text"), Type::Micro)
                 .text_pretty()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
         },
     );
     let active_sig = signal(false);
@@ -147,7 +147,7 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
         .flex_shrink_0()
         .border_t_1()
         .border_color(|| theme().border.opacity(0.6))
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .child(foot)
 }
 
@@ -214,7 +214,7 @@ impl Surface for PlanSurface {
                             .number_of_lines(1_u32)
                             .flex_shrink(2.0)
                             .min_w(px(0.0))
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                     },
                 ))
                 .into_element(),
@@ -303,7 +303,7 @@ impl Surface for PlanSurface {
                         Type::Meta,
                     )
                     .text_pretty()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                 });
                 let page_ref = element_ref();
                 let seen_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));

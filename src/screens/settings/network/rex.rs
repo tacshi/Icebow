@@ -17,8 +17,8 @@ use crate::{
         rex_host_presentation,
     },
     ui::{
-        Corner, Icon, Ink, NavFocusable, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button, corner,
-        glides, group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable, rex_settings_header,
+        Icon, Ink, NavFocusable, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button, glides,
+        group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable, rex_settings_header,
         rex_settings_icon_button, rex_settings_server_row, row_button, rule, rule_inset, small_icon_button,
         system_menu,
     },
@@ -134,11 +134,11 @@ fn rex_server_menu(
             .size(px(32.0))
             .items_center()
             .justify_center()
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .child(icon(Icon::More, 15.0));
         return system_menu(
             move || SharedString::from(menu_a11y.clone()),
@@ -213,9 +213,9 @@ fn rex_server_menu(
                 .gap_2()
                 .px_2p5()
                 .py_1p5()
-                .rounded(|| corner(Corner::Small))
-                .text_color(|| theme().foreground)
-                .hover(|s| s.bg(|| theme().muted))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .text_color(crate::ui::paint::FOREGROUND)
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .test_id("rex-host-toggle")
                 .on_press(move || {
                     open.set(false);
@@ -239,9 +239,9 @@ fn rex_server_menu(
                     .gap_2()
                     .px_2p5()
                     .py_1p5()
-                    .rounded(|| corner(Corner::Small))
-                    .text_color(|| theme().foreground)
-                    .hover(|s| s.bg(|| theme().muted))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::FOREGROUND)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
                     .test_id("rex-host-edit")
                     .on_press(move || {
                         open.set(false);
@@ -266,9 +266,9 @@ fn rex_server_menu(
                     .gap_2()
                     .px_2p5()
                     .py_1p5()
-                    .rounded(|| corner(Corner::Small))
-                    .text_color(|| theme().foreground)
-                    .hover(|s| s.bg(|| theme().muted))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::FOREGROUND)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
                     .test_id("rex-host-copy-cli")
                     .on_press(move || {
                         open.set(false);
@@ -295,9 +295,9 @@ fn rex_server_menu(
                     .gap_2()
                     .px_2p5()
                     .py_1p5()
-                    .rounded(|| corner(Corner::Small))
-                    .text_color(|| theme().foreground)
-                    .hover(|s| s.bg(|| theme().muted))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::FOREGROUND)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
                     .test_id("rex-host-copy-mcp")
                     .on_press(move || {
                         open.set(false);
@@ -322,9 +322,9 @@ fn rex_server_menu(
                     .gap_2()
                     .px_2p5()
                     .py_1p5()
-                    .rounded(|| corner(Corner::Small))
-                    .text_color(|| theme().destructive)
-                    .hover(|s| s.bg(|| theme().muted))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::DESTRUCTIVE)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED))
                     .test_id("rex-host-remove")
                     .on_press(move || {
                         open.set(false);
@@ -344,11 +344,11 @@ fn rex_server_menu(
                 .w(px(210.0))
                 .p_1()
                 .gap_0p5()
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .text_color(|| theme().popover_foreground)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::POPOVER)
+                .text_color(crate::ui::paint::POPOVER_FG)
                 .shadow_lg()
                 .child(toggle_item)
                 .child(edit_item)
@@ -399,12 +399,12 @@ fn rex_icon_picker_row(
             .gap_1p5()
             .h(px(if crate::ui::fingers() { 36.0 } else { 28.0 }))
             .px_2p5()
-            .rounded(|| corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
             .border_color(move || if active() { theme().ring } else { theme().border })
             .bg(move || if active() { theme().muted } else { theme().background })
             .text_color(move || if active() { theme().foreground } else { theme().muted_foreground })
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
             .test_id(&format!("rex-icon-choice-{key}"))
             .accessibility_label(move || Some(SharedString::from(format!("Host icon: {caption}"))))
             .on_press(move || on_pick(key))
@@ -809,9 +809,9 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                     .h(px(height))
                     .px_3()
                     .text_size(px(text_px))
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
-                    .border_color(|| theme().border)
+                    .border_color(crate::ui::paint::BORDER)
                     .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
             };
             let host_input = {
@@ -836,9 +836,9 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                     .h(px(height))
                     .px_3()
                     .text_size(px(text_px))
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
-                    .border_color(|| theme().border)
+                    .border_color(crate::ui::paint::BORDER)
                     .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
             };
             let qr_scan_section = crate::scanner::scans().then(|| {
@@ -860,10 +860,10 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         view()
                             .w_full()
                             .h(px(220.0))
-                            .rounded(|| corner(Corner::Medium))
+                            .rounded(crate::ui::paint::CORNER_MD)
                             .overflow_hidden()
                             .border_1()
-                            .border_color(|| theme().border)
+                            .border_color(crate::ui::paint::BORDER)
                             .child(crate::scanner::scanner(move |seen| match seen {
                                 crate::scanner::Seen::Code(text) => {
                                     if !apply_pair_url(&text) {
@@ -885,7 +885,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
             });
             let err_line = dynamic(move || {
                 form_error.get().map(|msg| {
-                    label(SharedString::from(msg), Type::Micro).text_pretty().text_color(|| theme().destructive)
+                    label(SharedString::from(msg), Type::Micro).text_pretty().text_color(crate::ui::paint::DESTRUCTIVE)
                 })
             });
 
@@ -903,13 +903,13 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                     if loading && suggestions.is_empty() {
                         return view().child(
                             label(Tr("settings.network.rex.looking_peers"), Type::Micro)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         );
                     }
                     if suggestions.is_empty() {
                         return view().child(
                             label(Tr("settings.network.rex.no_peers"), Type::Micro)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         );
                     }
                     let mut chips = view().flex_row().flex_wrap().items_center().gap_1p5();
@@ -933,11 +933,11 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                 .gap_1p5()
                                 .h(px(if crate::ui::fingers() { 38.0 } else { 30.0 }))
                                 .px_2p5()
-                                .rounded(|| corner(Corner::Medium))
+                                .rounded(crate::ui::paint::CORNER_MD)
                                 .border_1()
-                                .border_color(|| theme().border)
-                                .bg(|| theme().background)
-                                .hover(|s| s.bg(|| theme().muted))
+                                .border_color(crate::ui::paint::BORDER)
+                                .bg(crate::ui::paint::BACKGROUND)
+                                .hover(|s| s.bg(crate::ui::paint::MUTED))
                                 .accessibility_label(move || Some(a11y.clone()))
                                 .on_press(move || {
                                     form_error.set(None);
@@ -1038,8 +1038,8 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .items_center()
                 .gap_1()
                 .py_1()
-                .text_color(|| theme().muted_foreground)
-                .hover(|s| s.text_color(|| theme().foreground))
+                .text_color(crate::ui::paint::MUTED_FG)
+                .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
                 .test_id("rex-advanced-toggle")
                 .accessibility_label(|| Some(tr("settings.network.rex.advanced_a11y")))
                 .on_press(move || show_advanced.set(!show_advanced.get_untracked()))
@@ -1366,18 +1366,18 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                             .h(px(h))
                                             .px_2p5()
                                             .text_size(px(13.0))
-                                            .rounded(|| corner(Corner::Medium))
+                                            .rounded(crate::ui::paint::CORNER_MD)
                                             .border_1()
-                                            .border_color(|| theme().border)
-                                            .bg(|| theme().background)
+                                            .border_color(crate::ui::paint::BORDER)
+                                            .bg(crate::ui::paint::BACKGROUND)
                                     };
                                     view()
                                         .mb_2()
                                         .p_2p5()
                                         .gap_2()
-                                        .rounded(|| corner(Corner::Medium))
+                                        .rounded(crate::ui::paint::CORNER_MD)
                                         .border_1()
-                                        .border_color(|| theme().border)
+                                        .border_color(crate::ui::paint::BORDER)
                                         .bg(|| theme().muted.opacity(0.45))
                                         .child(
                                             view()
@@ -1410,7 +1410,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                             edit_error.get().map(|err| {
                                                 label(SharedString::from(err), Type::Micro)
                                                     .text_pretty()
-                                                    .text_color(|| theme().destructive)
+                                                    .text_color(crate::ui::paint::DESTRUCTIVE)
                                             })
                                         }))
                                         .child(

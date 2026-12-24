@@ -18,7 +18,7 @@ use crate::{
         motion,
         status::muted_ring,
         text::{STRONG, Type, label, quoted},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -49,7 +49,7 @@ pub(super) fn said(
             .px_4()
             .py_3()
             .gap_2()
-            .rounded(|| tokens::corner(Corner::Large))
+            .rounded(crate::ui::paint::CORNER_LG)
             .bg(|| tokens::ink(Ink::Message))
             .child(each(
                 about_keyed,
@@ -70,7 +70,7 @@ pub(super) fn said(
                         .gap_1p5()
                         .text_size(px(tokens::prose()))
                         .line_height(px(tokens::prose_line()))
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                         words,
                         on_ask,
                     )
@@ -93,7 +93,7 @@ pub(super) fn said(
                 .text_pretty()
                 .text_right()
                 .max_w(relative(BUBBLE))
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
         .child(sent_pictures(move || of().pictures, on_look))
@@ -140,8 +140,8 @@ pub(super) fn swipe_to_quote(
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .bg(|| theme().muted)
-                .text_color(|| theme().foreground)
+                .bg(crate::ui::paint::MUTED)
+                .text_color(crate::ui::paint::FOREGROUND)
                 .bind_opacity(&badge_opacity)
                 .child(icon(Icon::Quote, 13.0));
             let icon_pill = if reduce_motion() { icon_pill } else { icon_pill.bind_scale(&badge_scale) };
@@ -260,11 +260,11 @@ fn sent_quote(
         (Some((name, address)), _) => quoted_picture(name, address, on_look),
         (None, Some((handle, body))) => view()
             .border_l(px(3.0))
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .pl_2p5()
             .gap_0p5()
-            .child(label(handle, Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
-            .child(label(body, Type::Step).number_of_lines(2_u32).text_color(|| theme().muted_foreground)),
+            .child(label(handle, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
+            .child(label(body, Type::Step).number_of_lines(2_u32).text_color(crate::ui::paint::MUTED_FG)),
         (None, None) => quoted(words),
     };
     view().gap_1p5().child(shown).child(when(
@@ -273,7 +273,7 @@ fn sent_quote(
             text(reply)
                 .text_size(px(tokens::prose()))
                 .line_height(px(tokens::prose_line()))
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
         },
     ))
 }
@@ -294,11 +294,11 @@ fn quoted_picture(
     let label_name = name.clone();
     let shot = nsh_base::button()
         .size(px(THUMBNAIL))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .overflow_hidden()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             let label = if label_name.is_empty() {
@@ -314,7 +314,7 @@ fn quoted_picture(
             true
         })
         .child(image(ImageSrc::from(address)).size_full().object_fit(ResizeMode::Cover).fade_duration(180.0));
-    view().border_l(px(3.0)).border_color(|| theme().border).pl_2p5().items_start().child(shot)
+    view().border_l(px(3.0)).border_color(crate::ui::paint::BORDER).pl_2p5().items_start().child(shot)
 }
 
 fn sent_picture_label(name: &str, load: &PictureLoad) -> SharedString {
@@ -348,7 +348,7 @@ fn sent_picture_placeholder(failed: bool) -> View {
         .size_full()
         .items_center()
         .justify_center()
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .style_when(move || failed, |s| s.opacity(0.55))
         .child(icon(Icon::Photo, 20.0));
     if failed || reduce_motion() {
@@ -483,11 +483,11 @@ fn sent_pictures(
         nsh_base::button()
             .relative()
             .size(px(THUMBNAIL))
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .overflow_hidden()
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().muted)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::MUTED)
             .focus_visible(focus_ring)
             .disabled(move || !is_ready())
             .accessibility_label(move || Some(spoken()))

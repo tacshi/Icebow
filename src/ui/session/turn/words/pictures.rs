@@ -9,7 +9,6 @@ use std::rc::Rc;
 use nsh_base::{
     ButtonElement, TextView,
     text_view::{Block, CustomNode, Document, Inline, MarkdownPlugin},
-    theme,
 };
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
@@ -18,7 +17,6 @@ use crate::ui::{
     button::{NavFocusable, focus_ring},
     status::muted_ring,
     text::{Type, label},
-    tokens::{self, Corner},
 };
 
 /// A run of pictures set apart: a block of its own, holding them as a paragraph, which is what a
@@ -237,17 +235,17 @@ fn picture(name: SharedString, address: SharedString, look: impl Fn() + 'static)
         view().w_full().relative().child(frame).child(loading)
     };
     let spoken = tr_args("app.line_file_browser.look_at_name", &[("name", &name)]);
-    let unseen = move || label(name.clone(), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
+    let unseen = move || label(name.clone(), Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
     let look = Rc::new(look);
     let look_nav = Rc::clone(&look);
     let interactive = move || !unresolved && !failed.get();
     nsh_base::button()
         .style_with(move |s| if failed.get() { s.px_2().py_1() } else { s.w(px(wide())).max_w(relative(1.0)) })
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .overflow_hidden()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::MUTED)
         .focus_visible(focus_ring)
         .disabled(move || !interactive())
         .accessibility_label(move || Some(spoken.clone()))

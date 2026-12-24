@@ -20,7 +20,7 @@ use crate::{
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -61,19 +61,19 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .p_3()
         .gap_2()
         .overflow_hidden()
-        .rounded(|| tokens::corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .text_color(|| theme().foreground)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .style_when(move || state() != SessionState::Waiting, |s| s.group_hover(|s| s.bg(|| theme().muted)))
-        .style_when(move || state() == SessionState::Waiting, |s| s.bg(|| tokens::ink(Ink::AttentionWash)))
-        .style_when(move || spot.came_from(), |s| s.border_color(|| theme().ring))
+        .style_when(move || state() != SessionState::Waiting, |s| s.group_hover(|s| s.bg(crate::ui::paint::MUTED)))
+        .style_when(move || state() == SessionState::Waiting, |s| s.bg(crate::ui::paint::ATTENTION_WASH))
+        .style_when(move || spot.came_from(), |s| s.border_color(crate::ui::paint::RING))
         .style_when(move || spot.is_focused(), focus_ring)
-        .active(|s| s.bg(|| theme().muted).scale(motion::press_scale(false)))
+        .active(|s| s.bg(crate::ui::paint::MUTED).scale(motion::press_scale(false)))
         .focusable(true)
         .focus_visible(|s| focus_ring(s).opacity(1.0))
         .role(AccessibilityRole::Button)
@@ -132,9 +132,9 @@ fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -
     };
     let mark = |stands: TileMark| match stands {
         TileMark::Running(kind) => running_glyph(kind),
-        TileMark::Waiting => view().size(px(7.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)).into_element(),
-        TileMark::Done => view().text_color(|| tokens::ink(Ink::Success)).child(icon(Icon::Check, 14.0)).into_element(),
-        TileMark::Stopped => view().size(px(7.0)).rounded(px(1.5)).bg(|| theme().muted_foreground).into_element(),
+        TileMark::Waiting => view().size(px(7.0)).rounded_full().bg(crate::ui::paint::ATTENTION).into_element(),
+        TileMark::Done => view().text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 14.0)).into_element(),
+        TileMark::Stopped => view().size(px(7.0)).rounded(px(1.5)).bg(crate::ui::paint::MUTED_FG).into_element(),
     };
     let shown = computed(move || match state() {
         SessionState::Running => seen.with(|seen| {
@@ -151,9 +151,9 @@ fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -
     });
     let said = rising(computed(words), move |words| {
         label(words, Type::Step).font_weight(STRONG).number_of_lines(1_u32).style_with(move |s| match state() {
-            SessionState::Waiting => s.text_color(|| tokens::ink(Ink::AttentionText)),
-            SessionState::Running => s.text_color(|| theme().foreground),
-            SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
+            SessionState::Waiting => s.text_color(crate::ui::paint::ATTENTION_TEXT),
+            SessionState::Running => s.text_color(crate::ui::paint::FOREGROUND),
+            SessionState::Done | SessionState::Stopped => s.text_color(crate::ui::paint::MUTED_FG),
         })
     });
     let said = view().flex_1().min_w(px(0.0)).child(said);
@@ -175,9 +175,9 @@ fn said(seen: Memo<Glanced>) -> impl IntoElement {
                 label(words, Type::Meta)
                     .line_height(px(SAID_LINE))
                     .number_of_lines(3_u32)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             };
-            view().border_l(px(2.0)).border_color(|| theme().border).pl_2().child(rising(words, shown))
+            view().border_l(px(2.0)).border_color(crate::ui::paint::BORDER).pl_2().child(rising(words, shown))
         },
     )
 }
@@ -206,12 +206,13 @@ fn along(seen: Memo<Glanced>) -> View {
             let filled = view()
                 .h_full()
                 .rounded_full()
-                .bg(|| tokens::ink(Ink::Live))
+                .bg(crate::ui::paint::LIVE)
                 .transition_all()
                 .duration(motion::BASE)
                 .ease_out()
                 .style_with(move |s| s.w(relative(fraction())));
-            let track = view().flex_1().h(px(4.0)).rounded_full().overflow_hidden().bg(|| theme().muted).child(filled);
+            let track =
+                view().flex_1().h(px(4.0)).rounded_full().overflow_hidden().bg(crate::ui::paint::MUTED).child(filled);
             let counted = move || {
                 let (done, all) = todos().unwrap_or_default();
                 SharedString::from(format!("{done} of {all}"))
@@ -222,7 +223,7 @@ fn along(seen: Memo<Glanced>) -> View {
                 .items_center()
                 .gap_2()
                 .child(track)
-                .child(label(counted, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground))
+                .child(label(counted, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
         },
     );
     let counted = when(
@@ -232,16 +233,16 @@ fn along(seen: Memo<Glanced>) -> View {
                 let steps = steps();
                 SharedString::from(if steps == 1 { "1 step".to_owned() } else { format!("{steps} steps") })
             };
-            label(words, Type::Micro).flex_1().text_color(|| theme().muted_foreground)
+            label(words, Type::Micro).flex_1().text_color(crate::ui::paint::MUTED_FG)
         },
     );
     let chip = when(
         move || pull().is_some(),
         move || {
-            view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
+            view().px_1p5().py_0p5().rounded_full().bg(crate::ui::paint::MUTED).child(
                 label(move || pull().unwrap_or_default(), Type::Micro)
                     .font_weight(STRONG)
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
         },
     );

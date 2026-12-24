@@ -15,7 +15,7 @@ use crate::ui::{
     motion,
     settings::rows::{pill, row_button, toggle},
     text::{STRONG, Type, label, mono},
-    tokens::{self, Corner, Ink},
+    tokens::{self},
     widgets::quota::{glance_text_for, quota_glance_for},
 };
 
@@ -92,7 +92,7 @@ fn named(agent: impl Fn() -> AgentRow + Copy + 'static, size: Type) -> View {
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .max_w(relative(1.0))
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
         .child(when(move || agent().usual, || pill(Tr("common.default"), false)))
@@ -125,7 +125,7 @@ pub fn agent_list<B: IntoElement + 'static>(
             .child(named(row, Type::Body))
             .child(when(
                 move || !row().says.is_empty(),
-                move || label(move || row().says, Type::Step).text_pretty().text_color(|| theme().muted_foreground),
+                move || label(move || row().says, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG),
             ))
             .child(when(move || tokens::compact() && row().quota.is_some(), move || view().pt_0p5().child(glance())));
         let inline_quota =
@@ -162,7 +162,7 @@ pub fn agent_list<B: IntoElement + 'static>(
             )
             .child(words)
             .child(inline_quota)
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)));
+            .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(chevron, 14.0)));
         let act = when(
             move || !row().act.is_empty(),
             move || {
@@ -189,7 +189,7 @@ pub fn agent_list<B: IntoElement + 'static>(
             .child(head)
             .child(act);
         view()
-            .style_when(move || at.get() > 0, |s| s.border_t(px(1.0)).border_color(|| theme().border))
+            .style_when(move || at.get() > 0, |s| s.border_t(px(1.0)).border_color(crate::ui::paint::BORDER))
             .style_when(move || opened.get(), |s| s.bg(|| theme().muted.opacity(0.35)))
             .child(row_head)
             .child(shown)
@@ -199,10 +199,10 @@ pub fn agent_list<B: IntoElement + 'static>(
 
 fn card() -> View {
     view()
-        .rounded(|| tokens::corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .overflow_hidden()
 }
 
@@ -264,15 +264,15 @@ pub fn agent_split<B: IntoElement + 'static>(
         nsh_base::button()
             .flex_row()
             .items_center()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted.opacity(0.55)))
-            .active(|s| s.bg(|| theme().border))
+            .active(|s| s.bg(crate::ui::paint::BORDER))
             .focus_visible(focus_ring)
             .selected(move || is_chosen.get())
-            .style_when(move || is_chosen.get(), |s| s.bg(|| tokens::ink(Ink::Selection)))
+            .style_when(move || is_chosen.get(), |s| s.bg(crate::ui::paint::SELECTION))
             .accessibility_label(spoken)
             .on_press(move || picked.set(key.get()))
             .nav_focus_in_trap(2, 50, false, move || {
@@ -296,7 +296,7 @@ pub fn agent_split<B: IntoElement + 'static>(
                 label(move || agent.get().name, Type::Step)
                     .font_weight(FontWeight::MEDIUM)
                     .number_of_lines(1)
-                    .style_when(off(agent), |s| s.text_color(|| theme().muted_foreground)),
+                    .style_when(off(agent), |s| s.text_color(crate::ui::paint::MUTED_FG)),
             )
             .child(when(move || agent.with(|agent| agent.usual), || pill(Tr("common.default"), false)))
             .child(when(off(agent), || pill(Tr("common.off"), true)))
@@ -324,7 +324,7 @@ pub fn agent_split<B: IntoElement + 'static>(
                         .flex_1()
                         .min_w(px(0.0))
                         .number_of_lines(1)
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                 },
             ));
         pickable(agent)
@@ -342,7 +342,7 @@ pub fn agent_split<B: IntoElement + 'static>(
                         label(move || agent.get().name, Type::Step)
                             .font_weight(FontWeight::MEDIUM)
                             .number_of_lines(1)
-                            .style_when(off(agent), |s| s.text_color(|| theme().muted_foreground)),
+                            .style_when(off(agent), |s| s.text_color(crate::ui::paint::MUTED_FG)),
                     )
                     .child(marks),
             )
@@ -352,16 +352,16 @@ pub fn agent_split<B: IntoElement + 'static>(
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_MD)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(|| theme().foreground))
+            .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(crate::ui::paint::FOREGROUND))
             .focus_visible(focus_ring)
             .style_when(
                 move || adding.get(),
-                |s| s.bg(|| tokens::ink(Ink::Selection)).text_color(|| theme().foreground),
+                |s| s.bg(crate::ui::paint::SELECTION).text_color(crate::ui::paint::FOREGROUND),
             )
             .selected(move || adding.get())
             .accessibility_label(tr("app.widgets_agents.add_another_agent"))
@@ -379,7 +379,7 @@ pub fn agent_split<B: IntoElement + 'static>(
             .items_center()
             .flex_shrink_0()
             .border_b(px(1.0))
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .bg(|| theme().muted.opacity(0.28))
             .child(scroll().horizontal().flex_1().min_w(px(0.0)).child(
                 view().flex_row().items_center().gap_1p5().pl_2p5().pr_2().py_2().child(each(
@@ -394,7 +394,7 @@ pub fn agent_split<B: IntoElement + 'static>(
                     .items_center()
                     .justify_center()
                     .border_l(px(1.0))
-                    .border_color(|| theme().border)
+                    .border_color(crate::ui::paint::BORDER)
                     .px_2()
                     .py_2()
                     .child(add_button().size(px(tokens::control()))),
@@ -414,7 +414,7 @@ pub fn agent_split<B: IntoElement + 'static>(
             .child(
                 label(Tr("app.widgets_agents.agents"), Type::Micro)
                     .font_weight(STRONG)
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
             .child(add_button().size(px(side)).hit_slop(EdgeInsets {
                 top: px(slop),
@@ -428,7 +428,7 @@ pub fn agent_split<B: IntoElement + 'static>(
             .overflow_hidden()
             .bg(|| theme().muted.opacity(0.28))
             .border_r(px(1.0))
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .p_2()
             .gap_1()
             .child(rail_head)
@@ -491,12 +491,12 @@ pub fn agent_split<B: IntoElement + 'static>(
             .px_4()
             .py_3p5()
             .border_b(px(1.0))
-            .border_color(|| theme().border)
+            .border_color(crate::ui::paint::BORDER)
             .child(glyph())
             .child(view().flex_1().min_w(px(0.0)).overflow_hidden().gap_0p5().child(named(row, Type::Body)).child(
                 when(
                     move || !row().says.is_empty(),
-                    move || label(move || row().says, Type::Step).text_pretty().text_color(|| theme().muted_foreground),
+                    move || label(move || row().says, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG),
                 ),
             ))
             .child(view().flex_row().flex_shrink_0().items_center().gap_2().child(act()).child(switch()))

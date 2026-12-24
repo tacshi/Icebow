@@ -7,7 +7,10 @@ description = "Native HID TV remote & BLE ATVV voice microphone driver for Icebo
 
 [dependencies]
 log = "0.4"
-tokio = { version = "1", default-features = false, features = ["sync"] }
+tokio = { workspace = true }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tokio = { workspace = true, features = ["process", "signal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"

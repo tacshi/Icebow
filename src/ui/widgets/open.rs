@@ -11,7 +11,7 @@ use crate::{
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -39,7 +39,7 @@ pub fn open_in(
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .focus_visible(focus_ring)
     };
     let parent_zone = current_focus_scope().map_or(NavZone::Stage, |s| s.zone);
@@ -81,11 +81,11 @@ pub fn open_in(
                 .gap_2()
                 .px_2()
                 .h(px(tokens::control()))
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(|s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .on_press(move || {
                     listed.set(false);
@@ -101,7 +101,7 @@ pub fn open_in(
                     view()
                         .size(px(16.0))
                         .flex_shrink_0()
-                        .text_color(|| tokens::ink(Ink::Live))
+                        .text_color(crate::ui::paint::LIVE)
                         .style_when(move || !is_first(), |s| s.opacity(0.0))
                         .child(icon(Icon::Check, 16.0)),
                 )
@@ -119,17 +119,17 @@ pub fn open_in(
                     .w(px(200.0))
                     .p_1p5()
                     .gap_0p5()
-                    .rounded(|| tokens::corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .child(
                         label(Tr("app.widgets_open.open_in"), Type::Meta)
                             .px_2()
                             .py_1p5()
                             .font_weight(STRONG)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(each(places, |place: &Place| place.0.clone(), place))
             },
@@ -186,9 +186,9 @@ pub fn open_in(
         .items_center()
         .h(px(bar_h))
         .overflow_hidden()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(|| theme().muted.opacity(0.6))
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .child(main)
         .child(rest)
 }

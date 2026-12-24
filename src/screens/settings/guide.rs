@@ -13,7 +13,7 @@ use nsh_core::{
 use crate::{
     host::Host,
     i18n::{Tr, said, tr_args},
-    ui::{Corner, Icon, Ink, Size, Type, Variant, button, corner, icon, ink, label, note, pressable},
+    ui::{Icon, Size, Type, Variant, button, icon, label, note, pressable},
 };
 
 const WIDE: f32 = 320.0;
@@ -88,10 +88,10 @@ fn page(host: Host, guiding: Guiding, one: Permission) -> impl IntoElement {
         .map(|(number, step)| row(guiding.at, number, step, done).into_element())
         .collect::<Vec<_>>();
     let warning = (!done).then(|| {
-        view().border_l(px(3.0)).border_color(|| ink(Ink::Attention)).pl_2p5().child(note(said(&one.warning)))
+        view().border_l(px(3.0)).border_color(crate::ui::paint::ATTENTION).pl_2p5().child(note(said(&one.warning)))
     });
     let body = view().gap_3().p_3().child(head).child(view().gap_1().children(steps)).child(warning);
-    let foot = view().flex_shrink_0().p_3().border_t(px(1.0)).border_color(|| theme().border).child(if done {
+    let foot = view().flex_shrink_0().p_3().border_t(px(1.0)).border_color(crate::ui::paint::BORDER).child(if done {
         after(host, guiding, one.id).into_element()
     } else {
         waiting(host, one.id).into_element()
@@ -99,7 +99,7 @@ fn page(host: Host, guiding: Guiding, one: Permission) -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .child(scroll().flex_1().min_h(px(0.0)).child(body))
         .child(foot)
 }
@@ -117,7 +117,7 @@ fn row(at: Signal<usize>, number: usize, step: PermissionStep, done: bool) -> im
         .bg(move || if here() { theme().primary } else { theme().muted })
         .child(dynamic(move || {
             if passed() {
-                return icon(Icon::Check, 12.0).text_color(|| ink(Ink::Live)).into_element();
+                return icon(Icon::Check, 12.0).text_color(crate::ui::paint::LIVE).into_element();
             }
             untracked(|| {
                 label((number + 1).to_string(), Type::Meta)
@@ -127,14 +127,14 @@ fn row(at: Signal<usize>, number: usize, step: PermissionStep, done: bool) -> im
             })
         }));
     let tip = (!step.tip.is_empty())
-        .then(|| marked(&said(&step.tip), Type::Meta).text_color(|| theme().muted_foreground).into_element());
+        .then(|| marked(&said(&step.tip), Type::Meta).text_color(crate::ui::paint::MUTED_FG).into_element());
     let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(marked(&said(&step.says), Type::Step)).child(tip);
     pressable()
         .flex_row()
         .items_start()
         .gap_2p5()
         .p_2()
-        .rounded(|| corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(move || if here() { theme().primary.opacity(0.12) } else { theme().background })
         .on_press(move || at.set(number))
         .child(mark)
@@ -150,7 +150,7 @@ fn marked(words: &str, step: Type) -> Text {
 }
 
 fn muted(words: impl IntoReactive<SharedString>) -> Text {
-    label(words, Type::Meta).text_color(|| theme().muted_foreground)
+    label(words, Type::Meta).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn waiting(host: Host, permission: String) -> impl IntoElement {
@@ -181,7 +181,7 @@ fn after(host: Host, guiding: Guiding, permission: String) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_1()
-        .text_color(|| ink(Ink::Live))
+        .text_color(crate::ui::paint::LIVE)
         .child(icon(Icon::Check, 14.0))
         .child(label(Tr("settings.guide.all_set"), Type::Step).font_weight(FontWeight::MEDIUM));
     view().flex_row().flex_wrap().items_center().justify_between().gap_2().child(set).child(go)

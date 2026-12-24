@@ -90,8 +90,13 @@ impl Person for Client {
 }
 
 pub fn home(name: &str) -> PathBuf {
-    let home = std::env::temp_dir().join(format!("mf-{name}-{}", std::process::id()));
+    static NEXT_HOME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = NEXT_HOME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let home = std::env::temp_dir().join(format!("mf-{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    icebowd::set_host_overrides(&home, overrides);
     home
 }
 

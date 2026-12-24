@@ -19,7 +19,7 @@ use super::{
     motion,
     status::{self, Tone},
     text::{STRONG, Type, heading, label},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Ink},
 };
 use crate::keybindings::NavZone;
 
@@ -365,7 +365,7 @@ pub fn server_group<A, M>(
                 .number_of_lines(1_u32)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .text_color(|| theme().muted_foreground),
+                .text_color(crate::ui::paint::MUTED_FG),
         )
         .child(when(
             move || count() > 0,
@@ -373,7 +373,7 @@ pub fn server_group<A, M>(
                 label(move || SharedString::from(count().to_string()), step)
                     .tabular_nums()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         ));
     let head = view()
@@ -386,7 +386,7 @@ pub fn server_group<A, M>(
         .child(head_left)
         .child(action);
     let none = empty.map(|words| {
-        when(move || count() == 0, move || label(words, step).px_2p5().pb_1p5().text_color(|| theme().muted_foreground))
+        when(move || count() == 0, move || label(words, step).px_2p5().pb_1p5().text_color(crate::ui::paint::MUTED_FG))
     });
     view().gap_0p5().child(head).child(content).child(none)
 }
@@ -492,7 +492,7 @@ fn build_sidebar_tabs(
         .pointer_events(PointerEvents::None)
         .style_with(move |s| s.w(px((inner_w.get() / 2.0).max(0.0))))
         .when(in_nav_bar, |v| v.rounded_full())
-        .when(!in_nav_bar, |v| v.rounded(|| tokens::corner(Corner::Small)))
+        .when(!in_nav_bar, |v| v.rounded(crate::ui::paint::CORNER_SM))
         .bg(|| tokens::ink(Ink::SegmentActive))
         .shadow_sm()
         .bind_translate_x(&slide_x);
@@ -516,15 +516,15 @@ fn build_sidebar_tabs(
         .gap_1p5()
         .px_2()
         .when(in_nav_bar, |t| t.rounded_full())
-        .when(!in_nav_bar, |t| t.rounded(|| tokens::corner(Corner::Small)))
+        .when(!in_nav_bar, |t| t.rounded(crate::ui::paint::CORNER_SM))
         .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.text_color(|| theme().foreground))
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
         .focus_visible(focus_ring)
-        .style_when(move || !selected.get(), |s| s.text_color(|| theme().foreground))
+        .style_when(move || !selected.get(), |s| s.text_color(crate::ui::paint::FOREGROUND))
         .child(
             label(crate::i18n::Tr("sessions.title"), text_step)
                 .number_of_lines(1_u32)
@@ -544,12 +544,12 @@ fn build_sidebar_tabs(
                 .px_1p5()
                 .py_0p5()
                 .rounded_full()
-                .bg(|| tokens::ink(Ink::AttentionWash))
+                .bg(crate::ui::paint::ATTENTION_WASH)
                 .child(
                     label(text_val, Type::Micro)
                         .tabular_nums()
                         .font_weight(STRONG)
-                        .text_color(|| tokens::ink(Ink::AttentionText)),
+                        .text_color(crate::ui::paint::ATTENTION_TEXT),
                 )
                 .into_element(),
             Tone::Live => view()
@@ -559,16 +559,13 @@ fn build_sidebar_tabs(
                 .rounded_full()
                 .bg(|| tokens::ink(Ink::LiveWash))
                 .child(
-                    label(text_val, Type::Micro)
-                        .tabular_nums()
-                        .font_weight(STRONG)
-                        .text_color(|| tokens::ink(Ink::Live)),
+                    label(text_val, Type::Micro).tabular_nums().font_weight(STRONG).text_color(crate::ui::paint::LIVE),
                 )
                 .into_element(),
             Tone::Neutral => label(text_val, Type::Micro)
                 .test_id("sidebar-tab-rex-badge")
                 .tabular_nums()
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .into_element(),
         }))
     });
@@ -603,15 +600,15 @@ fn build_sidebar_tabs(
         .gap_1p5()
         .px_2()
         .when(in_nav_bar, |t| t.rounded_full())
-        .when(!in_nav_bar, |t| t.rounded(|| tokens::corner(Corner::Small)))
+        .when(!in_nav_bar, |t| t.rounded(crate::ui::paint::CORNER_SM))
         .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.text_color(|| theme().foreground))
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
         .focus_visible(focus_ring)
-        .style_when(move || selected.get(), |s| s.text_color(|| theme().foreground))
+        .style_when(move || selected.get(), |s| s.text_color(crate::ui::paint::FOREGROUND))
         .child(
             label("Rex", text_step)
                 .number_of_lines(1_u32)
@@ -643,7 +640,7 @@ fn build_sidebar_tabs(
     if in_nav_bar {
         track.w(px(NAV_BAR_TABS_WIDTH)).rounded_full()
     } else {
-        track.self_stretch().rounded(|| tokens::corner(Corner::Medium))
+        track.self_stretch().rounded(crate::ui::paint::CORNER_MD)
     }
 }
 
@@ -665,7 +662,7 @@ fn group_with_action<A, M>(
                 move || {
                     label(move || SharedString::from(count().to_string()), step)
                         .tabular_nums()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                 },
             ),
         );
@@ -685,7 +682,7 @@ fn group_with_action<A, M>(
                 label(move || crate::i18n::tr_or_literal(words), Type::Step)
                     .px_3p5()
                     .pb_1p5()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         )
     });
@@ -718,12 +715,12 @@ fn fold_with_action<A, M>(
         .px_2p5()
         .py_1()
         .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
         .hover(|s| {
             s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
         })
-        .active(|s| s.bg(|| theme().border))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             let label_text = crate::i18n::tr_or_literal(name);
@@ -808,12 +805,12 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
     let is_loading = computed(move || title.with(|title| title.loading));
     let prefix =
         text(move || project.get().unwrap_or_default()).style_with(move |s| match (is_rex.get(), project.get()) {
-            (true, Some(_)) => s.font_weight(FontWeight::MEDIUM).text_color(|| theme().muted_foreground),
+            (true, Some(_)) => s.font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::MUTED_FG),
             (false, Some(project)) => s.text_color(paint(&project)),
             (_, None) => s,
         });
     let slash =
-        text(move || if project.with(Option::is_some) { " / " } else { "" }).text_color(|| theme().muted_foreground);
+        text(move || if project.with(Option::is_some) { " / " } else { "" }).text_color(crate::ui::paint::MUTED_FG);
     let rest = text(move || title.with(|title| title.text.clone()));
     let words = label("", step)
         .number_of_lines(1)
@@ -823,9 +820,9 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
             let loading = is_loading.get();
             let s = s.font_weight(if loading { FontWeight::MEDIUM } else { STRONG });
             if quiet() || loading {
-                s.text_color(|| theme().muted_foreground)
+                s.text_color(crate::ui::paint::MUTED_FG)
             } else {
-                s.text_color(|| theme().foreground)
+                s.text_color(crate::ui::paint::FOREGROUND)
             }
         })
         .child(prefix)
@@ -844,7 +841,7 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon(Icon::Rex, (side - 4.0).max(13.0)))
                     .into_element()
             }));
@@ -909,7 +906,7 @@ pub fn bar<L, E, T>(
     title_bar()
         .h(px(BAR))
         .border_b(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(bar_row(lead, title, quiet, extra, trail))
         .into_element()
 }
@@ -1202,7 +1199,7 @@ fn wrap_top_bar<B: IntoChild<T>, T, C>(
             view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
         }
         Top::Split { pane, .. } => {
-            let bar = title_bar().h(px(BAR)).border_b(px(1.0)).border_color(|| theme().border).child(pane);
+            let bar = title_bar().h(px(BAR)).border_b(px(1.0)).border_color(crate::ui::paint::BORDER).child(pane);
             let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
             let stacked_body = view().flex_1().min_h(px(0.0)).child(sub_wrap).child(body);
             let body = view().flex_1().min_h(px(0.0)).relative().child(stacked_body).child(cover);
@@ -1332,7 +1329,7 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
         .w(px(INBOX))
         .bg(|| tokens::ink(Ink::Sidebar))
         .border_r(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .style_when(move || !side_shown.get(), |s| s.pointer_events(PointerEvents::None))
         .child(side_top)
         .child(inbox_wrap);
@@ -1363,7 +1360,7 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
         .pr(move || Length::from(area.get().right))
         .window_drag(true)
         .border_b(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .style_when(squeezed_bar, |s| s.hidden())
         .child(pane_row);
 
@@ -1483,7 +1480,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
                     .w(px(INBOX))
                     .flex_shrink_0()
                     .border_r(px(1.0))
-                    .border_color(|| theme().border)
+                    .border_color(crate::ui::paint::BORDER)
                     .style_when(move || !side() || stage_full(), |s| s.hidden())
                     .child(inbox);
                 let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
@@ -1512,7 +1509,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     };
     let shown = || keyboard_height().0 > 0.0;
     let accessory = use_context::<KeyboardAccessory>().map(|a| (a.render)());
-    view().flex_1().pb_keyboard().bg(|| theme().background).text_color(|| theme().foreground).child(
+    view().flex_1().pb_keyboard().bg(crate::ui::paint::BACKGROUND).text_color(crate::ui::paint::FOREGROUND).child(
         view()
             .flex_1()
             .min_h(px(0.0))
@@ -1707,10 +1704,10 @@ fn following_with<M>(
                 .justify_center()
                 .rounded_full()
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .shadow_lg()
-                .hover(|s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(tr("app.ui_layout.scroll_to_the_latest")))
                 .on_press(move || press())
@@ -1748,7 +1745,7 @@ fn to_the_end(flowing: bool) -> View {
                 .absolute()
                 .inset_0()
                 .bind_motion(&faint)
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon(Icon::ChevronHigh, 16.0)),
         )
         .child(view().absolute().inset_0().child(icon(Icon::ChevronLow, 16.0)))

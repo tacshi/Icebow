@@ -931,19 +931,27 @@ impl AppIcon {
 pub(crate) struct Prefs {
     chosen: Signal<Chosen>,
     folder: Stored<PathBuf>,
+    isolated: bool,
 }
 
 impl Prefs {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn start(folder: PathBuf) -> Self {
+        Self::start_with(folder, false)
+    }
+
+    pub(crate) fn start_with(folder: PathBuf, isolated: bool) -> Self {
         let chosen = Chosen::read(&folder);
         set_color_scheme(chosen.look);
-        i18n::apply_language(chosen.language);
+        i18n::apply_language(chosen.language, isolated);
         set_font_scale(chosen.text_size.scale());
         publish_system_accent(chosen.system_accent);
         publish_terminal_cursor_blink(chosen.terminal_cursor_blink);
         publish_terminal_cmd_key(chosen.terminal_cmd_key);
-        icebow_link::set_proxy(chosen.proxy());
-        Self { chosen: signal(chosen), folder: stored(folder) }
+        if !isolated {
+            icebow_link::set_proxy(chosen.proxy());
+        }
+        Self { chosen: signal(chosen), folder: stored(folder), isolated }
     }
 
     pub(crate) fn look(&self) -> Appearance {
@@ -968,7 +976,7 @@ impl Prefs {
     }
 
     pub(crate) fn set_language(&self, language: AppLanguage) {
-        i18n::apply_language(language);
+        i18n::apply_language(language, self.isolated);
         self.keep(|chosen| chosen.language = language);
     }
 
@@ -1221,7 +1229,8 @@ impl Prefs {
                 chosen.proxy_no_proxy = saved.no_proxy;
             });
         }
-        icebow_link::set_proxy(clean) || changed
+        let link_changed = !self.isolated && icebow_link::set_proxy(clean);
+        link_changed || changed
     }
 
     pub(crate) fn sidecar_panes(&self) -> HashMap<(PathBuf, String), SavedSidecarPane> {

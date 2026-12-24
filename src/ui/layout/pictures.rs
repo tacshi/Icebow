@@ -163,7 +163,7 @@ fn mobile_zoom_page(
     let content = framed.style_with(move |s| {
         if src_is_svg() {
             let (w, h) = svg_card_size(stage(), natural.get());
-            s.p_3().rounded(|| tokens::corner(Corner::Large)).bg(|| theme().card).overflow_hidden().w(px(w)).h(px(h))
+            s.p_3().rounded(crate::ui::paint::CORNER_LG).bg(crate::ui::paint::CARD).overflow_hidden().w(px(w)).h(px(h))
         } else {
             s.w_full().h_full()
         }
@@ -210,14 +210,13 @@ fn desktop_picture_page(
     room: Signal<(f32, f32)>,
     on_back: impl Fn() + Copy + 'static,
 ) -> View {
-    let framed = framed
-        .rounded(|| tokens::corner(Corner::Medium))
-        .overflow_hidden()
-        .style_when(src_is_svg, |s| s.p_3())
-        .style_with(move |s| match shown() {
-            Some((wide, high)) => s.w(px(wide)).h(px(high)).bg(|| theme().card),
-            None => s.w_full().h_full(),
-        });
+    let framed =
+        framed.rounded(crate::ui::paint::CORNER_MD).overflow_hidden().style_when(src_is_svg, |s| s.p_3()).style_with(
+            move |s| match shown() {
+                Some((wide, high)) => s.w(px(wide)).h(px(high)).bg(crate::ui::paint::CARD),
+                None => s.w_full().h_full(),
+            },
+        );
     let beside = move |pressed: &PressEvent| {
         let room = room.get_untracked();
         if !untracked(shown).is_some_and(|shown| on_picture(pressed.position, shown, room)) {
@@ -241,7 +240,7 @@ fn picture_step_button(
     edge.child(when(goes, move || {
         let order = if glyph == Icon::ChevronLeft { 10 } else { 20 };
         icon_button(glyph, name)
-            .bg(|| theme().card)
+            .bg(crate::ui::paint::CARD)
             .shadow_lg()
             .on_press(move || {
                 if let Some(to) = to(at.get_untracked()) {
@@ -476,14 +475,14 @@ fn desktop_pictures_dialog(
         .gap_2()
         .px_3()
         .py_1p5()
-        .rounded(|| tokens::corner(Corner::Medium))
-        .bg(|| theme().card)
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::CARD)
         .shadow_lg()
         .pointer_events(PointerEvents::None)
         .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         .child(when(
             move || count() > 1,
-            move || label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground),
+            move || label(of, Type::Micro).number_of_lines(1).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
         ));
     let stage = view()
         .flex_1()
@@ -671,7 +670,7 @@ pub fn pictures(
         move || {
             let chevrons = picture_chevrons(over, chrome, at, count, go);
             let copy = icon_button_of(copy_glyph, copy_label)
-                .bg(|| theme().card)
+                .bg(crate::ui::paint::CARD)
                 .shadow_lg()
                 .test_id("copy-picture")
                 .on_press(copy_current)
@@ -680,7 +679,7 @@ pub fn pictures(
                     true
                 });
             let save = icon_button_of(save_glyph, save_label)
-                .bg(|| theme().card)
+                .bg(crate::ui::paint::CARD)
                 .shadow_lg()
                 .test_id("save-picture")
                 .on_press(save_current)
@@ -692,7 +691,7 @@ pub fn pictures(
                 let quote_press = std::rc::Rc::clone(quote);
                 let quote_nav = std::rc::Rc::clone(quote);
                 icon_button(Icon::Quote, l("app.layout_pictures.quote_picture"))
-                    .bg(|| theme().card)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .test_id("quote-picture")
                     .on_press(move || quote_press())
@@ -702,7 +701,7 @@ pub fn pictures(
                     })
             });
             let close = icon_button(Icon::Close, l("common.close"))
-                .bg(|| theme().card)
+                .bg(crate::ui::paint::CARD)
                 .shadow_lg()
                 .on_press(on_back)
                 .nav_focus_in_trap(0, 40, true, move || {

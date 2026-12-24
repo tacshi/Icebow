@@ -14,7 +14,7 @@ use crate::ui::{
     motion,
     status::spoken,
     text::{STRONG, Type, label, mono},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Ink},
 };
 
 mod meta;
@@ -286,9 +286,9 @@ fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoE
                         sidebar_row_wash()
                     }
                 })
-                .text_color(|| theme().foreground)
+                .text_color(crate::ui::paint::FOREGROUND)
             })
-            .active(|s| s.bg(|| theme().border))
+            .active(|s| s.bg(crate::ui::paint::BORDER))
             .focus_visible(focus_ring)
             .test_id(&toggle_key.get())
             .accessibility_label(move || {
@@ -370,340 +370,363 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
         hide_pin: bool,
         fold: Option<SessionFold>,
     ) -> View {
-        let face = computed(self.0);
-        let settles = move || face.with(|face| face.settles);
-        let beside = move || face.with(|face| face.beside);
-        let recedes = move || face.with(|face| face.recedes) && !open() && !beside();
-        let fingers = tokens::fingers();
-        let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
-        let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
-        let badge_surface = move || {
-            if open() {
-                tokens::ink(Ink::Selection)
-            } else if is_desktop() && tokens::panes() {
-                tokens::ink(Ink::Sidebar)
-            } else {
-                theme().background
-            }
-        };
-        let promoted_summary = fold.as_ref().map(|f| Rc::clone(&f.summary));
-        let copy_key = is_desktop().then_some(key);
-        let top = top_line(face, small, head, badge_surface, hide_pin, promoted_summary, copy_key);
-        let name = label(move || face.with(|face| face.title.clone()), step)
-            .flex_1()
-            .min_w(px(0.0))
-            .font_weight(STRONG)
-            .line_height(px(line))
-            .number_of_lines(1_u32);
-        let fold_count = fold.as_ref().map(|f| Rc::clone(&f.count));
-        let has_fold_pill = move || fold_count.as_ref().is_some_and(|c| c() > 0);
-        let title_row = view()
-            .mt_1()
-            .flex_row()
-            .items_center()
-            .style_when(has_fold_pill, move |s| s.pr(px(if fingers { 50.0 } else { 44.0 })))
-            .text_color(|| theme().foreground)
-            .child(name);
-        let sub_line = row_meta(key, face, small, head);
-        let fold_toggle = fold.map(|f| fold_toggle_button(key, f, fingers));
+        session_row_listed_inner(SessionRowInner {
+            face: computed(self.0),
+            key,
+            open: stored(Rc::new(open)),
+            on_press: Box::new(on_press),
+            on_settle: stored(Rc::new(on_settle)),
+            swipes,
+            hide_pin,
+            fold,
+        })
+    }
+}
 
-        let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
-            let wash = sidebar_row_wash;
-            let row = nsh_base::button()
-                .items_stretch()
-                .px_2p5()
-                .py_2()
-                .rounded(|| tokens::corner(Corner::Medium))
-                .when(!is_desktop(), |s| s.transition_all().duration(motion::INSTANT).ease_out())
-                .group_hover(move |s| s.bg(move || wash().opacity(0.6)))
-                .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                .active(|s| s.bg(|| theme().border))
-                .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
-                .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
-                .focus_visible(|s| focus_ring(s).opacity(1.0))
-                .test_id(key)
-                .accessibility_label(move || Some(face.with(row_name)))
-                .selected(open)
-                .on_press(on_press)
-                .child(top)
-                .child(title_row)
-                .child(sub_line);
-            let settle = when(settles, move || {
-                small_icon_button(Icon::Settle, || tr("app.session_row.settle"))
-                    .absolute()
-                    .top(px(head / 2.0 - 4.0))
-                    .right(px(4.0))
-                    .opacity(0.0)
-                    .pointer_events(PointerEvents::None)
-                    .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
-                    .focus_visible(|s| s.opacity(1.0))
-                    .on_press(on_settle)
-            });
-            return view()
-                .relative()
-                .group()
-                .shared_bounds(session_row_hero_key(key))
-                .child(row)
-                .child(settle)
-                .child(fold_toggle);
-        };
+struct SessionRowInner<'a> {
+    face: Memo<Face>,
+    key: &'a str,
+    open: Stored<Rc<dyn Fn() -> bool>>,
+    on_press: Box<dyn Fn()>,
+    on_settle: Stored<Rc<dyn Fn()>>,
+    swipes: Option<RowSwipes>,
+    hide_pin: bool,
+    fold: Option<SessionFold>,
+}
 
-        let row_id = stored(key.to_owned());
-        let open_row = swipes.open_row;
-        let is_swiped = move || row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
-        let dragging = signal(false);
-        let drag_x = animated_value(0.0);
+fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
+    let SessionRowInner { face, key, open, on_press, on_settle, swipes, hide_pin, fold } = row;
+    let open = move || open.get()();
+    let on_settle = move || on_settle.get()();
+    let settles = move || face.with(|face| face.settles);
+    let beside = move || face.with(|face| face.beside);
+    let recedes = move || face.with(|face| face.recedes) && !open() && !beside();
+    let fingers = tokens::fingers();
+    let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
+    let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
+    let badge_surface = move || {
+        if open() {
+            tokens::ink(Ink::Selection)
+        } else if is_desktop() && tokens::panes() {
+            tokens::ink(Ink::Sidebar)
+        } else {
+            theme().background
+        }
+    };
+    let promoted_summary = fold.as_ref().map(|f| Rc::clone(&f.summary));
+    let copy_key = is_desktop().then_some(key);
+    let top = top_line(face, small, head, badge_surface, hide_pin, promoted_summary, copy_key);
+    let name = label(move || face.with(|face| face.title.clone()), step)
+        .flex_1()
+        .min_w(px(0.0))
+        .font_weight(STRONG)
+        .line_height(px(line))
+        .number_of_lines(1_u32);
+    let fold_count = fold.as_ref().map(|f| Rc::clone(&f.count));
+    let has_fold_pill = move || fold_count.as_ref().is_some_and(|c| c() > 0);
+    let title_row = view()
+        .mt_1()
+        .flex_row()
+        .items_center()
+        .style_when(has_fold_pill, move |s| s.pr(px(if fingers { 50.0 } else { 44.0 })))
+        .text_color(crate::ui::paint::FOREGROUND)
+        .child(name);
+    let sub_line = row_meta(key, face, small, head);
+    let fold_toggle = fold.map(|f| fold_toggle_button(key, f, fingers));
 
-        effect(move || {
-            let mine = row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
-            if !mine && !dragging.get_untracked() {
-                if reduce_motion() {
-                    drag_x.set(0.0);
-                } else {
-                    let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
-                }
-            }
-        });
-
-        let leading_fn = swipes.leading;
-        let trailing_fn = swipes.trailing;
-        let leading_for_end = leading_fn.clone();
-        let trailing_for_end = trailing_fn.clone();
-        let leading_for_cond = leading_fn.clone();
-        let leading_for_ui = leading_fn.clone();
-        let trailing_for_ui = trailing_fn.clone();
-        let leading_enabled = leading_fn.clone();
-        let trailing_enabled = trailing_fn.clone();
-
-        let can_swipe = move || leading_enabled().is_some() || !trailing_enabled().is_empty();
-
-        let clamped_x = drag_x
-            .node()
-            .interpolate(&[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX], &[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX]);
-
-        let leading_tray = when(
-            move || dragging.get() && leading_for_cond().is_some(),
-            move || {
-                let Some(act) = leading_for_ui() else { return view().into_element() };
-                let tone = act.tone;
-                let glyph = act.glyph;
-                let text_label = act.label;
-                view()
-                    .absolute()
-                    .inset_0()
-                    .flex_row()
-                    .items_center()
-                    .justify_start()
-                    .pointer_events(PointerEvents::None)
-                    .child(
-                        view()
-                            .h_full()
-                            .w(px(LEADING_MAX))
-                            .items_center()
-                            .justify_center()
-                            .gap_0p5()
-                            .rounded(|| tokens::corner(Corner::Medium))
-                            .bg(move || tone.bg())
-                            .text_color(move || tone.fg())
-                            .child(icon(glyph, 16.0))
-                            .child(
-                                label(move || crate::i18n::tr_or_literal(text_label), Type::Micro).font_weight(STRONG),
-                            ),
-                    )
-                    .into_element()
-            },
-        );
-
-        let trailing_for_open = trailing_for_ui.clone();
-        let make_trailing_tray = move |acts: Vec<SwipeAct>, interactive: bool| {
-            if acts.is_empty() {
-                return view().into_element();
-            }
-            let buttons: Vec<AnyElement> = acts
-                .into_iter()
-                .map(|act| {
-                    let act_id = format!("{}-swipe-{}", row_id.get(), act.key);
-                    let press = act.on_press;
-                    let tone = act.tone;
-                    let glyph = act.glyph;
-                    let text_label = act.label;
-                    nsh_base::button()
-                        .h_full()
-                        .w(px(SWIPE_ACT_W))
-                        .items_center()
-                        .justify_center()
-                        .gap_0p5()
-                        .bg(move || tone.bg())
-                        .text_color(move || tone.fg())
-                        .focus_visible(focus_ring)
-                        .test_id(&act_id)
-                        .accessibility_label(move || Some(crate::i18n::tr_or_literal(text_label)))
-                        .on_press(move || {
-                            open_row.set(None);
-                            drag_x.set(0.0);
-                            press();
-                        })
-                        .child(icon(glyph, 16.0))
-                        .child(label(move || crate::i18n::tr_or_literal(text_label), Type::Micro).font_weight(STRONG))
-                        .into_element()
-                })
-                .collect();
-            view()
-                .absolute()
-                .inset_0()
-                .flex_row()
-                .items_stretch()
-                .justify_end()
-                .pointer_events(if interactive { PointerEvents::BoxNone } else { PointerEvents::None })
-                .child(
-                    view()
-                        .flex_row()
-                        .items_stretch()
-                        .overflow_hidden()
-                        .rounded(|| tokens::corner(Corner::Medium))
-                        .children(buttons),
-                )
-                .into_element()
-        };
-        let trailing_tray_behind = when(move || dragging.get(), move || make_trailing_tray(trailing_for_ui(), false));
-        let trailing_tray_open =
-            when(move || is_swiped() && !dragging.get(), move || make_trailing_tray(trailing_for_open(), true));
-
-        let on_row_press = move || {
-            if is_swiped() {
-                open_row.set(None);
-                if reduce_motion() {
-                    drag_x.set(0.0);
-                } else {
-                    let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
-                }
-                return;
-            }
-            if open_row.with_untracked(Option::is_some) {
-                open_row.set(None);
-            }
-            on_press();
-        };
-
+    let Some(swipes) = swipes.filter(|_| !is_desktop()) else {
+        let wash = sidebar_row_wash;
         let row = nsh_base::button()
             .items_stretch()
             .px_2p5()
             .py_2()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .bg(|| theme().background)
-            .transition_colors()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
-            .active(|s| s.bg(|| theme().border))
-            .style_when(move || beside() && !open(), |s| s.bg(|| theme().muted.opacity(0.45)))
-            .style_when(recedes, |s| s.opacity(RECEDED))
+            .rounded(crate::ui::paint::CORNER_MD)
+            .when(!is_desktop(), |s| s.transition_all().duration(motion::INSTANT).ease_out())
+            .group_hover(move |s| s.bg(move || wash().opacity(0.6)))
+            .style_when(open, |s| s.bg(crate::ui::paint::SELECTION))
+            .active(|s| s.bg(crate::ui::paint::BORDER))
+            .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
+            .style_when(recedes, |s| s.opacity(RECEDED).group_hover(|s| s.opacity(1.0)))
             .focus_visible(|s| focus_ring(s).opacity(1.0))
             .test_id(key)
             .accessibility_label(move || Some(face.with(row_name)))
             .selected(open)
-            .on_press(on_row_press)
+            .on_press(on_press)
             .child(top)
             .child(title_row)
             .child(sub_line);
+        let settle = when(settles, move || {
+            small_icon_button(Icon::Settle, || tr("app.session_row.settle"))
+                .absolute()
+                .top(px(head / 2.0 - 4.0))
+                .right(px(4.0))
+                .opacity(0.0)
+                .pointer_events(PointerEvents::None)
+                .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+                .focus_visible(|s| s.opacity(1.0))
+                .on_press(on_settle)
+        });
+        return view()
+            .relative()
+            .group()
+            .shared_bounds(session_row_hero_key(key))
+            .child(row)
+            .child(settle)
+            .child(fold_toggle);
+    };
 
-        let foreground = view()
-            .bind_translate_x(&clamped_x)
-            .pan_values(Some(&drag_x), None)
-            .pan_activation(PanActivation::default().active_offset_x(px(12.0)).fail_offset_y(px(8.0)))
-            .pan_enabled(can_swipe)
-            .on_pan_start(move |_: &PanEvent| {
-                dragging.set(true);
-                let mine = row_id.get();
-                if open_row.with_untracked(|cur| cur.as_deref().is_some_and(|k| k != mine)) {
-                    open_row.set(None);
-                }
-            })
-            .on_pan_end(move |event: &PanEvent| {
-                dragging.set(false);
-                let pos = event.value_x.unwrap_or(event.translation.x.0);
-                let delta = event.translation.x.0;
-                let leading = untracked(|| leading_for_end());
-                let trailing_count = untracked(|| trailing_for_end().len());
-                let trailing_w = (trailing_count as f32) * SWIPE_ACT_W;
-                let was_open = row_id.with(|k| open_row.with_untracked(|cur| cur.as_deref() == Some(k.as_str())));
+    let row_id = stored(key.to_owned());
+    let open_row = swipes.open_row;
+    let is_swiped = move || row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
+    let dragging = signal(false);
+    let drag_x = animated_value(0.0);
 
-                // Leading full-swipe commit (only when dragging rightward from closed).
-                if !was_open
-                    && pos > 0.0
-                    && let Some(act) = leading
-                    && motion::swipe_committed(
-                        event.cancelled,
-                        pos,
-                        event.velocity_x,
-                        220.0,
-                        motion::SwipeRule::HORIZONTAL_ROW,
-                    )
-                {
-                    if reduce_motion() {
+    effect(move || {
+        let mine = row_id.with(|k| open_row.with(|cur| cur.as_deref() == Some(k.as_str())));
+        if !mine && !dragging.get_untracked() {
+            if reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
+            }
+        }
+    });
+
+    let leading_fn = swipes.leading;
+    let trailing_fn = swipes.trailing;
+    let leading_for_end = leading_fn.clone();
+    let trailing_for_end = trailing_fn.clone();
+    let leading_for_cond = leading_fn.clone();
+    let leading_for_ui = leading_fn.clone();
+    let trailing_for_ui = trailing_fn.clone();
+    let leading_enabled = leading_fn.clone();
+    let trailing_enabled = trailing_fn.clone();
+
+    let can_swipe = move || leading_enabled().is_some() || !trailing_enabled().is_empty();
+
+    let clamped_x =
+        drag_x.node().interpolate(&[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX], &[-3.0 * SWIPE_ACT_W - 20.0, LEADING_MAX]);
+
+    let leading_tray = when(
+        move || dragging.get() && leading_for_cond().is_some(),
+        move || {
+            let Some(act) = leading_for_ui() else { return view().into_element() };
+            let tone = act.tone;
+            let glyph = act.glyph;
+            let text_label = act.label;
+            view()
+                .absolute()
+                .inset_0()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .pointer_events(PointerEvents::None)
+                .child(
+                    view()
+                        .h_full()
+                        .w(px(LEADING_MAX))
+                        .items_center()
+                        .justify_center()
+                        .gap_0p5()
+                        .rounded(crate::ui::paint::CORNER_MD)
+                        .bg(move || tone.bg())
+                        .text_color(move || tone.fg())
+                        .child(icon(glyph, 16.0))
+                        .child(label(move || crate::i18n::tr_or_literal(text_label), Type::Micro).font_weight(STRONG)),
+                )
+                .into_element()
+        },
+    );
+
+    let trailing_for_open = trailing_for_ui.clone();
+    let make_trailing_tray = move |acts: Vec<SwipeAct>, interactive: bool| {
+        if acts.is_empty() {
+            return view().into_element();
+        }
+        let buttons: Vec<AnyElement> = acts
+            .into_iter()
+            .map(|act| {
+                let act_id = format!("{}-swipe-{}", row_id.get(), act.key);
+                let press = act.on_press;
+                let tone = act.tone;
+                let glyph = act.glyph;
+                let text_label = act.label;
+                nsh_base::button()
+                    .h_full()
+                    .w(px(SWIPE_ACT_W))
+                    .items_center()
+                    .justify_center()
+                    .gap_0p5()
+                    .bg(move || tone.bg())
+                    .text_color(move || tone.fg())
+                    .focus_visible(focus_ring)
+                    .test_id(&act_id)
+                    .accessibility_label(move || Some(crate::i18n::tr_or_literal(text_label)))
+                    .on_press(move || {
+                        open_row.set(None);
                         drag_x.set(0.0);
-                    } else {
-                        let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
-                    }
-                    (act.on_press)();
-                    return;
-                }
+                        press();
+                    })
+                    .child(icon(glyph, 16.0))
+                    .child(label(move || crate::i18n::tr_or_literal(text_label), Type::Micro).font_weight(STRONG))
+                    .into_element()
+            })
+            .collect();
+        view()
+            .absolute()
+            .inset_0()
+            .flex_row()
+            .items_stretch()
+            .justify_end()
+            .pointer_events(if interactive { PointerEvents::BoxNone } else { PointerEvents::None })
+            .child(
+                view()
+                    .flex_row()
+                    .items_stretch()
+                    .overflow_hidden()
+                    .rounded(crate::ui::paint::CORNER_MD)
+                    .children(buttons),
+            )
+            .into_element()
+    };
+    let trailing_tray_behind = when(move || dragging.get(), move || make_trailing_tray(trailing_for_ui(), false));
+    let trailing_tray_open =
+        when(move || is_swiped() && !dragging.get(), move || make_trailing_tray(trailing_for_open(), true));
 
-                // Trailing reveal / close.
-                if trailing_count > 0 {
-                    let should_open = if was_open {
-                        // Stay open unless dragged or flicked rightward past half-way.
-                        let closing = delta > 0.0
-                            && motion::swipe_committed(
-                                event.cancelled,
-                                delta,
-                                event.velocity_x,
-                                trailing_w.max(120.0),
-                                motion::SwipeRule::HORIZONTAL_ROW,
-                            );
-                        !closing && pos < -trailing_w * 0.45
-                    } else {
-                        pos < 0.0
-                            && motion::swipe_committed(
-                                event.cancelled,
-                                -pos,
-                                -event.velocity_x,
-                                trailing_w.max(120.0),
-                                motion::SwipeRule::HORIZONTAL_ROW,
-                            )
-                    };
-                    if should_open {
-                        open_row.set(Some(row_id.get()));
-                        if reduce_motion() {
-                            drag_x.set(-trailing_w);
-                        } else {
-                            let _ = drag_x.spring(-trailing_w, motion::swipe_spring(event.velocity_x));
-                        }
-                        return;
-                    }
-                }
+    let on_row_press = move || {
+        if is_swiped() {
+            open_row.set(None);
+            if reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(0.0));
+            }
+            return;
+        }
+        if open_row.with_untracked(Option::is_some) {
+            open_row.set(None);
+        }
+        on_press();
+    };
 
-                if was_open {
-                    open_row.set(None);
-                }
+    let row = nsh_base::button()
+        .items_stretch()
+        .px_2p5()
+        .py_2()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(crate::ui::paint::BACKGROUND)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .style_when(open, |s| s.bg(crate::ui::paint::SELECTION))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
+        .style_when(move || beside() && !open(), |s| s.bg(|| theme().muted.opacity(0.45)))
+        .style_when(recedes, |s| s.opacity(RECEDED))
+        .focus_visible(|s| focus_ring(s).opacity(1.0))
+        .test_id(key)
+        .accessibility_label(move || Some(face.with(row_name)))
+        .selected(open)
+        .on_press(on_row_press)
+        .child(top)
+        .child(title_row)
+        .child(sub_line);
+
+    let foreground = view()
+        .bind_translate_x(&clamped_x)
+        .pan_values(Some(&drag_x), None)
+        .pan_activation(PanActivation::default().active_offset_x(px(12.0)).fail_offset_y(px(8.0)))
+        .pan_enabled(can_swipe)
+        .on_pan_start(move |_: &PanEvent| {
+            dragging.set(true);
+            let mine = row_id.get();
+            if open_row.with_untracked(|cur| cur.as_deref().is_some_and(|k| k != mine)) {
+                open_row.set(None);
+            }
+        })
+        .on_pan_end(move |event: &PanEvent| {
+            dragging.set(false);
+            let pos = event.value_x.unwrap_or(event.translation.x.0);
+            let delta = event.translation.x.0;
+            let leading = untracked(|| leading_for_end());
+            let trailing_count = untracked(|| trailing_for_end().len());
+            let trailing_w = (trailing_count as f32) * SWIPE_ACT_W;
+            let was_open = row_id.with(|k| open_row.with_untracked(|cur| cur.as_deref() == Some(k.as_str())));
+
+            // Leading full-swipe commit (only when dragging rightward from closed).
+            if !was_open
+                && pos > 0.0
+                && let Some(act) = leading
+                && motion::swipe_committed(
+                    event.cancelled,
+                    pos,
+                    event.velocity_x,
+                    220.0,
+                    motion::SwipeRule::HORIZONTAL_ROW,
+                )
+            {
                 if reduce_motion() {
                     drag_x.set(0.0);
                 } else {
                     let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
                 }
-            })
-            .child(view().relative().child(row).child(fold_toggle));
+                (act.on_press)();
+                return;
+            }
 
-        view()
-            .relative()
-            .overflow_hidden()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .shared_bounds(session_row_hero_key(key))
-            .child(leading_tray)
-            .child(trailing_tray_behind)
-            .child(foreground)
-            .child(trailing_tray_open)
-    }
+            // Trailing reveal / close.
+            if trailing_count > 0 {
+                let should_open = if was_open {
+                    // Stay open unless dragged or flicked rightward past half-way.
+                    let closing = delta > 0.0
+                        && motion::swipe_committed(
+                            event.cancelled,
+                            delta,
+                            event.velocity_x,
+                            trailing_w.max(120.0),
+                            motion::SwipeRule::HORIZONTAL_ROW,
+                        );
+                    !closing && pos < -trailing_w * 0.45
+                } else {
+                    pos < 0.0
+                        && motion::swipe_committed(
+                            event.cancelled,
+                            -pos,
+                            -event.velocity_x,
+                            trailing_w.max(120.0),
+                            motion::SwipeRule::HORIZONTAL_ROW,
+                        )
+                };
+                if should_open {
+                    open_row.set(Some(row_id.get()));
+                    if reduce_motion() {
+                        drag_x.set(-trailing_w);
+                    } else {
+                        let _ = drag_x.spring(-trailing_w, motion::swipe_spring(event.velocity_x));
+                    }
+                    return;
+                }
+            }
+
+            if was_open {
+                open_row.set(None);
+            }
+            if reduce_motion() {
+                drag_x.set(0.0);
+            } else {
+                let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
+            }
+        })
+        .child(view().relative().child(row).child(fold_toggle));
+
+    view()
+        .relative()
+        .overflow_hidden()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .shared_bounds(session_row_hero_key(key))
+        .child(leading_tray)
+        .child(trailing_tray_behind)
+        .child(foreground)
+        .child(trailing_tray_open)
 }
 
 /// Indented vertical thread container (`12px` left margin) for nested child sessions under an
@@ -715,7 +738,7 @@ pub fn nested_tree<M>(content: impl IntoChild<M>) -> View {
         .mt_0p5()
         .mb_1()
         .border_l(px(1.5))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .gap_0p5()
         .child(content)
 }
@@ -731,125 +754,135 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
         open: impl Fn() -> bool + Copy + 'static,
         on_press: impl Fn() + 'static,
     ) -> View {
-        let face = computed(self.0);
-        let state = move || face.with(|f| f.state);
-        let beside = move || face.with(|f| f.beside);
-        let recedes = move || face.with(|f| f.recedes) && !open() && !beside();
-        let fingers = tokens::fingers();
-        let wash = sidebar_row_wash;
+        nested_session_row_listed_inner(computed(self.0), key, via_parent, stored(Rc::new(open)), Box::new(on_press))
+    }
+}
 
-        let dot = view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || match state() {
-            SessionState::Waiting => tokens::ink(Ink::Attention),
-            SessionState::Running if face.with(|f| f.quiet) => tokens::ink(Ink::Attention),
-            SessionState::Running => tokens::ink(Ink::Live),
-            SessionState::Done | SessionState::Stopped => theme().muted_foreground.opacity(0.48),
-        });
+fn nested_session_row_listed_inner(
+    face: Memo<Face>,
+    key: &str,
+    via_parent: Option<SharedString>,
+    open: Stored<Rc<dyn Fn() -> bool>>,
+    on_press: Box<dyn Fn()>,
+) -> View {
+    let open = move || open.get()();
+    let state = move || face.with(|f| f.state);
+    let beside = move || face.with(|f| f.beside);
+    let recedes = move || face.with(|f| f.recedes) && !open() && !beside();
+    let fingers = tokens::fingers();
+    let wash = sidebar_row_wash;
 
-        let via = via_parent.filter(|v| !v.is_empty()).map(|parent_id| {
-            mono(SharedString::from(format!("\u{21b3} {parent_id}")), Type::Micro)
-                .flex_shrink_0()
-                .tabular_nums()
-                .text_color(|| theme().muted_foreground.opacity(0.8))
-        });
+    let dot = view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || match state() {
+        SessionState::Waiting => tokens::ink(Ink::Attention),
+        SessionState::Running if face.with(|f| f.quiet) => tokens::ink(Ink::Attention),
+        SessionState::Running => tokens::ink(Ink::Live),
+        SessionState::Done | SessionState::Stopped => theme().muted_foreground.opacity(0.48),
+    });
 
-        let title = label(move || face.with(|f| f.title.clone()), if fingers { Type::Step } else { Type::Meta })
-            .flex_1()
-            .min_w(px(0.0))
-            .font_weight(FontWeight::MEDIUM)
-            .number_of_lines(1_u32)
-            .text_color(|| theme().foreground);
-
-        let remote_computer = move || face.with(|f| (f.remote && !f.computer.is_empty()).then(|| f.computer.clone()));
-        let host_chip = when(
-            move || remote_computer().is_some(),
-            move || {
-                view()
-                    .flex_shrink_0()
-                    .px_1()
-                    .h(px(15.0))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(|| theme().foreground.opacity(0.12))
-                    .bg(|| theme().foreground.opacity(0.06))
-                    .child(
-                        mono(move || remote_computer().unwrap_or_default(), Type::Micro)
-                            .number_of_lines(1_u32)
-                            .text_color(|| theme().muted_foreground),
-                    )
-            },
-        );
-
-        let beside_mark = when(beside, || {
-            view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0))
-        });
-
-        let id_label = mono(move || face.with(|f| f.id.clone()), Type::Micro)
+    let via = via_parent.filter(|v| !v.is_empty()).map(|parent_id| {
+        mono(SharedString::from(format!("\u{21b3} {parent_id}")), Type::Micro)
             .flex_shrink_0()
             .tabular_nums()
-            .number_of_lines(1_u32)
-            .text_color(|| theme().muted_foreground);
+            .text_color(|| theme().muted_foreground.opacity(0.8))
+    });
 
-        let active_state = move || match state() {
-            SessionState::Waiting => Some((tr("app.session_row.needs"), true)),
-            SessionState::Running => {
-                let (when, quiet) = face.with(|f| (f.when.clone(), f.quiet));
-                (!when.is_empty()).then_some((when, quiet))
-            }
-            SessionState::Done | SessionState::Stopped => None,
-        };
-        let state_label = when(
-            move || active_state().is_some(),
-            move || {
-                label(move || active_state().map(|(text, _)| text).unwrap_or_default(), Type::Micro)
-                    .flex_shrink_0()
-                    .tabular_nums()
-                    .font_weight(STRONG)
-                    .number_of_lines(1_u32)
-                    .text_color(move || {
-                        if active_state().is_some_and(|(_, waiting)| waiting) {
-                            tokens::ink(Ink::AttentionText)
-                        } else {
-                            tokens::ink(Ink::Live)
-                        }
-                    })
-            },
-        );
+    let title = label(move || face.with(|f| f.title.clone()), if fingers { Type::Step } else { Type::Meta })
+        .flex_1()
+        .min_w(px(0.0))
+        .font_weight(FontWeight::MEDIUM)
+        .number_of_lines(1_u32)
+        .text_color(crate::ui::paint::FOREGROUND);
 
-        let mut btn = nsh_base::button()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap_1p5()
-            .px_2()
-            .py(px(if fingers { 9.0 } else { 5.5 }))
-            .rounded(|| tokens::corner(Corner::Small))
-            .when(!is_desktop(), |s| s.transition_all().duration(motion::INSTANT).ease_out())
-            .hover(move |s| s.bg(move || wash().opacity(0.65)).opacity(1.0))
-            .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
-            .active(|s| s.bg(|| theme().border))
-            .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
-            .style_when(recedes, |s| s.opacity(RECEDED))
-            .focus_visible(|s| focus_ring(s).opacity(1.0))
-            .test_id(key)
-            .accessibility_label(move || Some(face.with(row_name)))
-            .selected(open)
-            .on_press(on_press)
-            .child(dot)
-            .child(via)
-            .child(title)
-            .child(host_chip)
-            .child(beside_mark)
-            .child(id_label)
-            .child(state_label);
+    let remote_computer = move || face.with(|f| (f.remote && !f.computer.is_empty()).then(|| f.computer.clone()));
+    let host_chip = when(
+        move || remote_computer().is_some(),
+        move || {
+            view()
+                .flex_shrink_0()
+                .px_1()
+                .h(px(15.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(|| theme().foreground.opacity(0.12))
+                .bg(|| theme().foreground.opacity(0.06))
+                .child(
+                    mono(move || remote_computer().unwrap_or_default(), Type::Micro)
+                        .number_of_lines(1_u32)
+                        .text_color(crate::ui::paint::MUTED_FG),
+                )
+        },
+    );
 
-        if !is_desktop() {
-            btn = btn.min_h(px(tokens::touch_target()));
+    let beside_mark = when(beside, || {
+        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::SideBySide, 11.0))
+    });
+
+    let id_label = mono(move || face.with(|f| f.id.clone()), Type::Micro)
+        .flex_shrink_0()
+        .tabular_nums()
+        .number_of_lines(1_u32)
+        .text_color(crate::ui::paint::MUTED_FG);
+
+    let active_state = move || match state() {
+        SessionState::Waiting => Some((tr("app.session_row.needs"), true)),
+        SessionState::Running => {
+            let (when, quiet) = face.with(|f| (f.when.clone(), f.quiet));
+            (!when.is_empty()).then_some((when, quiet))
         }
+        SessionState::Done | SessionState::Stopped => None,
+    };
+    let state_label = when(
+        move || active_state().is_some(),
+        move || {
+            label(move || active_state().map(|(text, _)| text).unwrap_or_default(), Type::Micro)
+                .flex_shrink_0()
+                .tabular_nums()
+                .font_weight(STRONG)
+                .number_of_lines(1_u32)
+                .text_color(move || {
+                    if active_state().is_some_and(|(_, waiting)| waiting) {
+                        tokens::ink(Ink::AttentionText)
+                    } else {
+                        tokens::ink(Ink::Live)
+                    }
+                })
+        },
+    );
 
-        view().shared_bounds(session_row_hero_key(key)).child(btn)
+    let mut btn = nsh_base::button()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py(px(if fingers { 9.0 } else { 5.5 }))
+        .rounded(crate::ui::paint::CORNER_SM)
+        .when(!is_desktop(), |s| s.transition_all().duration(motion::INSTANT).ease_out())
+        .hover(move |s| s.bg(move || wash().opacity(0.65)).opacity(1.0))
+        .style_when(open, |s| s.bg(crate::ui::paint::SELECTION))
+        .active(|s| s.bg(crate::ui::paint::BORDER))
+        .style_when(move || beside() && !open(), move |s| s.bg(move || wash().opacity(0.45)))
+        .style_when(recedes, |s| s.opacity(RECEDED))
+        .focus_visible(|s| focus_ring(s).opacity(1.0))
+        .test_id(key)
+        .accessibility_label(move || Some(face.with(row_name)))
+        .selected(open)
+        .on_press(on_press)
+        .child(dot)
+        .child(via)
+        .child(title)
+        .child(host_chip)
+        .child(beside_mark)
+        .child(id_label)
+        .child(state_label);
+
+    if !is_desktop() {
+        btn = btn.min_h(px(tokens::touch_target()));
     }
+
+    view().shared_bounds(session_row_hero_key(key)).child(btn)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -889,21 +922,21 @@ pub fn offering(
             .on_select(move || on_act(key))
             .px_3()
             .py_2()
-            .rounded(|| tokens::corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .child(
                 label(move || crate::i18n::tr_or_literal(name), Type::Step)
-                    .style_when(move || destructive, |s| s.text_color(|| theme().destructive)),
+                    .style_when(move || destructive, |s| s.text_color(crate::ui::paint::DESTRUCTIVE)),
             )
     };
     nsh_base::context_menu()
         .popup_style(|s| {
             s.p_1()
                 .min_w(px(180.0))
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::CARD)
                 .shadow_lg()
         })
         .disabled(move || acts().is_empty())

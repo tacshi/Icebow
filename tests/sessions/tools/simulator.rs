@@ -2,8 +2,8 @@ use crate::*;
 
 #[test]
 fn on_a_phone_the_simulator_fills_the_screen_across_and_the_line_comes_and_goes_with_its_bar() -> Result<(), String> {
-    let bench = Bench::new("phone-simulator");
-    let _emulator = Emulator::start();
+    let mut bench = Bench::new("phone-simulator");
+    let _emulator = Emulator::start(&mut bench);
     let _host = bench.host(5);
     let (fill, back) = ("label:Fill the window", "label:Back to a window");
     let (show, hide) = ("label:Show the bar", "label:Hide the bar");

@@ -15,7 +15,7 @@ use crate::{
         icons::{Icon, data_url, icon},
         motion,
         text::{Type, label},
-        tokens::{self, Corner, Ink, grouped},
+        tokens::{self, Ink, grouped},
     },
 };
 
@@ -32,6 +32,9 @@ pub enum SegmentedStyle {
     Icons,
 }
 
+type StaticChoiceFn = Stored<Rc<dyn Fn() -> &'static str>>;
+type OnStaticChoiceFn = Stored<Rc<dyn Fn(&'static str)>>;
+
 pub fn segmented<S: IntoReactive<SharedString> + 'static>(
     name: &'static str,
     style: SegmentedStyle,
@@ -41,6 +44,8 @@ pub fn segmented<S: IntoReactive<SharedString> + 'static>(
 ) -> AnyElement {
     let ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)> =
         ways.into_iter().map(|(key, glyph, says)| (key, glyph, says.into_reactive())).collect();
+    let chosen: StaticChoiceFn = stored(Rc::new(chosen));
+    let on_choose: OnStaticChoiceFn = stored(Rc::new(on_choose));
     match style {
         SegmentedStyle::Icons => segmented_icon_bar(name, ways, chosen, on_choose),
         SegmentedStyle::Standard => segmented_text_bar(name, ways, chosen, on_choose, false, false),
@@ -52,9 +57,11 @@ pub fn segmented<S: IntoReactive<SharedString> + 'static>(
 fn segmented_icon_bar(
     name: &'static str,
     ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)>,
-    chosen: impl Fn() -> &'static str + Copy + 'static,
-    on_choose: impl Fn(&'static str) + Copy + 'static,
+    chosen: StaticChoiceFn,
+    on_choose: OnStaticChoiceFn,
 ) -> AnyElement {
+    let chosen = move || chosen.get()();
+    let on_choose = move |key| on_choose.get()(key);
     let seg_h = if is_desktop() { 22.0 } else { tokens::control() - 6.0 };
     let way = move |(key, glyph, says): (&'static str, Option<Icon>, Reactive<SharedString>)| {
         let on = move || chosen() == key;
@@ -67,15 +74,17 @@ fn segmented_icon_bar(
             .justify_center()
             .h(px(seg_h))
             .px_2()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.text_color(|| theme().foreground))
+            .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
             .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
             .focus_visible(focus_ring)
-            .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .style_when(on, |s| {
+                s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(crate::ui::paint::FOREGROUND).shadow_sm()
+            })
             .nav_focus_in_scope(2, 100, false, move || {
                 on_choose(key);
                 true
@@ -90,7 +99,7 @@ fn segmented_icon_bar(
         .flex_shrink_0()
         .gap_0p5()
         .p(px(2.0))
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .bg(|| tokens::ink(Ink::Segment))
         .child(ways.into_iter().map(way).collect::<Vec<_>>())
         .into_element()
@@ -99,11 +108,13 @@ fn segmented_icon_bar(
 fn segmented_text_bar(
     name: &'static str,
     ways: Vec<(&'static str, Option<Icon>, Reactive<SharedString>)>,
-    chosen: impl Fn() -> &'static str + Copy + 'static,
-    on_choose: impl Fn(&'static str) + Copy + 'static,
+    chosen: StaticChoiceFn,
+    on_choose: OnStaticChoiceFn,
     fill: bool,
     compact: bool,
 ) -> AnyElement {
+    let chosen = move || chosen.get()();
+    let on_choose = move |key| on_choose.get()(key);
     if grouped() && os() == Os::Ios {
         let keys: Vec<&'static str> = ways.iter().map(|(key, ..)| *key).collect();
         let at = keys.clone();
@@ -140,16 +151,18 @@ fn segmented_text_bar(
             .when(compact && is_desktop(), |t| t.px_2())
             .when(compact && !is_desktop(), |t| t.px_3())
             .when(!compact, |t| t.px_2p5())
-            .rounded(|| tokens::corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.text_color(|| theme().foreground))
+            .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
             .active(|s| s.bg(|| tokens::ink(Ink::SegmentActive).opacity(0.6)))
             .focus_visible(focus_ring)
-            .style_when(on, |s| s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(|| theme().foreground).shadow_sm())
+            .style_when(on, |s| {
+                s.bg(|| tokens::ink(Ink::SegmentActive)).text_color(crate::ui::paint::FOREGROUND).shadow_sm()
+            })
             .nav_focus_in_scope(2, 100, false, move || {
                 on_choose(key);
                 true
@@ -173,7 +186,7 @@ fn segmented_text_bar(
         .when(fill, |t| t.self_stretch())
         .gap_0p5()
         .p(px(pad))
-        .rounded(|| tokens::corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .bg(|| tokens::ink(Ink::Segment))
         .child(ways.into_iter().map(way).collect::<Vec<_>>())
         .into_element()
@@ -231,16 +244,16 @@ pub fn scope_pick(
                 .flex_shrink(1.0)
                 .h(px(seg_h))
                 .px_3()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
-                .text_color(|| theme().muted_foreground)
+                .text_color(crate::ui::paint::MUTED_FG)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(|s| s.text_color(|| theme().foreground))
+                .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
                 .active(move |s| s.scale(scale))
                 .focus_visible(focus_ring)
-                .style_when(on, |s| s.bg(|| theme().card).text_color(|| theme().foreground).shadow_sm())
+                .style_when(on, |s| s.bg(crate::ui::paint::CARD).text_color(crate::ui::paint::FOREGROUND).shadow_sm())
                 .nav_focus_in_scope(2, 50, false, move || {
                     on_choose(&key.get());
                     true
@@ -262,8 +275,8 @@ pub fn scope_pick(
             .max_w(relative(1.0))
             .gap_0p5()
             .p(px(3.0))
-            .rounded(|| tokens::corner(Corner::Medium))
-            .bg(|| theme().muted)
+            .rounded(crate::ui::paint::CORNER_MD)
+            .bg(crate::ui::paint::MUTED)
             .child(each(all, |one: &Pick| one.key.clone(), item))
             .into_element()
     });
@@ -294,7 +307,7 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
             .ease_out()
             .style_with(move |s| {
                 if on.get() {
-                    s.border_color(|| tokens::ink(Ink::Live))
+                    s.border_color(crate::ui::paint::LIVE)
                 } else {
                     s.border_color(|| theme().border.opacity(0.0))
                 }
@@ -308,7 +321,7 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
                         .size(px(SWATCH))
                         .rounded(px(SWATCH * ICON_CORNER))
                         .border(px(1.0))
-                        .border_color(|| theme().border),
+                        .border_color(crate::ui::paint::BORDER),
                 ),
             );
         let spoken = move || {
@@ -322,7 +335,7 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
         nsh_base::button()
             .items_center()
             .gap_1()
-            .rounded(|| tokens::corner(Corner::Large))
+            .rounded(crate::ui::paint::CORNER_LG)
             .focus_visible(focus_ring)
             .accessibility_label(spoken)
             .on_press(move || on_choose(key))
@@ -334,8 +347,8 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
             .child(
                 label(says, Type::Step)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(|| theme().muted_foreground)
-                    .style_when(move || on.get(), |s| s.text_color(|| theme().foreground)),
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .style_when(move || on.get(), |s| s.text_color(crate::ui::paint::FOREGROUND)),
             )
     };
     view()
@@ -388,13 +401,13 @@ pub fn ways(
             .rounded_full()
             .border(px(1.5))
             .style_with(move |s| {
-                if on.get() { s.border_color(|| tokens::ink(Ink::Live)) } else { s.border_color(|| theme().border) }
+                if on.get() { s.border_color(crate::ui::paint::LIVE) } else { s.border_color(crate::ui::paint::BORDER) }
             })
             .child(
                 view()
                     .size(px(8.0))
                     .rounded_full()
-                    .bg(|| tokens::ink(Ink::Live))
+                    .bg(crate::ui::paint::LIVE)
                     .style_when(move || !on.get(), |s| s.opacity(0.0)),
             );
         let glyph = way.with_untracked(|way| way.glyph).map(|glyph| view().flex_shrink_0().child(icon(glyph, 16.0)));
@@ -409,7 +422,7 @@ pub fn ways(
             move || {
                 label(move || way.with(|way| way.about.clone()), Type::Step)
                     .text_pretty()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         ));
         let says = when(
@@ -420,7 +433,7 @@ pub fn ways(
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
                     .max_w(relative(0.4))
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
             },
         );
         let spoken = move || {
@@ -456,7 +469,7 @@ pub fn ways(
             .gap_3()
             .px_2p5()
             .py_2()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
@@ -509,6 +522,16 @@ pub enum PickStyle {
     Compact,
 }
 
+type OnPickFn = Stored<Rc<dyn Fn(&SharedString)>>;
+
+struct PickInput {
+    name: Stored<Rc<dyn Fn() -> SharedString>>,
+    all: Stored<Rc<dyn Fn() -> Vec<Pick>>>,
+    chosen: Stored<Rc<dyn Fn() -> SharedString>>,
+    disabled: Stored<Rc<dyn Fn() -> bool>>,
+    on_pick: OnPickFn,
+}
+
 pub fn pick(
     style: PickStyle,
     name: impl Fn() -> SharedString + Copy + 'static,
@@ -517,6 +540,25 @@ pub fn pick(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
 ) -> AnyElement {
+    pick_inner(
+        style,
+        PickInput {
+            name: stored(Rc::new(name)),
+            all: stored(Rc::new(all)),
+            chosen: stored(Rc::new(chosen)),
+            disabled: stored(Rc::new(disabled)),
+            on_pick: stored(Rc::new(on_pick)),
+        },
+    )
+}
+
+fn pick_inner(style: PickStyle, input: PickInput) -> AnyElement {
+    let PickInput { name, all, chosen, disabled, on_pick } = input;
+    let name = move || name.get()();
+    let all = move || all.get()();
+    let chosen = move || chosen.get()();
+    let disabled = move || disabled.get()();
+    let on_pick = move |key: &SharedString| on_pick.get()(key);
     let says = move || all().into_iter().find(|one| one.key == chosen()).map_or_else(chosen, |one| one.name);
     let spoken = move || SharedString::from(format!("{}: {}", name(), says()));
     let listed = signal(false);
@@ -535,13 +577,13 @@ pub fn pick(
             .min_h(px(32.0))
             .max_w(px(190.0))
             .min_w(px(0.0))
-            .text_color(|| theme().muted_foreground)
+            .text_color(crate::ui::paint::MUTED_FG)
             .child(
                 label(says, Type::Body)
                     .number_of_lines(1)
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
             .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)));
         return system_menu(spoken, items, choose, trigger)
@@ -579,24 +621,24 @@ fn pick_trigger(
             .gap_1p5()
             .pl_2p5()
             .pr_2()
-            .rounded(|| tokens::corner(Corner::Medium))
+            .rounded(crate::ui::paint::CORNER_MD)
             .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .text_color(|| theme().foreground)
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
+            .text_color(crate::ui::paint::FOREGROUND)
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(|s| s.bg(|| theme().muted))
-            .active(move |s| s.bg(|| theme().border).scale(scale))
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
+            .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
             .focus_visible(focus_ring)
             .disabled(disabled)
             .disabled_style(|s| s.opacity(0.5))
             .selected(move || listed.get())
-            .style_when(move || listed.get(), |s| s.bg(|| theme().muted))
+            .style_when(move || listed.get(), |s| s.bg(crate::ui::paint::MUTED))
             .accessibility_label(move || Some(spoken()))
             .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 14.0)));
+            .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronDown, 14.0)));
         return if is_desktop() { trigger } else { trigger.min_w(px(tokens::touch_target())) };
     }
     let quiet = style == PickStyle::Quiet;
@@ -613,21 +655,21 @@ fn pick_trigger(
             |s| {
                 s.pl_2p5()
                     .pr_2()
-                    .rounded(|| tokens::corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
             },
         )
         .style_when(
             move || quiet,
-            |s| s.pl_2().pr_1p5().rounded(|| tokens::corner(Corner::Small)).bg(|| theme().muted.opacity(0.6)),
+            |s| s.pl_2().pr_1p5().rounded(crate::ui::paint::CORNER_SM).bg(|| theme().muted.opacity(0.6)),
         )
-        .text_color(|| theme().foreground)
+        .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted))
+        .hover(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .disabled(disabled)
         .disabled_style(|s| s.opacity(0.5))
@@ -639,7 +681,7 @@ fn pick_trigger(
                 .flex_shrink(1.0)
                 .min_w(px(0.0)),
         )
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronDown, 13.0)))
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronDown, 13.0)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -678,7 +720,7 @@ fn pick_popover(
                     move || {
                         label(move || one.with(|one| one.about.clone()), Type::Micro)
                             .text_pretty()
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                     },
                 ));
             nsh_base::button()
@@ -687,11 +729,11 @@ fn pick_popover(
                 .gap_2()
                 .px_2()
                 .py_1p5()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .transition_all()
                 .duration(motion::INSTANT)
                 .ease_out()
-                .hover(|s| s.bg(|| theme().muted))
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .accessibility_label(move || {
                     Some(SharedString::from(format!("{}: {}", name(), one.with(|one| one.name.clone()))))
@@ -710,7 +752,7 @@ fn pick_popover(
                     view()
                         .size(px(16.0))
                         .flex_shrink_0()
-                        .text_color(|| tokens::ink(Ink::Live))
+                        .text_color(crate::ui::paint::LIVE)
                         .style_when(move || !is_chosen(), |s| s.opacity(0.0))
                         .child(icon(Icon::Check, 16.0)),
                 )
@@ -728,10 +770,10 @@ fn pick_popover(
                 let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
                 view()
                     .w(px(tokens::floating(width)))
-                    .rounded(|| tokens::corner(Corner::Large))
+                    .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
                     .shadow_lg()
                     .overflow_hidden()
                     .child(scroll().max_h(px(PICK_LIST)).child(choices))

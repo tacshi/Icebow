@@ -11,8 +11,7 @@ use crate::{
     i18n::{Tr, tr, tr_args},
     timeline,
     ui::{
-        Corner, Icon, NavFocusable, Type, corner, glyph_tile, group_of, label, mono, note, row_button, rule, setting,
-        spaced, tile_row,
+        Icon, NavFocusable, Type, glyph_tile, group_of, label, mono, note, row_button, rule, setting, spaced, tile_row,
     },
 };
 
@@ -208,7 +207,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 .w_full()
                 .min_w(px(0.0))
                 .max_h(px(260.0))
-                .rounded(|| corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .bg(|| if crate::ui::grouped() { theme().background } else { theme().muted })
                 .p_2p5()
                 .child(
@@ -217,7 +216,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                         Type::Micro,
                     )
                     .selectable(true)
-                    .text_color(|| theme().foreground),
+                    .text_color(crate::ui::paint::FOREGROUND),
                 );
             group_of(
                 Tr("settings.about.diagnostics"),
@@ -289,7 +288,7 @@ pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
             })
         };
         let subtitle = move || item.with(|listed| archived_subtitle(listed, desk.several()));
-        let under = label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
+        let under = label(subtitle, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
         let open_row = tile_row(glyph_tile(Icon::Archive), title, under, view())
             .accessibility_label(move || Some(tr_args("app.settings_sessions.open_title", &[("title", &title())])))
             .on_press(move || {

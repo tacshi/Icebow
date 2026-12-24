@@ -1,6 +1,6 @@
 //! What a step looked at: its thumbnail on the row, and the card a resting pointer shows above it.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use nsh_base::{ButtonElement, HoverCardEvent, hover_card, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
@@ -11,7 +11,6 @@ use crate::{
     ui::{
         button::{NavFocusable, focus_ring},
         text::{STRONG, Type, label, mono},
-        tokens::{self, Corner},
     },
 };
 
@@ -43,35 +42,32 @@ impl Sight {
     }
 }
 
-pub(super) fn thumbnail(address: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
+pub(super) fn thumbnail(address: Memo<SharedString>) -> impl IntoElement {
     view()
         .w(px(THUMB.0))
         .h(px(THUMB.1))
         .flex_shrink_0()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .overflow_hidden()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted)
-        .child(image(move || ImageSrc::from(address())).size_full().object_fit(ResizeMode::Cover))
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::MUTED)
+        .child(image(move || ImageSrc::from(address.get())).size_full().object_fit(ResizeMode::Cover))
 }
 
 /// The thumbnail of a row that names no file, such as a tool's screenshot.
-pub(super) fn thumbnail_button(
-    sight: impl Fn() -> Sight + Copy + 'static,
-    on_look: impl Fn(SharedString) + Copy + 'static,
-) -> ButtonElement {
-    let address = move || sight().picture().map(|picture| picture.address).unwrap_or_default();
-    let name = move || sight().picture().map(|picture| picture.name).unwrap_or_default();
+pub(super) fn thumbnail_button(sight: Memo<Sight>, on_look: Stored<Rc<dyn Fn(SharedString)>>) -> ButtonElement {
+    let address = computed(move || sight.get().picture().map(|picture| picture.address).unwrap_or_default());
+    let name = move || sight.get().picture().map(|picture| picture.name).unwrap_or_default();
     let look = move || {
-        if let Some(picture) = untracked(sight).picture() {
-            on_look(picture.address);
+        if let Some(picture) = sight.get_untracked().picture() {
+            on_look.get()(picture.address);
         }
     };
     nsh_base::button()
         .flex_shrink_0()
         .p_0p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(tr_args("sessions.turn.look_at", &[("name", &name())])))
@@ -89,9 +85,9 @@ pub(super) fn thumbnail_button(
 /// card: pressing the trigger opens the picture itself.
 pub(super) fn previewed(
     trigger: ButtonElement,
-    sight: impl Fn() -> Sight + Copy + 'static,
-    path: impl Fn() -> SharedString + Copy + 'static,
-    on_look: impl Fn(SharedString) + Copy + 'static,
+    sight: Memo<Sight>,
+    path: Option<Memo<SharedString>>,
+    on_look: Stored<Rc<dyn Fn(SharedString)>>,
     warm: Signal<u32>,
 ) -> AnyElement {
     if !is_desktop() {
@@ -126,15 +122,15 @@ pub(super) fn previewed(
 }
 
 fn card(
-    sight: impl Fn() -> Sight + Copy + 'static,
-    path: impl Fn() -> SharedString + Copy + 'static,
-    on_look: impl Fn(SharedString) + Copy + 'static,
+    sight: Memo<Sight>,
+    path: Option<Memo<SharedString>>,
+    on_look: Stored<Rc<dyn Fn(SharedString)>>,
 ) -> impl IntoElement {
-    let name = move || sight().picture().map(|picture| picture.name).unwrap_or_default();
-    let seen = move || matches!(sight(), Sight::Seen(..));
-    let address = move || sight().picture().map(|picture| picture.address).unwrap_or_default();
+    let name = move || sight.get().picture().map(|picture| picture.name).unwrap_or_default();
+    let seen = move || matches!(sight.get(), Sight::Seen(..));
+    let address = move || sight.get().picture().map(|picture| picture.address).unwrap_or_default();
     let title = move || -> SharedString {
-        match sight() {
+        match sight.get() {
             Sight::Seen(picture, 0) => picture.name,
             Sight::Seen(picture, more) => format!("{} and {more} more", picture.name).into(),
             Sight::Nothing | Sight::Missing => tr("app.step_seen.no_copy_was_kept_for_this_step"),
@@ -147,24 +143,25 @@ fn card(
             tr("app.step_seen.press_to_open_the_file_as_it_is_now")
         }
     };
+    let path_text = move || path.map(|p| p.get()).unwrap_or_default();
     view()
         .w(px(crate::ui::floating(CARD_WIDE)))
         .p_1p5()
         .gap_1p5()
-        .rounded(|| tokens::corner(Corner::Large))
-        .bg(|| theme().popover)
+        .rounded(crate::ui::paint::CORNER_LG)
+        .bg(crate::ui::paint::POPOVER)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .shadow_lg()
         .test_id("step-preview")
         .child(when(seen, move || {
             nsh_base::button()
                 .w_full()
-                .rounded(|| tokens::corner(Corner::Medium))
+                .rounded(crate::ui::paint::CORNER_MD)
                 .overflow_hidden()
-                .bg(|| theme().muted)
+                .bg(crate::ui::paint::MUTED)
                 .accessibility_label(move || Some(tr_args("sessions.turn.look_at", &[("name", &name())])))
-                .on_press(move || on_look(untracked(address)))
+                .on_press(move || on_look.get()(untracked(address)))
                 .child(
                     image(move || ImageSrc::from(address())).w_full().h(px(CARD_HIGH)).object_fit(ResizeMode::Contain),
                 )
@@ -173,11 +170,11 @@ fn card(
             view()
                 .px_1()
                 .gap_0p5()
-                .child(label(title, Type::Meta).font_weight(STRONG).text_color(|| theme().popover_foreground))
-                .child(label(note, Type::Micro).text_color(|| theme().muted_foreground))
+                .child(label(title, Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::POPOVER_FG))
+                .child(label(note, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
                 .child(when(
-                    move || !path().is_empty(),
-                    move || mono(path, Type::Micro).text_color(|| theme().muted_foreground),
+                    move || !path_text().is_empty(),
+                    move || mono(path_text, Type::Micro).text_color(crate::ui::paint::MUTED_FG),
                 )),
         )
 }

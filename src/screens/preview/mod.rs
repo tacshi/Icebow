@@ -18,10 +18,7 @@ use crate::{
     host::Host,
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{
-        Corner, INSTANT, Icon, NavFocusable, Size, Type, Variant, button, corner, icon_of, label, small_icon_button,
-        touch_target,
-    },
+    ui::{INSTANT, Icon, NavFocusable, Size, Type, Variant, button, icon_of, label, small_icon_button, touch_target},
 };
 
 mod localhost;
@@ -1058,10 +1055,10 @@ impl Surface for PreviewSurface {
             .min_w(px(0.0))
             .h(px(24.0))
             .px_2()
-            .rounded(|| corner(Corner::Small))
+            .rounded(crate::ui::paint::CORNER_SM)
             .bg(|| theme().muted.opacity(0.55))
             .text_size(px(12.0))
-            .text_color(|| theme().foreground)
+            .text_color(crate::ui::paint::FOREGROUND)
             .placeholder("localhost:5173")
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
@@ -1118,35 +1115,38 @@ impl Surface for PreviewSurface {
                 if next { "true" } else { "false" }
             ));
         };
-        let pick_btn =
-            crate::ui::pressable()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .size(px(24.0))
-                .rounded(|| corner(Corner::Small))
-                .transition_colors()
-                .duration(INSTANT)
-                .text_color(move || if picking.get() { theme().primary_foreground } else { theme().muted_foreground })
-                .style_when(move || picking.get(), |s| s.bg(|| theme().primary))
-                .hover(move |s| {
-                    if picking.get_untracked() { s } else { s.text_color(|| theme().foreground).bg(|| theme().muted) }
+        let pick_btn = crate::ui::pressable()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .size(px(24.0))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .transition_colors()
+            .duration(INSTANT)
+            .text_color(move || if picking.get() { theme().primary_foreground } else { theme().muted_foreground })
+            .style_when(move || picking.get(), |s| s.bg(crate::ui::paint::PRIMARY))
+            .hover(move |s| {
+                if picking.get_untracked() {
+                    s
+                } else {
+                    s.text_color(crate::ui::paint::FOREGROUND).bg(crate::ui::paint::MUTED)
+                }
+            })
+            .hit_slop(EdgeInsets::all(px(if is_desktop() { 3.0 } else { 10.0 })))
+            .accessibility_label(move || {
+                Some(if picking.get() {
+                    tr("app.screens_preview.cancel_element_picker")
+                } else {
+                    tr("app.screens_preview.pick_an_element_to_quote_in_chat")
                 })
-                .hit_slop(EdgeInsets::all(px(if is_desktop() { 3.0 } else { 10.0 })))
-                .accessibility_label(move || {
-                    Some(if picking.get() {
-                        tr("app.screens_preview.cancel_element_picker")
-                    } else {
-                        tr("app.screens_preview.pick_an_element_to_quote_in_chat")
-                    })
-                })
-                .test_id("preview-pick-element")
-                .on_press(toggle_pick)
-                .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
-                    toggle_pick();
-                    true
-                })
-                .child(icon_of(|| Icon::Crosshair, 13.0));
+            })
+            .test_id("preview-pick-element")
+            .on_press(toggle_pick)
+            .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
+                toggle_pick();
+                true
+            })
+            .child(icon_of(|| Icon::Crosshair, 13.0));
 
         let errors_btn = when(
             move || error_count.get() > 0,
@@ -1203,9 +1203,9 @@ impl Surface for PreviewSurface {
                     .h(px(22.0))
                     .px_1p5()
                     .hit_slop(EdgeInsets { top: px(v_slop), right: px(h_slop), bottom: px(v_slop), left: px(h_slop) })
-                    .rounded(|| corner(Corner::Small))
+                    .rounded(crate::ui::paint::CORNER_SM)
                     .bg(|| theme().destructive.opacity(0.14))
-                    .text_color(|| theme().destructive)
+                    .text_color(crate::ui::paint::DESTRUCTIVE)
                     .transition_colors()
                     .duration(INSTANT)
                     .hover(|s| s.bg(|| theme().destructive.opacity(0.24)))
@@ -1455,7 +1455,7 @@ impl Surface for PreviewSurface {
             .flex_1()
             .w_full()
             .h_full()
-            .bg(|| theme().background)
+            .bg(crate::ui::paint::BACKGROUND)
             .child(when(
                 move || error_msg.get().is_some(),
                 move || {
@@ -1466,12 +1466,12 @@ impl Surface for PreviewSurface {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .bg(|| theme().card)
+                        .bg(crate::ui::paint::CARD)
                         .border_b_1()
-                        .border_color(|| theme().border)
+                        .border_color(crate::ui::paint::BORDER)
                         .child(
                             label(move || SharedString::from(error_msg.get().unwrap_or_default()), Type::Meta)
-                                .text_color(|| theme().muted_foreground)
+                                .text_color(crate::ui::paint::MUTED_FG)
                                 .flex_1(),
                         )
                         .child(

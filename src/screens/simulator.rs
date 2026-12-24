@@ -13,9 +13,9 @@ use crate::{
     simulator::Simulators,
     stage::{Presentation, Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        BarButton, Corner, INSTANT, Icon, Ink, MARGIN, NavFocusable, Size, Type, Variant, away_glyph,
-        button as text_button, compact, corner, corner_icon_button_of, device_picture, icon_of, ink, label, room_above,
-        room_below, small_icon_button, system_menu, tool_button,
+        BarButton, INSTANT, Icon, Ink, MARGIN, NavFocusable, Size, Type, Variant, away_glyph, button as text_button,
+        compact, corner_icon_button_of, device_picture, icon_of, ink, label, room_above, room_below, small_icon_button,
+        system_menu, tool_button,
     },
 };
 
@@ -104,15 +104,15 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
             .flex_shrink(1.0)
             .px_1p5()
             .py_0p5()
-            .rounded(|| corner(Corner::Small))
-            .hover(|s| s.bg(|| theme().muted))
+            .rounded(crate::ui::paint::CORNER_SM)
+            .hover(|s| s.bg(crate::ui::paint::MUTED))
             .accessibility_label(move || Some(tr_args("app.screens_simulator.simulator_name", &[("name", &name())])))
             .test_id("simulator-picker")
             .child(label(name, kind).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
             .child(
                 view()
                     .flex_shrink_0()
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .child(icon_of(|| Icon::ChevronDown, 11.0)),
             );
         if !is_desktop() {
@@ -142,8 +142,8 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                 .gap_2()
                 .px_2()
                 .h(px(HEAD - 2.0))
-                .rounded(|| corner(Corner::Small))
-                .hover(|s| s.bg(|| theme().muted))
+                .rounded(crate::ui::paint::CORNER_SM)
+                .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .accessibility_label(move || Some(spoken.clone()))
                 .on_press(move || {
                     listed.set(false);
@@ -154,9 +154,11 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                     simulators.choose(id_remote.clone());
                     true
                 })
-                .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 13.0)))
+                .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Phone, 13.0)))
                 .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
-                .child(when(chosen, || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))))
+                .child(when(chosen, || {
+                    view().text_color(crate::ui::paint::FOREGROUND).child(icon_of(|| Icon::Check, 13.0))
+                }))
         };
         let list = move || {
             focus_scope(
@@ -172,16 +174,16 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                         .w(px(240.0))
                         .p_1p5()
                         .gap_0p5()
-                        .rounded(|| corner(Corner::Large))
+                        .rounded(crate::ui::paint::CORNER_LG)
                         .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
+                        .border_color(crate::ui::paint::BORDER)
+                        .bg(crate::ui::paint::CARD)
                         .shadow_lg()
                         .child(
                             label(Tr("app.screens_simulator.simulator"), Type::Meta)
                                 .px_2()
                                 .py_1()
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .child(each(move || simulators.running(), |simulator: &Simulator| simulator.id.0.clone(), row))
                 },
@@ -332,8 +334,8 @@ fn says(simulators: Simulators) -> impl IntoElement {
                 .justify_center()
                 .gap_2()
                 .p_3()
-                .bg(|| theme().muted)
-                .child(label(words, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
+                .bg(crate::ui::paint::MUTED)
+                .child(label(words, Type::Meta).text_center().text_pretty().text_color(crate::ui::paint::MUTED_FG))
                 .child(when(refused, move || {
                     text_button(Variant::Default, Size::Sm, tr("common.try_again"))
                         .on_press(move || simulators.try_again())
@@ -424,8 +426,8 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .p_1()
         .rounded_full()
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .shadow_sm()
         .child(when(android, back))
         .child(
@@ -458,7 +460,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .items_center()
         .gap_2()
         .min_w(px(0.0))
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 15.0)))
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Phone, 15.0)))
         .child(picker(simulators, Type::Step))
         .child(when(
             move || !system_badge().is_empty(),
@@ -468,10 +470,10 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
                     .px_1p5()
                     .py(px(1.0))
                     .rounded_full()
-                    .bg(|| theme().card)
+                    .bg(crate::ui::paint::CARD)
                     .border_1()
-                    .border_color(|| theme().border)
-                    .child(label(system_badge, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+                    .border_color(crate::ui::paint::BORDER)
+                    .child(label(system_badge, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
             },
         ));
     view()
@@ -499,8 +501,8 @@ fn full_stage_view(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .h(move || px(stage_frame().1))
         .rounded(px(DEVICE_RADIUS))
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .shadow_2xl()
         .overflow_hidden()
         .child(screen_body(simulators, || None));
@@ -546,8 +548,8 @@ fn docked_view(simulators: Simulators) -> impl IntoElement {
         })
         .rounded(px(DOCKED_RADIUS))
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
         .shadow_lg()
         .overflow_hidden()
         .child(screen_body(simulators, || None));
@@ -610,9 +612,9 @@ fn phone_sheet_view(ctx: SurfaceContext, simulators: Simulators) -> impl IntoEle
         .right(px(0.0))
         .top(move || px(top_at()))
         .h(height)
-        .bg(|| theme().background)
+        .bg(crate::ui::paint::BACKGROUND)
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .overflow_hidden()
         .test_id("simulator")
         .child(screen_body(simulators, fitted_height))
@@ -691,7 +693,7 @@ impl Surface for SimulatorSurface {
                     .items_center()
                     .gap_1()
                     .pl_1p5()
-                    .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Phone, 13.0)))
+                    .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Phone, 13.0)))
                     .child(picker(simulators, Type::Meta))
                     .into_element()
             })

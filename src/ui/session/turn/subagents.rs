@@ -26,7 +26,7 @@ use crate::{
             tree_header_glyph, tree_row_divider,
         },
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self},
     },
 };
 
@@ -257,12 +257,12 @@ fn copy_result_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) 
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .rounded(|| tokens::corner(Corner::Small))
-        .text_color(|| theme().muted_foreground)
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
         .active(|s| s.bg(|| theme().border.opacity(0.6)))
         .focus_visible(focus_ring)
         .accessibility_label(move || {
@@ -465,7 +465,7 @@ fn subagent_row(
                         .line_height(px(ROW_LINE))
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1)
-                        .text_color(|| theme().foreground)
+                        .text_color(crate::ui::paint::FOREGROUND)
                         .min_w(px(0.0)),
                 )
                 .child(when(
@@ -476,9 +476,9 @@ fn subagent_row(
                             .min_w(px(0.0))
                             .style_with(move |s| {
                                 if subtitle_info().is_some_and(|(_, failed)| failed) {
-                                    s.text_color(|| theme().destructive)
+                                    s.text_color(crate::ui::paint::DESTRUCTIVE)
                                 } else {
-                                    s.text_color(|| theme().muted_foreground)
+                                    s.text_color(crate::ui::paint::MUTED_FG)
                                 }
                             })
                     },
@@ -498,9 +498,9 @@ fn subagent_row(
                             .tabular_nums()
                             .style_with(move |s| {
                                 if elapsed_text().is_none() && status() == StepStatus::Failed {
-                                    s.text_color(|| theme().destructive)
+                                    s.text_color(crate::ui::paint::DESTRUCTIVE)
                                 } else {
-                                    s.text_color(|| theme().muted_foreground)
+                                    s.text_color(crate::ui::paint::MUTED_FG)
                                 }
                             })
                     },
@@ -536,7 +536,7 @@ fn subagent_row(
                         .child(
                             label(Tr("sessions.turn.subagents.brief"), Type::Micro)
                                 .font_weight(STRONG)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(crate::ui::paint::MUTED_FG),
                         )
                         .child(
                             scroll()
@@ -573,15 +573,15 @@ fn subagent_row(
                                                 .font_weight(STRONG)
                                                 .style_with(move |s| {
                                                     if is_failed() {
-                                                        s.text_color(|| theme().destructive)
+                                                        s.text_color(crate::ui::paint::DESTRUCTIVE)
                                                     } else {
-                                                        s.text_color(|| tokens::ink(Ink::Success))
+                                                        s.text_color(crate::ui::paint::SUCCESS)
                                                     }
                                                 }),
                                         )
                                         .child(when(is_cut, || {
                                             label(Tr("sessions.turn.subagents.truncated"), Type::Micro)
-                                                .text_color(|| theme().muted_foreground)
+                                                .text_color(crate::ui::paint::MUTED_FG)
                                         })),
                                 )
                                 .child(copy_result_button(move || result().unwrap_or_default())),
@@ -603,7 +603,7 @@ fn subagent_row(
                 .mt_0p5()
                 .p_2p5()
                 .gap_2()
-                .rounded(|| tokens::corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .bg(|| theme().muted.opacity(0.45))
                 .border_1()
                 .border_color(|| theme().border.opacity(0.6))
@@ -686,7 +686,7 @@ pub(super) fn subagents_card(
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1)
                         .flex_shrink_0()
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                 )
                 .child(
                     label(move || SharedString::from(format!("\u{00b7} {}", summary_text())), Type::Micro)
@@ -708,7 +708,7 @@ pub(super) fn subagents_card(
                             move || {
                                 label(move || cluster_elapsed().unwrap_or_default(), Type::Micro)
                                     .tabular_nums()
-                                    .text_color(|| theme().muted_foreground)
+                                    .text_color(crate::ui::paint::MUTED_FG)
                             },
                         ))
                         .child(disclosure_chevron(move || open.get())),

@@ -36,8 +36,8 @@ pub(crate) use pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image_path};
 pub(crate) use types::{
     Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
     Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
-    canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact, remote_short_name,
-    this_device,
+    canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact,
+    provide_downloads_override, remote_short_name, this_device,
 };
 use types::{
     folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases, this_computer,
@@ -1911,10 +1911,11 @@ impl Host {
         };
         let key = (session, attached, name.to_owned());
         let (host, name) = (*self, name.to_owned());
+        let folder = downloads();
         self.saved.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
         self.task(async move {
             let (asked, called) = (from, name.clone());
-            let fetched = off_thread(move || icebow_client::save(&asked, &called, &downloads())).await;
+            let fetched = off_thread(move || icebow_client::save(&asked, &called, &folder)).await;
             let short = name.rsplit('/').next().unwrap_or(&name);
             let (now, share_place, says) = Self::saved_outcome(short, fetched);
             if cfg!(any(target_os = "ios", target_os = "android"))

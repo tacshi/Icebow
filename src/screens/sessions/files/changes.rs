@@ -16,9 +16,8 @@ use crate::{
     keybindings::NavZone,
     stage::{Presentation, SurfaceContext},
     ui::{
-        Corner, Icon, Ink, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, SwipeRule, Type, Variant, button,
-        corner, icon, icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed,
-        waiting,
+        Icon, Ink, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, SwipeRule, Type, Variant, button, icon,
+        icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed, waiting,
     },
 };
 
@@ -270,7 +269,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
         small_icon_button(Icon::WrapText, move || {
             if wrap() { tr("app.files_changes.turn_off_line_wrap") } else { tr("app.files_changes.wrap_long_lines") }
         })
-        .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .style_when(wrap, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
         .selected(wrap)
         .on_press(move || wrap_pref.set(Some(!wrap())))
         .nav_focus_scoped(NavZone::Stage, 1, 500, false, move || {
@@ -417,7 +416,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .auto_correct(false)
                 .px_2p5()
                 .py_1p5()
-                .rounded(|| corner(Corner::Small))
+                .rounded(crate::ui::paint::CORNER_SM)
                 .bg(|| theme().muted.opacity(0.55))
                 .text_size(px(12.5));
 
@@ -446,8 +445,8 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     .justify_between()
                     .px_2p5()
                     .py_1p5()
-                    .rounded(|| corner(Corner::Small))
-                    .style_when(is_all, |s| s.bg(|| theme().muted))
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .style_when(is_all, |s| s.bg(crate::ui::paint::MUTED))
                     .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
                     .accessibility_label(tr("app.files_changes.all_changed_files"))
                     .child(label(Tr("app.files_changes.all_files"), Type::Step).font_weight(FontWeight::MEDIUM))
@@ -479,7 +478,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                         let (name, dir) = split_path(&file.path);
                         let name_str = name.to_owned();
                         let dir_label = (!dir.is_empty()).then(|| {
-                            label(dir.to_owned(), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)
+                            label(dir.to_owned(), Type::Meta).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
                         });
                         let stats = diffstat_text(file.added, file.removed);
                         let kind = file.kind;
@@ -495,17 +494,17 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                             .gap_1p5()
                             .px_2p5()
                             .py_1p5()
-                            .rounded(|| corner(Corner::Small))
+                            .rounded(crate::ui::paint::CORNER_SM)
                             .selected(move || is_selected)
-                            .style_when(move || is_selected, |s| s.bg(|| ink(Ink::Selection)))
-                            .active(|s| s.bg(|| theme().border))
+                            .style_when(move || is_selected, |s| s.bg(crate::ui::paint::SELECTION))
+                            .active(|s| s.bg(crate::ui::paint::BORDER))
                             .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
                             .accessibility_label(path)
                             .child(
                                 view()
                                     .flex_shrink_0()
                                     .pt(px(2.0))
-                                    .text_color(|| theme().muted_foreground)
+                                    .text_color(crate::ui::paint::MUTED_FG)
                                     .child(icon(file_icon, 14.0)),
                             )
                             .child(
@@ -518,7 +517,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                                             .style_when(move || is_selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                                             .style_when(
                                                 move || is_viewed && !is_selected,
-                                                |s| s.text_color(|| theme().muted_foreground),
+                                                |s| s.text_color(crate::ui::paint::MUTED_FG),
                                             ),
                                     )
                                     .child(dir_label),
@@ -530,7 +529,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                                     .gap_1()
                                     .flex_shrink_0()
                                     .pt(px(2.0))
-                                    .child(label(stats, Type::Meta).text_color(|| theme().muted_foreground))
+                                    .child(label(stats, Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                                     .child(
                                         text(kind_letter(kind))
                                             .text_size(px(11.0))
@@ -540,7 +539,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                                     )
                                     .child(when(
                                         move || is_viewed,
-                                        || view().text_color(|| ink(Ink::Live)).child(icon(Icon::Check, 11.0)),
+                                        || view().text_color(crate::ui::paint::LIVE).child(icon(Icon::Check, 11.0)),
                                     )),
                             )
                             .into_element()
@@ -554,11 +553,11 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .flex_shrink_0()
                 .border_r_1()
                 .border_color(|| theme().border.opacity(0.6))
-                .bg(|| theme().background)
+                .bg(crate::ui::paint::BACKGROUND)
                 .p_2p5()
                 .gap_2()
                 .child(search)
-                .child(label(stats_line, Type::Meta).px_1().text_color(|| theme().muted_foreground))
+                .child(label(stats_line, Type::Meta).px_1().text_color(crate::ui::paint::MUTED_FG))
                 .child(all_row)
                 .child(scroll().flex_1().min_h(px(0.0)).child(list))
         },
@@ -780,17 +779,17 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .py_2()
                 .border_b_1()
                 .border_color(|| theme().border.opacity(0.6))
-                .bg(|| theme().card)
+                .bg(crate::ui::paint::CARD)
                 .child(
                     view()
                         .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .child(icon_of(move || Icon::of_file(&title()), 14.0)),
                 )
                 .child(
                     label(title, Type::Step).font_weight(FontWeight::MEDIUM).flex_1().min_w(px(0.0)).number_of_lines(1),
                 )
-                .child(label(stats, Type::Meta).flex_shrink_0().text_color(|| theme().muted_foreground))
+                .child(label(stats, Type::Meta).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG))
                 .child(prev)
                 .child(next)
                 .child(mark)
@@ -831,8 +830,8 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             .items_center()
             .justify_center()
             .rounded(px(4.0))
-            .bg(|| theme().primary)
-            .text_color(|| theme().primary_foreground)
+            .bg(crate::ui::paint::PRIMARY)
+            .text_color(crate::ui::paint::PRIMARY_FG)
             .hover(|s| s.opacity(0.9))
             .accessibility_label(tr("app.files_changes.comment_on_selected_lines"))
             .on_press(move || {
@@ -883,8 +882,8 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     .py_1p5()
                     .rounded(px(6.0))
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().background)
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::BACKGROUND)
                     .text_size(px(13.0));
                 let actions = view()
                     .flex_row()
@@ -917,9 +916,9 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     .gap_2()
                     .rounded(px(8.0))
                     .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .child(text(heading).text_size(px(12.0)).text_color(|| theme().muted_foreground))
+                    .border_color(crate::ui::paint::BORDER)
+                    .bg(crate::ui::paint::CARD)
+                    .child(text(heading).text_size(px(12.0)).text_color(crate::ui::paint::MUTED_FG))
                     .child(field)
                     .child(actions)
             },

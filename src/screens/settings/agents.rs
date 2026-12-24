@@ -21,9 +21,9 @@ use crate::{
     i18n::{Tr, l, tr, tr_args, tr_args_string, tr_string},
     timeline,
     ui::{
-        AgentRow, Corner, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, corner,
-        file_size, group_of, kept_field, label, listed, note, pick, quota_details_with, row_button, rule, setting,
-        small_icon_button, toggle,
+        AgentRow, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, file_size, group_of,
+        kept_field, label, listed, note, pick, quota_details_with, row_button, rule, setting, small_icon_button,
+        toggle,
     },
 };
 
@@ -839,7 +839,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
                 .child(
                     label(Tr("settings.agents.default_settings"), Type::Meta)
                         .font_weight(STRONG)
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
                 .child(when(
                     move || options().is_empty(),
@@ -855,7 +855,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
             .child(
                 label(Tr("settings.agents.computers"), Type::Meta)
                     .font_weight(STRONG)
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(crate::ui::paint::MUTED_FG),
             )
             .child(view().gap_2p5().child(each(
                 move || known_hosts(desk),
@@ -969,13 +969,13 @@ fn host_agent_section(host: Host, open: Open, agent_key: SharedString) -> impl I
                 .flex_1()
                 .min_w(px(0.0))
                 .child(label(host_name, Type::Step).font_weight(STRONG).number_of_lines(1))
-                .child(label(status, Type::Meta).text_color(|| theme().muted_foreground).number_of_lines(2)),
+                .child(label(status, Type::Meta).text_color(crate::ui::paint::MUTED_FG).number_of_lines(2)),
         )
         .child(toggle_ctrl);
     let top = view().py_3().gap_2p5().child(header).child(actions).child(quota);
     view()
         .px_3()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .bg(|| theme().muted.opacity(0.35))
         .child(top)
         .child(when(move || host.connected(), move || install_source_section(host, key, changes)))
@@ -1523,7 +1523,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     .child(
                         label(Tr("widgets.quota.title"), Type::Meta)
                             .font_weight(STRONG)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(block),
             )
@@ -1552,7 +1552,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     .child(
                         label(Tr("settings.agents.own_settings"), Type::Meta)
                             .font_weight(STRONG)
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(crate::ui::paint::MUTED_FG),
                     )
                     .child(unheard_yet)
                     .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row))),

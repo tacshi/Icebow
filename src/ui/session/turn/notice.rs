@@ -19,7 +19,7 @@ use crate::{
         line::Fill,
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Ink},
     },
 };
 
@@ -501,7 +501,7 @@ fn badge_fg(tone: Tone) -> AdaptiveColor {
 fn sending_dots() -> impl IntoElement {
     let dot = |delay_ms: f32| {
         let pulse = motion().entering(motion::sending_dot(delay_ms));
-        view().bind_motion(&pulse).size(px(3.5)).rounded_full().bg(|| tokens::ink(Ink::Live))
+        view().bind_motion(&pulse).size(px(3.5)).rounded_full().bg(crate::ui::paint::LIVE)
     };
     view()
         .flex_row()
@@ -530,7 +530,7 @@ fn card_action_button(
     let lead = when(move || action() == CardAction::Viewing, || icon(Icon::SideBySide, 12.0));
     let trail = when(
         move || action() == CardAction::Open,
-        || view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 12.0)),
+        || view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 12.0)),
     );
     let btn =
         sized_button(Size::Xs)
@@ -698,10 +698,10 @@ pub(super) fn automated_card_with(
                 .child(
                     view()
                         .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .child(icon_of(move || notice().icon, 13.0)),
                 )
-                .child(label(shown_source, Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+                .child(label(shown_source, Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
                 .child(when(
                     move || subject().is_some(),
                     move || {
@@ -711,12 +711,12 @@ pub(super) fn automated_card_with(
                             .gap_1p5()
                             .child(
                                 label(|| SharedString::from("\u{00b7}"), Type::Meta)
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(
                                 label(move || subject().unwrap_or_default(), Type::Meta)
                                     .tabular_nums()
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                     },
                 ))
@@ -737,7 +737,7 @@ pub(super) fn automated_card_with(
                             .number_of_lines(1)
                             .flex_shrink(1.0)
                             .min_w(px(0.0))
-                            .text_color(|| theme().muted_foreground)
+                            .text_color(crate::ui::paint::MUTED_FG)
                     },
                 ))
                 .child(open_it.map(|open_it| {
@@ -765,11 +765,11 @@ pub(super) fn automated_card_with(
             .ml(px(-6.0))
             .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
             .self_start()
-            .rounded(|| tokens::corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
+            .rounded(crate::ui::paint::CORNER_SM)
+            .text_color(crate::ui::paint::MUTED_FG)
             .transition_all()
             .duration(motion::INSTANT)
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
                 Some(if open.get() {
@@ -797,12 +797,8 @@ pub(super) fn automated_card_with(
         move || open.get(),
         move || {
             view().mt_1().pt_2p5().border_t(px(1.0)).border_color(|| theme().border.opacity(0.75)).child(
-                view()
-                    .rounded(|| tokens::corner(Corner::Medium))
-                    .bg(|| theme().muted.opacity(0.55))
-                    .px_3()
-                    .py_2p5()
-                    .child(quotable(
+                view().rounded(crate::ui::paint::CORNER_MD).bg(|| theme().muted.opacity(0.55)).px_3().py_2p5().child(
+                    quotable(
                         numbered_code_blocks(words::reading(
                             text_view(),
                             prompt,
@@ -813,10 +809,11 @@ pub(super) fn automated_card_with(
                         .gap_1p5()
                         .text_size(px(tokens::prose() - 1.0))
                         .line_height(px(tokens::prose_line() - 1.0))
-                        .text_color(|| theme().foreground),
+                        .text_color(crate::ui::paint::FOREGROUND),
                         prompt,
                         on_ask,
-                    )),
+                    ),
+                ),
             )
         },
     );
@@ -826,7 +823,7 @@ pub(super) fn automated_card_with(
         .flex_shrink_0()
         .child(when(sending, || {
             let breath = motion().entering(motion::sending_rail_breath());
-            view().flex_1().w_full().bind_motion(&breath).bg(|| tokens::ink(Ink::Live))
+            view().flex_1().w_full().bind_motion(&breath).bg(crate::ui::paint::LIVE)
         }))
         .child(when(move || !sending(), move || view().flex_1().w_full().bg(move || accent_color(tone()))));
 
@@ -853,11 +850,11 @@ pub(super) fn automated_card_with(
         .relative()
         .w_full()
         .flex_row()
-        .rounded(|| tokens::corner(Corner::Large))
+        .rounded(crate::ui::paint::CORNER_LG)
         .overflow_hidden()
         .bg(move || if sending() { veiled_card_surface() } else { theme().card })
         .border_1()
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(sheen)
         .child(rail)
         .child(

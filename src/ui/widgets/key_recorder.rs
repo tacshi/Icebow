@@ -103,7 +103,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         .py_2p5()
         .text_size(px(Type::Step.size()))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(|| theme().foreground);
+        .text_color(crate::ui::paint::FOREGROUND);
 
     let capture_box = view()
         .on_key_down(on_key_down)
@@ -112,9 +112,9 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         .justify_between()
         .gap_2()
         .px_3()
-        .rounded(|| corner(Corner::Medium))
+        .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
-        .border_color(|| theme().ring)
+        .border_color(crate::ui::paint::RING)
         .bg(|| crate::ui::ink(Ink::LiveWash))
         .test_id("key-recorder")
         .child(
@@ -148,9 +148,9 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
 
     let feedback = dynamic(move || match pending.get() {
         PendingCapture::None => None::<View>,
-        PendingCapture::Error(msg) => {
-            Some(view().pt_1().child(label(SharedString::from(msg), Type::Micro).text_color(|| theme().destructive)))
-        }
+        PendingCapture::Error(msg) => Some(
+            view().pt_1().child(label(SharedString::from(msg), Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE)),
+        ),
         PendingCapture::Conflict { binding, conflicts } => {
             let current_os = try_os().unwrap_or(Os::Windows);
             let shown = kb.format_binding(&binding, current_os);
@@ -168,11 +168,15 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                     .mt_2()
                     .p_2p5()
                     .gap_2()
-                    .rounded(|| corner(Corner::Medium))
+                    .rounded(crate::ui::paint::CORNER_MD)
                     .border_1()
                     .border_color(|| crate::ui::ink(Ink::Attention).opacity(0.4))
                     .bg(|| crate::ui::ink(Ink::AttentionWash))
-                    .child(label(SharedString::from(msg), Type::Micro).text_pretty().text_color(|| theme().foreground))
+                    .child(
+                        label(SharedString::from(msg), Type::Micro)
+                            .text_pretty()
+                            .text_color(crate::ui::paint::FOREGROUND),
+                    )
                     .child(
                         view()
                             .flex_row()
@@ -223,7 +227,7 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
         untracked(|| {
             if bindings.is_empty() {
                 return label(Tr("app.widgets_key_recorder.unbound"), Type::Micro)
-                    .text_color(|| theme().muted_foreground)
+                    .text_color(crate::ui::paint::MUTED_FG)
                     .into_element();
             }
             let chips: Vec<View> = bindings
@@ -244,13 +248,13 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                         .items_center()
                         .justify_center()
                         .when(is_plugin, |b| b.rounded_full())
-                        .when(!is_plugin, |b| b.rounded(|| corner(Corner::Small)))
-                        .text_color(|| theme().muted_foreground)
+                        .when(!is_plugin, |b| b.rounded(crate::ui::paint::CORNER_SM))
+                        .text_color(crate::ui::paint::MUTED_FG)
                         .transition_all()
                         .duration(INSTANT)
                         .hover(move |s| {
                             s.bg(move || if is_plugin { theme().background } else { theme().muted })
-                                .text_color(|| theme().foreground)
+                                .text_color(crate::ui::paint::FOREGROUND)
                         })
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || kb.remove_binding(action, &remove_target))
@@ -269,15 +273,15 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                             .h(px(24.0))
                             .rounded_full()
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().muted)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::MUTED)
                             .child(plugin_icon.map(|glyph| {
-                                view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 11.0))
+                                view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(glyph, 11.0))
                             }))
                             .child(
                                 mono(SharedString::from(display), Type::Micro)
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(|| theme().foreground),
+                                    .text_color(crate::ui::paint::FOREGROUND),
                             )
                             .child(remove_btn)
                     } else {
@@ -288,11 +292,13 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                             .pl_2()
                             .pr_1()
                             .h(px(24.0))
-                            .rounded(|| corner(Corner::Small))
+                            .rounded(crate::ui::paint::CORNER_SM)
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().background)
-                            .child(mono(SharedString::from(display), Type::Micro).text_color(|| theme().foreground))
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::BACKGROUND)
+                            .child(
+                                mono(SharedString::from(display), Type::Micro).text_color(crate::ui::paint::FOREGROUND),
+                            )
                             .child(remove_btn)
                     }
                 })
@@ -350,7 +356,7 @@ pub(crate) fn quick_bind_overlay(kb: Keybindings) -> impl IntoElement {
                                     .child(
                                         label(action.description(), Type::Micro)
                                             .text_pretty()
-                                            .text_color(|| theme().muted_foreground),
+                                            .text_color(crate::ui::paint::MUTED_FG),
                                     ),
                             )
                             .child(
@@ -367,7 +373,7 @@ pub(crate) fn quick_bind_overlay(kb: Keybindings) -> impl IntoElement {
                             .child(
                                 label(Tr("app.widgets_key_recorder.current_bindings"), Type::Micro)
                                     .font_weight(STRONG)
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(binding_chips(kb, action));
 
@@ -418,8 +424,8 @@ pub(crate) fn quick_bind_overlay(kb: Keybindings) -> impl IntoElement {
                             .gap_3()
                             .rounded(|| corner(Corner::Largest))
                             .border_1()
-                            .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .border_color(crate::ui::paint::BORDER)
+                            .bg(crate::ui::paint::CARD)
                             .shadow_2xl()
                             .test_id("quick-bind-dialog")
                             .child(head)

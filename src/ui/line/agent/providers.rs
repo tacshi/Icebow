@@ -13,7 +13,6 @@ use crate::{
         icons::{Icon, icon, icon_of},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self, Corner},
         widgets::quota::quota_meter,
     },
 };
@@ -110,7 +109,7 @@ pub(super) fn provider_tabs(
                     .number_of_lines(1)
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
-                    .text_color(|| theme().foreground),
+                    .text_color(crate::ui::paint::FOREGROUND),
             )
             // Whose session this is, while another's models are looked at.
             .child(when(
@@ -155,7 +154,7 @@ pub(super) fn provider_tabs(
                 move || {
                     label(move || taker.with(|t| t.quota_note.clone()), Type::Micro)
                         .number_of_lines(1)
-                        .text_color(|| theme().muted_foreground)
+                        .text_color(crate::ui::paint::MUTED_FG)
                 },
             ))
     };
@@ -167,7 +166,7 @@ pub(super) fn provider_tabs(
         .gap_1()
         .p_1p5()
         .border_b(px(1.0))
-        .border_color(|| theme().border)
+        .border_color(crate::ui::paint::BORDER)
         .child(pinned_tab)
         .child(each(takers, |t: &Taker| t.key.clone(), provider))
 }
@@ -177,10 +176,10 @@ fn tab(selected: impl Fn() -> bool + Copy + 'static) -> nsh_base::ButtonElement 
     nsh_base::button()
         .px_2()
         .py_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
+        .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
         .border_color(|| theme().border.opacity(0.0))
-        .text_color(|| theme().muted_foreground)
+        .text_color(crate::ui::paint::MUTED_FG)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -189,6 +188,8 @@ fn tab(selected: impl Fn() -> bool + Copy + 'static) -> nsh_base::ButtonElement 
         .focus_visible(focus_ring)
         .selected(selected)
         .style_when(selected, |s| {
-            s.bg(|| theme().muted).border_color(|| theme().border).text_color(|| theme().foreground)
+            s.bg(crate::ui::paint::MUTED)
+                .border_color(crate::ui::paint::BORDER)
+                .text_color(crate::ui::paint::FOREGROUND)
         })
 }
