@@ -113,9 +113,8 @@ const PIECES: [Piece; 9] = [
         "Check `icebow` MCP tools for sessions and team boards (`start_session`, `consult`, `board`), paired \
          computers, live UI (`canvas_*`, `preview_*`), dev servers, Rex, and GitHub. Prefer `watch_background` / \
          `watch_pull_request` over polling or ending idle, and bracket exclusive host resources (screen, simulators) \
-         with `claim` / `release_claim`, but not Cargo builds: Cargo locks its target folder itself. `claim` replies \
-         and `list_computers` also show this computer's free RAM: check it before a heavy build or test run, and \
-         hold off only when it is short.",
+         with `claim` / `release_claim`. `claim` replies and `list_computers` also show this computer's free RAM: \
+         check it before a heavy build or test run, and hold off only when it is short.",
         Goes::Tools,
     ),
     theirs(
