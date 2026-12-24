@@ -59,7 +59,7 @@ impl KnownAgent {
             listed("codex-acp", "Codex", &["codex-acp"], registry("codex-acp")),
             listed("agy", "Antigravity", &["agy", "acp"], agy),
             listed("opencode", "OpenCode", &["opencode", "acp"], registry("opencode")),
-            local("gemini", "Gemini CLI", &["gemini", "--acp"]),
+            listed("grok", "Grok Build", &["grok", "agent", "stdio"], registry("grok-build")),
             listed("copilot", "GitHub Copilot", &["copilot", "--acp"], registry("github-copilot-cli")),
             listed("pi-acp", "Pi", &["pi-acp"], registry("pi-acp")),
             listed(
@@ -1177,6 +1177,7 @@ mod tests {
         assert_eq!(called("/usr/local/bin/amp-acp").as_deref(), Some("Amp"));
         assert_eq!(called("traecli acp serve").as_deref(), Some("Trae"));
         assert_eq!(called("omp acp").as_deref(), Some("OMP"));
+        assert_eq!(called("npx @xai-official/grok agent stdio").as_deref(), Some("Grok Build"));
         assert_eq!(called("/Users/agyeman/bin/quill-acp"), None);
         assert_eq!(called("legacy-acp"), None);
     }
@@ -1472,7 +1473,7 @@ mod tests {
         assert!(supported("codex-acp"));
         assert!(supported("agy"));
         assert!(!supported("opencode"));
-        assert!(!supported("gemini"));
+        assert!(!supported("grok"));
         assert!(!supported("copilot"));
 
         agents.now().quota_unsupported.insert("claude-agent-acp".to_owned());

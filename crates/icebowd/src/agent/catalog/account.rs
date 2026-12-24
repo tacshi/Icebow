@@ -33,19 +33,27 @@ pub(crate) struct Account {
 pub(super) const CLAUDE: &str = "claude-agent-acp";
 pub(super) const CODEX: &str = "codex-acp";
 pub(super) const AGY: &str = "agy";
+const GROK: &str = "grok";
 const ASKED_FOR: Duration = Duration::from_secs(15);
 
-/// Codex's ACP server offers no sign-in in a terminal; its CLI signs in with a one-time code,
-/// entered on a page any phone or computer can open.
+/// The program that is also its own ACP server, with `args` in place of the ones that serve.
+fn beside_serving(server: &[String], args: &[&str]) -> Option<Vec<String>> {
+    let program = server.first()?.clone();
+    Some(std::iter::once(program).chain(args.iter().map(|arg| (*arg).to_owned())).collect())
+}
+
+/// Codex's and Grok Build's ACP servers offer no sign-in in a terminal; their CLIs sign in with a
+/// one-time code, entered on a page any phone or computer can open.
 pub(crate) fn own_login(id: &str, server: &[String], prefer_global: bool, cli_override: Option<&str>) -> Option<Login> {
-    if id != CODEX {
-        return None;
-    }
-    let mut argv = codex_cli(server, prefer_global, cli_override)?;
-    argv.extend(["login", "--device-auth"].map(str::to_owned));
+    let (program, name) = match id {
+        CODEX => (codex_cli(server, prefer_global, cli_override)?, "ChatGPT"),
+        GROK => (beside_serving(server, &[])?, "Grok"),
+        _ => return None,
+    };
+    let argv = program.into_iter().chain(["login", "--device-auth"].map(str::to_owned)).collect();
     let way = SignIn {
-        id: format!("{CODEX}-device"),
-        name: "ChatGPT".to_owned(),
+        id: format!("{id}-device"),
+        name: name.to_owned(),
         about: "A one-time code, entered on a page any phone or computer can open.".to_owned(),
     };
     Some(Login { way, argv, env: BTreeMap::new() })
@@ -143,6 +151,7 @@ fn status_candidates(id: &str, server: &[String], prefer_global: bool, cli_overr
             })
             .into_iter()
             .collect(),
+        GROK => beside_serving(server, &["models"]).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -167,6 +176,7 @@ fn logout_candidates(id: &str, server: &[String], prefer_global: bool, cli_overr
             })
             .into_iter()
             .collect(),
+        GROK => beside_serving(server, &["logout"]).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -241,8 +251,27 @@ fn read(id: &str, said: &str) -> Option<Account> {
     match id {
         CLAUDE => claude(said),
         CODEX => Some(codex(said)),
+        GROK => grok(said),
         _ => None,
     }
+}
+
+/// `grok models` says first how it is signed in, or that it is not.
+fn grok(said: &str) -> Option<Account> {
+    said.lines().map(str::trim).find_map(|line| {
+        let signed = |signed_in: bool, who: &str| Some(Account { signed_in: Some(signed_in), who: who.to_owned() });
+        if line == "You are not authenticated." {
+            signed(false, "")
+        } else if let Some(host) = line.strip_prefix("You are logged in with ") {
+            signed(true, host.trim_end_matches('.'))
+        } else if line == "You are using XAI_API_KEY." {
+            signed(true, "XAI_API_KEY")
+        } else if line == "You are authenticated via deployment key." || line.ends_with("is using its own API key.") {
+            signed(true, "API key")
+        } else {
+            None
+        }
+    })
 }
 
 /// Claude's `auth status` prints JSON: whether it is logged in, the email, and the plan.
@@ -406,7 +435,21 @@ mod tests {
     }
 
     #[test]
-    fn only_codex_has_a_sign_in_of_its_own_beside_its_acp_server() {
+    fn grok_signs_in_out_and_says_who_through_its_own_program() {
+        let server = ["/opt/grok", "agent", "stdio"].map(str::to_owned);
+        let login = own_login(GROK, &server, true, None).expect("Grok has a sign-in");
+        assert_eq!(login.argv, ["/opt/grok", "login", "--device-auth"]);
+        assert_eq!(status_candidates(GROK, &server, true, None), [["/opt/grok", "models"]]);
+        assert_eq!(logout_candidates(GROK, &server, true, None), [["/opt/grok", "logout"]]);
+
+        let said = |text: &str| read(GROK, text).map(|account| (account.signed_in, account.who));
+        assert_eq!(said("You are not authenticated.\n\nDefault model: grok-4.6"), Some((Some(false), String::new())));
+        assert_eq!(said("You are logged in with grok.com."), Some((Some(true), "grok.com".into())));
+        assert_eq!(said("error: could not reach the server"), None);
+    }
+
+    #[test]
+    fn only_codex_and_grok_have_a_sign_in_of_their_own_beside_their_acp_servers() {
         assert_eq!(own_login("agy", &["agy".to_owned(), "acp".to_owned()], true, None), None);
         assert!(status_candidates("agy", &["agy".to_owned()], true, None).is_empty());
         let claude = status_candidates(CLAUDE, &["/opt/claude-agent-acp".to_owned()], false, None);

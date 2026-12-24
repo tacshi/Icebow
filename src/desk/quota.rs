@@ -54,7 +54,7 @@ fn canonical_order(id: &str) -> usize {
         "codex-acp" | "codex" => 1,
         "agy" => 2,
         "opencode" => 3,
-        "gemini" => 4,
+        "grok" => 4,
         "copilot" => 5,
         "pi-acp" | "pi" => 6,
         "droid" => 7,

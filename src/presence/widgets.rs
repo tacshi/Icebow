@@ -90,6 +90,7 @@ fn short_name(name: &str) -> String {
         "Claude Code" => "Claude".to_owned(),
         "GitHub Copilot" => "Copilot".to_owned(),
         "Gemini CLI" => "Gemini".to_owned(),
+        "Grok Build" => "Grok".to_owned(),
         "Factory Droid" => "Droid".to_owned(),
         "Oh My Pi" => "OMP".to_owned(),
         other => other.to_owned(),
@@ -109,6 +110,8 @@ fn provider_key(id: &str, name: &str) -> &'static str {
         "opencode"
     } else if combined.contains("gemini") {
         "gemini"
+    } else if combined.contains("grok") {
+        "grok"
     } else if combined.contains("copilot") {
         "copilot"
     } else if combined.contains("oh-my-pi") || combined.contains("oh my pi") || has_word("omp") {

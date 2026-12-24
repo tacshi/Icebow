@@ -16,6 +16,7 @@ pub enum ToolIcon {
     Antigravity,
     OpenCode,
     Gemini,
+    Grok,
     Copilot,
     Pi,
     FactoryDroid,
@@ -53,6 +54,7 @@ impl ToolIcon {
         ToolIcon::Antigravity,
         ToolIcon::OpenCode,
         ToolIcon::Gemini,
+        ToolIcon::Grok,
         ToolIcon::Copilot,
         ToolIcon::Pi,
         ToolIcon::FactoryDroid,
@@ -89,6 +91,7 @@ impl ToolIcon {
             Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Gemini => "Gemini",
+            Self::Grok => "Grok",
             Self::Copilot => "Copilot",
             Self::Pi => "Pi",
             Self::FactoryDroid => "Droid",
@@ -127,6 +130,7 @@ impl ToolIcon {
                 | Self::Antigravity
                 | Self::OpenCode
                 | Self::Gemini
+                | Self::Grok
                 | Self::Copilot
                 | Self::Pi
                 | Self::FactoryDroid
@@ -150,6 +154,8 @@ impl ToolIcon {
             Some(Self::OpenCode)
         } else if called.contains("gemini") {
             Some(Self::Gemini)
+        } else if called.contains("grok") {
+            Some(Self::Grok)
         } else if called.contains("copilot") {
             Some(Self::Copilot)
         } else if called.contains("oh-my-pi") || called.contains("oh my pi") || has_word("omp") {
@@ -245,6 +251,7 @@ impl ToolIcon {
             "antigravity" | "agy" | "agy_acp_server.par" => Some(Self::Antigravity),
             "opencode" => Some(Self::OpenCode),
             "gemini" => Some(Self::Gemini),
+            "grok" => Some(Self::Grok),
             "copilot" | "gh-copilot" => Some(Self::Copilot),
             "omp" | "oh-my-pi" => Some(Self::Omp),
             "pi" | "pi-acp" => Some(Self::Pi),
@@ -355,6 +362,7 @@ impl ToolIcon {
             | Self::Antigravity
             | Self::OpenCode
             | Self::Gemini
+            | Self::Grok
             | Self::Copilot
             | Self::Pi
             | Self::FactoryDroid
@@ -409,6 +417,11 @@ impl ToolIcon {
                 "#2563EB",
                 "#1D4ED8",
                 r##"<g transform="translate(3.8 3.8) scale(0.68)"><path stroke="none" fill="#FFFFFF" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></g>"##,
+            ),
+            Self::Grok => (
+                "#1B1B1D",
+                "#0A0A0B",
+                r##"<g transform="translate(4.4 4.4) scale(0.95)"><path stroke="none" fill="#FFFFFF" d="M.58392448 14.9254204 .8326 14.66295C2.004465 13.42985 3.1678 12.2082 2.45814 10.48105 1.50813 8.1701 2.061355 5.4619 3.820575 3.70057 5.6495 1.8709 8.3431 1.40957 10.59295 2.336505 11.0907 2.52161 11.5245 2.785025 11.86295 3.02993L9.98425 3.89849C8.235 3.163775 6.23115 3.66355 5.0081 4.88809 3.354105 6.5426 3.019895 9.4117 4.95835 11.2656L-.335 15.99995C-.066496 15.62975 .2538896 15.275934 .58392448 14.9254204ZM14.0391 2.288155 16.33165 0 16.20795.172288C14.4658 2.574355 13.6153 3.749045 14.29795 6.6879 14.76445 8.68415 14.261 10.90255 12.63545 12.53005 10.5861 14.58325 7.3066 15.0403 4.6059 13.19215L6.48885 12.3193C8.2125 12.99705 10.0983 12.69945 11.4536 11.34255 12.80895 9.9856 13.1133 8.00925 12.4321 6.3647 12.30265 6.05285 11.9144 5.97455 11.64275 6.1753L6.102 10.27035Z"/></g>"##,
             ),
             Self::Copilot => (
                 "#2A313C",

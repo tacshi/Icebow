@@ -9,6 +9,7 @@ enum AgentProvider: String, Equatable {
     case codex
     case antigravity
     case gemini
+    case grok
     case opencode
     case copilot
     case pi
@@ -35,6 +36,8 @@ enum AgentProvider: String, Equatable {
             self = .opencode
         } else if combined.contains("gemini") {
             self = .gemini
+        } else if combined.contains("grok") {
+            self = .grok
         } else if combined.contains("copilot") {
             self = .copilot
         } else if combined.contains("oh-my-pi") || combined.contains("oh my pi") || words.contains("omp") {
@@ -58,6 +61,7 @@ enum AgentProvider: String, Equatable {
         case .codex: return "CDX"
         case .antigravity: return "AGY"
         case .gemini: return "GEM"
+        case .grok: return "GRK"
         case .opencode: return "OPC"
         case .copilot: return "CPL"
         case .pi: return "PI"
@@ -75,6 +79,7 @@ enum AgentProvider: String, Equatable {
         case .codex: return scheme == .dark ? Color(hex: 0x10B981) : Color(hex: 0x0D8A62)
         case .antigravity: return Color(hex: 0x3186FF)
         case .gemini: return Color(hex: 0x4796E3)
+        case .grok: return scheme == .dark ? Color(hex: 0xE5E7EB) : Color(hex: 0x1F2937)
         case .opencode: return scheme == .dark ? Color(hex: 0xE5E7EB) : Color(hex: 0x1F2937)
         case .copilot: return scheme == .dark ? Color(hex: 0xA78BFA) : Color(hex: 0x6D28D9)
         case .pi: return Color(hex: 0x0EA5E9)
@@ -119,6 +124,8 @@ struct ProviderMarkView: View {
                 drawAntigravity(in: &context)
             case .gemini:
                 drawGemini(in: &context)
+            case .grok:
+                drawGrok(in: &context)
             case .opencode:
                 drawOpenCode(in: &context)
             case .copilot:
@@ -218,6 +225,12 @@ struct ProviderMarkView: View {
         context.fill(ProviderPaths.gemini, with: .color(color))
     }
 
+    // MARK: - Grok (exact path from src/ui/icons/mod.rs)
+
+    private func drawGrok(in context: inout GraphicsContext) {
+        context.fill(ProviderPaths.grok, with: .color(inkColor))
+    }
+
     // MARK: - OpenCode (exact nested geometric frame from src/ui/icons/mod.rs)
 
     private func drawOpenCode(in context: inout GraphicsContext) {
@@ -308,6 +321,10 @@ private enum ProviderPaths {
     static let gemini: Path = SVGPathParser.parse(
         "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"
     )
+
+    static let grok: Path = SVGPathParser.parse(
+        "M.58392448 14.9254204 .8326 14.66295C2.004465 13.42985 3.1678 12.2082 2.45814 10.48105 1.50813 8.1701 2.061355 5.4619 3.820575 3.70057 5.6495 1.8709 8.3431 1.40957 10.59295 2.336505 11.0907 2.52161 11.5245 2.785025 11.86295 3.02993L9.98425 3.89849C8.235 3.163775 6.23115 3.66355 5.0081 4.88809 3.354105 6.5426 3.019895 9.4117 4.95835 11.2656L-.335 15.99995C-.066496 15.62975 .2538896 15.275934 .58392448 14.9254204ZM14.0391 2.288155 16.33165 0 16.20795.172288C14.4658 2.574355 13.6153 3.749045 14.29795 6.6879 14.76445 8.68415 14.261 10.90255 12.63545 12.53005 10.5861 14.58325 7.3066 15.0403 4.6059 13.19215L6.48885 12.3193C8.2125 12.99705 10.0983 12.69945 11.4536 11.34255 12.80895 9.9856 13.1133 8.00925 12.4321 6.3647 12.30265 6.05285 11.9144 5.97455 11.64275 6.1753L6.102 10.27035Z"
+    ).applying(CGAffineTransform(scaleX: 1.5, y: 1.5))
 
     static let openCodeInner: Path = Path(CGRect(x: 8, y: 12, width: 8, height: 6))
 
