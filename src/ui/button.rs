@@ -883,23 +883,26 @@ pub fn small_icon_button_of(
     small_button(name, Placement::Bottom).child(icon_of(glyph, 16.0))
 }
 
+fn waiting_dot() -> impl IntoElement {
+    view()
+        .absolute()
+        .top(px(4.0))
+        .right(px(4.0))
+        .size(px(8.0))
+        .rounded_full()
+        .border_2()
+        .border_color(|| theme().background)
+        .bg(|| tokens::ink(Ink::Attention))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+}
+
 pub fn waiting_icon_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,
     waits: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
-    let dot = || {
-        view()
-            .absolute()
-            .top(px(4.0))
-            .right(px(4.0))
-            .size(px(8.0))
-            .rounded_full()
-            .border_2()
-            .border_color(|| theme().background)
-            .bg(|| tokens::ink(Ink::Attention))
-    };
-    small_button(name, Placement::Bottom).child(icon(glyph, 16.0)).child(when(waits, dot))
+    small_button(name, Placement::Bottom).child(icon(glyph, 16.0)).child(when(waits, waiting_dot))
 }
 
 pub fn way_button(
@@ -920,6 +923,14 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
                 .text_color(|| theme().foreground)
         })
         .child(icon(glyph, 16.0))
+}
+
+pub fn waiting_foot_icon_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    waits: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    foot_icon_button(glyph, name).child(when(waits, waiting_dot))
 }
 
 pub(crate) fn dock_badge_bg(tone: icebow_proto::PluginDockBadgeTone) -> AdaptiveColor {

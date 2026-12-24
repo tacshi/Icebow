@@ -13,8 +13,9 @@ use crate::{
     looking::Looking,
     ui::{
         Corner, Icon, Ink, NavFocusable, ScreenAction, Size, Type, Variant, animate_popover, button, check_option,
-        corner, filling, foot_icon_button, icon_button, icon_of, ink, label, picker_button, result_frame_with,
-        screen_picture, secret_field, secret_field_with_focus, small_icon_button, system_menu, waiting_icon_button,
+        corner, filling, icon_button, icon_of, ink, label, picker_button, result_frame_with, screen_picture,
+        secret_field, secret_field_with_focus, small_icon_button, system_menu, waiting_foot_icon_button,
+        waiting_icon_button,
     },
     unlock,
 };
@@ -61,13 +62,13 @@ pub(crate) fn stop_all(desk: Desk) {
     }
 }
 
-/// The computer the session toolbar's Screen button opens: one whose system is asking (the one
-/// `working` first), else the one `working`, the computer the open session or Rex pane runs on.
-/// None when neither has a screen to show.
-pub(crate) fn toolbar_host(desk: Desk, working: Option<Host>) -> Option<Host> {
-    let hosts = screen_hosts(desk);
-    let working = working.filter(|host| hosts.contains(host));
-    working.filter(Host::asking).or_else(|| hosts.iter().copied().find(Host::asking)).or(working)
+/// Label for the button that opens the list of remote computers' screens.
+pub(crate) fn list_name(desk: Desk) -> SharedString {
+    if let Some(host) = screen_hosts(desk).into_iter().find(Host::asking) {
+        view_name(host)
+    } else {
+        tr("app.screens_looking.view_a_computers_screen")
+    }
 }
 
 /// What a button or command that opens `host`'s screen is called.
@@ -101,7 +102,6 @@ fn host_list(
             let chosen = active.is_some_and(|current| current == host);
             let name = move || host.computer_name();
             let asking = move || host.asking();
-            let is_current = move || active.is_none() && desk.current() == host;
             let spoken = move || {
                 if asking() {
                     tr_args("app.screens_looking.name_its_system_is_asking", &[("name", &name())])
@@ -143,10 +143,6 @@ fn host_list(
                         .child(label(Tr("app.screens_looking.asking"), Type::Micro).text_color(|| ink(Ink::Attention)))
                 }))
                 .child(when(
-                    move || !asking() && is_current(),
-                    || label(Tr("app.screens_looking.current"), Type::Micro).text_color(|| theme().muted_foreground),
-                ))
-                .child(when(
                     move || chosen,
                     || view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0)),
                 ))
@@ -182,32 +178,6 @@ fn host_list(
     }
 }
 
-/// The desktop session toolbar's button for [`toolbar_host`]'s screen, there only while it has one.
-pub(crate) fn toolbar_button(desk: Desk, working: impl Fn() -> Option<Host> + 'static) -> impl IntoElement {
-    let target = computed(move || toolbar_host(desk, working()));
-    when(
-        move || target.get().is_some(),
-        move || {
-            let look = move || {
-                if let Some(host) = target.get_untracked() {
-                    look_at(desk, host);
-                }
-            };
-            waiting_icon_button(
-                Icon::Screen,
-                move || target.get().map(view_name).unwrap_or_default(),
-                move || target.get().is_some_and(|host| host.asking()),
-            )
-            .test_id("look-at-screen")
-            .on_press(look)
-            .nav_focus_scoped(NavZone::Session, 0, 400, false, move || {
-                look();
-                true
-            })
-        },
-    )
-}
-
 /// Where a desktop [`list_button`] stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ListPlace {
@@ -225,14 +195,25 @@ pub(crate) fn list_button(desk: Desk, place: ListPlace) -> impl IntoElement {
         move || any.get(),
         move || {
             let listed = signal(false);
-            let name = l("app.screens_looking.view_a_computers_screen");
+            let name = move || list_name(desk);
+            let asking = move || any_asking(desk);
             let (trigger, zone, row, order, placement, align) = match place {
-                ListPlace::Foot => {
-                    (foot_icon_button(Icon::Screen, name), NavZone::Sidebar, 30, 22, Placement::Top, Align::Start)
-                }
-                ListPlace::Bar => {
-                    (small_icon_button(Icon::Screen, name), NavZone::Session, 0, 720, Placement::Bottom, Align::End)
-                }
+                ListPlace::Foot => (
+                    waiting_foot_icon_button(Icon::Screen, name, asking),
+                    NavZone::Sidebar,
+                    30,
+                    22,
+                    Placement::Top,
+                    Align::Start,
+                ),
+                ListPlace::Bar => (
+                    waiting_icon_button(Icon::Screen, name, asking),
+                    NavZone::Session,
+                    0,
+                    720,
+                    Placement::Bottom,
+                    Align::End,
+                ),
             };
             let trigger = trigger.test_id("list-screens").selected(move || listed.get()).nav_focus_scoped(
                 zone,
