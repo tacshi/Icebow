@@ -1247,9 +1247,7 @@ impl Setup {
     // Settings and session prompts are synchronous. Keep the last confirmed CLI account
     // across transient network failures, but drop it on sign-out or CLI removal.
     pub(super) fn note_github(&self, status: &icebow_proto::ForgeCliStatus) {
-        if status.kind != icebow_proto::ForgeKind::GitHub
-            || (status.installed && !status.authenticated && !status.signed_out)
-        {
+        if status.kind != icebow_proto::ForgeKind::GitHub || status.signed_in().is_none() {
             return;
         }
         let next = status.authenticated.then(|| status.account.clone());

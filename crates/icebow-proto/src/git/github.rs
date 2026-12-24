@@ -212,8 +212,23 @@ pub struct ForgeCliStatus {
     /// check that could not finish, such as one cut off by a slow or missing network.
     #[serde(default, skip_serializing_if = "is_false")]
     pub signed_out: bool,
+    /// Who is signed in; when the check could not finish, who was when it last did, if known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
+}
+
+impl ForgeCliStatus {
+    /// Whether an account is signed in, or `None` when the check could not finish. That is no sign
+    /// of being signed out, so nothing already connected should be hidden or forgotten for it.
+    pub fn signed_in(&self) -> Option<bool> {
+        if self.authenticated {
+            Some(true)
+        } else if !self.installed || self.signed_out {
+            Some(false)
+        } else {
+            None
+        }
+    }
 }
 
 /// Whether a forge item is a pull/merge request or an issue.

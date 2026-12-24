@@ -3229,6 +3229,7 @@
         "sign_in": "Se connecter avec GitHub",
         "sign_in_about": "Vous vous connectez sur le site de GitHub et y saisissez un code court.",
         "sign_out_confirm": "Cela déconnecte GitHub CLI sur cet ordinateur ; Git et les autres outils locaux qui l’utilisent perdront également leur accès.",
+        "unchecked": "Impossible de vérifier la connexion",
         "waiting": "En attente de GitHub…"
       },
       "gitlab_cli_as": "GitLab CLI est connecté en tant que @%{account}",

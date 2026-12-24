@@ -3229,6 +3229,7 @@
         "sign_in": "GitHub でサインイン",
         "sign_in_about": "GitHub のウェブサイトでサインインし、短いコードを入力します。",
         "sign_out_confirm": "このコンピュータ上の GitHub CLI からサインアウトします。これを使用している Git やその他のツールもアクセスできなくなります。",
+        "unchecked": "サインイン状態を確認できませんでした",
         "waiting": "GitHub の応答を待機中…"
       },
       "gitlab_cli_as": "GitLab CLI は @%{account} としてサインイン済みです",

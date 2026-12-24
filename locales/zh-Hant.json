@@ -3229,6 +3229,7 @@
         "sign_in": "使用 GitHub 登入",
         "sign_in_about": "你會在 GitHub 網站登入並輸入一組簡短的驗證碼。",
         "sign_out_confirm": "這會登出這台電腦上的 GitHub CLI，因此本機仰賴它的 Git 與其他工具也會失去存取權限。",
+        "unchecked": "無法檢查登入狀態",
         "waiting": "正在等待 GitHub 回應…"
       },
       "gitlab_cli_as": "GitLab CLI 已以 @%{account} 身分登入",

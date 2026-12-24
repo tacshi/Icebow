@@ -3229,6 +3229,7 @@
         "sign_in": "使用 GitHub 登录",
         "sign_in_about": "你将在 GitHub 网站上登录并输入一段短验证码。",
         "sign_out_confirm": "这将在此电脑上退出 GitHub CLI 登录，依赖它的 Git 及其他本地工具也会同时失去访问权限。",
+        "unchecked": "无法检查登录状态",
         "waiting": "正在等待 GitHub…"
       },
       "gitlab_cli_as": "GitLab CLI 已登录为 @%{account}",
