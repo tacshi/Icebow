@@ -8,6 +8,8 @@ use icebow_client::Update;
 use icebow_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, HostSettings, SessionState, SessionSummary};
 use icebowd::{Config, KnownAgent, Listing, Program};
 
+/// The next settings heard: those asked for, or any the host sent unasked just before. A test that
+/// needs what its own call changed waits for that with [`settings_where`].
 fn settings(updates: &std::sync::mpsc::Receiver<Update>) -> HostSettings {
     until(updates, |update| match update {
         Update::Settings(settings) => Some((**settings).clone()),
@@ -122,7 +124,7 @@ fn the_agent_chosen_takes_the_next_sessions_turns() {
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.does(set("agent", "absent-acp")));
-    settings(&updates);
+    settings_where(&updates, |settings| settings.agent == "absent-acp");
     assert!(own.send("Look around", &[], None, None));
     let done = sessions_when(&updates, ended);
     assert!(done[0].says.starts_with("Nothing was done"), "{}", done[0].says);
@@ -418,8 +420,8 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.does(Call::Settings {}));
-    let before = settings(&updates);
-    assert!(before.options.is_empty() && before.commands.is_empty() && before.asking, "{before:?}");
+    let before = settings_where(&updates, |settings| settings.asking);
+    assert!(before.options.is_empty() && before.commands.is_empty(), "{before:?}");
     let probed = until(&updates, |update| match update {
         Update::Settings(settings) if !settings.options.is_empty() => Some((**settings).clone()),
         _ => None,
@@ -543,7 +545,7 @@ fn a_session_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_
     assert!(own.send("What is in here?", &[], None, None));
     let first = sessions_when(&updates, ended).remove(0);
     assert!(own.does(set("option:model", "large")));
-    settings(&updates);
+    settings_where(&updates, |settings| settings.options.first().is_some_and(|o| o.chosen == "large"));
     assert!(own.does(Call::Prefer { session: first.id.clone(), option: "mode".into(), value: "plan".into() }));
     let chose = sessions_when(&updates, |sessions| !sessions[0].chosen.is_empty()).remove(0);
     assert_eq!((chose.chosen[0].id.as_str(), chose.chosen[0].value.as_str()), ("mode", "plan"));
@@ -724,7 +726,7 @@ fn a_session_begun_before_its_agent_was_set_up_goes_on_with_that_agent() {
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.does(set("agent", AGENT_CUSTOM)));
-    settings(&updates);
+    settings_where(&updates, |settings| settings.agent == AGENT_CUSTOM);
     assert!(own.send("Look around", &[], None, None));
     let first = sessions_when(&updates, ended).remove(0);
     assert!(first.says.starts_with("Nothing was done") && first.agent.is_empty(), "{first:?}");
