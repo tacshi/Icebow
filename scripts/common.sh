@@ -7,9 +7,12 @@ nsh_json() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ROOT/nsh.json" "$1"
 }
 
-APP_NAME="$(nsh_json name)"
-APP_ID="$(nsh_json id)"
-VERSION="$(nsh_json version)"
+# shellcheck disable=SC2034 # read by the scripts that source this
+{
+  APP_NAME="$(nsh_json name)"
+  APP_ID="$(nsh_json id)"
+  VERSION="$(nsh_json version)"
+}
 
 die() {
   echo "Error: $*" >&2

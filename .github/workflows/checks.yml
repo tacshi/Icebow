@@ -1,0 +1,97 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  scripts:
+    name: Scripts and services
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tailscale-bridge/go.mod
+          cache-dependency-path: tailscale-bridge/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: ShellCheck
+        run: shellcheck -x -S warning scripts/*.sh
+      - name: Parse the PowerShell scripts
+        shell: pwsh
+        run: |
+          foreach ($script in Get-ChildItem scripts -Filter *.ps1) {
+            $problems = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$problems)
+            if ($problems) { $problems; exit 1 }
+          }
+      - name: Compile the Python scripts
+        run: python3 -m py_compile scripts/*.py
+      - name: Check the workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Test the push service
+        run: node --test services/push/test.mjs
+      - name: Test the sign-in service
+        run: node --test services/auth/test.mjs
+      - name: Test the Tailscale helper
+        working-directory: tailscale-bridge
+        run: go test -race ./...
+
+  mac:
+    name: Mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tailscale-bridge/go.mod
+          cache-dependency-path: tailscale-bridge/go.sum
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Structure
+        run: |
+          cargo install --locked deslop-please@0.2.0
+          deslop-please
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+      - name: Third-party notices
+        run: python3 scripts/notices.py --check
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy; rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test the host
+        run: cargo test -p icebow-proto -p icebow-link -p icebow-client -p icebowd

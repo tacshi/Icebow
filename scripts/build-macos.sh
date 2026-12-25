@@ -282,7 +282,7 @@ if [[ -d "$ROOT/tailscale-bridge" ]]; then
     die "go is required for macOS release builds so built-in Tailscale (icebow-tsnet) is bundled"
   elif [[ -x "$TSNET_CACHE" ]]; then
     fast_copy "$TSNET_CACHE" "$TSNET"
-  elif [[ -x "$OUT/tsnet/icebow-tsnet" ]] && lipo -archs "$OUT/tsnet/icebow-tsnet" 2>/dev/null | grep -qw "$ARCH"; then
+  elif [[ -x "$OUT/tsnet/icebow-tsnet" ]] && grep -qw "$ARCH" <<<"$(lipo -archs "$OUT/tsnet/icebow-tsnet" 2>/dev/null)"; then
     fast_copy "$OUT/tsnet/icebow-tsnet" "$TSNET"
   else
     echo "Note: go not found; bundling debug build without built-in Tailscale helper (icebow-tsnet)." >&2

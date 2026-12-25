@@ -254,7 +254,7 @@ ensure_rust_target() {
   local rust_triple="$1"
   command -v cargo >/dev/null 2>&1 || die "cargo is needed: https://rustup.rs"
   if command -v rustup >/dev/null 2>&1; then
-    if ! rustup target list --installed | grep -Fxq "$rust_triple"; then
+    if ! grep -Fxq "$rust_triple" <<<"$(rustup target list --installed)"; then
       die "Rust target '$rust_triple' is not installed. Run: rustup target add $rust_triple"
     fi
   fi

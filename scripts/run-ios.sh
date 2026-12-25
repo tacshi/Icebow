@@ -28,6 +28,8 @@ iPhones and iPads and opens it.
   scripts/run-ios.sh --all              every device that can be reached now
   scripts/run-ios.sh --release          optimized build with `nsh package` instead of Cargo debug
   scripts/run-ios.sh --ipa [path]       package a signed .ipa for OTA install (skips device install unless --device/--all is given)
+  scripts/run-ios.sh --app-store [path] an optimized .ipa signed for TestFlight and the App Store, which
+                                        scripts/publish-testflight.sh uploads
   scripts/run-ios.sh --no-launch        install without opening
   scripts/run-ios.sh --list             only list the devices, and the signing it would use
 
@@ -44,6 +46,8 @@ development .mobileprovision), ICEBOW_IOS_NOTICES_PROFILE (the notice extension'
 ICEBOW_IOS_WIDGETS_PROFILE (the quota widgets extension's). Without them, the newest development
 profiles on this Mac that cover the app and each extension (with group.dev.icebow.app), and
 the identity of the app's team, are used. Missing extension profiles leave those extensions out.
+--app-store looks for App Store profiles and an "Apple Distribution: …" identity instead, and needs
+all three profiles.
 HELP
 }
 
@@ -54,6 +58,7 @@ LIST=false
 RELEASE=false
 IPA=false
 IPA_OUT=""
+SIGNED_FOR=development
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --device) REQUESTED+=("${2:?--device needs a name or UDID}"); shift 2 ;;
@@ -67,6 +72,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ipa)
       IPA=true
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        IPA_OUT="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --app-store)
+      IPA=true RELEASE=true SIGNED_FOR=distribution
       if [[ $# -ge 2 && "$2" != -* ]]; then
         IPA_OUT="$2"
         shift 2
@@ -200,11 +214,12 @@ select_devices() {
 }
 
 find_profile() {
-  python3 - "$1" "${2:-}" <<'PY'
+  python3 - "$1" "${2:-}" "$SIGNED_FOR" <<'PY'
 import datetime, glob, os, plistlib, subprocess, sys
 
 app = sys.argv[1]
 required_group = sys.argv[2]
+for_store = sys.argv[3] == "distribution"
 found = []
 folders = ["~/Library/Developer/Xcode/UserData/Provisioning Profiles", "~/Library/MobileDevice/Provisioning Profiles"]
 for folder in folders:
@@ -217,7 +232,11 @@ for folder in folders:
         rights = profile.get("Entitlements", {})
         team, _, covered = rights.get("application-identifier", "").partition(".")
         fits = covered == app or covered == "*" or (covered.endswith("*") and app.startswith(covered[:-1]))
-        if not fits or not rights.get("get-task-allow") or "ProvisionedDevices" not in profile:
+        if not fits:
+            continue
+        develops = bool(rights.get("get-task-allow")) and "ProvisionedDevices" in profile
+        sells = not rights.get("get-task-allow") and "ProvisionedDevices" not in profile and not profile.get("ProvisionsAllDevices")
+        if not (sells if for_store else develops):
             continue
         groups = rights.get("com.apple.security.application-groups") or []
         if required_group and required_group not in groups:
@@ -289,9 +308,11 @@ PY
 resolve_signing() {
   PROFILE="${ICEBOW_IOS_PROFILE:-}"
   IDENTITY="${ICEBOW_IOS_SIGN_IDENTITY:-}"
-  local team="" kind="development" found meta
+  local team="" kind="$SIGNED_FOR" found meta
   if [[ -z "$PROFILE" ]]; then
     found="$(find_profile "$APP_ID")"
+    [[ -n "$found" || "$SIGNED_FOR" == development ]] || die "no App Store provisioning profile for $APP_ID is on this Mac.
+Make one for each of $APP_ID, $APP_ID.notices and $APP_ID.widgets at developer.apple.com, and open them."
     [[ -n "$found" ]] || die "no development provisioning profile for $APP_ID is on this Mac.
 Name one in ICEBOW_IOS_PROFILE, or let Xcode make one (open any project with this bundle id
 and a device chosen)."
@@ -326,6 +347,11 @@ Name one in ICEBOW_IOS_SIGN_IDENTITY."
   if [[ -z "$WIDGETS_PROFILE" ]]; then
     found="$(find_profile "$APP_ID.widgets" "group.$APP_ID")"
     WIDGETS_PROFILE="${found%%$'\t'*}"
+  fi
+  if [[ "$SIGNED_FOR" == distribution ]]; then
+    [[ "$kind" == distribution ]] || die "$(basename "$PROFILE") is a development profile, not an App Store one."
+    [[ -n "$NOTICES_PROFILE" && -n "$WIDGETS_PROFILE" ]] ||
+      die "the App Store build needs App Store profiles for $APP_ID.notices and $APP_ID.widgets too, with group.$APP_ID."
   fi
   echo "Signing as: $IDENTITY"
   echo "Profile: $(basename "$PROFILE")"
