@@ -78,9 +78,12 @@ jobs:
           deslop-please
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # The app's tests run its screens in real time: side by side on a small machine they miss their moments.
+      # The app's tests start the host and stand-ins for an agent, GitHub's CLI and Android's adb.
+      - name: Build what the app's tests start
+        run: cargo build -p icebowd --bins --examples
+      # They run the app's screens in real time: side by side on a small machine they miss their moments.
       - name: Test the app
-        run: cargo test -p icebow -- --test-threads=1
+        run: cargo test -p icebow --no-fail-fast -- --test-threads=1
       - name: Test the rest
         if: ${{ !cancelled() }}
         run: cargo test --workspace --exclude icebow --no-fail-fast
