@@ -813,7 +813,8 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
     narrow.wait_for("text:/^Done$/")?;
     narrow.press("The first thing")?;
     narrow.wait_for(FOLDED)?;
-    narrow.press("id:terminal-button")?;
+    // A bar this narrow leaves Terminal to the keyboard.
+    narrow.press_key("mod+j")?;
     narrow.wait_for("id:terminal")?;
     assert!(narrow.screen().enabled("id:go-back")?, "Back button is enabled while Stage sheet is open");
     narrow.press("id:go-back")?;
