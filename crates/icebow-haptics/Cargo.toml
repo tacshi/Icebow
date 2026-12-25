@@ -3,6 +3,7 @@ name = "icebow-haptics"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "Apache-2.0"
 description = "Lazy native game controller haptics & DualSense adaptive triggers for Icebow plugins."
 
 [dependencies]

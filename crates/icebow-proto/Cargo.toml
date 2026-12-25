@@ -3,6 +3,7 @@ name = "icebow-proto"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "Apache-2.0"
 description = "Wire types and ids shared by Icebow's daemon and app. No I/O."
 
 [dependencies]

@@ -1,0 +1,11 @@
+name: An idea
+description: Something Icebow could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like to do?
+      description: What you are trying to get done, and what gets in the way today.
+    validations:
+      required: true
