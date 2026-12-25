@@ -176,6 +176,7 @@ impl RexPaneRow {
 
 #[cfg(test)]
 pub(in crate::screens) use crate::screens::resolve_rex_host_presentation;
+pub(in crate::screens) use crate::screens::rex_host_icon as host_icon;
 pub(in crate::screens) use crate::screens::rex_host_presentation;
 pub(super) use crate::screens::rex_host_presentation_untracked;
 
@@ -200,15 +201,6 @@ pub(super) fn rex_detail_display_label(host: Host, detail: &RexHostDetail, untra
             detail.is_local,
         )
         .0
-    }
-}
-
-/// Maps Rex's optional `icon` hint (e.g. `"cloud"` from `hosts.list`) to an Icebow vector icon.
-pub(in crate::screens) fn host_icon(name: Option<&str>) -> Icon {
-    match name.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("cloud") => Icon::Cloud,
-        Some("laptop" | "desktop" | "computer" | "mac") => Icon::Computer,
-        _ => Icon::Rex,
     }
 }
 

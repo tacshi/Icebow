@@ -30,12 +30,21 @@ pub(crate) fn start_with(show: impl Fn() + Copy + 'static, options: crate::Start
     desk
 }
 
-/// Maps Rex's optional `icon` hint (e.g. `"cloud"`, `"computer"`) to an Icebow vector icon.
+/// Maps a Rex host's icon name to an Icebow vector icon. The name is either one of Icebow's own
+/// (`"computer"`, `"cloud"`, `"rex"`) or the SF Symbol Rex keeps for the host in `hosts.list`
+/// (`"server.rack"`, `"macbook"`, ...).
 pub(in crate::screens) fn rex_host_icon(name: Option<&str>) -> crate::ui::Icon {
-    match name.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("cloud") => crate::ui::Icon::Cloud,
-        Some("laptop" | "desktop" | "computer" | "mac") => crate::ui::Icon::Computer,
-        _ => crate::ui::Icon::Rex,
+    use crate::ui::Icon;
+    let name = name.unwrap_or_default().trim().to_ascii_lowercase();
+    match name.strip_suffix(".fill").unwrap_or(&name) {
+        "cloud" => Icon::Cloud,
+        "globe" => Icon::Globe,
+        "server" | "server.rack" | "xserve" => Icon::Server,
+        "laptop" | "laptopcomputer" | "macbook" => Icon::Laptop,
+        "computer" | "desktop" | "desktopcomputer" | "display" | "mac" | "macmini" | "macstudio" | "pc" => {
+            Icon::Computer
+        }
+        _ => Icon::Rex,
     }
 }
 
