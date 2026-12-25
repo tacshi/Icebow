@@ -1625,7 +1625,9 @@ impl Sessions {
         screen: Screen,
     ) -> Result<Value> {
         let once = then.as_ref().and_then(|then| then.once.clone());
-        self.said_once.take(once.as_deref(), self.rewind_now(session, to, then, screen)).await
+        let sessions = Arc::clone(self);
+        let session = session.clone();
+        self.said_once.take(once.as_deref(), async move { sessions.rewind_now(&session, to, then, screen).await }).await
     }
 
     async fn rewind_now(
