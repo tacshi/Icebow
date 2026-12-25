@@ -643,6 +643,8 @@ fn device_picture_tells_taps_swipes_long_holds_and_hold_drags_apart() {
     }
 
     let mut config = EngineConfig::new(Root::of::<SimulatorSurface>());
+    // The holds are timed by the test's own clock, so a slow machine cannot stretch them.
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
     config.environment.os = Os::Linux;
     config.viewport = Size::new(Points(400.0), Points(840.0));
     let mut app = Headless::start(config).unwrap();
