@@ -1018,29 +1018,28 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             .open(move || Some(listed.get()))
             // Escape clears what is typed or leaves a sub-view first, and only then closes the popover.
             .close_on_escape(move || mode.get() == Mode::Folders && !searching() && !escaped.get())
-            .on_open_change(move |event: &PopoverEvent| match event {
-                PopoverEvent::OpenChange(open, _) => {
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
                     listed.set(*open);
                     if !*open {
                         reset();
                     }
                 }
-                PopoverEvent::Cancel => {
-                    if escaped.get_untracked() {
-                        escaped.set(false);
-                    } else if mode.get_untracked() == Mode::CloudRepos {
-                        if !cloud_query.with_untracked(String::is_empty) {
-                            clear_cloud_search();
-                        } else {
-                            leave_cloud();
-                        }
-                    } else if mode.get_untracked() != Mode::Folders {
-                        mode.set(Mode::Folders);
-                    } else if searching() {
-                        clear_search();
+            })
+            .on_cancel(move || {
+                if escaped.get_untracked() {
+                    escaped.set(false);
+                } else if mode.get_untracked() == Mode::CloudRepos {
+                    if !cloud_query.with_untracked(String::is_empty) {
+                        clear_cloud_search();
+                    } else {
+                        leave_cloud();
                     }
+                } else if mode.get_untracked() != Mode::Folders {
+                    mode.set(Mode::Folders);
+                } else if searching() {
+                    clear_search();
                 }
-                _ => {}
             })
             .placement(Placement::Top)
             .align(Align::Start)

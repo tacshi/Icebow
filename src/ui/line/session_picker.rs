@@ -507,20 +507,19 @@ fn build_session_context_picker(picker: SessionContextPickerInner, trigger: Opti
         popover()
             .open(move || Some(listed.get()))
             .close_on_escape(move || !searching() && !escaped.get())
-            .on_open_change(move |event: &PopoverEvent| match event {
-                PopoverEvent::OpenChange(open, _) => {
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
                     listed.set(*open);
                     if !*open {
                         reset();
                     }
                 }
-                PopoverEvent::Cancel => {
-                    if searching() {
-                        clear_search();
-                    }
-                    escaped.set(false);
+            })
+            .on_cancel(move || {
+                if searching() {
+                    clear_search();
                 }
-                _ => {}
+                escaped.set(false);
             })
             .placement(Placement::Top)
             .align(Align::Start)

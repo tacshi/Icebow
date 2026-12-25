@@ -47,7 +47,9 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         kb.stop_plugin_capture(plugin_id);
     });
 
-    effect(move || {
+    // Only a view on screen takes the focus, which the recorder is from the next frame.
+    spawn(async move {
+        next_frame().await;
         capture_ref.focus();
     });
 

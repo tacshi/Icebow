@@ -220,6 +220,8 @@ fn screen_picture_supports_touch_long_press_right_click_and_two_finger_scroll() 
     }
 
     let mut config = EngineConfig::new(Root::of::<TouchScreenSurface>());
+    // The hold is timed by the test's own clock, so a slow machine cannot let go too early.
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
     config.environment.os = Os::Ios;
     config.environment.idiom = Idiom::Phone;
     config.viewport = Size::new(Points(400.0), Points(840.0));

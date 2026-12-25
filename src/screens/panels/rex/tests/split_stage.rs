@@ -1027,7 +1027,10 @@ fn desktop_dragging_rex_tabs_into_panes_and_panes_into_tabs() -> Result<(), Box<
             floating_layers: Vec::new(),
         };
         let mut snap = sample_snapshot();
-        snap.hosts[0].sessions[0].windows = vec![solo("win:idle", "block:idle"), solo("win:working", "block:working")];
+        let session = &mut snap.hosts[0].sessions[0];
+        session.windows = vec![solo("win:idle", "block:idle"), solo("win:working", "block:working")];
+        // A pane in no window would get a tab of its own.
+        session.blocks.retain(|b| session.windows.iter().any(|w| w.block_ids.contains(&b.block_id)));
         host.rex_list().set(Some(snap));
         rex_open.pick(
             desk,
