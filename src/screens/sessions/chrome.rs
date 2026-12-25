@@ -9,9 +9,8 @@ use super::super::{
     github, looking,
     panels::rex,
     settings::{self, Open},
-    updates::update_strip,
 };
-use super::dock;
+use super::{dock, update_strip::update_strip};
 use crate::{
     desk::Desk,
     host::Host,

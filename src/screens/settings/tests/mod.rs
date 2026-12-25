@@ -8,11 +8,11 @@ use icebow_proto::{
 use nsh_core::{platform::Os, prelude::*};
 
 use super::{
+    about::read_log_tail,
     agents::{
         account_actions, add_to_order, agent_rows, custom_agent_row, move_in_order, remove_from_order,
         resolved_failover_order, usual_agent,
     },
-    archived::read_log_tail,
     host_sidebar_detail,
     network::{
         embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_way_chosen, reach_ways,

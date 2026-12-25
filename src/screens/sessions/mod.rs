@@ -15,6 +15,7 @@ mod glance;
 mod inbox;
 mod pages;
 pub(crate) mod team;
+mod update_strip;
 
 use bars::Bars;
 use chrome::{

@@ -2932,11 +2932,23 @@
       "host_running": "%{name}：Icebow 主機 %{build}（%{system}）。",
       "host_starting": "正在啟動 Icebow 主機…",
       "host_unheard": "暫時無法聯絡主機。",
+      "licences": "授權條款",
+      "licences_about": "Icebow 以 Apache 2.0 開源。查看它所用的開源函式庫。",
       "live_host_log": "即時主機日誌",
       "log_paused": "已暫停（host.log）",
       "log_refreshing": "每 2 秒自動更新（host.log）",
       "no_log": "尚無主機日誌輸出。",
       "open_file": "開啟檔案",
+      "report": {
+        "about": "在任何內容離開此裝置之前，先讓你看到要傳送的內容。",
+        "details": "版本與系統",
+        "go": "前往 GitHub 繼續",
+        "intro": "這會在 GitHub 上開啟一個新 issue，任何人都能看到。你在那裡寫下發生了什麼並送出。電腦名稱、家目錄、位址和金鑰已移除，但專案名稱可能還在，請先通讀一遍。",
+        "log": "附上記錄",
+        "log_about": "最後幾行，往往能看出原因。",
+        "open": "回報…",
+        "title": "回報問題"
+      },
       "status": "狀態",
       "this_device": "此裝置",
       "version": "版本 %{version}。"

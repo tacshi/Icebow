@@ -2932,11 +2932,23 @@
       "host_running": "%{name} : hôte Icebow %{build} sur %{system}.",
       "host_starting": "Démarrage de l’hôte Icebow…",
       "host_unheard": "Aucune nouvelle pour le moment.",
+      "licences": "Licences",
+      "licences_about": "Icebow est open source sous licence Apache 2.0. Voyez les bibliothèques qu’il utilise.",
       "live_host_log": "Journal hôte en direct",
       "log_paused": "En pause (host.log)",
       "log_refreshing": "Actualisation auto toutes les 2 s (host.log)",
       "no_log": "Aucune sortie de journal pour le moment.",
       "open_file": "Ouvrir le fichier",
+      "report": {
+        "about": "Montre ce qui serait envoyé avant que quoi que ce soit ne quitte cet appareil.",
+        "details": "Version et système",
+        "go": "Continuer sur GitHub",
+        "intro": "Ceci ouvre un nouveau ticket sur GitHub, lisible par tous. Vous y décrivez ce qui s’est passé et l’envoyez. Les noms d’ordinateurs, dossiers personnels, adresses et clés sont déjà retirés, mais des noms de projets peuvent rester : relisez-le.",
+        "log": "Inclure le journal",
+        "log_about": "Ses dernières lignes, qui montrent souvent la cause.",
+        "open": "Signaler…",
+        "title": "Signaler un problème"
+      },
       "status": "État",
       "this_device": "Cet appareil",
       "version": "Version %{version}."

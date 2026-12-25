@@ -1,3 +1,4 @@
+mod about;
 mod agents;
 mod archived;
 mod connectors;
@@ -19,8 +20,9 @@ use icebow_proto::HostSettings;
 use nsh_base::dialog;
 use nsh_core::{ModalPresentation, prelude::*};
 
+use about::about;
 pub(super) use agents::arrived;
-use archived::{about, archived};
+use archived::archived;
 use general::{appearance, general};
 use network::network;
 use paired::{paired_elsewhere, paired_here};

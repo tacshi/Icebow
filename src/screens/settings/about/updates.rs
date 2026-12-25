@@ -1,53 +1,13 @@
-//! What Icebow says of its own updates: a line at the foot of the sidebar while there is
-//! something to know, and the parts of Settings → About that act on it.
+//! Icebow's own updates in Settings → About: where they stand, and what to do about them.
 
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
     i18n::{Tr, tr, tr_args},
-    ui::{
-        Icon, NavFocusable, Size, Variant, button, group_of, news_strip, reading_document, row_button, rule, setting,
-        spaced, toggle,
-    },
+    ui::{NavFocusable, Size, Variant, button, group_of, reading_document, row_button, rule, setting, spaced, toggle},
     updates::{Release, Stage, Updates, updates, version, whats_new},
 };
-
-/// The line at the foot of the sidebar: a release to bring, one coming or ready, or what an update
-/// changed. Pressing it opens Settings → About, where each is acted on.
-pub(super) fn update_strip(desk: Desk, open_about: impl Fn() + Copy + 'static) -> Option<impl IntoElement> {
-    let updates = updates()?;
-    let says =
-        computed(move || strip_says(&updates.stage(), desk.host_behind().is_some(), updates.has_news(), &version()));
-    Some(when(
-        move || says.with(Option::is_some),
-        move || {
-            news_strip(
-                move || {
-                    if matches!(updates.stage(), Stage::Offered(_) | Stage::Coming { .. } | Stage::Ready(_)) {
-                        Icon::Update
-                    } else {
-                        Icon::Sparkles
-                    }
-                },
-                move || says.get().unwrap_or_default(),
-                open_about,
-            )
-        },
-    ))
-}
-
-fn strip_says(stage: &Stage, host_behind: bool, news: bool, runs: &str) -> Option<SharedString> {
-    let of = |key: &str, release: &Release| Some(tr_args(key, &[("version", &release.version)]));
-    match stage {
-        Stage::Offered(release) => of("updates.strip.offered", release),
-        Stage::Coming { release, .. } => of("updates.strip.coming", release),
-        Stage::Ready(release) | Stage::Installing(release) => of("updates.strip.ready", release),
-        _ if host_behind => Some(tr("updates.strip.host")),
-        _ if news => Some(tr_args("updates.strip.updated", &[("version", &runs)])),
-        _ => None,
-    }
-}
 
 /// Icebow's updates in Settings → About: where they stand and what to do, whether they install by
 /// themselves, and what is new in the version that runs.
@@ -192,16 +152,6 @@ mod tests {
 
     fn release() -> Release {
         Release { version: "0.2.0".to_owned(), notes: Some("- Faster".to_owned()), installs: true }
-    }
-
-    #[test]
-    fn the_strip_speaks_only_when_there_is_something_to_know() {
-        assert_eq!(strip_says(&Stage::Newest, false, false, "0.1.0"), None);
-        assert_eq!(strip_says(&Stage::Failed("no network".to_owned()), false, false, "0.1.0"), None);
-        assert_eq!(strip_says(&Stage::Newest, false, true, "0.1.0").unwrap(), "Icebow was updated to 0.1.0");
-        let behind = strip_says(&Stage::Newest, true, true, "0.1.0").unwrap();
-        assert_eq!(behind, "Restart Icebow’s host to finish updating");
-        assert_eq!(strip_says(&Stage::Ready(release()), true, true, "0.1.0").unwrap(), "Icebow 0.2.0 is ready");
     }
 
     #[test]

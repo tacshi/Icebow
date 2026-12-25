@@ -2932,11 +2932,23 @@
       "host_running": "%{name}: Icebow 호스트 %{build} (%{system}).",
       "host_starting": "Icebow 호스트 시작 중…",
       "host_unheard": "지금은 호스트에 연결할 수 없습니다.",
+      "licences": "라이선스",
+      "licences_about": "Icebow는 Apache 2.0 오픈 소스입니다. 사용된 라이브러리를 확인하세요.",
       "live_host_log": "실시간 호스트 로그",
       "log_paused": "일시 정지됨 (host.log)",
       "log_refreshing": "2초마다 자동 새로고침 (host.log)",
       "no_log": "아직 호스트 로그가 없습니다.",
       "open_file": "파일 열기",
+      "report": {
+        "about": "이 기기에서 무엇이든 나가기 전에 보낼 내용을 보여 줍니다.",
+        "details": "버전 및 시스템",
+        "go": "GitHub에서 계속",
+        "intro": "GitHub에 누구나 볼 수 있는 새 이슈를 엽니다. 무슨 일이 있었는지 그곳에 적어 보내세요. 컴퓨터 이름, 홈 폴더, 주소, 키는 이미 지웠지만 프로젝트 이름은 남아 있을 수 있으니 한번 읽어 보세요.",
+        "log": "로그 포함",
+        "log_about": "마지막 몇 줄이며, 원인이 드러나는 경우가 많습니다.",
+        "open": "신고…",
+        "title": "문제 신고"
+      },
       "status": "상태",
       "this_device": "이 기기",
       "version": "버전 %{version}."

@@ -2932,11 +2932,23 @@
       "host_running": "%{name}：Icebow 主机 %{build}（%{system}）。",
       "host_starting": "正在启动 Icebow 主机…",
       "host_unheard": "暂时无法联系主机。",
+      "licences": "许可证",
+      "licences_about": "Icebow 以 Apache 2.0 开源。查看它所用的开源库。",
       "live_host_log": "实时主机日志",
       "log_paused": "已暂停（host.log）",
       "log_refreshing": "每 2 秒自动刷新（host.log）",
       "no_log": "暂无主机日志输出。",
       "open_file": "打开文件",
+      "report": {
+        "about": "在任何内容离开此设备之前，先让你看到要发送的内容。",
+        "details": "版本和系统",
+        "go": "前往 GitHub 继续",
+        "intro": "这会在 GitHub 上打开一个新 issue，任何人都能看到。你在那里写下发生了什么并提交。电脑名称、主文件夹、地址和密钥已被去掉，但项目名称可能还在，请先通读一遍。",
+        "log": "附上日志",
+        "log_about": "最后几行，往往能看出原因。",
+        "open": "报告…",
+        "title": "报告问题"
+      },
       "status": "状态",
       "this_device": "此设备",
       "version": "版本 %{version}。"

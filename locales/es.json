@@ -2932,11 +2932,23 @@
       "host_running": "%{name}: host de Icebow %{build} en %{system}.",
       "host_starting": "Iniciando host de Icebow…",
       "host_unheard": "Sin respuesta por ahora.",
+      "licences": "Licencias",
+      "licences_about": "Icebow es de código abierto con licencia Apache 2.0. Consulta las bibliotecas que usa.",
       "live_host_log": "Registro del host en vivo",
       "log_paused": "En pausa (host.log)",
       "log_refreshing": "Actualización automática cada 2 s (host.log)",
       "no_log": "Aún no hay registros del host.",
       "open_file": "Abrir archivo",
+      "report": {
+        "about": "Muestra lo que se enviaría antes de que nada salga de este dispositivo.",
+        "details": "Versión y sistema",
+        "go": "Continuar en GitHub",
+        "intro": "Esto abre una incidencia nueva en GitHub, que cualquiera puede leer. Allí escribes qué pasó y la envías. Los nombres de equipos, carpetas personales, direcciones y claves ya se han quitado, pero pueden quedar nombres de proyectos, así que léelo antes.",
+        "log": "Incluir el registro",
+        "log_about": "Sus últimas líneas, que suelen mostrar la causa.",
+        "open": "Informar…",
+        "title": "Informar de un problema"
+      },
       "status": "Estado",
       "this_device": "Este dispositivo",
       "version": "Versión %{version}."

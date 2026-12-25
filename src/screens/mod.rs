@@ -13,7 +13,6 @@ mod simulator;
 mod stage;
 mod terminal;
 mod tray;
-mod updates;
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) use notices::hear as hear_notices;
