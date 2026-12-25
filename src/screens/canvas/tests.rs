@@ -171,8 +171,9 @@ fn share_drawer_publish_survives_dynamic_rebuild_drawer_toggle_and_retry() {
     use tokio::sync::oneshot;
 
     type OutcomeTx = oneshot::Sender<Result<CanvasShareResult, String>>;
+    type Publishing = VecDeque<(Option<String>, OutcomeTx)>;
 
-    static PENDING: OnceLock<Mutex<VecDeque<(Option<String>, OutcomeTx)>>> = OnceLock::new();
+    static PENDING: OnceLock<Mutex<Publishing>> = OnceLock::new();
     let queue = PENDING.get_or_init(|| Mutex::new(VecDeque::new()));
     queue.lock().unwrap().clear();
 

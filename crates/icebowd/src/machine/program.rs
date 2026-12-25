@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The icebowd a host starts to serve an agent Icebow's tools, and to find what the system allows
 /// a program it starts.
@@ -18,6 +18,23 @@ impl Program {
             Self::At(program) => Some(program.clone()),
         }
     }
+}
+
+/// Whether this is a file the system would run.
+pub(crate) fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|file| file.is_file() && may_run(&file))
+}
+
+#[cfg(unix)]
+fn may_run(file: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.permissions().mode() & 0o111 != 0
+}
+
+/// Windows goes by a file's name, which whoever looks for the program has chosen.
+#[cfg(not(unix))]
+fn may_run(_: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// Has macOS read this program's bundle now, while the path it was started from is still there.

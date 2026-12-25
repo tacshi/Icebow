@@ -835,8 +835,8 @@ fn ensure_appcontainer_sid(plugin_id: &str, icebow_home: &Path) -> Option<(FreeS
             if module.is_null() {
                 return None;
             }
-            let create_ptr = GetProcAddress(module, b"CreateAppContainerProfile\0".as_ptr());
-            let derive_ptr = GetProcAddress(module, b"DeriveAppContainerSidFromAppContainerName\0".as_ptr());
+            let create_ptr = GetProcAddress(module, c"CreateAppContainerProfile".as_ptr().cast());
+            let derive_ptr = GetProcAddress(module, c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast());
             if create_ptr.is_null() || derive_ptr.is_null() {
                 return None;
             }

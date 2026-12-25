@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
 use tokio::process::Command;
 
+use crate::machine::program::is_executable;
+
 pub(crate) const ACP_REGISTRY: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 
 const READING: Duration = Duration::from_secs(30);
@@ -331,20 +333,6 @@ pub(in crate::agent) fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path)
         .flat_map(|folder| endings.iter().map(move |ending| folder.join(format!("{name}{ending}"))))
         .find(|program| is_executable(program))
-}
-
-pub(super) fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else { return false };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    true
 }
 
 fn this_computer() -> Option<&'static str> {

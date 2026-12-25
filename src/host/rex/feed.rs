@@ -825,10 +825,9 @@ impl RexTerminalFeed {
         let norm = canonical_rex_key(key);
         if self.last_known_server_sizes.len() >= MAX_KNOWN_SERVER_SIZES
             && !self.last_known_server_sizes.contains_key(&norm)
+            && let Some(evict) = self.last_known_server_sizes.keys().next().cloned()
         {
-            if let Some(evict) = self.last_known_server_sizes.keys().next().cloned() {
-                self.last_known_server_sizes.remove(&evict);
-            }
+            self.last_known_server_sizes.remove(&evict);
         }
         self.last_known_server_sizes.insert(norm, size);
     }

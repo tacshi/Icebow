@@ -480,7 +480,7 @@ impl Visual {
             .filter_map(|number| number.parse().ok())
             .collect();
         let (wide, tall) = (*numbers.get(2)?, *numbers.get(3)?);
-        (wide > 0.0 && tall > 0.0).then(|| wide / tall)
+        (wide > 0.0 && tall > 0.0).then_some(wide / tall)
     }
 }
 

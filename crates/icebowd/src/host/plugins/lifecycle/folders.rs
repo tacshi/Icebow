@@ -72,8 +72,13 @@ mod tests {
         let tmp = scratch("held");
         let hold = |dir: &Path| {
             std::fs::create_dir_all(dir).unwrap();
-            let held =
-                std::fs::OpenOptions::new().write(true).create(true).share_mode(0).open(dir.join("held")).unwrap();
+            let held = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(dir.join("held"))
+                .unwrap();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(80)).await;
                 drop(held);

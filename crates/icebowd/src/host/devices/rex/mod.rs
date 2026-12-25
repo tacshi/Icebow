@@ -831,17 +831,16 @@ impl RexBridge {
                     {
                         bail!("Rex Unix socket endpoint must not point inside Icebow's own home directory.");
                     }
-                    if primary.is_none() {
+                    let Some((primary_host, primary_port)) = &primary else {
                         primary = Some((ep, ep_port));
-                    } else {
-                        let stored = format_fallback_endpoint(ep, ep_port);
-                        let (ref prim_host, prim_port) = *primary.as_ref().unwrap();
-                        let prim_full = format_fallback_endpoint(prim_host.clone(), prim_port);
-                        if !stored.eq_ignore_ascii_case(&prim_full)
-                            && !fallbacks.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&stored))
-                        {
-                            fallbacks.push(stored);
-                        }
+                        continue;
+                    };
+                    let stored = format_fallback_endpoint(ep, ep_port);
+                    let primary_full = format_fallback_endpoint(primary_host.clone(), *primary_port);
+                    if !stored.eq_ignore_ascii_case(&primary_full)
+                        && !fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(&stored))
+                    {
+                        fallbacks.push(stored);
                     }
                 }
                 let Some((primary_host, primary_port)) = primary else {

@@ -620,9 +620,8 @@ fn resolve_session_source_dir(raw: &str, session_folders: &[PathBuf]) -> Result<
 }
 
 fn describe_fs_mode(mode: &str) -> &'static str {
-    #[cfg(windows)]
-    {
-        return match mode {
+    if cfg!(windows) {
+        match mode {
             "worktree_read" => {
                 "worktree_read (Windows Low-IL restricted token: reads host/worktrees; writes only plugin data + %TEMP%; ~/.icebow & sibling plugins sealed)"
             }
@@ -635,14 +634,14 @@ fn describe_fs_mode(mode: &str) -> &'static str {
             _ => {
                 "none (Windows AppContainer or Low-IL restricted token: writes only plugin data + %TEMP%; ~/.icebow & sibling plugins sealed)"
             }
-        };
-    }
-    #[cfg(not(windows))]
-    match mode {
-        "worktree_read" => "worktree_read (reads system + session worktrees; writes only plugin data + /tmp)",
-        "worktree_write" => "worktree_write (reads/writes session worktrees + plugin data)",
-        "host" => "host (reads/writes host filesystem; ~/.icebow and credential dotfiles masked)",
-        _ => "none (reads system/toolchain; worktrees, ~/.icebow, and credential dotfiles blocked)",
+        }
+    } else {
+        match mode {
+            "worktree_read" => "worktree_read (reads system + session worktrees; writes only plugin data + /tmp)",
+            "worktree_write" => "worktree_write (reads/writes session worktrees + plugin data)",
+            "host" => "host (reads/writes host filesystem; ~/.icebow and credential dotfiles masked)",
+            _ => "none (reads system/toolchain; worktrees, ~/.icebow, and credential dotfiles blocked)",
+        }
     }
 }
 

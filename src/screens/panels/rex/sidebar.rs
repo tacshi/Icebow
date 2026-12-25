@@ -587,7 +587,6 @@ pub(in crate::screens) fn rex_plus_button(desk: Desk, open: Open, fab_style: boo
     let grant_suppress = suppress_press.clone();
     let release_suppress = suppress_press.clone();
     let term_suppress = suppress_press;
-    let grant_origin = trigger_el.clone();
     let trigger = view()
         .element_ref(&trigger_el)
         .flex_shrink_0()
@@ -602,7 +601,7 @@ pub(in crate::screens) fn rex_plus_button(desk: Desk, open: Open, fab_style: boo
             grant_suppress.set(true);
             menu_open.set(false);
             if let Some(d) = drag {
-                d.start_drag(grant_origin.clone(), event.page);
+                d.start_drag(trigger_el, event.page);
             }
         })
         .on_responder_move(move |event: &ResponderEvent| {

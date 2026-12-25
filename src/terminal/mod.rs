@@ -1317,6 +1317,13 @@ pub(crate) fn running_dev_server_ports(shells: &[Shell]) -> Vec<u16> {
     ports
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Start {
+    pub session: Option<SessionId>,
+    pub projects: Vec<ProjectId>,
+    pub folder: Option<PathBuf>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1372,11 +1379,4 @@ mod tests {
         assert!(!feed.record_size(s100, true));
         assert_eq!(feed.take_deferred(), None);
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Start {
-    pub session: Option<SessionId>,
-    pub projects: Vec<ProjectId>,
-    pub folder: Option<PathBuf>,
 }

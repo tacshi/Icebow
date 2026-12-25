@@ -847,6 +847,58 @@ pub struct SessionSidecar {
     pub effort: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Patched {
+    pub session: SessionId,
+    pub turn: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_turns: bool,
+    #[serde(default)]
+    pub turns: Vec<PatchedTurn>,
+    #[serde(default)]
+    pub projects: Vec<PatchedProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PatchedTurn {
+    pub turn: u64,
+    #[serde(default)]
+    pub said: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeKind {
+    Added,
+    #[default]
+    Changed,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PatchedFile {
+    pub path: String,
+    #[serde(default)]
+    pub kind: FileChangeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PatchedProject {
+    pub at: u32,
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub cut: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<PatchedFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,56 +972,4 @@ mod tests {
         assert!(!cleared_wire.contains("origin"));
         assert_eq!(serde_json::from_str::<SessionDraft>(&cleared_wire).unwrap(), cleared);
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Patched {
-    pub session: SessionId,
-    pub turn: u64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub all_turns: bool,
-    #[serde(default)]
-    pub turns: Vec<PatchedTurn>,
-    #[serde(default)]
-    pub projects: Vec<PatchedProject>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct PatchedTurn {
-    pub turn: u64,
-    #[serde(default)]
-    pub said: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileChangeKind {
-    Added,
-    #[default]
-    Changed,
-    Removed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct PatchedFile {
-    pub path: String,
-    #[serde(default)]
-    pub kind: FileChangeKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub added: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removed: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct PatchedProject {
-    pub at: u32,
-    pub name: String,
-    pub text: String,
-    #[serde(default)]
-    pub cut: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<PatchedFile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
 }
