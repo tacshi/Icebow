@@ -193,6 +193,7 @@ pub fn device(home: &Path) -> (Client, Receiver<Update>) {
     (client, updates)
 }
 
+#[track_caller]
 pub fn link_when(updates: &Receiver<Update>, wanted: Link) {
     until(updates, |update| match update {
         Update::Link(link) if *link == wanted => Some(()),
@@ -200,10 +201,12 @@ pub fn link_when(updates: &Receiver<Update>, wanted: Link) {
     });
 }
 
+#[track_caller]
 pub fn until<T>(updates: &Receiver<Update>, wanted: impl FnMut(&Update) -> Option<T>) -> T {
     until_within(updates, SOON, wanted)
 }
 
+#[track_caller]
 pub fn until_within<T>(
     updates: &Receiver<Update>,
     within: Duration,
@@ -217,6 +220,7 @@ pub fn until_within<T>(
     }
 }
 
+#[track_caller]
 pub fn sessions_when(updates: &Receiver<Update>, done: impl Fn(&[SessionSummary]) -> bool) -> Vec<SessionSummary> {
     until(updates, |update| match update {
         Update::Sessions(sessions) if done(sessions) => Some(sessions.clone()),
@@ -224,6 +228,7 @@ pub fn sessions_when(updates: &Receiver<Update>, done: impl Fn(&[SessionSummary]
     })
 }
 
+#[track_caller]
 pub fn connected(updates: &Receiver<Update>) {
     until(updates, |update| (*update == Update::Link(Link::Connected)).then_some(()));
 }
