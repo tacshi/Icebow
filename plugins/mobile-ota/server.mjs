@@ -21,6 +21,7 @@ import {
   inspectProjectGit,
   normalizePlatform,
   platformFromFile,
+  realPath,
   receiptKey,
   refreshProjectSummariesConfig,
   resolveProjectPlatformSettings,
@@ -150,7 +151,7 @@ function allowedPackageRoots() {
   return roots
     .map((r) => {
       try {
-        return fs.realpathSync(stripWindowsVerbatimPrefix(r));
+        return realPath(stripWindowsVerbatimPrefix(r));
       } catch {
         return null;
       }
@@ -165,7 +166,7 @@ function resolveWorkspacePackagePath(rawPath) {
   }
   let resolved;
   try {
-    resolved = fs.realpathSync(input);
+    resolved = realPath(input);
   } catch {
     throw new Error(`Package file does not exist: ${input}`);
   }
@@ -381,7 +382,7 @@ function canonicalProjectKey(rawProject) {
   const trimmed = stripWindowsVerbatimPrefix(rawProject);
   if (!trimmed) return '';
   try {
-    return fs.realpathSync(trimmed);
+    return realPath(trimmed);
   } catch {
     return trimmed;
   }
@@ -1596,7 +1597,7 @@ async function handleAction(method, args, session, ctx = {}) {
     if (raw) {
       let resolved;
       try {
-        resolved = fs.realpathSync(raw);
+        resolved = realPath(raw);
       } catch {
         throw new Error(`Project folder does not exist: ${raw}`);
       }
@@ -1623,7 +1624,7 @@ async function handleAction(method, args, session, ctx = {}) {
     let dataDir = '';
     if (process.env.ICEBOW_PLUGIN_DATA_DIR) {
       try {
-        dataDir = fs.realpathSync(process.env.ICEBOW_PLUGIN_DATA_DIR);
+        dataDir = realPath(process.env.ICEBOW_PLUGIN_DATA_DIR);
       } catch {
         dataDir = '';
       }
@@ -1907,7 +1908,7 @@ function startStdioServer() {
 function isMainModule() {
   if (!process.argv[1]) return true;
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+    return realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url));
   } catch {
     return true;
   }

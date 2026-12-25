@@ -119,6 +119,21 @@ function toPosixPath(p) {
   return p.split(path.sep).join('/');
 }
 
+/**
+ * The one true path of an existing file or folder, to compare with others. On Windows only the
+ * system's own answer writes out short names (`C:\\Users\\RUNNER~1`), as the host's paths are.
+ */
+export function realPath(rawPath) {
+  if (process.platform === 'win32') {
+    try {
+      return fs.realpathSync.native(rawPath);
+    } catch {
+      // Some drives cannot say; Node then follows the links itself, or tells why it cannot.
+    }
+  }
+  return fs.realpathSync(rawPath);
+}
+
 export function stripWindowsVerbatimPrefix(rawPath) {
   const s = String(rawPath || '').trim();
   if (!s) return '';
@@ -135,7 +150,7 @@ function safeRealpath(p) {
   const clean = stripWindowsVerbatimPrefix(p);
   if (!clean) return '';
   try {
-    return fs.realpathSync(clean);
+    return realPath(clean);
   } catch {
     return '';
   }
@@ -213,7 +228,7 @@ function collectProjectScripts(projectDir, platform, maxEntries = 260) {
       if (!entry.isFile() && !entry.isSymbolicLink()) continue;
       let stat;
       try {
-        const resolved = fs.realpathSync(full);
+        const resolved = realPath(full);
         if (!isWithinRoot(resolved, projectDir)) continue;
         stat = fs.statSync(resolved);
       } catch {
@@ -272,7 +287,7 @@ function discoverProjectPackages(projectDir, platform, maxEntries = 420) {
       let resolved;
       let stat;
       try {
-        resolved = fs.realpathSync(full);
+        resolved = realPath(full);
         if (!isWithinRoot(resolved, projectDir)) continue;
         stat = fs.statSync(resolved);
       } catch {
@@ -732,12 +747,12 @@ export function resolveWorktreeMainRepo(projectDir) {
     if (!line) return '';
     const rawGitDir = stripWindowsVerbatimPrefix(line.slice('gitdir:'.length).trim());
     if (!rawGitDir) return '';
-    const resolvedGitDir = fs.realpathSync(path.isAbsolute(rawGitDir) ? rawGitDir : path.join(projectDir, rawGitDir));
+    const resolvedGitDir = realPath(path.isAbsolute(rawGitDir) ? rawGitDir : path.join(projectDir, rawGitDir));
     const worktreesDir = path.dirname(resolvedGitDir);
     if (path.basename(worktreesDir) !== 'worktrees') return '';
     const commonGitDir = path.dirname(worktreesDir);
     if (path.basename(commonGitDir) !== '.git') return '';
-    return fs.realpathSync(path.dirname(commonGitDir));
+    return realPath(path.dirname(commonGitDir));
   } catch {
     return '';
   }
@@ -836,7 +851,7 @@ export function findPackageInProject(
       }
       if (!name.toLowerCase().endsWith(ext)) continue;
       try {
-        const r = fs.realpathSync(full);
+        const r = realPath(full);
         if (seen.has(r)) continue;
         const s = fs.statSync(r);
         if (s.isFile()) {
@@ -853,7 +868,7 @@ export function findPackageInProject(
     if (!p) return;
     const abs = path.isAbsolute(p) ? p : path.join(projectDir, p);
     try {
-      const resolved = fs.realpathSync(abs);
+      const resolved = realPath(abs);
       const stat = fs.statSync(resolved);
       if (stat.isFile() && resolved.toLowerCase().endsWith(ext)) {
         if (!seen.has(resolved)) {
@@ -1127,7 +1142,7 @@ export function scanProjects({
     if (!clean) return;
     let resolved;
     try {
-      resolved = fs.realpathSync(clean);
+      resolved = realPath(clean);
       if (!fs.statSync(resolved).isDirectory()) return;
     } catch {
       return;
@@ -1290,7 +1305,7 @@ export function resolveTargetProject(
     const input = stripWindowsVerbatimPrefix(rawProject);
     let resolved;
     try {
-      resolved = fs.realpathSync(input);
+      resolved = realPath(input);
     } catch {
       throw new Error(`Project folder does not exist: ${input}`);
     }
