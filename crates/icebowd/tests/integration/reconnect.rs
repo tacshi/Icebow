@@ -119,3 +119,49 @@ fn what_is_said_again_with_the_same_key_is_taken_once() {
     let [Event::Snapshot { sessions, .. }] = events.as_slice() else { panic!("a snapshot") };
     assert_eq!(sessions.iter().filter(|session| session.title == "Only once").count(), 2);
 }
+
+#[test]
+fn disconnecting_mid_send_does_not_create_a_duplicate_session_on_retry() {
+    let home = home("reconnect-once-mid-send");
+    let _host = common::host(&home, 0);
+
+    // Subscribe on the first connection, send a keyed prompt, and hang up as soon as the host
+    // broadcasts the new session (while `sessions.send` is still finishing before `Frame::Res`).
+    let mut first = Raw::open(&home);
+    let _ = subscribe(&mut first, None);
+    let id = first.next_id;
+    first.next_id += 1;
+    first.write(&Frame::Req { id, call: saying("Only once mid-send", Some("device-mid-1")) });
+    let created = loop {
+        match first.next() {
+            Frame::Event(Event::Session { session, .. }) if session.title == "Only once mid-send" => {
+                break session.id;
+            }
+            Frame::Res { id: answered, .. } if answered == id => {
+                // Finished faster than we could observe the shell event; still valid to verify.
+                break icebow_proto::SessionId(String::new());
+            }
+            _ => {}
+        }
+    };
+    drop(first);
+
+    // Give the dropped connection's teardown a moment to run before reconnecting, just as a real
+    // mobile reconnect takes a beat.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let mut again = Raw::open(&home);
+    let retaken = answered(again.ask(saying("Only once mid-send", Some("device-mid-1"))).0);
+    if !created.0.is_empty() {
+        assert_eq!(
+            retaken["session"].as_str(),
+            Some(created.0.as_str()),
+            "retry after mid-send disconnect must return the original session"
+        );
+    }
+
+    let (_, events) = subscribe(&mut again, None);
+    let [Event::Snapshot { sessions, .. }] = events.as_slice() else { panic!("a snapshot") };
+    let matching: Vec<_> = sessions.iter().filter(|session| session.title == "Only once mid-send").collect();
+    assert_eq!(matching.len(), 1, "mid-send disconnect and retry must not duplicate the session: {matching:?}");
+}

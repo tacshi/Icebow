@@ -8,7 +8,7 @@
 use std::{
     collections::HashMap,
     future::Future,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -30,43 +30,50 @@ enum Kept {
 
 #[derive(Default)]
 pub(crate) struct SaidOnce {
-    kept: Mutex<HashMap<String, Kept>>,
+    kept: Arc<Mutex<HashMap<String, Kept>>>,
 }
 
 enum Turn {
-    Take(watch::Sender<Answered>),
+    Take(watch::Sender<Answered>, watch::Receiver<Answered>),
     Wait(watch::Receiver<Answered>),
     Answered(Result<Value, String>),
 }
 
 impl SaidOnce {
     /// Takes what was said by running `take`, unless what was said with `once` was taken already.
+    ///
+    /// When `once` is present, `take` runs on a detached task so a client disconnecting mid-request
+    /// (and aborting its connection's in-flight `JoinSet`) cannot drop `take` or erase `once` while
+    /// non-cancellable work such as `spawn_blocking(sessions.send)` finishes creating the session.
     pub(crate) async fn take<F>(&self, once: Option<&str>, take: F) -> Result<Value>
     where
-        F: Future<Output = Result<Value>>,
+        F: Future<Output = Result<Value>> + Send + 'static,
     {
         let Some(once) = once.filter(|once| !once.is_empty()) else { return take.await };
-        match self.turn(once) {
-            Turn::Answered(answer) => answer.map_err(|why| anyhow!(why)),
-            Turn::Wait(mut answered) => {
-                let answer = answered
-                    .wait_for(Option::is_some)
-                    .await
-                    .map_err(|_| anyhow!("The host stopped taking that message. Send it again."))?
-                    .clone();
-                answer
-                    .unwrap_or_else(|| Err("The host stopped taking that message.".into()))
-                    .map_err(|why| anyhow!(why))
+        let mut answered = match self.turn(once) {
+            Turn::Answered(answer) => return answer.map_err(|why| anyhow!(why)),
+            Turn::Wait(answered) => answered,
+            Turn::Take(tell, answered) => {
+                let kept = Arc::clone(&self.kept);
+                let key = once.to_owned();
+                tokio::spawn(async move {
+                    let mut forget = Forget { kept: Arc::clone(&kept), once: Some(key.clone()) };
+                    let answer = take.await.map_err(|why| why.to_string());
+                    forget.once = None;
+                    kept.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(key, Kept::Taken { answer: answer.clone(), at: Instant::now() });
+                    tell.send_replace(Some(answer));
+                });
+                answered
             }
-            Turn::Take(tell) => {
-                let mut forget = Forget { kept: &self.kept, once: Some(once) };
-                let answer = take.await.map_err(|why| why.to_string());
-                forget.once = None;
-                self.lock().insert(once.to_owned(), Kept::Taken { answer: answer.clone(), at: Instant::now() });
-                tell.send_replace(Some(answer.clone()));
-                answer.map_err(|why| anyhow!(why))
-            }
-        }
+        };
+        let answer = answered
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| anyhow!("The host stopped taking that message. Send it again."))?
+            .clone();
+        answer.unwrap_or_else(|| Err("The host stopped taking that message.".into())).map_err(|why| anyhow!(why))
     }
 
     fn turn(&self, once: &str) -> Turn {
@@ -77,8 +84,8 @@ impl SaidOnce {
             Some(Kept::Taking(answered)) => Turn::Wait(answered.clone()),
             None => {
                 let (tell, answered) = watch::channel(None);
-                kept.insert(once.to_owned(), Kept::Taking(answered));
-                Turn::Take(tell)
+                kept.insert(once.to_owned(), Kept::Taking(answered.clone()));
+                Turn::Take(tell, answered)
             }
         }
     }
@@ -88,17 +95,17 @@ impl SaidOnce {
     }
 }
 
-/// Forgets a message still being taken when its taking is dropped before it answers, so the next
-/// time it is said it is taken afresh instead of waited on forever.
-struct Forget<'a> {
-    kept: &'a Mutex<HashMap<String, Kept>>,
-    once: Option<&'a str>,
+/// Forgets a message still being taken if its detached task unwinds before answering, so waiters
+/// do not hang forever and a later retry can run afresh.
+struct Forget {
+    kept: Arc<Mutex<HashMap<String, Kept>>>,
+    once: Option<String>,
 }
 
-impl Drop for Forget<'_> {
+impl Drop for Forget {
     fn drop(&mut self) {
-        if let Some(once) = self.once {
-            self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(once);
+        if let Some(once) = self.once.take() {
+            self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&once);
         }
     }
 }
@@ -132,7 +139,7 @@ mod tests {
 
     use super::*;
 
-    fn counted(times: &Arc<AtomicUsize>, answer: Result<Value>) -> impl Future<Output = Result<Value>> {
+    fn counted(times: &Arc<AtomicUsize>, answer: Result<Value>) -> impl Future<Output = Result<Value>> + use<> {
         let times = times.clone();
         async move {
             times.fetch_add(1, Ordering::SeqCst);
@@ -197,14 +204,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_taking_dropped_midway_is_taken_afresh_next_time() {
-        let said = SaidOnce::default();
-        {
-            let stalled = said.take(Some("k1"), std::future::pending());
-            let _ = tokio::time::timeout(Duration::from_millis(10), stalled).await;
-        }
+    async fn a_caller_dropped_midway_does_not_cancel_taking_or_duplicate_on_retry() {
+        let said = Arc::new(SaidOnce::default());
         let times = Arc::new(AtomicUsize::new(0));
-        said.take(Some("k1"), counted(&times, Ok(Value::Null))).await.unwrap();
+        let (go, gate) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+
+        // First caller disconnects mid-flight (its future is dropped/aborted).
+        {
+            let times = times.clone();
+            let first = said.take(Some("k1"), async move {
+                let _ = gate.await;
+                times.fetch_add(1, Ordering::SeqCst);
+                let _ = done_tx.send(());
+                Ok(json!({ "session": "w1" }))
+            });
+            let _ = tokio::time::timeout(Duration::from_millis(10), first).await;
+        }
+
+        // Release the in-flight work and wait for it to finish even though the first caller is gone.
+        go.send(()).unwrap();
+        done_rx.await.unwrap();
+
+        // A retry with the same key must get the first call's answer instead of running a second time.
+        let retry = said.take(Some("k1"), counted(&times, Ok(json!({ "session": "w2" })))).await.unwrap();
+        assert_eq!(retry, json!({ "session": "w1" }));
+        assert_eq!(times.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_first_caller_drops_waits_for_the_same_in_flight_taking() {
+        let said = Arc::new(SaidOnce::default());
+        let times = Arc::new(AtomicUsize::new(0));
+        let (go, gate) = tokio::sync::oneshot::channel::<()>();
+
+        {
+            let times = times.clone();
+            let first = said.take(Some("k1"), async move {
+                let _ = gate.await;
+                times.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "session": "w1" }))
+            });
+            let _ = tokio::time::timeout(Duration::from_millis(10), first).await;
+        }
+
+        let again = {
+            let (said, times) = (said.clone(), times.clone());
+            tokio::spawn(async move { said.take(Some("k1"), counted(&times, Ok(json!({ "session": "w2" })))).await })
+        };
+        tokio::task::yield_now().await;
+        go.send(()).unwrap();
+
+        assert_eq!(again.await.unwrap().unwrap(), json!({ "session": "w1" }));
+        assert_eq!(times.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_panicked_taking_is_forgotten_so_waiters_unblock_and_a_retry_can_run() {
+        let said = SaidOnce::default();
+        let err = said.take(Some("k1"), async { panic!("simulated crash") }).await.unwrap_err();
+        assert!(err.to_string().contains("stopped taking"), "unexpected error: {err}");
+
+        let times = Arc::new(AtomicUsize::new(0));
+        let retry = said.take(Some("k1"), counted(&times, Ok(json!({ "session": "w2" })))).await.unwrap();
+        assert_eq!(retry, json!({ "session": "w2" }));
         assert_eq!(times.load(Ordering::SeqCst), 1);
     }
 
