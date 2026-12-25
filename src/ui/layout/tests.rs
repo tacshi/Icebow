@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::room;
 
 #[test]
 fn a_picture_shows_whole_in_its_room_and_no_larger_than_its_pixels() {
@@ -814,17 +815,17 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     let place = app.screen().layout("id:scope-place")?.ok_or("missing scope-place")?.bounds;
     let meter = app.screen().layout("id:scope-meter")?.ok_or("missing scope-meter")?.bounds;
 
-    let column_x = (900.0 - tokens::COLUMN) * 0.5;
-    let expected_right = 900.0 - tokens::inset();
+    let column_x = (900.0 - room::COLUMN) * 0.5;
+    let expected_right = 900.0 - room::INSET;
     assert!(
         blur.origin.x.0.abs() <= 1.0 && (blur.size.width.0 - expected_right).abs() <= 1.0,
         "scope blur must span from the pane's leading edge to right inset ({expected_right}) so no sharp edge appears at the column boundary ({column_x}): {blur:?}"
     );
     assert!(
         blur.origin.x.0 + SCOPE_BLUR_RADIUS <= column_x
-            && blur.origin.x.0 + blur.size.width.0 >= column_x + tokens::COLUMN + SCOPE_BLUR_RADIUS,
+            && blur.origin.x.0 + blur.size.width.0 >= column_x + room::COLUMN + SCOPE_BLUR_RADIUS,
         "scope blur ({blur:?}) must extend past both column edges ({column_x}..{}) for natural Gaussian falloff",
-        column_x + tokens::COLUMN
+        column_x + room::COLUMN
     );
     assert!(
         (right_fade.size.width.0 - SCOPE_BLUR_SIDE_FADE).abs() <= 1.0
@@ -838,7 +839,7 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
         "scope blur ({blur:?}) must span horizontally across the scope row ({place:?} .. {meter:?})"
     );
     assert!(
-        blur.origin.x.0 + blur.size.width.0 <= 900.0 - tokens::inset() + 0.5,
+        blur.origin.x.0 + blur.size.width.0 <= 900.0 - room::INSET + 0.5,
         "scope blur ({blur:?}) must not extend to the pane's right edge over the scrollbar"
     );
     assert!(
@@ -883,11 +884,11 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
         .ok_or("missing desktop-scope-blur-right-fade")?
         .bounds;
     assert!(
-        narrow_blur.origin.x.0.abs() <= 1.0 && (narrow_blur.size.width.0 - (500.0 - tokens::inset())).abs() <= 1.0,
+        narrow_blur.origin.x.0.abs() <= 1.0 && (narrow_blur.size.width.0 - (500.0 - room::INSET)).abs() <= 1.0,
         "narrow-pane scope blur must reach the left edge and stay inset from the right scrollbar: {narrow_blur:?}"
     );
     assert!(
-        (narrow_fade.origin.x.0 + narrow_fade.size.width.0 - (500.0 - tokens::inset())).abs() <= 1.0,
+        (narrow_fade.origin.x.0 + narrow_fade.size.width.0 - (500.0 - room::INSET)).abs() <= 1.0,
         "narrow-pane right fade must soften the trailing edge next to the scrollbar: {narrow_fade:?}"
     );
     Ok(())
@@ -1150,9 +1151,7 @@ fn for_form_keeps_phone_tree_mounted_across_rotation() -> Result<(), String> {
     fn PhoneRotateBench() -> impl IntoElement {
         for_form(|| {
             BUILDS.fetch_add(1, Ordering::SeqCst);
-            view()
-                .flex_1()
-                .child(label(|| format!("compact:{} panes:{}", tokens::compact(), tokens::panes()), Type::Body))
+            view().flex_1().child(label(|| format!("compact:{} panes:{}", room::compact(), room::panes()), Type::Body))
         })
     }
 
@@ -1220,7 +1219,7 @@ fn for_form_rebuilds_only_when_tablet_crosses_panes_breakpoint() -> Result<(), S
     fn TabletRotateBench() -> impl IntoElement {
         for_form(|| {
             BUILDS.fetch_add(1, Ordering::SeqCst);
-            view().flex_1().child(label(|| format!("panes:{}", tokens::panes()), Type::Body))
+            view().flex_1().child(label(|| format!("panes:{}", room::panes()), Type::Body))
         })
     }
 

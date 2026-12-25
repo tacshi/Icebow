@@ -929,7 +929,7 @@ impl Desk {
     }
 
     /// The Line as it is now, for files to go to it also once another session is open.
-    pub(crate) fn to_line(&self) -> AttachTo {
+    pub(crate) fn to_line(self) -> AttachTo {
         AttachTo::Line(untracked(|| self.current().line_of()))
     }
 

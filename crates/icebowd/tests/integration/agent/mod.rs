@@ -862,8 +862,10 @@ fn a_turn_the_host_stopping_cut_off_goes_on_by_itself_once_the_host_is_back() {
     connected(&updates);
     let done = session_when(&updates, &session, |known| known.state == SessionState::Done && known.turns == 2);
     assert_eq!(done.recovery, None);
-    assert!(device.watch(&session));
-    steps_of(&updates, &session, |steps| {
+    let (reader, read) = common::device(&home);
+    connected(&read);
+    assert!(reader.watch(&session));
+    steps_of(&read, &session, |steps| {
         steps.iter().any(|step| step.text.contains("(Interrupted: the host stopped while this was running)"))
     });
 }

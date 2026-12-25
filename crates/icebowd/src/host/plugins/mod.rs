@@ -61,7 +61,7 @@ use self::{
     extensions::ProviderQuotaStore,
     intercept::TURN_INTERCEPT_TIMEOUT,
     lifecycle::{
-        builtin, sync,
+        builtin, folders, sync,
         updates::{self, copy_plugin_source_to_staging, hash_plugin_dir},
     },
     manifest::{
@@ -1126,12 +1126,14 @@ impl PluginManager {
         let dst = self.plugins_root.join(&plugin_id);
         let had_existing = dst.exists();
         if had_existing {
-            std::fs::rename(&dst, &backup).with_context(|| format!("could not back up existing {}", dst.display()))?;
+            folders::move_folder(&dst, &backup)
+                .await
+                .with_context(|| format!("could not back up existing {}", dst.display()))?;
         }
-        if let Err(why) = std::fs::rename(&staging, &dst) {
+        if let Err(why) = folders::move_folder(&staging, &dst).await {
             let _ = std::fs::remove_dir_all(&staging);
             if had_existing {
-                let _ = std::fs::rename(&backup, &dst);
+                let _ = folders::move_folder(&backup, &dst).await;
             }
             return Err(why).with_context(|| format!("could not move plugin into {}", dst.display()));
         }
@@ -1139,14 +1141,14 @@ impl PluginManager {
         let prepared = match self.prepare_slot(&dst, target_enabled) {
             Ok(ok) => ok,
             Err(why) => {
-                let _ = std::fs::remove_dir_all(&dst);
+                let _ = folders::remove_folder(&dst).await;
                 if had_existing {
-                    let _ = std::fs::rename(&backup, &dst);
+                    let _ = folders::move_folder(&backup, &dst).await;
                 }
                 return Err(why);
             }
         };
-        let _ = std::fs::remove_dir_all(&backup);
+        let _ = folders::remove_folder(&backup).await;
 
         let is_portable = install_source.is_portable();
         let own_host_id = self.own_host_id();
@@ -1245,12 +1247,10 @@ impl PluginManager {
         self.secrets.forget_plugin(id);
         self.outbox.forget(id);
         self.triggers.forget(id);
-        if slot.dir.exists() {
-            let _ = std::fs::remove_dir_all(&slot.dir);
-        }
-        let data_dir = self.data_root.join(id);
-        if data_dir.exists() {
-            let _ = std::fs::remove_dir_all(&data_dir);
+        for dir in [slot.dir.clone(), self.data_root.join(id)] {
+            if let Err(why) = folders::remove_folder(&dir).await {
+                crate::host_log!("could not remove all of plugin `{id}` in {}: {why}", dir.display());
+            }
         }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.forget(id, builtin::is_built_in(id));

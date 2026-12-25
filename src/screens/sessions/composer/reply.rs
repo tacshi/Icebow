@@ -7,8 +7,8 @@ use icebow_proto::{SessionId, SessionState};
 use nsh_core::{keymap::When, prelude::*};
 
 use super::{
+    agent::choosable_options,
     attach::{add, attached_row, remote_files, ways_to_add},
-    choosable_options,
 };
 use crate::{
     desk::{AttachKind, AttachTo, Desk},
@@ -137,7 +137,8 @@ mod tests {
             ..gone(&id)
         }]));
         // What the main Line holds is no part of the reply.
-        desk.drafts().draft().set("For the main session".into());
+        desk.drafts()
+            .restore_new_session(crate::drafts::Unsent { draft: "For the main session".into(), ..Default::default() });
         let reply = desk.reply_to(host, &id);
         let refused = move || {
             reply.put_back(crate::drafts::Unsent {

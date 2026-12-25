@@ -1,3 +1,4 @@
+use crate::ui::room;
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{
@@ -335,7 +336,7 @@ fn prose(words: impl Fn() -> SharedString + 'static) -> TextViewElement {
 }
 
 fn styled(shown: TextViewElement) -> TextViewElement {
-    shown.text_size(px(tokens::prose())).line_height(px(tokens::prose_line())).text_color(crate::ui::paint::FOREGROUND)
+    shown.text_size(px(room::prose())).line_height(px(room::prose_line())).text_color(crate::ui::paint::FOREGROUND)
 }
 
 type BlocksFn = Stored<Rc<dyn Fn() -> Rc<Vec<Block>>>>;
@@ -1192,15 +1193,16 @@ mod tests {
 
         // Previous steps stay visible (not collapsed) and both subagents remain Running.
         app.wait_for("text:store/mod.rs")?;
-        app.wait_for("text:2 running")?;
+        app.wait_for("text:\u{00b7} 2 running")?;
         app.wait_for("text:Icebowd Deadlock Auditor")?;
         app.wait_for("text:Startup Recovery Auditor")?;
-        assert_eq!(app.screen().count("text:Running")?, 2);
+        assert_eq!(app.screen().count("label:/Auditor, Running/")?, 2);
 
         // Once the subagents finish, the cluster flips cleanly to 2 done.
         app.press("id:finish-subagents")?;
-        app.wait_for("text:2 done")?;
-        assert_eq!(app.screen().count("text:Running")?, 0);
+        app.wait_for("text:\u{00b7} 2 done")?;
+        assert_eq!(app.screen().count("label:/Auditor, Running/")?, 0);
+        assert_eq!(app.screen().count("label:/Auditor, Done/")?, 2);
         Ok(())
     }
 

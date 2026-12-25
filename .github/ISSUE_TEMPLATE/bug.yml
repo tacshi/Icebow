@@ -1,0 +1,25 @@
+name: Something is wrong
+description: Icebow did something it shouldn't, or didn't do something it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what came instead. Pictures help.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Version and system
+      description: From Settings → About → Report a problem, which can fill this in. Or say Icebow's version and your system.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: If you have it. Read it through first, as this page is public.
+      render: text

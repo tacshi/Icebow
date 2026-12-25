@@ -1,5 +1,6 @@
 //! The questions an agent asks the person, answered by picking or in their own words.
 
+use crate::ui::room;
 use icebow_proto::{OptionChoice, Question, QuestionAnswer};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -170,7 +171,7 @@ fn option_row(
         .gap_2p5()
         .px_3()
         .py_2()
-        .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 0.0 }))
+        .min_h(px(if room::fingers() { room::touch_target() } else { 0.0 }))
         .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(crate::ui::paint::BORDER)
@@ -241,7 +242,7 @@ fn own_words(question: &Question, answers: Answers) -> impl IntoElement + use<> 
         .border_1()
         .border_color(crate::ui::paint::BORDER)
         .bg(crate::ui::paint::CARD)
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }))
 }
 
 /// Keyboard/controller handle for driving a mounted [`questions_form`] (toggling options on the

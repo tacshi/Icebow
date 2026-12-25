@@ -16,19 +16,25 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     app.wait_for("text:/^Light or dark$/")?;
     app.press("text:/^Dark$/")?;
     let kept = || std::fs::read_to_string(bench.home.join("prefs")).unwrap_or_default();
-    assert_eq!(kept(), "appearance=dark\nicon=glacier\nwelcomed=role,agents,history,permissions,phone\n");
+    let chosen = |appearance: &str, icon: &str| {
+        let version = env!("CARGO_PKG_VERSION");
+        format!(
+            "appearance={appearance}\nicon={icon}\nwelcomed=role,agents,history,permissions,phone\nseen_version={version}\n"
+        )
+    };
+    assert_eq!(kept(), chosen("dark", "glacier"));
     let icon = if cfg!(any(target_os = "macos", target_os = "ios")) {
         app.wait_for("label:Glacier, chosen")?;
         app.press("label:Frost")?;
         app.wait_for("label:Frost, chosen")?;
-        assert_eq!(kept(), "appearance=dark\nicon=frost\nwelcomed=role,agents,history,permissions,phone\n");
+        assert_eq!(kept(), chosen("dark", "frost"));
         "frost"
     } else {
         assert_eq!(app.screen().count("label:Glacier, chosen")?, 0);
         "glacier"
     };
     app.press("text:/^System$/")?;
-    assert_eq!(kept(), format!("appearance=system\nicon={icon}\nwelcomed=role,agents,history,permissions,phone\n"));
+    assert_eq!(kept(), chosen("system", icon));
     app.press("text:/^About$/")?;
     app.wait_for("text:/^The studio Mac: Icebow\u{2019}s host /")?;
     app.press("label:Close Settings")?;

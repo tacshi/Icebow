@@ -1,6 +1,7 @@
 //! Single-choice selection controls for Settings: segmented bars, host scope switcher,
 //! icon swatches, radio option rows, and dropdown/system-menu pickers.
 
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, tab, tabs, theme};
@@ -62,7 +63,7 @@ fn segmented_icon_bar(
 ) -> AnyElement {
     let chosen = move || chosen.get()();
     let on_choose = move |key| on_choose.get()(key);
-    let seg_h = if is_desktop() { 22.0 } else { tokens::control() - 6.0 };
+    let seg_h = if is_desktop() { 22.0 } else { room::control() - 6.0 };
     let way = move |(key, glyph, says): (&'static str, Option<Icon>, Reactive<SharedString>)| {
         let on = move || chosen() == key;
         tab()
@@ -127,14 +128,14 @@ fn segmented_text_bar(
             .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
         return if fill { control.w_full().into_element() } else { control.into_element() };
     }
-    let seg_h = if compact { if is_desktop() { 24.0 } else { 28.0 } } else { tokens::control() - 6.0 };
+    let seg_h = if compact { if is_desktop() { 24.0 } else { 28.0 } } else { room::control() - 6.0 };
     let text_step = if compact { if is_desktop() { Type::Micro } else { Type::Meta } } else { Type::Step };
     let pad = if compact { 2.0 } else { 3.0 };
     let tab_hit_slop = (!is_desktop()).then(|| {
-        let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
+        let reach_y = ((room::touch_target() - seg_h) / 2.0).max(0.0);
         EdgeInsets { top: px(reach_y), right: px(0.0), bottom: px(reach_y), left: px(0.0) }
     });
-    let tab_min_w = if !is_desktop() && !fill { tokens::touch_target() } else { 0.0 };
+    let tab_min_w = if !is_desktop() && !fill { room::touch_target() } else { 0.0 };
     let way = move |(key, glyph, says): (&'static str, Option<Icon>, Reactive<SharedString>)| {
         let on = move || chosen() == key;
         tab()
@@ -202,7 +203,7 @@ pub fn scope_pick(
     chosen: impl Fn() -> SharedString + Copy + 'static,
     on_choose: impl Fn(&SharedString) + Copy + 'static,
 ) -> View {
-    let wide = computed(move || all().len() > if tokens::compact() { 3 } else { 4 });
+    let wide = computed(move || all().len() > if room::compact() { 3 } else { 4 });
     let control = dynamic(move || {
         if wide.get() {
             let picker =
@@ -225,9 +226,9 @@ pub fn scope_pick(
                 .into_element();
         }
         let scale = motion::press_scale(false);
-        let seg_h = tokens::control() - 6.0;
+        let seg_h = room::control() - 6.0;
         let tab_hit_slop = (!is_desktop()).then(|| {
-            let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
+            let reach_y = ((room::touch_target() - seg_h) / 2.0).max(0.0);
             EdgeInsets { top: px(reach_y), right: px(0.0), bottom: px(reach_y), left: px(0.0) }
         });
         let item = move |one: ReadSignal<Pick>, _| {
@@ -639,10 +640,10 @@ fn pick_trigger(
             .accessibility_label(move || Some(spoken()))
             .child(label(says, Type::Step).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
             .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronDown, 14.0)));
-        return if is_desktop() { trigger } else { trigger.min_w(px(tokens::touch_target())) };
+        return if is_desktop() { trigger } else { trigger.min_w(px(room::touch_target())) };
     }
     let quiet = style == PickStyle::Quiet;
-    let trigger_h = if quiet { if is_desktop() { 26.0 } else { 30.0 } } else { tokens::control() };
+    let trigger_h = if quiet { if is_desktop() { 26.0 } else { 30.0 } } else { room::control() };
     nsh_base::button()
         .h(px(trigger_h))
         .max_w(px(240.0))
@@ -769,7 +770,7 @@ fn pick_popover(
                 // Many choices scroll, rather than run off the window.
                 let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
                 view()
-                    .w(px(tokens::floating(width)))
+                    .w(px(room::floating(width)))
                     .rounded(crate::ui::paint::CORNER_LG)
                     .border_1()
                     .border_color(crate::ui::paint::BORDER)
@@ -801,7 +802,7 @@ fn pick_popover(
             .placement(placement)
             .align(align)
             .offset(px(6.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(trigger)
             .child(dynamic(list)),
         placement,

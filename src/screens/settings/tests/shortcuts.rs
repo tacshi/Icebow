@@ -259,7 +259,8 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     }
 
     let mut config = EngineConfig::new(Root::of::<SettingsShortcutsHarness>());
-    config.environment.os = Os::Windows;
+    // The recorder hears keys as a view does, which a headless app does only as on Linux.
+    config.environment.os = Os::Linux;
     config.viewport = Size::new(Points(760.0), Points(680.0));
     let mut app = Headless::start(config).unwrap();
     app.wait_for("id:settings-shortcuts").unwrap();
@@ -279,11 +280,14 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     // A pressed key is recorded and closes the recorder, and Escape closes it without one.
     app.press("id:bind-card.primary").unwrap();
     app.wait_for("id:key-recorder").unwrap();
+    // It takes the keyboard a frame after it shows.
+    app.settle();
     app.press_key("ctrl+shift+y").unwrap();
     app.wait_for("text:Ctrl+Shift+Y").unwrap();
     assert_eq!(app.screen().count("id:key-recorder").unwrap(), 0);
     app.press("id:bind-card.primary").unwrap();
     app.wait_for("id:key-recorder").unwrap();
+    app.settle();
     app.press_key("escape").unwrap();
     assert_eq!(app.screen().count("id:key-recorder").unwrap(), 0);
 

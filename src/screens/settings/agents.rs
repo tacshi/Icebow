@@ -11,12 +11,9 @@ use icebow_proto::{
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
-use super::{
-    sync::{self, bump_ms, primary_connected_host},
-    workspace::{Open, called, offline_sync_note},
-};
+use super::workspace::{Open, called, offline_sync_note};
 use crate::{
-    desk::Desk,
+    desk::{Desk, shared::bump_ms},
     host::Host,
     i18n::{Tr, l, tr, tr_args, tr_args_string, tr_string},
     timeline,
@@ -26,18 +23,6 @@ use crate::{
         toggle,
     },
 };
-
-/// The agent new sessions start with: the one the person picked or, while they have picked none
-/// and the host takes the first it finds, the one it takes.
-/// One the host was given as it started, by a command, stands as another agent.
-pub(super) fn usual_agent(settings: &HostSettings) -> String {
-    if settings.agent != AGENT_AUTO {
-        return settings.agent.clone();
-    }
-    let Some(taking) = settings.taking.as_ref() else { return String::new() };
-    let agent = settings.agents.iter().find(|agent| agent.found && agent.name == *taking);
-    agent.map_or_else(|| AGENT_CUSTOM.to_owned(), |agent| agent.id.clone())
-}
 
 /// Whether an agent waits to be signed in, with a way to do it here.
 pub(super) fn signs_in(agent: &AgentOffer) -> bool {
@@ -55,7 +40,7 @@ fn model_named(options: &[AgentOption]) -> SharedString {
 }
 
 pub(super) fn custom_agent_row(settings: &HostSettings) -> AgentRow {
-    let usual = usual_agent(settings);
+    let usual = settings.usual_agent();
     AgentRow {
         key: AGENT_CUSTOM.into(),
         glyph: Icon::Terminal,
@@ -85,7 +70,7 @@ fn effective_source(agent: &AgentOffer) -> AgentSource {
 }
 
 pub(super) fn agent_rows(settings: &HostSettings, changes: bool) -> Vec<AgentRow> {
-    let usual = usual_agent(settings);
+    let usual = settings.usual_agent();
     let known = settings.agents.iter().map(|agent| {
         let is_usual = agent.found && !agent.disabled && agent.id == usual;
         let options = if is_usual && !settings.options.is_empty() { &settings.options } else { &agent.options };
@@ -183,7 +168,7 @@ fn agent_says(agent: &AgentOffer) -> String {
 }
 
 pub(super) fn agent(desk: Desk, open: Open) -> impl IntoElement {
-    sync::look_all_settings(desk);
+    desk.look_all_settings();
     agents_body(desk, open)
 }
 
@@ -294,7 +279,7 @@ fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
         return agent_rows(&settings, !host.elsewhere());
     }
     let prefs = desk.shared_config().agents;
-    let primary_host = primary_connected_host(desk).or_else(|| hosts.first().copied());
+    let primary_host = desk.primary_connected_host().or_else(|| hosts.first().copied());
     let primary_settings = primary_host.and_then(|h| h.settings());
     let default_id = effective_default_agent(&prefs, primary_settings.as_ref());
     let snapshots: Vec<(Host, String, bool, HostSettings)> =
@@ -364,16 +349,61 @@ fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
         .collect();
     if let Some(own) = desk.own() {
         let s = own.settings().unwrap_or_default();
-        if !s.command.trim().is_empty() || usual_agent(&s) == AGENT_CUSTOM {
+        if !s.command.trim().is_empty() || s.usual_agent() == AGENT_CUSTOM {
             rows.push(custom_agent_row(&s));
         }
     }
     rows
 }
 
+/// Which commands new sessions run without asking, for every computer paired.
+pub(super) fn guardian_setting(desk: Desk) -> impl IntoElement {
+    let settings = move || {
+        desk.primary_connected_host().or_else(|| known_hosts(desk).first().copied()).and_then(|host| host.settings())
+    };
+    let choices = move || {
+        vec![
+            Pick {
+                key: "true".into(),
+                name: tr("settings.agents.guardian.auto_review"),
+                about: tr("settings.agents.guardian.auto_review_about"),
+            },
+            Pick {
+                key: "false".into(),
+                name: tr("settings.agents.guardian.ask"),
+                about: tr("settings.agents.guardian.ask_about"),
+            },
+        ]
+    };
+    setting(
+        Tr("settings.agents.guardian.title"),
+        Tr("settings.agents.guardian.about"),
+        pick(
+            PickStyle::Standard,
+            l("settings.agents.guardian.title"),
+            choices,
+            move || {
+                SharedString::from(if effective_guardian(&desk.shared_config().agents, settings().as_ref()) {
+                    "true"
+                } else {
+                    "false"
+                })
+            },
+            || false,
+            move |value: &SharedString| {
+                let on = value.as_str() == "true";
+                desk.update_agent_prefs(|p| {
+                    p.guardian = SyncedBool { updated_ms: bump_ms(p.guardian.updated_ms), value: on };
+                });
+            },
+        ),
+        false,
+    )
+}
+
 fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
     let hosts = move || known_hosts(desk);
-    let primary_host = move || primary_connected_host(desk).or_else(|| hosts().first().copied());
+    let primary_host = move || desk.primary_connected_host().or_else(|| hosts().first().copied());
     let primary_settings = move || primary_host().and_then(|h| h.settings());
     let prefs = move || desk.shared_config().agents;
     let none = when(
@@ -418,44 +448,6 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                 true
             },
         ));
-    let guardian_choices = move || {
-        vec![
-            Pick {
-                key: "true".into(),
-                name: tr("settings.agents.guardian.auto_review"),
-                about: tr("settings.agents.guardian.auto_review_about"),
-            },
-            Pick {
-                key: "false".into(),
-                name: tr("settings.agents.guardian.ask"),
-                about: tr("settings.agents.guardian.ask_about"),
-            },
-        ]
-    };
-    let guardian = setting(
-        Tr("settings.agents.guardian.title"),
-        Tr("settings.agents.guardian.about"),
-        pick(
-            PickStyle::Standard,
-            l("settings.agents.guardian.title"),
-            guardian_choices,
-            move || {
-                SharedString::from(if effective_guardian(&prefs(), primary_settings().as_ref()) {
-                    "true"
-                } else {
-                    "false"
-                })
-            },
-            || false,
-            move |value: &SharedString| {
-                let on = value.as_str() == "true";
-                sync::update_agent_prefs(desk, |p| {
-                    p.guardian = SyncedBool { updated_ms: bump_ms(p.guardian.updated_ms), value: on };
-                });
-            },
-        ),
-        false,
-    );
     let failover_choices = move || {
         vec![
             Pick {
@@ -487,7 +479,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
             || false,
             move |value: &SharedString| {
                 let on = value.as_str() == "true";
-                sync::update_agent_prefs(desk, |p| {
+                desk.update_agent_prefs(|p| {
                     p.auto_failover = SyncedBool { updated_ms: bump_ms(p.auto_failover.updated_ms), value: on };
                 });
             },
@@ -515,7 +507,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
             || false,
             move |value: &SharedString| {
                 if let Ok(at) = value.parse::<u64>() {
-                    sync::update_agent_prefs(desk, |p| {
+                    desk.update_agent_prefs(|p| {
                         p.compact_at = SyncedU64 { updated_ms: bump_ms(p.compact_at.updated_ms), value: at };
                     });
                 }
@@ -549,7 +541,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
     });
     let set_order = move |csv: String| {
         let items: Vec<String> = csv.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
-        sync::update_agent_prefs(desk, |p| {
+        desk.update_agent_prefs(|p| {
             p.failover_order = SyncedStringList { updated_ms: bump_ms(p.failover_order.updated_ms), items };
         });
     };
@@ -708,7 +700,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
         .child(none)
         .child(head)
         .child(install_priority)
-        .child(guardian)
+        .child(guardian_setting(desk))
         .child(compaction)
         .child(failover)
         .child(failover_order)
@@ -729,7 +721,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
     }
     let key = stored(key);
     let prefs = move || desk.shared_config().agents;
-    let primary_settings = move || primary_connected_host(desk).and_then(|h| h.settings());
+    let primary_settings = move || desk.primary_connected_host().and_then(|h| h.settings());
     let agent_name = move || {
         known_hosts(desk)
             .into_iter()
@@ -746,7 +738,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
         })
     };
     let set_default = move |value: String| {
-        sync::update_agent_prefs(desk, |p| {
+        desk.update_agent_prefs(|p| {
             p.default_agent = SyncedText { updated_ms: bump_ms(p.default_agent.updated_ms), text: value };
         });
     };
@@ -824,7 +816,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
         let choose = move |value: &SharedString| {
             let opt_key = format!("{}:{}", agent_name(), id.get());
             let next_val = value.to_string();
-            sync::update_agent_prefs(desk, |p| {
+            desk.update_agent_prefs(|p| {
                 let prev = p.options.get(&opt_key).map_or(0, |v| v.updated_ms);
                 p.options.insert(opt_key, SyncedText { updated_ms: bump_ms(prev), text: next_val });
             });
@@ -1331,7 +1323,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     let settings = move || host.settings().unwrap_or_default();
     let custom = key.with(|key| key == AGENT_CUSTOM);
     let offer = move || settings().agents.into_iter().find(|agent| *agent.id == *key.get());
-    let usual = move || usual_agent(&settings()) == *key.get();
+    let usual = move || settings().usual_agent() == *key.get();
     let named = move || {
         if custom {
             settings().taking.filter(|_| usual()).unwrap_or_else(|| tr_string("app.settings_sessions.it"))

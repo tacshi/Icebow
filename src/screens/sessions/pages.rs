@@ -206,43 +206,34 @@ fn nothing(
                 Link::Lost(why) => SharedString::from(why),
                 _ => SharedString::default(),
             },
-            None::<View>,
+            when(
+                move || !host.elsewhere() && desk.host_astray(),
+                move || {
+                    button(Variant::Primary, Size::Md, Tr("updates.host.restart"))
+                        .on_press(move || desk.replace_host())
+                        .nav_focus_ring_scoped_when(
+                            NavZone::Session,
+                            1,
+                            10,
+                            true,
+                            || true,
+                            move || {
+                                desk.replace_host();
+                                true
+                            },
+                        )
+                },
+            ),
         )
         .into_element(),
         Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),
         Showing::Unpaired => {
-            let asking = asking_mode(desk);
-            let title = if asking {
-                tr("app.sessions_pages.how_will_you_use_icebow_here")
+            let about = if scans() {
+                tr_args("settings.paired.add_help_scan", &[("device", &crate::i18n::tr_device(this_device()))])
             } else {
-                tr("app.sessions_pages.pair_with_your_computer")
-            };
-            let about = if asking {
-                "Connect to a computer that already runs Icebow, or start a local host on this one. You can change \
-                 this anytime in Settings \u{2192} General."
-                    .to_owned()
-            } else if scans() {
-                format!(
-                    "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the \
-                     code it shows, or scan it. This {} needs to be on the same Wi\u{2011}Fi.",
-                    this_device()
-                )
-            } else {
-                "On the computer, open Icebow\u{2019}s Settings, then Devices, and choose Add a device. Type the code \
-                 it shows. On another network, paste its long code instead."
-                    .to_owned()
+                tr("settings.paired.add_help_code")
             };
             let local_option = is_desktop().then(|| {
-                let label = if asking {
-                    tr("app.sessions_pages.start_local_host")
-                } else {
-                    tr("app.sessions_pages.start_local_host_instead")
-                };
-                let hint = if asking {
-                    tr("app.sessions_pages.or_run_agents_directly_on_this_computers")
-                } else {
-                    tr("app.sessions_pages.you_can_also_run_a_local_host_on_this_co")
-                };
                 view()
                     .mt_5()
                     .pt_4()
@@ -250,21 +241,19 @@ fn nothing(
                     .border_color(crate::ui::paint::BORDER)
                     .gap_2()
                     .items_start()
-                    .child(note(hint))
-                    .child(row_button(label, false).on_press(move || desk.set_local_host(true)).nav_focus_scoped(
-                        NavZone::Session,
-                        2,
-                        10,
-                        false,
-                        move || {
-                            desk.set_local_host(true);
-                            true
-                        },
-                    ))
+                    .child(note(tr("app.sessions_pages.you_can_also_run_a_local_host_on_this_co")))
+                    .child(
+                        row_button(tr("app.sessions_pages.start_local_host_instead"), false)
+                            .on_press(move || desk.set_local_host(true))
+                            .nav_focus_scoped(NavZone::Session, 2, 10, false, move || {
+                                desk.set_local_host(true);
+                                true
+                            }),
+                    )
             });
             notice(
-                title,
-                SharedString::from(about),
+                tr("app.sessions_pages.pair_with_your_computer"),
+                about,
                 view()
                     .child(pairing(
                         host.pairing(),
@@ -491,9 +480,9 @@ pub(super) fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key
 
 fn shortcut_hint() -> SharedString {
     if os() == nsh_core::platform::Os::MacOs {
-        tr("app.sessions_pages.0_for_no_project_1_to_5_picks_a_project")
+        tr("app.sessions_pages.cmd_1_to_5_picks_a_project")
     } else {
-        tr("app.sessions_pages.ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p")
+        tr("app.sessions_pages.ctrl_1_to_5_picks_a_project")
     }
 }
 
@@ -655,9 +644,9 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         let current = desk.current();
         let multiple = desk.hosts().into_iter().filter(|h| h.has_host() || *h == current).count() > 1;
         if multiple && desk.remote_attachment_host().is_none() {
-            tr("app.sessions_pages.full_agent_routes_to_the_best_computer")
+            tr("app.sessions_pages.needs_no_folder_best_computer")
         } else {
-            tr("app.sessions_pages.full_agent_not_tied_to_a_folder")
+            tr("app.sessions_pages.needs_no_folder")
         }
     };
     let listed = move || {

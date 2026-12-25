@@ -2,6 +2,7 @@
 //! any project folder on the session's host in-place at any time.
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
@@ -182,7 +183,7 @@ fn session_entry_row(
         )
         .child(trailing);
     if !desktop {
-        row = row.min_h(px(tokens::touch_target()));
+        row = row.min_h(px(room::touch_target()));
     }
     view().element_ref(&reach).flex_row().items_center().child(row)
 }
@@ -490,7 +491,7 @@ fn build_session_context_picker(picker: SessionContextPickerInner, trigger: Opti
             move || {
                 let shown = shown();
                 view()
-                    .w(px(tokens::floating(320.0)))
+                    .w(px(room::floating(320.0)))
                     .p_1p5()
                     .gap_0p5()
                     .rounded(crate::ui::paint::CORNER_LG)
@@ -506,25 +507,24 @@ fn build_session_context_picker(picker: SessionContextPickerInner, trigger: Opti
         popover()
             .open(move || Some(listed.get()))
             .close_on_escape(move || !searching() && !escaped.get())
-            .on_open_change(move |event: &PopoverEvent| match event {
-                PopoverEvent::OpenChange(open, _) => {
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
                     listed.set(*open);
                     if !*open {
                         reset();
                     }
                 }
-                PopoverEvent::Cancel => {
-                    if searching() {
-                        clear_search();
-                    }
-                    escaped.set(false);
+            })
+            .on_cancel(move || {
+                if searching() {
+                    clear_search();
                 }
-                _ => {}
+                escaped.set(false);
             })
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
                 let next = !listed.get_untracked();
                 listed.set(next);

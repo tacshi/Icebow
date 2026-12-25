@@ -1,4 +1,5 @@
 use crate::i18n::{Tr, tr, tr_args};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonElement, MenuButtonItem, theme};
@@ -40,7 +41,7 @@ impl Size {
                 Size::Md => 40.0,
             };
         }
-        match (self, tokens::fingers()) {
+        match (self, room::fingers()) {
             (Size::Xs, false) => 24.0,
             (Size::Xs, true) => 28.0,
             (Size::Sm, false) => 30.0,
@@ -361,7 +362,7 @@ fn square_hit_slop(side: f32) -> EdgeInsets {
     if is_desktop() {
         return EdgeInsets::all(px(0.0));
     }
-    let reach = ((tokens::touch_target() - side) / 2.0).max(0.0);
+    let reach = ((room::touch_target() - side) / 2.0).max(0.0);
     EdgeInsets::all(px(reach))
 }
 
@@ -390,7 +391,7 @@ pub(super) fn sized_button(size: Size) -> ButtonElement {
     let element = if is_desktop() {
         element
     } else {
-        let target = tokens::touch_target();
+        let target = room::touch_target();
         element.min_w(px(target)).hit_slop(mobile_hit_slop(height, target))
     };
     match size {
@@ -650,7 +651,7 @@ pub fn icon_text_button_of(
 
 fn square(element: ButtonElement) -> ButtonElement {
     let scale = motion::press_scale(true);
-    let side = tokens::control();
+    let side = room::control();
     element
         .size(px(side))
         .flex_shrink_0()
@@ -875,7 +876,7 @@ pub fn small_icon_button_sized(
 /// `hit_slop`.
 #[cfg(test)]
 pub fn section_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
-    small_button_sized(tokens::section_header_height(), name, Placement::Bottom).child(icon(glyph, 16.0))
+    small_button_sized(room::section_header_height(), name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
 /// Icon button with an explicit visual size, icon glyph size, and touch hit-slop (e.g. pane headers
@@ -949,7 +950,7 @@ pub fn way_button(
 pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     small_button(name, Placement::Top)
         .hover(|s| {
-            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+            s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
                 .text_color(crate::ui::paint::FOREGROUND)
         })
         .child(icon(glyph, 16.0))
@@ -1050,7 +1051,7 @@ pub fn foot_dock_button(
     foot_icon_button(glyph, name)
         .selected(open)
         .style_when(open, |s| {
-            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+            s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
                 .text_color(crate::ui::paint::FOREGROUND)
         })
         .child(dock_badge_overlay(badge))
@@ -1065,7 +1066,7 @@ pub fn corner_icon_button_of(
     name: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
-    let side = if tokens::fingers() { 24.0 } else { 20.0 };
+    let side = if room::fingers() { 24.0 } else { 20.0 };
     nsh_base::button()
         .size(px(side))
         .flex_shrink_0()
@@ -1085,7 +1086,7 @@ pub fn corner_icon_button_of(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(hint_on(name, Placement::Top))
-        .child(icon_of(glyph, if tokens::fingers() { 14.0 } else { 12.0 }))
+        .child(icon_of(glyph, if room::fingers() { 14.0 } else { 12.0 }))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1107,35 +1108,28 @@ pub struct Updating {
 }
 
 /// Where the agents' updates stand at the foot of the list: a button that looks for them, one
-/// named Update that installs those waiting, or, while they come, what is updating and a bar that
+/// named Update agents that installs those waiting, or, while they come, what is updating and a bar that
 /// fills as it does.
 pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn() + Copy + 'static) -> View {
     let stands = computed(stands);
     let updating =
         move || stands.with(|stands| if let Updates::Busy(updating) = stands { Some(updating.clone()) } else { None });
-    let look =
-        when(
-            move || stands.with(|stands| *stands == Updates::Unheard),
-            move || {
-                small_button(|| tr("app.ui_button.check_for_updates"), Placement::Top)
-                    .hover(|s| {
-                        s.bg(|| {
-                            if is_desktop() && tokens::panes() {
-                                tokens::ink(Ink::SidebarAccent)
-                            } else {
-                                theme().muted
-                            }
-                        })
+    let look = when(
+        move || stands.with(|stands| *stands == Updates::Unheard),
+        move || {
+            small_button(|| tr("app.ui_button.check_for_agent_updates"), Placement::Top)
+                .hover(|s| {
+                    s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
                         .text_color(crate::ui::paint::FOREGROUND)
-                    })
-                    .on_press(on_press)
-                    .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
-                        on_press();
-                        true
-                    })
-                    .child(icon(Icon::UpdateCheck, 16.0))
-            },
-        );
+                })
+                .on_press(on_press)
+                .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
+                    on_press();
+                    true
+                })
+                .child(icon(Icon::UpdateCheck, 16.0))
+        },
+    );
     let install = when(
         move || stands.with(|stands| *stands == Updates::Waiting),
         move || {
@@ -1144,7 +1138,9 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .h(px(tokens::small()))
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .h(px(room::small()))
                 .px_2()
                 .rounded(crate::ui::paint::CORNER_SM)
                 .text_color(crate::ui::paint::FOREGROUND)
@@ -1153,14 +1149,20 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
                 .focus_visible(focus_ring)
-                .accessibility_label(|| Some(tr("app.ui_button.install_updates")))
+                .accessibility_label(|| Some(tr("app.ui_button.update_agents")))
                 .on_press(on_press)
                 .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
                     on_press();
                     true
                 })
                 .child(icon(Icon::Update, 14.0))
-                .child(label(Tr("common.update"), Type::Meta).font_weight(STRONG))
+                .child(
+                    label(Tr("app.ui_button.update_agents"), Type::Meta)
+                        .number_of_lines(1)
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .font_weight(STRONG),
+                )
         },
     );
     let busy = when(move || updating().is_some(), move || update_progress(move || updating().unwrap_or_default()));
@@ -1258,7 +1260,7 @@ pub fn message_act(
     about: Option<&'static str>,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
-    let side = if tokens::fingers() { tokens::small() } else { MESSAGE_ACT };
+    let side = if room::fingers() { room::small() } else { MESSAGE_ACT };
     nsh_base::button()
         .size(px(side))
         .hit_slop(square_hit_slop(side))
@@ -1304,15 +1306,15 @@ fn small_button_sized_inner(side: f32, name: Stored<Rc<dyn Fn() -> SharedString>
 }
 
 fn small_button(name: impl Fn() -> SharedString + Copy + 'static, hint: Placement) -> ButtonElement {
-    small_button_sized(tokens::small(), name, hint)
+    small_button_sized(room::small(), name, hint)
 }
 
 fn commit_side() -> f32 {
-    if tokens::fingers() { tokens::control() } else { LINE_BUTTON }
+    if room::fingers() { room::control() } else { LINE_BUTTON }
 }
 
 fn commit_glyph() -> f32 {
-    if tokens::fingers() { 22.0 } else { 16.0 }
+    if room::fingers() { 22.0 } else { 16.0 }
 }
 
 /// Total outer height of the floating bottom tools [`capsule`] and [`capsule_button`]:
@@ -1320,7 +1322,7 @@ fn commit_glyph() -> f32 {
 /// glass (`48dp` control + `8dp` padding), and `58dp` on older Android (`48dp` control + `8dp`
 /// padding + `2dp` frosted border).
 pub fn capsule_height() -> f32 {
-    let base = tokens::control() + 8.0;
+    let base = room::control() + 8.0;
     if uses_native_glass() { base } else { base + 2.0 }
 }
 
@@ -1343,7 +1345,7 @@ fn capsule_action_hit_slop() -> EdgeInsets {
     if is_desktop() {
         return EdgeInsets::all(px(0.0));
     }
-    let reach = ((tokens::touch_target() - capsule_action_size()) / 2.0).max(0.0);
+    let reach = ((room::touch_target() - capsule_action_size()) / 2.0).max(0.0);
     EdgeInsets::all(px(reach))
 }
 
@@ -1366,14 +1368,14 @@ pub fn commit_icon_button<S: Into<SharedString>>(
 }
 
 /// Circular primary action button inset concentrically inside a single-line `rounded_full()`
-/// input of height [`tokens::control`] (`3pt` top/bottom/right clearance on every viewport, while
+/// input of height [`room::control`] (`3pt` top/bottom/right clearance on every viewport, while
 /// keeping full platform touch targets via `hit_slop`).
 pub fn inline_commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
     name: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
-    let side = tokens::control() - 6.0;
-    let glyph_size = if tokens::fingers() { 18.0 } else { 16.0 };
+    let side = room::control() - 6.0;
+    let glyph_size = if room::fingers() { 18.0 } else { 16.0 };
     let scale = motion::press_scale(true);
     nsh_base::button()
         .size(px(side))

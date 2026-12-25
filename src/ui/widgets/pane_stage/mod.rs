@@ -16,8 +16,9 @@ use crate::{
         button::{NavFocusable, action_tooltip, sized_icon_button, small_icon_button},
         icons::{Icon, icon, icon_of},
         motion::INSTANT,
+        room::touch_target,
         text::{STRONG, Type, label},
-        tokens::{Ink, ink, touch_target},
+        tokens::{Ink, ink},
         widgets::terminal::pager_page_stride,
     },
 };

@@ -7,9 +7,12 @@ nsh_json() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ROOT/nsh.json" "$1"
 }
 
-APP_NAME="$(nsh_json name)"
-APP_ID="$(nsh_json id)"
-VERSION="$(nsh_json version)"
+# shellcheck disable=SC2034 # read by the scripts that source this
+{
+  APP_NAME="$(nsh_json name)"
+  APP_ID="$(nsh_json id)"
+  VERSION="$(nsh_json version)"
+}
 
 die() {
   echo "Error: $*" >&2
@@ -235,6 +238,14 @@ if os.path.isfile(root_lock):
     if not os.path.isfile(stage_lock) or os.path.getmtime(root_lock) > os.path.getmtime(stage_lock):
         shutil.copy2(root_lock, stage_lock)
 PY
+}
+
+# A release keeps the line tables of its programs beside them, not in them, so a backtrace in a
+# person's app.log can be read (`scripts/read-backtrace.sh`).
+keep_symbols() {
+  export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+  export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
+  export CARGO_PROFILE_RELEASE_STRIP=none
 }
 
 nsh_package() {

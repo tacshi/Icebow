@@ -11,15 +11,20 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+use super::hub::RexChunkStream;
+use super::hub::{BoxFuture, OpenedStream, RexStreamBackend};
+use super::stream::{BoxedRexStream, RexTerminalStream};
 use super::{
     DEFAULT_REX_READ_LINES, HostEntry, MAX_ICEBOW_TO_REX_WAIT_SECONDS, MAX_REX_READ_LINES, MAX_REX_SESSION_LABEL_CHARS,
-    REX_CLIENT_LABEL, REX_RPC_TIMEOUT, REX_SUBMIT_PAUSE, RexBridge, RexLiveStream,
+    REX_CLIENT_LABEL, REX_RPC_TIMEOUT, REX_SUBMIT_PAUSE, RexBridge,
     client::RexClient,
     config::{encode_terminal_input, tail_lines},
     query::{fetch_rex_sessions, fetch_terminal_meta, resolve_rex_block},
     stream::{REX_TERMINAL_SUBPROTOCOL, decode_ticket},
     transport::{RexDataTarget, dial_data_hello, dial_data_resume},
 };
+use crate::host::RexBlockKey;
+use std::sync::Weak;
 
 impl RexBridge {
     /// Lists configured and discovered Rex hosts and, for every connected host, its live sessions
@@ -1147,4 +1152,106 @@ async fn write_terminal_message(
         bytes_written += enter_resp["bytes_written"].as_u64().unwrap_or(1);
     }
     Ok((bytes_written, send_enter))
+}
+
+/// Active live `rex.data.terminal.v1` stream for a watched Rex terminal block.
+pub(crate) struct RexLiveStream {
+    pub host_id: String,
+    pub session_id: String,
+    pub block_id: String,
+    pub target: RexDataTarget,
+    stream: RexTerminalStream<BoxedRexStream>,
+}
+
+impl RexLiveStream {
+    pub(crate) fn channel_nonce(&self) -> u64 {
+        self.stream.channel_nonce()
+    }
+}
+
+impl RexChunkStream for RexLiveStream {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
+        Box::pin(self.stream.next_chunk())
+    }
+
+    fn bytes_received(&self) -> u64 {
+        self.stream.bytes_received()
+    }
+
+    fn reconnect_token(&self) -> [u8; 16] {
+        self.stream.reconnect_token()
+    }
+}
+
+/// The hub opens terminals through the bridge, and holds it weakly: the bridge keeps the hub.
+impl RexStreamBackend for Weak<RexBridge> {
+    fn open_stream(&self, key: RexBlockKey) -> BoxFuture<'static, Result<OpenedStream>> {
+        let bridge = self.clone();
+        Box::pin(async move {
+            let Some(bridge) = bridge.upgrade() else {
+                bail!("Rex bridge shut down");
+            };
+            let blk = (!key.2.is_empty()).then_some(key.2.as_str());
+            let live = bridge.open_terminal_stream(&key.0, &key.1, blk).await?;
+            Ok(OpenedStream {
+                host_id: live.host_id.clone(),
+                session_id: live.session_id.clone(),
+                block_id: live.block_id.clone(),
+                target: live.target.clone(),
+                nonce: live.channel_nonce(),
+                stream: Box::new(live),
+            })
+        })
+    }
+
+    fn resume_stream(
+        &self,
+        key: RexBlockKey,
+        target: RexDataTarget,
+        reconnect_token: [u8; 16],
+        bytes_received: u64,
+    ) -> BoxFuture<'static, Result<OpenedStream>> {
+        let bridge = self.clone();
+        Box::pin(async move {
+            let Some(bridge) = bridge.upgrade() else {
+                bail!("Rex bridge shut down");
+            };
+            let live =
+                bridge.resume_terminal_stream(key.0, key.1, key.2, target, reconnect_token, bytes_received).await?;
+            Ok(OpenedStream {
+                host_id: live.host_id.clone(),
+                session_id: live.session_id.clone(),
+                block_id: live.block_id.clone(),
+                target: live.target.clone(),
+                nonce: live.channel_nonce(),
+                stream: Box::new(live),
+            })
+        })
+    }
+
+    fn read_vt_fallback(&self, key: RexBlockKey) -> BoxFuture<'static, Result<(RexBlockKey, Vec<u8>)>> {
+        let bridge = self.clone();
+        Box::pin(async move {
+            let Some(bridge) = bridge.upgrade() else {
+                bail!("Rex bridge shut down");
+            };
+            let blk = (!key.2.is_empty()).then_some(key.2.as_str());
+            let (h_id, s_id, b_id, vt) = bridge.read_vt_fallback(&key.0, &key.1, blk).await?;
+            Ok(((h_id, s_id, b_id), vt))
+        })
+    }
+
+    fn resize(&self, key: &RexBlockKey, cols: u16, rows: u16) -> Result<()> {
+        let Some(bridge) = self.upgrade() else {
+            return Ok(());
+        };
+        bridge.resize(&key.0, &key.1, &key.2, cols, rows)
+    }
+
+    fn is_host_paused(&self, host: &str) -> bool {
+        let Some(bridge) = self.upgrade() else {
+            return true;
+        };
+        bridge.is_host_paused(host)
+    }
 }

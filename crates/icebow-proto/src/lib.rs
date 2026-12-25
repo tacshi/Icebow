@@ -5,9 +5,9 @@ mod files;
 mod git;
 mod id;
 mod plugin;
+mod rex;
 mod session;
 mod settings;
-mod sidecar;
 mod stage;
 mod sync;
 mod terminal;
@@ -63,8 +63,20 @@ pub use plugin::{
     PluginUpdatePreview, PluginUpdateStatus, StartedConnectorAuth, decode_plugin_tool_name, encode_plugin_tool_name,
     valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
+pub use rex::{
+    DEFAULT_REX_PORT, RexAddMode, RexBlockInfo, RexFloatingLayerInfo, RexHostConfig, RexHostDetail, RexHostState,
+    RexHostStatus, RexLayoutNode, RexListSnapshot, RexPairInfo, RexPaneSnapshot, RexSendOutcome, RexSessionInfo,
+    RexSplitDirection, RexSplitSide, RexStartOutcome, RexWindowInfo, canonical_rex_sync_key, clean_rex_pwd,
+    extract_https_urls, is_rex_agent_pane, is_rex_safe_reply_back_pane, parse_rex_pair_url, rex_endpoint_is_local,
+    rex_endpoint_matches_machine, rex_host_requires_tailscale, rex_label_is_default_for_local_machine,
+    suggest_rex_host_icon,
+};
 pub use session::error as session_error;
 pub use session::notice;
+pub use session::sidecar::{
+    ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
+    valid_sidecar_handle,
+};
 pub use session::team::{
     BoardPost, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, SessionTeam, TeamMember, TeamMemberState, TeamSnapshot,
     parse_board_mentions,
@@ -78,20 +90,11 @@ pub use session::{
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
-    DEFAULT_REX_PORT, DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus,
-    Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE, MAX_TEAM_MAX_WAKES,
-    MIN_TEAM_MAX_LIVE, MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, OptionChoice, OptionKind, PinnedRelease, ProxyMode,
-    ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo,
-    RexFloatingLayerInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot,
-    RexPairInfo, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome,
-    RexWindowInfo, SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus, active_option_name,
-    canonical_rex_sync_key, clean_rex_pwd, extract_https_urls, is_rex_agent_pane, is_rex_safe_reply_back_pane,
-    match_option_choice, parse_rex_pair_url, rex_endpoint_is_local, rex_endpoint_matches_machine,
-    rex_host_requires_tailscale, rex_label_is_default_for_local_machine, suggest_rex_host_icon,
-};
-pub use sidecar::{
-    ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
-    valid_sidecar_handle,
+    DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched,
+    HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE, MAX_TEAM_MAX_WAKES, MIN_TEAM_MAX_LIVE,
+    MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, OptionChoice, OptionKind, PinnedRelease, ProxyMode, ProxySettings,
+    QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn, TailscaleLoginRequest, TailscalePeer,
+    TailscaleStatus, active_option_name, match_option_choice,
 };
 pub use stage::{
     canvas::{

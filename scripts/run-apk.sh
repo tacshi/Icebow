@@ -12,6 +12,7 @@ over USB or wireless debugging, and opens it.
   scripts/run-apk.sh --all              every device ready now
   scripts/run-apk.sh --release          optimized build with `nsh package` instead of Cargo debug
   scripts/run-apk.sh --apk [path]       package a signed .apk for OTA install (skips device install unless --device/--all is given)
+  scripts/run-apk.sh --aab [path]       package a signed Android App Bundle, for Google Play (arm64-v8a and armeabi-v7a)
   scripts/run-apk.sh --abi <abis>       comma-separated ABIs (arm64-v8a, armeabi-v7a, x86_64, or all; default: arm64-v8a with --apk)
   scripts/run-apk.sh --no-launch        install without opening
   scripts/run-apk.sh --list             only list the devices
@@ -19,6 +20,9 @@ over USB or wireless debugging, and opens it.
 By default this builds unoptimized libnsh.so with Cargo (fast incremental dev rebuilds, reusing a
 cached APK shell of manifest, resources, fonts, and dex without running `nsh package`). Pass
 --release for an optimized build via `nsh package`.
+
+Signing: ICEBOW_ANDROID_KEYSTORE, ICEBOW_ANDROID_KEY_ALIAS and ICEBOW_ANDROID_KEYSTORE_PASS name a release
+key; unset, the debug key is used, which --aab refuses.
 
 Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or Enter for those
 ready. A device that has not allowed this computer to debug it is listed as [unauthorized]:
@@ -36,6 +40,7 @@ LIST=false
 RELEASE=false
 APK_MODE=false
 APK_OUT=""
+AAB=false
 REQUESTED_ABIS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -50,6 +55,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     --apk)
       APK_MODE=true
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        APK_OUT="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --aab)
+      AAB=true RELEASE=true APK_MODE=true
       if [[ $# -ge 2 && "$2" != -* ]]; then
         APK_OUT="$2"
         shift 2
@@ -334,7 +348,7 @@ zipalign_and_sign() {
   local tmp
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
-  if ("$zipalign" 2>&1 || true) | grep -q -- '-P '; then
+  if grep -q -- '-P ' <<<"$("$zipalign" 2>&1 || true)"; then
     quiet "$zipalign" -P 16 -f 4 "$in_apk" "$tmp/aligned.apk"
   else
     echo "Warning: zipalign lacks -P 16; falling back to 4 KB alignment (Android 15+ 16 KB devices need build-tools 35+)." >&2
@@ -651,6 +665,28 @@ build_debug_android_abi() {
 
 # Embed libicebow_tsnet.so into the APK for every ABI present in lib/<abi>/ when not already bundled,
 # keeping .so files uncompressed and 16 KB aligned, then re-signing atomically with the debug key.
+# Puts the Tailscale helper in the bundle NSH made and signs it with the upload key. A bundle is
+# signed as a .jar is, and Google Play signs what each device installs.
+finish_aab() {
+  local aab="$1" pair tmp jarsigner
+  jarsigner="$(dirname "$(find_keytool)")/jarsigner"
+  [[ -x "$jarsigner" ]] || die "jarsigner is needed, from the JDK (JAVA_HOME)"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7-linux-androideabi x86_64:x86_64-linux-android; do
+    local abi="${pair%%:*}" so="$OUT/tsnet/mobile/${pair#*:}/libicebow_tsnet.so"
+    [[ -f "$so" ]] && unzip -l "$aab" "base/lib/$abi/*" >/dev/null 2>&1 || continue
+    mkdir -p "$tmp/base/lib/$abi"
+    cp "$so" "$tmp/base/lib/$abi/"
+  done
+  cp "$aab" "$tmp/work.aab"
+  zip -q -d "$tmp/work.aab" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' META-INF/MANIFEST.MF >/dev/null 2>&1 || true
+  if [[ -d "$tmp/base" ]]; then (cd "$tmp" && zip -q -r work.aab base); fi
+  ICEBOW_STOREPASS="$ICEBOW_ANDROID_KEYSTORE_PASS" quiet "$jarsigner" -keystore "$ICEBOW_ANDROID_KEYSTORE" \
+    -storepass:env ICEBOW_STOREPASS -sigalg SHA256withRSA -digestalg SHA-256 "$tmp/work.aab" "$ICEBOW_ANDROID_KEY_ALIAS"
+  mv "$tmp/work.aab" "$aab"
+}
+
 embed_tsnet_so_in_apk() {
   local apk="$1"
   local abi target src added=0
@@ -686,6 +722,11 @@ embed_tsnet_so_in_apk() {
   zipalign_and_sign "$tmp/work.apk" "$apk" "$bt"
 }
 
+if [[ "$AAB" == true ]]; then
+  [[ "$INSTALL_DEVICES" == false ]] || die "an App Bundle is for Google Play, not for a device: use --apk"
+  [[ -n "${ICEBOW_ANDROID_KEYSTORE:-}" && -n "${ICEBOW_ANDROID_KEY_ALIAS:-}" && -n "${ICEBOW_ANDROID_KEYSTORE_PASS:-}" ]] ||
+    die "Google Play takes a bundle signed with your upload key: set ICEBOW_ANDROID_KEYSTORE, ICEBOW_ANDROID_KEY_ALIAS and ICEBOW_ANDROID_KEYSTORE_PASS"
+fi
 find_sdk
 if [[ "$LIST" == true ]]; then
   discover
@@ -703,6 +744,8 @@ if [[ -n "$REQUESTED_ABIS" ]]; then
   ABIS="$(normalize_abis "$REQUESTED_ABIS")"
 elif [[ "$INSTALL_DEVICES" == true ]]; then
   ABIS="$(device_abis)"
+elif [[ "$AAB" == true ]]; then
+  ABIS="arm64-v8a,armeabi-v7a"
 else
   ABIS="arm64-v8a"
 fi
@@ -729,7 +772,13 @@ else
 fi
 ((${#TSNET_TARGETS[@]} == 0)) || build_tsnet_mobile "${TSNET_TARGETS[@]}"
 
-if [[ "$RELEASE" == true ]]; then
+if [[ "$AAB" == true ]]; then
+  echo "Building $APP_NAME $VERSION for Google Play ($ABIS)"
+  nsh_package android "$PACKAGE" --format aab --abi "$ABIS"
+  APK="$(find "$PACKAGE" -name '*.aab' -type f | head -n 1)"
+  [[ -n "$APK" ]] || die "nsh made no .aab in $PACKAGE (log: $LOG)"
+  finish_aab "$APK"
+elif [[ "$RELEASE" == true ]]; then
   echo "Building $APP_NAME $VERSION for Android${ABIS:+ ($ABIS)} (release)"
   nsh_package android "$PACKAGE" ${ABIS:+--abi "$ABIS"}
   APK="$(find "$PACKAGE" -name '*.apk' -type f | head -n 1)"
@@ -787,7 +836,7 @@ if [[ "$APK_MODE" == true ]]; then
     cp "$APK" "$APK_OUT"
     APK="$APK_OUT"
   fi
-  echo "APK: $APK"
+  echo "Built $APK"
 fi
 
 if [[ "$INSTALL_DEVICES" == true ]]; then

@@ -199,6 +199,23 @@ impl ChildHandle {
         Self(ChildHandleInner::Windows(child))
     }
 
+    /// How a program that closed its output went, to be said after what it failed to do: nothing
+    /// when it is still there a moment later.
+    pub(in crate::host::plugins) async fn exit_note(&mut self) -> String {
+        for _ in 0..10 {
+            let left = match &mut self.0 {
+                ChildHandleInner::Tokio(child) => child.try_wait().ok().flatten(),
+                #[cfg(windows)]
+                ChildHandleInner::Windows(child) => child.exit_status(),
+            };
+            if let Some(status) = left {
+                return format!(" ({status})");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        String::new()
+    }
+
     pub(in crate::host::plugins) async fn kill_and_wait(&mut self) {
         match &mut self.0 {
             ChildHandleInner::Tokio(child) => {
@@ -1239,6 +1256,13 @@ mod tests {
         std::fs::write(icebow_home.join("icebowd.local"), r#"{"port":9999,"secret":"topsecret"}"#).unwrap();
         std::fs::write(icebow_home.join("state.sqlite"), "sqlite-secret").unwrap();
         std::fs::write(sibling_data_dir.join("storage.json"), r#"{"token":"sibling-secret"}"#).unwrap();
+        // Whom it lets in stands on the file itself here, not on its folder, as with a file moved in.
+        let own_list = std::process::Command::new("icacls")
+            .arg(sibling_data_dir.join("storage.json"))
+            .arg("/inheritance:d")
+            .output()
+            .unwrap();
+        assert!(own_list.status.success(), "{own_list:?}");
         std::fs::write(secrets_dir.join("linear.vault.json"), r#"{"LINEAR_API_KEY":"dpapi:deadbeef"}"#).unwrap();
         std::fs::write(forges_dir.join("connections.json"), r#"[{"kind":"gitlab","host":"git.corp"}]"#).unwrap();
         std::fs::write(connectors_dir.join("state.json"), r#"{"apps":{},"accounts":{}}"#).unwrap();

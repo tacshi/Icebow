@@ -91,6 +91,10 @@ fn enqueue_client_controller_op(op: ClientControllerOp) {
     }
 }
 
+use super::pending::{
+    has_settled_pending_sends, promote_pending_attachments, reconcile_pending_roles_with_steps,
+    reconcile_pending_sends, reconcile_pending_sidecar_messages_with_steps, resolve_started,
+};
 use super::*;
 
 pub(super) fn should_clear_saying_on_steps(prev_len: usize, steps: &[Step]) -> bool {

@@ -3,6 +3,7 @@ name = "icebowd"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "Apache-2.0"
 description = "Icebow's daemon: it owns agents, terminals, results and state on a host."
 
 [dependencies]

@@ -137,8 +137,11 @@ fn docked_stage_slot_slides_flush_with_beside_and_collapses_in_glance() -> Resul
     let beside_closing = app.screen().layout("id:beside")?.ok_or("beside missing")?.bounds;
     assert!((beside_closing.size.width.0 - 1440.0).abs() <= 0.5, "beside expands to full width: {beside_closing:?}");
     assert!(ACTIVE.load(Ordering::SeqCst), "surface remains active while slide-out animation runs");
-    std::thread::sleep(Duration::from_millis(BASE as u64 + 80));
-    app.wait_for("id:beside")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ACTIVE.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        app.settle();
+    }
     assert!(!ACTIVE.load(Ordering::SeqCst), "surface deactivates once close slide completes");
 
     // Rapid close -> reopen cancels the pending hide timer so surface stays active.

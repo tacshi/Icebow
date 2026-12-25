@@ -2,6 +2,7 @@
 //! bar for the composer Line.
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::{CompactMode, ContextUsage};
@@ -226,14 +227,14 @@ fn trigger_chip(
         tr_args("app.line_context.context_window_model", &[("model", &token_summary(&snap))])
     };
     let tone = move || tone_ink(pct());
-    let show_text = move || !tokens::compact();
+    let show_text = move || !room::compact();
     nsh_base::button()
         .test_id("context-meter")
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .gap_1p5()
-        .h(px(tokens::small()))
+        .h(px(room::small()))
         .px_2()
         .rounded(crate::ui::paint::CORNER_SM)
         .transition_all()
@@ -323,9 +324,9 @@ fn popover_body(
         .caret_color(|| color(theme().ring))
         .label(Tr("app.line_context.focus_instructions_for_compaction"))
         .w_full()
-        .h(px(tokens::small() + 4.0))
+        .h(px(room::small() + 4.0))
         .px_2p5()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 13.0 }))
+        .text_size(px(if room::fingers() { 16.0 } else { 13.0 }))
         .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
         .border_color(crate::ui::paint::BORDER)
@@ -435,7 +436,7 @@ where
                 .placement(Placement::Top)
                 .align(Align::End)
                 .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
+                .margin(px(room::MARGIN))
                 .trigger(trigger)
                 .child(dynamic(move || {
                     focus_scope(

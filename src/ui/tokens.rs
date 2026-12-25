@@ -1,9 +1,5 @@
 use nsh_base::{Theme, theme};
-use nsh_core::{
-    color::rgb,
-    platform::{Idiom, Os},
-    prelude::*,
-};
+use nsh_core::{color::rgb, platform::Os, prelude::*};
 
 /// On an iPhone or an iPad Icebow takes iOS's own colours: its whites, blacks
 /// and greys, controls in the colour of the text, orange only for what
@@ -221,82 +217,6 @@ pub fn corner(which: Corner) -> Length {
         Corner::Largest => px(theme().number("radius-xl").unwrap_or(20.0)).into(),
         Corner::Pill => px(theme().number("radius-2xl").unwrap_or(24.0)).into(),
     }
-}
-
-pub const COLUMN: f32 = 660.0;
-
-fn across() -> f32 {
-    let edges = safe_area();
-    window().width.0 - edges.left.0 - edges.right.0
-}
-
-pub fn compact() -> bool {
-    across() < 520.0
-}
-
-pub fn fingers() -> bool {
-    !is_desktop() || compact()
-}
-
-/// Minimum window height on touch devices before splitting into side-by-side panes:
-/// landscape phones (390–440pt tall) stay single-column even when wide or before horizontal
-/// safe areas settle during rotation.
-const PANES_MIN_TOUCH_HEIGHT: f32 = 500.0;
-
-pub fn panes() -> bool {
-    across() >= 820.0 && (is_desktop() || idiom() == Idiom::Pad || window().height.0 >= PANES_MIN_TOUCH_HEIGHT)
-}
-
-pub const WIDE_STAGE_BREAKPOINT: f32 = 1180.0;
-
-pub fn wide_stage() -> bool {
-    across() >= WIDE_STAGE_BREAKPOINT
-}
-
-pub fn across_width() -> f32 {
-    across()
-}
-
-pub fn touch_target() -> f32 {
-    if os() == Os::Android { 48.0 } else { 44.0 }
-}
-
-pub fn control() -> f32 {
-    if !is_desktop() {
-        return touch_target();
-    }
-    if fingers() { 40.0 } else { 34.0 }
-}
-
-pub fn small() -> f32 {
-    if !is_desktop() {
-        return touch_target();
-    }
-    if fingers() { 34.0 } else { 28.0 }
-}
-
-/// Visual height of sidebar section headers (`group`, `server_group`) and their inline trailing
-/// icon buttons so headers with or without actions share identical vertical rhythm.
-pub fn section_header_height() -> f32 {
-    if fingers() { 26.0 } else { 24.0 }
-}
-
-pub fn prose() -> f32 {
-    if fingers() { 16.0 } else { 15.0 }
-}
-
-pub fn prose_line() -> f32 {
-    (prose() * 1.53).round()
-}
-
-pub const MARGIN: f32 = 8.0;
-
-pub fn floating(width: f32) -> f32 {
-    width.min(across() - 2.0 * MARGIN)
-}
-
-pub fn inset() -> f32 {
-    16.0
 }
 
 /// Concrete reactive color and radius getters (`fn() -> ...`) so `.bg(...)`, `.border_color(...)`,

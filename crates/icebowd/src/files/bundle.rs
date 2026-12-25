@@ -455,6 +455,7 @@ mod tests {
         out(git(dir).args(["config", "user.name", "Test"])).unwrap();
         out(git(dir).args(["config", "user.email", "test@example.com"])).unwrap();
         std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(dir.join(".gitattributes"), crate::files::EXACT_BYTES).unwrap();
         std::fs::write(dir.join("hello.txt"), "v1\n").unwrap();
         out(git(dir).args(["add", "."])).unwrap();
         out(git(dir).args(["commit", "-m", "initial"])).unwrap();

@@ -10,7 +10,7 @@ use super::super::{
     panels::rex,
     settings::{self, Open},
 };
-use super::dock;
+use super::{dock, update_strip::update_strip};
 use crate::{
     desk::Desk,
     host::Host,
@@ -594,6 +594,7 @@ pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoEl
         .flex_1()
         .gap_2()
         .child(offline_peers_banner(desk, open))
+        .child(update_strip(desk, move || open.set(Some(settings::ABOUT))))
         .child(active_tunnels(desk))
         .child(agents_quota(desk, true))
         .child(bar)

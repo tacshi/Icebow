@@ -556,9 +556,6 @@ fn on_a_computer_the_bar_goes_back_and_forward_through_what_was_open() -> Result
 }
 
 fn mouse(app: &mut Headless, button: nsh_core::MouseButton) -> Result<(), String> {
-    if button == nsh_core::MouseButton::Back {
-        let _ = app.back();
-    }
     let screen = app.screen().id("id:screen")?;
     let up = nsh_core::MouseEvent::released(Default::default(), Default::default(), Default::default(), button);
     let up = nsh_core::EventPayload::Mouse(up);
@@ -816,7 +813,8 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
     narrow.wait_for("text:/^Done$/")?;
     narrow.press("The first thing")?;
     narrow.wait_for(FOLDED)?;
-    narrow.press("id:terminal-button")?;
+    // A bar this narrow leaves Terminal to the keyboard.
+    narrow.press_key("mod+j")?;
     narrow.wait_for("id:terminal")?;
     assert!(narrow.screen().enabled("id:go-back")?, "Back button is enabled while Stage sheet is open");
     narrow.press("id:go-back")?;

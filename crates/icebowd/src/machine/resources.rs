@@ -29,6 +29,9 @@ const CPU_DELTA_MAX: Duration = Duration::from_secs(600);
 /// How long to measure CPU for when the last baseline is missing or older than [`CPU_DELTA_MAX`]:
 /// an average over the idle stretch since then would hide the load of right now.
 const CPU_REBASE: Duration = Duration::from_millis(250);
+/// How often to look again for ticks that moved since the new baseline: a Mac asked for them many
+/// times within a second answers with what it said last.
+const CPU_REBASE_LOOKS: u32 = 5;
 
 #[derive(Debug, Clone, Copy)]
 struct CpuTicks {
@@ -85,11 +88,10 @@ impl ResourceSampler {
         };
 
         // Sample outside the lock so slow probes (`nvidia-smi` / `pmset`) never stall readers.
-        let prev_cpu = match prev_cpu {
-            Some(prev) if now.saturating_duration_since(prev.taken) <= CPU_DELTA_MAX => Some(prev),
-            _ => read_cpu_ticks().inspect(|_| std::thread::sleep(CPU_REBASE)),
+        let (prev_cpu, fresh_cpu) = match prev_cpu {
+            Some(prev) if now.saturating_duration_since(prev.taken) <= CPU_DELTA_MAX => (Some(prev), read_cpu_ticks()),
+            _ => rebase_cpu(),
         };
-        let fresh_cpu = read_cpu_ticks();
         let cpu_used_pct = match (prev_cpu, fresh_cpu) {
             (Some(prev), Some(curr)) => cpu_delta_pct(prev, curr),
             _ => None,
@@ -157,6 +159,20 @@ impl ResourceSampler {
 
 fn now_unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A new CPU baseline, and the ticks a moment later.
+fn rebase_cpu() -> (Option<CpuTicks>, Option<CpuTicks>) {
+    let Some(base) = read_cpu_ticks() else { return (None, None) };
+    let mut fresh = None;
+    for _ in 0..CPU_REBASE_LOOKS {
+        std::thread::sleep(CPU_REBASE);
+        fresh = read_cpu_ticks();
+        if fresh.is_none_or(|fresh| fresh.total != base.total) {
+            break;
+        }
+    }
+    (Some(base), fresh)
 }
 
 fn cpu_delta_pct(prev: CpuTicks, curr: CpuTicks) -> Option<u8> {

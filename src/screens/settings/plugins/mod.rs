@@ -9,7 +9,6 @@ use nsh_core::prelude::*;
 use super::{
     CONNECTORS,
     connectors::merged_accounts,
-    sync::{self, primary_connected_host},
     workspace::{Open, offline_sync_note},
 };
 use crate::{
@@ -38,7 +37,7 @@ use fleet::{
 };
 
 pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
-    sync::look_all_settings(desk);
+    desk.look_all_settings();
     let any_supported = move || {
         desk.hosts().iter().any(|h| h.connected() && h.settings().is_some_and(|s| s.supports_plugins))
             || desk.shared_config().plugins.values().any(|p| !p.deleted)
@@ -434,7 +433,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         };
         let do_install = move || {
             let pid = id_stored.get();
-            let Some(host) = untracked(|| primary_connected_host(desk)) else { return };
+            let Some(host) = untracked(|| desk.primary_connected_host()) else { return };
             if host.ask(Call::InstallBuiltInPlugin { plugin: pid.clone() }) {
                 installing.set(Some(pid));
             } else {

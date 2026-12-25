@@ -1,5 +1,6 @@
 //! Text and masked credential input fields with local draft buffers and Save/Cancel/Clear flows.
 
+use crate::ui::room;
 use nsh_base::{Input, input, theme};
 use nsh_core::{AutoFill, element::IntoChild, prelude::*};
 
@@ -82,7 +83,7 @@ fn styled_input(placeholder: impl IntoReactive<String>, field_label: SharedStrin
         // Settings hold names and keys; Windows would rewrite them.
         field.auto_correct(false)
     } else {
-        let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
+        let reach = ((room::touch_target() - height) / 2.0).max(0.0);
         field.hit_slop(EdgeInsets { top: px(reach), right: px(0.0), bottom: px(reach), left: px(0.0) })
     }
 }
@@ -581,7 +582,7 @@ pub fn kept_words_with<E>(
         .max_h(px(WORDS.1))
         .px_3()
         .py_2()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }))
         .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(crate::ui::paint::BORDER)

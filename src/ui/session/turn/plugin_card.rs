@@ -1,5 +1,6 @@
 //! Schema-validated native NSH card for `Item::PluginCard` in the session timeline.
 
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::PluginCardAction;
@@ -13,7 +14,6 @@ use crate::{
         button::{NavFocusable, Size as ButtonSize, Variant, action_button, bindable},
         icons::{Icon, ProviderLogo, icon, provider_badge},
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -81,8 +81,8 @@ pub(super) fn plugin_card(
 
     let prose_body = when(has_body, move || {
         text_view()
-            .text_size(px(tokens::prose() - 1.0))
-            .line_height(px(tokens::prose_line() - 2.0))
+            .text_size(px(room::prose() - 1.0))
+            .line_height(px(room::prose_line() - 2.0))
             .text_color(crate::ui::paint::FOREGROUND)
             .markdown(move || Some(body()))
     });

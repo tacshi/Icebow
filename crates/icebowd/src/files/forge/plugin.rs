@@ -1016,7 +1016,6 @@ async fn run_git_async(folder: &Path, args: &[&str]) -> Result<std::process::Out
     cmd.arg("-C").arg(folder).args(args);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }

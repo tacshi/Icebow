@@ -490,7 +490,8 @@ impl Sessions {
         }
 
         let mut teardown_blocked = std::collections::HashSet::new();
-        for wt in &left {
+        // Plugins had their say on a worktree already half removed.
+        for wt in left.iter().filter(|wt| !wt.is_leftover()) {
             if let Some(reason) = host
                 .plugins
                 .intercept_worktree_teardown(&session, &wt.origin, &wt.at, &wt.branch, head_landed.contains(&wt.at))

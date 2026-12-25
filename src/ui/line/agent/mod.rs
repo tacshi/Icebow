@@ -1,5 +1,6 @@
 use crate::i18n::said;
 use crate::i18n::{Tr, tr, tr_args, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::AgentQuota;
@@ -160,7 +161,7 @@ fn fits_inline(choices: &[Pick]) -> bool {
 }
 
 fn card_width(compact: bool, several: bool) -> f32 {
-    tokens::floating(if several && !compact { WIDTH } else { WIDTH_SOLO })
+    room::floating(if several && !compact { WIDTH } else { WIDTH_SOLO })
 }
 
 fn effort_of(option: &Choosable) -> Effort {
@@ -415,7 +416,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         expanded_footer.set(None);
         let search_ref = element_ref();
 
-        let compact = move || tokens::compact();
+        let compact = move || room::compact();
         let several = move || takers().len() > 1;
         let has_reasoning = computed(move || reasoning_of(&all()).is_some());
         let has_model = computed(move || model_of(&all()).is_some());
@@ -1116,7 +1117,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(chip.nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 200, false, move || {
                 let next = !listed.get_untracked();
                 if next {

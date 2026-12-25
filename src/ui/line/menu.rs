@@ -1,6 +1,7 @@
 //! What the Line's menus are made of on a computer: the card they float on, their headings, rows
 //! that choose, what a choice says, and the tick on the one chosen.
 
+use crate::ui::room;
 use nsh_base::ButtonElement;
 use nsh_core::prelude::*;
 
@@ -9,13 +10,12 @@ use crate::ui::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self},
 };
 
 /// The card a menu floats on, `wide` across.
 pub(super) fn card(wide: f32) -> View {
     view()
-        .w(px(tokens::floating(wide)))
+        .w(px(room::floating(wide)))
         .p_1p5()
         .rounded(crate::ui::paint::CORNER_LG)
         .border_1()

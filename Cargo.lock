@@ -2370,6 +2370,7 @@ dependencies = [
  "nsh-platform-windows",
  "nsh-system-controls",
  "nsh-testing",
+ "nsh-updater",
  "objc2",
  "objc2-app-kit",
  "objc2-av-foundation",

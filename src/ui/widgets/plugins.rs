@@ -1,6 +1,7 @@
 //! Styled `ui`-layer controls for `Settings → Plugins` (write-only secrets, scorecard pills,
 //! and local plugin folder installation).
 
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::PluginScorecard;
@@ -17,7 +18,6 @@ use crate::{
             rows::{note, row_toggle_button},
         },
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -174,9 +174,9 @@ pub(crate) fn plugin_install_bar(
         .label(Tr("settings.plugins.install_path_a11y"))
         .flex_1()
         .min_w(px(160.0))
-        .h(px(tokens::control()))
+        .h(px(room::control()))
         .px_3()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }))
         .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
         .border_color(crate::ui::paint::BORDER)

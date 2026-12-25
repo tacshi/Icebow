@@ -21,6 +21,10 @@
     "icebow1",
     "rex"
   ],
+  "updater": {
+    "github": "tacshi/Icebow",
+    "publicKey": "PAMBVRMjsCdoTdZLMM4MMXAKs+PMOrsoNXmM/ORkUMk="
+  },
   "android": {
     "permissions": [
       "android.permission.CAMERA",

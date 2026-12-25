@@ -7,6 +7,7 @@
 //!   squircle, single-line inline primary + path metadata, OSC 7501 status, and touch swipe actions.
 
 use crate::i18n::{Tr, tr, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
@@ -126,7 +127,7 @@ pub fn rex_filter_button(
     if !is_desktop() {
         let trigger = view()
             .size(px(32.0))
-            .hit_slop(mobile_hit_slop(32.0, tokens::touch_target()))
+            .hit_slop(mobile_hit_slop(32.0, room::touch_target()))
             .relative()
             .items_center()
             .justify_center()
@@ -452,7 +453,7 @@ pub fn rex_session_add_button(
         .child(icon(Icon::Plus, glyph_size));
 
     if touch {
-        btn = btn.hit_slop(mobile_hit_slop(visual, tokens::touch_target()));
+        btn = btn.hit_slop(mobile_hit_slop(visual, room::touch_target()));
     } else {
         btn = btn.child(hint_on(spoken, Placement::Bottom));
     }
@@ -544,7 +545,7 @@ pub fn rex_session_header<A>(
         .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, chevron_glyph));
 
     if touch {
-        chevron_btn = chevron_btn.hit_slop(mobile_hit_slop(chevron_visual, tokens::touch_target()));
+        chevron_btn = chevron_btn.hit_slop(mobile_hit_slop(chevron_visual, room::touch_target()));
     }
 
     let trailing = view().flex_row().flex_shrink_0().items_center().gap_2().pr_1().child(add_action).child(chevron_btn);
@@ -854,7 +855,7 @@ pub fn rex_tab_row(
     let trailing =
         view().flex_row().flex_shrink_0().items_center().gap_1p5().child(split_badge).child(status_el).child(chevron);
 
-    let wash = || if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
+    let wash = || if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
     let recedes = move || face.with(|f| f.recedes) && !selected();
 
     let build_row_btn = move |on_click: Box<dyn Fn()>| {
@@ -888,7 +889,7 @@ pub fn rex_tab_row(
     let Some(swipes) = swipes.filter(|_| touch) else {
         let row_btn = build_row_btn(Box::new(on_press));
         let ack_test_id = format!("{key}-ack");
-        let ack_side = tokens::small().min(min_h - 4.0);
+        let ack_side = room::small().min(min_h - 4.0);
         let ack_btn = when(can_ack, move || {
             small_icon_button_sized(Icon::Settle, ack_side, || tr("app.widgets_rex.acknowledge"))
                 .absolute()

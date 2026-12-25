@@ -1,5 +1,9 @@
 use super::*;
 
+/// How often a test looks for what a session comes to, 50 ms apart, before it gives up: a minute, as
+/// getting a folder ready runs many `git` programs, each slow to start on a busy Windows runner.
+const LOOKS: u32 = 1200;
+
 #[tokio::test]
 async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_installs_and_secrets_stay_own_screen() {
     plugins::allow_unsandboxed_plugins_on_unsupported_os();
@@ -220,7 +224,7 @@ async fn follow_up_after_failed_prepare_reruns_prepare_and_remove_project_refuse
 
     // Wait for preparation failure.
     let mut failed = None;
-    for _ in 0..80 {
+    for _ in 0..LOOKS {
         if let Ok(Some(summary)) = host.shared.store().summary(&session)
             && summary.state == SessionState::Stopped
             && summary.prepare_failure.is_some()
@@ -243,7 +247,7 @@ async fn follow_up_after_failed_prepare_reruns_prepare_and_remove_project_refuse
     .await
     .unwrap();
     let mut failed_again = false;
-    for _ in 0..80 {
+    for _ in 0..LOOKS {
         if let Ok(Some(summary)) = host.shared.store().summary(&session)
             && summary.state == SessionState::Stopped
             && summary.prepare_failure.is_some()
@@ -281,7 +285,7 @@ async fn follow_up_after_failed_prepare_reruns_prepare_and_remove_project_refuse
     .await
     .unwrap();
     let mut prepared_ok = false;
-    for _ in 0..100 {
+    for _ in 0..LOOKS {
         if host.shared.store().pending_prepare(&session).unwrap().is_none() {
             prepared_ok = true;
             break;

@@ -1,5 +1,6 @@
 use crate::i18n::l;
 use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
@@ -14,7 +15,6 @@ use crate::{
         motion,
         status::muted_ring,
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -127,7 +127,7 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 fn side() -> f32 {
-    if tokens::fingers() { 64.0 } else { 56.0 }
+    if room::fingers() { 64.0 } else { 56.0 }
 }
 
 fn card(thing: ReadSignal<Along>) -> View {
@@ -208,6 +208,13 @@ fn thumbnail(src: SharedString, failed: Signal<bool>) -> View {
         )
 }
 
+/// How far beyond itself the button that takes something off is pressed on a touch screen: outwards
+/// from its corner, as the middle of the picture under it opens that picture.
+fn take_off_reach() -> EdgeInsets {
+    let (out, inward) = if is_desktop() { (0.0, 0.0) } else { (10.0, 2.0) };
+    EdgeInsets { top: px(out), right: px(out), bottom: px(inward), left: px(inward) }
+}
+
 pub fn along_row(
     all: impl Fn() -> Vec<Along> + Copy + 'static,
     on_remove: impl Fn(&SharedString) + Copy + 'static,
@@ -249,6 +256,7 @@ pub fn along_row(
                 .absolute()
                 .top_1()
                 .right_1()
+                .hit_slop(take_off_reach())
                 .on_press(move || take_off(&key))
                 .nav_focus_scoped(NavZone::Session, 1, 56, false, move || {
                     take_off(&key_nav);
@@ -378,7 +386,7 @@ pub(super) fn added(ways: &[Adding], id: &str) -> Option<Adding> {
 
 fn plus(name: SharedString) -> ButtonElement {
     let plus = icon_button(Icon::Plus, l("app.line_along.attach")).accessibility_label(name);
-    if tokens::fingers() { plus } else { plus.size(px(LINE_BUTTON)) }
+    if room::fingers() { plus } else { plus.size(px(LINE_BUTTON)) }
 }
 
 pub fn add_menu(
@@ -401,7 +409,7 @@ pub fn add_menu(
             .items_center()
             .gap_2p5()
             .px_2()
-            .h(px(tokens::control()))
+            .h(px(room::control()))
             .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()
             .duration(motion::INSTANT)
@@ -429,7 +437,7 @@ pub fn add_menu(
             })),
             move || {
                 view()
-                    .w(px(tokens::floating(232.0)))
+                    .w(px(room::floating(232.0)))
                     .p_1p5()
                     .gap_0p5()
                     .rounded(crate::ui::paint::CORNER_LG)
@@ -472,7 +480,7 @@ pub fn add_menu(
                     .placement(Placement::Top)
                     .align(Align::Start)
                     .offset(px(8.0))
-                    .margin(px(tokens::MARGIN))
+                    .margin(px(room::MARGIN))
                     .trigger(plus(tr("app.line_along.attach")).selected(move || listed.get()).nav_focus_scoped(
                         crate::keybindings::NavZone::Session,
                         1,

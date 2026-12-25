@@ -1,6 +1,7 @@
 //! The blocks of a plugin's card, drawn from their data: lists, tables, and the fields the person
 //! fills in before pressing one of the card's actions.
 
+use crate::ui::room;
 use std::{mem::discriminant, rc::Rc};
 
 use icebow_proto::{PluginCardAction, PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardTone};
@@ -251,7 +252,7 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
             PluginCardBlock::TextField { placeholder, .. } => placeholder,
             _ => String::new(),
         };
-        let height = if tokens::fingers() { tokens::touch_target() } else { 32.0 };
+        let height = if room::fingers() { room::touch_target() } else { 32.0 };
         let at = element_ref();
         effect(move || {
             if self.typing.get() == Some(block.get().0) {
@@ -276,7 +277,7 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
             .border_1()
             .border_color(crate::ui::paint::BORDER)
             .bg(crate::ui::paint::BACKGROUND)
-            .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+            .text_size(px(if room::fingers() { 16.0 } else { 14.0 }));
         let required = when(
             move || self.missing(&block.get().1),
             || label(crate::i18n::Tr("common.required"), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
@@ -322,7 +323,7 @@ impl<S: Fn() -> PluginCardData + Copy + 'static> CardForm<S> {
             .items_center()
             .justify_between()
             .gap_3()
-            .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 0.0 }))
+            .min_h(px(if room::fingers() { room::touch_target() } else { 0.0 }))
             .child(field_name(move || name.get()).flex_1().min_w(px(0.0)))
             .child(dynamic(move || toggle(name.get(), on, change).into_element()))
     }

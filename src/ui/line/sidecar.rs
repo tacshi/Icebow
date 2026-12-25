@@ -3,6 +3,7 @@
 //! (choosing which parent context is packed).
 
 use crate::i18n::{Tr, said, tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::{SidecarAccess, SidecarContextMode};
@@ -22,7 +23,6 @@ use crate::{
         motion::{INSTANT, press_scale, words_rise},
         settings::choices::Pick,
         text::{STRONG, Type, label},
-        tokens::{self},
         widgets::effort::{Effort, effort_control},
     },
 };
@@ -414,7 +414,7 @@ fn build_model_picker(
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(chip)
             .child(focus_scope(
                 NavZone::Session,
@@ -530,7 +530,7 @@ fn build_context_picker(
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(chip)
             .child(focus_scope(
                 NavZone::Session,
@@ -854,7 +854,7 @@ fn build_sidecar_access_picker(picker: SidecarAccessPickerInner) -> AnyElement {
             .placement(Placement::Bottom)
             .align(align)
             .offset(px(6.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(chip)
             .child(focus_scope(
                 zone,

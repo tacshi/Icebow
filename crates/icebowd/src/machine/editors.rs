@@ -5,6 +5,8 @@ use std::{
 
 use anyhow::{Context, Result};
 
+use super::program::is_executable;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
     pub id: String,
@@ -50,7 +52,7 @@ impl Editor {
                     endings.iter().map(move |ending| folder.join(format!("{}{ending}", known.command)))
                 });
                 let app = cfg!(target_os = "macos").then(|| PathBuf::from(known.in_app));
-                let command = on_path.chain(app).find(|command| runnable_file(command))?;
+                let command = on_path.chain(app).find(|command| is_executable(command))?;
                 Some(Editor {
                     id: known.id.to_owned(),
                     name: known.name.to_owned(),
@@ -93,20 +95,6 @@ impl Editor {
         std::thread::spawn(move || drop(started.wait()));
         Ok(())
     }
-}
-
-fn runnable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else { return false };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    true
 }
 
 #[cfg(test)]

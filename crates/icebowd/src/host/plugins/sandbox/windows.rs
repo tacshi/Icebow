@@ -32,8 +32,9 @@
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    os::windows::ffi::OsStrExt,
+    os::windows::{ffi::OsStrExt, process::ExitStatusExt},
     path::{Path, PathBuf},
+    process::ExitStatus,
     ptr,
     sync::{
         Mutex, OnceLock,
@@ -47,9 +48,10 @@ use tokio::net::windows::named_pipe::NamedPipeServer;
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
-        INVALID_HANDLE_VALUE, LocalFree,
+        INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
     },
     Security::{
+        ACL,
         Authorization::{
             ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
             ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
@@ -58,8 +60,9 @@ use windows_sys::Win32::{
         CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, FreeSid, GetLengthSid,
         GetSecurityDescriptorDacl, GetTokenInformation, LUA_TOKEN, PROTECTED_DACL_SECURITY_INFORMATION,
         PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-        TOKEN_USER, TokenGroups, TokenIntegrityLevel, TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
+        TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel, TokenUser,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -77,7 +80,7 @@ use windows_sys::Win32::{
         Pipes::{CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
         Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
-            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
             InitializeProcThreadAttributeList, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
             UpdateProcThreadAttribute, WaitForSingleObject,
@@ -87,7 +90,7 @@ use windows_sys::Win32::{
 
 use super::{FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
 use crate::machine::{
-    acl::{apply_sddl_security, strip_verbatim_prefix},
+    acl::{apply_sddl_security, leave_only_inherited, strip_verbatim_prefix},
     terminals::job::Tree,
 };
 
@@ -262,6 +265,37 @@ impl Drop for LocalSidGuard {
     }
 }
 
+/// An access list read from its SDDL text, with the descriptor it lies in.
+struct Dacl {
+    dacl: *mut ACL,
+    _descriptor: LocalSidGuard,
+}
+
+impl Dacl {
+    fn parse(sddl: &str) -> Result<Self> {
+        let wide = to_wide_str(sddl);
+        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 || descriptor.is_null() {
+            bail!("could not build DACL `{sddl}`: {}", std::io::Error::last_os_error());
+        }
+        let descriptor = LocalSidGuard(descriptor);
+        let (mut dacl, mut present, mut defaulted) = (ptr::null_mut(), 0, 0);
+        let got = unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted) };
+        if got == 0 || present == 0 || dacl.is_null() {
+            bail!("GetSecurityDescriptorDacl failed for `{sddl}`");
+        }
+        Ok(Self { dacl, _descriptor: descriptor })
+    }
+}
+
 struct FreeSidGuard(*mut std::ffi::c_void);
 
 impl Drop for FreeSidGuard {
@@ -280,6 +314,15 @@ pub(super) struct WindowsChildHandle {
 }
 
 impl WindowsChildHandle {
+    pub(super) fn exit_status(&self) -> Option<ExitStatus> {
+        let process = self.process.as_ref()?;
+        let mut code = 0;
+        let left = unsafe {
+            WaitForSingleObject(process.raw(), 0) == WAIT_OBJECT_0 && GetExitCodeProcess(process.raw(), &mut code) != 0
+        };
+        left.then(|| ExitStatus::from_raw(code))
+    }
+
     pub(super) async fn kill_and_wait(&mut self) {
         let Some(handle) = self.process.take() else {
             return;
@@ -515,27 +558,7 @@ fn strip_appcontainer_aces_in_home(icebow_home: &Path, dir: &Path) -> Result<()>
         return Ok(());
     };
     let protected = dacl_is_protected(&stripped);
-    let wide_sddl = to_wide_str(&stripped);
-    let mut new_sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut new_sd,
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 || new_sd.is_null() {
-        bail!("could not rebuild DACL `{stripped}`: {}", std::io::Error::last_os_error());
-    }
-    let _new_sd_guard = LocalSidGuard(new_sd);
-    let mut dacl = ptr::null_mut();
-    let mut present: i32 = 0;
-    let mut defaulted: i32 = 0;
-    let got = unsafe { GetSecurityDescriptorDacl(new_sd, &mut present, &mut dacl, &mut defaulted) };
-    if got == 0 || present == 0 || dacl.is_null() {
-        bail!("GetSecurityDescriptorDacl failed for `{stripped}`");
-    }
+    let rebuilt = Dacl::parse(&stripped)?;
     let protection =
         if protected { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
     let rc = unsafe {
@@ -545,7 +568,7 @@ fn strip_appcontainer_aces_in_home(icebow_home: &Path, dir: &Path) -> Result<()>
             DACL_SECURITY_INFORMATION | protection,
             ptr::null_mut(),
             ptr::null_mut(),
-            dacl,
+            rebuilt.dacl,
             ptr::null_mut(),
         )
     };
@@ -613,7 +636,11 @@ fn isolate_plugin_data_dir(
         sddl.push_str(&format!("(A;OICI;0x1301bf;;;{ac_sid})"));
     }
     sddl.push_str(SDDL_LOW_WRITABLE_DIR);
-    set_protected_dacl_and_sacl_in_home(icebow_home, data_dir, &sddl)
+    set_protected_dacl_and_sacl_in_home(icebow_home, data_dir, &sddl)?;
+    if let Err(why) = leave_only_inherited(data_dir) {
+        crate::host_log!("some data of the plugin {plugin_id} may be open to other plugins: {why:#}");
+    }
+    Ok(())
 }
 
 fn isolate_plugin_code_dir(
@@ -813,6 +840,10 @@ fn create_low_integrity_token(plugin_id: Option<&str>, host_sids: Option<&HostTo
     }
     let restricted = OwnedHandle::new(restricted)?;
 
+    if let Some(host) = host_sids {
+        let_token_open_its_own(&restricted, host)?;
+    }
+
     let low_sid = convert_sid(LOW_INTEGRITY_SID)?;
     let tml = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: low_sid.0, Attributes: SE_GROUP_INTEGRITY } };
     let info_len = (std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32) + unsafe { GetLengthSid(low_sid.0) };
@@ -826,6 +857,20 @@ fn create_low_integrity_token(plugin_id: Option<&str>, host_sids: Option<&HostTo
     Ok(restricted)
 }
 
+/// Has what a process with this token makes, itself first of all, belong to the host's user. The
+/// token of a host that runs as administrator would leave it to Administrators, whom a restricted
+/// token no longer counts as: the plugin then dies as it starts (`0xC0000142`), without a word.
+fn let_token_open_its_own(token: &OwnedHandle, host: &HostTokenSids) -> Result<()> {
+    let own = Dacl::parse(&format!("D:(A;;GA;;;SY)(A;;GA;;;{})", host.user_sid))?;
+    let default = TOKEN_DEFAULT_DACL { DefaultDacl: own.dacl };
+    let len = std::mem::size_of::<TOKEN_DEFAULT_DACL>() as u32;
+    let ok = unsafe { SetTokenInformation(token.raw(), TokenDefaultDacl, ptr::from_ref(&default).cast(), len) };
+    if ok == 0 {
+        bail!("SetTokenInformation(TokenDefaultDacl) failed: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn ensure_appcontainer_sid(plugin_id: &str, icebow_home: &Path) -> Option<(FreeSidGuard, String)> {
     static USERENV: OnceLock<Option<(CreateAppContainerProfileFn, DeriveAppContainerSidFn)>> = OnceLock::new();
     let &(create_fn, derive_fn) = USERENV
@@ -835,8 +880,8 @@ fn ensure_appcontainer_sid(plugin_id: &str, icebow_home: &Path) -> Option<(FreeS
             if module.is_null() {
                 return None;
             }
-            let create_ptr = GetProcAddress(module, b"CreateAppContainerProfile\0".as_ptr());
-            let derive_ptr = GetProcAddress(module, b"DeriveAppContainerSidFromAppContainerName\0".as_ptr());
+            let create_ptr = GetProcAddress(module, c"CreateAppContainerProfile".as_ptr().cast());
+            let derive_ptr = GetProcAddress(module, c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast());
             if create_ptr.is_null() || derive_ptr.is_null() {
                 return None;
             }

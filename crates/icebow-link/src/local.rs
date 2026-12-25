@@ -3,7 +3,7 @@ use std::{
     net::{Ipv4Addr, TcpStream},
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -106,12 +106,35 @@ fn ensure_home_dir(home: &Path) -> Result<()> {
 /// Exclusive process-level lock on `<home>/icebowd.lock` held for the full lifetime of a running
 /// host (from before `Host::open` through final `Host::shutdown` and PID cleanup).
 pub struct LocalLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+/// How long a starting host waits for the lock: [`LocalLock::is_held`] has it for a moment too.
+const PASSING_CHECK: Duration = Duration::from_millis(500);
+
+/// Unix keeps a lock for as long as any copy of its open file is around, and a program being started
+/// has a copy of every open file until it runs. So closing the file is not enough to let go of it.
+impl Drop for LocalLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl LocalLock {
     pub fn acquire(home: &Path) -> Result<Self> {
         ensure_home_dir(home)?;
+        let until = Instant::now() + PASSING_CHECK;
+        loop {
+            match Self::take(home)? {
+                Some(lock) => return Ok(lock),
+                None if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                None => bail!("An Icebow host is already running here ({}).", home.display()),
+            }
+        }
+    }
+
+    /// `None` while someone else holds the lock.
+    fn take(home: &Path) -> Result<Option<Self>> {
         let path = lock_file(home);
 
         #[cfg(unix)]
@@ -129,7 +152,7 @@ impl LocalLock {
             if rc != 0 {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(libc::EWOULDBLOCK) || err.raw_os_error() == Some(libc::EAGAIN) {
-                    bail!("An Icebow host is already running here ({}).", home.display());
+                    return Ok(None);
                 }
                 return Err(err).with_context(|| format!("could not lock {}", path.display()));
             }
@@ -149,7 +172,7 @@ impl LocalLock {
             {
                 Ok(f) => f,
                 Err(err) if err.raw_os_error() == Some(32) || err.raw_os_error() == Some(33) => {
-                    bail!("An Icebow host is already running here ({}).", home.display());
+                    return Ok(None);
                 }
                 Err(err) => return Err(err).with_context(|| format!("could not lock {}", path.display())),
             }
@@ -164,7 +187,7 @@ impl LocalLock {
             .open(&path)
             .with_context(|| format!("could not open {}", path.display()))?;
 
-        Ok(Self { _file: file })
+        Ok(Some(Self { file }))
     }
 
     /// Returns `true` when another process currently holds `<home>/icebowd.lock`.
@@ -577,6 +600,30 @@ mod tests {
         drop(first);
         let second = open_locally(&home, Local::Loopback).expect("reopen after LocalDoor dropped");
         drop(second);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_at_once_even_while_a_starting_program_has_a_copy_of_its_file() {
+        let home = folder("copied");
+        let lock = LocalLock::acquire(&home).unwrap();
+        #[cfg(unix)]
+        let _copy = lock.file.try_clone().unwrap();
+        drop(lock);
+        assert!(LocalLock::take(&home).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_host_starts_while_someone_checks_whether_one_runs() {
+        let home = folder("checked");
+        let check = LocalLock::acquire(&home).unwrap();
+        let checking = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(check);
+        });
+        assert!(LocalLock::acquire(&home).is_ok(), "a check is over in a moment, so a host waits for it");
+        checking.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
 

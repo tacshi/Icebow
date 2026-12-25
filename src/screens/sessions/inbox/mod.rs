@@ -982,7 +982,7 @@ fn build_inbox(
         let pending_rex_reveal: Stored<Option<(String, String, String, String)>> = stored(None);
         effect(move || {
             let hosts = desk.hosts();
-            let mut created: Vec<(PathBuf, String, (u64, u64), Option<(String, String, String)>)> = Vec::new();
+            let mut created = Vec::new();
             for host in &hosts {
                 let home = host.place().home().clone();
                 let host_key = host.key().to_string();
@@ -997,23 +997,14 @@ fn build_inbox(
                     });
                     ((r.start_seq, r.added_seq), s, a)
                 });
-                let picked = last_rex_seqs.with(|seen| match seen.get(&home).copied() {
-                    None => {
-                        seen.insert(home.clone(), seqs);
-                        None
-                    }
-                    Some((prev_start, prev_add)) => {
-                        seen.insert(home.clone(), seqs);
-                        if seqs.0 > prev_start {
-                            started_target
-                        } else if seqs.1 > prev_add {
-                            added_target
-                        } else {
-                            None
-                        }
-                    }
-                });
-                created.push((home, host_key, seqs, picked));
+                let picked = match last_rex_seqs.with(|seen| seen.insert(home, seqs)) {
+                    Some((start, _)) if seqs.0 > start => started_target,
+                    Some((_, added)) if seqs.1 > added => added_target,
+                    _ => None,
+                };
+                if let Some((rid, sid, bid)) = picked {
+                    created.push((host_key, rid, sid, bid));
+                }
             }
             let current_rex: Vec<(String, String, String, String)> = all_rex.with(|items| {
                 let mut out = Vec::new();
@@ -1033,10 +1024,8 @@ fn build_inbox(
                 out
             });
             untracked(|| {
-                for (_, host_key, _, picked) in created {
-                    if let Some((rid, sid, bid)) = picked {
-                        pending_rex_reveal.with(|p| *p = Some((host_key, rid, sid, bid)));
-                    }
+                if let Some(latest) = created.pop() {
+                    pending_rex_reveal.with(|p| *p = Some(latest));
                 }
                 let ready = pending_rex_reveal.with(|p| {
                     let target = p.as_ref()?;

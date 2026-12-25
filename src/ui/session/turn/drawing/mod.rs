@@ -4,6 +4,7 @@
 mod flowchart;
 
 use crate::i18n::{tr, tr_args};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{MarkdownExtension, text_view::CustomNode, theme};
@@ -22,7 +23,6 @@ use crate::{
         button::{NavFocusable, focus_ring},
         icons::data_url,
         text::{Type, label},
-        tokens::{self},
     },
 };
 
@@ -129,7 +129,7 @@ impl Face {
 }
 
 fn charted(chart: &Chart) -> View {
-    let size = (tokens::prose() * font_scale()).round();
+    let size = (room::prose() * font_scale()).round();
     let faces =
         Faces { node: Face::of(size - 2.0, 400), label: Face::of(size - 3.0, 400), title: Face::of(size - 3.0, 500) };
     let node = |line: &str| faces.node.width(line);

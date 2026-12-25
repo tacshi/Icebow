@@ -27,6 +27,7 @@ pub(crate) fn start_with(show: impl Fn() + Copy + 'static, options: crate::Start
     crate::ui::show_project_logos(move || desk.hosts().iter().flat_map(crate::host::Host::project_logos).collect());
     notices::watch(desk, show);
     crate::presence::watch(desk, show);
+    crate::updates::start(desk.prefs());
     desk
 }
 

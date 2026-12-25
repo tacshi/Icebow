@@ -8,19 +8,19 @@ use icebow_proto::{
 use nsh_core::{platform::Os, prelude::*};
 
 use super::{
+    about::read_log_tail,
     agents::{
         account_actions, add_to_order, agent_rows, custom_agent_row, move_in_order, remove_from_order,
-        resolved_failover_order, usual_agent,
+        resolved_failover_order,
     },
-    archived::read_log_tail,
     host_sidebar_detail,
     network::{
-        embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_way_chosen, reach_ways,
-        rex_host_compact_status, rex_peer_suggestions, rex_section_visible, tailscale_says,
+        embedded_tailscale_status_line, normalize_relay_domain, own_relay_panel, proxy_about, proxy_mode_controls,
+        proxy_status, reach_way_chosen, reach_ways, relay_setup_command, rex_host_compact_status, rex_peer_suggestions,
+        rex_section_visible, tailscale_says,
     },
-    own_relay::{normalize_relay_domain, own_relay_panel, relay_setup_command},
     paired::computer_state,
-    workspace::allowances_of,
+    permissions::allowances_of,
 };
 use crate::ui::{grouped_here, row_button, setting, setting_with_status};
 
@@ -63,14 +63,14 @@ fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_ne
         "Any agent that speaks the Agent Client Protocol, started by a command you give."
     );
     assert_eq!(rows(&settings, false)[1].3, "Sign in", "an agent signs in from a phone too");
-    assert_eq!(usual_agent(&settings), "claude-acp");
+    assert_eq!(settings.usual_agent(), "claude-acp");
     let picked = HostSettings { agent: AGENT_CUSTOM.to_owned(), command: "node agent.js".into(), ..settings };
-    assert_eq!(usual_agent(&picked), AGENT_CUSTOM);
+    assert_eq!(picked.usual_agent(), AGENT_CUSTOM);
     assert_eq!(rows(&picked, true)[3], ("Another agent".into(), "node agent.js".into(), true, String::new()));
     let none = HostSettings { agents: vec![offered("Claude", false)], ..HostSettings::default() };
-    assert_eq!(usual_agent(&HostSettings { agent: AGENT_AUTO.to_owned(), ..none.clone() }), "");
+    assert_eq!((HostSettings { agent: AGENT_AUTO.to_owned(), ..none.clone() }).usual_agent(), "");
     let given = HostSettings { agent: AGENT_AUTO.to_owned(), taking: Some("scripted_agent".into()), ..none };
-    assert_eq!(usual_agent(&given), AGENT_CUSTOM, "one given as the host started stands as another agent");
+    assert_eq!(given.usual_agent(), AGENT_CUSTOM, "one given as the host started stands as another agent");
     assert_eq!(rows(&given, true)[1], ("Another agent".into(), "scripted_agent".into(), true, String::new()));
 }
 

@@ -1478,6 +1478,7 @@ async fn end_to_end_hosts_list_discovery_and_unix_transport_against_real_rex_ser
     let sid = started["session_id"].as_str().unwrap().to_owned();
     let bid = started["block_id"].as_str().unwrap().to_owned();
 
+    use super::hub::RexChunkStream as _;
     let mut live = bridge.open_terminal_stream("BWG", &sid, Some(&bid)).await.expect("open live stream on BWG");
     let first_chunk = tokio::time::timeout(Duration::from_secs(5), live.next_chunk())
         .await

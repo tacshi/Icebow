@@ -8,7 +8,8 @@ Builds Icebow for this Mac, with a Mac's icon (src/presence/app_icon/glacier.png
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
   scripts/build-macos.sh debug     build/Icebow-<arch>-debug.app, fast unoptimized dev build
-  scripts/build-macos.sh release   build/Icebow-<version>-macos-<arch>.dmg, signed and notarized
+  scripts/build-macos.sh release   build/Icebow-<version>-macos-<arch>.dmg, signed and notarized, and
+                                   the same app as a .tar.gz, for nsh's updater
 
 debug builds unoptimized Icebow and icebowd with Cargo (fast incremental dev rebuilds, assembling
 the .app bundle with fonts and icon without running `nsh package`). release builds optimized
@@ -246,11 +247,22 @@ if [[ "$MODE" == debug ]]; then
     fast_copy "$ICON_CACHE" "$APP/Contents/Resources/AppIcon.icns"
   fi
 else
+  keep_symbols
   nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/glacier.png"
   [[ -d "$APP" ]] || die "nsh package made no $APP"
   echo "Building its host, icebowd"
   quiet cargo build --release -p icebowd --manifest-path "$ROOT/Cargo.toml"
   cp "$TARGET_DIR/release/icebowd" "$HOST"
+  cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.txt" "$APP/Contents/Resources/"
+  SYMBOLS="$OUT/symbols"
+  rm -rf "$SYMBOLS"
+  mkdir -p "$SYMBOLS"
+  for program in "$APP/Contents/MacOS/$APP_NAME" "$HOST"; do
+    quiet dsymutil "$program" -o "$SYMBOLS/$(basename "$program").dSYM"
+    quiet strip -S "$program"
+  done
+  SYMBOLS_ARCHIVE="$OUT/$APP_NAME-$VERSION-macos-$ARCH-symbols.tar.gz"
+  quiet tar -czf "$SYMBOLS_ARCHIVE" -C "$SYMBOLS" .
 fi
 [[ -x "$APP/Contents/MacOS/$APP_NAME" ]] || die "build made no $APP/Contents/MacOS/$APP_NAME"
 
@@ -270,7 +282,7 @@ if [[ -d "$ROOT/tailscale-bridge" ]]; then
     die "go is required for macOS release builds so built-in Tailscale (icebow-tsnet) is bundled"
   elif [[ -x "$TSNET_CACHE" ]]; then
     fast_copy "$TSNET_CACHE" "$TSNET"
-  elif [[ -x "$OUT/tsnet/icebow-tsnet" ]] && lipo -archs "$OUT/tsnet/icebow-tsnet" 2>/dev/null | grep -qw "$ARCH"; then
+  elif [[ -x "$OUT/tsnet/icebow-tsnet" ]] && grep -qw "$ARCH" <<<"$(lipo -archs "$OUT/tsnet/icebow-tsnet" 2>/dev/null)"; then
     fast_copy "$OUT/tsnet/icebow-tsnet" "$TSNET"
   else
     echo "Note: go not found; bundling debug build without built-in Tailscale helper (icebow-tsnet)." >&2
@@ -326,5 +338,14 @@ if [[ "$IDENTITY" != - ]]; then
   fi
   quiet xcrun stapler staple "$DMG"
   quiet spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+  # Apple's answer for the disk image covers the app in it: stapled to the app too, an update opens
+  # with no network.
+  quiet xcrun stapler staple "$APP"
 fi
+
+# The updater finds its archive by Rust's name of the processor (nsh's `platform()`).
+UPDATE="$OUT/$APP_NAME-$VERSION-macos-${ARCH/arm64/aarch64}.tar.gz"
+rm -f "$UPDATE"
+COPYFILE_DISABLE=1 quiet tar -czf "$UPDATE" -C "$PACKAGE" "$APP_NAME.app"
+echo "Built $UPDATE"
 echo "Built $DMG"

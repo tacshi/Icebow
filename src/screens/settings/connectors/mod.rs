@@ -10,10 +10,7 @@ use icebow_proto::{Call, ConnectorAccountSummary, ConnectorStatus, ForgeCliStatu
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{
-    sync,
-    workspace::{Open, offline_sync_note},
-};
+use super::workspace::{Open, offline_sync_note};
 use crate::{
     desk::Desk,
     host::off_thread,
@@ -29,7 +26,6 @@ mod connect;
 mod fleet;
 mod manage;
 
-use super::sync::{primary_connected_host, primary_host};
 pub(super) use catalog::provider_display_name;
 use catalog::{
     api_key_url, default_host_for_forge, default_scopes_for_provider, forge_for_provider, forge_label, forge_logo,
@@ -284,7 +280,7 @@ impl ConnectorsState {
     }
 
     fn cli_statuses(self) -> Option<Vec<ForgeCliStatus>> {
-        primary_connected_host(self.desk).and_then(|h| h.forge_clis())
+        self.desk.primary_connected_host().and_then(|h| h.forge_clis())
     }
 
     fn cli_for(self, kind: ForgeKind, host: &str) -> Option<ForgeCliStatus> {
@@ -519,7 +515,7 @@ impl ConnectorsState {
             self.error.set(Some(tr_string("settings.connectors.error.paste_api_key")));
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -568,7 +564,7 @@ impl ConnectorsState {
             self.error.set(Some(tr_string("settings.connectors.error.paste_sign_in_key")));
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -619,7 +615,7 @@ impl ConnectorsState {
         if self.busy.get_untracked() {
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -652,7 +648,7 @@ impl ConnectorsState {
         if self.busy.get_untracked() {
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -685,7 +681,7 @@ impl ConnectorsState {
         if self.busy.get_untracked() {
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -788,7 +784,7 @@ impl ConnectorsState {
         if self.callback_busy.get_untracked() {
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.callback_error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -819,7 +815,7 @@ impl ConnectorsState {
         if self.busy.get_untracked() {
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -860,7 +856,7 @@ impl ConnectorsState {
             self.error.set(Some(tr_string("settings.connectors.error.enter_domain")));
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -903,7 +899,7 @@ impl ConnectorsState {
         if self.busy.get_untracked() {
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -949,7 +945,7 @@ impl ConnectorsState {
         if self.gh_busy.get_untracked() {
             return;
         }
-        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+        let Some(host) = untracked(|| self.desk.primary_host()).filter(|h| h.connected()) else {
             self.error.set(Some(tr_string("settings.connectors.error.no_host_online")));
             return;
         };
@@ -1023,7 +1019,7 @@ impl ConnectorsState {
 }
 
 pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<String>>) -> impl IntoElement {
-    sync::look_all_settings(desk);
+    desk.look_all_settings();
     let st = ConnectorsState::new(desk);
 
     // Open a specific provider's connect dialog when jumped here from Settings → Plugins.
@@ -1264,7 +1260,7 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
     let desk = st.desk;
     let forges = merged_forges(desk);
     let accounts = merged_accounts(desk);
-    let primary = primary_connected_host(desk);
+    let primary = desk.primary_connected_host();
     let cli_loading = primary.is_some() && st.cli_statuses().is_none();
     let mut rows = view().test_id("connectors-connected-list");
     let mut count = 0u16;

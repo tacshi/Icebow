@@ -1,6 +1,7 @@
 use crate::i18n::l;
 use crate::i18n::tr;
 use crate::i18n::{Tr, tr_args};
+use crate::ui::room;
 use nsh_core::time::unix_ms;
 
 use super::*;
@@ -264,7 +265,7 @@ fn picture_chevrons(
     go: impl Fn(usize) + Copy + 'static,
 ) -> AnyElement {
     when(
-        || !tokens::compact(),
+        || !room::compact(),
         move || {
             view()
                 .absolute()
@@ -487,7 +488,7 @@ fn desktop_pictures_dialog(
     let stage = view()
         .flex_1()
         .gap_3()
-        .style_with(|s| s.px(px(if tokens::compact() { tokens::MARGIN } else { TURNERS })))
+        .style_with(|s| s.px(px(if room::compact() { room::MARGIN } else { TURNERS })))
         .pt(px(CLOSER))
         .pb_4()
         .pointer_events(PointerEvents::BoxNone)

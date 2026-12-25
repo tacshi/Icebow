@@ -46,8 +46,8 @@ use self::query::{
 use self::tab_drag::TabDragBridge;
 pub(in crate::screens) use self::{
     dedup::{
-        RexServerIdentity, collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
-        collect_rex_servers_with_fallback, same_rex_server,
+        collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
+        collect_rex_servers_with_fallback,
     },
     helpers::rex_pair_confirm_overlay,
     query::{
@@ -1162,7 +1162,9 @@ impl Open {
         // 2. Keep all visible split panes in the active Rex window live-watched while shown, and
         // stop cleanly when switching/closing or when mobile enters the background (so
         // `RexStreamHub` immediately auto-fits any remaining desktop watcher to its own width).
-        let watched_host: Stored<Option<Host>> = stored(None);
+        // Not `stored`: a value of this component's own is gone by the time its cleanup runs.
+        let watched_host = std::rc::Rc::new(std::cell::Cell::new(None::<Host>));
+        let last_watched = std::rc::Rc::clone(&watched_host);
         let was_mobile_backgrounded = std::cell::Cell::new(false);
         effect(move || {
             let cur = self.active();
@@ -1196,7 +1198,7 @@ impl Open {
                         {
                             old.rex_watch(None);
                         }
-                        let _ = watched_host.replace(Some(host));
+                        watched_host.set(Some(host));
                         host.rex_watch_window_with_refresh(
                             Some((
                                 target.host_id,
@@ -1209,7 +1211,7 @@ impl Open {
                         );
                     }
                     _ => {
-                        if let Some(old) = watched_host.replace(None) {
+                        if let Some(old) = watched_host.take() {
                             old.rex_watch(None);
                         }
                     }
@@ -1217,7 +1219,7 @@ impl Open {
             });
         });
         cleanup(move || {
-            if let Some(old) = watched_host.replace(None) {
+            if let Some(old) = last_watched.take() {
                 old.rex_watch(None);
             }
         });

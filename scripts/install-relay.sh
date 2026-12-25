@@ -74,6 +74,7 @@ is_valid_token() {
     (
         LC_ALL=C
         export LC_ALL
+        # shellcheck disable=SC2254 # a pattern, meant to match as one
         case "$val" in
             $bad_tok_pat) exit 1 ;;
         esac
@@ -107,6 +108,7 @@ is_valid_email() {
             ?*@?*) ;;
             *) exit 1 ;;
         esac
+        # shellcheck disable=SC2254 # a pattern, meant to match as one
         case "$val" in
             $bad_email_pat) exit 1 ;;
         esac

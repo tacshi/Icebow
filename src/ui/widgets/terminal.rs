@@ -6,6 +6,7 @@
 //! - Subtle stacked-cards terminal icon badge for mobile headers when multiple tabs are open.
 //! - Pure swipe-paging physics helpers (edge rubber-banding, neighbor resolution, live HUD target).
 
+use crate::ui::room;
 use std::time::Duration;
 
 use nsh_base::{tab, tabs, theme};
@@ -74,8 +75,8 @@ struct DockMetrics {
 }
 
 fn dock_metrics() -> DockMetrics {
-    let target = tokens::touch_target();
-    if tokens::panes() {
+    let target = room::touch_target();
+    if room::panes() {
         // On tablets (iPad), match the 52pt sidebar glass capsule (`target + 8.0`: 52pt on iOS,
         // 56dp on Android) with wide 60pt+ tab targets so every tab and `+` feels effortless to tap.
         let height = target + 8.0;
@@ -766,7 +767,7 @@ mod tests {
             ))
         }
 
-        // iPad Pro 13" landscape (tokens::panes() == true): matches the 52pt sidebar glass capsule.
+        // iPad Pro 13" landscape (room::panes() == true): matches the 52pt sidebar glass capsule.
         let mut config = EngineConfig::new(Root::of::<WideDockBench>());
         config.viewport = Size::new(Points(1376.0), Points(1032.0));
         config.environment.os = Os::Ios;

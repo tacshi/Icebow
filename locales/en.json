@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} is offline",
       "device_offline_cloud": "%{device} is offline. Reconnect to browse cloud repositories.",
       "devices": "Devices",
-      "full_agent_not_tied_to_a_folder": "Full agent, not tied to a folder",
       "looking_up_repositories": "Looking up repositories…",
       "machine": "Machine",
       "machines": "Machines",
@@ -704,7 +703,7 @@
       "no_matching_folders": "No matching folders.",
       "no_matching_repositories": "No matching repositories.",
       "no_project": "No project",
-      "no_project_full_agent": "No project, full agent",
+      "no_project_needs_no_folder": "No project, for questions and tasks that need no folder",
       "no_projects_yet": "No projects yet.",
       "one_matching_repo": "1 match",
       "other_devices": "Other devices",
@@ -1469,21 +1468,18 @@
       "show_n_more": "Show %{n} more"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 for no project · ⌘1 to ⌘5 picks a project",
       "add_another_computer": "Add another computer",
       "all_projects_n": "All projects (%{n})",
+      "cmd_1_to_5_picks_a_project": "⌘1 to ⌘5 picks a project",
       "connecting_to_only": "Connecting to %{only}…",
       "connecting_to_your_computers": "Connecting to your computers…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 for no project · Ctrl+1 to Ctrl+5 picks a project",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1 to Ctrl+5 picks a project",
       "find_the_largest_files_in_my_downloads_f": "Find the largest files in my Downloads folder",
-      "full_agent_not_tied_to_a_folder": "Full agent, not tied to a folder",
-      "full_agent_routes_to_the_best_computer": "Full agent · routes to the best computer",
-      "how_will_you_use_icebow_here": "How will you use Icebow here?",
       "icebows_host_did_not_start": "Icebow’s host did not start",
+      "needs_no_folder": "For questions and tasks that need no folder",
+      "needs_no_folder_best_computer": "For tasks that need no folder · picks the best computer",
       "nothing_here_yet": "Nothing here yet",
-      "or_run_agents_directly_on_this_computers": "Or run agents directly on this computer’s folders.",
       "pair_with_your_computer": "Pair with your computer",
-      "start_local_host": "Start local host",
       "start_local_host_instead": "Start local host instead",
       "starting_icebows_host": "Starting Icebow’s host…",
       "still_trying_it_may_be_asleep_or_on_anot": "Still trying. It may be asleep or on another network.",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "Bind key…",
       "bind_key_badge": "Bind key (%{badge})…",
-      "check_for_updates": "Check for updates",
-      "install_updates": "Install updates",
+      "check_for_agent_updates": "Check for agent updates",
       "no": "No",
       "reset_to_default": "Reset to default",
-      "unbind": "Unbind"
+      "unbind": "Unbind",
+      "update_agents": "Update agents"
     },
     "ui_chip": {
       "agent_agent": "Agent: %{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "Checking for updates",
+      "checking": "Checking for agent updates",
       "installing": "Installing %{name}",
       "updating": "Updating %{name}"
     }
@@ -2936,11 +2932,23 @@
       "host_running": "%{name}: Icebow’s host %{build} on %{system}.",
       "host_starting": "Starting Icebow’s host…",
       "host_unheard": "Not heard from just now.",
+      "licences": "Licences",
+      "licences_about": "Icebow is open source under Apache 2.0. See the libraries it is built with.",
       "live_host_log": "Live host log",
       "log_paused": "Paused (host.log)",
       "log_refreshing": "Auto-refreshing every 2s (host.log)",
       "no_log": "No host log output yet.",
       "open_file": "Open file",
+      "report": {
+        "about": "Shows what would be sent before anything leaves this device.",
+        "details": "Version and system",
+        "go": "Continue on GitHub",
+        "intro": "This opens a new issue on GitHub, which anyone can read. You write what happened and send it there. Computer names, home folders, addresses and keys are already taken out, but project names may remain, so read it through.",
+        "log": "Include the log",
+        "log_about": "Its last lines, which often show the cause.",
+        "open": "Report…",
+        "title": "Report a problem"
+      },
       "status": "Status",
       "this_device": "This device",
       "version": "Version %{version}."
@@ -3467,21 +3475,21 @@
       "starting": "Starting…"
     },
     "instructions": {
+      "additional": "Additional instructions for this selection",
       "agents_md_fallback": "AGENTS.md in the Icebow folder",
+      "all_models": "All models",
+      "all_providers": "All providers",
       "asking": "Asking %{host} what it tells its agents…",
       "file_multi": "Added after the instructions above, then AGENTS.md in each computer’s Icebow folder if there is one.",
       "file_single": "Added after the instructions above, then %{file} if there is one.",
-      "how_icebow_works": "How Icebow works",
-      "own_words": "Your own words",
-      "provider": "Provider",
-      "model": "Model",
-      "all_providers": "All providers",
-      "all_models": "All models",
-      "additional": "Additional instructions for this selection",
-      "preview": "Preview combined instructions",
       "hide_preview": "Hide preview",
-      "shorten": "Shorten to %{limit} characters or fewer.",
+      "how_icebow_works": "How Icebow works",
+      "model": "Model",
+      "own_words": "Your own words",
       "own_words_placeholder": "Anything every agent here should know, such as “Answer in French.”",
+      "preview": "Preview combined instructions",
+      "provider": "Provider",
+      "shorten": "Shorten to %{limit} characters or fewer.",
       "summary": "Added to each agent’s own instructions when a session starts, up to %{words} words. Synced across your paired computers.",
       "too_old": "Icebow on %{host} is too old to say what it tells its agents. Update it there.",
       "use_icebows_words": "Use Icebow’s words",
@@ -4028,8 +4036,8 @@
         "title": "Pick up where you left off"
       },
       "permissions": {
-        "about": "All optional: agents can already write code and run commands. If you pass these by, an agent asks you, here or on your phone, the first time it needs one.",
-        "title": "Let agents use this computer"
+        "about": "You can change all of this later in Settings. Pass a permission by, and an agent asks you, here or on your phone, the first time it needs it.",
+        "title": "Choose what agents may do"
       },
       "phone": {
         "about": "Open Icebow on your phone and pair it with this computer: it sees your sessions from anywhere, and tells you when one needs you.",
@@ -4043,7 +4051,6 @@
         "there_about": "This computer only connects to it, like your phone. Nothing runs here.",
         "title": "Where will your agents work?"
       },
-      "skip_for_now": "Skip for now",
       "step_of": "%{step} of %{total}"
     },
     "workspace": {
@@ -4069,6 +4076,40 @@
       "watch_ci": "Watch CI?"
     },
     "untitled_session": "Untitled session"
+  },
+  "updates": {
+    "answered": "the update server answered %{status}.",
+    "automatic": "Install updates automatically",
+    "automatic_about": "Icebow downloads a new version by itself and installs it when you quit.",
+    "coming": "Downloading %{version}…",
+    "coming_of": "Downloading %{version}: %{got} of %{of}.",
+    "failed": "The update didn’t work: %{reason}",
+    "host": {
+      "about": "Icebow’s host still runs %{version}, from before the update. Restarting it ends the sessions and terminals running on this computer. A session can go on afterwards.",
+      "restart": "Restart host",
+      "title": "Finish updating"
+    },
+    "icebow": "Icebow",
+    "installing": "Installing %{version}…",
+    "look": "Check for updates",
+    "looking": "Looking for updates…",
+    "newest": "This is the newest version.",
+    "not_here": "This build of Icebow doesn’t update itself.",
+    "offered": "Icebow %{version} is available. You have %{current}.",
+    "open_page": "Open its page",
+    "ready": "Icebow %{version} is ready. It installs when you quit Icebow, or now if you restart it.",
+    "restart": "Restart Icebow",
+    "skip": "Skip this version",
+    "strip": {
+      "coming": "Downloading Icebow %{version}…",
+      "host": "Restart Icebow’s host to finish updating",
+      "offered": "Icebow %{version} is available",
+      "ready": "Icebow %{version} is ready",
+      "updated": "Icebow was updated to %{version}"
+    },
+    "title": "Updates",
+    "unheard": "Icebow looks for updates twice a day.",
+    "whats_new": "What’s new in %{version}"
   },
   "widgets": {
     "quota": {

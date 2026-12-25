@@ -1,5 +1,6 @@
 use super::*;
 use crate::i18n::{l, tr};
+use crate::ui::room;
 
 fn result_tile(glyph: Reactive<Icon>) -> View {
     view()
@@ -307,8 +308,8 @@ pub fn dialog_frame_with<T, B>(
             let body_el = body_slot.borrow_mut().take();
             let actions = view().flex_row().items_center().gap_1().child(tools_el).child(close);
             view()
-                .w(|| px(tokens::floating(DIALOG)))
-                .max_h(|| relative(if tokens::compact() { 0.85 } else { 0.8 }))
+                .w(|| px(room::floating(DIALOG)))
+                .max_h(|| relative(if room::compact() { 0.85 } else { 0.8 }))
                 .overflow_hidden()
                 .rounded(crate::ui::paint::CORNER_LG)
                 .border_1()
@@ -317,8 +318,7 @@ pub fn dialog_frame_with<T, B>(
                 .shadow_xl()
                 .test_id("dialog")
                 .child(
-                    result_bar(None::<View>, None, name.clone(), of.clone(), None::<View>, actions)
-                        .pl(px(tokens::inset())),
+                    result_bar(None::<View>, None, name.clone(), of.clone(), None::<View>, actions).pl(px(room::INSET)),
                 )
                 .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name.clone()).child(body_el))
         },
@@ -333,7 +333,7 @@ pub fn dialog_frame_with<T, B>(
         .flex_1()
         .items_center()
         .justify_center()
-        .p(px(tokens::MARGIN))
+        .p(px(room::MARGIN))
         .pointer_events(PointerEvents::BoxNone)
         .child(trapped_card);
     let room = overlay()

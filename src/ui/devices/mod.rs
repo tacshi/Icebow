@@ -3,6 +3,7 @@ mod qr;
 mod screen;
 mod secrets;
 
+use crate::ui::room;
 use std::rc::Rc;
 
 use crate::i18n::l;
@@ -25,7 +26,6 @@ use super::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self},
 };
 use crate::scanner::{Seen, scanner, scans};
 
@@ -277,7 +277,7 @@ pub fn pairing(
     on_given: impl Fn(&str) -> bool + std::marker::Copy + 'static,
 ) -> View {
     // Eight boxes and their gaps (288 points) fit a phone's narrowest card, about 295 inside.
-    let cell = if tokens::fingers() { (30.0, 44.0, 22.0) } else { (30.0, 40.0, 18.0) };
+    let cell = if room::fingers() { (30.0, 44.0, 22.0) } else { (30.0, 40.0, 18.0) };
     let field = otp_input()
         .length(DIGITS)
         .groups(2u32)

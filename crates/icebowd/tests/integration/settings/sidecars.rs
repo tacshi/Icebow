@@ -3,7 +3,9 @@ use std::{path::Path, time::Duration};
 
 use super::common::{Person, connected, device, home, scripted_agent, sessions_when, until};
 use icebow_client::{By, Update};
-use icebow_proto::{Call, ConsultSidecar, Quote, Saying, SessionState, SidecarAccess, SidecarContextMode};
+use icebow_proto::{
+    Call, ConsultSidecar, Quote, Saying, SessionState, SessionSummary, SidecarAccess, SidecarContextMode,
+};
 use icebowd::{Config, KnownAgent, Running};
 
 fn sidecar_host(home: &Path) -> Running {
@@ -32,6 +34,15 @@ fn sidecar_host(home: &Path) -> Running {
         relays: Some(icebow_link::Relays::Off),
     })
     .unwrap()
+}
+
+/// The sessions once `done` holds for them, as a device that connects now is told them. A sidecar can
+/// be done before the answer to the consult that started it, so whoever waited for that answer may
+/// have passed over the last it hears of the sidecar.
+#[track_caller]
+fn sessions_once(home: &Path, done: impl Fn(&[SessionSummary]) -> bool) -> Vec<SessionSummary> {
+    let (_client, updates) = device(home);
+    sessions_when(&updates, done)
 }
 
 #[test]
@@ -65,7 +76,9 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
     assert_eq!(inv_parent, parent);
 
     // Wait for sidecar child to finish; parent turns & agent stay untouched.
-    let list = sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.state == SessionState::Done));
+    let list = sessions_once(&home, |list| {
+        list.iter().any(|s| s.id == child1 && s.turns >= 1 && s.state == SessionState::Done)
+    });
     let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
     let child_sum = list.iter().find(|s| s.id == child1).unwrap();
     assert_eq!(parent_sum.turns, 1, "consulting @second must not wake or increment main session");
@@ -115,9 +128,7 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
         _ => None,
     });
     assert_eq!(child2, child1, "second consult must reuse existing bound sidecar");
-    sessions_when(&updates, |list| {
-        list.iter().any(|s| s.id == child1 && s.turns == 2 && s.state == SessionState::Done)
-    });
+    sessions_once(&home, |list| list.iter().any(|s| s.id == child1 && s.turns == 2 && s.state == SessionState::Done));
 
     // Reset unbinds & archives child1, so next consult spawns a fresh sidecar.
     assert!(client.does(Call::ResetSidecar { session: parent.clone(), agent: "second".into() }));
@@ -134,7 +145,7 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
         _ => None,
     });
     assert_ne!(child3, child1, "reset must spawn a fresh sidecar session");
-    sessions_when(&updates, |list| list.iter().any(|s| s.id == child3 && s.state == SessionState::Done));
+    sessions_once(&home, |list| list.iter().any(|s| s.id == child3 && s.turns >= 1 && s.state == SessionState::Done));
 
     // Escalating access from ReadOnly to Workspace updates the existing sidecar in place without
     // resetting its conversation history.
@@ -150,7 +161,7 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
         _ => None,
     });
     assert_eq!(child4, child3, "changing access level must reuse the existing sidecar in place");
-    let list = sessions_when(&updates, |list| {
+    let list = sessions_once(&home, |list| {
         list.iter().any(|s| {
             s.id == child3
                 && !s.archived
@@ -184,7 +195,9 @@ fn blank_new_session_consult_creates_draft_parent_and_injects_or_hints_main() {
         _ => None,
     });
 
-    let list = sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
+    let list = sessions_once(&home, |list| {
+        list.iter().any(|s| s.id == child && s.turns >= 1 && s.state == SessionState::Done)
+    });
     let parent_sum = list.iter().find(|s| s.id == parent).unwrap();
     assert_eq!(parent_sum.turns, 0, "draft parent must start at 0 turns");
     assert_eq!(parent_sum.state, SessionState::Done);
@@ -654,9 +667,12 @@ fn sidecar_attachments_are_recorded_and_served_on_first_and_followup_turns() {
         Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
         _ => None,
     });
-    let list = sessions_when(&updates, |list| {
+    let list = sessions_once(&home, |list| {
         list.iter().any(|s| {
-            s.id == child && s.state == SessionState::Done && s.attached.as_ref().is_some_and(|a| a.files == 1)
+            s.id == child
+                && s.turns >= 1
+                && s.state == SessionState::Done
+                && s.attached.as_ref().is_some_and(|a| a.files == 1)
         })
     });
     let child_sum = list.iter().find(|s| s.id == child).unwrap();
@@ -962,7 +978,7 @@ fn set_sidecar_access_updates_in_place_without_reset_and_can_retry() {
         Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
         _ => None,
     });
-    let before = sessions_when(&updates, |list| {
+    let before = sessions_once(&home, |list| {
         list.iter().any(|s| s.id == child && s.state == SessionState::Done && s.turns >= 1)
     });
     let child_before = before.iter().find(|s| s.id == child).unwrap();
@@ -1059,7 +1075,7 @@ fn human_sidecar_consult_clears_parent_draft_across_devices_while_wait_and_error
         Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
         _ => None,
     });
-    sessions_when(&mac_updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
+    sessions_once(&home, |list| list.iter().any(|s| s.id == child && s.turns >= 1 && s.state == SessionState::Done));
 
     // User types a new draft while an agent/MCP wait-mode consult runs; wait-mode consult must preserve the draft.
     assert!(phone.does(Call::Draft {

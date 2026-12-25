@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} 已離線",
       "device_offline_cloud": "%{device} 目前離線。重新連線後即可瀏覽雲端儲存庫。",
       "devices": "裝置",
-      "full_agent_not_tied_to_a_folder": "完整代理，不綁定資料夾",
       "looking_up_repositories": "正在查找儲存庫…",
       "machine": "電腦",
       "machines": "電腦",
@@ -704,7 +703,7 @@
       "no_matching_folders": "沒有符合的資料夾。",
       "no_matching_repositories": "沒有符合的儲存庫。",
       "no_project": "無專案",
-      "no_project_full_agent": "無專案，完整代理",
+      "no_project_needs_no_folder": "無專案，適合不需要資料夾的問題和工作",
       "no_projects_yet": "尚無專案。",
       "one_matching_repo": "1 筆符合",
       "other_devices": "其他裝置",
@@ -1469,21 +1468,18 @@
       "show_n_more": "再顯示 %{n} 個"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 不選專案 · ⌘1 到 ⌘5 選擇專案",
       "add_another_computer": "新增另一台電腦",
       "all_projects_n": "全部專案（%{n}）",
+      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 選擇專案",
       "connecting_to_only": "正在連接 %{only}…",
       "connecting_to_your_computers": "正在連接你的電腦…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 不選專案 · Ctrl+1 到 Ctrl+5 選擇專案",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 選擇專案",
       "find_the_largest_files_in_my_downloads_f": "找出我下載資料夾裡最大的檔案",
-      "full_agent_not_tied_to_a_folder": "完整代理，不綁定資料夾",
-      "full_agent_routes_to_the_best_computer": "完整代理 · 自動分派到最合適的電腦",
-      "how_will_you_use_icebow_here": "你打算在這裡如何使用 Icebow？",
       "icebows_host_did_not_start": "Icebow 的主機未能啟動",
+      "needs_no_folder": "適合不需要資料夾的問題和工作",
+      "needs_no_folder_best_computer": "適合不需要資料夾的工作 · 自動選擇最合適的電腦",
       "nothing_here_yet": "這裡還什麼都沒有",
-      "or_run_agents_directly_on_this_computers": "或直接在這台電腦的資料夾上執行代理。",
       "pair_with_your_computer": "與你的電腦配對",
-      "start_local_host": "啟動本機主機",
       "start_local_host_instead": "改為啟動本機主機",
       "starting_icebows_host": "正在啟動 Icebow 的主機…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在嘗試。它可能在睡眠或位於其他網路。",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "指定按鍵…",
       "bind_key_badge": "指定按鍵（%{badge}）…",
-      "check_for_updates": "檢查更新項目",
-      "install_updates": "安裝更新",
+      "check_for_agent_updates": "檢查代理更新",
       "no": "否",
       "reset_to_default": "回復預設值",
-      "unbind": "解除指定"
+      "unbind": "解除指定",
+      "update_agents": "更新代理"
     },
     "ui_chip": {
       "agent_agent": "代理：%{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "正在檢查更新",
+      "checking": "正在檢查代理更新",
       "installing": "正在安裝 %{name}",
       "updating": "正在更新 %{name}"
     }
@@ -2936,11 +2932,23 @@
       "host_running": "%{name}：Icebow 主機 %{build}（%{system}）。",
       "host_starting": "正在啟動 Icebow 主機…",
       "host_unheard": "暫時無法聯絡主機。",
+      "licences": "授權條款",
+      "licences_about": "Icebow 以 Apache 2.0 開源。查看它所用的開源函式庫。",
       "live_host_log": "即時主機日誌",
       "log_paused": "已暫停（host.log）",
       "log_refreshing": "每 2 秒自動更新（host.log）",
       "no_log": "尚無主機日誌輸出。",
       "open_file": "開啟檔案",
+      "report": {
+        "about": "在任何內容離開此裝置之前，先讓你看到要傳送的內容。",
+        "details": "版本與系統",
+        "go": "前往 GitHub 繼續",
+        "intro": "這會在 GitHub 上開啟一個新 issue，任何人都能看到。你在那裡寫下發生了什麼並送出。電腦名稱、家目錄、位址和金鑰已移除，但專案名稱可能還在，請先通讀一遍。",
+        "log": "附上記錄",
+        "log_about": "最後幾行，往往能看出原因。",
+        "open": "回報…",
+        "title": "回報問題"
+      },
       "status": "狀態",
       "this_device": "此裝置",
       "version": "版本 %{version}。"
@@ -3467,21 +3475,21 @@
       "starting": "啟動中…"
     },
     "instructions": {
+      "additional": "為目前選項新增指令",
       "agents_md_fallback": "Icebow 資料夾中的 AGENTS.md",
+      "all_models": "所有模型",
+      "all_providers": "所有供應商",
       "asking": "正在向 %{host} 查詢提供給代理的指令…",
       "file_multi": "附加在以上指令之後，接著為每台電腦 Icebow 資料夾中的 AGENTS.md（若有）。",
       "file_single": "附加在以上指令之後，接著為 %{file}（若有）。",
-      "how_icebow_works": "Icebow 運作方式",
-      "own_words": "自訂指令",
-      "provider": "供應商",
-      "model": "模型",
-      "all_providers": "所有供應商",
-      "all_models": "所有模型",
-      "additional": "為目前選項新增指令",
-      "preview": "預覽合併後的指令",
       "hide_preview": "隱藏預覽",
-      "shorten": "請縮短至 %{limit} 個字元以內。",
+      "how_icebow_works": "Icebow 運作方式",
+      "model": "模型",
+      "own_words": "自訂指令",
       "own_words_placeholder": "希望所有代理都了解的事項，例如「請使用繁體中文回覆。」",
+      "preview": "預覽合併後的指令",
+      "provider": "供應商",
+      "shorten": "請縮短至 %{limit} 個字元以內。",
       "summary": "在工作階段開始時附加至各代理的指令中，最多 %{words} 詞，並於已配對電腦間同步。",
       "too_old": "%{host} 上的 Icebow 版本過舊，無法查看其代理指令，請先更新。",
       "use_icebows_words": "恢復 Icebow 預設文案",
@@ -4028,8 +4036,8 @@
         "title": "從上次停下的地方繼續"
       },
       "permissions": {
-        "about": "全部皆為選填：代理已經能撰寫程式碼及執行指令。若現在先略過，當代理首次需要某項權限時，會在這台電腦或你的手機上向你詢問。",
-        "title": "讓代理使用這台電腦"
+        "about": "之後都可以在設定中變更。若先略過某項權限，代理首次需要時會在這台電腦或你的手機上向你詢問。",
+        "title": "選擇代理可以做什麼"
       },
       "phone": {
         "about": "在手機上開啟 Icebow 並與這台電腦配對：無論身在何處都能檢視工作階段，並在需要你處理時即時收到通知。",
@@ -4043,7 +4051,6 @@
         "there_about": "這台電腦僅作為連線裝置，就像你的手機一樣，不會在本機執行任何任務。",
         "title": "你要在哪裡執行代理？"
       },
-      "skip_for_now": "暫時略過",
       "step_of": "第 %{step} / %{total} 步"
     },
     "workspace": {
@@ -4069,6 +4076,40 @@
       "watch_ci": "追蹤 CI？"
     },
     "untitled_session": "未命名工作階段"
+  },
+  "updates": {
+    "answered": "更新伺服器回應了 %{status}。",
+    "automatic": "自動安裝更新項目",
+    "automatic_about": "Icebow 會自行下載新版本，並在你結束時安裝。",
+    "coming": "正在下載 %{version}…",
+    "coming_of": "正在下載 %{version}：%{got} / %{of}。",
+    "failed": "更新未成功：%{reason}",
+    "host": {
+      "about": "Icebow 主機仍在執行更新前的版本 %{version}。重新啟動會結束這部電腦上正在執行的工作階段與終端機，工作階段之後可以繼續。",
+      "restart": "重新啟動主機",
+      "title": "完成更新"
+    },
+    "icebow": "Icebow",
+    "installing": "正在安裝 %{version}…",
+    "look": "檢查更新項目",
+    "looking": "正在檢查更新項目…",
+    "newest": "目前已是最新版本。",
+    "not_here": "此版本的 Icebow 不會自行更新。",
+    "offered": "Icebow %{version} 已推出，目前版本為 %{current}。",
+    "open_page": "打開下載頁面",
+    "ready": "Icebow %{version} 已就緒。它會在你結束 Icebow 時安裝，也可以立即重新啟動來安裝。",
+    "restart": "重新啟動 Icebow",
+    "skip": "略過此版本",
+    "strip": {
+      "coming": "正在下載 Icebow %{version}…",
+      "host": "重新啟動 Icebow 主機以完成更新",
+      "offered": "Icebow %{version} 已推出",
+      "ready": "Icebow %{version} 已就緒",
+      "updated": "Icebow 已更新至 %{version}"
+    },
+    "title": "更新",
+    "unheard": "Icebow 每天檢查兩次更新項目。",
+    "whats_new": "%{version} 新功能"
   },
   "widgets": {
     "quota": {

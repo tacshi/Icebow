@@ -1,154 +1,154 @@
-# Icebow
+<p align="center">
+  <img src="src/presence/app_icon/glacier.png" width="144" height="144" alt="Icebow's icon: a small dome of ice with two eyes under a pale rainbow, its hands on a workbench">
+</p>
 
-A workspace for agents that is not an IDE. One column: say what you want in
-the Line, watch sessions, open what they leave behind. A terminal is one gesture
-away, and your devices are one workspace.
+<h1 align="center">Icebow</h1>
 
-## Run it
+<p align="center">
+  One workspace for all your coding agents, on all your computers.
+</p>
 
-Needs Rust and the [NSH](https://nsh.dev) command line at the version in `Cargo.toml`.
+<p align="center">
+  <a href="https://icebow.dev">Website</a> ·
+  <a href="https://github.com/tacshi/Icebow/releases/latest">Download</a> ·
+  <a href="CHANGELOG.md">What's new</a> ·
+  <a href="https://github.com/tacshi/Icebow/issues">Issues</a>
+</p>
 
-```sh
-make daemon   # the host on this machine, in this terminal. It runs the agent chosen in
-              # Settings, else the one ICEBOW_AGENT names, else claude-agent-acp, codex-acp or
-              # agy (Antigravity) from your path, or a stand-in if there is none
-make run      # the app on this machine: it starts a host itself when it finds none
-make test     # unit tests and the headless flows
-make check    # formatting, lints and deslop-please
-```
+<p align="center">
+  <a href="https://github.com/tacshi/Icebow/releases/latest"><img src="https://img.shields.io/github/v/release/tacshi/Icebow?sort=semver&label=release&color=4a5bd8" alt="Latest release"></a>
+  <a href="https://github.com/tacshi/Icebow/actions/workflows/checks.yml"><img src="https://github.com/tacshi/Icebow/actions/workflows/checks.yml/badge.svg?branch=main" alt="Checks"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-4a5bd8" alt="Apache License 2.0"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14 or later"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 or 11"></a>
+  <a href="#phones-and-tablets"><img src="https://img.shields.io/badge/iOS%20%7C%20Android-beta-8a8fa3" alt="iOS and Android, in beta"></a>
+</p>
 
-Nobody needs a terminal to use Icebow. The Mac app carries its host (`icebowd`, beside its own
-program) and starts it whenever it finds none, with nothing pressed: as a login item of the
-person's own, a launchd agent (`dev.icebow.app.host`), so that it runs from each login and
-comes back if it crashes. It is given the PATH the person's shell gives a terminal, where it
-finds their agents. `icebowd start` does the same from a terminal. A host built for development,
-or kept in another folder (`ICEBOW_HOME`), is started as a process instead, never at login.
-The Windows app carries `icebowd.exe` the same way and starts it as a process, with no window;
-it does not start at login yet. What a host started either way says is kept in
-`~/.icebow/host.log`.
+Say what you want, pick an agent, and watch it work. Icebow runs the agents you already use, Claude
+Code, Codex, Antigravity and others, side by side in one app that is not an IDE. They run on your own
+computers, in a host that carries on when you close the window, and you can look in on them, answer them
+or start new work from any computer or phone you have paired.
 
-The builds of each platform are scripts, each with `--help`:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-dark.webp">
+  <img alt="Icebow with a finished session open: the list of sessions from two computers on the left, the agent's answer in the middle and the lines it changed on the right." src="docs/screenshots/changes-light.webp">
+</picture>
 
-```sh
-scripts/build-macos.sh debug    # build/Icebow-<arch>-debug.app, to run on this Mac
-scripts/build-macos.sh release  # build/Icebow-<version>-macos-<arch>.dmg, signed and notarized
-scripts/run-ios.sh              # a development build on iPhones and iPads: lists those paired
-                                # with this Mac and asks which, and finds the signing identity
-                                # and a profile that covers dev.icebow.app itself
-scripts/run-simulator.sh        # the same in the iOS simulator, the booted one or one named
-scripts/run-apk.sh              # a debug-signed APK on the Android devices adb sees: lists them
-                                # and asks which, and builds only the ABIs they run
-```
+<table>
+  <tr>
+    <td width="50%">
 
-On Windows, in PowerShell:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/glance-dark.webp">
+  <img alt="Glance: every running session as a card, with what each agent is doing now." src="docs/screenshots/glance-light.webp">
+</picture>
 
-```powershell
-scripts\build-windows.ps1 debug    # build\Icebow-<arch>-debug\Icebow.exe, with icebowd.exe beside it
-scripts\build-windows.ps1 release  # build\Icebow-<version>-windows-<arch>-setup.exe (with Inno
-                                   # Setup 6) and .zip, signed if ICEBOW_WIN_SIGN_CERT names a
-                                   # certificate
-```
+**Glance** shows what every agent is doing now.
 
-A host with no screen is set up from a terminal, as the app's Settings do it:
+</td>
+    <td width="50%">
 
-```sh
-icebowd invite          # a pairing code: 8 digits for this network, and a long code for another
-icebowd pair 1234 5678  # pair this host with the computer showing those digits (or give its long code)
-icebowd name "Studio"   # what this host is called on other devices
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/approval-dark.webp">
+  <img alt="An agent asks to run a command, with buttons to allow it, always allow it or deny it." src="docs/screenshots/approval-light.webp">
+</picture>
 
-## A relay of your own
+**Approvals** wait in one place, and on your phone.
 
-A phone on another network reaches a host through a relay. By default that is one of iroh's
-public ones. To use a Linux server of yours instead, point a DNS record (DNS only, not proxied) at
-the server with ports 80 and 443 (TCP) and 7842 (UDP) open, and run the one-line installer:
+</td>
+  </tr>
+</table>
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-relay.sh \
-  | sudo sh -s -- relay.example.com you@example.com
-```
+## Features
 
-Or run it with Docker:
+### Every agent in one place
 
-```sh
-docker run -d --name icebow-relay --restart unless-stopped \
-  --network host -v icebow-relay:/data \
-  ghcr.io/tacshi/icebow-relay relay.example.com you@example.com
-```
+- Claude Code, Codex, Antigravity, OpenCode, Grok Build, GitHub Copilot, Pi, Factory Droid, Amp, Trae and
+  OMP, and any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com). Icebow uses
+  the copy you have installed, or keeps one of its own up to date.
+- Your own sign-ins and plans. Each account shows what it has left, and a session can carry on with another
+  agent when one runs out.
+- Ask a second agent from inside a session with `@`, or let several work as a team with a shared board.
+- Bring in the sessions you already have from Claude Code and Codex.
 
-You can also build `icebow-relay` directly from source (including cross-compiling a static Linux binary from macOS):
+### Work you can follow
 
-```sh
-scripts/build-relay.sh linux-amd64   # build/relay/icebow-relay-linux-amd64 (static musl, runs on any Ubuntu/Debian)
-scripts/build-relay.sh               # native binary for this machine
-```
+- Each session's steps, commands, edits, plans and pictures as they happen, and the files, changes and pages it
+  leaves behind.
+- A folder of its own for each session (a git worktree), so several can work in one repository at once.
+- Terminals, a file browser, a preview of your dev server and Canvases, pages an agent draws for you, beside
+  the session.
+- Pull requests and issues of GitHub, GitLab, Codeberg, Gitea, Forgejo and Bitbucket: read, review, watch the
+  checks, and merge.
 
-It gets its own certificate from Let's Encrypt, serves only who brings its token (stored in
-`~/.icebow-relay/token`, or supplied via `ICEBOW_RELAY_TOKEN`), and prints the address to paste into
-**Settings → Network → Through a relay of your own** (or run on each host):
+### All your computers as one
 
-```sh
-icebowd relay https://<token>@relay.example.com
-```
+- Pair devices with a code. They find each other on your network, over Tailscale, or through a relay, and what
+  they say is encrypted from end to end.
+- Start work on any of them from any other. A project that is on two computers is one project.
+- Phones hear when a session finishes or needs you, and you can answer from the notice.
 
-You can print the address again at any time with `icebow-relay --print-address relay.example.com`.
-The host uses it from its next start, and the devices it pairs are told of it by the pairing
-code. `icebow-relay --plain 127.0.0.1:8080` serves plain HTTP instead, behind a proxy that ends
-TLS.
+### You decide what runs
 
-## Notices on a phone
+- Guardian lets safe local work through (reads, edits, builds and tests) and asks you about the rest. Merges,
+  force-pushes and deletions always ask.
+- Your code, sessions and keys stay on your computers. There is no Icebow account, and Icebow collects nothing
+  about you: [PRIVACY.md](PRIVACY.md).
 
-A phone hears of its sessions while Icebow sleeps there through Apple's APNs (iOS) or Google's
-Firebase Cloud Messaging (Android). A host hands each notice (a session that needs you, ends its
-turn, has its CI fail or its pull request offer something, and its computer asking to allow
-something) to Icebow's push service, which alone holds Icebow's APNs and FCM signing credentials
-and passes the notice on to Apple or Google. It is a Cloudflare Worker in `services/push`,
-reached at `https://push.icebow.dev`. Neither it, Apple, nor Google reads what a notice says: the
-host seals that with a per-host key derived from the phone's `notices.key` (`ChaCha20-Poly1305`
-with routing AAD), and Icebow opens it on the phone (`packaging/ios/notices` on iOS;
-`packaging/android/notices` on Android). What goes in the clear is only the host and session a
-press opens (plus `"A session has news."` on iOS).
-`ICEBOW_PUSH=off` keeps a host from pushing, and `ICEBOW_PUSH=<url>` hands its notices to another
-service. A service of your own can take notices only from your hosts: give it a `PUSH_TOKEN`
-secret (`npx cf workers secrets update PUSH_TOKEN --worker icebow-push --type secret_text`) and each host the same as `ICEBOW_PUSH_TOKEN`.
+### Made to fit in
 
-```sh
-cd services/push
-node --test .                                                                                # its tests
-npm install                                                                                  # once: cf and @cloudflare/vite-plugin
-npx cf deploy
-npx cf workers secrets update APNS_KEY --worker icebow-push --type secret_text < AuthKey_<id>.p8             # iOS APNs key
-npx cf workers secrets update FCM_SERVICE_ACCOUNT --worker icebow-push --type secret_text < service-account.json  # Android FCM service account
-```
+- Native on every platform, in light and dark, with your accent colour, and usable by keyboard and screen reader.
+- In English, 简体中文, 繁體中文, 日本語, 한국어, Français and Español.
+- Plugins for Linear, Notion, Slack, Discord, Figma, Jira and Confluence, Azure DevOps and more, or your own.
 
-To enable Android remote push in an APK build, create an Android app for `dev.icebow.app` in
-Firebase Console, download its `google-services.json` to
-`packaging/android/notices/google-services.json` (gitignored, or point
-`ICEBOW_ANDROID_GOOGLE_SERVICES` at it), upload the Firebase service account JSON to
-`services/push` as `FCM_SERVICE_ACCOUNT`, and rebuild with `scripts/run-apk.sh`. Without
-`google-services.json`, the APK still builds and shows local notifications (including inline
-**Allow once** / **Deny** actions on Android 13+ via `POST_NOTIFICATIONS`).
+## Install
 
-## One-click OAuth broker
+Download Icebow from [icebow.dev](https://icebow.dev) or the
+[latest release](https://github.com/tacshi/Icebow/releases/latest):
 
-Connector sign-in uses a stateless Cloudflare Worker in `services/auth`, reached at
-`https://auth.icebow.dev`. It holds confidential OAuth client secrets and gives each provider a
-single fixed callback URL (`https://auth.icebow.dev/v1/callback/<provider>`), then bounces the
-one-time code straight back to `http://127.0.0.1:<port>/oauth/callback` or
-`icebow1://oauth/callback` with PKCE preserved. Tokens are never stored or logged.
-`ICEBOW_AUTH=off` disables the broker, and `ICEBOW_AUTH=<url>` points hosts at your own deployment.
-Optionally lock down a private deployment with `AUTH_TOKEN` on the worker and `ICEBOW_AUTH_TOKEN` on each host.
+| | File |
+|---|---|
+| **Mac**, Apple silicon | `Icebow-<version>-macos-arm64.dmg` |
+| **Windows**, x64 | `Icebow-<version>-windows-x64-setup.exe` |
 
-```sh
-cd services/auth
-node --test .
-npm install
-npx cf deploy
-openssl rand -base64 32 | npx cf workers secrets update STATE_SECRET --worker icebow-auth --type secret_text
-# Repeat <PROVIDER>_CLIENT_ID (and <PROVIDER>_CLIENT_SECRET when needed) for each provider you register.
-```
+The Windows installer is not signed yet, so SmartScreen asks first: choose **More info**, then **Run anyway**.
+Icebow updates itself after that, from releases signed with its own key.
 
-An iPhone build receives pushes only when signed with a profile for `dev.icebow.app` itself
-that grants Push Notifications and the group `group.dev.icebow.app`, and opens them with one
-for `dev.icebow.app.notices` that grants the group; Xcode makes both for the team. With a
-team's wildcard profile, a phone is told only that a session has news.
+Then open Icebow. It finds the agents on your computer, helps you sign in to them, and brings in earlier
+sessions if you like. To add a phone or a second computer, open **Settings → Devices** and pair it.
+
+### Phones and tablets
+
+The iPhone, iPad and Android apps are in beta. They show and drive the sessions on your computers, and need one
+to pair with. The [website](https://icebow.dev/download) has the current way to get each.
+
+### Requirements
+
+- macOS 14 or later, or Windows 10 (1809) or later
+- For the betas: iOS or iPadOS 15 or later, or Android 8 or later
+- [Git](https://git-scm.com), and an account with at least one agent
+
+## Documentation
+
+- [Running parts of Icebow yourself](docs/self-hosting.md): a host on a server, a relay of your own, and the
+  push and sign-in services
+- [Developing Icebow](docs/development.md): run it from source, how it is laid out, and how each platform is built
+- [Releasing](docs/releasing.md): how a version goes out
+
+## Contributing
+
+Bug reports and ideas are welcome as [issues](https://github.com/tacshi/Icebow/issues), and changes as pull
+requests: [CONTRIBUTING.md](CONTRIBUTING.md) says how. For a security problem, please
+[report it privately](SECURITY.md).
+
+## Thanks
+
+Icebow is built with [NSH](https://nsh.dev), [Ghostty](https://ghostty.org)'s terminal,
+[iroh](https://iroh.computer), [Tailscale](https://tailscale.com) and the
+[Agent Client Protocol](https://agentclientprotocol.com), and the libraries in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+## License
+
+[Apache License 2.0](LICENSE). The names and logos of the agents and services Icebow works with belong to their
+owners, who are not affiliated with Icebow.

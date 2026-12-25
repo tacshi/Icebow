@@ -1,4 +1,5 @@
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
@@ -247,7 +248,7 @@ fn switcher(
         .text_color(crate::ui::paint::MUTED_FG)
         .child(muted(tr("app.line_picker.switch"), Type::Meta))
         .child(icon(Icon::ChevronRight, 14.0));
-    switch.justify_between().gap_2().min_h(px(tokens::touch_target())).px_3().child(named).child(switch_to)
+    switch.justify_between().gap_2().min_h(px(room::touch_target())).px_3().child(named).child(switch_to)
 }
 
 fn device_badge(name: SharedString) -> View {
@@ -399,7 +400,7 @@ fn entry_row(
                 .child(path),
         );
     if !desktop {
-        main = main.min_h(px(tokens::touch_target()));
+        main = main.min_h(px(room::touch_target()));
     }
     if other_device {
         main = main.child(device_badge(computer_name));
@@ -459,7 +460,7 @@ fn entry_row(
             if desktop {
                 btn = btn.size(px(28.0)).mr_1().child(hint_on(tip, Placement::Top));
             } else {
-                btn = btn.size(px(tokens::touch_target()));
+                btn = btn.size(px(room::touch_target()));
             }
             btn
         })
@@ -864,7 +865,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
                 let row = tile_row(
                     glyph_tile(Icon::Agent),
                     tr("app.line_picker.no_project"),
-                    muted(tr("app.line_picker.full_agent_not_tied_to_a_folder"), Type::Micro),
+                    muted(tr("app.sessions_pages.needs_no_folder"), Type::Micro),
                     tick(chat_chosen),
                 )
                 .test_id("where-just-chat")
@@ -896,7 +897,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
         let on = when(several, move || muted(active_name, Type::Meta));
         let add_row = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), on, view())
             .test_id("where-add-folder")
-            .when(!desktop, |b| b.min_h(px(tokens::touch_target())))
+            .when(!desktop, |b| b.min_h(px(room::touch_target())))
             .on_press(add)
             .nav_focus_in_trap(200, 10, false, move || {
                 add();
@@ -1000,7 +1001,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             move || {
                 let shown = shown();
                 view()
-                    .w(px(tokens::floating(320.0)))
+                    .w(px(room::floating(320.0)))
                     .p_1p5()
                     .gap_0p5()
                     .rounded(crate::ui::paint::CORNER_LG)
@@ -1017,34 +1018,33 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             .open(move || Some(listed.get()))
             // Escape clears what is typed or leaves a sub-view first, and only then closes the popover.
             .close_on_escape(move || mode.get() == Mode::Folders && !searching() && !escaped.get())
-            .on_open_change(move |event: &PopoverEvent| match event {
-                PopoverEvent::OpenChange(open, _) => {
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
                     listed.set(*open);
                     if !*open {
                         reset();
                     }
                 }
-                PopoverEvent::Cancel => {
-                    if escaped.get_untracked() {
-                        escaped.set(false);
-                    } else if mode.get_untracked() == Mode::CloudRepos {
-                        if !cloud_query.with_untracked(String::is_empty) {
-                            clear_cloud_search();
-                        } else {
-                            leave_cloud();
-                        }
-                    } else if mode.get_untracked() != Mode::Folders {
-                        mode.set(Mode::Folders);
-                    } else if searching() {
-                        clear_search();
+            })
+            .on_cancel(move || {
+                if escaped.get_untracked() {
+                    escaped.set(false);
+                } else if mode.get_untracked() == Mode::CloudRepos {
+                    if !cloud_query.with_untracked(String::is_empty) {
+                        clear_cloud_search();
+                    } else {
+                        leave_cloud();
                     }
+                } else if mode.get_untracked() != Mode::Folders {
+                    mode.set(Mode::Folders);
+                } else if searching() {
+                    clear_search();
                 }
-                _ => {}
             })
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
                 let next = !listed.get_untracked();
                 listed.set(next);
@@ -1181,7 +1181,7 @@ where
                 })),
                 move || {
                     view()
-                        .w(px(tokens::floating(280.0)))
+                        .w(px(room::floating(280.0)))
                         .p_1p5()
                         .gap_0p5()
                         .rounded(crate::ui::paint::CORNER_LG)
@@ -1206,7 +1206,7 @@ where
                 .placement(Placement::Top)
                 .align(Align::Start)
                 .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
+                .margin(px(room::MARGIN))
                 .trigger(trigger.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 10, false, move || {
                     open.update(|now| *now = !*now);
                     true
@@ -1235,7 +1235,7 @@ pub fn just_chat_row(
     let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
     picked_tile_row(glyph_tile(Icon::Agent), tr("app.line_picker.no_project"), under, view().child(key_hint), picked)
         .test_id("just-chat-row")
-        .accessibility_label(tr("app.line_picker.no_project_full_agent"))
+        .accessibility_label(tr("app.line_picker.no_project_needs_no_folder"))
         .on_press(on_chat)
         .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
             on_chat();

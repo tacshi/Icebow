@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} 已离线",
       "device_offline_cloud": "%{device} 当前离线。重新连接后即可浏览云端仓库。",
       "devices": "设备",
-      "full_agent_not_tied_to_a_folder": "完整智能体，不绑定文件夹",
       "looking_up_repositories": "正在查找仓库…",
       "machine": "电脑",
       "machines": "电脑",
@@ -704,7 +703,7 @@
       "no_matching_folders": "没有匹配的文件夹。",
       "no_matching_repositories": "没有匹配的仓库。",
       "no_project": "无项目",
-      "no_project_full_agent": "无项目，完整智能体",
+      "no_project_needs_no_folder": "无项目，适合不需要文件夹的问题和任务",
       "no_projects_yet": "还没有项目。",
       "one_matching_repo": "1 个匹配",
       "other_devices": "其他设备",
@@ -1469,21 +1468,18 @@
       "show_n_more": "再显示 %{n} 个"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 不选项目 · ⌘1 到 ⌘5 选择项目",
       "add_another_computer": "添加另一台电脑",
       "all_projects_n": "全部项目（%{n}）",
+      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 选择项目",
       "connecting_to_only": "正在连接 %{only}…",
       "connecting_to_your_computers": "正在连接你的电脑…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 不选项目 · Ctrl+1 到 Ctrl+5 选择项目",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 选择项目",
       "find_the_largest_files_in_my_downloads_f": "找出我下载文件夹里最大的文件",
-      "full_agent_not_tied_to_a_folder": "完整智能体，不绑定文件夹",
-      "full_agent_routes_to_the_best_computer": "完整智能体 · 自动分配到最合适的电脑",
-      "how_will_you_use_icebow_here": "你打算在这里如何使用 Icebow？",
       "icebows_host_did_not_start": "Icebow 的主机未能启动",
+      "needs_no_folder": "适合不需要文件夹的问题和任务",
+      "needs_no_folder_best_computer": "适合不需要文件夹的任务 · 自动选择最合适的电脑",
       "nothing_here_yet": "这里还什么都没有",
-      "or_run_agents_directly_on_this_computers": "或直接在这台电脑的文件夹上运行智能体。",
       "pair_with_your_computer": "与你的电脑配对",
-      "start_local_host": "启动本地主机",
       "start_local_host_instead": "改为启动本地主机",
       "starting_icebows_host": "正在启动 Icebow 的主机…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在尝试。它可能在休眠或处于其他网络。",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "绑定按键…",
       "bind_key_badge": "绑定按键（%{badge}）…",
-      "check_for_updates": "检查更新",
-      "install_updates": "安装更新",
+      "check_for_agent_updates": "检查智能体更新",
       "no": "否",
       "reset_to_default": "恢复默认",
-      "unbind": "解除绑定"
+      "unbind": "解除绑定",
+      "update_agents": "更新智能体"
     },
     "ui_chip": {
       "agent_agent": "智能体：%{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "正在检查更新",
+      "checking": "正在检查智能体更新",
       "installing": "正在安装 %{name}",
       "updating": "正在更新 %{name}"
     }
@@ -2936,11 +2932,23 @@
       "host_running": "%{name}：Icebow 主机 %{build}（%{system}）。",
       "host_starting": "正在启动 Icebow 主机…",
       "host_unheard": "暂时无法联系主机。",
+      "licences": "许可证",
+      "licences_about": "Icebow 以 Apache 2.0 开源。查看它所用的开源库。",
       "live_host_log": "实时主机日志",
       "log_paused": "已暂停（host.log）",
       "log_refreshing": "每 2 秒自动刷新（host.log）",
       "no_log": "暂无主机日志输出。",
       "open_file": "打开文件",
+      "report": {
+        "about": "在任何内容离开此设备之前，先让你看到要发送的内容。",
+        "details": "版本和系统",
+        "go": "前往 GitHub 继续",
+        "intro": "这会在 GitHub 上打开一个新 issue，任何人都能看到。你在那里写下发生了什么并提交。电脑名称、主文件夹、地址和密钥已被去掉，但项目名称可能还在，请先通读一遍。",
+        "log": "附上日志",
+        "log_about": "最后几行，往往能看出原因。",
+        "open": "报告…",
+        "title": "报告问题"
+      },
       "status": "状态",
       "this_device": "此设备",
       "version": "版本 %{version}。"
@@ -3467,21 +3475,21 @@
       "starting": "正在启动…"
     },
     "instructions": {
+      "additional": "为当前选择添加指令",
       "agents_md_fallback": "Icebow 文件夹中的 AGENTS.md",
+      "all_models": "所有模型",
+      "all_providers": "所有提供商",
       "asking": "正在询问 %{host} 向智能体提供的指令…",
       "file_multi": "附加在以上指令之后，其次为每台电脑 Icebow 文件夹中的 AGENTS.md（若存在）。",
       "file_single": "附加在以上指令之后，其次为 %{file}（若存在）。",
-      "how_icebow_works": "Icebow 工作方式",
-      "own_words": "自定义指令",
-      "provider": "提供商",
-      "model": "模型",
-      "all_providers": "所有提供商",
-      "all_models": "所有模型",
-      "additional": "为当前选择添加指令",
-      "preview": "预览合并后的指令",
       "hide_preview": "隐藏预览",
-      "shorten": "请缩短至 %{limit} 个字符以内。",
+      "how_icebow_works": "Icebow 工作方式",
+      "model": "模型",
+      "own_words": "自定义指令",
       "own_words_placeholder": "希望所有智能体都了解的内容，例如“请使用中文回复。”",
+      "preview": "预览合并后的指令",
+      "provider": "提供商",
+      "shorten": "请缩短至 %{limit} 个字符以内。",
       "summary": "在会话启动时附加到各智能体的指令中，共约 %{words} 词，并在已配对电脑间同步。",
       "too_old": "%{host} 上的 Icebow 版本过旧，无法查看其智能体指令，请先更新。",
       "use_icebows_words": "恢复 Icebow 默认文案",
@@ -4028,8 +4036,8 @@
         "title": "从上次离开的地方继续"
       },
       "permissions": {
-        "about": "以下均为可选项：智能体现在即可编写代码和运行命令。如果先跳过，智能体首次需要某项权限时会在本机或手机上向你请求。",
-        "title": "允许智能体使用此电脑"
+        "about": "以后都可以在设置中更改。如果先跳过某项权限，智能体首次需要它时会在本机或手机上向你请求。",
+        "title": "选择智能体可以做什么"
       },
       "phone": {
         "about": "在手机上打开 Icebow 并与此电脑配对：随时随地查看会话，并在需要你处理时收到提醒。",
@@ -4043,7 +4051,6 @@
         "there_about": "此电脑仅作为客户端连接过去，就像手机一样，本机不运行智能体。",
         "title": "你的智能体将在哪里运行？"
       },
-      "skip_for_now": "暂时跳过",
       "step_of": "第 %{step} / %{total} 步"
     },
     "workspace": {
@@ -4069,6 +4076,40 @@
       "watch_ci": "关注 CI？"
     },
     "untitled_session": "未命名会话"
+  },
+  "updates": {
+    "answered": "更新服务器返回了 %{status}。",
+    "automatic": "自动安装更新",
+    "automatic_about": "Icebow 会自行下载新版本，并在你退出时安装。",
+    "coming": "正在下载 %{version}…",
+    "coming_of": "正在下载 %{version}：%{got} / %{of}。",
+    "failed": "更新未成功：%{reason}",
+    "host": {
+      "about": "Icebow 主机仍在运行更新前的版本 %{version}。重启会结束这台电脑上正在运行的会话和终端，会话之后可以继续。",
+      "restart": "重启主机",
+      "title": "完成更新"
+    },
+    "icebow": "Icebow",
+    "installing": "正在安装 %{version}…",
+    "look": "检查更新",
+    "looking": "正在检查更新…",
+    "newest": "当前已是最新版本。",
+    "not_here": "此版本的 Icebow 不会自行更新。",
+    "offered": "Icebow %{version} 已发布，当前版本为 %{current}。",
+    "open_page": "打开下载页面",
+    "ready": "Icebow %{version} 已就绪。它会在你退出 Icebow 时安装，也可以立即重新启动来安装。",
+    "restart": "重新启动 Icebow",
+    "skip": "跳过此版本",
+    "strip": {
+      "coming": "正在下载 Icebow %{version}…",
+      "host": "重启 Icebow 主机以完成更新",
+      "offered": "Icebow %{version} 已发布",
+      "ready": "Icebow %{version} 已就绪",
+      "updated": "Icebow 已更新至 %{version}"
+    },
+    "title": "更新",
+    "unheard": "Icebow 每天检查两次更新。",
+    "whats_new": "%{version} 新功能"
   },
   "widgets": {
     "quota": {

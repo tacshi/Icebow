@@ -495,6 +495,10 @@ try {
         }
     } else {
         Remove-StaleBuilds
+        # A release keeps the line tables of its programs beside them, so a backtrace in a person's
+        # app.log can be read (scripts/read-backtrace.sh).
+        $env:CARGO_PROFILE_RELEASE_DEBUG = 'line-tables-only'
+        $env:CARGO_PROFILE_RELEASE_STRIP = 'none'
         $Stage = Join-Path $Out 'nsh-package'
         Initialize-NshPackageStage $Stage
         $prevTargetDir = $env:CARGO_TARGET_DIR
@@ -508,6 +512,7 @@ try {
         Invoke-Logged 'cargo' @('build', '--release', '-p', 'icebowd')
         if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
         Copy-Item -LiteralPath (Join-Path $Target 'release\icebowd.exe') -Destination $Built
+        Copy-Item -LiteralPath (Join-Path $Root 'LICENSE'), (Join-Path $Root 'THIRD-PARTY-NOTICES.txt') -Destination $Built
     }
     $TsnetDir = Join-Path $Root 'tailscale-bridge'
     $TsnetExe = Join-Path $Built 'icebow-tsnet.exe'
@@ -587,15 +592,41 @@ if ($Mode -eq 'debug') {
 }
 
 $Release = "$Name-$Version-windows-$Arch"
-$Zip = Join-Path $Out "$Release.zip"
+# The updater finds its archive by Rust's name of the processor (nsh's `platform()`), not the
+# installer's.
+$Zip = Join-Path $Out "$Name-$Version-windows-$(($Triple -split '-')[0]).zip"
 if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($Built, $Zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+
+# What reads a backtrace of this release later (scripts/read-backtrace.sh): each program with the
+# .pdb it names, which is under the name Cargo built it as.
+$SymbolsDir = Join-Path $Out 'symbols'
+if (Test-Path -LiteralPath $SymbolsDir) { Remove-Item -LiteralPath $SymbolsDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $SymbolsDir | Out-Null
+foreach ($program in "$Name.exe", 'icebowd.exe') {
+    $path = Join-Path $Built $program
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($path))
+    if ($text -notmatch '(?s)RSDS.{20}([^\0]{1,1024}\.pdb)\0') { Stop-Build "$program names no .pdb, so a crash of this release could not be read." }
+    $pdb = Split-Path -Leaf $Matches[1]
+    $found = Get-ChildItem -Path $Target -Recurse -Filter $pdb -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\release\\' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+    if (-not $found) { Stop-Build "the symbols of $program, $pdb, are not in $Target" }
+    Copy-Item -LiteralPath $path, $found.FullName -Destination $SymbolsDir
+}
+$SymbolsZip = Join-Path $Out "$Release-symbols.zip"
+if (Test-Path -LiteralPath $SymbolsZip) { Remove-Item -LiteralPath $SymbolsZip -Force }
+[IO.Compression.ZipFile]::CreateFromDirectory($SymbolsDir, $SymbolsZip)
 
 $Script = Join-Path $Package "$Name.iss"
 $InnoSetup = Find-InnoSetup
 if ((Test-Path -LiteralPath $Script) -and $InnoSetup) {
     Write-Host 'Making the installer'
+    # The host outlives the app's window, so uninstalling stops it first; `stop` also takes it out
+    # of the programs started at sign-in.
+    Add-Content -LiteralPath $Script -Encoding UTF8 -Value @(
+        '', '[UninstallRun]',
+        'Filename: "{app}\icebowd.exe"; Parameters: "stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopHost"')
     $Setup = Join-Path $Out "$Release-setup.exe"
     if (Test-Path -LiteralPath $Setup) { Remove-Item -LiteralPath $Setup -Force }
     Invoke-Logged $InnoSetup @('/Q', "/O$Out", "/F$Release-setup", $Script)

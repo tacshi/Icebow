@@ -1,7 +1,6 @@
+use crate::ui::room;
 use nsh_base::theme;
 use nsh_core::{element::FontAsset, prelude::*};
-
-use super::tokens::{self};
 
 const DISPLAY: FontAsset = asset!("fonts/archivo/Archivo.ttf");
 const MONO: FontAsset = asset!("fonts/jetbrains-mono/JetBrainsMono.ttf");
@@ -63,7 +62,7 @@ pub fn quoted(content: impl IntoReactive<SharedString>) -> View {
 
 pub fn heading(content: impl IntoReactive<SharedString>) -> Text {
     text(content)
-        .style_with(|s| s.text_size(px(if tokens::compact() { 22.0 } else { 26.0 })))
+        .style_with(|s| s.text_size(px(if room::compact() { 22.0 } else { 26.0 })))
         .font_weight(FontWeight::SEMIBOLD)
         .font_family(DISPLAY.family)
         .text_pretty()

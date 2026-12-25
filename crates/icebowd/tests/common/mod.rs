@@ -11,8 +11,9 @@ use icebow_proto::{Call, ProjectId, Quote, Saying, SessionId, SessionSummary};
 use icebowd::{Config, Running};
 
 /// How long a test waits for what comes next before it fails: long enough for a slow runner, as
-/// Windows on CI is, to start a program; a test that passes waits no longer than it must.
-pub const SOON: Duration = Duration::from_secs(20);
+/// Windows on CI is, to start the dozens of `git` programs one step can take while other tests do
+/// the same; a test that passes waits no longer than it must.
+pub const SOON: Duration = Duration::from_secs(90);
 
 pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     let until = std::time::Instant::now() + SOON;
@@ -92,6 +93,8 @@ impl Person for Client {
 pub fn home(name: &str) -> PathBuf {
     static NEXT_HOME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let seq = NEXT_HOME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // A Mac lets the path of the host's socket be 103 characters long, and its temp folder takes 49.
+    let name: String = name.chars().take(20).collect();
     let home = std::env::temp_dir().join(format!("mf-{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let mut overrides = icebowd::HostOverrides::new();
@@ -190,6 +193,7 @@ pub fn device(home: &Path) -> (Client, Receiver<Update>) {
     (client, updates)
 }
 
+#[track_caller]
 pub fn link_when(updates: &Receiver<Update>, wanted: Link) {
     until(updates, |update| match update {
         Update::Link(link) if *link == wanted => Some(()),
@@ -197,10 +201,12 @@ pub fn link_when(updates: &Receiver<Update>, wanted: Link) {
     });
 }
 
+#[track_caller]
 pub fn until<T>(updates: &Receiver<Update>, wanted: impl FnMut(&Update) -> Option<T>) -> T {
     until_within(updates, SOON, wanted)
 }
 
+#[track_caller]
 pub fn until_within<T>(
     updates: &Receiver<Update>,
     within: Duration,
@@ -214,6 +220,7 @@ pub fn until_within<T>(
     }
 }
 
+#[track_caller]
 pub fn sessions_when(updates: &Receiver<Update>, done: impl Fn(&[SessionSummary]) -> bool) -> Vec<SessionSummary> {
     until(updates, |update| match update {
         Update::Sessions(sessions) if done(sessions) => Some(sessions.clone()),
@@ -221,6 +228,7 @@ pub fn sessions_when(updates: &Receiver<Update>, done: impl Fn(&[SessionSummary]
     })
 }
 
+#[track_caller]
 pub fn connected(updates: &Receiver<Update>) {
     until(updates, |update| (*update == Update::Link(Link::Connected)).then_some(()));
 }

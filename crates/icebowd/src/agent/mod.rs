@@ -180,11 +180,14 @@ impl Words {
     }
 }
 
+/// Whether another session is working in any of these folders.
+type FoldersInUse = dyn Fn(&[PathBuf]) -> bool + Send + Sync;
+
 /// Checks whether another local session (such as a local sidecar's parent) is currently running in
 /// an overlapping workspace folder, so mutating actions escalate to an explicit approval prompt
 /// instead of auto-approving silently.
 #[derive(Clone)]
-pub(crate) struct WorkspaceConflictCheck(pub Arc<dyn Fn(&[PathBuf]) -> bool + Send + Sync>);
+pub(crate) struct WorkspaceConflictCheck(pub Arc<FoldersInUse>);
 
 impl std::fmt::Debug for WorkspaceConflictCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

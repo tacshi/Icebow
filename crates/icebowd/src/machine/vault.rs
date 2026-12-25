@@ -468,7 +468,10 @@ fn os_keychain_delete(plugin_id: &str, key: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn os_keychain_set(plugin_id: &str, key: &str, secret: &str) -> bool {
-    use std::process::{Command, Stdio};
+    use std::{
+        io::Write as _,
+        process::{Command, Stdio},
+    };
     let service = service_name(plugin_id);
     let label = format!("Icebow plugin {plugin_id} ({key})");
     let Ok(mut child) = Command::new("secret-tool")

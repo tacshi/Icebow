@@ -1,4 +1,5 @@
 use crate::i18n::Tr;
+use crate::ui::room;
 use std::time::Duration;
 
 use icebow_proto::{Key, KeyModifiers, MouseButton, PointerPhase};
@@ -17,7 +18,7 @@ use crate::{
         button::{NavFocusable, inline_commit_icon_button},
         icons::Icon,
         motion,
-        tokens::{self, Ink, ink},
+        tokens::{Ink, ink},
     },
 };
 
@@ -1484,9 +1485,9 @@ pub fn secret_field_with_focus(
         .label(crate::i18n::tr_or_literal(name))
         .flex_1()
         .min_w(px(0.0))
-        .h(px(tokens::control()))
+        .h(px(room::control()))
         .pl_4()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }));
     let field = match on_focus_change {
         Some(changed) => field.on_focus(move || changed(true)).on_blur(move || changed(false)),
         None => field,
@@ -1610,7 +1611,7 @@ pub fn live_text_field(
         .label(crate::i18n::tr_or_literal(name))
         .flex_1()
         .min_w(px(0.0))
-        .h(px(tokens::control()))
+        .h(px(room::control()))
         .px_3p5()
         .text_size(px(16.0));
     view()

@@ -75,79 +75,6 @@ struct Outgoing {
     pending_sidecar_message: Option<(Host, SessionId, u64)>,
 }
 
-/// Optimistic `@provider` sidecar card shown in the timeline immediately after sending, while
-/// `Call::Consult` is still on the wire or packing context before the host acknowledges it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingRole {
-    pub seq: u64,
-    pub handle: SharedString,
-    pub agent: SharedString,
-    pub asked: SharedString,
-    pub read_only: bool,
-    pub host: Option<HostId>,
-    pub computer: Option<SharedString>,
-    pub role_steps_before: usize,
-    pub sending_since_ms: u64,
-}
-
-impl PendingRole {
-    pub(super) fn to_role_card(&self) -> timeline::RoleCard {
-        timeline::RoleCard {
-            handle: self.handle.clone(),
-            label: self.agent.clone(),
-            agent: self.agent.clone(),
-            child: SessionId(String::new()),
-            asked: self.asked.clone(),
-            host: self.host.clone(),
-            computer: self.computer.clone(),
-            sending: true,
-            read_only: self.read_only,
-            sending_since_ms: Some(self.sending_since_ms),
-        }
-    }
-}
-
-pub(super) fn reconcile_pending_roles_with_steps(entries: &mut Vec<PendingRole>, steps: &[Step]) -> bool {
-    let role_steps: Vec<&icebow_client::RoleRef> =
-        steps.iter().filter(|s| s.by == icebow_client::By::Role).filter_map(|s| s.role.as_ref()).collect();
-    let before = entries.len();
-    entries.retain(|pending| {
-        let matched = role_steps
-            .iter()
-            .skip(pending.role_steps_before)
-            .any(|role| role.handle.eq_ignore_ascii_case(&pending.handle) && role.host == pending.host);
-        !matched
-    });
-    entries.len() != before
-}
-
-/// Optimistic follow-up prompt shown directly inside an already-bound sidecar's timeline while
-/// `Call::Consult` is in flight, so Main never flashes a temporary role card that vanishes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingSidecarMessage {
-    pub seq: u64,
-    pub text: SharedString,
-    pub at_ms: u64,
-    pub busy: SharedString,
-    pub person_steps_before: Option<usize>,
-}
-
-pub(super) fn reconcile_pending_sidecar_messages_with_steps(
-    entries: &mut Vec<PendingSidecarMessage>,
-    steps: &[Step],
-) -> bool {
-    let person_steps: Vec<&Step> = steps.iter().filter(|s| s.by == icebow_client::By::Person).collect();
-    let before = entries.len();
-    entries.retain(|pending| {
-        let matched = match pending.person_steps_before {
-            Some(count) => person_steps.len() > count,
-            None => person_steps.last().is_some_and(|step| step.text.trim() == pending.text.trim()),
-        };
-        !matched
-    });
-    entries.len() != before
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Shared {
     shown_host: Signal<PathBuf>,
@@ -324,18 +251,6 @@ impl ShownPage {
     }
 }
 
-/// Optimistic follow-up send in flight for a resting existing session, kept until the host reports
-/// the session active or on a new turn (or the send fails and is put back).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PendingFollowUp {
-    turns_before: u64,
-    in_flight: usize,
-}
-
-fn pending_send_remains(entry: &PendingFollowUp, summary: &SessionSummary) -> bool {
-    !matches!(summary.state, SessionState::Running | SessionState::Waiting) && summary.turns == entry.turns_before
-}
-
 /// The paths among `attached` on this device, and those already on the host at `home`; or the name
 /// of another computer that holds one of them.
 fn files_for(home: &Path, attached: Vec<DraftAttachment>) -> Result<(Vec<PathBuf>, Vec<String>), SharedString> {
@@ -348,70 +263,6 @@ fn files_for(home: &Path, attached: Vec<DraftAttachment>) -> Result<(Vec<PathBuf
         }
     }
     Ok((local, there))
-}
-
-fn record_pending_send(pending: &mut HashMap<SessionId, PendingFollowUp>, session: &SessionSummary) -> bool {
-    if matches!(session.state, SessionState::Running | SessionState::Waiting) {
-        return false;
-    }
-    pending
-        .entry(session.id.clone())
-        .and_modify(|entry| entry.in_flight += 1)
-        .or_insert(PendingFollowUp { turns_before: session.turns, in_flight: 1 });
-    true
-}
-
-fn rollback_pending_send(pending: &mut HashMap<SessionId, PendingFollowUp>, session: &SessionId) {
-    if let Some(entry) = pending.get_mut(session) {
-        entry.in_flight = entry.in_flight.saturating_sub(1);
-        if entry.in_flight == 0 {
-            pending.remove(session);
-        }
-    }
-}
-
-fn has_settled_pending_sends(pending: &HashMap<SessionId, PendingFollowUp>, sessions: &[SessionSummary]) -> bool {
-    pending.iter().any(|(id, entry)| {
-        !sessions.iter().find(|s| s.id == *id).is_some_and(|summary| pending_send_remains(entry, summary))
-    })
-}
-
-fn reconcile_pending_sends(pending: &mut HashMap<SessionId, PendingFollowUp>, sessions: &[SessionSummary]) {
-    pending.retain(|id, entry| {
-        sessions.iter().find(|s| s.id == *id).is_some_and(|summary| pending_send_remains(entry, summary))
-    });
-}
-
-#[derive(Clone, PartialEq)]
-struct PendingStart {
-    /// Monotonic sequence identifying this optimistic start's page so it keeps the same
-    /// `NavPage` / pane identity once the host assigns the real `SessionId`.
-    seq: u64,
-    /// Set once the host answers with `Update::Started(id)`, until `Update::Sessions` includes `id`.
-    session: Option<SessionId>,
-    summary: SessionSummary,
-    /// False once the person left it before the host answered: it is no longer drawn, another
-    /// session still cannot start until it is answered, and once answered it does not pull them
-    /// back to it.
-    shown: bool,
-}
-
-/// Applies `Update::Started(session)` to any pending optimistic start, returning whether the UI
-/// should open `session` and, when the optimistic start was still shown, the page sequence that
-/// should remain attached to `session`.
-///
-/// When the person already left the starting session (`shown == false`), the pending start is
-/// cleared without pulling them back to `session`.
-fn resolve_started(starting: &mut Option<PendingStart>, session: &SessionId, known: bool) -> (bool, Option<u64>) {
-    let promoted = starting.as_ref().filter(|pending| pending.shown).map(|pending| pending.seq);
-    let follow = starting.as_ref().is_none_or(|pending| pending.shown);
-    if !follow || known {
-        *starting = None;
-    } else if let Some(pending) = starting {
-        pending.session = Some(session.clone());
-        pending.summary.id = session.clone();
-    }
-    (follow, promoted)
 }
 
 fn resolve_shown_page(
@@ -441,22 +292,6 @@ fn resolve_page_session_id(
             .map(|(id, _)| id.clone())
             .or_else(|| starting.filter(|pending| pending.seq == *seq).map(|pending| pending.summary.id.clone())),
     }
-}
-
-fn promote_pending_attachments(
-    pending: &mut HashMap<SessionId, timeline::PendingFirstAttachments>,
-    session: &SessionId,
-    has_attached: bool,
-) -> bool {
-    let Some(mut entry) = pending.remove(&SessionId(STARTING_ID.to_owned())) else {
-        return false;
-    };
-    if has_attached {
-        return false;
-    }
-    entry.uploading = false;
-    pending.insert(session.clone(), entry);
-    true
 }
 
 fn is_syncing_session_steps(session: &SessionSummary, has_steps: bool, started_here: bool) -> bool {
@@ -514,12 +349,12 @@ pub(crate) struct Host {
     listing: Signal<Option<FolderListing>>,
     file_listing: Signal<Option<FileListing>>,
     tree: Signal<FileTree>,
-    browse_queue: Stored<VecDeque<tree::BrowseTarget>>,
+    browse_queue: Stored<VecDeque<tree::Browse>>,
     rex_peers: Signal<Vec<icebow_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
     rex_list: Signal<Option<icebow_proto::RexListSnapshot>>,
     rex: Signal<RexCache>,
-    rex_feed: Stored<rex_feed::RexTerminalFeed>,
+    rex_feed: Stored<rex::RexTerminalFeed>,
     rex_pending_ops: Stored<rex::PendingRexQueue>,
     rex_stream_ready: Signal<bool>,
     rex_stream_unsupported: Signal<bool>,
@@ -772,7 +607,7 @@ impl Host {
                 rex_peers_loading: signal(false),
                 rex_list: signal(None),
                 rex: signal(RexCache::default()),
-                rex_feed: stored(rex_feed::RexTerminalFeed::default()),
+                rex_feed: stored(rex::RexTerminalFeed::default()),
                 rex_pending_ops: stored(rex::PendingRexQueue::default()),
                 rex_stream_ready: signal(false),
                 rex_stream_unsupported: signal(false),
@@ -1982,17 +1817,17 @@ mod cache;
 mod card_inputs;
 mod hear;
 mod managed;
+mod pending;
 mod pictures;
 mod rex;
-pub(crate) use rex::layout_resize_split;
-mod rex_feed;
-pub(crate) use rex_feed::RexSizeMismatch;
+pub(crate) use rex::{RexServerIdentity, RexSizeMismatch, is_local_rex_endpoint, layout_resize_split};
 mod send;
 mod sessions;
 mod tree;
 pub(crate) use tree::FileTree;
 mod tunnels;
 mod types;
+use self::pending::{PendingFollowUp, PendingRole, PendingSidecarMessage, PendingStart};
 #[cfg(test)]
 use pictures::linked_file_name;
 #[cfg(test)]

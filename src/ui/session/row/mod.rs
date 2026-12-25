@@ -1,6 +1,7 @@
 use crate::i18n::tr;
 use crate::i18n::tr_args;
 use crate::i18n::tr_args_string;
+use crate::ui::room;
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::SessionState;
@@ -181,7 +182,7 @@ pub struct SessionFold {
 }
 
 fn sidebar_row_wash() -> AdaptiveColor {
-    if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }
+    if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }
 }
 
 fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoElement {
@@ -315,7 +316,7 @@ fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoE
             )
             .child(icon_of(move || if expanded_for_icon() { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0));
         if !is_desktop() {
-            btn = btn.hit_slop(mobile_hit_slop(toggle_h, tokens::touch_target()));
+            btn = btn.hit_slop(mobile_hit_slop(toggle_h, room::touch_target()));
         }
         btn
     })
@@ -324,7 +325,7 @@ fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoE
 fn session_row_hero_key(key: &str) -> impl Fn() -> Option<std::sync::Arc<str>> + 'static {
     let hero_key = (!key.is_empty()).then(|| std::sync::Arc::<str>::from(format!("session-hero:{key}")));
     move || {
-        if !tokens::panes() && os() != nsh_core::platform::Os::Ios { hero_key.clone() } else { None }
+        if !room::panes() && os() != nsh_core::platform::Os::Ios { hero_key.clone() } else { None }
     }
 }
 
@@ -401,13 +402,13 @@ fn session_row_listed_inner(row: SessionRowInner<'_>) -> View {
     let settles = move || face.with(|face| face.settles);
     let beside = move || face.with(|face| face.beside);
     let recedes = move || face.with(|face| face.recedes) && !open() && !beside();
-    let fingers = tokens::fingers();
+    let fingers = room::fingers();
     let (step, line) = if fingers { (Type::Title, 22.0) } else { (Type::Body, 20.0) };
     let (small, head) = if fingers { (Type::Step, 20.0) } else { (Type::Meta, 18.0) };
     let badge_surface = move || {
         if open() {
             tokens::ink(Ink::Selection)
-        } else if is_desktop() && tokens::panes() {
+        } else if is_desktop() && room::panes() {
             tokens::ink(Ink::Sidebar)
         } else {
             theme().background
@@ -769,7 +770,7 @@ fn nested_session_row_listed_inner(
     let state = move || face.with(|f| f.state);
     let beside = move || face.with(|f| f.beside);
     let recedes = move || face.with(|f| f.recedes) && !open() && !beside();
-    let fingers = tokens::fingers();
+    let fingers = room::fingers();
     let wash = sidebar_row_wash;
 
     let dot = view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || match state() {
@@ -879,7 +880,7 @@ fn nested_session_row_listed_inner(
         .child(state_label);
 
     if !is_desktop() {
-        btn = btn.min_h(px(tokens::touch_target()));
+        btn = btn.min_h(px(room::touch_target()));
     }
 
     view().shared_bounds(session_row_hero_key(key)).child(btn)

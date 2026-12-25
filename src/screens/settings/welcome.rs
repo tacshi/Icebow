@@ -15,9 +15,10 @@ use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
-    agents::{agent_rows, sign_in, signs_in, usual_agent},
+    agents::{agent_rows, guardian_setting, sign_in, signs_in},
     paired::copy_long,
-    workspace::{Open, called, permissions},
+    permissions::permissions,
+    workspace::{Open, called},
 };
 use crate::{
     desk::Desk,
@@ -354,23 +355,14 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
     match step {
         AGENTS => agents(host, open, counted, done).into_element(),
         HISTORY => history(host, counted, done).into_element(),
-        PERMISSIONS => {
-            let any = move || {
-                host.permissions()
-                    .is_some_and(|stand| stand.needed.iter().any(|one| one.askable && one.allowed == Some(true)))
-            };
-            let go = move || {
-                if any() { tr("common.continue") } else { tr("settings.welcome.skip_for_now") }
-            };
-            page(
-                counted,
-                Tr("settings.welcome.permissions.title"),
-                Tr("settings.welcome.permissions.about"),
-                permissions(host),
-                Some(foot(go, done, None)),
-            )
-            .into_element()
-        }
+        PERMISSIONS => page(
+            counted,
+            Tr("settings.welcome.permissions.title"),
+            Tr("settings.welcome.permissions.about"),
+            view().child(group_of(Tr("settings.agents.new_sessions"), guardian_setting(desk))).child(permissions(host)),
+            Some(foot(Tr("common.continue"), done, None)),
+        )
+        .into_element(),
         _ => phone(host, counted, done).into_element(),
     }
 }
@@ -469,7 +461,7 @@ fn agents(
     };
     let body = move |key: SharedString| {
         let key = stored(key);
-        let usual = move || usual_agent(&settings()) == *key.get();
+        let usual = move || settings().usual_agent() == *key.get();
         let active_path = move || {
             settings()
                 .agents

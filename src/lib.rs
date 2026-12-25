@@ -2,7 +2,6 @@
 #![cfg_attr(all(test, target_os = "macos", debug_assertions), allow(linker_messages))]
 
 mod desk;
-mod diagnostics;
 mod host;
 mod prefs;
 
@@ -10,6 +9,7 @@ pub(crate) use desk::plugins;
 pub use prefs::i18n::translations;
 pub(crate) use prefs::{i18n, keybindings};
 mod presence;
+mod program;
 mod remote;
 mod scanner;
 mod screens;
@@ -19,18 +19,28 @@ mod timeline;
 mod ui;
 mod voice;
 
+pub(crate) use program::updates;
 pub(crate) use remote::{looking, simulator, unlock};
 pub(crate) use timeline::drafts;
 
-pub use diagnostics::enable_fatal_engine_unwind_guard;
+pub use program::diagnostics::enable_fatal_engine_unwind_guard;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub use diagnostics::install_desktop_logging;
+pub use program::diagnostics::install_desktop_logging;
 
 /// Enables physical desktop HID TV remote and AppKit beep-suppression hooks for the real desktop
 /// application (skipped during headless test runs so attached hardware cannot interfere with
 /// simulated screens).
 pub fn enable_hardware_input() {
     keybindings::enable_hardware_input();
+}
+
+/// What `src/main.rs` does before the app runs, for a packaged app: `nsh package` runs the app by a
+/// program of its own, which has only this library.
+#[cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn prepare_packaged_app() {
+    program::diagnostics::keep_backtraces();
+    enable_fatal_engine_unwind_guard();
+    enable_hardware_input();
 }
 
 use nsh_core::{
@@ -42,6 +52,10 @@ use nsh_core::{
 
 #[native_module("icebow/native")]
 fn native(registry: &mut Registry) {
+    #[cfg(windows)]
+    desk::start_host_at_sign_in();
+    #[cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    prepare_packaged_app();
     registry.register::<App>();
     registry.assets(assets!());
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
@@ -160,7 +174,7 @@ pub fn app_root(options: StartOptions) -> nsh_core::element::Root {
 }
 
 fn app_body(options: StartOptions) -> impl IntoElement {
-    let _engine_guard = stored(diagnostics::EngineUnwindGuard::desktop());
+    let _engine_guard = stored(program::diagnostics::EngineUnwindGuard::desktop());
     i18n::ensure_registered();
     ui::take_the_systems_colours();
     let shown = signal(true);

@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::Base;
@@ -55,7 +59,7 @@ impl Worktree {
     /// non-tracking `pr/<number>` branch; same-repo PRs check out the PR branch directly.
     pub(crate) fn make_for_pr(&self, number: u64, fork: bool) -> Result<()> {
         validate_branch(&self.branch)?;
-        if self.at.is_dir() {
+        if self.stands()? {
             return Ok(());
         }
         let parent = self.at.parent().context("a worktree has a folder to be made in")?;
@@ -142,7 +146,7 @@ impl Worktree {
     /// inherits whatever unrelated branch this computer's checkout happens to have checked out.
     pub(crate) fn make_from_preferred_or(&self, from: Base, preferred_branch: Option<&str>) -> Result<Option<String>> {
         validate_branch(&self.branch)?;
-        if self.at.is_dir() {
+        if self.stands()? {
             return Ok(None);
         }
         let parent = self.at.parent().context("a worktree has a folder to be made in")?;
@@ -215,56 +219,103 @@ impl Worktree {
         self.remove_settled(false)
     }
 
+    /// Whether this worktree is there for a session to work in. What a removal left behind is
+    /// cleared first, so that nobody is put to work in half a folder.
+    fn stands(&self) -> Result<bool> {
+        if !self.at.is_dir() {
+            let _ = std::fs::remove_file(self.leftover_note());
+            return Ok(false);
+        }
+        if !self.is_leftover() {
+            return Ok(true);
+        }
+        if !self.clear_leftover() {
+            bail!("{} is still being removed: a program has a file in it open", self.at.display());
+        }
+        Ok(false)
+    }
+
+    /// Git's own folder for this worktree, while git still knows it.
+    fn git_folder(&self) -> Option<PathBuf> {
+        let link = std::fs::read_to_string(self.at.join(".git")).ok()?;
+        Some(self.at.join(link.strip_prefix("gitdir:")?.trim())).filter(|folder| folder.is_dir())
+    }
+
+    /// The file beside this worktree that says git agreed to remove it and let it go, but could
+    /// not delete all of it.
+    fn leftover_note(&self) -> PathBuf {
+        let name = self.at.file_name().unwrap_or_default().to_string_lossy();
+        self.at.with_file_name(format!(".{name}.leftover"))
+    }
+
+    /// Whether this folder is only what git could not delete of a worktree it removed: on Windows,
+    /// a file some program has open stays, and git no longer knows the folder.
+    pub(crate) fn is_leftover(&self) -> bool {
+        self.leftover_note().is_file() && self.git_folder().is_none()
+    }
+
+    /// Deletes a folder git does not know: all of what a removal left, or else only an empty one,
+    /// as files in any other may be the person's.
+    fn clear_leftover(&self) -> bool {
+        let cleared =
+            if self.is_leftover() { std::fs::remove_dir_all(&self.at) } else { std::fs::remove_dir(&self.at) };
+        if cleared.is_ok() {
+            self.folder_gone();
+        }
+        cleared.is_ok()
+    }
+
+    /// Clears what is kept about this worktree's folder once it is gone.
+    fn folder_gone(&self) {
+        let _ = std::fs::remove_file(self.leftover_note());
+        let _ = out(git(&self.origin).args(["worktree", "prune"]));
+        if let Some(parent) = self.at.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+
     /// Removes this worktree from git and disk. When `landed` is true and no tracked files have
     /// uncommitted edits, retries with `--force` so untracked build leftovers (e.g. Cargo.lock)
-    /// do not block cleanup. Also cleans up empty non-worktree directories left behind on Windows.
+    /// do not block cleanup. What git lets go of without deleting it all is cleared here, now or
+    /// when this is next called; a folder git never knew stays unless it is empty.
     pub(crate) fn remove_settled(&self, landed: bool) -> bool {
         if !self.at.is_dir() {
-            let _ = out(git(&self.origin).args(["worktree", "prune"]));
-            if let Some(parent) = self.at.parent() {
-                let _ = std::fs::remove_dir(parent);
-            }
+            self.folder_gone();
             return true;
         }
-        if !self.at.join(".git").exists() && std::fs::remove_dir(&self.at).is_ok() {
-            let _ = out(git(&self.origin).args(["worktree", "prune"]));
-            if let Some(parent) = self.at.parent() {
-                let _ = std::fs::remove_dir(parent);
+        let Some(git_folder) = self.git_folder() else {
+            let leftover = self.is_leftover();
+            let cleared = self.clear_leftover();
+            if !cleared && !leftover && first_kept(&self.at) {
+                crate::host_log!("kept {}: git does not know it as a worktree, and it is not empty", self.at.display());
             }
-            return true;
-        }
+            return cleared;
+        };
         if !self.holds_a_fork()
             && let Err(why) = hooks::run_teardown(&self.origin, &self.at, &self.branch)
         {
             crate::host_log!("worktree teardown hook failed for {}: {why:#}", self.at.display());
             return false;
         }
+        // Git lets go of a worktree only once it has agreed that nothing in it would be lost.
+        let let_go = || matches!(git_folder.try_exists(), Ok(false));
         let at = self.at.to_string_lossy();
         let mut removed = out(git(&self.origin).args(["worktree", "remove", "--", &at]));
-        if removed.is_err() && landed && can_force_remove_landed_worktree(&self.at) {
+        if removed.is_err() && !let_go() && landed && can_force_remove_landed_worktree(&self.at) {
             removed = out(git(&self.origin).args(["worktree", "remove", "--force", "--", &at]));
         }
-        match removed {
-            Ok(_) => {
-                if let Some(parent) = self.at.parent() {
-                    let _ = std::fs::remove_dir(parent);
-                }
-                true
-            }
-            Err(why) => {
-                // On Windows, `git worktree remove` can unregister the worktree and delete `.git`
-                // while leaving an empty directory behind briefly.
-                if !self.at.join(".git").exists() && std::fs::remove_dir(&self.at).is_ok() {
-                    let _ = out(git(&self.origin).args(["worktree", "prune"]));
-                    if let Some(parent) = self.at.parent() {
-                        let _ = std::fs::remove_dir(parent);
-                    }
-                    return true;
-                }
-                crate::host_log!("could not remove worktree {}: {why:#}", self.at.display());
-                false
+        let Err(why) = removed else {
+            self.folder_gone();
+            return true;
+        };
+        if let_go() {
+            let _ = std::fs::write(self.leftover_note(), "");
+            if self.clear_leftover() {
+                return true;
             }
         }
+        crate::host_log!("could not remove worktree {}: {why:#}", self.at.display());
+        false
     }
 
     /// The branch Icebow made for this worktree once all of its work landed, at the commit it
@@ -399,6 +450,13 @@ impl Worktree {
         let head = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).ok()?;
         Some(Branch { name: self.branch.clone(), head })
     }
+}
+
+/// Whether `folder` is kept for the first time since the host started, so that a sweep that finds
+/// it again each minute says so once.
+fn first_kept(folder: &Path) -> bool {
+    static KEPT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(folder.to_path_buf())
 }
 
 /// Resolves a preferred starting branch name (such as a cross-computer parent session's branch)
@@ -938,7 +996,8 @@ mod tests {
         run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
         run(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join("notes.txt"), "v1\n").unwrap();
-        run(&repo, &["add", "notes.txt"]);
+        std::fs::write(repo.join(".gitattributes"), crate::files::EXACT_BYTES).unwrap();
+        run(&repo, &["add", "--all"]);
         run(&repo, &["commit", "--quiet", "-m", "v1"]);
         run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
         run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
@@ -967,6 +1026,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// A file open in a worktree keeps Windows from deleting it, after git has let the worktree go.
+    #[cfg(windows)]
+    #[test]
+    fn a_worktree_with_a_file_open_is_cleared_once_the_file_closes() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let home = std::env::temp_dir().join(format!("mf-worktree-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (repo, log) = (home.join("repo"), home.join("teardown.log"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+        let teardown = format!("echo torn>> \"{}\"", log.display());
+        let hooks = serde_json::json!({ "worktree": { "teardown": [teardown] } });
+        std::fs::write(repo.join("icebow.json"), hooks.to_string()).unwrap();
+        run(&repo, &["add", "--all"]);
+        run(&repo, &["commit", "--quiet", "-m", "first"]);
+
+        let wt = Worktree::of(&home, "w97", "repo", repo.clone());
+        let hold = || {
+            std::fs::create_dir_all(wt.at.join("build")).unwrap();
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).create(true).truncate(true).share_mode(0).open(wt.at.join("build/held.bin")).unwrap()
+        };
+        wt.make_from(Base::Trunk).unwrap();
+        let held = hold();
+        assert!(!wt.remove(), "an open file keeps the folder");
+        assert!(wt.is_leftover());
+        assert!(!wt.remove(), "and still does the next time");
+        let torn = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(torn.lines().count(), 1, "teardown runs once, not at every try: {torn}");
+        assert!(wt.make().is_err(), "a session never goes on in half a folder");
+        drop(held);
+        assert!(wt.remove(), "what is left goes once the file is closed");
+        assert!(!wt.at.parent().unwrap().exists(), "with the note beside it");
+
+        // A session that goes on once the file is closed gets a whole worktree again.
+        wt.make().unwrap();
+        let held = hold();
+        assert!(!wt.remove());
+        drop(held);
+        wt.make().unwrap();
+        assert!(wt.at.join("icebow.json").is_file() && !wt.at.join("build").exists());
+        assert!(!wt.is_leftover() && !wt.leftover_note().exists());
+        assert!(wt.remove());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn remove_settled_handles_untracked_files_when_landed_and_empty_leftover_dirs() {
         let home = std::env::temp_dir().join(format!("mf-worktree-settled-{}", std::process::id()));
@@ -982,6 +1097,7 @@ mod tests {
             assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
         };
         run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join(".gitattributes"), crate::files::EXACT_BYTES).unwrap();
         std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
         run(&repo, &["add", "--all"]);
         run(&repo, &["commit", "--quiet", "-m", "first"]);

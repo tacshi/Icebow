@@ -5,6 +5,7 @@
 
 use crate::i18n::tr_string;
 use crate::i18n::{Tr, tr, tr_args_string};
+use crate::ui::room;
 use icebow_proto::AgentQuota;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -15,7 +16,6 @@ use crate::ui::{
     motion,
     settings::rows::{pill, row_button, toggle},
     text::{STRONG, Type, label, mono},
-    tokens::{self},
     widgets::quota::{glance_text_for, quota_glance_for},
 };
 
@@ -127,9 +127,9 @@ pub fn agent_list<B: IntoElement + 'static>(
                 move || !row().says.is_empty(),
                 move || label(move || row().says, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG),
             ))
-            .child(when(move || tokens::compact() && row().quota.is_some(), move || view().pt_0p5().child(glance())));
+            .child(when(move || room::compact() && row().quota.is_some(), move || view().pt_0p5().child(glance())));
         let inline_quota =
-            when(move || !tokens::compact() && row().quota.is_some(), move || view().pr_1().child(glance()));
+            when(move || !room::compact() && row().quota.is_some(), move || view().pr_1().child(glance()));
         let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
         let spoken = move || {
             let state = if opened.get() {
@@ -248,7 +248,7 @@ pub fn agent_split<B: IntoElement + 'static>(
         let key = add().key;
         chosen_key.get() == key && !all().iter().any(|agent| agent.key == key)
     });
-    let compact = computed(tokens::compact);
+    let compact = computed(room::compact);
 
     let pickable = move |agent: ReadSignal<AgentRow>| {
         let key = stored(agent.with_untracked(|agent| agent.key.clone()));
@@ -285,7 +285,7 @@ pub fn agent_split<B: IntoElement + 'static>(
         pickable(agent)
             .flex_shrink_0()
             .gap_1p5()
-            .h(px(tokens::control()))
+            .h(px(room::control()))
             .px_2p5()
             .child(
                 view()
@@ -397,12 +397,12 @@ pub fn agent_split<B: IntoElement + 'static>(
                     .border_color(crate::ui::paint::BORDER)
                     .px_2()
                     .py_2()
-                    .child(add_button().size(px(tokens::control()))),
+                    .child(add_button().size(px(room::control()))),
             )
     };
     let rail = move || {
-        let side = if tokens::fingers() { 28.0 } else { 24.0 };
-        let slop = if tokens::fingers() { ((tokens::touch_target() - side) / 2.0).max(0.0) } else { 0.0 };
+        let side = if room::fingers() { 28.0 } else { 24.0 };
+        let slop = if room::fingers() { ((room::touch_target() - side) / 2.0).max(0.0) } else { 0.0 };
         let rail_head = view()
             .flex_row()
             .items_center()
