@@ -90,7 +90,7 @@ use windows_sys::Win32::{
 
 use super::{FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
 use crate::machine::{
-    acl::{apply_sddl_security, strip_verbatim_prefix},
+    acl::{apply_sddl_security, leave_only_inherited, strip_verbatim_prefix},
     terminals::job::Tree,
 };
 
@@ -636,7 +636,11 @@ fn isolate_plugin_data_dir(
         sddl.push_str(&format!("(A;OICI;0x1301bf;;;{ac_sid})"));
     }
     sddl.push_str(SDDL_LOW_WRITABLE_DIR);
-    set_protected_dacl_and_sacl_in_home(icebow_home, data_dir, &sddl)
+    set_protected_dacl_and_sacl_in_home(icebow_home, data_dir, &sddl)?;
+    if let Err(why) = leave_only_inherited(data_dir) {
+        crate::host_log!("some data of the plugin {plugin_id} may be open to other plugins: {why:#}");
+    }
+    Ok(())
 }
 
 fn isolate_plugin_code_dir(
