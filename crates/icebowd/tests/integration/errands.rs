@@ -713,13 +713,13 @@ fn light_errand_rpcs_avoid_full_history_and_strip_command_catalogs() {
 
     let host_ref = icebow_client::Host::Here(home.clone());
     // 1. `peer_overview` returns a compact `Described` directly in one round-trip.
-    let overview = icebow_client::peer_overview(&host_ref, Duration::from_secs(5))
+    let overview = icebow_client::peer_overview(&host_ref, common::SOON)
         .expect("peer_overview succeeded")
         .expect("host advertises light_errand");
     assert_eq!(overview.sessions.len(), 3);
 
     // 2. `brief_settings` strips per-agent slash-command catalogs.
-    let brief = icebow_client::brief_settings(&host_ref, Duration::from_secs(5))
+    let brief = icebow_client::brief_settings(&host_ref, common::SOON)
         .expect("brief_settings succeeded")
         .expect("host advertises light_errand");
     assert!(brief.commands.is_empty());
@@ -890,7 +890,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
 
     // Single-connection `brief_settings_and_overview` returns both settings and overview.
     let host_ref = icebow_client::Host::Here(home.clone());
-    let (brief, overview) = icebow_client::brief_settings_and_overview(&host_ref, Duration::from_secs(5))
+    let (brief, overview) = icebow_client::brief_settings_and_overview(&host_ref, common::SOON)
         .expect("rpc ok")
         .expect("light_errand supported");
     assert_eq!(brief.agents.len(), 2);

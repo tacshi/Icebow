@@ -432,8 +432,10 @@ fn a_queued_message_waits_for_the_interrupted_turn_to_recover_before_running() {
         sessions.first().is_some_and(|k| k.state == SessionState::Done && k.turns == 3 && k.held.is_empty())
     });
     assert!(done[0].says.contains("Afterwards"), "{}", done[0].says);
-    assert!(device.watch(&session));
-    until(&updates, |update| match update {
+    let (reader, read) = common::device(&home);
+    connected(&read);
+    assert!(reader.watch(&session));
+    until(&read, |update| match update {
         Update::Steps { session: of, steps }
             if *of == session
                 && steps.iter().any(|step| step.text == "Retrying where it stopped (1 of 2)")

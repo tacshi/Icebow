@@ -68,6 +68,8 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
       - name: Formatting
         run: cargo fmt --all --check
       - name: Structure
@@ -76,8 +78,12 @@ jobs:
           deslop-please
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --workspace
+      # The app's tests run its screens in real time: side by side on a small machine they miss their moments.
+      - name: Test the app
+        run: cargo test -p icebow -- --test-threads=1
+      - name: Test the rest
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --exclude icebow --no-fail-fast
       - name: Third-party notices
         run: python3 scripts/notices.py --check
 
@@ -91,7 +97,9 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy; rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test the host
-        run: cargo test -p icebow-proto -p icebow-link -p icebow-client -p icebowd
+        run: cargo test --no-fail-fast -p icebow-proto -p icebow-link -p icebow-client -p icebowd

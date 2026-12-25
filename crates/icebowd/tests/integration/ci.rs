@@ -34,7 +34,7 @@ fn of(sessions: &[SessionSummary], session: &SessionId) -> Option<SessionSummary
 }
 
 fn when(updates: &Receiver<Update>, session: &SessionId, done: impl Fn(&SessionSummary) -> bool) -> SessionSummary {
-    until_within(updates, Duration::from_secs(20), |update| match update {
+    until(updates, |update| match update {
         Update::Sessions(sessions) => of(sessions, session).filter(&done),
         _ => None,
     })
@@ -519,7 +519,7 @@ fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_de
     }));
     let mut acted = None;
     let mut settled = false;
-    until_within(&updates, Duration::from_secs(20), |update| {
+    until(&updates, |update| {
         match update {
             Update::GitHubActed(detail) => acted = Some(detail.clone()),
             Update::Sessions(sessions) if of(sessions, &session).is_some_and(|s| s.settled) => settled = true,

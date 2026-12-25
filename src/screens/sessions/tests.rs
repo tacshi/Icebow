@@ -24,7 +24,7 @@ fn the_foot_says_what_is_updating_and_how_much_of_it_has_come() {
     settings.agents[0].latest = "0.114.0".into();
     assert_eq!(updates_of(&settings), Updates::Waiting);
     settings.updating = true;
-    let looking = Updating { doing: "Checking for updates".into(), share: None, said: "".into() };
+    let looking = Updating { doing: "Checking for agent updates".into(), share: None, said: "".into() };
     assert_eq!(updates_of(&settings), Updates::Busy(looking));
     settings.agents[0].installing = true;
     settings.agents[0].fetched = Some(icebow_proto::Fetched { done: 23_100_000, of: 46_200_000 });

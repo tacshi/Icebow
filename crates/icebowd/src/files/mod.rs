@@ -376,6 +376,11 @@ pub(crate) fn first_change(diff: &str) -> Option<u32> {
     Some((start + same).max(1))
 }
 
+/// A test repository's `.gitattributes`: its files are checked out as written, whatever line endings the
+/// Git of this computer is set to use.
+#[cfg(test)]
+const EXACT_BYTES: &str = "* -text\n";
+
 #[cfg(test)]
 mod tests {
     use super::*;

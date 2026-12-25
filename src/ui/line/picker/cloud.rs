@@ -883,7 +883,7 @@ mod tests {
         app.press("id:open-where").unwrap();
         app.wait_for("id:where-cloud-repos").unwrap();
         app.wait_for("text:Update Icebow on ROCKYPC").unwrap();
-        app.press("id:where-cloud-repos").unwrap();
+        assert!(app.press("id:where-cloud-repos").unwrap_err().contains("is disabled"));
         assert_eq!(app.screen().count("id:where-cloud-back").unwrap(), 0);
         app.press("id:open-where").unwrap();
 

@@ -913,20 +913,20 @@ mod tests {
 
     #[test]
     fn a_reply_that_was_not_sent_goes_back_ahead_of_what_was_written_since() {
-        nsh_core::element::create_root(|| {
-            let file = |name: &str| DraftAttachment::Local(PathBuf::from("desk").join(name));
-            let reply = Reply::new();
-            reply.attach([file("chart.png"), file("chart.png")]);
-            let said = reply.take("Look at the chart".into());
-            assert_eq!((said.draft.as_str(), said.attached.len()), ("Look at the chart", 1));
-            assert!(!reply.has_attached());
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let file = |name: &str| DraftAttachment::Local(PathBuf::from("desk").join(name));
+        let reply = Reply::new();
+        reply.attach([file("chart.png"), file("chart.png")]);
+        let said = reply.take("Look at the chart".into());
+        assert_eq!((said.draft.as_str(), said.attached.len()), ("Look at the chart", 1));
+        assert!(!reply.has_attached());
 
-            reply.draft().set("And the notes".into());
-            reply.attach([file("notes.txt")]);
-            reply.put_back(said);
-            assert_eq!(reply.draft().get_untracked(), "Look at the chart\n\nAnd the notes");
-            assert_eq!(reply.attached.get_untracked(), [file("chart.png"), file("notes.txt")]);
-        });
+        reply.draft().set("And the notes".into());
+        reply.attach([file("notes.txt")]);
+        reply.put_back(said);
+        assert_eq!(reply.draft().get_untracked(), "Look at the chart\n\nAnd the notes");
+        assert_eq!(reply.attached.get_untracked(), [file("chart.png"), file("notes.txt")]);
     }
 
     #[test]

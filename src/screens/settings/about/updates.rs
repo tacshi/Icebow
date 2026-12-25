@@ -156,6 +156,8 @@ mod tests {
 
     #[test]
     fn how_far_a_download_has_come_reads_in_megabytes() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
         let coming = |of| Stage::Coming { release: release(), got: 3_200_000, of };
         assert_eq!(stage_says(&coming(Some(18_400_000))), "Downloading 0.2.0: 3.2 MB of 18.4 MB.");
         assert_eq!(stage_says(&coming(None)), "Downloading 0.2.0…");

@@ -1085,8 +1085,10 @@ fn a_host_says_what_its_system_allows_its_agents_as_a_program_it_starts_finds_it
         return;
     }
     if cfg!(windows) {
-        assert_eq!(ids, ["screen", "input"]);
-        assert!(stand.needed.iter().all(|permission| permission.allowed == Some(true) && !permission.askable));
+        assert_eq!(ids, ["screen", "input", "uac"]);
+        let (uac, open) = stand.needed.split_last().unwrap();
+        assert!(open.iter().all(|permission| permission.allowed == Some(true) && !permission.askable));
+        assert!(uac.askable, "only the helper for Windows' own prompts is there to ask for");
     } else {
         assert!(ids.is_empty());
     }

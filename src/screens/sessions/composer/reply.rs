@@ -137,7 +137,8 @@ mod tests {
             ..gone(&id)
         }]));
         // What the main Line holds is no part of the reply.
-        desk.drafts().draft().set("For the main session".into());
+        desk.drafts()
+            .restore_new_session(crate::drafts::Unsent { draft: "For the main session".into(), ..Default::default() });
         let reply = desk.reply_to(host, &id);
         let refused = move || {
             reply.put_back(crate::drafts::Unsent {

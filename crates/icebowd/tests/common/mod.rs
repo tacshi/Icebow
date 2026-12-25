@@ -11,8 +11,9 @@ use icebow_proto::{Call, ProjectId, Quote, Saying, SessionId, SessionSummary};
 use icebowd::{Config, Running};
 
 /// How long a test waits for what comes next before it fails: long enough for a slow runner, as
-/// Windows on CI is, to start a program; a test that passes waits no longer than it must.
-pub const SOON: Duration = Duration::from_secs(20);
+/// Windows on CI is, to start the dozens of `git` programs one step can take while other tests do
+/// the same; a test that passes waits no longer than it must.
+pub const SOON: Duration = Duration::from_secs(90);
 
 pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     let until = std::time::Instant::now() + SOON;

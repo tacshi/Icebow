@@ -996,7 +996,8 @@ mod tests {
         run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
         run(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join("notes.txt"), "v1\n").unwrap();
-        run(&repo, &["add", "notes.txt"]);
+        std::fs::write(repo.join(".gitattributes"), crate::files::EXACT_BYTES).unwrap();
+        run(&repo, &["add", "--all"]);
         run(&repo, &["commit", "--quiet", "-m", "v1"]);
         run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
         run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
@@ -1096,6 +1097,7 @@ mod tests {
             assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
         };
         run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join(".gitattributes"), crate::files::EXACT_BYTES).unwrap();
         std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
         run(&repo, &["add", "--all"]);
         run(&repo, &["commit", "--quiet", "-m", "first"]);

@@ -1193,14 +1193,14 @@ mod tests {
 
         // Previous steps stay visible (not collapsed) and both subagents remain Running.
         app.wait_for("text:store/mod.rs")?;
-        app.wait_for("text:2 running")?;
+        app.wait_for("text:\u{00b7} 2 running")?;
         app.wait_for("text:Icebowd Deadlock Auditor")?;
         app.wait_for("text:Startup Recovery Auditor")?;
         assert_eq!(app.screen().count("text:Running")?, 2);
 
         // Once the subagents finish, the cluster flips cleanly to 2 done.
         app.press("id:finish-subagents")?;
-        app.wait_for("text:2 done")?;
+        app.wait_for("text:\u{00b7} 2 done")?;
         assert_eq!(app.screen().count("text:Running")?, 0);
         Ok(())
     }
