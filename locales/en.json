@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} is offline",
       "device_offline_cloud": "%{device} is offline. Reconnect to browse cloud repositories.",
       "devices": "Devices",
-      "full_agent_not_tied_to_a_folder": "Full agent, not tied to a folder",
       "looking_up_repositories": "Looking up repositories…",
       "machine": "Machine",
       "machines": "Machines",
@@ -704,7 +703,7 @@
       "no_matching_folders": "No matching folders.",
       "no_matching_repositories": "No matching repositories.",
       "no_project": "No project",
-      "no_project_full_agent": "No project, full agent",
+      "no_project_needs_no_folder": "No project, for questions and tasks that need no folder",
       "no_projects_yet": "No projects yet.",
       "one_matching_repo": "1 match",
       "other_devices": "Other devices",
@@ -1469,21 +1468,18 @@
       "show_n_more": "Show %{n} more"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 for no project · ⌘1 to ⌘5 picks a project",
       "add_another_computer": "Add another computer",
       "all_projects_n": "All projects (%{n})",
+      "cmd_1_to_5_picks_a_project": "⌘1 to ⌘5 picks a project",
       "connecting_to_only": "Connecting to %{only}…",
       "connecting_to_your_computers": "Connecting to your computers…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 for no project · Ctrl+1 to Ctrl+5 picks a project",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1 to Ctrl+5 picks a project",
       "find_the_largest_files_in_my_downloads_f": "Find the largest files in my Downloads folder",
-      "full_agent_not_tied_to_a_folder": "Full agent, not tied to a folder",
-      "full_agent_routes_to_the_best_computer": "Full agent · routes to the best computer",
-      "how_will_you_use_icebow_here": "How will you use Icebow here?",
       "icebows_host_did_not_start": "Icebow’s host did not start",
+      "needs_no_folder": "For questions and tasks that need no folder",
+      "needs_no_folder_best_computer": "For tasks that need no folder · picks the best computer",
       "nothing_here_yet": "Nothing here yet",
-      "or_run_agents_directly_on_this_computers": "Or run agents directly on this computer’s folders.",
       "pair_with_your_computer": "Pair with your computer",
-      "start_local_host": "Start local host",
       "start_local_host_instead": "Start local host instead",
       "starting_icebows_host": "Starting Icebow’s host…",
       "still_trying_it_may_be_asleep_or_on_anot": "Still trying. It may be asleep or on another network.",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "Bind key…",
       "bind_key_badge": "Bind key (%{badge})…",
-      "check_for_updates": "Check for updates",
-      "install_updates": "Install updates",
+      "check_for_agent_updates": "Check for agent updates",
       "no": "No",
       "reset_to_default": "Reset to default",
-      "unbind": "Unbind"
+      "unbind": "Unbind",
+      "update_agents": "Update agents"
     },
     "ui_chip": {
       "agent_agent": "Agent: %{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "Checking for updates",
+      "checking": "Checking for agent updates",
       "installing": "Installing %{name}",
       "updating": "Updating %{name}"
     }
@@ -4028,8 +4024,8 @@
         "title": "Pick up where you left off"
       },
       "permissions": {
-        "about": "All optional: agents can already write code and run commands. If you pass these by, an agent asks you, here or on your phone, the first time it needs one.",
-        "title": "Let agents use this computer"
+        "about": "You can change all of this later in Settings. Pass a permission by, and an agent asks you, here or on your phone, the first time it needs it.",
+        "title": "Choose what agents may do"
       },
       "phone": {
         "about": "Open Icebow on your phone and pair it with this computer: it sees your sessions from anywhere, and tells you when one needs you.",
@@ -4043,7 +4039,6 @@
         "there_about": "This computer only connects to it, like your phone. Nothing runs here.",
         "title": "Where will your agents work?"
       },
-      "skip_for_now": "Skip for now",
       "step_of": "%{step} of %{total}"
     },
     "workspace": {

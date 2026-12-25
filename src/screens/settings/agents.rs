@@ -371,6 +371,51 @@ fn merged_catalog_rows(desk: Desk, hosts: &[Host]) -> Vec<AgentRow> {
     rows
 }
 
+/// Which commands new sessions run without asking, for every computer paired.
+pub(super) fn guardian_setting(desk: Desk) -> impl IntoElement {
+    let settings = move || {
+        primary_connected_host(desk).or_else(|| known_hosts(desk).first().copied()).and_then(|host| host.settings())
+    };
+    let choices = move || {
+        vec![
+            Pick {
+                key: "true".into(),
+                name: tr("settings.agents.guardian.auto_review"),
+                about: tr("settings.agents.guardian.auto_review_about"),
+            },
+            Pick {
+                key: "false".into(),
+                name: tr("settings.agents.guardian.ask"),
+                about: tr("settings.agents.guardian.ask_about"),
+            },
+        ]
+    };
+    setting(
+        Tr("settings.agents.guardian.title"),
+        Tr("settings.agents.guardian.about"),
+        pick(
+            PickStyle::Standard,
+            l("settings.agents.guardian.title"),
+            choices,
+            move || {
+                SharedString::from(if effective_guardian(&desk.shared_config().agents, settings().as_ref()) {
+                    "true"
+                } else {
+                    "false"
+                })
+            },
+            || false,
+            move |value: &SharedString| {
+                let on = value.as_str() == "true";
+                sync::update_agent_prefs(desk, |p| {
+                    p.guardian = SyncedBool { updated_ms: bump_ms(p.guardian.updated_ms), value: on };
+                });
+            },
+        ),
+        false,
+    )
+}
+
 fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
     let hosts = move || known_hosts(desk);
     let primary_host = move || primary_connected_host(desk).or_else(|| hosts().first().copied());
@@ -418,44 +463,6 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                 true
             },
         ));
-    let guardian_choices = move || {
-        vec![
-            Pick {
-                key: "true".into(),
-                name: tr("settings.agents.guardian.auto_review"),
-                about: tr("settings.agents.guardian.auto_review_about"),
-            },
-            Pick {
-                key: "false".into(),
-                name: tr("settings.agents.guardian.ask"),
-                about: tr("settings.agents.guardian.ask_about"),
-            },
-        ]
-    };
-    let guardian = setting(
-        Tr("settings.agents.guardian.title"),
-        Tr("settings.agents.guardian.about"),
-        pick(
-            PickStyle::Standard,
-            l("settings.agents.guardian.title"),
-            guardian_choices,
-            move || {
-                SharedString::from(if effective_guardian(&prefs(), primary_settings().as_ref()) {
-                    "true"
-                } else {
-                    "false"
-                })
-            },
-            || false,
-            move |value: &SharedString| {
-                let on = value.as_str() == "true";
-                sync::update_agent_prefs(desk, |p| {
-                    p.guardian = SyncedBool { updated_ms: bump_ms(p.guardian.updated_ms), value: on };
-                });
-            },
-        ),
-        false,
-    );
     let failover_choices = move || {
         vec![
             Pick {
@@ -708,7 +715,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
         .child(none)
         .child(head)
         .child(install_priority)
-        .child(guardian)
+        .child(guardian_setting(desk))
         .child(compaction)
         .child(failover)
         .child(failover_order)

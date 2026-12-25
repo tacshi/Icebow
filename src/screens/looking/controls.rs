@@ -968,8 +968,9 @@ pub(super) fn mobile_keyboard_bar(
         )
         .test_id("screen-live-text");
 
-        let done_btn =
-            button(Variant::Soft, Size::Sm, "Done").test_id("screen-mobile-keyboard-done").on_press(move || {
+        let done_btn = button(Variant::Soft, Size::Sm, Tr("common.done"))
+            .test_id("screen-mobile-keyboard-done")
+            .on_press(move || {
                 controls.set_mobile_typing(false);
                 input_focused.set(false);
                 dismiss_keyboard();

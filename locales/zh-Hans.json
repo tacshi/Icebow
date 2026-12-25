@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} 已离线",
       "device_offline_cloud": "%{device} 当前离线。重新连接后即可浏览云端仓库。",
       "devices": "设备",
-      "full_agent_not_tied_to_a_folder": "完整智能体，不绑定文件夹",
       "looking_up_repositories": "正在查找仓库…",
       "machine": "电脑",
       "machines": "电脑",
@@ -704,7 +703,7 @@
       "no_matching_folders": "没有匹配的文件夹。",
       "no_matching_repositories": "没有匹配的仓库。",
       "no_project": "无项目",
-      "no_project_full_agent": "无项目，完整智能体",
+      "no_project_needs_no_folder": "无项目，适合不需要文件夹的问题和任务",
       "no_projects_yet": "还没有项目。",
       "one_matching_repo": "1 个匹配",
       "other_devices": "其他设备",
@@ -1469,21 +1468,18 @@
       "show_n_more": "再显示 %{n} 个"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 不选项目 · ⌘1 到 ⌘5 选择项目",
       "add_another_computer": "添加另一台电脑",
       "all_projects_n": "全部项目（%{n}）",
+      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 选择项目",
       "connecting_to_only": "正在连接 %{only}…",
       "connecting_to_your_computers": "正在连接你的电脑…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 不选项目 · Ctrl+1 到 Ctrl+5 选择项目",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 选择项目",
       "find_the_largest_files_in_my_downloads_f": "找出我下载文件夹里最大的文件",
-      "full_agent_not_tied_to_a_folder": "完整智能体，不绑定文件夹",
-      "full_agent_routes_to_the_best_computer": "完整智能体 · 自动分配到最合适的电脑",
-      "how_will_you_use_icebow_here": "你打算在这里如何使用 Icebow？",
       "icebows_host_did_not_start": "Icebow 的主机未能启动",
+      "needs_no_folder": "适合不需要文件夹的问题和任务",
+      "needs_no_folder_best_computer": "适合不需要文件夹的任务 · 自动选择最合适的电脑",
       "nothing_here_yet": "这里还什么都没有",
-      "or_run_agents_directly_on_this_computers": "或直接在这台电脑的文件夹上运行智能体。",
       "pair_with_your_computer": "与你的电脑配对",
-      "start_local_host": "启动本地主机",
       "start_local_host_instead": "改为启动本地主机",
       "starting_icebows_host": "正在启动 Icebow 的主机…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在尝试。它可能在休眠或处于其他网络。",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "绑定按键…",
       "bind_key_badge": "绑定按键（%{badge}）…",
-      "check_for_updates": "检查更新",
-      "install_updates": "安装更新",
+      "check_for_agent_updates": "检查智能体更新",
       "no": "否",
       "reset_to_default": "恢复默认",
-      "unbind": "解除绑定"
+      "unbind": "解除绑定",
+      "update_agents": "更新智能体"
     },
     "ui_chip": {
       "agent_agent": "智能体：%{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "正在检查更新",
+      "checking": "正在检查智能体更新",
       "installing": "正在安装 %{name}",
       "updating": "正在更新 %{name}"
     }
@@ -4028,8 +4024,8 @@
         "title": "从上次离开的地方继续"
       },
       "permissions": {
-        "about": "以下均为可选项：智能体现在即可编写代码和运行命令。如果先跳过，智能体首次需要某项权限时会在本机或手机上向你请求。",
-        "title": "允许智能体使用此电脑"
+        "about": "以后都可以在设置中更改。如果先跳过某项权限，智能体首次需要它时会在本机或手机上向你请求。",
+        "title": "选择智能体可以做什么"
       },
       "phone": {
         "about": "在手机上打开 Icebow 并与此电脑配对：随时随地查看会话，并在需要你处理时收到提醒。",
@@ -4043,7 +4039,6 @@
         "there_about": "此电脑仅作为客户端连接过去，就像手机一样，本机不运行智能体。",
         "title": "你的智能体将在哪里运行？"
       },
-      "skip_for_now": "暂时跳过",
       "step_of": "第 %{step} / %{total} 步"
     },
     "workspace": {

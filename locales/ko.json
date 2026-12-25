@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} 오프라인",
       "device_offline_cloud": "%{device}이(가) 오프라인입니다. 클라우드 저장소를 찾아보려면 다시 연결하세요.",
       "devices": "기기",
-      "full_agent_not_tied_to_a_folder": "폴더에 묶이지 않는 전체 에이전트",
       "looking_up_repositories": "저장소 조회 중…",
       "machine": "컴퓨터",
       "machines": "컴퓨터",
@@ -704,7 +703,7 @@
       "no_matching_folders": "일치하는 폴더가 없습니다.",
       "no_matching_repositories": "일치하는 저장소가 없습니다.",
       "no_project": "프로젝트 없음",
-      "no_project_full_agent": "프로젝트 없음, 전체 에이전트",
+      "no_project_needs_no_folder": "프로젝트 없음, 폴더가 필요 없는 질문과 작업용",
       "no_projects_yet": "아직 프로젝트가 없습니다.",
       "one_matching_repo": "1개 일치",
       "other_devices": "다른 기기",
@@ -1469,21 +1468,18 @@
       "show_n_more": "%{n}개 더 보기"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 프로젝트 없음 · ⌘1~⌘5 프로젝트 선택",
       "add_another_computer": "다른 컴퓨터 추가",
       "all_projects_n": "모든 프로젝트(%{n})",
+      "cmd_1_to_5_picks_a_project": "⌘1~⌘5 프로젝트 선택",
       "connecting_to_only": "%{only}에 연결 중…",
       "connecting_to_your_computers": "컴퓨터에 연결 중…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 프로젝트 없음 · Ctrl+1~Ctrl+5 프로젝트 선택",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1~Ctrl+5 프로젝트 선택",
       "find_the_largest_files_in_my_downloads_f": "다운로드 폴더에서 가장 큰 파일 찾아 줘",
-      "full_agent_not_tied_to_a_folder": "폴더에 묶이지 않는 전체 에이전트",
-      "full_agent_routes_to_the_best_computer": "전체 에이전트 · 가장 적합한 컴퓨터로 연결",
-      "how_will_you_use_icebow_here": "여기서 Icebow를 어떻게 사용하시겠어요?",
       "icebows_host_did_not_start": "Icebow 호스트가 시작되지 않았습니다",
+      "needs_no_folder": "폴더가 필요 없는 질문과 작업용",
+      "needs_no_folder_best_computer": "폴더가 필요 없는 작업용 · 가장 적합한 컴퓨터 선택",
       "nothing_here_yet": "아직 아무것도 없습니다",
-      "or_run_agents_directly_on_this_computers": "또는 이 컴퓨터의 폴더에서 바로 에이전트를 실행하세요.",
       "pair_with_your_computer": "컴퓨터와 페어링",
-      "start_local_host": "로컬 호스트 시작",
       "start_local_host_instead": "대신 로컬 호스트 시작",
       "starting_icebows_host": "Icebow 호스트 시작 중…",
       "still_trying_it_may_be_asleep_or_on_anot": "계속 시도 중입니다. 절전 상태이거나 다른 네트워크에 있을 수 있습니다.",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "키 지정…",
       "bind_key_badge": "키 지정(%{badge})…",
-      "check_for_updates": "업데이트 확인",
-      "install_updates": "업데이트 설치",
+      "check_for_agent_updates": "에이전트 업데이트 확인",
       "no": "아니요",
       "reset_to_default": "기본값으로 재설정",
-      "unbind": "지정 해제"
+      "unbind": "지정 해제",
+      "update_agents": "에이전트 업데이트"
     },
     "ui_chip": {
       "agent_agent": "에이전트: %{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "업데이트 확인 중",
+      "checking": "에이전트 업데이트 확인 중",
       "installing": "%{name} 설치 중",
       "updating": "%{name} 업데이트 중"
     }
@@ -4028,8 +4024,8 @@
         "title": "하던 작업 이어서 하기"
       },
       "permissions": {
-        "about": "모두 선택 사항입니다. 에이전트는 이미 코드를 작성하고 명령을 실행할 수 있습니다. 지금 건너뛰더라도 권한이 처음 필요할 때 여기서나 휴대폰으로 확인을 요청합니다.",
-        "title": "에이전트가 이 컴퓨터를 사용하도록 허용"
+        "about": "모두 나중에 설정에서 바꿀 수 있습니다. 권한을 건너뛰면 에이전트가 처음 필요할 때 여기나 휴대폰에서 묻습니다.",
+        "title": "에이전트가 할 수 있는 일 선택"
       },
       "phone": {
         "about": "휴대폰에서 Icebow를 열고 이 컴퓨터와 페어링하세요. 어디서나 세션을 확인할 수 있고, 확인이 필요할 때 알림을 받을 수 있습니다.",
@@ -4043,7 +4039,6 @@
         "there_about": "이 컴퓨터는 휴대폰처럼 원격 연결에만 사용됩니다. 여기서는 아무것도 실행되지 않습니다.",
         "title": "에이전트가 어디에서 작업할까요?"
       },
-      "skip_for_now": "지금은 건너뛰기",
       "step_of": "%{total} 중 %{step}"
     },
     "workspace": {

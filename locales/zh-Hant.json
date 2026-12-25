@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} 已離線",
       "device_offline_cloud": "%{device} 目前離線。重新連線後即可瀏覽雲端儲存庫。",
       "devices": "裝置",
-      "full_agent_not_tied_to_a_folder": "完整代理，不綁定資料夾",
       "looking_up_repositories": "正在查找儲存庫…",
       "machine": "電腦",
       "machines": "電腦",
@@ -704,7 +703,7 @@
       "no_matching_folders": "沒有符合的資料夾。",
       "no_matching_repositories": "沒有符合的儲存庫。",
       "no_project": "無專案",
-      "no_project_full_agent": "無專案，完整代理",
+      "no_project_needs_no_folder": "無專案，適合不需要資料夾的問題和工作",
       "no_projects_yet": "尚無專案。",
       "one_matching_repo": "1 筆符合",
       "other_devices": "其他裝置",
@@ -1469,21 +1468,18 @@
       "show_n_more": "再顯示 %{n} 個"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 不選專案 · ⌘1 到 ⌘5 選擇專案",
       "add_another_computer": "新增另一台電腦",
       "all_projects_n": "全部專案（%{n}）",
+      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 選擇專案",
       "connecting_to_only": "正在連接 %{only}…",
       "connecting_to_your_computers": "正在連接你的電腦…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 不選專案 · Ctrl+1 到 Ctrl+5 選擇專案",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 選擇專案",
       "find_the_largest_files_in_my_downloads_f": "找出我下載資料夾裡最大的檔案",
-      "full_agent_not_tied_to_a_folder": "完整代理，不綁定資料夾",
-      "full_agent_routes_to_the_best_computer": "完整代理 · 自動分派到最合適的電腦",
-      "how_will_you_use_icebow_here": "你打算在這裡如何使用 Icebow？",
       "icebows_host_did_not_start": "Icebow 的主機未能啟動",
+      "needs_no_folder": "適合不需要資料夾的問題和工作",
+      "needs_no_folder_best_computer": "適合不需要資料夾的工作 · 自動選擇最合適的電腦",
       "nothing_here_yet": "這裡還什麼都沒有",
-      "or_run_agents_directly_on_this_computers": "或直接在這台電腦的資料夾上執行代理。",
       "pair_with_your_computer": "與你的電腦配對",
-      "start_local_host": "啟動本機主機",
       "start_local_host_instead": "改為啟動本機主機",
       "starting_icebows_host": "正在啟動 Icebow 的主機…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在嘗試。它可能在睡眠或位於其他網路。",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "指定按鍵…",
       "bind_key_badge": "指定按鍵（%{badge}）…",
-      "check_for_updates": "檢查更新項目",
-      "install_updates": "安裝更新",
+      "check_for_agent_updates": "檢查代理更新",
       "no": "否",
       "reset_to_default": "回復預設值",
-      "unbind": "解除指定"
+      "unbind": "解除指定",
+      "update_agents": "更新代理"
     },
     "ui_chip": {
       "agent_agent": "代理：%{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "正在檢查更新",
+      "checking": "正在檢查代理更新",
       "installing": "正在安裝 %{name}",
       "updating": "正在更新 %{name}"
     }
@@ -4028,8 +4024,8 @@
         "title": "從上次停下的地方繼續"
       },
       "permissions": {
-        "about": "全部皆為選填：代理已經能撰寫程式碼及執行指令。若現在先略過，當代理首次需要某項權限時，會在這台電腦或你的手機上向你詢問。",
-        "title": "讓代理使用這台電腦"
+        "about": "之後都可以在設定中變更。若先略過某項權限，代理首次需要時會在這台電腦或你的手機上向你詢問。",
+        "title": "選擇代理可以做什麼"
       },
       "phone": {
         "about": "在手機上開啟 Icebow 並與這台電腦配對：無論身在何處都能檢視工作階段，並在需要你處理時即時收到通知。",
@@ -4043,7 +4039,6 @@
         "there_about": "這台電腦僅作為連線裝置，就像你的手機一樣，不會在本機執行任何任務。",
         "title": "你要在哪裡執行代理？"
       },
-      "skip_for_now": "暫時略過",
       "step_of": "第 %{step} / %{total} 步"
     },
     "workspace": {

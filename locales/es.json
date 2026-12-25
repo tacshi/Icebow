@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} está sin conexión",
       "device_offline_cloud": "%{device} está sin conexión. Vuelve a conectarlo para explorar repositorios en la nube.",
       "devices": "Dispositivos",
-      "full_agent_not_tied_to_a_folder": "Agente completo, sin carpeta asignada",
       "looking_up_repositories": "Buscando repositorios…",
       "machine": "Equipo",
       "machines": "Equipos",
@@ -704,7 +703,7 @@
       "no_matching_folders": "No hay carpetas que coincidan.",
       "no_matching_repositories": "No hay repositorios que coincidan.",
       "no_project": "Sin proyecto",
-      "no_project_full_agent": "Sin proyecto, agente completo",
+      "no_project_needs_no_folder": "Sin proyecto, para preguntas y tareas que no necesitan carpeta",
       "no_projects_yet": "Aún no hay proyectos.",
       "one_matching_repo": "1 coincidencia",
       "other_devices": "Otros dispositivos",
@@ -1469,21 +1468,18 @@
       "show_n_more": "Mostrar %{n} más"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 sin proyecto · ⌘1 a ⌘5 elige un proyecto",
       "add_another_computer": "Añadir otro equipo",
       "all_projects_n": "Todos los proyectos (%{n})",
+      "cmd_1_to_5_picks_a_project": "⌘1 a ⌘5 elige un proyecto",
       "connecting_to_only": "Conectando con %{only}…",
       "connecting_to_your_computers": "Conectando con tus equipos…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 sin proyecto · Ctrl+1 a Ctrl+5 elige un proyecto",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1 a Ctrl+5 elige un proyecto",
       "find_the_largest_files_in_my_downloads_f": "Busca los archivos más grandes de mi carpeta Descargas",
-      "full_agent_not_tied_to_a_folder": "Agente completo, sin carpeta fija",
-      "full_agent_routes_to_the_best_computer": "Agente completo · se envía al mejor equipo",
-      "how_will_you_use_icebow_here": "¿Cómo vas a usar Icebow aquí?",
       "icebows_host_did_not_start": "El host de Icebow no se inició",
+      "needs_no_folder": "Para preguntas y tareas que no necesitan carpeta",
+      "needs_no_folder_best_computer": "Para tareas sin carpeta · elige el mejor equipo",
       "nothing_here_yet": "Aún no hay nada",
-      "or_run_agents_directly_on_this_computers": "O ejecuta agentes directamente en las carpetas de este equipo.",
       "pair_with_your_computer": "Emparejar con tu equipo",
-      "start_local_host": "Iniciar host local",
       "start_local_host_instead": "Iniciar un host local en su lugar",
       "starting_icebows_host": "Iniciando el host de Icebow…",
       "still_trying_it_may_be_asleep_or_on_anot": "Sigue intentándolo. Puede que esté en reposo o en otra red.",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "Asignar tecla…",
       "bind_key_badge": "Asignar tecla (%{badge})…",
-      "check_for_updates": "Buscar actualizaciones",
-      "install_updates": "Instalar actualizaciones",
+      "check_for_agent_updates": "Buscar actualizaciones de los agentes",
       "no": "No",
       "reset_to_default": "Restablecer por defecto",
-      "unbind": "Quitar asignación"
+      "unbind": "Quitar asignación",
+      "update_agents": "Actualizar agentes"
     },
     "ui_chip": {
       "agent_agent": "Agente: %{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "Buscando actualizaciones",
+      "checking": "Buscando actualizaciones de los agentes",
       "installing": "Instalando %{name}",
       "updating": "Actualizando %{name}"
     }
@@ -4028,8 +4024,8 @@
         "title": "Continúa donde lo dejaste"
       },
       "permissions": {
-        "about": "Todo es opcional: los agentes ya pueden escribir código y ejecutar comandos. Si omites estos permisos, un agente te preguntará, aquí o en tu teléfono, la primera vez que necesite uno.",
-        "title": "Deja que los agentes usen este equipo"
+        "about": "Puedes cambiarlo todo más tarde en Ajustes. Si omites un permiso, un agente te lo pedirá, aquí o en tu teléfono, la primera vez que lo necesite.",
+        "title": "Elige qué pueden hacer los agentes"
       },
       "phone": {
         "about": "Abre Icebow en tu teléfono y vincúlalo con este equipo: ve tus sesiones desde cualquier lugar y te avisa cuando alguna te necesita.",
@@ -4043,7 +4039,6 @@
         "there_about": "Este equipo solo se conecta a él, como tu teléfono. Aquí no se ejecuta nada.",
         "title": "¿Dónde trabajarán tus agentes?"
       },
-      "skip_for_now": "Omitir por ahora",
       "step_of": "%{step} de %{total}"
     },
     "workspace": {

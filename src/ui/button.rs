@@ -1107,7 +1107,7 @@ pub struct Updating {
 }
 
 /// Where the agents' updates stand at the foot of the list: a button that looks for them, one
-/// named Update that installs those waiting, or, while they come, what is updating and a bar that
+/// named Update agents that installs those waiting, or, while they come, what is updating and a bar that
 /// fills as it does.
 pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn() + Copy + 'static) -> View {
     let stands = computed(stands);
@@ -1117,7 +1117,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
         when(
             move || stands.with(|stands| *stands == Updates::Unheard),
             move || {
-                small_button(|| tr("app.ui_button.check_for_updates"), Placement::Top)
+                small_button(|| tr("app.ui_button.check_for_agent_updates"), Placement::Top)
                     .hover(|s| {
                         s.bg(|| {
                             if is_desktop() && tokens::panes() {
@@ -1144,6 +1144,8 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
                 .h(px(tokens::small()))
                 .px_2()
                 .rounded(crate::ui::paint::CORNER_SM)
@@ -1153,14 +1155,20 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
                 .focus_visible(focus_ring)
-                .accessibility_label(|| Some(tr("app.ui_button.install_updates")))
+                .accessibility_label(|| Some(tr("app.ui_button.update_agents")))
                 .on_press(on_press)
                 .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
                     on_press();
                     true
                 })
                 .child(icon(Icon::Update, 14.0))
-                .child(label(Tr("common.update"), Type::Meta).font_weight(STRONG))
+                .child(
+                    label(Tr("app.ui_button.update_agents"), Type::Meta)
+                        .number_of_lines(1)
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .font_weight(STRONG),
+                )
         },
     );
     let busy = when(move || updating().is_some(), move || update_progress(move || updating().unwrap_or_default()));

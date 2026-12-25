@@ -692,7 +692,6 @@
       "device_is_offline": "%{device} はオフライン",
       "device_offline_cloud": "%{device} はオフラインです。クラウドリポジトリを参照するには再接続してください。",
       "devices": "デバイス",
-      "full_agent_not_tied_to_a_folder": "フォルダに紐付かないフルエージェント",
       "looking_up_repositories": "リポジトリを取得中…",
       "machine": "マシン",
       "machines": "マシン",
@@ -704,7 +703,7 @@
       "no_matching_folders": "一致するフォルダはありません。",
       "no_matching_repositories": "一致するリポジトリがありません。",
       "no_project": "プロジェクトなし",
-      "no_project_full_agent": "プロジェクトなし、フルエージェント",
+      "no_project_needs_no_folder": "プロジェクトなし、フォルダーを使わない質問や作業に",
       "no_projects_yet": "プロジェクトはまだありません。",
       "one_matching_repo": "1 件一致",
       "other_devices": "ほかのデバイス",
@@ -1469,21 +1468,18 @@
       "show_n_more": "さらに %{n} 件表示"
     },
     "sessions_pages": {
-      "0_for_no_project_1_to_5_picks_a_project": "⌘0 でプロジェクトなし · ⌘1〜⌘5 でプロジェクトを選択",
       "add_another_computer": "別のコンピューターを追加",
       "all_projects_n": "すべてのプロジェクト（%{n}）",
+      "cmd_1_to_5_picks_a_project": "⌘1〜⌘5 でプロジェクトを選択",
       "connecting_to_only": "%{only} に接続中…",
       "connecting_to_your_computers": "コンピューターに接続中…",
-      "ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p": "Ctrl+0 でプロジェクトなし · Ctrl+1〜Ctrl+5 でプロジェクトを選択",
+      "ctrl_1_to_5_picks_a_project": "Ctrl+1〜Ctrl+5 でプロジェクトを選択",
       "find_the_largest_files_in_my_downloads_f": "ダウンロードフォルダーで最も大きいファイルを探して",
-      "full_agent_not_tied_to_a_folder": "フォルダーに紐づかないフルエージェント",
-      "full_agent_routes_to_the_best_computer": "フルエージェント · 最適なコンピューターに振り分け",
-      "how_will_you_use_icebow_here": "ここで Icebow をどう使いますか？",
       "icebows_host_did_not_start": "Icebow のホストを起動できませんでした",
+      "needs_no_folder": "フォルダーを使わない質問や作業に",
+      "needs_no_folder_best_computer": "フォルダーを使わない作業に · 最適なコンピューターを選択",
       "nothing_here_yet": "まだ何もありません",
-      "or_run_agents_directly_on_this_computers": "または、このコンピューターのフォルダーでエージェントを直接実行します。",
       "pair_with_your_computer": "コンピューターとペアリング",
-      "start_local_host": "ローカルホストを起動",
       "start_local_host_instead": "代わりにローカルホストを起動",
       "starting_icebows_host": "Icebow のホストを起動中…",
       "still_trying_it_may_be_asleep_or_on_anot": "接続を試みています。スリープ中か別のネットワークにある可能性があります。",
@@ -1769,11 +1765,11 @@
     "ui_button": {
       "bind_key": "キーを割り当て…",
       "bind_key_badge": "キーを割り当て（%{badge}）…",
-      "check_for_updates": "アップデートを確認",
-      "install_updates": "アップデートをインストール",
+      "check_for_agent_updates": "エージェントの更新を確認",
       "no": "いいえ",
       "reset_to_default": "デフォルトに戻す",
-      "unbind": "割り当てを解除"
+      "unbind": "割り当てを解除",
+      "update_agents": "エージェントを更新"
     },
     "ui_chip": {
       "agent_agent": "エージェント: %{agent}",
@@ -2920,7 +2916,7 @@
       }
     },
     "updates": {
-      "checking": "アップデートを確認中",
+      "checking": "エージェントの更新を確認中",
       "installing": "%{name} をインストール中",
       "updating": "%{name} をアップデート中"
     }
@@ -4028,8 +4024,8 @@
         "title": "前回の続きから始める"
       },
       "permissions": {
-        "about": "すべて任意です。エージェントはすでにコードの記述やコマンドの実行が可能です。ここでスキップしても、最初に必要になったときにこの画面またはスマートフォンで確認を求めます。",
-        "title": "エージェントにこのコンピュータの利用を許可"
+        "about": "すべて後から設定で変更できます。許可を飛ばしても、エージェントが最初に必要としたときに、ここかスマートフォンで確認します。",
+        "title": "エージェントに許可することを選ぶ"
       },
       "phone": {
         "about": "スマートフォンで Icebow を開き、このコンピュータとペアリングしてください。どこからでもセッションを確認でき、対応が必要なときに通知が届きます。",
@@ -4043,7 +4039,6 @@
         "there_about": "このコンピュータはスマートフォンのように接続するだけです。ここでは何も実行されません。",
         "title": "エージェントをどこで動かしますか？"
       },
-      "skip_for_now": "今はスキップ",
       "step_of": "ステップ %{step} / %{total}"
     },
     "workspace": {

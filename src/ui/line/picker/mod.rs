@@ -864,7 +864,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
                 let row = tile_row(
                     glyph_tile(Icon::Agent),
                     tr("app.line_picker.no_project"),
-                    muted(tr("app.line_picker.full_agent_not_tied_to_a_folder"), Type::Micro),
+                    muted(tr("app.sessions_pages.needs_no_folder"), Type::Micro),
                     tick(chat_chosen),
                 )
                 .test_id("where-just-chat")
@@ -1235,7 +1235,7 @@ pub fn just_chat_row(
     let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
     picked_tile_row(glyph_tile(Icon::Agent), tr("app.line_picker.no_project"), under, view().child(key_hint), picked)
         .test_id("just-chat-row")
-        .accessibility_label(tr("app.line_picker.no_project_full_agent"))
+        .accessibility_label(tr("app.line_picker.no_project_needs_no_folder"))
         .on_press(on_chat)
         .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
             on_chat();
