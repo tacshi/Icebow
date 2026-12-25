@@ -226,6 +226,7 @@ impl McpBridgeProcess {
                 }
             }
             alive.store(false, Ordering::SeqCst);
+            let how = child_handle.exit_note().await;
             if let Some(t) = tree.as_ref() {
                 t.end();
             }
@@ -234,7 +235,7 @@ impl McpBridgeProcess {
             let _ = exit_tx.send(true);
             let drained: Vec<_> = pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
             for (_, tx) in drained {
-                let _ = tx.send(Err(RpcCallError::Transport("MCP server exited before replying.".into())));
+                let _ = tx.send(Err(RpcCallError::Transport(format!("MCP server exited before replying{how}."))));
             }
         });
 

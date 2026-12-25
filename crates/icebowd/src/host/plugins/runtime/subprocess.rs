@@ -536,6 +536,7 @@ impl PluginProcess {
                 }
             }
             read_alive.store(false, Ordering::SeqCst);
+            let how = child_handle.exit_note().await;
             if let Some(t) = read_tree.as_ref() {
                 t.end();
             }
@@ -554,7 +555,7 @@ impl PluginProcess {
             let _ = exit_tx.send(true);
             let drained: Vec<_> = read_pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
             for (_, tx) in drained {
-                let _ = tx.send(Err(RpcCallError::Transport("Plugin process exited before replying.".into())));
+                let _ = tx.send(Err(RpcCallError::Transport(format!("Plugin process exited before replying{how}."))));
             }
         });
 

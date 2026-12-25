@@ -91,6 +91,9 @@ const WINDOWS_CONTAINER_EXACT: [&str; 1] = ["users"];
 /// User-home OS app-data directories (`~/Library`, `~/AppData`) and anything inside them.
 const HOME_APPDATA_DIRS: [&str; 2] = ["library", "appdata"];
 
+/// Where Windows keeps temporary files: like `/tmp`, no project itself, though a folder in it can be.
+const WINDOWS_TEMP: [&str; 3] = ["AppData", "Local", "Temp"];
+
 /// Icebow internal subdirectories under `~/.icebow` that are never user projects
 /// (while allowing `~/.icebow/plugins/<name>` for plugin authoring).
 const ICEBOW_INTERNAL_SUBDIRS: [&str; 7] = ["worktrees", "repos", "attached", "handed", "received", "agents", "logs"];
@@ -246,7 +249,9 @@ fn project_rejection_with_homes(path: &Path, homes: &[PathBuf]) -> Option<String
         if rel.is_empty() {
             return Some(format!("{} is your home folder. Choose a project folder inside it instead.", path.display()));
         }
-        if has_ascii_ci(&HOME_APPDATA_DIRS, &rel[0]) {
+        let in_temp =
+            rel.len() > WINDOWS_TEMP.len() && WINDOWS_TEMP.iter().zip(rel).all(|(a, b)| a.eq_ignore_ascii_case(b));
+        if has_ascii_ci(&HOME_APPDATA_DIRS, &rel[0]) && !in_temp {
             return Some(format!(
                 "{} is a system app-data folder ({}) and cannot be added as a project.",
                 path.display(),
@@ -798,6 +803,7 @@ mod tests {
             r"C:\Users\alice",
             r"C:\Users\alice\AppData",
             r"C:\Users\alice\AppData\Local\Temp",
+            r"C:\Users\alice\AppData\Local\Programs\app",
             r"C:\Users",
             r"C:\Windows",
             r"C:\Windows\System32",
@@ -817,6 +823,7 @@ mod tests {
             r"E:\projects\Icebow",
             r"E:\projects\windows",
             r"C:\Users\alice\src\app",
+            r"C:\Users\alice\AppData\Local\Temp\scratch-repro",
             r"\\server\share\projects\Icebow",
         ] {
             assert_eq!(

@@ -199,6 +199,23 @@ impl ChildHandle {
         Self(ChildHandleInner::Windows(child))
     }
 
+    /// How a program that closed its output went, to be said after what it failed to do: nothing
+    /// when it is still there a moment later.
+    pub(in crate::host::plugins) async fn exit_note(&mut self) -> String {
+        for _ in 0..10 {
+            let left = match &mut self.0 {
+                ChildHandleInner::Tokio(child) => child.try_wait().ok().flatten(),
+                #[cfg(windows)]
+                ChildHandleInner::Windows(child) => child.exit_status(),
+            };
+            if let Some(status) = left {
+                return format!(" ({status})");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        String::new()
+    }
+
     pub(in crate::host::plugins) async fn kill_and_wait(&mut self) {
         match &mut self.0 {
             ChildHandleInner::Tokio(child) => {
