@@ -79,5 +79,5 @@ anywhere else.
 ## Questions
 
 Ask in an [issue](https://github.com/tacshi/Icebow/issues). For something you would rather not say in public,
-[report it privately](SECURITY.md). A change to this page is a commit in this repository, where you can see what
+[report it privately](SECURITY.md). A change to this page is a commit in Icebow's repository, where you can see what
 it was before.
