@@ -1,3 +1,7 @@
+mod frames;
+mod patience;
+mod steps;
+
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -11,10 +15,15 @@ use std::{
 
 use icebow_link::{Code, DialCancel, DialError, Doors, Given, Invitation, Line, PortProbe};
 use icebow_proto::{
-    Answer, Call, CanvasScope, CompactMode, CompactionStatus, ContextUsage, Event, Feature, Frame, Hello, HostId, Item,
-    ProjectId, Reader, Seq, SessionId, Shell, TerminalId, agree, try_encode_wire,
+    Answer, Call, CanvasScope, CompactMode, Event, Feature, Frame, Hello, HostId, Item, ProjectId, Reader, Seq,
+    SessionId, Shell, TerminalId, agree, try_encode_wire,
 };
 
+pub(crate) use self::frames::next;
+use self::{
+    patience::{KEEPALIVE_IDLE_BACKGROUND, SLEEP_JUMP_THRESHOLD, WatchdogConfig, retry_backoff, wall_now_ms},
+    steps::{apply_step, compaction_label},
+};
 use crate::{
     link::{By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step, Update},
     outbox::Outbox,
@@ -22,97 +31,8 @@ use crate::{
     sessions::{Heard, Sessions},
 };
 
-fn compaction_label(
-    status: CompactionStatus,
-    before_tokens: Option<u64>,
-    after_tokens: Option<u64>,
-    error: Option<&str>,
-) -> String {
-    match status {
-        CompactionStatus::InProgress => "Compacting context\u{2026}".to_owned(),
-        CompactionStatus::Completed => match (before_tokens, after_tokens) {
-            (Some(before), Some(after)) => format!(
-                "Compacted \u{00b7} {} \u{2192} {}",
-                ContextUsage::format_tokens(before),
-                ContextUsage::format_tokens(after),
-            ),
-            (None, Some(after)) => format!("Compacted \u{00b7} {} tokens", ContextUsage::format_tokens(after)),
-            _ => "Compacted".to_owned(),
-        },
-        CompactionStatus::Failed => match error.map(str::trim).filter(|e| !e.is_empty()) {
-            Some(why) => format!("Compaction failed: {why}"),
-            None => "Compaction failed".to_owned(),
-        },
-        CompactionStatus::Cancelled => "Compaction cancelled".to_owned(),
-        CompactionStatus::Unknown => "Compacted".to_owned(),
-    }
-}
-
-const RETRY: Duration = Duration::from_millis(1000);
-const RETRY_MAX_FOREGROUND: Duration = Duration::from_secs(30);
-const RETRY_BACKGROUND: Duration = Duration::from_secs(10);
-const RETRY_MAX_BACKGROUND: Duration = Duration::from_secs(120);
 const ANSWERS: Duration = Duration::from_secs(6);
-const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
-const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-const SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
-const LOCAL_SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
-const KEEPALIVE_IDLE: Duration = Duration::from_secs(45);
-const KEEPALIVE_IDLE_BACKGROUND: Duration = Duration::from_secs(180);
-const LOCAL_KEEPALIVE_IDLE: Duration = Duration::from_secs(300);
-const KEEPALIVE_RESPONSE: Duration = Duration::from_secs(10);
-const SLEEP_JUMP_THRESHOLD: Duration = Duration::from_secs(5);
-const WATCHDOG_POLL: Duration = Duration::from_millis(100);
 const MAX_WATCHED: usize = 96;
-
-fn retry_backoff(consecutive_failures: u32, background: bool) -> Duration {
-    let (base, cap) = if background { (RETRY_BACKGROUND, RETRY_MAX_BACKGROUND) } else { (RETRY, RETRY_MAX_FOREGROUND) };
-    let shift = consecutive_failures.saturating_sub(1).min(6);
-    base.saturating_mul(1u32 << shift).min(cap)
-}
-
-fn wall_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
-}
-
-#[derive(Clone, Copy)]
-struct WatchdogConfig {
-    hello_timeout: Duration,
-    subscribe_idle_timeout: Duration,
-    keepalive_idle: Duration,
-    keepalive_response: Duration,
-    poll_interval: Duration,
-    wall_now_ms: fn() -> u64,
-}
-
-impl Default for WatchdogConfig {
-    fn default() -> Self {
-        Self {
-            hello_timeout: HELLO_TIMEOUT,
-            subscribe_idle_timeout: SUBSCRIBE_IDLE_TIMEOUT,
-            keepalive_idle: KEEPALIVE_IDLE,
-            keepalive_response: KEEPALIVE_RESPONSE,
-            poll_interval: WATCHDOG_POLL,
-            wall_now_ms,
-        }
-    }
-}
-
-impl WatchdogConfig {
-    fn for_host(host: &Host) -> Self {
-        match host {
-            Host::Here(_) => Self {
-                hello_timeout: LOCAL_HELLO_TIMEOUT,
-                subscribe_idle_timeout: LOCAL_SUBSCRIBE_IDLE_TIMEOUT,
-                keepalive_idle: LOCAL_KEEPALIVE_IDLE,
-                ..Self::default()
-            },
-            Host::Linked { .. } => Self::default(),
-        }
-    }
-}
 
 struct TrackingRead {
     inner: Box<dyn Read + Send>,
@@ -2053,62 +1973,11 @@ impl Keeper {
     }
 }
 
-const MAX_EVENT: usize = 64 * 1024 * 1024;
-
-pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, String> {
-    let mut response = String::new();
-    let mut event = String::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if let Some(value) = reader.next_frame().map_err(|e| e.to_string())? {
-            match serde_json::from_value(value) {
-                Ok(Frame::ResponsePart { text, last }) if event.is_empty() => {
-                    if response.len().saturating_add(text.len()) > MAX_EVENT {
-                        return Err("A paged response from the host is too large.".into());
-                    }
-                    response.push_str(&text);
-                    if last {
-                        return match serde_json::from_str(&response) {
-                            Ok(frame @ Frame::Res { .. }) => Ok(frame),
-                            _ => Err("Invalid paged response from the host.".into()),
-                        };
-                    }
-                }
-                _ if !response.is_empty() => return Err("The host interrupted a paged response.".into()),
-                Ok(Frame::EventPart { text, last }) => {
-                    if event.len().saturating_add(text.len()) > MAX_EVENT {
-                        return Err("A paged event from the host is too large.".into());
-                    }
-                    event.push_str(&text);
-                    if last {
-                        return serde_json::from_str(&event).map(Frame::Event).map_err(|e| e.to_string());
-                    }
-                }
-                _ if !event.is_empty() => return Err("The host interrupted a paged event.".into()),
-                Ok(frame) => return Ok(frame),
-                Err(_) => {}
-            }
-            continue;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return Err("The connection to the host was lost.".into()),
-            Ok(n) => reader.feed(&chunk[..n]),
-        }
-    }
-}
-
-#[path = "steps.rs"]
-mod steps;
-use steps::apply_step;
-
 #[cfg(test)]
-#[path = "step_tests.rs"]
 mod step_tests;
 
 #[cfg(all(test, unix))]
-#[path = "client_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "said_tests.rs"]
 mod said_tests;

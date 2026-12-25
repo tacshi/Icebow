@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod login_item;
+
 use std::{
     ffi::{OsStr, OsString},
     io::{Read, Seek, SeekFrom, Write},
@@ -163,7 +166,7 @@ pub fn start() -> Result<String> {
             return launchd::keep(&program, &home, &path, true);
         }
         #[cfg(windows)]
-        if as_service() && super::login_item::keep(&std::env::current_exe()?) {
+        if as_service() && login_item::keep(&std::env::current_exe()?) {
             return Ok("Icebow's host is already running. It starts again each time you sign in.".to_owned());
         }
         return Ok("Icebow's host is already running.".to_owned());
@@ -187,7 +190,7 @@ pub fn start() -> Result<String> {
     let started = detached(&program, &home, &path)?;
     let process = wait_until_serving(started, &home, log_offset)?;
     #[cfg(windows)]
-    if as_service() && super::login_item::keep(&program) {
+    if as_service() && login_item::keep(&program) {
         return Ok(format!("Started Icebow's host (process {process}). It starts again each time you sign in."));
     }
     Ok(format!("Started Icebow's host (process {process})."))
@@ -201,7 +204,7 @@ pub fn stop() -> Result<String> {
     }
     #[cfg(windows)]
     if as_service() {
-        super::login_item::remove();
+        login_item::remove();
     }
     let pid = read_pid(&home).filter(|&pid| pid != std::process::id());
     if let Some(pid) = pid {

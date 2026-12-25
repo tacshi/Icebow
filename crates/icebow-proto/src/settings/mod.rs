@@ -1,10 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-mod rex;
-
-pub use rex::*;
-
-use crate::sync::SharedConfig;
+use crate::{rex::RexHostStatus, sync::SharedConfig};
 
 pub const AGENT_AUTO: &str = "auto";
 pub const AGENT_CUSTOM: &str = "custom";
@@ -906,6 +902,18 @@ impl HostSettings {
     /// Whether `Auto` agent source prioritizes globally installed agents on PATH over Icebow's managed copy.
     pub fn prefers_global_agents(&self) -> bool {
         !self.prefer_managed_agents
+    }
+
+    /// The agent new sessions start with: the one the person picked or, while they have picked none
+    /// and the host takes the first it finds, the one it takes.
+    /// One the host was given as it started, by a command, stands as another agent.
+    pub fn usual_agent(&self) -> String {
+        if self.agent != AGENT_AUTO {
+            return self.agent.clone();
+        }
+        let Some(taking) = self.taking.as_ref() else { return String::new() };
+        let agent = self.agents.iter().find(|agent| agent.found && agent.name == *taking);
+        agent.map_or_else(|| AGENT_CUSTOM.to_owned(), |agent| agent.id.clone())
     }
 }
 

@@ -3,14 +3,12 @@ mod agents;
 mod archived;
 mod connectors;
 mod general;
-mod guide;
-mod instruction_scope;
+mod instructions;
 mod network;
-mod own_relay;
 mod paired;
+mod permissions;
 mod plugins;
 mod shortcuts;
-mod sync;
 mod welcome;
 mod workspace;
 
@@ -24,11 +22,13 @@ use about::about;
 pub(super) use agents::arrived;
 use archived::archived;
 use general::{appearance, general};
+use instructions::instructions;
 use network::network;
 use paired::{paired_elsewhere, paired_here};
+use permissions::permissions;
 pub(crate) use welcome::{role, step as welcome_step, welcome};
 pub(crate) use workspace::Open;
-use workspace::{instructions, per_computer, permissions, projects};
+use workspace::{per_computer, projects};
 
 use crate::{
     desk::Desk,

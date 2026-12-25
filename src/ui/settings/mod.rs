@@ -5,6 +5,7 @@ pub(in crate::ui) mod projects;
 pub(in crate::ui) mod rows;
 
 use crate::i18n::l;
+use crate::ui::room;
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, prelude::*};
 
@@ -119,7 +120,7 @@ pub fn grouped_page<M>(content: impl IntoChild<M>) -> impl IntoElement {
         .style_with(|s| {
             let edges = safe_area();
             let bottom = if keyboard_height().0 > 0.0 { 0.0 } else { edges.bottom.0 };
-            s.pl(px(tokens::inset() + edges.left.0)).pr(px(tokens::inset() + edges.right.0)).pb(px(32.0 + bottom))
+            s.pl(px(room::INSET + edges.left.0)).pr(px(room::INSET + edges.right.0)).pb(px(32.0 + bottom))
         })
         .child(content);
     view().flex_1().min_h(px(0.0)).pb_keyboard().child(
@@ -157,8 +158,8 @@ pub fn settings_frame<B>(
     interactive: impl Fn() -> bool + Copy + 'static,
     body: impl IntoChild<B>,
 ) -> View {
-    let wide = computed(tokens::panes);
-    let sides = move || if wide.get() { SIDES } else { tokens::inset() };
+    let wide = computed(room::panes);
+    let sides = move || if wide.get() { SIDES } else { room::INSET };
     // The section shown names what scrolls, for screen readers: the button that opens Settings is
     // called that already.
     let sections: Vec<Part> = parts.clone();
@@ -253,7 +254,7 @@ pub fn settings_frame<B>(
         .inset_0()
         .items_center()
         .justify_center()
-        .p(move || px(if wide.get() { AROUND } else { tokens::MARGIN }))
+        .p(move || px(if wide.get() { AROUND } else { room::MARGIN }))
         .pointer_events(PointerEvents::BoxNone)
         .child(card);
     view()
@@ -280,7 +281,7 @@ fn part_tab(
         .flex_shrink_0()
         .items_center()
         .gap_2p5()
-        .h(px(tokens::control()))
+        .h(px(room::control()))
         .px(px(if marked { 10.0 } else { 12.0 }))
         .rounded(crate::ui::paint::CORNER_MD)
         .text_color(crate::ui::paint::MUTED_FG)
@@ -437,7 +438,7 @@ fn across(
         .accessibility_label(tr("app.ui_settings.sections_of_settings"))
         .flex_row()
         .gap_0p5()
-        .px(px(tokens::inset() - 6.0))
+        .px(px(room::INSET - 6.0))
         .py_1p5()
         .child(parts.into_iter().map(|part| part_tab(part, false, shown, on_show)).collect::<Vec<_>>());
     scroll()

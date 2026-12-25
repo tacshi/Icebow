@@ -1,5 +1,6 @@
 use crate::i18n::l;
 use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
@@ -14,7 +15,6 @@ use crate::{
         motion,
         status::muted_ring,
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -127,7 +127,7 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 fn side() -> f32 {
-    if tokens::fingers() { 64.0 } else { 56.0 }
+    if room::fingers() { 64.0 } else { 56.0 }
 }
 
 fn card(thing: ReadSignal<Along>) -> View {
@@ -378,7 +378,7 @@ pub(super) fn added(ways: &[Adding], id: &str) -> Option<Adding> {
 
 fn plus(name: SharedString) -> ButtonElement {
     let plus = icon_button(Icon::Plus, l("app.line_along.attach")).accessibility_label(name);
-    if tokens::fingers() { plus } else { plus.size(px(LINE_BUTTON)) }
+    if room::fingers() { plus } else { plus.size(px(LINE_BUTTON)) }
 }
 
 pub fn add_menu(
@@ -401,7 +401,7 @@ pub fn add_menu(
             .items_center()
             .gap_2p5()
             .px_2()
-            .h(px(tokens::control()))
+            .h(px(room::control()))
             .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()
             .duration(motion::INSTANT)
@@ -429,7 +429,7 @@ pub fn add_menu(
             })),
             move || {
                 view()
-                    .w(px(tokens::floating(232.0)))
+                    .w(px(room::floating(232.0)))
                     .p_1p5()
                     .gap_0p5()
                     .rounded(crate::ui::paint::CORNER_LG)
@@ -472,7 +472,7 @@ pub fn add_menu(
                     .placement(Placement::Top)
                     .align(Align::Start)
                     .offset(px(8.0))
-                    .margin(px(tokens::MARGIN))
+                    .margin(px(room::MARGIN))
                     .trigger(plus(tr("app.line_along.attach")).selected(move || listed.get()).nav_focus_scoped(
                         crate::keybindings::NavZone::Session,
                         1,

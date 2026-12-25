@@ -27,7 +27,7 @@ enum ProbeState {
 }
 
 /// Normalizes a user-entered relay hostname for command snippets, falling back to `relay.example.com`.
-pub(super) fn normalize_relay_domain(raw: &str) -> String {
+pub(in crate::screens::settings) fn normalize_relay_domain(raw: &str) -> String {
     let trimmed = raw.trim();
     let without_scheme =
         trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")).unwrap_or(trimmed);
@@ -43,7 +43,7 @@ pub(super) fn normalize_relay_domain(raw: &str) -> String {
 }
 
 /// Builds the copyable one-line setup command for either `"vps"` or `"docker"`.
-pub(super) fn relay_setup_command(method: &str, domain: &str) -> String {
+pub(in crate::screens::settings) fn relay_setup_command(method: &str, domain: &str) -> String {
     let host = normalize_relay_domain(domain);
     match method {
         "docker" => format!(
@@ -82,7 +82,7 @@ fn styled_text_input(
         .bg(|| if grouped() { theme().card } else { theme().background })
 }
 
-pub(super) fn own_relay_panel(
+pub(in crate::screens::settings) fn own_relay_panel(
     kept: impl Fn() -> SharedString + Copy + 'static,
     on_keep: impl Fn(String) + Copy + 'static,
 ) -> impl IntoElement {

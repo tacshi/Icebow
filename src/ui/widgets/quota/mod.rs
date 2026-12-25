@@ -5,6 +5,7 @@
 //! - [`quota_details`]: full per-window breakdown with reset countdowns and tickets for Settings.
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
@@ -340,8 +341,8 @@ struct TicketStubAction {
 
 fn ticket_strip_height() -> f32 {
     if !is_desktop() {
-        tokens::touch_target()
-    } else if tokens::fingers() {
+        room::touch_target()
+    } else if room::fingers() {
         36.0
     } else {
         34.0
@@ -1283,7 +1284,7 @@ pub fn quota_strip(
             .gap_1p5()
             .px_2p5()
             .py_1p5()
-            .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 36.0 }))
+            .min_h(px(if room::fingers() { room::touch_target() } else { 36.0 }))
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()

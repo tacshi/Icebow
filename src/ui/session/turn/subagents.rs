@@ -6,6 +6,7 @@
 //! live `tabular_nums` elapsed timers, smooth auto-collapse to a 1-line outcome takeaway, and
 //! expandable Brief / Result drawers.
 
+use crate::ui::room;
 use std::time::Duration;
 
 use icebow_proto::{StepDetail, StepStatus, StepSubagent, SubagentStep};
@@ -26,7 +27,6 @@ use crate::{
             tree_header_glyph, tree_row_divider,
         },
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -253,7 +253,7 @@ pub(super) fn extract_subagent_run(
 fn copy_result_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
     let copied = signal(false);
     nsh_base::button()
-        .size(px(if tokens::fingers() { 28.0 } else { 22.0 }))
+        .size(px(if room::fingers() { 28.0 } else { 22.0 }))
         .items_center()
         .justify_center()
         .flex_shrink_0()
@@ -438,8 +438,8 @@ fn subagent_row(
         .items_start()
         .gap_2()
         .px_3()
-        .py(px(if tokens::fingers() { 10.0 } else { 8.0 }))
-        .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 36.0 }))
+        .py(px(if room::fingers() { 10.0 } else { 8.0 }))
+        .min_h(px(if room::fingers() { room::touch_target() } else { 36.0 }))
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
@@ -652,7 +652,7 @@ pub(super) fn subagents_card(
                 .gap_2()
                 .px_3()
                 .py_2()
-                .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 36.0 }))
+                .min_h(px(if room::fingers() { room::touch_target() } else { 36.0 }))
                 .transition_colors()
                 .duration(motion::INSTANT)
                 .ease_out()

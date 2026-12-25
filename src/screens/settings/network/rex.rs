@@ -9,13 +9,10 @@ use nsh_core::prelude::*;
 use super::{super::workspace::offline_sync_note, rex_section_visible};
 use crate::{
     desk::Desk,
-    host::Host,
+    host::{Host, RexServerIdentity},
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     keybindings::{NavZone, focus_scope},
-    screens::{
-        panels::rex::{RexServerIdentity, same_rex_server},
-        rex_host_presentation,
-    },
+    screens::rex_host_presentation,
     ui::{
         Icon, Ink, NavFocusable, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button, glides,
         group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable, rex_settings_header,
@@ -454,7 +451,7 @@ fn status_sync_keys(status: &RexHostStatus, suffix: Option<&str>) -> Vec<String>
 fn same_merged_target(a: &MergedRexTarget, b: &MergedRexTarget) -> bool {
     let id_a = RexServerIdentity::from_status(&a.status, a.magic_dns_suffix.clone());
     let id_b = RexServerIdentity::from_status(&b.status, b.magic_dns_suffix.clone());
-    if same_rex_server(&id_a, &id_b) {
+    if id_a.same_server(&id_b) {
         return true;
     }
     let keys_a = status_sync_keys(&a.status, a.magic_dns_suffix.as_deref());

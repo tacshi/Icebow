@@ -3,6 +3,7 @@
 
 use crate::i18n::Tr;
 use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::{BrowseSort, FileEntry, FileListing};
@@ -624,7 +625,7 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
                                     .gap_2p5()
                                     .py_1p5()
                                     .px_2()
-                                    .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                    .min_h(px(if is_desktop() { 40.0 } else { room::touch_target() }))
                                     .rounded(crate::ui::paint::CORNER_SM)
                                     .transition_all()
                                     .duration(motion::INSTANT)
@@ -687,7 +688,7 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
                                             .pl_2()
                                             .pr_2p5()
                                             .py_1p5()
-                                            .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                            .min_h(px(if is_desktop() { 40.0 } else { room::touch_target() }))
                                             .rounded(crate::ui::paint::CORNER_SM)
                                             .transition_all()
                                             .duration(motion::INSTANT)
@@ -722,7 +723,7 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
                                             .gap_2p5()
                                             .py_1p5()
                                             .pr_2()
-                                            .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                            .min_h(px(if is_desktop() { 40.0 } else { room::touch_target() }))
                                             .rounded(crate::ui::paint::CORNER_SM)
                                             .transition_all()
                                             .duration(motion::INSTANT)
@@ -759,7 +760,7 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
                                         .gap_2p5()
                                         .py_1p5()
                                         .px_2()
-                                        .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                        .min_h(px(if is_desktop() { 40.0 } else { room::touch_target() }))
                                         .rounded(crate::ui::paint::CORNER_SM)
                                         .transition_all()
                                         .duration(motion::INSTANT)
@@ -968,7 +969,7 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
                     .child(small_icon_button(Icon::Close, || tr("common.close")).on_press(close));
 
                 view()
-                    .w(|| px(tokens::floating(DIALOG_WIDTH)))
+                    .w(|| px(room::floating(DIALOG_WIDTH)))
                     .h(|| px(560.0))
                     .max_h(|| relative(0.84))
                     .overflow_hidden()
@@ -1002,7 +1003,7 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
             .flex_1()
             .items_center()
             .justify_center()
-            .p(px(tokens::MARGIN))
+            .p(px(room::MARGIN))
             .pointer_events(PointerEvents::BoxNone)
             .child(card);
         let room = overlay()

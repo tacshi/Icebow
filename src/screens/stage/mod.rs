@@ -25,9 +25,9 @@ use crate::{
         should_close_session_surface, should_park_side,
     },
     ui::{
-        BASE, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across_width, arriving,
-        compact, icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small, stage_moves,
-        swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
+        BASE, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across, arriving, compact,
+        icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small, stage_moves, swipe_committed,
+        swipe_exit, swipe_spring, touch_target, wide_stage,
     },
 };
 
@@ -249,7 +249,7 @@ pub(crate) fn controller(desk: Desk) {
 
     // Auto-park left Inbox on medium widths (820..1180px) when Stage opens docked, and restore
     // it when Stage closes or the window widens past WIDE_STAGE_BREAKPOINT.
-    let wants_park = computed(move || should_park_side(across_width(), panes(), stage.is_docked() && !desk.glancing()));
+    let wants_park = computed(move || should_park_side(across(), panes(), stage.is_docked() && !desk.glancing()));
     let was_parked = Cell::new(false);
     effect(move || {
         let park = wants_park.get();
@@ -1326,7 +1326,7 @@ fn docked_with(
         move || shown.primary().and_then(|id| stage.spec_of(&id)).map_or(MIN_STAGE_WIDTH, |s| s.min_width);
     let width = move || {
         let side_up = side_visible() && wide_stage();
-        clamp_stage_width(stage.width(), across_width(), side_up, min_surface())
+        clamp_stage_width(stage.width(), across(), side_up, min_surface())
     };
 
     let resize_grip = move || {
@@ -1346,7 +1346,7 @@ fn docked_with(
             move |moved| {
                 let next = began.get_untracked() - moved.x.0;
                 let side_up = untracked(|| side_visible() && wide_stage());
-                let clamped = clamp_stage_width(next, untracked(across_width), side_up, untracked(min_surface));
+                let clamped = clamp_stage_width(next, untracked(across), side_up, untracked(min_surface));
                 stage.preview_width(clamped);
             },
             move || stage.commit_width(),

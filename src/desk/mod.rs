@@ -6,12 +6,12 @@ mod hosts;
 pub(crate) use hosts::start_host_at_sign_in;
 #[cfg(target_os = "ios")]
 mod ios;
-mod kept_draft;
 pub(crate) mod order;
 pub(crate) mod plugins;
 pub(crate) mod projects;
 pub(crate) mod quota;
 pub(crate) mod routing;
+pub(crate) mod shared;
 pub(crate) mod sidecars;
 pub(crate) mod sign_in;
 mod tsnet;
@@ -24,10 +24,7 @@ use std::{
 };
 
 use icebow_client::Link;
-use icebow_proto::{
-    Call, ConnectorSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef, Project, ProjectId, Quote,
-    SessionId, SessionSummary, SharedConfig, SyncedPluginSource,
-};
+use icebow_proto::{HostId, Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig};
 use nsh_core::prelude::*;
 
 pub(crate) use self::cloud::{CloudRepo, cloud_repo_subtitle};
@@ -48,6 +45,7 @@ use self::{
     composer::{PASTED, clear_pasted},
     hosts::{LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index, record_kept_home},
     plugins::DesktopPlugins,
+    shared::load_shared_config,
 };
 use crate::{
     drafts::Drafts,
@@ -67,24 +65,6 @@ pub(crate) struct BoundSidecar {
 
 /// The link the quota widgets open (packaging/ios/widgets): Icebow shows the Quota sheet.
 const QUOTA_LINK: &str = "icebow1://quota";
-const SHARED_CONFIG_FILE: &str = "shared_config.json";
-
-fn load_shared_config(home: &Path) -> SharedConfig {
-    std::fs::read_to_string(home.join(SHARED_CONFIG_FILE))
-        .ok()
-        .and_then(|text| serde_json::from_str::<SharedConfig>(&text).ok())
-        .unwrap_or_default()
-}
-
-fn save_shared_config(home: &Path, config: &SharedConfig) {
-    let _ = std::fs::create_dir_all(home);
-    if let Ok(body) = serde_json::to_string_pretty(config) {
-        let tmp = home.join(format!("{SHARED_CONFIG_FILE}.tmp"));
-        if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
-            let _ = std::fs::rename(&tmp, home.join(SHARED_CONFIG_FILE));
-        }
-    }
-}
 
 fn initial_hosts(home: &Path, own_now: bool, shared: Shared) -> Vec<Host> {
     if own_now {
@@ -453,7 +433,7 @@ impl Desk {
             client_tsnet,
             owner: Owner::current(),
         };
-        kept_draft::keep(desk.drafts, home.clone(), desk.owner);
+        crate::drafts::keep(desk.drafts, home.clone(), desk.owner);
         effect(move || {
             let to = desk.current().line_of();
             if let Some((prev_home, prev_session)) = untracked(|| desk.drafts.speak_to(to)) {
@@ -817,7 +797,7 @@ impl Desk {
     ) {
         let parent_key = (parent_host.place().home().clone(), parent_id.clone());
         let child_key = (child_host.place().home().clone(), child_id.clone());
-        parent_host.ask(Call::ResetSidecar { session: parent_id.clone(), agent: agent.to_owned() });
+        parent_host.ask(icebow_proto::Call::ResetSidecar { session: parent_id.clone(), agent: agent.to_owned() });
         batch(|| {
             if self.sidecar_tracker.with(|t| t.forget(&child_key)) {
                 self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
@@ -1002,377 +982,6 @@ impl Desk {
         })
     }
 
-    /// Cross-device LWW reconciliation for portable user config (instructions and connection
-    /// metadata), plus strictly in-memory Keychain secret relay over encrypted `icebow/2`.
-    fn watch_shared_config(self) {
-        effect(move || {
-            let hosts = self.hosts();
-            let snapshots: Vec<(Host, PathBuf, bool, Option<HostSettings>)> = hosts
-                .into_iter()
-                .map(|h| {
-                    let connected = h.connected();
-                    let home = h.place().home().clone();
-                    let settings = if connected { h.settings() } else { None };
-                    (h, home, connected, settings)
-                })
-                .collect();
-            let local_now = self.shared_config.get();
-            untracked(|| {
-                let mut merged = local_now.clone();
-                let mut changed = false;
-                for (_, _, connected, settings) in &snapshots {
-                    if *connected
-                        && let Some(cfg) = settings.as_ref().and_then(|s| s.shared_config.as_ref())
-                        && merged.merge(cfg)
-                    {
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.shared_config.set(merged.clone());
-                    self.persist_shared_config(merged.clone());
-                }
-                for (host, home, connected, settings) in &snapshots {
-                    if !*connected {
-                        self.last_pushed_config.with(|map| {
-                            map.remove(home);
-                        });
-                        self.secret_sync_attempts.with(|map| {
-                            map.retain(|(h, _, _), _| h != home);
-                        });
-                        continue;
-                    }
-                    let Some(mut host_cfg) = settings.as_ref().and_then(|s| s.shared_config.clone()) else { continue };
-                    if host_cfg.merge(&merged) {
-                        let should_push = self.last_pushed_config.with(|map| {
-                            if map.get(home) == Some(&merged) {
-                                false
-                            } else {
-                                map.insert(home.clone(), merged.clone());
-                                true
-                            }
-                        });
-                        if should_push {
-                            host.ask(Call::SyncConfig { config: merged.clone() });
-                        }
-                    } else {
-                        self.last_pushed_config.with(|map| {
-                            map.remove(home);
-                        });
-                    }
-                }
-
-                self.relay_missing_connector_secrets(&merged, &snapshots);
-                self.relay_missing_plugin_bundles(&merged, &snapshots);
-            });
-        });
-    }
-
-    /// Relays missing forge/OAuth secrets between connected paired hosts strictly in memory over
-    /// encrypted `icebow/2`. Secrets are never persisted to `shared_config.json` or logged.
-    fn relay_missing_connector_secrets(
-        self,
-        merged: &SharedConfig,
-        snapshots: &[(Host, PathBuf, bool, Option<HostSettings>)],
-    ) {
-        if merged.forges.is_empty()
-            && merged.oauth_apps.is_empty()
-            && merged.connectors.is_empty()
-            && merged.plugins.is_empty()
-        {
-            return;
-        }
-        let online: Vec<(&Host, &PathBuf, &HostSettings)> = snapshots
-            .iter()
-            .filter_map(|(h, home, connected, settings)| {
-                (*connected).then_some(settings.as_ref()).flatten().map(|s| (h, home, s))
-            })
-            .collect();
-        if online.len() < 2 {
-            return;
-        }
-
-        const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
-        let now = Instant::now();
-        let claim = |target_home: &PathBuf, key: String, version: u64| -> bool {
-            self.secret_sync_attempts.with(|map| {
-                let entry_key = (target_home.clone(), key, version);
-                if let Some(prev) = map.get(&entry_key)
-                    && now.duration_since(*prev) < RETRY_COOLDOWN
-                {
-                    return false;
-                }
-                map.insert(entry_key, now);
-                true
-            })
-        };
-
-        #[derive(Default)]
-        struct Batch {
-            forges: Vec<String>,
-            oauth_apps: Vec<String>,
-            accounts: Vec<String>,
-            plugins: Vec<PluginSecretRef>,
-        }
-        let mut batches: HashMap<(PathBuf, PathBuf), (Host, Host, Batch)> = HashMap::new();
-        fn enqueue<'a>(
-            batches: &'a mut HashMap<(PathBuf, PathBuf), (Host, Host, Batch)>,
-            src_host: Host,
-            src_home: &Path,
-            dst_host: Host,
-            dst_home: &Path,
-        ) -> &'a mut Batch {
-            &mut batches
-                .entry((src_home.to_path_buf(), dst_home.to_path_buf()))
-                .or_insert_with(|| (src_host, dst_host, Batch::default()))
-                .2
-        }
-
-        for (host_key, meta) in &merged.forges {
-            if meta.deleted || !meta.has_secret || meta.secret_version == 0 {
-                continue;
-            }
-            let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
-                s.forge_connections.iter().any(|f| {
-                    f.host == *host_key
-                        && f.kind == meta.kind
-                        && f.configured
-                        && f.secret_version >= meta.secret_version
-                })
-            }) else {
-                continue;
-            };
-            for (dst_h, dst_home, dst_s) in &online {
-                if dst_home == src_home {
-                    continue;
-                }
-                // Wait until `SyncConfig` metadata has landed on `dst` so `ImportConnectorSecrets` accepts it.
-                let Some(local) = dst_s.forge_connections.iter().find(|f| f.host == *host_key && f.kind == meta.kind)
-                else {
-                    continue;
-                };
-                if local.secret_version < meta.secret_version
-                    && claim(dst_home, format!("forge:{host_key}"), meta.secret_version)
-                {
-                    enqueue(&mut batches, **src_h, src_home, **dst_h, dst_home).forges.push(host_key.clone());
-                }
-            }
-        }
-
-        for (provider, meta) in &merged.oauth_apps {
-            if meta.deleted || !meta.has_secret || meta.secret_version == 0 {
-                continue;
-            }
-            let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
-                s.oauth_apps
-                    .iter()
-                    .any(|a| a.provider == *provider && a.has_client_secret && a.secret_version >= meta.secret_version)
-            }) else {
-                continue;
-            };
-            for (dst_h, dst_home, dst_s) in &online {
-                if dst_home == src_home {
-                    continue;
-                }
-                let Some(local) = dst_s.oauth_apps.iter().find(|a| a.provider == *provider) else { continue };
-                if local.secret_version < meta.secret_version
-                    && claim(dst_home, format!("app:{provider}"), meta.secret_version)
-                {
-                    enqueue(&mut batches, **src_h, src_home, **dst_h, dst_home).oauth_apps.push(provider.clone());
-                }
-            }
-        }
-
-        for (account_id, meta) in &merged.connectors {
-            if meta.deleted || meta.secret_version == 0 {
-                continue;
-            }
-            let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
-                s.connectors.iter().any(|c| c.id == *account_id && c.secret_version >= meta.secret_version)
-            }) else {
-                continue;
-            };
-            for (dst_h, dst_home, dst_s) in &online {
-                if dst_home == src_home {
-                    continue;
-                }
-                let Some(local) = dst_s.connectors.iter().find(|c| c.id == *account_id) else { continue };
-                if local.secret_version < meta.secret_version
-                    && claim(dst_home, format!("acc:{account_id}"), meta.secret_version)
-                {
-                    enqueue(&mut batches, **src_h, src_home, **dst_h, dst_home).accounts.push(account_id.clone());
-                }
-            }
-        }
-
-        for (plugin_id, meta) in &merged.plugins {
-            if meta.deleted || meta.secrets.is_empty() {
-                continue;
-            }
-            for (key, sm) in &meta.secrets {
-                if !sm.configured || sm.secret_version == 0 {
-                    continue;
-                }
-                let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
-                    s.plugins.iter().any(|p| {
-                        p.id == *plugin_id
-                            && p.secrets
-                                .iter()
-                                .any(|sec| sec.key == *key && sec.configured && sec.secret_version >= sm.secret_version)
-                    })
-                }) else {
-                    continue;
-                };
-                for (dst_h, dst_home, dst_s) in &online {
-                    if dst_home == src_home {
-                        continue;
-                    }
-                    // Wait until the plugin is installed on `dst` so `ImportConnectorSecrets` accepts it.
-                    let Some(local_plugin) = dst_s.plugins.iter().find(|p| p.id == *plugin_id) else {
-                        continue;
-                    };
-                    let Some(local_sec) = local_plugin.secrets.iter().find(|sec| sec.key == *key) else {
-                        continue;
-                    };
-                    if local_sec.secret_version < sm.secret_version
-                        && claim(dst_home, format!("plugin:{plugin_id}:{key}"), sm.secret_version)
-                    {
-                        enqueue(&mut batches, **src_h, src_home, **dst_h, dst_home)
-                            .plugins
-                            .push(PluginSecretRef { plugin: plugin_id.clone(), key: key.clone() });
-                    }
-                }
-            }
-        }
-
-        for (_, (src_host, dst_host, batch)) in batches {
-            let src_asker = src_host.asker();
-            let dst_asker = dst_host.asker();
-            spawn(async move {
-                let _ = off_thread(move || {
-                    let raw = src_asker.ask(
-                        Call::ExportConnectorSecrets {
-                            forges: batch.forges,
-                            oauth_apps: batch.oauth_apps,
-                            accounts: batch.accounts,
-                            plugins: batch.plugins,
-                        },
-                        Duration::from_secs(15),
-                    )?;
-                    let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
-                    let bundle: ConnectorSecretBundle =
-                        serde_json::from_value(bundle_val).map_err(|e| format!("bad secret bundle: {e}"))?;
-                    if !bundle.is_empty() {
-                        let _ = dst_asker.ask(Call::ImportConnectorSecrets { bundle }, Duration::from_secs(15))?;
-                    }
-                    Ok::<(), String>(())
-                })
-                .await;
-            });
-        }
-    }
-
-    /// Relays missing custom/shared plugin bundles (`SyncedPluginSource::Bundle`) between connected
-    /// paired hosts over encrypted `icebow/2`. File bytes are never written to `shared_config.json`.
-    fn relay_missing_plugin_bundles(
-        self,
-        merged: &SharedConfig,
-        snapshots: &[(Host, PathBuf, bool, Option<HostSettings>)],
-    ) {
-        if merged.plugins.is_empty() {
-            return;
-        }
-        let online: Vec<(&Host, &PathBuf, &HostSettings)> = snapshots
-            .iter()
-            .filter_map(|(h, home, connected, settings)| {
-                (*connected).then_some(settings.as_ref()).flatten().map(|s| (h, home, s))
-            })
-            .collect();
-        if online.len() < 2 {
-            return;
-        }
-
-        const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
-        let now = Instant::now();
-        let claim = |target_home: &PathBuf, plugin_id: &str, hash: &str| -> bool {
-            self.secret_sync_attempts.with(|map| {
-                let entry_key = (target_home.clone(), format!("bundle:{plugin_id}:{hash}"), 0);
-                if let Some(prev) = map.get(&entry_key)
-                    && now.duration_since(*prev) < RETRY_COOLDOWN
-                {
-                    return false;
-                }
-                map.insert(entry_key, now);
-                true
-            })
-        };
-
-        for (plugin_id, meta) in &merged.plugins {
-            if meta.deleted || meta.installed_hash.is_empty() {
-                continue;
-            }
-            if !matches!(meta.source, Some(SyncedPluginSource::Bundle { .. })) {
-                continue;
-            }
-            let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
-                s.plugins.iter().any(|p| {
-                    p.id == *plugin_id
-                        && !p.installed_hash.is_empty()
-                        && p.installed_hash.eq_ignore_ascii_case(&meta.installed_hash)
-                })
-            }) else {
-                continue;
-            };
-            for (dst_h, dst_home, dst_s) in &online {
-                if dst_home == src_home || !dst_s.supports_plugins {
-                    continue;
-                }
-                // Wait until `SyncConfig` metadata has landed on `dst` so `ImportPluginBundle` accepts it.
-                let Some(dst_meta) = dst_s.shared_config.as_ref().and_then(|c| c.plugins.get(plugin_id)) else {
-                    continue;
-                };
-                if dst_meta.deleted || !dst_meta.installed_hash.eq_ignore_ascii_case(&meta.installed_hash) {
-                    continue;
-                }
-                if matches!(
-                    dst_s.plugin_sync_states.get(plugin_id),
-                    Some(
-                        icebow_proto::PluginSyncState::UnsupportedPlatform
-                            | icebow_proto::PluginSyncState::HashMismatch
-                            | icebow_proto::PluginSyncState::IdConflict
-                    )
-                ) {
-                    continue;
-                }
-                let already_have = dst_s
-                    .plugins
-                    .iter()
-                    .any(|p| p.id == *plugin_id && p.installed_hash.eq_ignore_ascii_case(&meta.installed_hash));
-                if already_have || !claim(dst_home, plugin_id, &meta.installed_hash) {
-                    continue;
-                }
-                let src_asker = src_h.asker();
-                let dst_asker = dst_h.asker();
-                let pid = plugin_id.clone();
-                let expected_hash = meta.installed_hash.clone();
-                spawn(async move {
-                    let _ = off_thread(move || {
-                        let raw = src_asker
-                            .ask(Call::ExportPluginBundle { plugin: pid, expected_hash }, Duration::from_secs(20))?;
-                        let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
-                        let bundle: PluginBundle =
-                            serde_json::from_value(bundle_val).map_err(|e| format!("bad plugin bundle: {e}"))?;
-                        if !bundle.files.is_empty() {
-                            let _ = dst_asker.ask(Call::ImportPluginBundle { bundle }, Duration::from_secs(30))?;
-                        }
-                        Ok::<(), String>(())
-                    })
-                    .await;
-                });
-            }
-        }
-    }
-
     pub(super) fn watch_local_host_link(self, on_no_host: impl Fn() + Copy + 'static) {
         effect(move || {
             let Some(own) = self.own() else { return };
@@ -1477,22 +1086,6 @@ impl Desk {
                 }
             }
         });
-    }
-
-    fn persist_shared_config(&self, config: SharedConfig) {
-        let home = self.home.with(|home| home.clone());
-        self.owner.run(|| drop(spawn(async move { off_thread(move || save_shared_config(&home, &config)).await })));
-    }
-
-    pub(crate) fn shared_config(&self) -> SharedConfig {
-        self.shared_config.get()
-    }
-
-    pub(crate) fn update_shared_config(&self, edit: impl FnOnce(&mut SharedConfig)) {
-        let mut next = self.shared_config.get_untracked();
-        edit(&mut next);
-        self.shared_config.set(next.clone());
-        self.persist_shared_config(next);
     }
 
     /// Returns `host`'s Rex server statuses, filtering out entries already tombstoned in the
@@ -1988,7 +1581,7 @@ impl Desk {
                     self.stage.set_parked_side(false);
                     if opening
                         && should_park_side(
-                            crate::ui::across_width(),
+                            crate::ui::across(),
                             crate::ui::panes(),
                             untracked(|| self.stage.is_docked()),
                         )
@@ -2025,11 +1618,7 @@ impl Desk {
             Some(typed) => batch(|| {
                 if !self.side.get_untracked() || self.searched.with_untracked(Option::is_none) {
                     self.stage.set_parked_side(false);
-                    if should_park_side(
-                        crate::ui::across_width(),
-                        crate::ui::panes(),
-                        untracked(|| self.stage.is_docked()),
-                    ) {
+                    if should_park_side(crate::ui::across(), crate::ui::panes(), untracked(|| self.stage.is_docked())) {
                         self.stage.close();
                     }
                     self.side.set(true);

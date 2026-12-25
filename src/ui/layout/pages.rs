@@ -1,4 +1,5 @@
 use crate::i18n::Tr;
+use crate::ui::room;
 use nsh_core::HeaderTitleAlign;
 
 use super::*;
@@ -109,14 +110,14 @@ impl PageBar {
         let budget = computed(move || {
             let measured = page_width.get();
             let bar_width = if measured > 0.0 {
-                if tokens::panes() {
+                if room::panes() {
                     measured
                 } else {
                     let edges = safe_area();
                     (measured - edges.left.0 - edges.right.0).max(0.0)
                 }
             } else {
-                tokens::across_width()
+                room::across()
             };
             let visible_trail = trail_for_budget.iter().filter(|button| button.visible()).count();
             bar_title_max_width(bar_width, visible_trail)
@@ -353,7 +354,7 @@ fn middle(content: View) -> View {
         .min_h(relative(1.0))
         .items_center()
         .justify_center()
-        .px(px(tokens::inset()))
+        .px(px(room::INSET))
         .pt_8()
         .style_with(move |s| s.pb(px(32.0 + room())))
         .child(content.bind_motion(&arrives));
@@ -364,7 +365,7 @@ pub fn home<M>(title: impl IntoReactive<SharedString>, recent: impl IntoChild<M>
     middle(view().w_full().max_w(px(HOME)).gap_6().child(heading(title).text_center()).child(recent))
 }
 
-const HOME: f32 = tokens::COLUMN;
+const HOME: f32 = room::COLUMN;
 
 /// Minimum keyboard height that collapses the centered home layout to the bottom of the pane.
 /// Smaller bars (such as iPadOS's floating shortcut/input-assistant strip) leave plenty of room
@@ -395,7 +396,7 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
         .min_h(px(0.0))
         .justify_end()
         .items_center()
-        .px(px(tokens::inset()))
+        .px(px(room::INSET))
         .pb_6()
         .child(heading(title).text_center());
     let line = view().flex_shrink_0().style_with(move |s| s.h(px(held())));
@@ -404,7 +405,7 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
         .flex_grow(3.0)
         .flex_shrink_0()
         .items_center()
-        .px(px(tokens::inset()))
+        .px(px(room::INSET))
         .pb_8()
         .style_when(keyboard_collapses, |s| s.hidden())
         .on_layout(move |bounds: &Bounds<Points>| {

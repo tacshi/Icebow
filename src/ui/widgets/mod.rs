@@ -11,6 +11,7 @@ use crate::ui::{
 pub(in crate::ui) mod agents;
 pub(crate) mod dictation;
 pub(in crate::ui) mod effort;
+pub(in crate::ui) mod github;
 pub(in crate::ui) mod glow;
 pub(in crate::ui) mod key_bar;
 pub(in crate::ui) mod key_recorder;

@@ -1,3 +1,4 @@
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::{Mention, Quote};
@@ -68,8 +69,8 @@ pub(super) fn said(
                             Fill::Bubble,
                         ))
                         .gap_1p5()
-                        .text_size(px(tokens::prose()))
-                        .line_height(px(tokens::prose_line()))
+                        .text_size(px(room::prose()))
+                        .line_height(px(room::prose_line()))
                         .text_color(crate::ui::paint::FOREGROUND),
                         words,
                         on_ask,
@@ -271,8 +272,8 @@ fn sent_quote(
         move || quote.with(|(_, quote)| !quote.reply.is_empty()),
         move || {
             text(reply)
-                .text_size(px(tokens::prose()))
-                .line_height(px(tokens::prose_line()))
+                .text_size(px(room::prose()))
+                .line_height(px(room::prose_line()))
                 .text_color(crate::ui::paint::FOREGROUND)
         },
     ))

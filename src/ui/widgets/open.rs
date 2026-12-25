@@ -1,4 +1,5 @@
 use crate::i18n::{Tr, tr, tr_args};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
@@ -11,7 +12,6 @@ use crate::{
         icons::{Icon, icon},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -80,7 +80,7 @@ pub fn open_in(
                 .items_center()
                 .gap_2()
                 .px_2()
-                .h(px(tokens::control()))
+                .h(px(room::control()))
                 .rounded(crate::ui::paint::CORNER_SM)
                 .transition_all()
                 .duration(motion::INSTANT)

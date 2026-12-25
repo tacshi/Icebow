@@ -5,6 +5,7 @@ mod command;
 mod icon;
 mod seen;
 use crate::i18n::{said, tr_args_string, verb};
+use crate::ui::room;
 pub(super) use command::command_summary;
 use seen::Sight;
 
@@ -26,7 +27,6 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         text::{STRONG, Type, label, mono},
-        tokens::{self},
     },
 };
 
@@ -36,7 +36,7 @@ const DRAWER_MAX_H: f32 = 260.0;
 const COPIED: Duration = Duration::from_millis(1500);
 
 fn step_row_height() -> f32 {
-    if tokens::fingers() { 28.0 } else { 20.0 }
+    if room::fingers() { 28.0 } else { 20.0 }
 }
 
 const FILE_VERBS: &[&str] =
@@ -441,7 +441,7 @@ fn file_chip_button(
 fn drawer_copy_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
     let copied = signal(false);
     nsh_base::button()
-        .size(px(if tokens::fingers() { 28.0 } else { 22.0 }))
+        .size(px(if room::fingers() { 28.0 } else { 22.0 }))
         .items_center()
         .justify_center()
         .flex_shrink_0()
@@ -910,7 +910,7 @@ fn seen_step_row_inner(row: StepRow) -> View {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .size(px(if tokens::fingers() { 28.0 } else { 20.0 }))
+                .size(px(if room::fingers() { 28.0 } else { 20.0 }))
                 .rounded(crate::ui::paint::CORNER_SM)
                 .text_color(crate::ui::paint::MUTED_FG)
                 .transition_all()

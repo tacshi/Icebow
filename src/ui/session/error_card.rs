@@ -1,6 +1,7 @@
 //! Structured native error cards for agent executor failures (e.g. VPN down / `Service Unavailable`)
 //! and failed/retrying stopped-session banners.
 
+use crate::ui::room;
 use std::time::Duration;
 
 use icebow_proto::session_error::{AgentError, AgentErrorKind, parse_stopped_error};
@@ -111,7 +112,7 @@ fn details_section(
             .pr_2()
             .py_1()
             .ml(px(-6.0))
-            .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+            .min_h(px(if room::fingers() { room::small() } else { 0.0 }))
             .self_start()
             .rounded(crate::ui::paint::CORNER_SM)
             .text_color(crate::ui::paint::MUTED_FG)
@@ -148,7 +149,7 @@ fn details_section(
         let drawer = when(
             move || open.get(),
             move || {
-                let copy_h = if tokens::fingers() { 28.0 } else { 22.0 };
+                let copy_h = if room::fingers() { 28.0 } else { 22.0 };
                 let copy_btn = nsh_base::button()
                     .test_id("error-copy")
                     .flex_row()
@@ -156,7 +157,7 @@ fn details_section(
                     .gap_1()
                     .px_2()
                     .h(px(copy_h))
-                    .when(!is_desktop(), |b| b.hit_slop(mobile_hit_slop(copy_h, tokens::touch_target())))
+                    .when(!is_desktop(), |b| b.hit_slop(mobile_hit_slop(copy_h, room::touch_target())))
                     .rounded(crate::ui::paint::CORNER_SM)
                     .text_color(crate::ui::paint::MUTED_FG)
                     .transition_all()
@@ -362,13 +363,13 @@ pub fn stopped_strip<A>(
 
     let copy_col = view()
         .gap_1()
-        .style_with(|s| if tokens::compact() { s.w_full() } else { s.flex_1().min_w(px(0.0)) })
+        .style_with(|s| if room::compact() { s.w_full() } else { s.flex_1().min_w(px(0.0)) })
         .child(header)
         .child(label(body_text, Type::Step).text_pretty().text_color(crate::ui::paint::MUTED_FG));
 
     let main_row = view()
         .style_with(|s| {
-            if tokens::compact() {
+            if room::compact() {
                 s.flex_col().items_start().gap_2p5()
             } else {
                 s.flex_row().items_center().justify_between().gap_3()

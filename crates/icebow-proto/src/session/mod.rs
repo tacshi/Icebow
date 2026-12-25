@@ -8,6 +8,7 @@ use crate::{
 
 pub mod error;
 pub mod notice;
+pub mod sidecar;
 pub mod team;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -837,7 +838,7 @@ pub struct SessionSidecar {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_host: Option<HostId>,
     #[serde(default)]
-    pub access: crate::sidecar::SidecarAccess,
+    pub access: sidecar::SidecarAccess,
     /// Active model override name/ID when set on this sidecar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

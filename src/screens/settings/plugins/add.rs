@@ -8,7 +8,6 @@ use nsh_core::prelude::*;
 
 use crate::screens::settings::{
     connectors::{MergedAccount, merged_accounts, provider_display_name},
-    sync::primary_connected_host,
     workspace::Open,
 };
 use crate::{
@@ -220,7 +219,7 @@ const STARTER_CAPTION_KEYS: &[&str] = &[
 /// Starts a chat in which an agent builds a new plugin with the user.
 pub(super) fn creator_card(desk: Desk, open: Open) -> View {
     let start_creator_chat = move |prompt: &'static str| {
-        let Some(host) = untracked(|| primary_connected_host(desk)) else { return };
+        let Some(host) = untracked(|| desk.primary_connected_host()) else { return };
         batch(|| {
             host.close_session();
             desk.show(&host);

@@ -1,3 +1,4 @@
+use super::pending::{record_pending_send, rollback_pending_send};
 use super::*;
 use crate::i18n::{plugin_command_description, plugin_name, tr, tr_args_string, tr_string};
 
@@ -1623,15 +1624,6 @@ impl Host {
 
     pub(crate) fn github(&self) -> Signal<GitHubCache> {
         self.github
-    }
-
-    pub(crate) fn github_available(&self) -> bool {
-        self.github_enabled() && self.github_signed_in() != Some(false)
-    }
-
-    pub(crate) fn github_shown(&self) -> bool {
-        let github = self.github_available();
-        self.has_host() && self.projects.with(|projects| projects.iter().any(|p| p.can_browse_forge(github)))
     }
 
     pub(crate) fn now_ms(&self) -> f64 {

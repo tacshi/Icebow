@@ -1,5 +1,10 @@
 use icebow_client::By;
 
+use self::pending::{
+    PendingStart, has_settled_pending_sends, promote_pending_attachments, reconcile_pending_roles_with_steps,
+    reconcile_pending_sends, reconcile_pending_sidecar_messages_with_steps, record_pending_send, resolve_started,
+    rollback_pending_send,
+};
 use super::*;
 
 fn agent(name: &str, version: &str) -> AgentOffer {
@@ -820,7 +825,7 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
         "studio".into(),
         "sess:1".into(),
         1000.0,
-        rex::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
+        rex::pending::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
     );
 
     // Stale refresh with older bounds is overridden to keep the committed position.
@@ -839,7 +844,7 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
         "studio".into(),
         "sess:1".into(),
         1000.0,
-        rex::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
+        rex::pending::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
     );
     let mut after_ttl = make_list(Some([0.05, 0.05, 0.50, 0.55]));
     assert!(pending.reconcile(&mut after_ttl, 3000.0).is_empty());
@@ -851,7 +856,7 @@ fn reconcile_pending_layer_bounds_prevents_stale_snapback_and_clears_on_confirm_
         "studio".into(),
         "sess:1".into(),
         1000.0,
-        rex::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
+        rex::pending::PendingRexOp::ResizeLayer { layer_id: "layer:1".into(), bounds: committed },
     );
     let mut docked = make_list(None);
     assert!(pending.reconcile(&mut docked, 1100.0).is_empty());
@@ -927,7 +932,7 @@ fn reconcile_pending_split_ratios_prevents_stale_snapback_and_clears_on_confirm_
             "studio".into(),
             "sess:1".into(),
             1000.0,
-            rex::PendingRexOp::ResizeSplit {
+            rex::pending::PendingRexOp::ResizeSplit {
                 before_block: "b1".into(),
                 after_block: "b2".into(),
                 direction: RexSplitDirection::Horizontal,
@@ -1031,7 +1036,7 @@ fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
         "studio".into(),
         "sess:1".into(),
         1000.0,
-        rex::PendingRexOp::FloatPane {
+        rex::pending::PendingRexOp::FloatPane {
             block: "b2".into(),
             bounds: default_bounds,
             minimized: false,
@@ -1081,7 +1086,7 @@ fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
         "studio".into(),
         "sess:1".into(),
         2000.0,
-        rex::PendingRexOp::ZoomPane { block: "b1".into(), zoomed: Some("b1".into()) },
+        rex::pending::PendingRexOp::ZoomPane { block: "b1".into(), zoomed: Some("b1".into()) },
     );
     let mut stale_unzoomed = make_two_pane_list(None, None);
     pending.reconcile(&mut stale_unzoomed, 2050.0);
@@ -1096,7 +1101,11 @@ fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
         "studio".into(),
         "sess:1".into(),
         3000.0,
-        rex::PendingRexOp::SwapPanes { block: "b1".into(), other_block: "b2".into(), expected_indices: (1, 0) },
+        rex::pending::PendingRexOp::SwapPanes {
+            block: "b1".into(),
+            other_block: "b2".into(),
+            expected_indices: (1, 0),
+        },
     );
     let mut stale_order = make_two_pane_list(None, None);
     pending.reconcile(&mut stale_order, 3050.0);
@@ -1109,7 +1118,7 @@ fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
         "studio".into(),
         "sess:1".into(),
         4000.0,
-        rex::PendingRexOp::MovePane {
+        rex::pending::PendingRexOp::MovePane {
             block: "b2".into(),
             anchor_block: "b1".into(),
             direction: RexSplitDirection::Vertical,
@@ -1128,7 +1137,12 @@ fn pending_rex_queue_reconciles_layout_ops_and_flushes_synthetic_float_edits() {
     assert!(pending.is_empty());
 
     // 4. ClosePane keeps closed block hidden across stale refresh and clears once absent.
-    pending.push("studio".into(), "sess:1".into(), 5000.0, rex::PendingRexOp::ClosePane { block: "b2".into() });
+    pending.push(
+        "studio".into(),
+        "sess:1".into(),
+        5000.0,
+        rex::pending::PendingRexOp::ClosePane { block: "b2".into() },
+    );
     let mut stale_with_b2 = make_two_pane_list(None, None);
     pending.reconcile(&mut stale_with_b2, 5050.0);
     assert_eq!(stale_with_b2.hosts[0].sessions[0].windows[0].block_ids, vec!["b1"]);

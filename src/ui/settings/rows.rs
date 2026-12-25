@@ -1,6 +1,7 @@
 //! Core Settings layout primitives: cards, rules, group headings, setting rows, notes,
 //! toggles, status pills, action buttons, and OS allowance rows.
 
+use crate::ui::room;
 use std::rc::Rc;
 
 use crate::i18n::Tr;
@@ -128,7 +129,7 @@ fn setting_row<C>(
     let shrink_control = if grouped() {
         view().flex_shrink_0().child(control)
     } else {
-        view().style_when(|| !tokens::compact(), |s| s.flex_shrink_0()).child(control)
+        view().style_when(|| !room::compact(), |s| s.flex_shrink_0()).child(control)
     };
     setting_row_unstacked(name, about, status, shrink_control)
 }
@@ -160,7 +161,7 @@ fn setting_row_unstacked(
     }
     view()
         .py_3()
-        .style_with(|s| if tokens::compact() { s.flex_col().gap_2() } else { s.flex_row().items_center().gap_6() })
+        .style_with(|s| if room::compact() { s.flex_col().gap_2() } else { s.flex_row().items_center().gap_6() })
         .child(words)
         .child(shrink_control)
 }
@@ -203,7 +204,7 @@ fn toggle_inner(name: Reactive<SharedString>, checked: BoolFn, on_change: Stored
     let hit = if is_desktop() {
         EdgeInsets::all(px(0.0))
     } else {
-        crate::ui::button::mobile_hit_slop(thumb + 4.0, tokens::touch_target())
+        crate::ui::button::mobile_hit_slop(thumb + 4.0, room::touch_target())
     };
     switch()
         .hit_slop(hit)
@@ -619,5 +620,5 @@ fn row_icon_button_inner(
         .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
         .accessibility_label(move || Some(spoken.get()()))
         .child(dynamic(move || icon(glyph.get()(), 14.0)));
-    if is_desktop() { btn } else { btn.hit_slop(mobile_hit_slop(side, tokens::touch_target())) }
+    if is_desktop() { btn } else { btn.hit_slop(mobile_hit_slop(side, room::touch_target())) }
 }

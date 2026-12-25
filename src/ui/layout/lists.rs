@@ -1,6 +1,7 @@
 use super::*;
 use crate::i18n::Tr;
 use crate::i18n::tr;
+use crate::ui::room;
 
 pub(super) const INBOX: f32 = 320.0;
 
@@ -131,10 +132,10 @@ fn column_list_inner<H, G, D, P>(
 where
     P: Fn() + 'static,
 {
-    let measure = || view().w_full().max_w(px(tokens::COLUMN));
+    let measure = || view().w_full().max_w(px(room::COLUMN));
     let room = room_below();
-    let head = view().items_center().px(px(tokens::inset())).child(measure().child(head));
-    let list = ends().items_center().px(px(tokens::inset())).style_with(move |s| s.pb(px(20.0 + room())));
+    let head = view().items_center().px(px(room::INSET)).child(measure().child(head));
+    let list = ends().items_center().px(px(room::INSET)).style_with(move |s| s.pb(px(20.0 + room())));
     let scrolled = element_ref();
     runs_underneath(scrolled);
     let list = scrolling()
@@ -172,7 +173,7 @@ const SEARCHES: &str = "app.keybindings_catalog.search_sessions";
 /// The frame of a field that searches a list, its glyph first.
 fn search_frame() -> View {
     view()
-        .h(px(tokens::control()))
+        .h(px(room::control()))
         .flex_row()
         .items_center()
         .gap_1p5()
@@ -208,7 +209,7 @@ fn search_input(
         .flex_1()
         .min_w(px(0.0))
         .h_full()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }))
 }
 
 /// Escape ends the search.
@@ -221,7 +222,7 @@ fn escape_ends(on_end: impl Fn() + 'static) -> impl Fn(&str) {
 }
 
 fn stop_searching(on_end: impl Fn() + Copy + 'static) -> ButtonElement {
-    small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || tr("app.layout_lists.stop_searching"))
+    small_icon_button_sized(Icon::Close, room::control() - 6.0, || tr("app.layout_lists.stop_searching"))
         .on_press(on_end)
         .nav_focus_in_scope(1, 50, false, move || {
             on_end();
@@ -267,9 +268,7 @@ pub fn side_search_with(
 ) -> View {
     search_frame()
         .border_color(|| theme().border.opacity(0.0))
-        .hover(|s| {
-            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
-        })
+        .hover(|s| s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }))
         .focus_within(|s| s.bg(crate::ui::paint::CARD).border_color(crate::ui::paint::RING))
         .child(
             search_input(at, move || placeholder().to_string(), named, typed, on_type, escape_ends(on_end))

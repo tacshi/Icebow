@@ -1,3 +1,4 @@
+use crate::ui::room;
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{
@@ -335,7 +336,7 @@ fn prose(words: impl Fn() -> SharedString + 'static) -> TextViewElement {
 }
 
 fn styled(shown: TextViewElement) -> TextViewElement {
-    shown.text_size(px(tokens::prose())).line_height(px(tokens::prose_line())).text_color(crate::ui::paint::FOREGROUND)
+    shown.text_size(px(room::prose())).line_height(px(room::prose_line())).text_color(crate::ui::paint::FOREGROUND)
 }
 
 type BlocksFn = Stored<Rc<dyn Fn() -> Rc<Vec<Block>>>>;

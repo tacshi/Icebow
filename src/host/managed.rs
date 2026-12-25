@@ -47,7 +47,7 @@ impl Host {
         let has_configured = self
             .settings
             .with(|settings| settings.as_ref().is_some_and(|s| s.forge_connections.iter().any(|c| c.configured)));
-        has_configured || (self.github_enabled() && self.github_signed_in() != Some(false))
+        has_configured || self.github_available()
     }
 
     pub(crate) fn connected_forge_hosts(&self) -> Vec<SharedString> {
@@ -63,10 +63,7 @@ impl Host {
                 })
                 .unwrap_or_default()
         });
-        if self.github_enabled()
-            && self.github_signed_in() != Some(false)
-            && !hosts.iter().any(|h| h.eq_ignore_ascii_case("github.com"))
-        {
+        if self.github_available() && !hosts.iter().any(|h| h.eq_ignore_ascii_case("github.com")) {
             hosts.insert(0, SharedString::from("github.com"));
         }
         hosts
@@ -101,7 +98,7 @@ impl Host {
                 s.forge_connections.iter().any(|c| c.configured && c.host.eq_ignore_ascii_case(&needle))
             })
         });
-        configured || (needle == "github.com" && self.github_enabled() && self.github_signed_in() != Some(false))
+        configured || (needle == "github.com" && self.github_available())
     }
 
     pub(crate) fn look_forge_repos(&self, refresh: bool) {
@@ -186,6 +183,16 @@ impl Host {
         let clis = self.forge_clis()?;
         let gh = clis.iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))?;
         gh.signed_in()
+    }
+
+    /// Whether to show what GitHub adds: it is on here, and no one is known to be signed out.
+    pub(crate) fn github_available(&self) -> bool {
+        self.github_enabled() && self.github_signed_in() != Some(false)
+    }
+
+    pub(crate) fn github_shown(&self) -> bool {
+        let github = self.github_available();
+        self.has_host() && self.projects.with(|projects| projects.iter().any(|p| p.can_browse_forge(github)))
     }
 
     pub(crate) fn forge_clis_untracked(&self) -> Option<Vec<ForgeCliStatus>> {

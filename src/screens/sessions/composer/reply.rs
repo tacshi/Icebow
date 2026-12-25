@@ -7,8 +7,8 @@ use icebow_proto::{SessionId, SessionState};
 use nsh_core::{keymap::When, prelude::*};
 
 use super::{
+    agent::choosable_options,
     attach::{add, attached_row, remote_files, ways_to_add},
-    choosable_options,
 };
 use crate::{
     desk::{AttachKind, AttachTo, Desk},

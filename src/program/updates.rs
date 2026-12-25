@@ -99,13 +99,13 @@ pub(crate) fn version() -> String {
 /// What changed in the version that runs, in the person's language.
 pub(crate) fn whats_new() -> &'static str {
     match active_locale_tag().as_str() {
-        "zh-Hans" => include_str!("../release-notes/zh-Hans.md"),
-        "zh-Hant" => include_str!("../release-notes/zh-Hant.md"),
-        "ja" => include_str!("../release-notes/ja.md"),
-        "ko" => include_str!("../release-notes/ko.md"),
-        "fr" => include_str!("../release-notes/fr.md"),
-        "es" => include_str!("../release-notes/es.md"),
-        _ => include_str!("../release-notes/en.md"),
+        "zh-Hans" => include_str!("../../release-notes/zh-Hans.md"),
+        "zh-Hant" => include_str!("../../release-notes/zh-Hant.md"),
+        "ja" => include_str!("../../release-notes/ja.md"),
+        "ko" => include_str!("../../release-notes/ko.md"),
+        "fr" => include_str!("../../release-notes/fr.md"),
+        "es" => include_str!("../../release-notes/es.md"),
+        _ => include_str!("../../release-notes/en.md"),
     }
 }
 

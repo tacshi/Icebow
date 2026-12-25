@@ -1,5 +1,6 @@
 use crate::i18n::Tr;
 use crate::i18n::{tr, tr_args};
+use crate::ui::room;
 use std::time::Duration;
 
 use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, tab, tabs, theme, title_bar};
@@ -24,7 +25,7 @@ use super::{
 use crate::keybindings::NavZone;
 
 pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
-    let form = computed(|| (tokens::panes(), tokens::fingers()));
+    let form = computed(|| (room::panes(), room::fingers()));
     let built = std::cell::Cell::new(false);
     dynamic(move || {
         let _form = form.get();
@@ -37,7 +38,7 @@ pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoEle
 }
 
 pub fn panes() -> bool {
-    tokens::panes()
+    room::panes()
 }
 
 /// What stays at the bottom over the pages (the Line): its height, and the
@@ -321,7 +322,7 @@ fn scrolling() -> Scroll {
 }
 
 fn section_label_type() -> Type {
-    if tokens::fingers() { Type::Step } else { Type::Meta }
+    if room::fingers() { Type::Step } else { Type::Meta }
 }
 
 pub fn group<M>(
@@ -346,7 +347,7 @@ pub fn server_group<A, M>(
     content: impl IntoChild<M>,
 ) -> View {
     let step = section_label_type();
-    let head_h = tokens::section_header_height();
+    let head_h = room::section_header_height();
     let dot = view()
         .size(px(6.0))
         .flex_shrink_0()
@@ -418,7 +419,7 @@ pub fn nav_bar_tabs(
     rex_badge: impl Fn() -> Option<SidebarTabBadge> + Copy + 'static,
     on_pick: impl Fn(bool) + Copy + 'static,
 ) -> impl IntoElement {
-    view().h(px(BAR.max(tokens::touch_target()))).items_center().justify_center().child(build_sidebar_tabs(
+    view().h(px(BAR.max(room::touch_target()))).items_center().justify_center().child(build_sidebar_tabs(
         rex_selected,
         rex_badge,
         on_pick,
@@ -431,7 +432,7 @@ pub fn nav_bar_tabs(
 pub fn nav_bar_title(title: impl Fn() -> BarTitle + Copy + 'static) -> impl IntoElement {
     let title = computed(title);
     view()
-        .h(px(BAR.max(tokens::touch_target())))
+        .h(px(BAR.max(room::touch_target())))
         .max_w(px(260.0))
         .items_center()
         .justify_center()
@@ -447,12 +448,12 @@ fn build_sidebar_tabs(
     let pad = 3.0_f32;
     let seg_h = if in_nav_bar {
         NAV_BAR_TABS_SEGMENT_HEIGHT
-    } else if is_desktop() && !tokens::fingers() {
+    } else if is_desktop() && !room::fingers() {
         26.0
     } else {
-        tokens::control() - pad * 2.0
+        room::control() - pad * 2.0
     };
-    let text_step = if !in_nav_bar && is_desktop() && !tokens::fingers() { Type::Meta } else { Type::Step };
+    let text_step = if !in_nav_bar && is_desktop() && !room::fingers() { Type::Meta } else { Type::Step };
     let initial_inner = if in_nav_bar { NAV_BAR_TABS_WIDTH - pad * 2.0 } else { 0.0 };
     let selected = computed(rex_selected);
     let inner_w = signal(initial_inner);
@@ -478,7 +479,7 @@ fn build_sidebar_tabs(
     });
 
     let tab_hit_slop = if in_nav_bar && !is_desktop() {
-        let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
+        let reach_y = ((room::touch_target() - seg_h) / 2.0).max(0.0);
         Some(EdgeInsets { top: px(reach_y), right: px(0.0), bottom: px(reach_y), left: px(0.0) })
     } else {
         None
@@ -653,7 +654,7 @@ fn group_with_action<A, M>(
     content: impl IntoChild<M>,
 ) -> View {
     let step = section_label_type();
-    let head_h = tokens::section_header_height();
+    let head_h = room::section_header_height();
     let ink = move || if count() == 0 { Tone::Neutral.ink() } else { tone.ink() };
     let head_left =
         view().flex_row().items_center().gap_1p5().child(label(name, step).font_weight(STRONG).text_color(ink)).child(
@@ -714,12 +715,10 @@ fn fold_with_action<A, M>(
         .gap_1p5()
         .px_2p5()
         .py_1()
-        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+        .min_h(px(if room::fingers() { room::small() } else { 0.0 }))
         .rounded(crate::ui::paint::CORNER_SM)
         .text_color(crate::ui::paint::MUTED_FG)
-        .hover(|s| {
-            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
-        })
+        .hover(|s| s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted }))
         .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
         .accessibility_label(move || {
@@ -867,7 +866,7 @@ pub fn bar_row<L, E, T>(
     let quiet = computed(quiet);
     let has_title = move || title.with(|title| title.project.is_some() || !title.text.is_empty());
     let title_el = when(
-        move || !tokens::compact() && has_title(),
+        move || !room::compact() && has_title(),
         move || {
             bar_label(title, Type::Step, move || quiet.get()).pointer_events(PointerEvents::None).test_id("bar-title")
         },
@@ -912,7 +911,7 @@ pub fn bar<L, E, T>(
 }
 
 fn column<M>(content: impl IntoChild<M>) -> View {
-    view().items_center().px(px(tokens::inset())).child(view().w_full().max_w(px(tokens::COLUMN)).child(content))
+    view().items_center().px(px(room::INSET)).child(view().w_full().max_w(px(room::COLUMN)).child(content))
 }
 
 /// Like [`column`], for floating overlays over a pane: both the centering outer row and the
@@ -920,9 +919,9 @@ fn column<M>(content: impl IntoChild<M>) -> View {
 fn overlay_column<M>(content: impl IntoChild<M>) -> View {
     view()
         .items_center()
-        .px(px(tokens::inset()))
+        .px(px(room::INSET))
         .pointer_events(PointerEvents::BoxNone)
-        .child(view().w_full().max_w(px(tokens::COLUMN)).pointer_events(PointerEvents::BoxNone).child(content))
+        .child(view().w_full().max_w(px(room::COLUMN)).pointer_events(PointerEvents::BoxNone).child(content))
 }
 
 /// What stands at the top of the frame: a single app-drawn bar, a split pair of pinned sidebar
@@ -1421,7 +1420,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     cover: impl IntoChild<C>,
     swipes: PaneSwipes,
 ) -> View {
-    let inset = tokens::inset();
+    let inset = room::INSET;
     let room = use_context::<Underneath>();
     let over = overlay_column(view().relative().pointer_events(PointerEvents::BoxNone).child(
         view().absolute().left_0().right_0().bottom(px(0.0)).pointer_events(PointerEvents::BoxNone).child(over),
@@ -1431,7 +1430,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     let edge = move || {
         if foot_aside() { None } else { room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied())) }
     };
-    let phone_foot = !is_desktop() && !tokens::panes();
+    let phone_foot = !is_desktop() && !room::panes();
     let foot = overlay_column(foot)
         .pt(px(if phone_foot { 4.0 } else { 8.0 }))
         .pb(px(if phone_foot { 6.0 } else { inset }))
@@ -1471,11 +1470,11 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .child(over)
         .child(foot);
     let all = match top {
-        Top::Split { lead, pane: pane_row } if tokens::panes() => {
+        Top::Split { lead, pane: pane_row } if room::panes() => {
             split_frame(lead, pane_row, sub, inbox, pane, side, stage, stage_full, below, cover, swipes)
         }
         top => {
-            let body = if tokens::panes() {
+            let body = if room::panes() {
                 let list = view()
                     .w(px(INBOX))
                     .flex_shrink_0()

@@ -1,12 +1,13 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
 use crate::i18n::{Tr, tr, tr_args, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, DiffDecoration, DiffLayout, DiffViewEvent, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
-use super::{
+use crate::ui::{
     button::{NavFocusable, Size, Variant, button, focus_ring, small_icon_button, small_icon_button_sized},
     icons::{Icon, icon},
     motion, status,
@@ -269,7 +270,7 @@ pub fn gh_item_row(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let num = SharedString::from(format!("#{number}"));
-    let min_h = if tokens::fingers() { tokens::touch_target() } else { 40.0 };
+    let min_h = if room::fingers() { room::touch_target() } else { 40.0 };
     let when_label = (!age.is_empty()).then(|| {
         label(move || age.clone(), Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG).flex_shrink_0()
     });
@@ -486,7 +487,7 @@ fn gh_detail_tabs_with_remote(
     on_choose: impl Fn(&'static str) + Copy + 'static,
     remote_row: Option<(crate::keybindings::NavZone, u8)>,
 ) -> View {
-    let min_h = if tokens::fingers() { tokens::touch_target() } else { 36.0 };
+    let min_h = if room::fingers() { room::touch_target() } else { 36.0 };
     let make = move |(idx, item): (usize, GhDetailTab)| {
         let key = item.key;
         let on = move || chosen() == key;
@@ -727,7 +728,7 @@ pub fn gh_check_log_row(
                 true
             })
     });
-    let min_h = if tokens::fingers() { tokens::touch_target() } else { 32.0 };
+    let min_h = if room::fingers() { room::touch_target() } else { 32.0 };
     let trigger = nsh_base::button()
         .flex_1()
         .min_w(px(0.0))
@@ -891,7 +892,7 @@ pub fn gh_file_diff_card(
         let noun = if thread_count == 1 { "comment" } else { "comments" };
         gh_meta_pill(format!("{thread_count} {noun}"))
     });
-    let min_h = if tokens::fingers() { tokens::touch_target() } else { 36.0 };
+    let min_h = if room::fingers() { room::touch_target() } else { 36.0 };
     let head = nsh_base::button()
         .w_full()
         .min_h(px(min_h))
@@ -999,7 +1000,7 @@ pub fn gh_comment_composer(
         .caret_color(|| color(theme().ring))
         .label(Tr("app.ui_github.leave_a_comment_2"))
         .on_change(move |text: &str| on_change(text.to_owned()))
-        .text_size(|| px(if tokens::fingers() { 16.0 } else { 14.0 }));
+        .text_size(|| px(if room::fingers() { 16.0 } else { 14.0 }));
     let bar = view()
         .flex_row()
         .items_center()
@@ -1050,7 +1051,7 @@ pub fn gh_section_toggle(
     label_closed: SharedString,
     on_toggle: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let min_h = if tokens::fingers() { tokens::touch_target() } else { 32.0 };
+    let min_h = if room::fingers() { room::touch_target() } else { 32.0 };
     let text = {
         let label_open = label_open.clone();
         let label_closed = label_closed.clone();
@@ -1095,7 +1096,7 @@ pub fn gh_search_input(
     let clear = when(
         move || !value().is_empty(),
         move || {
-            small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || tr("app.ui_github.clear_filter"))
+            small_icon_button_sized(Icon::Close, room::control() - 6.0, || tr("app.ui_github.clear_filter"))
                 .on_press(on_clear)
                 .nav_focus_in_scope(0, 50, false, move || {
                     on_clear();
@@ -1109,7 +1110,7 @@ pub fn gh_search_input(
         .flex_row()
         .items_center()
         .gap_1p5()
-        .h(px(tokens::control()))
+        .h(px(room::control()))
         .pl_2p5()
         .pr_0p5()
         .rounded(crate::ui::paint::CORNER_MD)
@@ -1135,7 +1136,7 @@ pub fn gh_search_input(
                 .auto_correct(false)
                 .on_change(move |text: &str| on_change(text.to_owned()))
                 .on_submit(move |_: &str| on_submit())
-                .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 })),
+                .text_size(px(if room::fingers() { 16.0 } else { 14.0 })),
         )
         .child(clear)
 }

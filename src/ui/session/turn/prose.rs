@@ -1,3 +1,4 @@
+use crate::ui::room;
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::Quote;
@@ -22,7 +23,6 @@ use crate::{
         layout::kept_in_view,
         motion,
         text::{Type, label, quoted},
-        tokens::{self},
     },
 };
 
@@ -70,7 +70,7 @@ fn code_action_button(
     label_fn: impl Fn() -> SharedString + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    let slop = if tokens::fingers() { ((tokens::touch_target() - CODE_ACTION_SIZE) / 2.0).max(0.0) } else { 0.0 };
+    let slop = if room::fingers() { ((room::touch_target() - CODE_ACTION_SIZE) / 2.0).max(0.0) } else { 0.0 };
     base_button()
         .w(px(CODE_ACTION_SIZE))
         .h(px(CODE_ACTION_SIZE))
@@ -506,7 +506,7 @@ pub(crate) fn reply_card(
         .min_w(px(0.0))
         .h(px(LINE_BUTTON))
         .px_0p5()
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }));
     let send = commit_icon_button(|| Icon::Send, l("sessions.turn.prose.quote_it")).on_press(keep);
     view()
         .w_full()

@@ -1,3 +1,4 @@
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::{StepStatus, session_error::parse_executor_error};
@@ -24,7 +25,6 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         text::{Type, label},
-        tokens::{self},
     },
 };
 
@@ -400,7 +400,7 @@ fn head(
         .pr_2()
         .py_1()
         .ml(px(-6.0))
-        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+        .min_h(px(if room::fingers() { room::small() } else { 0.0 }))
         .self_start()
         .max_w(relative(1.0))
         .rounded(crate::ui::paint::CORNER_SM)
@@ -450,7 +450,7 @@ fn head(
 }
 
 fn live_line_height() -> f32 {
-    if tokens::fingers() { 22.0 } else { 18.0 }
+    if room::fingers() { 22.0 } else { 18.0 }
 }
 
 fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: Unfolded) -> View {
@@ -518,7 +518,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .gap_1p5()
             .py_1()
             .pr_1p5()
-            .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+            .min_h(px(if room::fingers() { room::small() } else { 0.0 }))
             .w_full()
             .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()

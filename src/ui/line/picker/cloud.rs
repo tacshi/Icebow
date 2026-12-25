@@ -1,5 +1,6 @@
 //! Dedicated cloud repository picker view and fixed entry row for `WherePicker`.
 
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, theme};
@@ -16,7 +17,6 @@ use crate::{
         layout::keyed_search,
         motion,
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -241,7 +241,7 @@ pub(super) fn cloud_entry_row(
                 false
             }
         });
-    if desktop { row } else { row.min_h(px(tokens::touch_target())) }
+    if desktop { row } else { row.min_h(px(room::touch_target())) }
 }
 
 fn cloud_repo_row(
@@ -277,7 +277,7 @@ fn cloud_repo_row(
             pick_press();
             true
         });
-    let row = if desktop { row } else { row.min_h(px(tokens::touch_target())) };
+    let row = if desktop { row } else { row.min_h(px(room::touch_target())) };
     view()
         .element_ref(&reach)
         .rounded(crate::ui::paint::CORNER_SM)
@@ -380,7 +380,7 @@ pub(super) fn cloud_repos_view(
         .gap_1()
         .px_1p5()
         .py_1()
-        .when(!desktop, |b| b.min_h(px(tokens::touch_target())))
+        .when(!desktop, |b| b.min_h(px(room::touch_target())))
         .rounded(crate::ui::paint::CORNER_SM)
         .text_color(crate::ui::paint::FOREGROUND)
         .transition_all()

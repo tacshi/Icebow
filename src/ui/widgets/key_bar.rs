@@ -1,5 +1,6 @@
 use crate::i18n::Tr;
 use crate::i18n::tr;
+use crate::ui::room;
 use nsh_base::{ButtonElement, MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -8,11 +9,10 @@ use crate::ui::{
     icons::{Icon, icon, icon_of},
     motion, status,
     text::{Type, label, mono},
-    tokens,
 };
 
 fn keycap_base(min_width: f32) -> ButtonElement {
-    let target = tokens::touch_target();
+    let target = room::touch_target();
     let height = (target - 10.0).max(32.0);
     let reach_y = ((target - height) / 2.0).max(0.0);
     let scale = motion::press_scale(true);
@@ -91,7 +91,7 @@ pub fn key_circle_button(
     name: impl Fn() -> SharedString + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    let side = tokens::touch_target();
+    let side = room::touch_target();
     let scale = motion::press_scale(true);
     let trigger = nsh_base::button()
         .size_full()
@@ -122,7 +122,7 @@ pub fn key_attach_menu_button(
     uploading: impl Fn() -> bool + 'static,
     on_select: impl Fn(&str) + 'static,
 ) -> View {
-    let target = tokens::touch_target();
+    let target = room::touch_target();
     let face = view()
         .min_w(px(target))
         .h(px(target))
@@ -166,7 +166,7 @@ pub fn key_direction_wheel(
     thumb_x: &AnimatedValue,
     thumb_y: &AnimatedValue,
 ) -> View {
-    let side = tokens::touch_target();
+    let side = room::touch_target();
     let last_dir = signal(WheelDirection::Up);
     effect(move || {
         if let Some(dir) = active_dir() {
@@ -358,10 +358,10 @@ where
     F: Fn() -> SharedString + Copy + 'static,
     L: IntoElement,
 {
-    let side = tokens::touch_target();
+    let side = room::touch_target();
     let target_chip = target.map(|label_fn| {
         when(
-            move || tokens::panes() && !label_fn().is_empty(),
+            move || room::panes() && !label_fn().is_empty(),
             move || {
                 view()
                     .flex_row()
@@ -426,7 +426,7 @@ where
         .w_full()
         .items_center()
         .gap_2()
-        .style_when(tokens::panes, |s| s.max_w(px(880.0)))
+        .style_when(room::panes, |s| s.max_w(px(880.0)))
         .child(pill)
         .child(wheel)
         .child(trailing);
@@ -437,7 +437,7 @@ where
         .px_2p5()
         .py_1p5()
         .bg(crate::ui::paint::BACKGROUND)
-        .style_when(tokens::panes, |s| s.border_t_1().border_color(|| theme().border.opacity(0.5)))
+        .style_when(room::panes, |s| s.border_t_1().border_color(|| theme().border.opacity(0.5)))
         .test_id("terminal-key-bar")
         .child(row)
 }

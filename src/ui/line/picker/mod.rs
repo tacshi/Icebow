@@ -1,4 +1,5 @@
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
@@ -247,7 +248,7 @@ fn switcher(
         .text_color(crate::ui::paint::MUTED_FG)
         .child(muted(tr("app.line_picker.switch"), Type::Meta))
         .child(icon(Icon::ChevronRight, 14.0));
-    switch.justify_between().gap_2().min_h(px(tokens::touch_target())).px_3().child(named).child(switch_to)
+    switch.justify_between().gap_2().min_h(px(room::touch_target())).px_3().child(named).child(switch_to)
 }
 
 fn device_badge(name: SharedString) -> View {
@@ -399,7 +400,7 @@ fn entry_row(
                 .child(path),
         );
     if !desktop {
-        main = main.min_h(px(tokens::touch_target()));
+        main = main.min_h(px(room::touch_target()));
     }
     if other_device {
         main = main.child(device_badge(computer_name));
@@ -459,7 +460,7 @@ fn entry_row(
             if desktop {
                 btn = btn.size(px(28.0)).mr_1().child(hint_on(tip, Placement::Top));
             } else {
-                btn = btn.size(px(tokens::touch_target()));
+                btn = btn.size(px(room::touch_target()));
             }
             btn
         })
@@ -896,7 +897,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
         let on = when(several, move || muted(active_name, Type::Meta));
         let add_row = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), on, view())
             .test_id("where-add-folder")
-            .when(!desktop, |b| b.min_h(px(tokens::touch_target())))
+            .when(!desktop, |b| b.min_h(px(room::touch_target())))
             .on_press(add)
             .nav_focus_in_trap(200, 10, false, move || {
                 add();
@@ -1000,7 +1001,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             move || {
                 let shown = shown();
                 view()
-                    .w(px(tokens::floating(320.0)))
+                    .w(px(room::floating(320.0)))
                     .p_1p5()
                     .gap_0p5()
                     .rounded(crate::ui::paint::CORNER_LG)
@@ -1044,7 +1045,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             .placement(Placement::Top)
             .align(Align::Start)
             .offset(px(8.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(button.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 20, false, move || {
                 let next = !listed.get_untracked();
                 listed.set(next);
@@ -1181,7 +1182,7 @@ where
                 })),
                 move || {
                     view()
-                        .w(px(tokens::floating(280.0)))
+                        .w(px(room::floating(280.0)))
                         .p_1p5()
                         .gap_0p5()
                         .rounded(crate::ui::paint::CORNER_LG)
@@ -1206,7 +1207,7 @@ where
                 .placement(Placement::Top)
                 .align(Align::Start)
                 .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
+                .margin(px(room::MARGIN))
                 .trigger(trigger.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 10, false, move || {
                     open.update(|now| *now = !*now);
                     true

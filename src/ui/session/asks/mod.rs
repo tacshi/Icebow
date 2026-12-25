@@ -1,3 +1,4 @@
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::RequestDetail;
@@ -12,7 +13,6 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         text::{STRONG, Type, code_tile, label},
-        tokens::{self},
     },
 };
 
@@ -59,7 +59,7 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                 .gap_2()
                 .px_2p5()
                 .py_1p5()
-                .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 28.0 }))
+                .min_h(px(if room::fingers() { room::touch_target() } else { 28.0 }))
                 .rounded(crate::ui::paint::CORNER_SM)
                 .bg(crate::ui::paint::CARD)
                 .border_1()
@@ -148,7 +148,7 @@ pub fn offer_card<M>(
     choices: impl IntoChild<M>,
     on_ignore: impl Fn() + 'static,
 ) -> View {
-    let title = label(title, Type::Body).font_weight(STRONG).pr(px(tokens::small()));
+    let title = label(title, Type::Body).font_weight(STRONG).pr(px(room::small()));
     let on_ignore = Rc::new(on_ignore);
     let on_ignore_nav = Rc::clone(&on_ignore);
     let ignore = crate::ui::button::bindable(
@@ -179,7 +179,7 @@ fn card<W, M>(
     means: Vec<SharedString>,
 ) -> View {
     let arrives = motion().entering(motion::request_arrives());
-    let choices = view().gap_2().style_when(|| !tokens::compact(), |s| s.flex_row().flex_wrap()).child(choices);
+    let choices = view().gap_2().style_when(|| !room::compact(), |s| s.flex_row().flex_wrap()).child(choices);
     let means = (!means.is_empty()).then(|| {
         let lines =
             means.into_iter().map(|line| label(line, Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG));

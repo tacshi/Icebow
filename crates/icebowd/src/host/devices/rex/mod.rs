@@ -12,6 +12,7 @@ mod config;
 mod hub;
 mod inbound;
 mod outbound;
+mod portable;
 mod query;
 mod regroup;
 mod stream;
@@ -28,8 +29,7 @@ use anyhow::{Result, bail};
 use icebow_link::TsnetSupervisor;
 use icebow_proto::{
     ConsultSidecar, DEFAULT_REX_PORT, EmbeddedTailscaleState, JobShell, RexHostConfig, RexHostState, RexHostStatus,
-    Saying, SessionId, SyncedRexHost, TailscalePeer, canonical_rex_sync_key, rex_endpoint_is_local,
-    rex_endpoint_matches_machine,
+    Saying, SessionId, SyncedRexHost, TailscalePeer, rex_endpoint_is_local, rex_endpoint_matches_machine,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
@@ -45,9 +45,8 @@ use self::{
         load_discovered_overrides, load_sync_meta, make_rex_id, make_rex_id_among, save_configs,
         save_discovered_overrides, save_sync_meta,
     },
-    hub::{BoxFuture, OpenedStream, RexChunkStream, RexStreamBackend},
+    portable::{config_matches_sync_key, format_fallback_endpoint, portable_rex_spec},
     query::fetch_rex_sessions,
-    stream::{BoxedRexStream, RexTerminalStream},
     transport::{
         RexDataTarget, RexEndpoint, default_label_for_endpoint, dial_control, normalize_rex_endpoint_input,
         parse_rex_endpoint,
@@ -56,131 +55,6 @@ use self::{
 };
 use super::{Pairing, Pushes};
 use crate::host::shared::{Change, Settings, Shared};
-
-/// Active live `rex.data.terminal.v1` stream for a watched Rex terminal block.
-pub(crate) struct RexLiveStream {
-    pub host_id: String,
-    pub session_id: String,
-    pub block_id: String,
-    pub target: RexDataTarget,
-    stream: RexTerminalStream<BoxedRexStream>,
-}
-
-impl RexLiveStream {
-    pub(crate) fn channel_nonce(&self) -> u64 {
-        self.stream.channel_nonce()
-    }
-
-    pub(crate) fn reconnect_token(&self) -> [u8; 16] {
-        self.stream.reconnect_token()
-    }
-
-    pub(crate) fn bytes_received(&self) -> u64 {
-        self.stream.bytes_received()
-    }
-
-    pub(crate) async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
-        self.stream.next_chunk().await
-    }
-}
-
-struct LiveStreamAdapter(RexLiveStream);
-
-impl RexChunkStream for LiveStreamAdapter {
-    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
-        Box::pin(async move { self.0.next_chunk().await })
-    }
-
-    fn bytes_received(&self) -> u64 {
-        self.0.bytes_received()
-    }
-
-    fn reconnect_token(&self) -> [u8; 16] {
-        self.0.reconnect_token()
-    }
-}
-
-struct BridgeStreamBackend {
-    bridge: Weak<RexBridge>,
-}
-
-impl BridgeStreamBackend {
-    fn new(bridge: &Arc<RexBridge>) -> Arc<Self> {
-        Arc::new(Self { bridge: Arc::downgrade(bridge) })
-    }
-}
-
-impl RexStreamBackend for BridgeStreamBackend {
-    fn open_stream(&self, key: RexBlockKey) -> BoxFuture<'static, Result<OpenedStream>> {
-        let bridge = self.bridge.clone();
-        Box::pin(async move {
-            let Some(bridge) = bridge.upgrade() else {
-                bail!("Rex bridge shut down");
-            };
-            let blk = (!key.2.is_empty()).then_some(key.2.as_str());
-            let live = bridge.open_terminal_stream(&key.0, &key.1, blk).await?;
-            Ok(OpenedStream {
-                host_id: live.host_id.clone(),
-                session_id: live.session_id.clone(),
-                block_id: live.block_id.clone(),
-                target: live.target.clone(),
-                nonce: live.channel_nonce(),
-                stream: Box::new(LiveStreamAdapter(live)),
-            })
-        })
-    }
-
-    fn resume_stream(
-        &self,
-        key: RexBlockKey,
-        target: RexDataTarget,
-        reconnect_token: [u8; 16],
-        bytes_received: u64,
-    ) -> BoxFuture<'static, Result<OpenedStream>> {
-        let bridge = self.bridge.clone();
-        Box::pin(async move {
-            let Some(bridge) = bridge.upgrade() else {
-                bail!("Rex bridge shut down");
-            };
-            let live =
-                bridge.resume_terminal_stream(key.0, key.1, key.2, target, reconnect_token, bytes_received).await?;
-            Ok(OpenedStream {
-                host_id: live.host_id.clone(),
-                session_id: live.session_id.clone(),
-                block_id: live.block_id.clone(),
-                target: live.target.clone(),
-                nonce: live.channel_nonce(),
-                stream: Box::new(LiveStreamAdapter(live)),
-            })
-        })
-    }
-
-    fn read_vt_fallback(&self, key: RexBlockKey) -> BoxFuture<'static, Result<(RexBlockKey, Vec<u8>)>> {
-        let bridge = self.bridge.clone();
-        Box::pin(async move {
-            let Some(bridge) = bridge.upgrade() else {
-                bail!("Rex bridge shut down");
-            };
-            let blk = (!key.2.is_empty()).then_some(key.2.as_str());
-            let (h_id, s_id, b_id, vt) = bridge.read_vt_fallback(&key.0, &key.1, blk).await?;
-            Ok(((h_id, s_id, b_id), vt))
-        })
-    }
-
-    fn resize(&self, key: &RexBlockKey, cols: u16, rows: u16) -> Result<()> {
-        let Some(bridge) = self.bridge.upgrade() else {
-            return Ok(());
-        };
-        bridge.resize(&key.0, &key.1, &key.2, cols, rows)
-    }
-
-    fn is_host_paused(&self, host: &str) -> bool {
-        let Some(bridge) = self.bridge.upgrade() else {
-            return true;
-        };
-        bridge.is_host_paused(host)
-    }
-}
 
 const REX_CLIENT_LABEL: &str = "icebow";
 const REX_RPC_TIMEOUT: Duration = Duration::from_secs(15);
@@ -436,7 +310,7 @@ impl RexBridge {
             list_refresh: Arc::new(Notify::new()),
             allow_anonymous_requesters: false,
         });
-        let _ = bridge.stream_hub.set(RexStreamHub::new(BridgeStreamBackend::new(&bridge)));
+        let _ = bridge.stream_hub.set(RexStreamHub::new(Arc::new(Arc::downgrade(&bridge))));
         bridge
     }
 
@@ -2003,64 +1877,6 @@ impl RexBridge {
         self.shared.tell(Change::Settings);
         self.schedule_list_refresh();
     }
-}
-
-fn portable_rex_spec(
-    cfg: &RexHostConfig,
-    magic_dns_suffix: Option<&str>,
-) -> Option<(String, String, u16, Vec<String>)> {
-    if !rex_endpoint_is_local(&cfg.host) {
-        let key = canonical_rex_sync_key(&cfg.host, cfg.port, magic_dns_suffix)?;
-        let extras: Vec<String> = cfg.endpoints.iter().filter(|ep| !rex_endpoint_is_local(ep)).cloned().collect();
-        return Some((key, cfg.host.clone(), cfg.port, extras));
-    }
-    let mut routable = cfg.endpoints.iter().filter(|ep| !rex_endpoint_is_local(ep));
-    let first = routable.next()?;
-    let (primary_host, parsed_port) = normalize_rex_endpoint_input(first).ok()?;
-    let primary_port = parsed_port.unwrap_or(cfg.port);
-    let key = canonical_rex_sync_key(&primary_host, primary_port, magic_dns_suffix)?;
-    let extras: Vec<String> = routable.cloned().collect();
-    Some((key, primary_host, primary_port, extras))
-}
-
-fn sync_keys_match(a: &str, b: &str) -> bool {
-    if a.eq_ignore_ascii_case(b) {
-        return true;
-    }
-    let (Some((ha, pa)), Some((hb, pb))) = (a.rsplit_once(':'), b.rsplit_once(':')) else {
-        return false;
-    };
-    if pa != pb || ha.contains("://") || hb.contains("://") {
-        return false;
-    }
-    if !ha.contains('.') && hb.ends_with(".ts.net") {
-        return hb.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(ha));
-    }
-    if !hb.contains('.') && ha.ends_with(".ts.net") {
-        return ha.split('.').next().is_some_and(|short| short.eq_ignore_ascii_case(hb));
-    }
-    false
-}
-
-fn config_matches_sync_key(cfg: &RexHostConfig, key: &str, magic_dns_suffix: Option<&str>) -> bool {
-    if let Some((cfg_key, ..)) = portable_rex_spec(cfg, magic_dns_suffix)
-        && sync_keys_match(&cfg_key, key)
-    {
-        return true;
-    }
-    cfg.endpoints
-        .iter()
-        .any(|ep| canonical_rex_sync_key(ep, cfg.port, magic_dns_suffix).is_some_and(|k| sync_keys_match(&k, key)))
-}
-
-fn format_fallback_endpoint(ep: String, explicit_port: Option<u16>) -> String {
-    if let Some(p) = explicit_port
-        && !ep.contains("://")
-        && !ep.starts_with('/')
-    {
-        return format!("{ep}:{p}");
-    }
-    ep
 }
 
 fn machine_client_label() -> String {

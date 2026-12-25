@@ -1,6 +1,7 @@
 //! Settings → Network: reachability (public relays, Tailscale, local network, own relay),
 //! incoming and outgoing localhost previews, and outbound proxy (with collapsible custom editor).
 
+mod own_relay;
 mod rex;
 
 use std::time::Duration;
@@ -12,6 +13,9 @@ use icebow_proto::{
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
+pub(super) use self::own_relay::own_relay_panel;
+#[cfg(test)]
+pub(super) use self::own_relay::{normalize_relay_domain, relay_setup_command};
 use self::rex::unified_rex_section;
 #[cfg(test)]
 pub(super) use self::rex::{rex_host_compact_status, rex_peer_suggestions};
@@ -19,7 +23,6 @@ use crate::{
     desk::Desk,
     host::Host,
     i18n::{Tr, tr, tr_args_string, tr_string},
-    screens::settings::own_relay::own_relay_panel,
     ui::{
         Icon, NavFocusable, STRONG, SegmentedStyle, Size, StatusPillTone, Type, Variant, Way, button,
         card_status_header, glides, group_footnote, group_of, group_of_with_footnote, hint_on, is_safe_http_url, label,

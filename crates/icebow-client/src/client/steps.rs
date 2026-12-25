@@ -1,4 +1,5 @@
 use crate::link::{By, Step};
+use icebow_proto::{CompactionStatus, ContextUsage};
 
 pub(super) fn apply_step(
     steps: &mut Vec<Step>,
@@ -74,4 +75,30 @@ pub(super) fn apply_step(
         seq,
         point: None,
     });
+}
+
+pub(super) fn compaction_label(
+    status: CompactionStatus,
+    before_tokens: Option<u64>,
+    after_tokens: Option<u64>,
+    error: Option<&str>,
+) -> String {
+    match status {
+        CompactionStatus::InProgress => "Compacting context\u{2026}".to_owned(),
+        CompactionStatus::Completed => match (before_tokens, after_tokens) {
+            (Some(before), Some(after)) => format!(
+                "Compacted \u{00b7} {} \u{2192} {}",
+                ContextUsage::format_tokens(before),
+                ContextUsage::format_tokens(after),
+            ),
+            (None, Some(after)) => format!("Compacted \u{00b7} {} tokens", ContextUsage::format_tokens(after)),
+            _ => "Compacted".to_owned(),
+        },
+        CompactionStatus::Failed => match error.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(why) => format!("Compaction failed: {why}"),
+            None => "Compaction failed".to_owned(),
+        },
+        CompactionStatus::Cancelled => "Compaction cancelled".to_owned(),
+        CompactionStatus::Unknown => "Compacted".to_owned(),
+    }
 }

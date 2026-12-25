@@ -1,4 +1,5 @@
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, theme};
@@ -6,13 +7,12 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
     button::{NavFocusable, Size, focus_ring, hint_on, hint_with_detail},
-    github::GitHubTone,
     icons::{Icon, icon, icon_of},
     motion,
     status::{blinking_terminal, crisp_ring, radar_beacon},
     text::{STRONG, Type, label},
     tokens::{self, Ink},
-    widgets::effort::effort_bars,
+    widgets::{effort::effort_bars, github::GitHubTone},
 };
 use crate::keybindings::NavZone;
 
@@ -124,11 +124,11 @@ pub fn where_chip(
 /// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs without a project.
 fn clear_where_chip() -> ButtonElement {
     let touch = !is_desktop();
-    let phone = touch && !tokens::panes();
-    let height = if phone { tray_chip_height() } else { tokens::small() };
+    let phone = touch && !room::panes();
+    let height = if phone { tray_chip_height() } else { room::small() };
     let width = if phone { height } else { height - 4.0 };
-    let v_slop = if touch { ((tokens::touch_target() - height) / 2.0).max(0.0) } else { 0.0 };
-    let h_slop = if touch { ((tokens::touch_target() - width) / 2.0).max(0.0) } else { 0.0 };
+    let v_slop = if touch { ((room::touch_target() - height) / 2.0).max(0.0) } else { 0.0 };
+    let h_slop = if touch { ((room::touch_target() - width) / 2.0).max(0.0) } else { 0.0 };
     nsh_base::button()
         .h(px(height))
         .w(px(width))
@@ -266,7 +266,7 @@ fn tray_chip_hit_slop(height: f32) -> EdgeInsets {
     if is_desktop() {
         return EdgeInsets::all(px(0.0));
     }
-    let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
+    let reach = ((room::touch_target() - height) / 2.0).max(0.0);
     EdgeInsets { top: px(reach), bottom: px(reach), ..Default::default() }
 }
 
@@ -585,8 +585,8 @@ fn menu_chip<D>(
     body: impl IntoChild<D>,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
-    let phone = !is_desktop() && !tokens::panes();
-    let height = if phone { tray_chip_height() } else { tokens::small() };
+    let phone = !is_desktop() && !room::panes();
+    let height = if phone { tray_chip_height() } else { room::small() };
     nsh_base::button()
         .h(px(height))
         .when(phone, |b| b.hit_slop(tray_chip_hit_slop(height)))
@@ -614,8 +614,8 @@ pub fn worktree_check(
     checked: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
-    let phone = !is_desktop() && !tokens::panes();
-    let height = if phone { tray_chip_height() } else { tokens::small() };
+    let phone = !is_desktop() && !room::panes();
+    let height = if phone { tray_chip_height() } else { room::small() };
     let on_change = Rc::new(on_change);
     let on_nav = Rc::clone(&on_change);
     nsh_base::checkbox()
@@ -670,7 +670,7 @@ pub fn check_option(
             on_nav(!untracked(checked));
             true
         })
-        .h(px(tokens::small()))
+        .h(px(room::small()))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -751,7 +751,7 @@ pub fn place_mark(
 ) -> View {
     let says = move || place_mark_spoken(computer(), &names(), branch());
     view()
-        .h(px(tokens::small()))
+        .h(px(room::small()))
         .flex_row()
         .flex_shrink(1.0)
         .min_w(px(0.0))
@@ -774,8 +774,8 @@ pub fn session_place_chip(
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
-    let phone = !is_desktop() && !tokens::panes();
-    let height = if phone { tray_chip_height() } else { tokens::small() };
+    let phone = !is_desktop() && !room::panes();
+    let height = if phone { tray_chip_height() } else { room::small() };
     let scale = motion::press_scale(false);
     let says = move || {
         tr_args("app.ui_chip.name_add_or_remove_folders", &[("name", &place_mark_spoken(computer(), &names(), None))])
@@ -811,8 +811,8 @@ pub fn session_place_chip(
 /// Quiet, non-interactive git branch label placed beside [`session_place_chip`] so the branch stays
 /// visible without extending the folder picker's clickable target.
 pub fn branch_mark(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
-    let phone = !is_desktop() && !tokens::panes();
-    let height = if phone { tray_chip_height() } else { tokens::small() };
+    let phone = !is_desktop() && !room::panes();
+    let height = if phone { tray_chip_height() } else { room::small() };
     when(
         move || branch().is_some(),
         move || {

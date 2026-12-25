@@ -25,8 +25,9 @@ use crate::{
     git::{Branching, ForgeKind, ForgeQuery, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     plugin::{PluginHapticCommand, PluginProposal},
+    rex::{RexAddMode, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide},
     session::Event,
-    settings::{Chosen, HostSettings, RexAddMode, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide},
+    settings::{Chosen, HostSettings},
     stage::{
         canvas::{Canvas, CanvasDisplay, CanvasFocus, CanvasPatch, CanvasScope},
         preview::PreviewCommand,

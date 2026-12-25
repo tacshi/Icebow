@@ -10,7 +10,7 @@ use icebow_proto::Quote;
 use nsh_core::{element::Owner, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::drafts::{DraftAttachment, Drafts, RemoteAttachment, Unsent};
+use super::{DraftAttachment, Drafts, RemoteAttachment, Unsent};
 
 const FILE: &str = "new_session_draft.json";
 const DEBOUNCE: Duration = Duration::from_millis(400);
@@ -83,7 +83,7 @@ fn write(folder: &Path, unsent: Unsent) {
 
 /// Puts back the new-session draft kept in `folder`, then keeps it there as it changes. Called
 /// before any Line is shown.
-pub(super) fn keep(drafts: Drafts, folder: PathBuf, owner: Owner) {
+pub(crate) fn keep(drafts: Drafts, folder: PathBuf, owner: Owner) {
     drafts.restore_new_session(read(&folder));
     let written = stored(untracked(|| drafts.new_session()));
     let latest = stored(0_u64);

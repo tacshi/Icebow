@@ -744,9 +744,8 @@ fn iphone_rex_swipe_commits_immediately_so_rapid_back_swipe_switches_pane_instea
 
 #[test]
 fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host() {
-    use super::super::dedup::{
-        DedupCandidate, RexServerIdentity, dedup_blocked_fallback, dedup_candidates, same_rex_server,
-    };
+    use super::super::dedup::{DedupCandidate, dedup_blocked_fallback, dedup_candidates};
+    use crate::host::RexServerIdentity;
 
     let mac_detail = RexHostDetail {
         id: "rockymac-rex".into(),
@@ -808,7 +807,7 @@ fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host()
         magic_dns_suffix: None,
         session_ids: Vec::new(),
     };
-    assert!(same_rex_server(&short_id, &fqdn_id));
+    assert!(short_id.same_server(&fqdn_id));
 
     // Mixed local unix:// socket and remote Tailscale endpoint collapse when sharing a session UUID
     // or matching `server_host_id`.
@@ -819,7 +818,7 @@ fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host()
         magic_dns_suffix: None,
         session_ids: vec!["session:01a26a22-9f34-7822-80ac-44c89a39ff7a".into()],
     };
-    assert!(same_rex_server(&unix_same_sess, &seen[0]));
+    assert!(unix_same_sess.same_server(&seen[0]));
 
     let unix_same_host_id = RexServerIdentity {
         server_host_id: Some("rex-host-abc".into()),
@@ -835,7 +834,7 @@ fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host()
         magic_dns_suffix: None,
         session_ids: Vec::new(),
     };
-    assert!(same_rex_server(&unix_same_host_id, &ts_same_host_id));
+    assert!(unix_same_host_id.same_server(&ts_same_host_id));
 
     // Two distinct local unix:// Rex servers on different machines MUST NOT collapse.
     let unix_mac = RexServerIdentity {
@@ -852,7 +851,7 @@ fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host()
         magic_dns_suffix: None,
         session_ids: vec!["session:linux-1".into()],
     };
-    assert!(!same_rex_server(&unix_mac, &unix_linux));
+    assert!(!unix_mac.same_server(&unix_linux));
 
     // Distinct explicit `server_host_id`s never collapse even if they somehow shared anything else.
     let diff_a = RexServerIdentity {
@@ -869,7 +868,7 @@ fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host()
         magic_dns_suffix: None,
         session_ids: Vec::new(),
     };
-    assert!(!same_rex_server(&diff_a, &diff_b));
+    assert!(!diff_a.same_server(&diff_b));
 
     // Connected remote host beats a disconnected local host with stale cached data.
     let (kept_conn, _) = dedup_candidates(vec![

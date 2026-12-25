@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::room;
 
 #[test]
 fn grouped_page_adds_safe_area_to_scroll_padding() -> Result<(), String> {
@@ -18,7 +19,7 @@ fn grouped_page_adds_safe_area_to_scroll_padding() -> Result<(), String> {
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:settings-card")?;
     let card = app.screen().layout("id:settings-card")?.ok_or_else(|| "settings-card not laid out".to_owned())?.bounds;
-    let expected_side = tokens::inset() + 12.0;
+    let expected_side = room::INSET + 12.0;
     assert!(
         (card.origin.x.0 - expected_side).abs() <= 0.5,
         "settings content must clear left safe area + inset: {:?}",

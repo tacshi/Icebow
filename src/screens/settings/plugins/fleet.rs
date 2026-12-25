@@ -17,7 +17,6 @@ use crate::{
     desk::Desk,
     host::Host,
     i18n::{tr_args_string, tr_string},
-    screens::settings::sync::primary_connected_host,
 };
 
 /// Computes the next `pinned_dock` list after toggling `key`, returning `None` when `key` is not
@@ -469,7 +468,7 @@ pub(super) fn target_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Ho
     if !mp.synced {
         return mp.local_only_home.as_deref().and_then(|h| host_by_home(desk, h));
     }
-    if let Some(primary) = untracked(|| primary_connected_host(desk))
+    if let Some(primary) = untracked(|| desk.primary_connected_host())
         && mp.hosts.iter().any(|h| h.home == *primary.place().home() && h.connected && h.summary.is_some())
     {
         return Some(primary);
@@ -479,7 +478,7 @@ pub(super) fn target_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Ho
     {
         return Some(host);
     }
-    untracked(|| primary_connected_host(desk))
+    untracked(|| desk.primary_connected_host())
 }
 
 pub(super) fn stage_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
@@ -529,7 +528,7 @@ pub(super) fn merged_built_ins(desk: Desk) -> Vec<BuiltInPlugin> {
 pub(super) fn merged_plugins(desk: Desk) -> Vec<MergedPlugin> {
     let cfg = desk.shared_config();
     let built_ins = merged_built_ins(desk);
-    let primary_home = primary_connected_host(desk).map(|h| h.place().home().clone());
+    let primary_home = desk.primary_connected_host().map(|h| h.place().home().clone());
     let snapshots: Vec<HostSnapshot> = desk
         .hosts()
         .into_iter()
@@ -553,7 +552,7 @@ pub(super) fn merged_plugins(desk: Desk) -> Vec<MergedPlugin> {
 }
 
 pub(super) fn synced_pinned_dock(desk: Desk) -> Vec<String> {
-    if let Some(primary) = primary_connected_host(desk)
+    if let Some(primary) = desk.primary_connected_host()
         && let Some(settings) = primary.settings()
     {
         return settings.pinned_dock;
@@ -562,7 +561,7 @@ pub(super) fn synced_pinned_dock(desk: Desk) -> Vec<String> {
 }
 
 pub(super) fn write_synced_pinned_dock(desk: Desk, next: &[String]) {
-    if let Some(primary) = untracked(|| primary_connected_host(desk)) {
+    if let Some(primary) = untracked(|| desk.primary_connected_host()) {
         primary.set("pinned_dock", &next.join(","));
     } else {
         desk.update_shared_config(|cfg| {

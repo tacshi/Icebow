@@ -2,12 +2,13 @@
 //! one, and a split pane out into a tab of its own. Both show at once in the cached list and hold
 //! there until Rex confirms them.
 
-use icebow_proto::{Call, RexSessionInfo, RexSplitDirection, RexSplitSide, RexWindowInfo};
+use icebow_proto::{Call, RexSessionInfo, RexSplitDirection, RexSplitSide};
 use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
-    Host, PENDING_REX_OP_TTL_MS, PendingRexOp, layout_contains, layout_insert_beside, lift_block, push_solo_window,
-    rebuild_window_block_ids, same_host_key,
+    Host,
+    edits::{break_pane, merge_window, window_of},
+    pending::{PENDING_REX_OP_TTL_MS, PendingRexOp, same_host_key},
 };
 use crate::i18n::tr;
 
@@ -91,64 +92,17 @@ impl Host {
     }
 }
 
-fn window_of<'a>(s: &'a RexSessionInfo, block: &str) -> Option<&'a RexWindowInfo> {
-    s.windows.iter().find(|w| w.block_ids.iter().any(|id| id == block))
-}
-
-/// Whether every pane of `source` stands in the window of `anchor_block`.
-pub(super) fn is_merged(s: &RexSessionInfo, source: &RexWindowInfo, anchor_block: &str) -> bool {
-    window_of(s, anchor_block).is_some_and(|target| source.block_ids.iter().all(|id| target.block_ids.contains(id)))
-}
-
-/// Puts the panes of `source` in a split beside `anchor_block`, arranged as they were, wherever
-/// they stand now. Returns false and changes nothing when a pane is gone or already with the anchor.
-pub(super) fn merge_window(
-    s: &mut RexSessionInfo,
-    source: &RexWindowInfo,
-    anchor_block: &str,
-    direction: RexSplitDirection,
-    side: RexSplitSide,
-) -> bool {
-    let anchored = |w: &RexWindowInfo| w.layout.as_ref().is_some_and(|l| layout_contains(l, anchor_block));
-    let all_here = source.block_ids.iter().all(|id| window_of(s, id).is_some());
-    let Some(moved) = source.layout.as_ref() else { return false };
-    if !all_here || source.block_ids.iter().any(|id| id == anchor_block) || !s.windows.iter().any(anchored) {
-        return false;
-    }
-    for block in &source.block_ids {
-        lift_block(s, block);
-    }
-    let Some(target) = s.windows.iter_mut().find(|w| anchored(w)) else { return false };
-    target.layout = target.layout.take().map(|l| layout_insert_beside(l, anchor_block, moved, direction, side));
-    target.floating_layers.extend(
-        source
-            .floating_layers
-            .iter()
-            .cloned()
-            .map(|layer| icebow_proto::RexFloatingLayerInfo { minimized: false, ..layer }),
-    );
-    target.focused_block_id = source.focused_block_id.clone().or_else(|| source.block_ids.first().cloned());
-    target.zoomed_block_id = None;
-    rebuild_window_block_ids(target);
-    s.active_window_id = Some(target.window_id.clone());
-    true
-}
-
-/// Puts `block` in a window of its own. Returns false when it is gone or already alone.
-pub(super) fn break_pane(s: &mut RexSessionInfo, block: &str) -> bool {
-    if window_of(s, block).is_none_or(|w| w.block_ids.len() < 2) {
-        return false;
-    }
-    lift_block(s, block);
-    push_solo_window(s, block);
-    true
-}
-
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{RexBlockInfo, RexHostDetail, RexLayoutNode, RexListSnapshot};
+    use icebow_proto::{RexBlockInfo, RexHostDetail, RexLayoutNode, RexListSnapshot, RexWindowInfo};
 
-    use super::{super::PendingRexQueue, *};
+    use super::{
+        super::{
+            PendingRexQueue,
+            edits::{is_merged, rebuild_window_block_ids},
+        },
+        *,
+    };
 
     fn leaf(id: &str) -> RexLayoutNode {
         RexLayoutNode::Block { block_id: id.into() }

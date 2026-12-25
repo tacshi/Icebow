@@ -5,6 +5,10 @@
 //! taken out of its draft, and what the host does not take is put back in it. The desk
 //! also keeps the new-session draft on disk, for closing the app not to lose it.
 
+mod kept;
+
+pub(crate) use kept::keep;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},

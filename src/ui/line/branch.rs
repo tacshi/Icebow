@@ -1,5 +1,6 @@
 use crate::i18n::l;
 use crate::i18n::tr;
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{MenuButtonItem, PopoverEvent, popover};
@@ -13,7 +14,6 @@ use crate::{
         chip::branch_chip,
         icons::{Icon, icon},
         text::{STRONG, Type, label},
-        tokens,
     },
 };
 
@@ -183,7 +183,7 @@ where
                 .placement(Placement::Top)
                 .align(Align::Start)
                 .offset(px(8.0))
-                .margin(px(tokens::MARGIN))
+                .margin(px(room::MARGIN))
                 .trigger(chip.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 30, false, move || {
                     let next = !listed.get_untracked();
                     if next {

@@ -1,24 +1,18 @@
-//! Settings pages for host-scoped workspace configuration (Instructions, Permissions, Projects)
-//! and shared helpers used across settings views.
+//! Settings → Projects, and what several parts of Settings share: which part is open, a pick among
+//! computers, and which of them are away.
 
 use crate::i18n::tr_string;
-use std::time::Duration;
 
-use icebow_proto::{Call, ForgeKind, ManagedProjectStatus, Permissions, Project, ProjectId};
+use icebow_proto::{Call, ForgeKind, ManagedProjectStatus, Project, ProjectId};
 use nsh_core::prelude::*;
 
-use super::{
-    guide::{Guiding, guide},
-    sync,
-};
 use crate::{
     desk::Desk,
     host::Host,
-    i18n::{Tr, said, tr, tr_args, tr_args_string},
+    i18n::{Tr, tr, tr_args, tr_args_string},
     ui::{
-        Allowance, FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, allowances,
-        button, file_size, forge_tile, group_of, grouped, habits, label, note, row_button, scope_pick, setting, spaced,
-        toggle, workings,
+        FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, button, file_size,
+        forge_tile, group_of, label, note, row_button, scope_pick, setting, spaced, toggle,
     },
 };
 
@@ -69,10 +63,10 @@ pub(super) fn per_computer(
 
 pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
     when(
-        move || !sync::offline_computers(desk).is_empty(),
+        move || !desk.offline_computers().is_empty(),
         move || {
             let text = move || {
-                let names = sync::offline_computers(desk);
+                let names = desk.offline_computers();
                 let joined = match names.as_slice() {
                     [] => return SharedString::default(),
                     [one] => tr_args_string(
@@ -96,133 +90,6 @@ pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
             label(text, Type::Micro).text_color(crate::ui::paint::MUTED_FG)
         },
     )
-}
-
-/// Settings → Instructions: unified across paired computers, with the pieces the person may turn
-/// off or reword from any device; their own words, synced everywhere and followed by each
-/// computer's AGENTS.md; and how Icebow works, which stays in Icebow's words.
-pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
-    sync::look_all_settings(desk);
-    let pieces = move || sync::synced_instructions(desk);
-    let kind =
-        move |changeable: bool| move || pieces().into_iter().filter(|piece| piece.changeable == changeable).collect();
-    let keep = move |id: &str, words: String| sync::set_synced_instruction_words(desk, id, words);
-    let switch = move |id: &str, off: bool| sync::set_synced_instruction_off(desk, id, off);
-    let delete = move |id: &str| sync::set_synced_instruction_deleted(desk, id, true);
-    let restore = move |id: &str| sync::set_synced_instruction_deleted(desk, id, false);
-    let says = move || {
-        let words: usize = pieces()
-            .iter()
-            .filter(|piece| !piece.off && !piece.deleted)
-            .map(|piece| piece.yours.as_ref().unwrap_or(&piece.icebows).split_whitespace().count())
-            .sum();
-        tr_args("settings.instructions.summary", &[("words", &words)])
-    };
-    let unheard = move || {
-        let host = desk.current();
-        let host_name = called(host);
-        match host.settings() {
-            None => tr_args("settings.instructions.asking", &[("host", &host_name)]),
-            Some(_) => tr_args("settings.instructions.too_old", &[("host", &host_name)]),
-        }
-    };
-    let heard = move || !pieces().is_empty();
-    let file = move || {
-        if desk.several() {
-            return tr("settings.instructions.file_multi");
-        }
-        let home = desk.current().settings().map(|settings| settings.home).unwrap_or_default();
-        let sep = if home.contains('\\') { '\\' } else { '/' };
-        let file = if home.is_empty() {
-            tr("settings.instructions.agents_md_fallback").to_string()
-        } else {
-            format!("{home}{sep}AGENTS.md")
-        };
-        tr_args("settings.instructions.file_single", &[("file", &file)])
-    };
-    let all = move || {
-        let own_words = super::instruction_scope::editor(desk);
-        view()
-            .child(group_of(Tr("settings.instructions.what_told"), habits(kind(true), keep, switch, delete, restore)))
-            .child(group_of(
-                Tr("settings.instructions.own_words"),
-                spaced(view().style_when(grouped, |s| s.py_2()).gap_2().child(note(file)).child(own_words)),
-            ))
-            .child(group_of(Tr("settings.instructions.how_icebow_works"), workings(kind(false))))
-    };
-    view()
-        .child(view().mb_6().gap_2().child(note(says)).child(offline_sync_note(desk)))
-        .child(when(move || !heard(), move || note(unheard)))
-        .child(when(heard, all))
-}
-
-const LOOK_AGAIN: Duration = Duration::from_secs(2);
-
-pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
-    let row = |permission: &icebow_proto::Permission| {
-        // With steps the guide says how, and the row only offers to start it.
-        let guided = !permission.steps.is_empty();
-        let plain = !permission.title.is_empty();
-        Allowance {
-            key: permission.id.clone().into(),
-            name: said(if plain { &permission.title } else { &permission.name }),
-            about: said(&permission.about),
-            known_as: if plain {
-                tr_args("settings.permissions.macos_calls", &[("name", &permission.name)])
-            } else {
-                SharedString::default()
-            },
-            allowed: permission.allowed,
-            how: if guided { SharedString::default() } else { permission.how.clone().into() },
-            act: if changes && permission.askable && permission.allowed != Some(true) {
-                if guided { tr("settings.permissions.set_up") } else { tr("settings.permissions.allow") }
-            } else {
-                SharedString::default()
-            },
-        }
-    };
-    stand.needed.iter().map(row).collect()
-}
-
-pub(super) fn standing(stand: Option<&Permissions>, called: &str) -> String {
-    match stand {
-        None => tr_args_string("settings.permissions.asking", &[("host", &called)]),
-        Some(stand) if stand.needed.is_empty() => tr_args_string("settings.permissions.nothing", &[("host", &called)]),
-        Some(stand) if stand.program.is_empty() => tr_args_string("settings.permissions.apply", &[("host", &called)]),
-        Some(Permissions { program, .. }) => {
-            tr_args_string("settings.permissions.apply_macos", &[("host", &called), ("program", &program)])
-        }
-    }
-}
-
-pub(super) fn permissions(host: Host) -> impl IntoElement {
-    let changes = !host.elsewhere();
-    host.ask(Call::Permissions {});
-    set_interval(LOOK_AGAIN, move || {
-        if untracked(lifecycle) != nsh_core::platform::Lifecycle::Background {
-            host.ask(Call::Permissions {});
-        }
-    });
-    let says = move || SharedString::from(standing(host.permissions().as_ref(), &called(host)));
-    let all = move || host.permissions().map(|stand| allowances_of(&stand, changes)).unwrap_or_default();
-    let elsewhere =
-        move || !changes && host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
-    let whose = move || tr_args("settings.permissions.elsewhere_note", &[("host", &called(host))]);
-    let guiding = Guiding::new();
-    let guided = move || host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| !one.steps.is_empty()));
-    view().child(guide(host, guiding)).child(group_of(
-        Tr("settings.permissions.title"),
-        spaced(
-            view()
-                .gap_2()
-                .child(note(says))
-                .child(allowances("app.line_sidecar.permissions", all, move |key: &SharedString| {
-                    guiding.start(host, key)
-                }))
-                .child(when(guided, || note(Tr("settings.permissions.macos_hint"))))
-                .child(when(elsewhere, move || note(whose))),
-        ),
-    ))
 }
 
 pub(super) fn projects(desk: Desk, open: Open) -> impl IntoElement {

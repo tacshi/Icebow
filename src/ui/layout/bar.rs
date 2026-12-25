@@ -1,3 +1,4 @@
+use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover};
@@ -14,7 +15,6 @@ use crate::ui::{
     icons::{Icon, icon},
     motion,
     text::{STRONG, Type, label},
-    tokens::{self},
 };
 
 /// One action inside a [`BarButton`]'s menu.
@@ -268,7 +268,7 @@ impl BarButton {
             let waits = self.waits.as_ref().map(|(waits, _)| copied(waits.clone()));
             let open = self.open.as_ref().map(|(open, _)| copied(open.clone()));
             let mut button = nsh_base::button()
-                .size(px(tokens::control()))
+                .size(px(room::control()))
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
@@ -409,7 +409,7 @@ fn bar_menu_trigger(
                 .items_center()
                 .gap_2p5()
                 .px_2()
-                .h(px(tokens::control()))
+                .h(px(room::control()))
                 .rounded(crate::ui::paint::CORNER_SM)
                 .transition_all()
                 .duration(motion::INSTANT)
@@ -431,7 +431,7 @@ fn bar_menu_trigger(
             }
         });
         view()
-            .w(px(tokens::floating(228.0)))
+            .w(px(room::floating(228.0)))
             .p_1p5()
             .gap_0p5()
             .rounded(crate::ui::paint::CORNER_LG)
@@ -452,7 +452,7 @@ fn bar_menu_trigger(
             .placement(placement)
             .align(align)
             .offset(px(6.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(trigger.test_id(key).selected(move || listed.get()))
             .child(dynamic(list)),
         placement,
@@ -475,7 +475,7 @@ pub fn capsule_button(button: BarButton) -> impl IntoElement {
     when(shown, move || {
         let scale = motion::press_scale(true);
         let (name, press) = (copied(button.name.clone()), button.press.clone());
-        let side = tokens::control() + 8.0;
+        let side = room::control() + 8.0;
         let trigger = nsh_base::button()
             .size(px(side))
             .flex_shrink_0()

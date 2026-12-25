@@ -2,6 +2,7 @@
 //! inline override picker (so the person can swap model or provider right on the card before
 //! tapping Start), readable prompt preview, and expandable full prompt details.
 
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::{AgentOffer, Chosen, ErrandOffer, OptionKind, RequestDetail, active_option_name};
@@ -215,7 +216,7 @@ fn choice_chip(
     spoken: SharedString,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let min_h = if tokens::fingers() { tokens::small() } else { 28.0 };
+    let min_h = if room::fingers() { room::small() } else { 28.0 };
     let on_press = Rc::new(on_press);
     let on_press_nav = Rc::clone(&on_press);
     nsh_base::button()
@@ -366,7 +367,7 @@ fn picker_panel(selection: ErrandSelection) -> View {
 pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, details: Vec<RequestDetail>) -> View {
     let open = signal(false);
     let can_swap = selection.can_swap();
-    let min_h = if tokens::fingers() { tokens::small().max(44.0) } else { 34.0 };
+    let min_h = if room::fingers() { room::small().max(44.0) } else { 34.0 };
 
     let quota_badge = dynamic(move || match selection.quota_pill() {
         Some((text, low)) => view()

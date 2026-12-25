@@ -46,8 +46,8 @@ use self::query::{
 use self::tab_drag::TabDragBridge;
 pub(in crate::screens) use self::{
     dedup::{
-        RexServerIdentity, collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
-        collect_rex_servers_with_fallback, same_rex_server,
+        collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
+        collect_rex_servers_with_fallback,
     },
     helpers::rex_pair_confirm_overlay,
     query::{

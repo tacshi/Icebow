@@ -1,6 +1,7 @@
 //! Timeline hairline divider for `Item::Compacted` with live progress state, token delta,
 //! tap-to-expand summary drawer, and 1-tap fresh-handoff recovery when native compaction fails.
 
+use crate::ui::room;
 use icebow_proto::{CompactMode, CompactionStatus, CompactionTrigger};
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
@@ -14,7 +15,6 @@ use crate::{
         icons::{Icon, icon, icon_of},
         motion,
         text::{STRONG, Type, label},
-        tokens::{self},
     },
 };
 
@@ -101,7 +101,7 @@ pub(super) fn compaction_divider(
         .items_center()
         .px_2p5()
         .py_1()
-        .min_h(px(if tokens::fingers() { 36.0 } else { 24.0 }))
+        .min_h(px(if room::fingers() { 36.0 } else { 24.0 }))
         .rounded_full()
         .border_1()
         .border_color(move || if is_failed() { theme().destructive.opacity(0.35) } else { theme().border.opacity(0.8) })
@@ -172,8 +172,8 @@ pub(super) fn compaction_divider(
                 )
                 .child(
                     text_view()
-                        .text_size(px(tokens::prose() - 1.5))
-                        .line_height(px(tokens::prose_line() - 2.0))
+                        .text_size(px(room::prose() - 1.5))
+                        .line_height(px(room::prose_line() - 2.0))
                         .text_color(crate::ui::paint::FOREGROUND)
                         .markdown(move || Some(summary_text())),
                 )

@@ -1,11 +1,11 @@
 mod button;
 mod chip;
 mod devices;
-mod github;
 mod icons;
 mod layout;
 mod line;
 mod motion;
+mod room;
 mod session;
 mod settings;
 mod status;
@@ -32,12 +32,6 @@ pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,
     screen_picture, secret_field, secret_field_with_focus,
 };
-pub(crate) use github::{
-    GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, LiveText, ReviewThreadEntry, gh_badge, gh_check_log_row,
-    gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs,
-    gh_detail_tabs_in_stage, gh_file_diff_card, gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card,
-    gh_search_input, gh_section_toggle, gh_session_link, gh_state, gh_status, gh_status_when, is_safe_http_url,
-};
 pub(crate) use icons::{Icon, ProviderLogo, ToolIcon, icon, icon_of, is_shell_command, looks_like_shell_prompt_title};
 #[cfg(test)]
 pub(crate) use layout::server_group;
@@ -63,6 +57,9 @@ pub(crate) use motion::{
     BASE, INSTANT, SwipeRule, animate_popover, glides, pager_spring, palette_closes, palette_opens, press_scale,
     remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves, swipe_committed, swipe_exit,
     swipe_spring, words_rise,
+};
+pub(crate) use room::{
+    MARGIN, WIDE_STAGE_BREAKPOINT, across, compact, fingers, floating, small, touch_target, wide_stage,
 };
 pub(crate) use session::turn::{
     KeptInputs, Unfolded, brief_text, history,
@@ -100,12 +97,15 @@ pub(crate) use status::{
     Tone, away_mark, crisp_ring, news_strip, offline_peers_strip, project_mark, show_project_logos, tell_projects_apart,
 };
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
-pub(crate) use tokens::{
-    Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,
-    grouped_here, ink, paint, small, take_the_systems_colours, touch_target, wide_stage,
-};
+pub(crate) use tokens::{Corner, Ink, corner, grouped, grouped_here, ink, paint, take_the_systems_colours};
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::dictation::{Heard, held_mic};
+pub(crate) use widgets::github::{
+    GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, LiveText, ReviewThreadEntry, gh_badge, gh_check_log_row,
+    gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs,
+    gh_detail_tabs_in_stage, gh_file_diff_card, gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card,
+    gh_search_input, gh_section_toggle, gh_session_link, gh_state, gh_status, gh_status_when, is_safe_http_url,
+};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_bar::{
     WheelDirection, key_attach_menu_button, key_bar_divider, key_bar_frame_with_leading, key_button, key_circle_button,

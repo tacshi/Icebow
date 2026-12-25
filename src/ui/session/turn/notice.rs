@@ -1,4 +1,5 @@
 use crate::i18n::tr_args_string;
+use crate::ui::room;
 use std::{rc::Rc, sync::OnceLock};
 
 use icebow_proto::{Quote, SessionId, SessionState};
@@ -763,7 +764,7 @@ pub(super) fn automated_card_with(
             .pr_2()
             .py_1()
             .ml(px(-6.0))
-            .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+            .min_h(px(if room::fingers() { room::small() } else { 0.0 }))
             .self_start()
             .rounded(crate::ui::paint::CORNER_SM)
             .text_color(crate::ui::paint::MUTED_FG)
@@ -807,8 +808,8 @@ pub(super) fn automated_card_with(
                             Fill::Bubble,
                         ))
                         .gap_1p5()
-                        .text_size(px(tokens::prose() - 1.0))
-                        .line_height(px(tokens::prose_line() - 1.0))
+                        .text_size(px(room::prose() - 1.0))
+                        .line_height(px(room::prose_line() - 1.0))
                         .text_color(crate::ui::paint::FOREGROUND),
                         prompt,
                         on_ask,

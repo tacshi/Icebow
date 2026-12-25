@@ -9,7 +9,6 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     i18n::{tr_args_string, tr_string},
-    screens::settings::sync::{self, primary_connected_host, primary_host},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,14 +55,14 @@ impl MergedAccount {
 
 /// Refreshes the GitHub/GitLab CLI sign-in probe for the primary connected host Connectors reads from.
 pub(in crate::screens::settings) fn refresh_primary_forge_clis(desk: Desk) {
-    if let Some(host) = primary_connected_host(desk) {
+    if let Some(host) = desk.primary_connected_host() {
         host.refresh_forge_clis();
     }
 }
 
 pub(super) fn merged_forges(desk: Desk) -> Vec<MergedForge> {
     let cfg = desk.shared_config();
-    let primary_home = primary_host(desk).filter(|h| h.connected()).map(|h| h.place().home().clone());
+    let primary_home = desk.primary_host().filter(|h| h.connected()).map(|h| h.place().home().clone());
     let mut map: BTreeMap<String, (ForgeKind, String, u64)> = BTreeMap::new();
     for (host, entry) in &cfg.forges {
         if !entry.deleted {
@@ -105,7 +104,7 @@ pub(super) fn merged_forges(desk: Desk) -> Vec<MergedForge> {
 
 pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAccount> {
     let cfg = desk.shared_config();
-    let primary_home = primary_host(desk).filter(|h| h.connected()).map(|h| h.place().home().clone());
+    let primary_home = desk.primary_host().filter(|h| h.connected()).map(|h| h.place().home().clone());
     let mut map: BTreeMap<String, (MergedAccount, u64)> = BTreeMap::new();
     for (id, entry) in &cfg.connectors {
         if !entry.deleted {
@@ -239,7 +238,7 @@ pub(super) fn provider_ready(desk: Desk, provider: &str) -> bool {
 
 /// Plain "waiting for …" text naming the offline computers that still need the latest sign-in.
 pub(super) fn waiting_text(desk: Desk) -> String {
-    let names = sync::offline_computers(desk);
+    let names = desk.offline_computers();
     match names.as_slice() {
         [] => tr_string("settings.connectors.waiting_other"),
         [one] => tr_args_string("settings.connectors.waiting_for", &[("hosts", one)]),
@@ -251,7 +250,7 @@ pub(super) fn waiting_text(desk: Desk) -> String {
 }
 
 pub(super) fn github_enabled(desk: Desk) -> bool {
-    primary_host(desk)
+    desk.primary_host()
         .map(|h| h.github_enabled())
         .unwrap_or_else(|| desk.hosts().iter().any(|h| h.connected() && h.github_enabled()))
 }

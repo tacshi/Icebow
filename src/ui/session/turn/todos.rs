@@ -1,3 +1,4 @@
+use crate::ui::room;
 use icebow_proto::{Todo, TodoState};
 use nsh_base::theme;
 use nsh_core::{color::Rgba, element::ImageSrc, prelude::*};
@@ -115,7 +116,7 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
         .gap_2()
         .px_3()
         .py_2()
-        .min_h(px(if tokens::fingers() { tokens::small() } else { 36.0 }))
+        .min_h(px(if room::fingers() { room::small() } else { 36.0 }))
         .transition_all()
         .duration(motion::INSTANT)
         .hover(|s| s.bg(|| theme().muted.opacity(0.6)))

@@ -15,9 +15,10 @@ use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
-    agents::{agent_rows, guardian_setting, sign_in, signs_in, usual_agent},
+    agents::{agent_rows, guardian_setting, sign_in, signs_in},
     paired::copy_long,
-    workspace::{Open, called, permissions},
+    permissions::permissions,
+    workspace::{Open, called},
 };
 use crate::{
     desk::Desk,
@@ -460,7 +461,7 @@ fn agents(
     };
     let body = move |key: SharedString| {
         let key = stored(key);
-        let usual = move || usual_agent(&settings()) == *key.get();
+        let usual = move || settings().usual_agent() == *key.get();
         let active_path = move || {
             settings()
                 .agents

@@ -31,6 +31,7 @@ pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string};
+use crate::ui::room;
 use std::{path::PathBuf, rc::Rc};
 
 use icebow_proto::Quote;
@@ -84,7 +85,7 @@ pub type PictureAt = Rc<dyn Fn(&str) -> Option<SharedString>>;
 /// Whether what goes over the Line floats on its own over the timeline, above the phone's
 /// capsule, rather than sitting inside the Line's card.
 pub fn afloat() -> bool {
-    !is_desktop() && !tokens::panes()
+    !is_desktop() && !room::panes()
 }
 
 /// The surface of one thing floating above the phone's capsule ([`afloat`]): glass, frosted where
@@ -211,7 +212,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
             (Some((_, address)), _) => {
                 let address = address.clone();
                 let picture_at = picture_at.clone();
-                let side = if tokens::fingers() { 24.0 } else { 20.0 };
+                let side = if room::fingers() { 24.0 } else { 20.0 };
                 dynamic(move || {
                     let src = (!failed.get()).then(|| picture_at.as_ref().and_then(|at| at(&address))).flatten();
                     match src {
@@ -450,9 +451,9 @@ fn build_line(inner: LineInner) -> View {
         provide_context(naming.clone());
     }
     let on_files: Option<Rc<dyn Fn(Given)>> = on_files.map(Rc::from);
-    let fingers = tokens::fingers();
+    let fingers = room::fingers();
     let capsule_action = capsule_action_size();
-    let least = if capsule { capsule_action } else { tokens::control() };
+    let least = if capsule { capsule_action } else { room::control() };
     let attached = computed(move || has_files.as_ref().is_some_and(|has| has()));
     let replied = move || quotes.with(|quotes| quotes.iter().any(|quote| !quote.reply.trim().is_empty()));
     let has_role_quote = move || quotes.with(|quotes| quotes.iter().any(|quote| quote.quoted_sidecar().is_some()));
@@ -493,7 +494,7 @@ fn build_line(inner: LineInner) -> View {
             untracked(take);
         }
     });
-    let size = tokens::prose();
+    let size = room::prose();
     let returned = signal(0_u64);
     let takes_return: Option<Rc<dyn Fn() -> bool>> = takes_return.map(Rc::from);
     let takes = takes_return.clone();
@@ -666,8 +667,8 @@ fn build_line(inner: LineInner) -> View {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(crate::ui::paint::MUTED_FG),
                     );
-                let btn_h = if capsule { capsule_action } else { tokens::small() };
-                let reach_y = ((tokens::touch_target() - btn_h) / 2.0).max(0.0);
+                let btn_h = if capsule { capsule_action } else { room::small() };
+                let reach_y = ((room::touch_target() - btn_h) / 2.0).max(0.0);
                 nsh_base::button()
                     .h(px(btn_h))
                     .hit_slop(EdgeInsets { top: px(reach_y), bottom: px(reach_y), ..Default::default() })
@@ -818,7 +819,7 @@ fn build_line(inner: LineInner) -> View {
         if is_desktop() {
             pill
         } else {
-            let reach = ((tokens::touch_target() - pill_height) / 2.0).max(0.0);
+            let reach = ((room::touch_target() - pill_height) / 2.0).max(0.0);
             pill.hit_slop(EdgeInsets { top: px(reach), right: px(4.0), bottom: px(reach), left: px(4.0) })
         }
     });

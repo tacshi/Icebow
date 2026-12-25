@@ -2,6 +2,7 @@
 //! read-only workings reference items.
 
 use crate::i18n::{Tr, said, tr, tr_args, tr_args_string, tr_string};
+use crate::ui::room;
 use std::rc::Rc;
 
 use icebow_proto::Instruction;
@@ -20,7 +21,6 @@ use crate::{
         icons::{Icon, icon, icon_of},
         motion,
         text::{Type, label},
-        tokens::{self},
     },
 };
 
@@ -339,7 +339,7 @@ fn restore_templates(
             .child(each(removed, |piece: &Instruction| piece.id.clone(), item_row))
             .child(restore_all);
         view()
-            .w(px(tokens::floating(240.0)))
+            .w(px(room::floating(240.0)))
             .rounded(crate::ui::paint::CORNER_LG)
             .border_1()
             .border_color(crate::ui::paint::BORDER)
@@ -364,7 +364,7 @@ fn restore_templates(
             .placement(Placement::Bottom)
             .align(Align::Start)
             .offset(px(6.0))
-            .margin(px(tokens::MARGIN))
+            .margin(px(room::MARGIN))
             .trigger(trigger)
             .child(focus_scope(
                 zone,
