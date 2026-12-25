@@ -29,7 +29,35 @@ Code, Codex, Antigravity and others, side by side in one app that is not an IDE.
 computers, in a host that carries on when you close the window, and you can look in on them, answer them
 or start new work from any computer or phone you have paired.
 
-<!-- screenshots -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/changes-dark.webp">
+  <img alt="Icebow with a finished session open: the list of sessions from two computers on the left, the agent's answer in the middle and the lines it changed on the right." src="docs/screenshots/changes-light.webp">
+</picture>
+
+<table>
+  <tr>
+    <td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/glance-dark.webp">
+  <img alt="Glance: every running session as a card, with what each agent is doing now." src="docs/screenshots/glance-light.webp">
+</picture>
+
+**Glance** shows what every agent is doing now.
+
+</td>
+    <td width="50%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/approval-dark.webp">
+  <img alt="An agent asks to run a command, with buttons to allow it, always allow it or deny it." src="docs/screenshots/approval-light.webp">
+</picture>
+
+**Approvals** wait in one place, and on your phone.
+
+</td>
+  </tr>
+</table>
 
 ## Features
 
