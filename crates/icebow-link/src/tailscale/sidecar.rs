@@ -241,7 +241,14 @@ pub fn find_tsnet_binary() -> Option<PathBuf> {
 }
 
 struct OwnerLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+/// As with [`crate::LocalLock`], closing the file is not enough to let go of the lock on Unix.
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl OwnerLock {
@@ -302,7 +309,7 @@ impl OwnerLock {
         let _ = file.set_len(0);
         let _ = writeln!(file, "{}", std::process::id());
         let _ = file.flush();
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 }
 
