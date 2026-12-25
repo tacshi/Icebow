@@ -203,9 +203,26 @@ fn group_sessions_preserves_host_icons_and_maps_defaults() {
     // Host icon hints travel on each flat session row.
     assert_eq!(host_icon(sessions[1].host_icon.as_deref()), crate::ui::Icon::Cloud);
     assert_eq!(host_icon(Some("cloud")), crate::ui::Icon::Cloud);
-    assert_eq!(host_icon(Some("laptop")), crate::ui::Icon::Computer);
     assert_eq!(host_icon(Some("desktop")), crate::ui::Icon::Computer);
+    assert_eq!(host_icon(Some("computer")), crate::ui::Icon::Computer);
+    assert_eq!(host_icon(Some("rex")), crate::ui::Icon::Rex);
     assert_eq!(host_icon(None), crate::ui::Icon::Rex);
+}
+
+#[test]
+fn host_icon_knows_every_symbol_rex_offers_for_a_host() {
+    use crate::ui::Icon;
+    for (symbol, glyph) in [
+        ("globe", Icon::Globe),
+        ("server.rack", Icon::Server),
+        ("cloud", Icon::Cloud),
+        ("macbook", Icon::Laptop),
+        ("macmini", Icon::Computer),
+        ("macstudio", Icon::Computer),
+        ("desktopcomputer", Icon::Computer),
+    ] {
+        assert_eq!(host_icon(Some(symbol)), glyph, "{symbol}");
+    }
 }
 
 #[test]
