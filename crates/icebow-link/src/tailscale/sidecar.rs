@@ -38,6 +38,7 @@ const DIAL_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const FORWARD_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FORWARD_HEADER_BYTES: u64 = 4096;
 const MAX_FORWARD_INFLIGHT: usize = 64;
+#[cfg(unix)]
 const MAX_UNIX_SOCK_LEN: usize = 96;
 
 /// Trait-object async byte stream returned by sidecar or test dialers.

@@ -237,6 +237,14 @@ if os.path.isfile(root_lock):
 PY
 }
 
+# A release keeps the line tables of its programs beside them, not in them, so a backtrace in a
+# person's app.log can be read (`scripts/read-backtrace.sh`).
+keep_symbols() {
+  export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+  export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
+  export CARGO_PROFILE_RELEASE_STRIP=none
+}
+
 nsh_package() {
   command -v nsh >/dev/null 2>&1 || die "The nsh command line is needed: https://nsh.dev"
   local target="$1" out="$2"

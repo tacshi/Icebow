@@ -201,6 +201,7 @@ impl SidecarActivityTracker {
         false
     }
 
+    #[cfg(test)]
     pub(crate) fn forget(&mut self, key: &SessionKey) -> bool {
         self.entries.remove(key).is_some_and(|entry| entry.unread)
     }

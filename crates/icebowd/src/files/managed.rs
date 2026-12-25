@@ -786,6 +786,7 @@ pub(crate) fn managed_default_branch(repo_dir: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::io::Write;
 
     use super::*;

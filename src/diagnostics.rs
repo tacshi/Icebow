@@ -3,7 +3,6 @@ use std::{
     backtrace::{Backtrace, BacktraceStatus},
     cell::Cell,
     panic::PanicHookInfo,
-    path::PathBuf,
 };
 use std::{
     fs::OpenOptions,
@@ -38,10 +37,29 @@ pub fn install_desktop_logging(app_id: &str) {
     options.development = cfg!(debug_assertions);
     options.directory = nsh_engine::logging::log_dir(app_id);
     options.output = Some(desktop_log_output());
-    if !nsh_engine::logging::install(options) {
-        return;
+    quiet_the_network();
+    if nsh_engine::logging::install(options) {
+        keep_backtraces();
     }
-    install_forced_backtrace_hook(nsh_core::log_file::path().map(Path::to_path_buf));
+}
+
+/// Leaves what iroh says of each packet out of the log unless `RUST_LOG` asks for it: a
+/// development build logs from info up, and thousands of those lines would bury the app's own.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn quiet_the_network() {
+    if cfg!(debug_assertions) && std::env::var_os("RUST_LOG").is_none() {
+        // SAFETY: called first in `main`, before any other thread is started.
+        unsafe {
+            std::env::set_var("RUST_LOG", "info,iroh=warn,iroh_relay=warn,noq=warn,netwatch=warn,portmapper=warn")
+        };
+    }
+}
+
+/// Chains a panic hook, once in the process, that writes each panic's backtrace to `app.log`.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub(crate) fn keep_backtraces() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(install_forced_backtrace_hook);
 }
 
 #[cfg(target_os = "macos")]
@@ -61,7 +79,7 @@ fn desktop_log_output() -> nsh_engine::logging::LogOutput {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn install_forced_backtrace_hook(log_file: Option<PathBuf>) {
+fn install_forced_backtrace_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
@@ -85,7 +103,7 @@ fn install_forced_backtrace_hook(log_file: Option<PathBuf>) {
         // When unset (standard for packaged macOS/Windows GUI apps), force-capture one so
         // `app.log` still identifies the full call chain.
         if Backtrace::capture().status() != BacktraceStatus::Captured
-            && let Some(path) = log_file.as_deref()
+            && let Some(path) = nsh_core::log_file::path()
         {
             let backtrace = Backtrace::force_capture();
             append_forced_backtrace_to_file(path, thread_name, info.location(), &backtrace);
@@ -133,8 +151,37 @@ fn append_forced_backtrace_to_file(
         None => format!("forced stack backtrace for thread '{thread_name}':\n"),
     };
     let _ = file.write_all(header.as_bytes());
-    let _ = writeln!(file, "{backtrace}");
+    // A release has no symbols beside it: its frames are addresses, read with the symbols kept of
+    // that release (`scripts/read-backtrace.sh`) and where the program was loaded.
+    if cfg!(debug_assertions) {
+        let _ = writeln!(file, "{backtrace}");
+    } else {
+        let _ = writeln!(file, "Icebow {} loaded at {:#x}", env!("CARGO_PKG_VERSION"), program_base());
+        let _ = writeln!(file, "{backtrace:#}");
+    }
     let _ = file.flush();
+}
+
+/// Where in memory the app's program was loaded, or 0 where that is not known.
+#[cfg(any(test, target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn program_base() -> usize {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: a null name asks for the handle of the program itself, which is its address.
+        unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.map_or(0, |module| module.0 as usize)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn _dyld_get_image_header(index: u32) -> *const std::ffi::c_void;
+        }
+        // SAFETY: image 0 is the program, there for as long as the process.
+        unsafe { _dyld_get_image_header(0) as usize }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        0
+    }
 }
 
 fn append_fatal_unwind_marker(path: &Path, thread_name: &str) {

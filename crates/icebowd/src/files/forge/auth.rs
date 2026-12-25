@@ -824,7 +824,6 @@ fn cli_command(name: &str) -> tokio::process::Command {
     cmd.env("GH_PROMPT_DISABLED", "1").env("GLAB_CHECK_UPDATE", "false").env("NO_COLOR", "1");
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }

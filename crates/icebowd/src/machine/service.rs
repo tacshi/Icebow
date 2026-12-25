@@ -100,6 +100,7 @@ fn wait_for_lock_release(home: &Path, timeout: Duration) -> bool {
     !icebow_link::LocalLock::is_held(home)
 }
 
+#[cfg(target_os = "macos")]
 fn wait_for_alive(home: &Path, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {

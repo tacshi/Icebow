@@ -34,6 +34,15 @@ pub fn enable_hardware_input() {
     keybindings::enable_hardware_input();
 }
 
+/// What `src/main.rs` does before the app runs, for a packaged app: `nsh package` runs the app by a
+/// program of its own, which has only this library.
+#[cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn prepare_packaged_app() {
+    diagnostics::keep_backtraces();
+    enable_fatal_engine_unwind_guard();
+    enable_hardware_input();
+}
+
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowPlacement},
     element::desktop::{WindowRef, current_window, on_reopen, window as app_window},
@@ -45,6 +54,8 @@ use nsh_core::{
 fn native(registry: &mut Registry) {
     #[cfg(windows)]
     desk::start_host_at_sign_in();
+    #[cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    prepare_packaged_app();
     registry.register::<App>();
     registry.assets(assets!());
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]

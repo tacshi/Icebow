@@ -247,11 +247,22 @@ if [[ "$MODE" == debug ]]; then
     fast_copy "$ICON_CACHE" "$APP/Contents/Resources/AppIcon.icns"
   fi
 else
+  keep_symbols
   nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/glacier.png"
   [[ -d "$APP" ]] || die "nsh package made no $APP"
   echo "Building its host, icebowd"
   quiet cargo build --release -p icebowd --manifest-path "$ROOT/Cargo.toml"
   cp "$TARGET_DIR/release/icebowd" "$HOST"
+  cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.txt" "$APP/Contents/Resources/"
+  SYMBOLS="$OUT/symbols"
+  rm -rf "$SYMBOLS"
+  mkdir -p "$SYMBOLS"
+  for program in "$APP/Contents/MacOS/$APP_NAME" "$HOST"; do
+    quiet dsymutil "$program" -o "$SYMBOLS/$(basename "$program").dSYM"
+    quiet strip -S "$program"
+  done
+  SYMBOLS_ARCHIVE="$OUT/$APP_NAME-$VERSION-macos-$ARCH-symbols.tar.gz"
+  quiet tar -czf "$SYMBOLS_ARCHIVE" -C "$SYMBOLS" .
 fi
 [[ -x "$APP/Contents/MacOS/$APP_NAME" ]] || die "build made no $APP/Contents/MacOS/$APP_NAME"
 

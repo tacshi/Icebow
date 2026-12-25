@@ -4,8 +4,9 @@
 //! - Local Unix domain sockets (`unix:///path/to/server.sock` or `/path/to/server.sock`)
 //! - Direct HTTPS (`https://host[:port]`) and direct HTTP/TCP (`http://host[:port]`, `ip:port`)
 
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::{
-    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -321,6 +322,7 @@ fn make_short_tunnel_socket_path() -> Result<PathBuf> {
 /// Summarizes SSH stderr output while preserving multi-line login/auth messages that contain an
 /// `https://` or `http://` URL (e.g. Tailscale SSH check / SSO verification prompts) so the UI can
 /// show tappable links and an `Open` button.
+#[cfg(any(unix, test))]
 pub(super) fn summarize_ssh_stderr(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
