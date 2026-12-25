@@ -494,13 +494,7 @@ pub(crate) fn browse_files(
             } else {
                 "This computer does not let Icebow look in this folder."
             };
-            return Ok(FileListing {
-                at,
-                up,
-                entries: Vec::new(),
-                unreadable: Some(unreadable.to_owned()),
-                from: String::new(),
-            });
+            return Ok(FileListing { at, up, unreadable: Some(unreadable.to_owned()), ..FileListing::default() });
         }
         Err(why) => bail!("Icebow could not look in {}: {why}", folder.display()),
     };
@@ -554,7 +548,7 @@ pub(crate) fn browse_files(
         }
     }
     entries.truncate(MOST_LISTED);
-    Ok(FileListing { at, up, entries, unreadable: None, from: String::new() })
+    Ok(FileListing { at, up, entries, ..FileListing::default() })
 }
 
 /// What git says changed within the folder at `path`, by the name of each entry under it. Kept
@@ -607,7 +601,7 @@ pub(crate) fn file_places(session_folders: &[PathBuf], projects: &[String]) -> F
             add(format!("{letter}:"), Path::new(&format!("{letter}:\\")), "drive");
         }
     }
-    FileListing { at: None, up: None, entries, unreadable: None, from: String::new() }
+    FileListing { entries, ..FileListing::default() }
 }
 
 #[cfg(test)]

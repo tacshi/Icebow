@@ -1,4 +1,5 @@
 use super::pending::{record_pending_send, rollback_pending_send};
+use super::tree::{Browse, Browser};
 use super::*;
 use crate::i18n::{plugin_command_description, plugin_name, tr, tr_args_string, tr_string};
 
@@ -826,8 +827,9 @@ impl Host {
         // The open session rides along at any depth, not only at the quick places, so the host
         // can serve pictured entries' previews from that session's door.
         let session = self.open.get_untracked();
+        let asked = Browse { by: Browser::Picker, at: path.clone(), session: session.clone() };
         if self.ask(Call::BrowseFiles { path, session, show_hidden, sort }) {
-            self.browse_queue.with(|q| q.push_back(super::tree::BrowseTarget::Picker));
+            self.browse_queue.with(|q| q.push_back(asked));
         } else {
             self.say(tr("common.host_did_not_hear"));
         }

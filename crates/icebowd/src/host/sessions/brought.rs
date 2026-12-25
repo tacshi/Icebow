@@ -388,6 +388,17 @@ impl Sessions {
         show_hidden: bool,
         sort: BrowseSort,
     ) -> Result<FileListing> {
+        let listing = self.look_through(path, session, show_hidden, sort).await?;
+        Ok(FileListing { session: session.cloned(), ..listing })
+    }
+
+    async fn look_through(
+        &self,
+        path: Option<String>,
+        session: Option<&SessionId>,
+        show_hidden: bool,
+        sort: BrowseSort,
+    ) -> Result<FileListing> {
         let projects: Vec<String> = self.store().projects()?.into_iter().map(|project| project.path).collect();
         let session_folders = match session {
             Some(session) => self.store().folders(session).unwrap_or_default(),

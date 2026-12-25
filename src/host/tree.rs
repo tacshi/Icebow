@@ -1,16 +1,43 @@
 //! The folders a session works in, as the Right Stage's Files tree shows them: listed one folder at
 //! a time as each is opened, through the same `files.browse` call the composer's file picker uses.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use icebow_proto::{BrowseSort, Call, FileEntry, FileListing, SessionId};
 
 use super::Host;
 
+/// What a listing was asked for: the composer's file picker, or the tree of a session's folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum BrowseTarget {
+pub(super) enum Browser {
     Picker,
-    Tree { session: SessionId, at: Option<String>, show_hidden: bool },
+    Tree { session: SessionId, show_hidden: bool },
+}
+
+/// A listing asked of the host and not heard yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Browse {
+    pub by: Browser,
+    pub at: Option<String>,
+    /// The session the call named.
+    pub session: Option<SessionId>,
+}
+
+impl Browse {
+    /// Whether `listing` answers this. An older host names no session, so the place alone tells.
+    fn answered_by(&self, listing: &FileListing) -> bool {
+        self.at == listing.at && (listing.session.is_none() || listing.session == self.session)
+    }
+
+    /// Takes the one `listing` answers out of those asked. They are answered in the order the host
+    /// finishes them, not in the order they were asked.
+    fn take(asked: &mut VecDeque<Self>, listing: &FileListing) -> Option<Self> {
+        let found = asked
+            .iter()
+            .position(|browse| browse.answered_by(listing))
+            .or_else(|| asked.iter().position(|browse| browse.by == Browser::Picker))?;
+        asked.remove(found)
+    }
 }
 
 /// What a host has listed of one session's folders.
@@ -38,7 +65,8 @@ impl FileTree {
 
     /// Takes in a listing the tree asked for, and says whether it was one.
     fn hear(&mut self, listing: &FileListing) -> bool {
-        if !self.asked.remove(&listing.at) {
+        let anothers = listing.at.is_none() && listing.session.is_some() && listing.session != self.session;
+        if anothers || !self.asked.remove(&listing.at) {
             return false;
         }
         match &listing.at {
@@ -102,14 +130,12 @@ impl Host {
         self.tree.update(|tree| {
             tree.asked.insert(path.clone());
         });
-        let call_session = path.is_none().then(|| session.clone());
-        if self.ask(Call::BrowseFiles {
-            path: path.clone(),
-            session: call_session,
-            show_hidden,
-            sort: BrowseSort::Name,
-        }) {
-            self.browse_queue.with(|q| q.push_back(BrowseTarget::Tree { session, at: path, show_hidden }));
+        let named = path.is_none().then(|| session.clone());
+        let call =
+            Call::BrowseFiles { path: path.clone(), session: named.clone(), show_hidden, sort: BrowseSort::Name };
+        if self.ask(call) {
+            let by = Browser::Tree { session, show_hidden };
+            self.browse_queue.with(|q| q.push_back(Browse { by, at: path, session: named }));
         } else {
             self.tree.update(|tree| {
                 tree.asked.remove(&path);
@@ -120,18 +146,11 @@ impl Host {
     /// Hands a listing to the consumer that asked for it (either the Files tree or the composer's
     /// remote file picker), ignoring stale responses from an earlier session or visibility toggle.
     pub(super) fn hear_browsed(&self, listing: FileListing) {
-        let matched = self.browse_queue.with(|q| {
-            let pos = q.iter().position(|target| match target {
-                BrowseTarget::Picker => true,
-                BrowseTarget::Tree { at, .. } => *at == listing.at,
-            });
-            pos.and_then(|idx| q.remove(idx))
-        });
-        match matched {
-            Some(BrowseTarget::Picker) => {
+        match self.browse_queue.with(|q| Browse::take(q, &listing)).map(|browse| browse.by) {
+            Some(Browser::Picker) => {
                 self.file_listing.set(Some(listing));
             }
-            Some(BrowseTarget::Tree { session, show_hidden, .. }) => {
+            Some(Browser::Tree { session, show_hidden }) => {
                 let current_matches = self
                     .tree
                     .with_untracked(|tree| tree.session.as_ref() == Some(&session) && tree.show_hidden == show_hidden);
@@ -158,6 +177,28 @@ mod tests {
 
     fn entry(name: &str, group: &str, is_dir: bool) -> FileEntry {
         FileEntry { name: name.into(), path: format!("/w/{name}"), is_dir, group: group.into(), ..FileEntry::default() }
+    }
+
+    #[test]
+    fn a_listing_goes_to_what_asked_for_it_whichever_the_host_answers_first() {
+        let session = |id: &str| SessionId(id.into());
+        let tree = |id: &str| Browse {
+            by: Browser::Tree { session: session(id), show_hidden: false },
+            at: None,
+            session: Some(session(id)),
+        };
+        let picker = |at: &str| Browse { by: Browser::Picker, at: Some(at.into()), session: Some(session("b")) };
+        let roots = |id: Option<&str>| FileListing { session: id.map(session), ..FileListing::default() };
+
+        let mut asked = VecDeque::from([picker("/w"), tree("a"), tree("b")]);
+        assert_eq!(Browse::take(&mut asked, &roots(Some("b"))), Some(tree("b")));
+        assert_eq!(Browse::take(&mut asked, &roots(Some("a"))), Some(tree("a")));
+        let moved = FileListing { at: Some("/real/w".into()), ..FileListing::default() };
+        assert_eq!(Browse::take(&mut asked, &moved), Some(picker("/w")), "a host may answer with the real path");
+
+        let mut older = VecDeque::from([tree("a"), tree("b")]);
+        assert_eq!(Browse::take(&mut older, &roots(None)), Some(tree("a")));
+        assert_eq!(Browse::take(&mut older, &roots(Some("c"))), None);
     }
 
     #[test]

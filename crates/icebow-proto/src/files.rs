@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use crate::SessionId;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct FolderEntry {
     pub name: String,
@@ -82,6 +84,10 @@ pub struct FileListing {
     /// serves previews for this listing; empty when it serves none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,
+    /// The session the listing was asked for, so that a device that asked for two at once knows
+    /// which this is: a host answers them in the order it finishes. None from an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

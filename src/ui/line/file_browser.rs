@@ -1033,8 +1033,6 @@ mod tests {
     fn RemoteFilePickerBench() -> impl IntoElement {
         let open = signal(true);
         let listing: Signal<Option<FileListing>> = signal(Some(FileListing {
-            at: None,
-            up: None,
             entries: vec![
                 FileEntry {
                     name: "Icebow".into(),
@@ -1053,8 +1051,7 @@ mod tests {
                     ..FileEntry::default()
                 },
             ],
-            unreadable: None,
-            from: String::new(),
+            ..FileListing::default()
         }));
         let attached: Signal<Vec<PickedRemoteFile>> = signal(Vec::new());
         let looked: Signal<SharedString> = signal(SharedString::default());
@@ -1091,8 +1088,8 @@ mod tests {
                     at: Some("/Users/me/Desktop".into()),
                     up: None,
                     entries,
-                    unreadable: None,
                     from: "http://127.0.0.1:43210/get/benchkey/".into(),
+                    ..FileListing::default()
                 }));
             }
         };

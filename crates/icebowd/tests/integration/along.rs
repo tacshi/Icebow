@@ -260,7 +260,7 @@ fn browsing_with_a_session_serves_pictures_for_preview_before_attach() {
 
     assert!(client.does(Call::BrowseFiles {
         path: Some(desk.to_string_lossy().into_owned()),
-        session: Some(session),
+        session: Some(session.clone()),
         show_hidden: false,
         sort: icebow_proto::BrowseSort::Name,
     }));
@@ -276,6 +276,7 @@ fn browsing_with_a_session_serves_pictures_for_preview_before_attach() {
     let chart_entry = listing.entries.iter().find(|e| e.name == "chart.png").unwrap();
     assert!(chart_entry.preview.starts_with("linked/"), "{}", chart_entry.preview);
     assert!(!listing.from.is_empty());
+    assert_eq!(listing.session, Some(session), "a listing names the session it was asked for");
     let notes = listing.entries.iter().find(|e| e.name == "notes.txt").unwrap();
     assert!(notes.preview.is_empty());
 

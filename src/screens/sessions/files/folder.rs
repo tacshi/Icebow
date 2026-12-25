@@ -126,14 +126,18 @@ impl FolderTab {
         let changed = computed(move || {
             let (host, session) = stage.opened_folder()?;
             let summary = host.session(&session)?;
-            Some((summary.changes, summary.state))
+            Some((host, session, (summary.changes, summary.state)))
         });
         let last = stored(None);
         effect(move || {
             let now = changed.get();
-            if last.replace(Some(now.clone())).is_some_and(|before| before != now)
-                && let Some((host, _)) = untracked(|| stage.opened_folder())
-            {
+            // Another session's folders are asked for as it is shown, so only a change within the
+            // same session asks again.
+            let moved =
+                last.replace(now.clone()).zip(now).is_some_and(|((was_at, was, before), (at, session, now))| {
+                    was_at == at && was == session && before != now
+                });
+            if moved && let Some((host, _)) = untracked(|| stage.opened_folder()) {
                 host.refresh_file_tree();
             }
         });

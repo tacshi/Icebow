@@ -349,7 +349,7 @@ pub(crate) struct Host {
     listing: Signal<Option<FolderListing>>,
     file_listing: Signal<Option<FileListing>>,
     tree: Signal<FileTree>,
-    browse_queue: Stored<VecDeque<tree::BrowseTarget>>,
+    browse_queue: Stored<VecDeque<tree::Browse>>,
     rex_peers: Signal<Vec<icebow_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
     rex_list: Signal<Option<icebow_proto::RexListSnapshot>>,
