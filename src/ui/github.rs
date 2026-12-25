@@ -566,15 +566,19 @@ fn gh_detail_tabs_with_remote(
         .child(scroll().horizontal().child(strip))
 }
 
+/// Reactive text closure used to update relative timestamps without rebuilding surrounding cards.
+pub type LiveText = Box<dyn Fn() -> SharedString>;
+
+/// One comment entry inside a [`gh_review_thread_card`]: `(author, optional live age, rendered body)`.
+pub type ReviewThreadEntry = (String, Option<LiveText>, View);
+
 /// One conversation comment card inside a pull request or issue detail view, holding a rendered
 /// Markdown body.
-pub fn gh_comment_card(author: String, age: String, body: View) -> View {
+pub fn gh_comment_card(author: String, age: Option<LiveText>, body: View) -> View {
     let who =
         SharedString::from(if author.is_empty() { tr_string("app.ui_github.comment") } else { format!("@{author}") });
-    let when_label = (!age.is_empty()).then(|| {
-        let age = SharedString::from(age);
-        label(move || age.clone(), Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG).flex_shrink_0()
-    });
+    let when_label =
+        age.map(|age| label(age, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG).flex_shrink_0());
     view()
         .w_full()
         .overflow_hidden()
@@ -609,12 +613,7 @@ pub fn gh_comment_card(author: String, age: String, body: View) -> View {
 
 /// One inline review thread card inside a pull request detail view, showing its file location,
 /// optional resolved pill, and every comment in the thread rendered as Markdown.
-pub fn gh_review_thread_card(
-    path: String,
-    line: Option<u32>,
-    resolved: bool,
-    entries: Vec<(String, String, View)>,
-) -> View {
+pub fn gh_review_thread_card(path: String, line: Option<u32>, resolved: bool, entries: Vec<ReviewThreadEntry>) -> View {
     let where_text = match line {
         Some(l) if !path.is_empty() => format!("{path}:{l}"),
         _ if !path.is_empty() => path,
@@ -632,12 +631,8 @@ pub fn gh_review_thread_card(
             } else {
                 format!("@{author}")
             });
-            let when_label = (!age.is_empty()).then(|| {
-                let age = SharedString::from(age);
-                label(move || age.clone(), Type::Micro)
-                    .tabular_nums()
-                    .text_color(crate::ui::paint::MUTED_FG)
-                    .flex_shrink_0()
+            let when_label = age.map(|age| {
+                label(age, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG).flex_shrink_0()
             });
             let row = view()
                 .px_3()

@@ -267,6 +267,7 @@ pub(crate) fn coverage_animation(layer: &CALayer) -> Option<CoverageAnimation> {
 pub(crate) struct TextColors {
     link: Retained<CADisplayLink>,
     texts: Vec<Retained<TextView>>,
+    suspended: bool,
 }
 
 impl TextColors {
@@ -283,6 +284,19 @@ impl TextColors {
         Self {
             link,
             texts: Vec::new(),
+            suspended: false,
+        }
+    }
+
+    pub(crate) fn set_suspended(&mut self, suspended: bool) {
+        if self.suspended == suspended {
+            return;
+        }
+        self.suspended = suspended;
+        if suspended {
+            self.link.setPaused(true);
+        } else if !self.texts.is_empty() {
+            self.link.setPaused(false);
         }
     }
 
@@ -305,7 +319,9 @@ impl TextColors {
         };
         if view.recolor(recolor) && !self.texts.iter().any(|t| std::ptr::eq(&**t, view)) {
             self.texts.push(view.retain());
-            self.link.setPaused(false);
+            if !self.suspended {
+                self.link.setPaused(false);
+            }
         }
     }
 

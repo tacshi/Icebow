@@ -165,8 +165,10 @@ async fn asked_to_stop() -> Result<()> {
 const LINK_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const LINK_RETRY_MAX: Duration = Duration::from_secs(30);
 const LINK_HEALTH_INTERVAL: Duration = Duration::from_secs(30);
-/// Health ticks between self-probes through the home relay (4 x 30s = every 2 minutes).
+/// Health ticks between self-probes through the home relay while connections are active (4 x 30s = 2 min).
 const RELAY_PROBE_TICKS: u32 = 4;
+/// Health ticks between self-probes when no remote clients are connected (20 x 30s = 10 min).
+const RELAY_PROBE_IDLE_TICKS: u32 = 20;
 /// Consecutive failed self-probes before the link re-listens.
 const RELAY_PROBE_FAILURES: u32 = 2;
 /// Brief grace window after pushing an upcoming `Frame::Reach` on a reachability mode switch so
@@ -218,7 +220,12 @@ impl RelayProbe {
         }
         self.ticks = self.ticks.saturating_add(1);
         let relayed = matches!(linked.relays(), icebow_link::Relays::Public | icebow_link::Relays::Own(_));
-        if self.running.is_none() && self.ticks >= RELAY_PROBE_TICKS && relayed && linked.has_connected_relay() {
+        let due_ticks = if linked.active_connections() > 0 || self.failures > 0 {
+            RELAY_PROBE_TICKS
+        } else {
+            RELAY_PROBE_IDLE_TICKS
+        };
+        if self.running.is_none() && self.ticks >= due_ticks && relayed && linked.has_connected_relay() {
             self.ticks = 0;
             let linked = linked.clone();
             self.running = Some(tokio::spawn(async move { linked.reachable_through_relay().await }));

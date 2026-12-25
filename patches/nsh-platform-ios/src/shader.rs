@@ -78,6 +78,11 @@ pub(crate) const SHADER_Z: CGFloat = -1024.0 + 0.75;
 /// Above every child: the frames of an effect show instead of them.
 const OVER: CGFloat = 1.0e6;
 
+/// Active shader display-link rate cap (60 Hz avoids pinning 120 Hz ProMotion for ambient shaders).
+const SHADER_ACTIVE_HZ: f32 = 60.0;
+/// Low-frequency visibility re-check rate when all due shaders are currently hidden/off-screen.
+const SHADER_HIDDEN_HZ: f32 = 4.0;
+
 /// The shader views of one surface and the GPU device they render with.
 pub(crate) struct Shaders {
     /// Set once the device opened, the first time a shader is mounted
@@ -96,6 +101,10 @@ pub(crate) struct Shaders {
     link: Retained<CADisplayLink>,
     /// The link is unpaused.
     running: bool,
+    /// The surface is in the background; keep the display link paused.
+    suspended: bool,
+    /// The link is currently stepped down to [`SHADER_HIDDEN_HZ`] because only hidden views want frames.
+    hidden_poll: bool,
     /// Where backdrops shared by several readers are drawn
     /// ([`Shaders::share_backdrops`]), kept for the next.
     shared_canvas: Option<Canvas>,
@@ -136,7 +145,7 @@ impl Shaders {
         // outlives the link (it is invalidated in `Drop`).
         let link =
             unsafe { CADisplayLink::displayLinkWithTarget_selector(target, sel!(shaderFrame:)) };
-        crate::animation::full_rate(&link);
+        crate::animation::set_rate(&link, Some(SHADER_ACTIVE_HZ));
         link.setPaused(true);
         // SAFETY: the main run loop and standard modes. Common modes keep
         // shaders running while a scroll view is tracking.
@@ -150,7 +159,21 @@ impl Shaders {
             held: Vec::new(),
             link,
             running: false,
+            suspended: false,
+            hidden_poll: false,
             shared_canvas: None,
+        }
+    }
+
+    pub(crate) fn set_suspended(&mut self, suspended: bool) {
+        if self.suspended == suspended {
+            return;
+        }
+        self.suspended = suspended;
+        if suspended {
+            self.set_running(false);
+        } else {
+            self.wake();
         }
     }
 
@@ -769,12 +792,17 @@ impl Shaders {
     /// A tick of the display link: renders what is due, shows the frames
     /// that came back, and pauses the link once nothing is left to do.
     pub(crate) fn frame(&mut self, control: &nsh_engine::EngineControl) {
+        if self.suspended {
+            self.set_running(false);
+            return;
+        }
         let Some(Some(renderer)) = self.renderer.get() else {
             self.set_running(false);
             return;
         };
         let now = Instant::now();
-        let mut wants = false;
+        let mut visible_wants = false;
+        let mut hidden_wants = false;
         let mut masks = Vec::new();
         Self::share_backdrops(&mut self.views, &mut self.shared_canvas, renderer);
         for (&id, state) in &mut self.views {
@@ -785,7 +813,7 @@ impl Shaders {
             // an ancestor): defer rendering and taking pictures until visible.
             // Collapsed views already retired their frames synchronously in layout.
             if !crate::sight::shown(&state.host) {
-                wants |= state.view.wants_frame();
+                hidden_wants |= state.view.wants_frame();
                 continue;
             }
             state.take_pictures(renderer, now);
@@ -816,7 +844,7 @@ impl Shaders {
             {
                 masks.push(children.clone());
             }
-            wants |= state.due();
+            visible_wants |= state.due();
         }
         for children in masks {
             self.sync_mask(&children);
@@ -824,14 +852,33 @@ impl Shaders {
         let layers: Vec<Retained<CALayer>> =
             self.overlays.iter().map(|o| o.layer.clone()).collect();
         self.overlays.retain_mut(|o| o.tick(renderer, now, &layers));
-        wants |= !self.overlays.is_empty();
+        visible_wants |= !self.overlays.is_empty();
+        let wants = visible_wants || hidden_wants;
+        if wants {
+            let next_hidden_poll = !visible_wants && hidden_wants;
+            if next_hidden_poll != self.hidden_poll {
+                self.hidden_poll = next_hidden_poll;
+                crate::animation::set_rate(
+                    &self.link,
+                    Some(if next_hidden_poll { SHADER_HIDDEN_HZ } else { SHADER_ACTIVE_HZ }),
+                );
+            }
+        }
         self.set_running(wants);
     }
 
     /// Runs the link if some shader view has a frame to render.
     fn wake(&mut self) {
+        if self.suspended {
+            self.set_running(false);
+            return;
+        }
         let wants = matches!(self.renderer.get(), Some(Some(_)))
             && (self.views.values().any(ShaderState::due) || !self.overlays.is_empty());
+        if wants && self.hidden_poll {
+            self.hidden_poll = false;
+            crate::animation::set_rate(&self.link, Some(SHADER_ACTIVE_HZ));
+        }
         self.set_running(wants);
     }
 

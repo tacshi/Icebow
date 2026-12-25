@@ -29,8 +29,12 @@ pub(super) fn test_shared() -> Arc<Shared> {
         again: AtomicBool::new(false),
         compress: AtomicBool::new(false),
         light_errand: AtomicBool::new(false),
+        background: AtomicBool::new(false),
         wake_lock: Mutex::new(0),
         wake_cv: Condvar::new(),
+        wd_lock: Mutex::new(0),
+        wd_cv: Condvar::new(),
+        watchdog_probing: AtomicU64::new(0),
         dial_cancel: Mutex::new(None),
     })
 }

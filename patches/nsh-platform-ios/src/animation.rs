@@ -23,6 +23,7 @@ pub(crate) struct Animator {
     finished: Vec<Finished>,
     link: Retained<CADisplayLink>,
     running: bool,
+    suspended: bool,
     /// The rate the link was last asked for (`None`: the screen's highest).
     rate: Option<f32>,
 }
@@ -42,8 +43,17 @@ impl Animator {
             finished: Vec::new(),
             link,
             running: false,
+            suspended: false,
             rate: None,
         }
+    }
+
+    pub(crate) fn set_suspended(&mut self, suspended: bool) {
+        if self.suspended == suspended {
+            return;
+        }
+        self.suspended = suspended;
+        self.update_link();
     }
 
     pub(crate) fn apply(&mut self, op: AnimationOp) {
@@ -100,7 +110,7 @@ impl Animator {
     }
 
     fn update_link(&mut self) {
-        let animating = self.graph.is_animating();
+        let animating = !self.suspended && self.graph.is_animating();
         if animating {
             let rate = self.graph.frame_rate();
             if rate != self.rate {
@@ -136,7 +146,7 @@ pub(crate) fn full_rate(link: &CADisplayLink) {
 }
 
 /// Has `link` fire at `rate` Hz ([`rate_range`]).
-fn set_rate(link: &CADisplayLink, rate: Option<f32>) {
+pub(crate) fn set_rate(link: &CADisplayLink, rate: Option<f32>) {
     link.setPreferredFrameRateRange(rate_range(rate));
 }
 

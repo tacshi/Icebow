@@ -70,6 +70,7 @@ where
 
 /// Nudges all cached client `iroh` endpoints after an OS network route transition (e.g., Wi-Fi <-> 5G).
 pub async fn network_changed() {
+    proxy::invalidate_os_proxy_cache();
     carrier::nudge_client_endpoints().await;
 }
 

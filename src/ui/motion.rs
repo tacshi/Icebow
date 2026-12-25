@@ -232,7 +232,11 @@ pub fn sending_rail_breath() -> MotionSpec {
     if reduced() {
         return instant_idle(0.45);
     }
-    let timing = KeyframeTiming::new(1750.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1750.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.24, 0.72])
 }
 
@@ -241,10 +245,20 @@ pub fn sending_dot(delay_ms: f32) -> MotionSpec {
     if reduced() {
         return instant_idle(0.65);
     }
-    let timing = KeyframeTiming::new(1200.0).easing(STEP_SMOOTH).delay(delay_ms).infinite();
+    let timing = KeyframeTiming::new(1200.0).easing(STEP_SMOOTH).delay(delay_ms).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateY, [0.0, -1.5, 0.0, 0.0])
         .values(MotionChannel::Opacity, [0.25, 1.0, 0.25, 0.25])
+}
+
+/// Smooth 30 Hz ambient rotation for small progress/activity rings so idle ProMotion displays
+/// step down from 120 Hz while agents work.
+pub fn spin_ambient() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
+    let timing = KeyframeTiming::new(900.0).easing(Easing::Linear).infinite().frame_rate(AMBIENT_HZ);
+    MotionSpec::new(timing).values(MotionChannel::Rotate, [0.0, 360.0])
 }
 
 /// Header action button (`Open >`) gliding gently into place once the host confirms a role card.
@@ -269,7 +283,7 @@ pub fn radar_ring() -> MotionSpec {
     if reduced() {
         return instant_idle(0.0);
     }
-    let timing = KeyframeTiming::new(2100.0).easing(OUT).infinite();
+    let timing = KeyframeTiming::new(2100.0).easing(OUT).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::Scale, [0.46, 0.92, 1.04, 1.04])
         .values(MotionChannel::Opacity, [0.65, 0.14, 0.0, 0.0])
@@ -280,7 +294,7 @@ pub fn globe_ping() -> MotionSpec {
     if reduced() {
         return instant_idle(0.0);
     }
-    let timing = KeyframeTiming::new(1900.0).easing(OUT).infinite();
+    let timing = KeyframeTiming::new(1900.0).easing(OUT).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::Scale, [0.76, 1.02, 1.08, 1.08])
         .values(MotionChannel::Opacity, [0.46, 0.12, 0.0, 0.0])
@@ -291,11 +305,15 @@ pub fn broadcast_arc(outer: bool) -> MotionSpec {
     if reduced() {
         return instant_idle(if outer { 0.7 } else { 0.9 });
     }
-    let timing = KeyframeTiming::new(1900.0).easing(STEP_SMOOTH).infinite();
+    let timing = KeyframeTiming::new(1900.0).easing(STEP_SMOOTH).infinite().frame_rate(AMBIENT_HZ);
     let opacities = if outer { [0.16, 0.20, 0.95, 0.16] } else { [0.25, 1.0, 0.85, 0.25] };
     MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
 }
 
+/// Target frame rate for ambient infinite status/glyph animations so ProMotion displays step down
+/// from 120 Hz to 30 Hz instead of waking the CPU/GPU every 8.3 ms.
+const AMBIENT_HZ: f32 = 30.0;
+const BLINK_HZ: f32 = 10.0;
 const STEP_ORBIT_STEPS: usize = 24;
 const STEP_ORBIT_MS: f32 = 1920.0;
 const STEP_SMOOTH: Easing = Easing::Bezier(0.37, 0.0, 0.63, 1.0);
@@ -314,7 +332,11 @@ pub fn step_think_glow() -> MotionSpec {
     if reduced() {
         return instant_idle(0.28);
     }
-    let timing = KeyframeTiming::new(1800.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1800.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.14, 0.44]).values(MotionChannel::Scale, [0.76, 1.12])
 }
 
@@ -323,7 +345,11 @@ pub fn step_think_bulb() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1800.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1800.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0]).values(MotionChannel::Scale, [0.97, 1.03])
 }
 
@@ -332,7 +358,7 @@ pub fn step_command_cursor() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1100.0).easing(Easing::EaseInOut).infinite();
+    let timing = KeyframeTiming::new(1100.0).easing(Easing::EaseInOut).infinite().frame_rate(BLINK_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [1.0, 1.0, 0.12, 0.12, 1.0])
 }
 
@@ -341,7 +367,7 @@ pub fn step_search_scan() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(STEP_ORBIT_MS).easing(Easing::Linear).infinite();
+    let timing = KeyframeTiming::new(STEP_ORBIT_MS).easing(Easing::Linear).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, orbit_samples(|a| 1.15 * a.cos()))
         .values(MotionChannel::TranslateY, orbit_samples(|a| 0.85 * a.sin()))
@@ -353,7 +379,11 @@ pub fn step_read_pupil() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1650.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1650.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::TranslateX, [-1.2, 1.2])
 }
 
@@ -362,7 +392,11 @@ pub fn step_edit_write() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1200.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1200.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, [-0.85, 0.85])
         .values(MotionChannel::TranslateY, [0.45, -0.45])
@@ -374,7 +408,7 @@ pub fn step_halo_pulse() -> MotionSpec {
     if reduced() {
         return instant_idle(0.0);
     }
-    let timing = KeyframeTiming::new(1800.0).easing(OUT).infinite();
+    let timing = KeyframeTiming::new(1800.0).easing(OUT).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.68, 1.14]).values(MotionChannel::Opacity, [0.28, 0.0])
 }
 
@@ -383,7 +417,11 @@ pub fn step_tool_pulse() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1400.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::TranslateY, [0.65, -0.65]).values(MotionChannel::Opacity, [0.76, 1.0])
 }
 
@@ -392,8 +430,11 @@ pub fn step_gentle_breath(duration_ms: f32) -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing =
-        KeyframeTiming::new(duration_ms).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(duration_ms)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.66, 1.0]).values(MotionChannel::Scale, [0.95, 1.04])
 }
 
@@ -402,7 +443,11 @@ pub fn step_shield_shell() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1450.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1450.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0]).values(MotionChannel::Scale, [0.98, 1.02])
 }
 
@@ -411,7 +456,7 @@ pub fn step_shield_scan() -> MotionSpec {
     if reduced() {
         return instant_idle(0.0);
     }
-    let timing = KeyframeTiming::new(1450.0).easing(STEP_SMOOTH).infinite();
+    let timing = KeyframeTiming::new(1450.0).easing(STEP_SMOOTH).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateY, [-3.6, -1.2, 1.2, 3.6])
         .values(MotionChannel::Opacity, [0.0, 0.95, 0.95, 0.0])
@@ -422,7 +467,7 @@ pub fn step_working_dot(delay_ms: f32) -> MotionSpec {
     if reduced() {
         return instant_idle(0.75);
     }
-    let timing = KeyframeTiming::new(1250.0).easing(STEP_SMOOTH).delay(delay_ms).infinite();
+    let timing = KeyframeTiming::new(1250.0).easing(STEP_SMOOTH).delay(delay_ms).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateY, [0.0, -1.6, 0.0, 0.0])
         .values(MotionChannel::Scale, [0.82, 1.12, 0.82, 0.82])
@@ -434,7 +479,11 @@ pub fn step_compact_arrow(dx: f32, dy: f32) -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1500.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, [dx, -dx * 0.65])
         .values(MotionChannel::TranslateY, [dy, -dy * 0.65])
@@ -446,7 +495,11 @@ pub fn step_remote_dot() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1400.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.74, 1.14]).values(MotionChannel::Opacity, [0.38, 1.0])
 }
 
@@ -455,7 +508,7 @@ pub fn step_remote_halo() -> MotionSpec {
     if reduced() {
         return instant_idle(0.0);
     }
-    let timing = KeyframeTiming::new(1400.0).easing(OUT).infinite();
+    let timing = KeyframeTiming::new(1400.0).easing(OUT).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.6, 1.8]).values(MotionChannel::Opacity, [0.45, 0.0])
 }
 
@@ -464,7 +517,7 @@ pub fn step_lock_shackle() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite();
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateY, [0.0, -1.5, -1.5, 0.0])
         .values(MotionChannel::Opacity, [0.85, 1.0, 1.0, 0.85])
@@ -475,7 +528,11 @@ pub fn step_lock_body() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1500.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0])
 }
 
@@ -484,7 +541,11 @@ pub fn step_github_node() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1500.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.42, 1.0])
 }
 
@@ -493,7 +554,7 @@ pub fn step_github_ring() -> MotionSpec {
     if reduced() {
         return instant_idle(0.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(OUT).infinite();
+    let timing = KeyframeTiming::new(1500.0).easing(OUT).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.7, 1.75]).values(MotionChannel::Opacity, [0.45, 0.0])
 }
 
@@ -502,7 +563,11 @@ pub fn step_canvas_inner() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1600.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1600.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.35, 1.0]).values(MotionChannel::Scale, [0.88, 1.04])
 }
 
@@ -511,7 +576,11 @@ pub fn step_subagent_node(inverted: bool) -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1500.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     let opacities = if inverted { [1.0, 0.28] } else { [0.28, 1.0] };
     MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
 }
@@ -521,7 +590,11 @@ pub fn step_subagent_halo(inverted: bool) -> MotionSpec {
     if reduced() {
         return instant_idle(0.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1500.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     let (scales, opacities) = if inverted { ([1.16, 0.72], [0.34, 0.08]) } else { ([0.72, 1.16], [0.08, 0.34]) };
     MotionSpec::new(timing).values(MotionChannel::Scale, scales).values(MotionChannel::Opacity, opacities)
 }
@@ -531,7 +604,7 @@ pub fn step_plan_row(second: bool) -> MotionSpec {
     if reduced() {
         return instant_idle(0.8);
     }
-    let timing = KeyframeTiming::new(1600.0).easing(STEP_SMOOTH).infinite();
+    let timing = KeyframeTiming::new(1600.0).easing(STEP_SMOOTH).infinite().frame_rate(AMBIENT_HZ);
     let (opacities, shifts) = if second {
         ([0.30, 0.30, 1.0, 0.30], [-0.45, -0.45, 0.45, -0.45])
     } else {
@@ -545,7 +618,11 @@ pub fn step_relay_bubble() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    let timing = KeyframeTiming::new(1500.0)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0])
 }
 
@@ -554,7 +631,7 @@ pub fn step_relay_arrow() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite();
+    let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, [-1.3, 0.0, 0.9, 1.6])
         .values(MotionChannel::TranslateY, [1.3, 0.0, -0.9, -1.6])
@@ -566,7 +643,8 @@ pub fn glows() -> MotionSpec {
     if reduced() {
         return instant_idle(0.75);
     }
-    let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
+    let timing =
+        KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing.direction(PlaybackDirection::Alternate)).values(MotionChannel::Opacity, [0.3, 1.0])
 }
 
@@ -574,7 +652,8 @@ pub fn arrives_below() -> MotionSpec {
     if reduced() {
         return instant_idle(1.0);
     }
-    let timing = KeyframeTiming::new(FLOW).easing(Easing::Bezier(0.45, 0.0, 0.55, 1.0)).infinite();
+    let timing =
+        KeyframeTiming::new(FLOW).easing(Easing::Bezier(0.45, 0.0, 0.55, 1.0)).infinite().frame_rate(AMBIENT_HZ);
     MotionSpec::new(timing)
         .values(MotionChannel::Opacity, [0.0, 1.0, 1.0, 0.0])
         .values(MotionChannel::TranslateY, [-4.0, -1.0, 1.0, 3.0])

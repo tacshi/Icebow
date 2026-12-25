@@ -782,6 +782,7 @@ impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut db = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         {

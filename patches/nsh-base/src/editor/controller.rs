@@ -1473,10 +1473,9 @@ impl Ed {
         self.restart_blink();
     }
 
-    /// Shows the carets and blinks them while the editor has the focus. On
-    /// Linux they stop blinking, shown, after ten seconds with no edit, caret
-    /// move or focus change (GTK's `gtk-cursor-blink-timeout`, as the text
-    /// inputs do): each blink draws a frame, so an editor left focused would
+    /// Shows the carets and blinks them while the editor has the focus. They
+    /// stop blinking, shown, after ten seconds with no edit, caret move, or
+    /// focus change: each blink draws a frame, so an editor left focused would
     /// otherwise wake the app and the GPU twice a second for as long as its
     /// window stays open.
     fn restart_blink(&self) {
@@ -1491,19 +1490,19 @@ impl Ed {
         }
         let blink = self.blink;
         let task = set_interval(Duration::from_millis(530), move || {
-            blink.update(|b| *b = !*b);
+            if untracked(nsh_core::prelude::lifecycle) == nsh_core::platform::Lifecycle::Active {
+                blink.update(|b| *b = !*b);
+            }
         });
         *self.blink_task.borrow_mut() = Some(task);
-        if os() == Os::Linux {
-            let blinking = self.blink_task.clone();
-            let stop = set_timeout(BLINK_TIMEOUT, move || {
-                if let Some(task) = blinking.borrow_mut().take() {
-                    task.cancel();
-                }
-                blink.set(true);
-            });
-            *self.blink_stop.borrow_mut() = Some(stop);
-        }
+        let blinking = self.blink_task.clone();
+        let stop = set_timeout(BLINK_TIMEOUT, move || {
+            if let Some(task) = blinking.borrow_mut().take() {
+                task.cancel();
+            }
+            blink.set(true);
+        });
+        *self.blink_stop.borrow_mut() = Some(stop);
     }
 
     // The ref's other methods.

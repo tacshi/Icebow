@@ -61,7 +61,7 @@ impl Sessions {
         loop {
             tokio::select! {
                 () = &mut agent, if there => there = false,
-                _ = checks.tick(), if stall_after.is_some() => {
+                _ = checks.tick(), if stall_after.is_some() && watch.is_active() => {
                     let (can_nudge, snooze_until, pending_quiet_action) = {
                         let mut live_map = self.live();
                         if let Some(live) = live_map.get_mut(session).filter(|l| l.id == id) {

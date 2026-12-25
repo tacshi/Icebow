@@ -28,7 +28,13 @@ const IDLE_MAX_ROWS: i64 = 1_000;
 /// Events kept at most, even when a listening plugin has not taken them yet.
 const HARD_MAX_ROWS: i64 = 10_000;
 
-pub(super) type BoxDrainFuture = Pin<Box<dyn Future<Output = bool> + Send + 'static>>;
+pub(super) enum OutboxStep {
+    Stop,
+    Idle,
+    Retry,
+}
+
+pub(super) type BoxDrainFuture = Pin<Box<dyn Future<Output = OutboxStep> + Send + 'static>>;
 
 /// One durable post-hook event persisted in `plugin_outbox`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,10 +72,14 @@ impl Outbox {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    async fn wait(&self) {
-        tokio::select! {
-            _ = self.notify.notified() => {}
-            _ = tokio::time::sleep(POLL_INTERVAL) => {}
+    async fn wait(&self, retry: bool) {
+        if retry {
+            tokio::select! {
+                _ = self.notify.notified() => {}
+                _ = tokio::time::sleep(POLL_INTERVAL) => {}
+            }
+        } else {
+            self.notify.notified().await;
         }
     }
 
@@ -120,6 +130,7 @@ impl Outbox {
             )?;
             Ok(())
         });
+        self.nudge();
     }
 
     /// Forgets a removed plugin's place in the events.
@@ -169,6 +180,7 @@ impl Outbox {
             )?;
             Ok(())
         });
+        self.nudge();
     }
 
     /// Counts a failed hand-over of `seq` to `plugin` and returns how many times it has failed.
@@ -192,26 +204,29 @@ impl Outbox {
 
     /// Drains pending durable outbox events for a single plugin in strict `Seq` order.
     /// Poison events are dead-lettered after [`MAX_HOOK_ATTEMPTS`] failed attempts without tripping
-    /// the synchronous tool/interceptor circuit breaker.
+    /// the synchronous tool/interceptor circuit breaker. Returns `true` when events still remain
+    /// pending (batch full, circuit breaker open, or transient delivery failure) and need a retry.
     pub(super) async fn drain<F, Fut>(
         &self,
         plugin_id: &str,
         decommissioned: &AtomicBool,
         scope: &Mutex<EffectScope>,
         mut deliver: F,
-    ) where
+    ) -> bool
+    where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
         if decommissioned.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
         let Ok(events) = self.pending(plugin_id, BATCH_LIMIT) else {
-            return;
+            return true;
         };
+        let full_batch = events.len() >= BATCH_LIMIT;
         for ev in events {
             if decommissioned.load(Ordering::SeqCst) {
-                return;
+                return false;
             }
             let (subscribed, tripped) = {
                 let guard = scope.lock().unwrap_or_else(|p| p.into_inner());
@@ -222,7 +237,7 @@ impl Outbox {
                 continue;
             }
             if tripped {
-                break;
+                return true;
             }
             let started = Instant::now();
             let rpc_payload = json!({
@@ -256,10 +271,11 @@ impl Outbox {
                         self.took(plugin_id, ev.seq);
                         continue;
                     }
-                    break;
+                    return true;
                 }
             }
         }
+        full_batch
     }
 }
 
@@ -272,10 +288,12 @@ where
             if outbox.is_stopped() {
                 return;
             }
-            if !step().await {
-                return;
-            }
-            outbox.wait().await;
+            let retry = match step().await {
+                OutboxStep::Stop => return,
+                OutboxStep::Idle => false,
+                OutboxStep::Retry => true,
+            };
+            outbox.wait(retry).await;
         }
     });
 }

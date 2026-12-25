@@ -136,7 +136,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
             let copied_log = signal(false);
             let log_text = signal(read_log_tail(&untracked(log_path), LOG_TAIL_LINES));
             let refresh = move || {
-                if !paused.get_untracked() {
+                if !paused.get_untracked() && untracked(lifecycle) != nsh_core::platform::Lifecycle::Background {
                     let path = untracked(log_path);
                     log_text.set(read_log_tail(&path, LOG_TAIL_LINES));
                 }

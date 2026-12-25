@@ -354,22 +354,33 @@ impl Host {
     }
 
     fn watch_wake(self: &Arc<Self>) {
-        self.setup.sync_wake();
+        let (_, initial_recheck) = self.setup.sync_wake_with_deadline();
+        let mut recheck_at = initial_recheck.map(|wait| tokio::time::Instant::now() + wait);
         let mut heard = self.shared.listen();
         let host = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
-                let check = match heard.recv().await {
-                    Ok(Change::Shell(_) | Change::Busy { .. } | Change::Settings) => true,
-                    Ok(_) => false,
-                    Err(broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(broadcast::error::RecvError::Closed) => return,
+                let check = tokio::select! {
+                    () = async {
+                        match recheck_at {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    } => true,
+                    res = heard.recv() => match res {
+                        Ok(Change::Shell(_) | Change::Busy { .. } | Change::Settings) => true,
+                        Ok(_) => false,
+                        Err(broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
                 };
                 if !check {
                     continue;
                 }
                 let Some(host) = host.upgrade() else { return };
-                if host.setup.sync_wake() {
+                let (changed, next_recheck) = host.setup.sync_wake_with_deadline();
+                recheck_at = next_recheck.map(|wait| tokio::time::Instant::now() + wait);
+                if changed {
                     host.shared.tell(Change::Settings);
                 }
             }
@@ -377,14 +388,33 @@ impl Host {
     }
 
     fn watch_prompts(self: &Arc<Self>) {
+        let pace_host = Arc::downgrade(self);
         let host = Arc::downgrade(self);
-        screen::watch(move |asking| {
-            let Some(host) = host.upgrade() else { return false };
-            if host.asking.swap(asking.as_u8(), Ordering::AcqRel) != asking.as_u8() {
-                host.shared.tell(Change::Asking(asking));
-            }
-            true
-        });
+        screen::watch(
+            move || {
+                let host = pace_host.upgrade()?;
+                let active_remote = host.pairing.linked_ref().is_some_and(|l| l.active_connections() > 0);
+                let active_activity = {
+                    let act = host.activity.current();
+                    act.computer || !act.browser_sessions.is_empty()
+                };
+                let asking_now = host.asking.load(Ordering::Acquire) != 0;
+                if active_remote || active_activity || asking_now {
+                    Some(Duration::from_secs(2))
+                } else if host.pairing.devices().is_ok_and(|d| !d.is_empty()) {
+                    Some(Duration::from_secs(8))
+                } else {
+                    None
+                }
+            },
+            move |asking| {
+                let Some(host) = host.upgrade() else { return false };
+                if host.asking.swap(asking.as_u8(), Ordering::AcqRel) != asking.as_u8() {
+                    host.shared.tell(Change::Asking(asking));
+                }
+                true
+            },
+        );
     }
 
     /// Returns true if `pid` belongs to an active plugin subprocess or its process group.

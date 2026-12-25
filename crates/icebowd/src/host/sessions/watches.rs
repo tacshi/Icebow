@@ -801,31 +801,48 @@ impl Sessions {
     }
 
     /// Watches project folders for added, changed, or removed logos and keeps them in the store.
+    /// Reacts to shell/project updates immediately and refreshes file mtimes on a coarse interval
+    /// rather than polling SQLite every few seconds while idle.
     pub(in crate::host) fn watch_logos(self: &Arc<Self>) {
-        const EVERY: Duration = Duration::from_secs(3);
-        const AGAIN: Duration = Duration::from_secs(60);
+        const AGAIN: Duration = Duration::from_secs(5 * 60);
         let sessions = Arc::downgrade(self);
+        let mut heard = self.shared.listen();
         tokio::spawn(async move {
             let mut logos = Logos::default();
             let mut looked: Vec<String> = Vec::new();
-            let mut since = Duration::MAX;
+            let mut force_refresh = true;
             loop {
                 let Some(now) = sessions.upgrade() else { return };
                 let paths = now.store().projects().map(|all| all.into_iter().map(|p| p.path).collect::<Vec<_>>());
                 if let Ok(paths) = paths
-                    && (paths != looked || since >= AGAIN)
+                    && (force_refresh || paths != looked)
                 {
                     looked.clone_from(&paths);
-                    since = Duration::ZERO;
+                    force_refresh = false;
                     logos = tokio::task::spawn_blocking(move || {
+                        logos.retain_folders(&paths);
                         now.logos_seen(&mut logos, paths);
                         logos
                     })
                     .await
                     .unwrap_or_default();
+                } else {
+                    drop(now);
                 }
-                tokio::time::sleep(EVERY).await;
-                since = since.saturating_add(EVERY);
+                let deadline = tokio::time::Instant::now() + AGAIN;
+                loop {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(deadline) => {
+                            force_refresh = true;
+                            break;
+                        }
+                        res = heard.recv() => match res {
+                            Ok(Change::Shell(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                            Ok(_) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        }
+                    }
+                }
             }
         });
     }

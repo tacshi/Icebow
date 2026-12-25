@@ -1638,23 +1638,48 @@ impl Setup {
     /// Re-evaluates whether this host should hold an OS idle-sleep assertion.
     /// Returns `true` if the live assertion state changed.
     pub(super) fn sync_wake(&self) -> bool {
-        let want = match self.keep_awake() {
-            KeepAwake::Off => false,
-            KeepAwake::Always => true,
-            KeepAwake::WhileBusy => self.busy(),
-        };
-        self.wake.set(want)
+        self.sync_wake_with_deadline().0
     }
 
-    /// Whether a session is running, waiting on its person, about to retry, or holding a background
-    /// task that runs.
-    fn busy(&self) -> bool {
-        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return false };
-        sessions.iter().filter(|session| !session.settled && !session.archived).any(|session| {
-            matches!(session.state, SessionState::Running | SessionState::Waiting)
+    /// Re-evaluates whether this host should hold an OS idle-sleep assertion, also returning how
+    /// long until a `Waiting` session's wake grace window expires (when only waiting sessions are
+    /// keeping the machine awake).
+    pub(super) fn sync_wake_with_deadline(&self) -> (bool, Option<std::time::Duration>) {
+        let (want, recheck) = match self.keep_awake() {
+            KeepAwake::Off => (false, None),
+            KeepAwake::Always => (true, None),
+            KeepAwake::WhileBusy => self.busy_deadline(),
+        };
+        (self.wake.set(want), recheck)
+    }
+
+    /// Whether a session is running, about to retry, holding a running background task, or
+    /// recently entered `Waiting` (within a 15-minute grace window so a phone can answer without
+    /// holding the machine awake all night).
+    fn busy_deadline(&self) -> (bool, Option<std::time::Duration>) {
+        const WAITING_WAKE_GRACE_MS: u64 = 15 * 60 * 1000;
+        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return (false, None) };
+        let now = now_ms();
+        let mut waiting_until_ms: Option<u64> = None;
+        for session in sessions.iter().filter(|session| !session.settled && !session.archived) {
+            if session.state == SessionState::Running
                 || session.retrying()
                 || session.tasks.iter().any(|task| task.state == TaskState::Running)
-        })
+            {
+                return (true, None);
+            }
+            if session.state == SessionState::Waiting {
+                let age = now.saturating_sub(session.updated_ms);
+                if age < WAITING_WAKE_GRACE_MS {
+                    let left = WAITING_WAKE_GRACE_MS - age;
+                    waiting_until_ms = Some(waiting_until_ms.map_or(left, |cur| cur.max(left)));
+                }
+            }
+        }
+        match waiting_until_ms {
+            Some(left) => (true, Some(std::time::Duration::from_millis(left.max(1_000)))),
+            None => (false, None),
+        }
     }
 
     pub(super) async fn set_async(&self, key: &str, value: &str, screen: Screen) -> Result<()> {

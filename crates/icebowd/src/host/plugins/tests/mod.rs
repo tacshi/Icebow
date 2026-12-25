@@ -1972,3 +1972,39 @@ async fn manifest_validates_dock_items_and_badges_unwind_on_disable() {
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn spawned_update_checker_never_steals_sync_notify_permits() {
+    let tmp = std::env::temp_dir().join(format!(
+        "icebow-plugin-update-notify-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let (mgr, _shared) = open_manager(&tmp, Arc::new(FakeBridge::default()));
+    assert!(
+        !Arc::ptr_eq(&mgr.sync_notify, &mgr.update_stop_notify),
+        "update checker must use its own stop Notify, never sync_notify"
+    );
+
+    // Spawn the real update checker task so it actively parks on its stop Notify first.
+    mgr.spawn_update_checker();
+    tokio::task::yield_now().await;
+
+    // Repeatedly register a sync reconciler waiter and fire `sync_notify.notify_one()`.
+    // If the update checker waited on `sync_notify`, it would steal the FIFO permit on the first call.
+    for round in 0..5 {
+        let sync = mgr.sync_notify.clone();
+        let reconciler = tokio::spawn(async move {
+            sync.notified().await;
+        });
+        tokio::task::yield_now().await;
+        mgr.sync_notify.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), reconciler)
+            .await
+            .unwrap_or_else(|_| panic!("sync_notify waiter starved on round {round}"))
+            .unwrap();
+    }
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -4,7 +4,7 @@ use std::{
 };
 
 use icebow_proto::{DeviceId, HostActivity, SessionId};
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
 use super::{
     devices::Devices,
@@ -18,13 +18,14 @@ const SCREEN_HOLD: Duration = Duration::from_secs(5);
 
 const POLL_ACTIVE: Duration = Duration::from_millis(1200);
 
-/// How often to check when nothing appears active.
-const POLL_IDLE: Duration = Duration::from_secs(3);
+/// How often to check when nothing appears active (wakes immediately on shell/screen changes).
+const POLL_IDLE: Duration = Duration::from_secs(15);
 
 pub(super) struct Activity {
     shared: Arc<Shared>,
     devices: Devices,
     state: Mutex<State>,
+    wake: Notify,
 }
 
 #[derive(Default)]
@@ -36,7 +37,12 @@ struct State {
 
 impl Activity {
     pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
-        Arc::new(Self { devices: Devices::new(shared.clone()), shared, state: Mutex::new(State::default()) })
+        Arc::new(Self {
+            devices: Devices::new(shared.clone()),
+            shared,
+            state: Mutex::new(State::default()),
+            wake: Notify::new(),
+        })
     }
 
     /// Current live activity on this host.
@@ -59,6 +65,7 @@ impl Activity {
             state.screen_device = device.cloned();
         }
         self.refresh(now);
+        self.wake.notify_one();
     }
 
     pub(super) fn watch(self: &Arc<Self>) {
@@ -66,10 +73,12 @@ impl Activity {
         let mut heard = self.shared.listen();
         let activity = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut next_poll = tokio::time::Instant::now() + POLL_ACTIVE;
+            let mut next_poll = tokio::time::Instant::now() + POLL_IDLE;
             loop {
+                let Some(act_ref) = activity.upgrade() else { return };
                 let tick = tokio::select! {
                     _ = tokio::time::sleep_until(next_poll) => true,
+                    _ = act_ref.wake.notified() => true,
                     res = heard.recv() => match res {
                         Ok(Change::Shell(_)) | Err(broadcast::error::RecvError::Lagged(_)) => true,
                         Ok(_) => false,
@@ -77,15 +86,23 @@ impl Activity {
                     }
                 };
                 if !tick {
+                    drop(act_ref);
                     continue;
                 }
-                let Some(activity) = activity.upgrade() else { return };
-                activity.refresh(Instant::now());
-                let active = {
-                    let state = activity.state.lock().unwrap_or_else(|p| p.into_inner());
-                    is_active(&state.current) || state.screen_until.is_some()
+                let now = Instant::now();
+                act_ref.refresh(now);
+                let delay = {
+                    let state = act_ref.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if !state.current.browser_sessions.is_empty() || state.current.computer_session.is_some() {
+                        POLL_ACTIVE
+                    } else if let Some(until) = state.screen_until {
+                        until.saturating_duration_since(now).max(Duration::from_millis(50)).min(POLL_IDLE)
+                    } else {
+                        POLL_IDLE
+                    }
                 };
-                next_poll = tokio::time::Instant::now() + if active { POLL_ACTIVE } else { POLL_IDLE };
+                drop(act_ref);
+                next_poll = tokio::time::Instant::now() + delay;
             }
         });
     }
@@ -136,10 +153,6 @@ impl Activity {
             self.shared.tell(Change::Activity);
         }
     }
-}
-
-fn is_active(activity: &HostActivity) -> bool {
-    activity.computer || !activity.browser_sessions.is_empty()
 }
 
 fn compute(

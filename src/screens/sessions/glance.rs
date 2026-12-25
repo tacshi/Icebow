@@ -157,6 +157,9 @@ fn at_work_line(working: usize, needing: usize) -> String {
 /// The pane with Glance over it while it shows.
 pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> View {
     let rex_sessions: Memo<RexSessionMap> = computed(move || {
+        if !desk.glancing() {
+            return HashMap::new();
+        }
         let mut map = HashMap::new();
         for (host, group) in rex::collect_rex_servers(desk) {
             let home = host.place().home().clone();

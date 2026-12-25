@@ -420,12 +420,14 @@ impl PluginManager {
         let _ = self.outbox.add(event, session, &payload, &active_hook_plugins);
     }
 
-    pub(in crate::host) async fn drain_outbox_once(&self) {
+    pub(in crate::host) async fn drain_outbox_once(&self) -> bool {
+        let mut retry_needed = false;
         for slot in self.hook_subscribed_slots() {
             let home = &self.icebow_home;
             let bridge = &self.bridge;
             let triggers = &self.triggers;
-            self.outbox
+            let more = self
+                .outbox
                 .drain(&slot.manifest.id, &slot.decommissioned, &slot.scope, |rpc_payload| {
                     let slot = slot.clone();
                     async move {
@@ -441,7 +443,9 @@ impl PluginManager {
                     }
                 })
                 .await;
+            retry_needed |= more;
         }
+        retry_needed
     }
 
     pub(crate) async fn intercept_worktree_setup(

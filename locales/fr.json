@@ -3408,7 +3408,7 @@
         "title": "Matériel et note pour les agents"
       },
       "keep_awake": {
-        "about": "L’écran peut tout de même se mettre en veille.",
+        "about": "L’écran peut tout de même se mettre en veille. Si occupé maintient l’ordinateur éveillé pendant l’exécution et pendant 15 minutes en attendant votre réponse.",
         "always": "Toujours",
         "off": "Désactivé",
         "status_always_on": "Maintien en éveil · Toujours actif.",

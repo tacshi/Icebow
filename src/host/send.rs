@@ -448,6 +448,9 @@ impl Host {
     }
 
     pub(super) fn look(&self) {
+        if untracked(lifecycle) == Lifecycle::Background {
+            return;
+        }
         let supports_control = self.screen_control.get_untracked();
         let next = self.looking.with_untracked(|looking| {
             looking

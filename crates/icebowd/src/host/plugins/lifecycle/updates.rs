@@ -807,8 +807,12 @@ impl PluginManager {
     pub(in crate::host::plugins) fn spawn_update_checker(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let stop = self.update_stop.clone();
+        let stop_notify = self.update_stop_notify.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(30)) => {}
+                () = stop_notify.notified() => {}
+            }
             loop {
                 if stop.load(Ordering::SeqCst) {
                     break;
@@ -819,11 +823,16 @@ impl PluginManager {
                     mgr.bridge.on_settings_changed();
                 }
                 drop(mgr);
-                for _ in 0..60 {
-                    if stop.load(Ordering::SeqCst) {
-                        return;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(3_600);
+                loop {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(deadline) => break,
+                        () = stop_notify.notified() => {
+                            if stop.load(Ordering::SeqCst) {
+                                return;
+                            }
+                        }
                     }
-                    tokio::time::sleep(Duration::from_secs(60)).await;
                 }
             }
         });

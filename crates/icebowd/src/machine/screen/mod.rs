@@ -20,7 +20,6 @@ mod windows_ipc;
 #[cfg(windows)]
 mod windows_service;
 
-const PROMPTS: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "macos", windows))]
 pub(super) const PROMPT_CACHE_TTL: Duration = Duration::from_millis(500);
 #[cfg(any(target_os = "macos", windows))]
@@ -289,14 +288,29 @@ fn inside(view: Area, width: f64, height: f64) -> Option<Area> {
     (right - x >= 1.0 && bottom - y >= 1.0).then_some(Area { x, y, width: right - x, height: bottom - y })
 }
 
-pub(crate) fn watch(heard: impl Fn(Asking) -> bool + Send + 'static) {
+pub(crate) fn watch(
+    pace: impl Fn() -> Option<Duration> + Send + 'static,
+    heard: impl Fn(Asking) -> bool + Send + 'static,
+) {
     if !cfg!(any(target_os = "macos", windows)) || !shown() {
         return;
     }
     tokio::spawn(async move {
+        let mut last = Asking::No;
         loop {
-            tokio::time::sleep(PROMPTS).await;
+            let Some(wait) = pace() else {
+                if last != Asking::No {
+                    last = Asking::No;
+                    if !heard(Asking::No) {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                continue;
+            };
+            tokio::time::sleep(wait).await;
             let asking = tokio::task::spawn_blocking(system::asking).await.unwrap_or(Asking::No);
+            last = asking;
             if !heard(asking) {
                 return;
             }

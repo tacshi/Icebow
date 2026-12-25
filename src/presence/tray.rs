@@ -103,6 +103,14 @@ pub(crate) struct TrayState {
     pub labels: TrayLabels,
 }
 
+/// Whether a tray update is a no-op because the OS icon is already installed and matches `next`.
+/// Returns `false` when `!added` (e.g. after Windows Explorer restarts and fires `TaskbarCreated`)
+/// so the icon is always re-registered even if the state itself is unchanged.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(super) fn should_skip_tray_update(added: bool, current: Option<&TrayState>, next: &TrayState) -> bool {
+    added && current == Some(next)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub(crate) enum TrayAction {
@@ -488,5 +496,17 @@ mod tests {
         let idle = compute_state(true, "Studio", true, true, None, &[], 0.0);
         assert_eq!(idle.tone, TrayTone::Idle);
         assert_eq!(idle.header, "Studio \u{00b7} Ready");
+    }
+
+    #[test]
+    fn tray_update_does_not_skip_when_icon_not_yet_added_after_taskbar_recreation() {
+        let state = compute_state(true, "Studio", true, true, None, &[], 0.0);
+        assert!(should_skip_tray_update(true, Some(&state), &state), "installed identical state skips NIM_MODIFY");
+        assert!(
+            !should_skip_tray_update(false, Some(&state), &state),
+            "after Explorer restarts (TaskbarCreated resets added=false), identical state must still re-add icon"
+        );
+        let offline = compute_state(true, "Studio", false, true, None, &[], 0.0);
+        assert!(!should_skip_tray_update(true, Some(&state), &offline), "changed state must update icon");
     }
 }

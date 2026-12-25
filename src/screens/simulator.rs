@@ -736,10 +736,10 @@ impl Surface for SimulatorSurface {
         let desk = self.desk;
         let prev_host = stored(None::<Host>);
 
-        // Pause JPEG polling when hidden/inactive and resume immediately when visible.
+        // Pause JPEG polling when hidden/inactive or app is backgrounded and resume immediately when visible.
         effect(move || {
             let host = desk.current();
-            let active = ctx.active.get();
+            let active = ctx.active.get() && lifecycle() != nsh_core::platform::Lifecycle::Background;
             untracked(|| {
                 if let Some(prev) = prev_host.get()
                     && prev != host

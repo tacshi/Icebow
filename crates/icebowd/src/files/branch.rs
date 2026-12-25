@@ -114,13 +114,7 @@ pub(crate) fn on_trunk(folder: &Path) -> bool {
 
 /// What a repository's HEAD says. A worktree's `.git` is a file naming where its HEAD is.
 fn head(folder: &Path) -> Option<String> {
-    let dot_git = folder.join(".git");
-    let kept = if dot_git.is_dir() {
-        dot_git
-    } else {
-        let pointer = std::fs::read_to_string(&dot_git).ok()?;
-        folder.join(pointer.strip_prefix("gitdir:")?.trim())
-    };
+    let kept = super::git_dir(folder)?;
     Some(std::fs::read_to_string(kept.join("HEAD")).ok()?.trim().to_owned())
 }
 

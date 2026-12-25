@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use icebow_proto::Bytes;
@@ -44,24 +44,50 @@ const PASSED: &[&str] = &[
     "worktrees",
 ];
 
-/// The logos found before, by the file each was made from, so that one unchanged is not made again.
+/// How long a discovered logo path is reused before re-walking the project tree (its mtime is
+/// still checked on every refresh).
+const REDISCOVER_FOUND: Duration = Duration::from_secs(30 * 60);
+/// Shorter re-discovery interval when a project currently has no logo, so a newly added logo
+/// surfaces within a few minutes without scanning 1,500 folders every minute.
+const REDISCOVER_MISSING: Duration = Duration::from_secs(5 * 60);
+
+/// The logos found before, by the file each was made from, plus per-folder path discovery cache so
+/// periodic refreshes only `stat` the known logo file instead of walking up to 1,500 folders.
 #[derive(Default)]
-pub(crate) struct Logos(HashMap<PathBuf, (SystemTime, Option<String>)>);
+pub(crate) struct Logos {
+    rendered: HashMap<PathBuf, (SystemTime, Option<String>)>,
+    discovered: HashMap<PathBuf, (Option<PathBuf>, Instant)>,
+}
 
 impl Logos {
     /// The logo of the project in `folder`, as a `data:` URL of a PNG, `None` when it has none
     /// that can be read.
     pub(crate) fn of(&mut self, folder: &Path) -> Option<String> {
-        let file = find(folder)?;
+        let now = Instant::now();
+        let file = match self.discovered.get(folder) {
+            Some((Some(cached), at)) if now.duration_since(*at) < REDISCOVER_FOUND && cached.is_file() => {
+                cached.clone()
+            }
+            Some((None, at)) if now.duration_since(*at) < REDISCOVER_MISSING => return None,
+            _ => {
+                let found = find(folder);
+                self.discovered.insert(folder.to_path_buf(), (found.clone(), now));
+                found?
+            }
+        };
         let changed = fs::metadata(&file).and_then(|meta| meta.modified()).ok()?;
-        if let Some((seen, made)) = self.0.get(&file)
+        if let Some((seen, made)) = self.rendered.get(&file)
             && *seen == changed
         {
             return made.clone();
         }
         let made = make(&file);
-        self.0.insert(file, (changed, made.clone()));
+        self.rendered.insert(file, (changed, made.clone()));
         made
+    }
+
+    pub(crate) fn retain_folders(&mut self, folders: &[String]) {
+        self.discovered.retain(|k, _| folders.iter().any(|f| Path::new(f) == k.as_path()));
     }
 }
 

@@ -827,6 +827,7 @@ pub(super) fn automated_card_with(
         }))
         .child(when(move || !sending(), move || view().flex_1().w_full().bg(move || accent_color(tone()))));
 
+    let pane_active = crate::keybindings::PaneActive::current();
     let sheen = when(
         move || sending() && shaders_available() && paper_sheen_shader().is_some(),
         move || {
@@ -837,7 +838,12 @@ pub(super) fn automated_card_with(
                 .uniform("sheen_tint", move || color(tokens::ink(Ink::Live).opacity(0.09)))
                 .uniform("sheen_peak", move || color(paper_sheen_peak()))
                 .uniform("intensity", move || if sending() && !motion::is_reduced() { 1.0_f32 } else { 0.0_f32 })
-                .paused(move || !sending() || motion::is_reduced())
+                .paused(move || {
+                    !sending()
+                        || motion::is_reduced()
+                        || !pane_active.is_none_or(|gate| gate.get())
+                        || lifecycle() == nsh_core::platform::Lifecycle::Background
+                })
                 .render_scale(0.5)
                 .absolute()
                 .inset_0()

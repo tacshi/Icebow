@@ -11,7 +11,7 @@ use context::{build_goal_summary, diff_hash, format_main_delta};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -48,7 +48,6 @@ const MAX_MAIN_DELTA_ENTRY_CHARS: usize = 6_000;
 /// Maximum history entries returned by MCP `read_main(include_history: true)`.
 const MAX_READ_MAIN_HISTORY_ENTRIES: usize = 24;
 pub(super) const MAX_CONSULT_WAIT_SECS: u64 = 600;
-const CONSULT_POLL_MS: u64 = 200;
 
 /// Mutating Icebow MCP tools always hidden from read-only sidecars.
 const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
@@ -1007,16 +1006,29 @@ impl Sessions {
         let target_turns = self.store().summary(&child_id)?.map_or(1, |s| s.turns);
 
         let wait = wait_secs.clamp(1, MAX_CONSULT_WAIT_SECS);
-        let deadline = Instant::now() + Duration::from_secs(wait);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+        let mut heard = self.shared.listen();
         let mut final_summary = self.store().summary(&child_id)?;
-        while Instant::now() < deadline {
+        loop {
             if let Some(ref summary) = final_summary
                 && summary.turns >= target_turns
                 && !matches!(summary.state, SessionState::Running)
             {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(CONSULT_POLL_MS)).await;
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let fallback = (now + Duration::from_secs(2)).min(deadline);
+            tokio::select! {
+                () = tokio::time::sleep_until(fallback) => {}
+                res = heard.recv() => {
+                    if matches!(res, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        break;
+                    }
+                }
+            }
             final_summary = self.store().summary(&child_id)?;
         }
 

@@ -203,7 +203,11 @@ pub fn concise_outcome(text: &str) -> Option<SharedString> {
 pub fn live_clock_ms(active: impl Fn() -> bool + Copy + 'static) -> Signal<u64> {
     let now = signal(unix_ms().max(0.0) as u64);
     let pane_active = crate::keybindings::PaneActive::current();
-    let should_tick = computed(move || active() && pane_active.is_none_or(|gate| gate.get()));
+    let should_tick = computed(move || {
+        active()
+            && pane_active.is_none_or(|gate| gate.get())
+            && lifecycle() != nsh_core::platform::Lifecycle::Background
+    });
     effect(move || {
         if !should_tick.get() {
             return;
@@ -257,14 +261,24 @@ pub fn auto_collapse_hold(is_active: impl Fn() -> bool + Copy + 'static) -> (Sig
 /// agent is active. Unmounts cleanly when settled; renders a quiet static hairline under reduced
 /// motion or when GPU shaders are unavailable.
 pub fn top_edge_sheen(active: impl Fn() -> bool + Copy + 'static) -> AnyElement {
-    when(active, || {
+    let pane_active = crate::keybindings::PaneActive::current();
+    when(active, move || {
         let arrives = motion().entering(motion::line_arrives());
         let bar = view().w_full().h(px(1.5)).bg(crate::ui::paint::LIVE);
         let inner: AnyElement = if !motion::is_reduced()
             && shaders_available()
             && let Some(prog) = edge_sheen_shader()
         {
-            shader_effect().w_full().h(px(1.5)).source(prog).paused(false).child(bar).into_element()
+            shader_effect()
+                .w_full()
+                .h(px(1.5))
+                .source(prog)
+                .paused(move || {
+                    !pane_active.is_none_or(|gate| gate.get())
+                        || lifecycle() == nsh_core::platform::Lifecycle::Background
+                })
+                .child(bar)
+                .into_element()
         } else {
             view().w_full().h(px(1.5)).bg(|| tokens::ink(Ink::Live).opacity(0.32)).into_element()
         };
@@ -405,6 +419,7 @@ pub fn shimmer_label(text: SharedString, active: bool) -> AnyElement {
         && shaders_available()
         && let Some(prog) = shimmer_shader()
     {
+        let pane_active = crate::keybindings::PaneActive::current();
         let inner =
             label(text, Type::Micro).flex_1().min_w(px(0.0)).number_of_lines(2).text_color(crate::ui::paint::MUTED_FG);
         shader_effect()
@@ -412,7 +427,9 @@ pub fn shimmer_label(text: SharedString, active: bool) -> AnyElement {
             .min_w(px(0.0))
             .source(prog)
             .uniform("highlight", move || color(theme().foreground))
-            .paused(false)
+            .paused(move || {
+                !pane_active.is_none_or(|gate| gate.get()) || lifecycle() == nsh_core::platform::Lifecycle::Background
+            })
             .child(inner)
             .into_element()
     } else {

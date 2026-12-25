@@ -292,17 +292,13 @@ fn ring_slot(color: impl Fn() -> AdaptiveColor + Copy + 'static, size: f32) -> V
 }
 
 pub(super) fn ring_with(color: impl Fn() -> AdaptiveColor + Copy + 'static, size: f32) -> View {
-    let slot = ring_slot(color, size);
-    if reduce_motion() {
-        return slot.child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
-    }
-    let spin = motion();
-    let _ = spin.play(MotionPreset::Spin);
-    slot.child(view().bind_motion(&spin).size(px(size)).text_color(color).child(icon(Icon::Arc, size)))
+    let pane_active = crate::keybindings::PaneActive::current();
+    ring_when(color, size, move || pane_active.is_none_or(|gate| gate.get()))
 }
 
-/// Like [`ring_with`], starting and stopping the spin with `active` so rings mounted inside a
-/// hidden tab neither tick offscreen nor miss starting when the tab is shown.
+/// Like [`ring_with`], starting and stopping the spin with `active` (and app foreground lifecycle)
+/// so rings mounted inside a hidden tab or backgrounded app neither tick offscreen nor miss
+/// starting when shown.
 pub(super) fn ring_when(
     color: impl Fn() -> AdaptiveColor + Copy + 'static,
     size: f32,
@@ -313,9 +309,10 @@ pub(super) fn ring_when(
         return slot.child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
     }
     let spin = motion();
+    let should_spin = computed(move || active() && lifecycle() != nsh_core::platform::Lifecycle::Background);
     effect(move || {
-        if active() {
-            let _ = spin.play(MotionPreset::Spin);
+        if should_spin.get() {
+            let _ = spin.play(motion::spin_ambient());
         } else {
             spin.stop();
         }
@@ -664,7 +661,18 @@ fn corner(state: SessionState, ring: f32, surface: impl Fn() -> AdaptiveColor + 
         SessionState::Running => {
             let turn = motion();
             if !reduce_motion() {
-                let _ = turn.play(MotionPreset::Spin);
+                let pane_active = crate::keybindings::PaneActive::current();
+                let should_spin = computed(move || {
+                    pane_active.is_none_or(|gate| gate.get())
+                        && lifecycle() != nsh_core::platform::Lifecycle::Background
+                });
+                effect(move || {
+                    if should_spin.get() {
+                        let _ = turn.play(motion::spin_ambient());
+                    } else {
+                        turn.stop();
+                    }
+                });
             }
             view().bind_motion(&turn).size(px(spin)).text_color(crate::ui::paint::LIVE).child(icon(Icon::Arc, spin))
         }

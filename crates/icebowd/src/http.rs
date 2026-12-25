@@ -1,9 +1,25 @@
 //! Shared TLS + proxy-aware `reqwest::Client` factory for `icebowd`.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use anyhow::Result;
 use icebow_proto::{ProxyMode, ProxySettings};
+
+fn shared_tls_config() -> Result<rustls::ClientConfig> {
+    static TLS: OnceLock<rustls::ClientConfig> = OnceLock::new();
+    if let Some(cfg) = TLS.get() {
+        return Ok(cfg.clone());
+    }
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TLS.get_or_init(|| tls).clone())
+}
 
 /// Updates the process-wide `icebow_link` proxy unless this host is running in an isolated test bench.
 pub(crate) fn sync_process_proxy(previous: Option<&ProxySettings>, next: ProxySettings) -> bool {
@@ -64,11 +80,7 @@ pub(crate) fn client_for(proxy: &ProxySettings, timeout: Duration) -> Result<req
 }
 
 fn client_builder_for(proxy: &ProxySettings, timeout: Duration) -> Result<reqwest::ClientBuilder> {
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls = shared_tls_config()?;
     let mut builder = reqwest::Client::builder().tls_backend_preconfigured(tls).timeout(timeout).no_proxy();
     match proxy.mode {
         ProxyMode::None => {}

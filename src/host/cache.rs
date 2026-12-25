@@ -25,7 +25,7 @@ const MAX_CACHED_TIMELINES: usize = 24;
 const MAX_SINGLE_TIMELINE_BYTES: usize = 256 * 1024;
 const MAX_CACHED_TIMELINES_BYTES: usize = 2 * 1024 * 1024;
 
-pub(super) const CACHE_WRITE_DEBOUNCE: Duration = Duration::from_millis(800);
+pub(super) const CACHE_WRITE_DEBOUNCE: Duration = Duration::from_secs(5);
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 

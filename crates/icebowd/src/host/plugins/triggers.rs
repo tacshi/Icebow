@@ -21,7 +21,10 @@ use crate::host::shared::Shared;
 
 const DEFAULT_MIN_INTERVAL_SECS: u64 = 30;
 const MAX_INTERVAL_SECS: u64 = 365 * 86_400;
-const TICK_POLL: Duration = Duration::from_secs(1);
+/// Cap sleeps when schedules exist at 60s so wall-clock jumps after macOS system sleep
+/// (where monotonic timers pause) fire missed schedules promptly upon wake. When zero
+/// schedules exist, the loop still parks indefinitely on `Notify`.
+const MAX_SCHEDULE_SLEEP: Duration = Duration::from_secs(60);
 
 pub(super) type BoxTickFuture = Pin<Box<dyn Future<Output = bool> + Send + 'static>>;
 
@@ -169,10 +172,39 @@ impl Schedules {
     }
 
     async fn wait(&self) {
-        tokio::select! {
-            _ = self.notify.notified() => {}
-            _ = tokio::time::sleep(TICK_POLL) => {}
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        // Register the notification before reading SQLite so a concurrent `set`/`declare`
+        // cannot slip between the query and parking.
+        notified.as_mut().enable();
+        match self.next_due_ms() {
+            Ok(Some(next_ms)) => {
+                let wait = Duration::from_millis(next_ms.saturating_sub(now_unix_ms())).min(MAX_SCHEDULE_SLEEP);
+                if wait.is_zero() {
+                    return;
+                }
+                tokio::select! {
+                    () = &mut notified => {}
+                    () = tokio::time::sleep(wait) => {}
+                }
+            }
+            Ok(None) => {
+                notified.await;
+            }
+            Err(_) => {
+                tokio::select! {
+                    () = &mut notified => {}
+                    () = tokio::time::sleep(Duration::from_secs(30)) => {}
+                }
+            }
         }
+    }
+
+    fn next_due_ms(&self) -> Result<Option<u64>> {
+        self.shared.store().read(|db| {
+            let next: Option<i64> = db.query_row("SELECT MIN(next_run_ms) FROM plugin_schedules", [], |r| r.get(0))?;
+            Ok(next.map(|v| v.max(0) as u64))
+        })
     }
 
     /// Sets a schedule a running plugin asked for, first due at `next_ms`, and wakes the loop.
@@ -204,7 +236,9 @@ impl Schedules {
                 tx.execute(SET, params![plugin, id, spec_json, 1, sql(*next_ms)])?;
             }
             Ok(())
-        })
+        })?;
+        self.nudge();
+        Ok(())
     }
 
     /// Records a run of `due` at `ran_ms` and moves it on to `next_ms`, unless the run itself
@@ -228,6 +262,9 @@ impl Schedules {
         let removed = self.shared.store().write(|tx| {
             Ok(tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1 AND schedule_id = ?2", params![plugin, id])?)
         })?;
+        if removed > 0 {
+            self.nudge();
+        }
         Ok(removed > 0)
     }
 
@@ -235,6 +272,7 @@ impl Schedules {
     pub(super) fn forget(&self, plugin: &str) {
         let _ =
             self.shared.store().write(|tx| Ok(tx.execute("DELETE FROM plugin_schedules WHERE plugin = ?1", [plugin])?));
+        self.nudge();
     }
 
     /// `plugin`'s schedules, by id.
