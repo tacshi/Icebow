@@ -23,15 +23,17 @@ person's own, a launchd agent (`dev.icebow.app.host`), so that it runs from each
 comes back if it crashes. It is given the PATH the person's shell gives a terminal, where it
 finds their agents. `icebowd start` does the same from a terminal. A host built for development,
 or kept in another folder (`ICEBOW_HOME`), is started as a process instead, never at login.
-The Windows app carries `icebowd.exe` the same way and starts it as a process, with no window;
-it does not start at login yet. What a host started either way says is kept in
+The Windows app carries `icebowd.exe` the same way and starts it as a process, with no window.
+Windows starts it again each time the person signs in, by `Icebow host` among their startup
+apps; `icebowd stop` takes it out. What a host started either way says is kept in
 `~/.icebow/host.log`.
 
 The builds of each platform are scripts, each with `--help`:
 
 ```sh
 scripts/build-macos.sh debug    # build/Icebow-<arch>-debug.app, to run on this Mac
-scripts/build-macos.sh release  # build/Icebow-<version>-macos-<arch>.dmg, signed and notarized
+scripts/build-macos.sh release  # build/Icebow-<version>-macos-<arch>.dmg, signed and notarized,
+                                # and the .tar.gz an installed Icebow updates itself from
 scripts/run-ios.sh              # a development build on iPhones and iPads: lists those paired
                                 # with this Mac and asks which, and finds the signing identity
                                 # and a profile that covers dev.icebow.app itself

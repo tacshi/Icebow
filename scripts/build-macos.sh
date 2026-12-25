@@ -8,7 +8,8 @@ Builds Icebow for this Mac, with a Mac's icon (src/presence/app_icon/glacier.png
 Dock's other icons: nsh.json's is square, for a phone's system to round).
 
   scripts/build-macos.sh debug     build/Icebow-<arch>-debug.app, fast unoptimized dev build
-  scripts/build-macos.sh release   build/Icebow-<version>-macos-<arch>.dmg, signed and notarized
+  scripts/build-macos.sh release   build/Icebow-<version>-macos-<arch>.dmg, signed and notarized, and
+                                   the same app as a .tar.gz, for nsh's updater
 
 debug builds unoptimized Icebow and icebowd with Cargo (fast incremental dev rebuilds, assembling
 the .app bundle with fonts and icon without running `nsh package`). release builds optimized
@@ -326,5 +327,14 @@ if [[ "$IDENTITY" != - ]]; then
   fi
   quiet xcrun stapler staple "$DMG"
   quiet spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+  # Apple's answer for the disk image covers the app in it: stapled to the app too, an update opens
+  # with no network.
+  quiet xcrun stapler staple "$APP"
 fi
+
+# The updater finds its archive by Rust's name of the processor (nsh's `platform()`).
+UPDATE="$OUT/$APP_NAME-$VERSION-macos-${ARCH/arm64/aarch64}.tar.gz"
+rm -f "$UPDATE"
+COPYFILE_DISABLE=1 quiet tar -czf "$UPDATE" -C "$PACKAGE" "$APP_NAME.app"
+echo "Built $UPDATE"
 echo "Built $DMG"

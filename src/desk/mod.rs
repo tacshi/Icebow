@@ -1,6 +1,9 @@
 mod cloud;
 mod composer;
+mod host_update;
 mod hosts;
+#[cfg(windows)]
+pub(crate) use hosts::start_host_at_sign_in;
 #[cfg(target_os = "ios")]
 mod ios;
 mod kept_draft;
@@ -1383,6 +1386,7 @@ impl Desk {
 
     fn watch_hosts(self) {
         self.watch_local_host_link(move || self.start_host());
+        self.watch_host_version();
         effect(move || {
             let Some(own) = self.own() else { return };
             let Some(settings) = own.settings() else { return };

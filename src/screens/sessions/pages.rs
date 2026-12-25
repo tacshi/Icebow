@@ -206,7 +206,24 @@ fn nothing(
                 Link::Lost(why) => SharedString::from(why),
                 _ => SharedString::default(),
             },
-            None::<View>,
+            when(
+                move || !host.elsewhere() && desk.host_astray(),
+                move || {
+                    button(Variant::Primary, Size::Md, Tr("updates.host.restart"))
+                        .on_press(move || desk.replace_host())
+                        .nav_focus_ring_scoped_when(
+                            NavZone::Session,
+                            1,
+                            10,
+                            true,
+                            || true,
+                            move || {
+                                desk.replace_host();
+                                true
+                            },
+                        )
+                },
+            ),
         )
         .into_element(),
         Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),

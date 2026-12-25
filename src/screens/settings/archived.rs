@@ -71,7 +71,7 @@ fn format_debug_info(app: &str, host: Host, hosts: &[Host]) -> String {
 
 pub(super) fn about(desk: Desk) -> impl IntoElement {
     let host = desk.own().unwrap_or_else(|| desk.current());
-    let app = app_info().and_then(|info| info.version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    let app = crate::updates::version();
     let app_for_copy = app.clone();
     let copied_info = signal(false);
     let app_for_copy_nav = app.clone();
@@ -243,9 +243,13 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
             Tr("settings.about.this_device"),
             setting("Icebow", move || tr_args("settings.about.version", &[("version", &version)]), copy_info, false),
         ))
+        .child(crate::screens::updates::about_updates())
         .child(group_of(
             Tr("settings.about.host"),
-            view().child(setting(Tr("settings.about.status"), host_says, None::<View>, false)).child(kept),
+            view()
+                .child(setting(Tr("settings.about.status"), host_says, None::<View>, false))
+                .child(crate::screens::updates::host_left_behind(desk))
+                .child(kept),
         ))
         .child(diagnostics)
 }

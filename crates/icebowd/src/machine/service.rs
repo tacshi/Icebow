@@ -161,6 +161,10 @@ pub fn start() -> Result<String> {
             let path = login_path();
             return launchd::keep(&program, &home, &path, true);
         }
+        #[cfg(windows)]
+        if as_service() && super::login_item::keep(&std::env::current_exe()?) {
+            return Ok("Icebow's host is already running. It starts again each time you sign in.".to_owned());
+        }
         return Ok("Icebow's host is already running.".to_owned());
     }
 
@@ -181,6 +185,10 @@ pub fn start() -> Result<String> {
     let log_offset = host_log_len(&home);
     let started = detached(&program, &home, &path)?;
     let process = wait_until_serving(started, &home, log_offset)?;
+    #[cfg(windows)]
+    if as_service() && super::login_item::keep(&program) {
+        return Ok(format!("Started Icebow's host (process {process}). It starts again each time you sign in."));
+    }
     Ok(format!("Started Icebow's host (process {process})."))
 }
 
@@ -189,6 +197,10 @@ pub fn stop() -> Result<String> {
     #[cfg(target_os = "macos")]
     if as_service() {
         launchd::stop()?;
+    }
+    #[cfg(windows)]
+    if as_service() {
+        super::login_item::remove();
     }
     let pid = read_pid(&home).filter(|&pid| pid != std::process::id());
     if let Some(pid) = pid {
@@ -280,7 +292,8 @@ fn terminate_and_wait(pid: u32, home: &Path, _grace: Duration) {
 #[cfg(not(any(unix, windows)))]
 fn terminate_and_wait(_pid: u32, _home: &Path, _grace: Duration) {}
 
-#[cfg(target_os = "macos")]
+/// Whether the system keeps this host running for the person: a released one, in its usual home.
+#[cfg(any(target_os = "macos", windows))]
 fn as_service() -> bool {
     !cfg!(debug_assertions) && std::env::var_os("ICEBOW_HOME").is_none()
 }

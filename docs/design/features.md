@@ -463,3 +463,17 @@ Adopts the core interaction, reliability, and performance designs from the offic
 | Session group collapse / expand & tab close | Updates in place without global layout jump | Instant |
 | Newly created session auto-scroll | `ElementRef::reveal` (`ScrollAlignment::Nearest`, `animated(!reduce_motion())`) | Instant jump |
 | Minimap floating pane elevation & focused z-lift | Instant z-order & `transition_colors` (`INSTANT`, ease-out) | Instant |
+
+# Icebow's own updates
+
+A packaged Icebow looks for a newer release shortly after it starts and twice a day after that (`src/updates.rs`). Nothing is said while there is nothing to know. A release found is one line at the foot of the desktop sidebar (`update_strip`), which opens `Settings → About`: there its version and notes, `Skip this version` and one Primary, `Update`. A release downloaded installs as Icebow quits, or at once with `Restart Icebow`. `Install updates automatically` brings a release without asking. Only a look the person asked for says that it failed or that there is nothing newer. After an update the same line says so once, and `What's new` in About keeps the notes of the version that runs.
+
+The host goes on from before an update (`src/desk/host_update.rs`). While nothing runs in it, Icebow starts it again at the new version by itself. While an agent works, waits for an answer or a terminal is open, it is left alone: the sidebar line and a row in About say so and what a restart ends.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Update line at the foot of the sidebar appearing, changing its words and going | No motion (mounts, updates and unmounts in place) | Same |
+| Update line hover & press | Shared strip wash (`INSTANT`, ease-out), as the offline computers line | Instant |
+| How much of a release has come | In-place text update | Same |

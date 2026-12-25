@@ -587,7 +587,9 @@ if ($Mode -eq 'debug') {
 }
 
 $Release = "$Name-$Version-windows-$Arch"
-$Zip = Join-Path $Out "$Release.zip"
+# The updater finds its archive by Rust's name of the processor (nsh's `platform()`), not the
+# installer's.
+$Zip = Join-Path $Out "$Name-$Version-windows-$(($Triple -split '-')[0]).zip"
 if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($Built, $Zip, [IO.Compression.CompressionLevel]::Optimal, $true)
@@ -596,6 +598,11 @@ $Script = Join-Path $Package "$Name.iss"
 $InnoSetup = Find-InnoSetup
 if ((Test-Path -LiteralPath $Script) -and $InnoSetup) {
     Write-Host 'Making the installer'
+    # The host outlives the app's window, so uninstalling stops it first; `stop` also takes it out
+    # of the programs started at sign-in.
+    Add-Content -LiteralPath $Script -Encoding UTF8 -Value @(
+        '', '[UninstallRun]',
+        'Filename: "{app}\icebowd.exe"; Parameters: "stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopHost"')
     $Setup = Join-Path $Out "$Release-setup.exe"
     if (Test-Path -LiteralPath $Setup) { Remove-Item -LiteralPath $Setup -Force }
     Invoke-Logged $InnoSetup @('/Q', "/O$Out", "/F$Release-setup", $Script)

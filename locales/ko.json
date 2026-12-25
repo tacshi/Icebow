@@ -3467,21 +3467,21 @@
       "starting": "시작 중…"
     },
     "instructions": {
+      "additional": "현재 선택에 대한 추가 지침",
       "agents_md_fallback": "Icebow 폴더의 AGENTS.md",
+      "all_models": "모든 모델",
+      "all_providers": "모든 제공업체",
       "asking": "%{host}의 에이전트 지침을 불러오는 중…",
       "file_multi": "위 지침 뒤에 각 컴퓨터의 Icebow 폴더에 있는 AGENTS.md가 추가됩니다(있는 경우).",
       "file_single": "위 지침 뒤에 %{file} 파일이 추가됩니다(있는 경우).",
-      "how_icebow_works": "Icebow 작동 방식",
-      "own_words": "사용자 지침",
-      "provider": "제공업체",
-      "model": "모델",
-      "all_providers": "모든 제공업체",
-      "all_models": "모든 모델",
-      "additional": "현재 선택에 대한 추가 지침",
-      "preview": "통합 지침 미리 보기",
       "hide_preview": "미리 보기 숨기기",
-      "shorten": "%{limit}자 이내로 줄여 주세요.",
+      "how_icebow_works": "Icebow 작동 방식",
+      "model": "모델",
+      "own_words": "사용자 지침",
       "own_words_placeholder": "모든 에이전트가 알아야 할 내용(예: \"한국어로 답변하세요.\")",
+      "preview": "통합 지침 미리 보기",
+      "provider": "제공업체",
+      "shorten": "%{limit}자 이내로 줄여 주세요.",
       "summary": "세션이 시작될 때 각 에이전트 지침에 최대 %{words}단어가 추가되며, 페어링된 컴퓨터 간에 동기화됩니다.",
       "too_old": "%{host}의 Icebow 버전이 오래되어 에이전트 지침을 확인할 수 없습니다. 업데이트해 주세요.",
       "use_icebows_words": "Icebow 기본 문구 사용",
@@ -4069,6 +4069,40 @@
       "watch_ci": "CI 주시할까요?"
     },
     "untitled_session": "제목 없는 세션"
+  },
+  "updates": {
+    "answered": "업데이트 서버가 %{status}(으)로 응답했습니다.",
+    "automatic": "업데이트 자동 설치",
+    "automatic_about": "Icebow가 새 버전을 스스로 다운로드하고 종료할 때 설치합니다.",
+    "coming": "%{version} 다운로드 중…",
+    "coming_of": "%{version} 다운로드 중: %{got} / %{of}.",
+    "failed": "업데이트하지 못했습니다: %{reason}",
+    "host": {
+      "about": "Icebow 호스트가 아직 업데이트 전 버전인 %{version}(으)로 실행 중입니다. 다시 시작하면 이 컴퓨터에서 실행 중인 세션과 터미널이 종료됩니다. 세션은 이후에 이어갈 수 있습니다.",
+      "restart": "호스트 다시 시작",
+      "title": "업데이트 마치기"
+    },
+    "icebow": "Icebow",
+    "installing": "%{version} 설치 중…",
+    "look": "업데이트 확인",
+    "looking": "업데이트 확인 중…",
+    "newest": "최신 버전입니다.",
+    "not_here": "이 Icebow 빌드는 스스로 업데이트하지 않습니다.",
+    "offered": "Icebow %{version}을(를) 사용할 수 있습니다. 현재 버전은 %{current}입니다.",
+    "open_page": "다운로드 페이지 열기",
+    "ready": "Icebow %{version}이(가) 준비되었습니다. Icebow를 종료할 때 설치되며, 지금 다시 시작해 설치할 수도 있습니다.",
+    "restart": "Icebow 다시 시작",
+    "skip": "이 버전 건너뛰기",
+    "strip": {
+      "coming": "Icebow %{version} 다운로드 중…",
+      "host": "업데이트를 마치려면 Icebow 호스트를 다시 시작하세요",
+      "offered": "Icebow %{version} 사용 가능",
+      "ready": "Icebow %{version} 준비됨",
+      "updated": "Icebow가 %{version}(으)로 업데이트되었습니다"
+    },
+    "title": "업데이트",
+    "unheard": "Icebow는 하루에 두 번 업데이트를 확인합니다.",
+    "whats_new": "%{version}의 새로운 기능"
   },
   "widgets": {
     "quota": {

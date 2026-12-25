@@ -17,6 +17,7 @@ mod stage;
 mod terminal;
 mod timeline;
 mod ui;
+mod updates;
 mod voice;
 
 pub(crate) use remote::{looking, simulator, unlock};
@@ -42,6 +43,8 @@ use nsh_core::{
 
 #[native_module("icebow/native")]
 fn native(registry: &mut Registry) {
+    #[cfg(windows)]
+    desk::start_host_at_sign_in();
     registry.register::<App>();
     registry.assets(assets!());
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]

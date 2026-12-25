@@ -3467,21 +3467,21 @@
       "starting": "啟動中…"
     },
     "instructions": {
+      "additional": "為目前選項新增指令",
       "agents_md_fallback": "Icebow 資料夾中的 AGENTS.md",
+      "all_models": "所有模型",
+      "all_providers": "所有供應商",
       "asking": "正在向 %{host} 查詢提供給代理的指令…",
       "file_multi": "附加在以上指令之後，接著為每台電腦 Icebow 資料夾中的 AGENTS.md（若有）。",
       "file_single": "附加在以上指令之後，接著為 %{file}（若有）。",
-      "how_icebow_works": "Icebow 運作方式",
-      "own_words": "自訂指令",
-      "provider": "供應商",
-      "model": "模型",
-      "all_providers": "所有供應商",
-      "all_models": "所有模型",
-      "additional": "為目前選項新增指令",
-      "preview": "預覽合併後的指令",
       "hide_preview": "隱藏預覽",
-      "shorten": "請縮短至 %{limit} 個字元以內。",
+      "how_icebow_works": "Icebow 運作方式",
+      "model": "模型",
+      "own_words": "自訂指令",
       "own_words_placeholder": "希望所有代理都了解的事項，例如「請使用繁體中文回覆。」",
+      "preview": "預覽合併後的指令",
+      "provider": "供應商",
+      "shorten": "請縮短至 %{limit} 個字元以內。",
       "summary": "在工作階段開始時附加至各代理的指令中，最多 %{words} 詞，並於已配對電腦間同步。",
       "too_old": "%{host} 上的 Icebow 版本過舊，無法查看其代理指令，請先更新。",
       "use_icebows_words": "恢復 Icebow 預設文案",
@@ -4069,6 +4069,40 @@
       "watch_ci": "追蹤 CI？"
     },
     "untitled_session": "未命名工作階段"
+  },
+  "updates": {
+    "answered": "更新伺服器回應了 %{status}。",
+    "automatic": "自動安裝更新項目",
+    "automatic_about": "Icebow 會自行下載新版本，並在你結束時安裝。",
+    "coming": "正在下載 %{version}…",
+    "coming_of": "正在下載 %{version}：%{got} / %{of}。",
+    "failed": "更新未成功：%{reason}",
+    "host": {
+      "about": "Icebow 主機仍在執行更新前的版本 %{version}。重新啟動會結束這部電腦上正在執行的工作階段與終端機，工作階段之後可以繼續。",
+      "restart": "重新啟動主機",
+      "title": "完成更新"
+    },
+    "icebow": "Icebow",
+    "installing": "正在安裝 %{version}…",
+    "look": "檢查更新項目",
+    "looking": "正在檢查更新項目…",
+    "newest": "目前已是最新版本。",
+    "not_here": "此版本的 Icebow 不會自行更新。",
+    "offered": "Icebow %{version} 已推出，目前版本為 %{current}。",
+    "open_page": "打開下載頁面",
+    "ready": "Icebow %{version} 已就緒。它會在你結束 Icebow 時安裝，也可以立即重新啟動來安裝。",
+    "restart": "重新啟動 Icebow",
+    "skip": "略過此版本",
+    "strip": {
+      "coming": "正在下載 Icebow %{version}…",
+      "host": "重新啟動 Icebow 主機以完成更新",
+      "offered": "Icebow %{version} 已推出",
+      "ready": "Icebow %{version} 已就緒",
+      "updated": "Icebow 已更新至 %{version}"
+    },
+    "title": "更新",
+    "unheard": "Icebow 每天檢查兩次更新項目。",
+    "whats_new": "%{version} 新功能"
   },
   "widgets": {
     "quota": {

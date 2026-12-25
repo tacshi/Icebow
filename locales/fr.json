@@ -3467,21 +3467,21 @@
       "starting": "Démarrage…"
     },
     "instructions": {
+      "additional": "Instructions supplémentaires pour cette sélection",
       "agents_md_fallback": "AGENTS.md dans le dossier Icebow",
+      "all_models": "Tous les modèles",
+      "all_providers": "Tous les fournisseurs",
       "asking": "Interrogation de %{host} sur les instructions des agents…",
       "file_multi": "Ajouté après les instructions ci-dessus, suivi de AGENTS.md dans le dossier Icebow de chaque ordinateur s’il existe.",
       "file_single": "Ajouté après les instructions ci-dessus, suivi de %{file} s’il existe.",
-      "how_icebow_works": "Fonctionnement d’Icebow",
-      "own_words": "Vos propres instructions",
-      "provider": "Fournisseur",
-      "model": "Modèle",
-      "all_providers": "Tous les fournisseurs",
-      "all_models": "Tous les modèles",
-      "additional": "Instructions supplémentaires pour cette sélection",
-      "preview": "Aperçu des instructions combinées",
       "hide_preview": "Masquer l’aperçu",
-      "shorten": "Limitez le texte à %{limit} caractères.",
+      "how_icebow_works": "Fonctionnement d’Icebow",
+      "model": "Modèle",
+      "own_words": "Vos propres instructions",
       "own_words_placeholder": "Tout ce que chaque agent ici doit savoir, par exemple « Réponds en français. »",
+      "preview": "Aperçu des instructions combinées",
+      "provider": "Fournisseur",
+      "shorten": "Limitez le texte à %{limit} caractères.",
       "summary": "Ajouté aux instructions de chaque agent au début d’une session (jusqu’à %{words} mots). Synchronisé sur vos ordinateurs jumelés.",
       "too_old": "Icebow sur %{host} est trop ancien pour afficher ses instructions. Mettez-le à jour.",
       "use_icebows_words": "Utiliser le texte d’Icebow",
@@ -4069,6 +4069,40 @@
       "watch_ci": "Surveiller la CI ?"
     },
     "untitled_session": "Session sans titre"
+  },
+  "updates": {
+    "answered": "le serveur de mise à jour a répondu %{status}.",
+    "automatic": "Installer les mises à jour automatiquement",
+    "automatic_about": "Icebow télécharge lui-même une nouvelle version et l’installe quand vous quittez.",
+    "coming": "Téléchargement de %{version}…",
+    "coming_of": "Téléchargement de %{version} : %{got} sur %{of}.",
+    "failed": "La mise à jour n’a pas abouti : %{reason}",
+    "host": {
+      "about": "L’hôte d’Icebow tourne encore en version %{version}, d’avant la mise à jour. Le redémarrer met fin aux sessions et aux terminaux en cours sur cet ordinateur. Une session peut reprendre ensuite.",
+      "restart": "Redémarrer l’hôte",
+      "title": "Terminer la mise à jour"
+    },
+    "icebow": "Icebow",
+    "installing": "Installation de %{version}…",
+    "look": "Rechercher des mises à jour",
+    "looking": "Recherche de mises à jour…",
+    "newest": "C’est la version la plus récente.",
+    "not_here": "Cette version d’Icebow ne se met pas à jour elle-même.",
+    "offered": "Icebow %{version} est disponible. Vous avez la version %{current}.",
+    "open_page": "Ouvrir sa page",
+    "ready": "Icebow %{version} est prêt. Il s’installe quand vous quittez Icebow, ou tout de suite si vous le redémarrez.",
+    "restart": "Redémarrer Icebow",
+    "skip": "Ignorer cette version",
+    "strip": {
+      "coming": "Téléchargement d’Icebow %{version}…",
+      "host": "Redémarrez l’hôte d’Icebow pour terminer la mise à jour",
+      "offered": "Icebow %{version} est disponible",
+      "ready": "Icebow %{version} est prêt",
+      "updated": "Icebow a été mis à jour vers %{version}"
+    },
+    "title": "Mises à jour",
+    "unheard": "Icebow recherche des mises à jour deux fois par jour.",
+    "whats_new": "Nouveautés de la version %{version}"
   },
   "widgets": {
     "quota": {

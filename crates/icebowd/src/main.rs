@@ -16,8 +16,9 @@ static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len
 const USAGE: &str = "usage: icebowd [serve | start | stop | screen-service [install|uninstall|status] | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | tailscale [status|login|logout|on|off] | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
 
   serve       run the host: answer this machine's Icebow app, and devices paired with it, until stopped
-  start       keep the host running with no terminal: started now, and on a Mac again at each
-              login. What Icebow's app does when it finds no host
+  start       keep the host running with no terminal: started now, and again at each login on a Mac
+              or a Windows PC with Icebow's app. What the app does when it finds no host
+  stop        stop the host, and start it at login no more
   screen-service
               (Windows) install, uninstall, or check Icebow's SYSTEM screen service so UAC prompts,
               elevated windows, and the lock screen can be viewed and controlled remotely

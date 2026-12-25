@@ -9,6 +9,7 @@ use super::super::{
     github, looking,
     panels::rex,
     settings::{self, Open},
+    updates::update_strip,
 };
 use super::dock;
 use crate::{
@@ -594,6 +595,7 @@ pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoEl
         .flex_1()
         .gap_2()
         .child(offline_peers_banner(desk, open))
+        .child(update_strip(desk, move || open.set(Some(settings::ABOUT))))
         .child(active_tunnels(desk))
         .child(agents_quota(desk, true))
         .child(bar)

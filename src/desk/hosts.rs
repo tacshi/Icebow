@@ -129,7 +129,19 @@ fn keep_host_running(home_override: Option<PathBuf>, daemon_mode: crate::LocalDa
     Err(if why.is_empty() { tr_string("app.desk_hosts.it_stopped_as_soon_as_it_started") } else { why.to_owned() })
 }
 
-fn stop_host_running(home_override: Option<PathBuf>, daemon_mode: crate::LocalDaemon) {
+/// What Windows starts Icebow for as the person signs in (`icebowd start` names it so): only this
+/// computer's host. It ends here, before the app has a window, as the module that calls this is
+/// registered before anything else is made.
+#[cfg(windows)]
+pub(crate) fn start_host_at_sign_in() {
+    if std::env::args_os().nth(1).is_none_or(|asked| asked != "--start-host") {
+        return;
+    }
+    let started = keep_host_running(None, crate::LocalDaemon::Discover);
+    std::process::exit(i32::from(started.is_err()));
+}
+
+pub(super) fn stop_host_running(home_override: Option<PathBuf>, daemon_mode: crate::LocalDaemon) {
     let Some(program) = daemon_program(&daemon_mode) else { return };
     let mut stop = std::process::Command::new(&program);
     stop.arg("stop").stdin(std::process::Stdio::null());
@@ -160,6 +172,16 @@ pub(super) enum Starting {
     Idle,
     Asked { attempt_id: u64, attempts: u32 },
     Failed { why: String, retry_at: Instant, attempts: u32 },
+}
+
+impl Starting {
+    /// Being stopped, to be started again.
+    pub(super) fn replacing() -> Self {
+        Starting::Asked {
+            attempt_id: NEXT_START_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            attempts: 0,
+        }
+    }
 }
 
 pub(super) const LOOKS: Duration = Duration::from_secs(2);
@@ -207,7 +229,7 @@ impl Desk {
         }
     }
 
-    fn start_host_attempt(&self, attempts: u32) {
+    pub(super) fn start_host_attempt(&self, attempts: u32) {
         let Some(own) = self.own() else { return };
         let attempt_id = NEXT_START_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let asked = Starting::Asked { attempt_id, attempts };

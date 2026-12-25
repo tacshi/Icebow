@@ -3467,21 +3467,21 @@
       "starting": "Starting…"
     },
     "instructions": {
+      "additional": "Additional instructions for this selection",
       "agents_md_fallback": "AGENTS.md in the Icebow folder",
+      "all_models": "All models",
+      "all_providers": "All providers",
       "asking": "Asking %{host} what it tells its agents…",
       "file_multi": "Added after the instructions above, then AGENTS.md in each computer’s Icebow folder if there is one.",
       "file_single": "Added after the instructions above, then %{file} if there is one.",
-      "how_icebow_works": "How Icebow works",
-      "own_words": "Your own words",
-      "provider": "Provider",
-      "model": "Model",
-      "all_providers": "All providers",
-      "all_models": "All models",
-      "additional": "Additional instructions for this selection",
-      "preview": "Preview combined instructions",
       "hide_preview": "Hide preview",
-      "shorten": "Shorten to %{limit} characters or fewer.",
+      "how_icebow_works": "How Icebow works",
+      "model": "Model",
+      "own_words": "Your own words",
       "own_words_placeholder": "Anything every agent here should know, such as “Answer in French.”",
+      "preview": "Preview combined instructions",
+      "provider": "Provider",
+      "shorten": "Shorten to %{limit} characters or fewer.",
       "summary": "Added to each agent’s own instructions when a session starts, up to %{words} words. Synced across your paired computers.",
       "too_old": "Icebow on %{host} is too old to say what it tells its agents. Update it there.",
       "use_icebows_words": "Use Icebow’s words",
@@ -4069,6 +4069,40 @@
       "watch_ci": "Watch CI?"
     },
     "untitled_session": "Untitled session"
+  },
+  "updates": {
+    "answered": "the update server answered %{status}.",
+    "automatic": "Install updates automatically",
+    "automatic_about": "Icebow downloads a new version by itself and installs it when you quit.",
+    "coming": "Downloading %{version}…",
+    "coming_of": "Downloading %{version}: %{got} of %{of}.",
+    "failed": "The update didn’t work: %{reason}",
+    "host": {
+      "about": "Icebow’s host still runs %{version}, from before the update. Restarting it ends the sessions and terminals running on this computer. A session can go on afterwards.",
+      "restart": "Restart host",
+      "title": "Finish updating"
+    },
+    "icebow": "Icebow",
+    "installing": "Installing %{version}…",
+    "look": "Check for updates",
+    "looking": "Looking for updates…",
+    "newest": "This is the newest version.",
+    "not_here": "This build of Icebow doesn’t update itself.",
+    "offered": "Icebow %{version} is available. You have %{current}.",
+    "open_page": "Open its page",
+    "ready": "Icebow %{version} is ready. It installs when you quit Icebow, or now if you restart it.",
+    "restart": "Restart Icebow",
+    "skip": "Skip this version",
+    "strip": {
+      "coming": "Downloading Icebow %{version}…",
+      "host": "Restart Icebow’s host to finish updating",
+      "offered": "Icebow %{version} is available",
+      "ready": "Icebow %{version} is ready",
+      "updated": "Icebow was updated to %{version}"
+    },
+    "title": "Updates",
+    "unheard": "Icebow looks for updates twice a day.",
+    "whats_new": "What’s new in %{version}"
   },
   "widgets": {
     "quota": {

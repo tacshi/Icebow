@@ -3,6 +3,8 @@ pub(crate) mod acl;
 pub(crate) mod editors;
 pub(crate) mod history;
 pub(crate) mod info;
+#[cfg(windows)]
+mod login_item;
 pub(crate) mod permissions;
 pub(crate) mod program;
 pub(crate) mod resources;

@@ -59,6 +59,7 @@ nsh-core = { version = "0.11.0", features = ["svg", "shader"] }
 nsh-base = { version = "0.11.0" }
 nsh-extra = { version = "0.11.0", default-features = false, features = ["share"] }
 nsh-system-controls = { version = "0.3.0" }
+nsh-updater = "0.11.0"
 log = "0.4"
 png = "0.18"
 qrcodegen = "1.8.0"

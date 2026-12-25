@@ -3467,21 +3467,21 @@
       "starting": "起動中…"
     },
     "instructions": {
+      "additional": "現在の選択に適用する追加の指示",
       "agents_md_fallback": "Icebow フォルダ内の AGENTS.md",
+      "all_models": "すべてのモデル",
+      "all_providers": "すべてのプロバイダー",
       "asking": "%{host} のエージェント指示を取得中…",
       "file_multi": "上記の指示のあとに、各コンピュータの Icebow フォルダ内の AGENTS.md（存在する場合）が追加されます。",
       "file_single": "上記の指示のあとに %{file}（存在する場合）が追加されます。",
-      "how_icebow_works": "Icebow の仕組み",
-      "own_words": "カスタム指示",
-      "provider": "プロバイダー",
-      "model": "モデル",
-      "all_providers": "すべてのプロバイダー",
-      "all_models": "すべてのモデル",
-      "additional": "現在の選択に適用する追加の指示",
-      "preview": "組み合わせた指示をプレビュー",
       "hide_preview": "プレビューを隠す",
-      "shorten": "%{limit}文字以内にしてください。",
+      "how_icebow_works": "Icebow の仕組み",
+      "model": "モデル",
+      "own_words": "カスタム指示",
       "own_words_placeholder": "すべてのエージェントに伝えたいこと（例: 「日本語で回答してください。」）",
+      "preview": "組み合わせた指示をプレビュー",
+      "provider": "プロバイダー",
+      "shorten": "%{limit}文字以内にしてください。",
       "summary": "セッション開始時に各エージェントの指示に追加されます（最大 %{words} 語）。ペアリングしたコンピュータ間で同期されます。",
       "too_old": "%{host} の Icebow が古いためエージェント指示を表示できません。アップデートしてください。",
       "use_icebows_words": "Icebow の既定文に戻す",
@@ -4069,6 +4069,40 @@
       "watch_ci": "CI を監視しますか？"
     },
     "untitled_session": "無題のセッション"
+  },
+  "updates": {
+    "answered": "アップデートサーバーの応答は %{status} でした。",
+    "automatic": "アップデートを自動的にインストール",
+    "automatic_about": "Icebow が新しいバージョンを自動でダウンロードし、終了時にインストールします。",
+    "coming": "%{version} をダウンロード中…",
+    "coming_of": "%{version} をダウンロード中: %{got} / %{of}。",
+    "failed": "アップデートできませんでした: %{reason}",
+    "host": {
+      "about": "Icebow のホストはまだアップデート前の %{version} で動いています。再起動すると、このコンピュータで実行中のセッションとターミナルが終了します。セッションはあとで続けられます。",
+      "restart": "ホストを再起動",
+      "title": "アップデートを完了"
+    },
+    "icebow": "Icebow",
+    "installing": "%{version} をインストール中…",
+    "look": "アップデートを確認",
+    "looking": "アップデートを確認中…",
+    "newest": "最新バージョンです。",
+    "not_here": "このビルドの Icebow は自動ではアップデートされません。",
+    "offered": "Icebow %{version} を利用できます。現在のバージョンは %{current} です。",
+    "open_page": "ダウンロードページを開く",
+    "ready": "Icebow %{version} の準備ができました。Icebow の終了時にインストールされます。今すぐ再起動してインストールすることもできます。",
+    "restart": "Icebow を再起動",
+    "skip": "このバージョンをスキップ",
+    "strip": {
+      "coming": "Icebow %{version} をダウンロード中…",
+      "host": "Icebow のホストを再起動してアップデートを完了",
+      "offered": "Icebow %{version} を利用できます",
+      "ready": "Icebow %{version} の準備ができました",
+      "updated": "Icebow を %{version} にアップデートしました"
+    },
+    "title": "アップデート",
+    "unheard": "Icebow は 1 日 2 回アップデートを確認します。",
+    "whats_new": "%{version} の新機能"
   },
   "widgets": {
     "quota": {

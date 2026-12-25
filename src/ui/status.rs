@@ -4,11 +4,15 @@ use std::collections::HashMap;
 
 use icebow_proto::SessionState;
 use nsh_base::theme;
-use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
+use nsh_core::{
+    ResizeMode,
+    element::{ImageSrc, IntoChild},
+    prelude::*,
+};
 
 use super::{
     button::{NavFocusable, TILE},
-    icons::{Icon, icon, svg_layer},
+    icons::{Icon, icon, icon_of, svg_layer},
     motion,
     text::{Type, label},
     tokens::{self, Ink},
@@ -410,6 +414,30 @@ pub fn offline_peers_strip(
             untracked(|| muted_ring(12.0))
         }
     });
+    foot_strip(leading, says, crate::ui::paint::MUTED_FG, on_press)
+        .test_id("offline-peers-strip")
+        .accessibility_label(move || Some(tr_args("app.ui_status.what_open_computers_settings", &[("what", &says())])))
+}
+
+/// Tappable strip with news of Icebow itself: an update, or what one changed.
+pub fn news_strip(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    says: impl Fn() -> SharedString + Copy + 'static,
+    on_press: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let leading = icon_of(glyph, 14.0);
+    foot_strip(leading, says, crate::ui::paint::FOREGROUND, on_press)
+        .test_id("app-update-strip")
+        .accessibility_label(move || Some(says()))
+}
+
+/// One line at the foot of the sidebar that opens the part of Settings it speaks of.
+fn foot_strip<M>(
+    leading: impl IntoChild<M>,
+    says: impl Fn() -> SharedString + Copy + 'static,
+    tone: fn() -> AdaptiveColor,
+    on_press: impl Fn() + Copy + 'static,
+) -> nsh_base::ButtonElement {
     nsh_base::button()
         .w_full()
         .flex_row()
@@ -426,8 +454,6 @@ pub fn offline_peers_strip(
         .hover(|s| s.bg(|| theme().accent))
         .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(super::button::focus_ring)
-        .test_id("offline-peers-strip")
-        .accessibility_label(move || Some(tr_args("app.ui_status.what_open_computers_settings", &[("what", &says())])))
         .on_press(on_press)
         .nav_focus_in_scope(2, 10, false, move || {
             on_press();
@@ -441,13 +467,7 @@ pub fn offline_peers_strip(
                 .items_center()
                 .gap_1p5()
                 .child(view().flex_shrink_0().child(leading))
-                .child(
-                    label(says, Type::Meta)
-                        .number_of_lines(1)
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .text_color(crate::ui::paint::MUTED_FG),
-                ),
+                .child(label(says, Type::Meta).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)).text_color(tone)),
         )
         .child(
             view()

@@ -38,6 +38,9 @@ const PROXY_MODE: &str = "proxy_mode";
 const PROXY_URL: &str = "proxy_url";
 const PROXY_NO_PROXY: &str = "proxy_no_proxy";
 const SIDECAR_PANE: &str = "sidecar_pane";
+const UPDATES_AUTO: &str = "updates_auto";
+const UPDATES_SKIPPED: &str = "updates_skipped";
+const SEEN_VERSION: &str = "seen_version";
 
 /// Persisted per-session Right Stage sidecar state (whether the sidecar pane is open for a
 /// parent session and which bound sidecar was last focused there).
@@ -600,6 +603,12 @@ struct Chosen {
     proxy_url: String,
     proxy_no_proxy: String,
     sidecar_panes: HashMap<(PathBuf, String), SavedSidecarPane>,
+    /// Whether Icebow's own updates are downloaded and installed without asking.
+    updates_auto: bool,
+    /// The version of Icebow the person chose not to be offered again.
+    updates_skipped: String,
+    /// The version of Icebow whose news the person has been shown.
+    seen_version: String,
 }
 
 impl Default for Chosen {
@@ -631,6 +640,9 @@ impl Default for Chosen {
             proxy_url: String::new(),
             proxy_no_proxy: String::new(),
             sidecar_panes: HashMap::new(),
+            updates_auto: false,
+            updates_skipped: String::new(),
+            seen_version: String::new(),
         }
     }
 }
@@ -722,6 +734,9 @@ impl Chosen {
                 (PROXY_NO_PROXY, no_proxy) => {
                     chosen.proxy_no_proxy = ProxySettings::normalize_no_proxy(no_proxy);
                 }
+                (UPDATES_AUTO, on) => chosen.updates_auto = matches!(on, "on" | "true" | "1"),
+                (UPDATES_SKIPPED, version) => chosen.updates_skipped = version.to_owned(),
+                (SEEN_VERSION, version) => chosen.seen_version = version.to_owned(),
                 (SIDECAR_PANE, raw) => {
                     let mut parts = raw.split('\t');
                     if let (Some(parent_home), Some(parent_id), Some(open_raw)) =
@@ -833,6 +848,14 @@ impl Chosen {
         }
         if !self.proxy_no_proxy.trim().is_empty() {
             out.push_str(&format!("{PROXY_NO_PROXY}={}\n", clean_line(self.proxy_no_proxy.trim())));
+        }
+        if self.updates_auto {
+            out.push_str(&format!("{UPDATES_AUTO}=on\n"));
+        }
+        for (key, version) in [(UPDATES_SKIPPED, &self.updates_skipped), (SEEN_VERSION, &self.seen_version)] {
+            if !version.trim().is_empty() {
+                out.push_str(&format!("{key}={}\n", clean_line(version.trim())));
+            }
         }
         let mut panes: Vec<(&(PathBuf, String), &SavedSidecarPane)> = self.sidecar_panes.iter().collect();
         panes.sort_by(|a, b| a.0.cmp(b.0));
@@ -1151,6 +1174,33 @@ impl Prefs {
         self.keep(|chosen| chosen.notifications = on);
     }
 
+    /// Whether Icebow's own updates are downloaded and installed without asking.
+    pub(crate) fn updates_auto(&self) -> bool {
+        self.chosen.with(|chosen| chosen.updates_auto)
+    }
+
+    pub(crate) fn set_updates_auto(&self, on: bool) {
+        self.keep(|chosen| chosen.updates_auto = on);
+    }
+
+    /// The version of Icebow the person chose not to be offered again, or nothing.
+    pub(crate) fn updates_skipped(&self) -> String {
+        self.chosen.with(|chosen| chosen.updates_skipped.clone())
+    }
+
+    pub(crate) fn skip_update(&self, version: &str) {
+        self.keep(|chosen| chosen.updates_skipped = version.to_owned());
+    }
+
+    /// The version of Icebow whose news the person has been shown, or nothing on a first run.
+    pub(crate) fn seen_version(&self) -> String {
+        self.chosen.with(|chosen| chosen.seen_version.clone())
+    }
+
+    pub(crate) fn set_seen_version(&self, version: &str) {
+        self.keep(|chosen| chosen.seen_version = version.to_owned());
+    }
+
     /// Whether this step of setting Icebow up is done or was passed by.
     pub(crate) fn welcomed(&self, step: &str) -> bool {
         self.chosen.with(|chosen| chosen.welcomed.iter().any(|done| done == step))
@@ -1361,6 +1411,9 @@ mod tests {
                             SavedSidecarPane { open: false, focused: None },
                         ),
                     ]),
+                    updates_auto: true,
+                    updates_skipped: "0.3.0".to_owned(),
+                    seen_version: "0.2.0".to_owned(),
                 };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
@@ -1396,6 +1449,9 @@ mod tests {
                 proxy_url: String::new(),
                 proxy_no_proxy: String::new(),
                 sidecar_panes: HashMap::new(),
+                updates_auto: false,
+                updates_skipped: String::new(),
+                seen_version: String::new(),
             }
         );
         std::fs::write(
