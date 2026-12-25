@@ -259,7 +259,8 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     }
 
     let mut config = EngineConfig::new(Root::of::<SettingsShortcutsHarness>());
-    config.environment.os = Os::Windows;
+    // The recorder hears keys as a view does, which a headless app does only as on Linux.
+    config.environment.os = Os::Linux;
     config.viewport = Size::new(Points(760.0), Points(680.0));
     let mut app = Headless::start(config).unwrap();
     app.wait_for("id:settings-shortcuts").unwrap();

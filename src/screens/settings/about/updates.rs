@@ -156,10 +156,16 @@ mod tests {
 
     #[test]
     fn how_far_a_download_has_come_reads_in_megabytes() {
-        let runtime = nsh_core::element::Runtime::default();
-        let _entered = runtime.enter();
-        let coming = |of| Stage::Coming { release: release(), got: 3_200_000, of };
-        assert_eq!(stage_says(&coming(Some(18_400_000))), "Downloading 0.2.0: 3.2 MB of 18.4 MB.");
-        assert_eq!(stage_says(&coming(None)), "Downloading 0.2.0…");
+        #[component]
+        fn Coming() -> impl IntoElement {
+            let coming = |of| Stage::Coming { release: release(), got: 3_200_000, of };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().child(text(stage_says(&coming(Some(18_400_000))))).child(text(stage_says(&coming(None))))
+            })
+        }
+        let config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<Coming>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("text:Downloading 0.2.0: 3.2 MB of 18.4 MB.").unwrap();
+        app.wait_for("text:Downloading 0.2.0…").unwrap();
     }
 }

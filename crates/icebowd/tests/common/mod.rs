@@ -93,6 +93,8 @@ impl Person for Client {
 pub fn home(name: &str) -> PathBuf {
     static NEXT_HOME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let seq = NEXT_HOME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // A Mac lets the path of the host's socket be 103 characters long, and its temp folder takes 49.
+    let name: String = name.chars().take(20).collect();
     let home = std::env::temp_dir().join(format!("mf-{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let mut overrides = icebowd::HostOverrides::new();
