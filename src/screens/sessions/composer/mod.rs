@@ -1154,8 +1154,15 @@ pub(super) fn bar(
         }
     });
 
+    // The signals made here are gone by the time a cleanup runs, so it reads this instead.
+    let dictating = Rc::new(std::cell::Cell::new(false));
+    let heard = Rc::clone(&dictating);
+    effect(move || heard.set(listening.get() || starting.get() || finishing.get()));
     cleanup(move || {
-        cancel_voice_all();
+        if dictating.get() {
+            kb.stop_external_mic_pcm();
+            voice::stop();
+        }
         desk.drafts().set_composing(false);
         desk.flush_current_draft();
     });
