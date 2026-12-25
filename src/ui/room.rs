@@ -33,6 +33,30 @@ pub fn panes() -> bool {
     across() >= 820.0 && (is_desktop() || idiom() == Idiom::Pad || window().height.0 >= PANES_MIN_TOUCH_HEIGHT)
 }
 
+/// How much of its row a one-pane window's top bar has room for beside the window's own buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BarRoom {
+    /// Back, New session, what needs you and Settings.
+    Least,
+    /// Search as well.
+    Some,
+    /// Every button.
+    All,
+}
+
+/// Only a computer's window shares its bar with buttons of the system, so elsewhere all fits.
+pub fn bar_room() -> BarRoom {
+    if !is_desktop() { BarRoom::All } else { bar_room_in(across()) }
+}
+
+fn bar_room_in(across: f32) -> BarRoom {
+    match across {
+        wide if wide >= 640.0 => BarRoom::All,
+        some if some >= 500.0 => BarRoom::Some,
+        _ => BarRoom::Least,
+    }
+}
+
 pub const WIDE_STAGE_BREAKPOINT: f32 = 1180.0;
 
 pub fn wide_stage() -> bool {

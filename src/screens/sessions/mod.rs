@@ -45,11 +45,11 @@ use crate::{
     keybindings::{ActionId, LastInput, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
     stage::SurfaceId,
     ui::{
-        BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG, Top,
-        Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form, frame, frame_with_sub,
-        frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable, provide_keyboard_accessory,
-        quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with, sidebar_icon_button,
-        small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        BarRoom, BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG,
+        Top, Type, action_tooltip, away_mark, bar, bar_room, bar_row, bindable, border_glow, for_form, frame,
+        frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
+        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with,
+        sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -323,14 +323,18 @@ fn top(
         )
     };
     let back = way(Go::Back, Icon::ChevronLeft, "app.screens_sessions.back", "go-back", ActionId::NavBack, 10);
-    let forward =
-        way(Go::Forward, Icon::ChevronRight, "app.screens_sessions.forward", "go-forward", ActionId::NavForward, 20);
+    // A narrow window's bar leaves out what the keyboard also reaches, so that nothing runs under the
+    // window's own buttons.
+    let all_fits = move || bar_room() == BarRoom::All;
+    let forward = when(all_fits, move || {
+        way(Go::Forward, Icon::ChevronRight, "app.screens_sessions.forward", "go-forward", ActionId::NavForward, 20)
+    });
     let arrows = view().flex_row().items_center().child(back).child(forward);
     // New session and Search top the list beside the open session, and are hidden with it; only a
     // window with no room for that list has them in its bar.
     let starts = (!panes()).then(|| {
         let search = when(
-            move || desk.has_sessions(),
+            move || desk.has_sessions() && bar_room() >= BarRoom::Some,
             move || {
                 let named = action_tooltip(crate::i18n::l("sessions.search.sessions"), ActionId::SessionSearch);
                 let do_search = move || open_search(desk, finder);
@@ -375,7 +379,7 @@ fn top(
                 }),
             ))
             .child(when(
-                move || desk.github_shown(),
+                move || desk.github_shown() && all_fits(),
                 move || {
                     let open_gh = move || ways.gh.open_default();
                     bindable(
@@ -393,7 +397,7 @@ fn top(
                     )
                 },
             ))
-            .child(looking::list_button(desk, looking::ListPlace::Bar))
+            .child(when(all_fits, move || looking::list_button(desk, looking::ListPlace::Bar)))
     });
     let away = move || {
         let active_host = ways.rex.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
@@ -418,17 +422,17 @@ fn top(
         },
     );
     let lead = view().flex_row().items_center().min_w(px(0.0)).child(arrows).child(starts).child(away);
-    let tools = tools(desk, terminal_host, field);
+    let tools = when(all_fits, move || tools(desk, terminal_host, field));
     let results = tray::button(host, ways.gh);
     let rex_alert = rex_blocked_pill(desk, ways.rex);
     let live = activity::button(desk, ways.rex, move || !beside(desk) || desk.stage().is_full());
     // A computer opens the Command Palette from the keyboard (`⇧⌘P`); only a touch screen, which
     // may have none, keeps a button for it.
     let cmd = (!is_desktop()).then(|| palette::button(ways.palette));
-    let workspace = files::buttons(desk, field);
+    let workspace = when(all_fits, move || files::buttons(desk, field));
     let team_btn = team::toolbar_button(desk);
     let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::ui::paint::BORDER);
-    let in_session = move || host().open_session().is_some();
+    let in_session = move || host().open_session().is_some() && all_fits();
     let has_after = cmd.is_some() || gear.is_some();
     let trail = view()
         .flex_row()
@@ -442,7 +446,7 @@ fn top(
         .child(when(in_session, rule))
         .child(results)
         .child(tools)
-        .child(has_after.then(rule))
+        .child(when(move || has_after && all_fits(), rule))
         .child(cmd)
         .child(gear);
     let rex_panes = rex::top_bar_panes(desk, ways.rex);

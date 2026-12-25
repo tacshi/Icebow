@@ -59,7 +59,8 @@ pub(crate) use motion::{
     swipe_spring, words_rise,
 };
 pub(crate) use room::{
-    MARGIN, WIDE_STAGE_BREAKPOINT, across, compact, fingers, floating, small, touch_target, wide_stage,
+    BarRoom, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, small, touch_target,
+    wide_stage,
 };
 pub(crate) use session::turn::{
     KeptInputs, Unfolded, brief_text, history,
