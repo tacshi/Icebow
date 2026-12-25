@@ -556,9 +556,6 @@ fn on_a_computer_the_bar_goes_back_and_forward_through_what_was_open() -> Result
 }
 
 fn mouse(app: &mut Headless, button: nsh_core::MouseButton) -> Result<(), String> {
-    if button == nsh_core::MouseButton::Back {
-        let _ = app.back();
-    }
     let screen = app.screen().id("id:screen")?;
     let up = nsh_core::MouseEvent::released(Default::default(), Default::default(), Default::default(), button);
     let up = nsh_core::EventPayload::Mouse(up);

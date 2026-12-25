@@ -44,9 +44,27 @@ impl Headless {
         nsh_testing::Headless::start(config).map(Self)
     }
 
+    #[track_caller]
     pub(crate) fn wait_for(&mut self, selector: &str) -> Result<(), String> {
-        self.0.wait_for_within(selector, WAIT)
+        placed(self.0.wait_for_within(selector, WAIT))
     }
+
+    #[track_caller]
+    pub(crate) fn wait_for_gone(&mut self, selector: &str, within: Duration) -> Result<(), String> {
+        placed(self.0.wait_for_gone(selector, within))
+    }
+
+    #[track_caller]
+    pub(crate) fn press(&mut self, selector: &str) -> Result<(), String> {
+        placed(self.0.press(selector))
+    }
+}
+
+/// Adds the line of the step that failed: a test often takes the same one more than once.
+#[track_caller]
+fn placed(step: Result<(), String>) -> Result<(), String> {
+    let at = std::panic::Location::caller();
+    step.map_err(|why| format!("{at}: {why}"))
 }
 
 impl std::ops::Deref for Headless {
@@ -80,7 +98,7 @@ impl Bench {
     /// Starts an isolated test bench that runs safely in parallel with all other tests.
     pub(crate) fn new(name: &str) -> Self {
         let seq = NEXT_BENCH.fetch_add(1, Ordering::Relaxed);
-        let home = std::env::temp_dir().join(format!("mf-app-{name}-{}-{seq}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("mf-{name}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();

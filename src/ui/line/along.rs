@@ -208,6 +208,13 @@ fn thumbnail(src: SharedString, failed: Signal<bool>) -> View {
         )
 }
 
+/// How far beyond itself the button that takes something off is pressed on a touch screen: outwards
+/// from its corner, as the middle of the picture under it opens that picture.
+fn take_off_reach() -> EdgeInsets {
+    let (out, inward) = if is_desktop() { (0.0, 0.0) } else { (10.0, 2.0) };
+    EdgeInsets { top: px(out), right: px(out), bottom: px(inward), left: px(inward) }
+}
+
 pub fn along_row(
     all: impl Fn() -> Vec<Along> + Copy + 'static,
     on_remove: impl Fn(&SharedString) + Copy + 'static,
@@ -249,6 +256,7 @@ pub fn along_row(
                 .absolute()
                 .top_1()
                 .right_1()
+                .hit_slop(take_off_reach())
                 .on_press(move || take_off(&key))
                 .nav_focus_scoped(NavZone::Session, 1, 56, false, move || {
                     take_off(&key_nav);

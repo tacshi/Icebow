@@ -214,8 +214,8 @@ fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_t
     let list_right = sheet.origin.x.0 + 340.0;
 
     let project = bounds(&app, &format!("{VIEW} >> label:Project: {long_repo}"))?;
-    let kind = bounds(&app, &format!("{VIEW} >> label:GitHub kind"))?;
-    let issues_tab = bounds(&app, &format!("{VIEW} >> label:GitHub kind >> role:tab >> nth=1"))?;
+    let kind = bounds(&app, &format!("{VIEW} >> label:Item type"))?;
+    let issues_tab = bounds(&app, &format!("{VIEW} >> label:Item type >> role:tab >> nth=1"))?;
     let filter = bounds(&app, &format!("{VIEW} >> label:Filter\u{2026}"))?;
     let state = bounds(&app, &format!("{VIEW} >> label:Item state"))?;
     let row = bounds(&app, &format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
