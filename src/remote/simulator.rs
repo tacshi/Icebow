@@ -5,6 +5,7 @@ use icebow_proto::{Call, Simulator, SimulatorButton, SimulatorId, SimulatorPictu
 use nsh_core::prelude::*;
 
 const AGAIN: Duration = Duration::from_millis(400);
+const AGAIN_IDLE_MAX: Duration = Duration::from_millis(2400);
 const AFTER: Duration = Duration::from_millis(150);
 const HOLD_MS: u32 = 900;
 const DRAG_HOLD_MS: u32 = 600;
@@ -18,17 +19,44 @@ pub(crate) struct Seen {
     simulator: Option<SimulatorId>,
     size: Option<(f64, f64)>,
     source: SharedString,
+    last_hash: Option<u64>,
+    unchanged_streak: u8,
     waiting: bool,
     refused: Option<SharedString>,
 }
 
+fn fnv1a_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 impl Seen {
-    fn shown(&mut self, picture: SimulatorPicture) {
-        self.source = format!("data:image/jpeg;base64,{}", picture.jpeg.base64()).into();
-        self.size = Some((f64::from(picture.width), f64::from(picture.height)));
-        self.simulator = Some(picture.simulator);
+    /// Applies a newly received frame and returns the adaptive delay until the next capture.
+    fn shown(&mut self, picture: SimulatorPicture) -> Duration {
+        let hash = fnv1a_hash(&picture.jpeg.0);
+        let same_sim = self.simulator.as_ref() == Some(&picture.simulator);
+        let unchanged = same_sim && self.last_hash == Some(hash);
+        if unchanged {
+            self.unchanged_streak = self.unchanged_streak.saturating_add(1);
+        } else {
+            self.unchanged_streak = 0;
+            self.last_hash = Some(hash);
+            self.source = format!("data:image/jpeg;base64,{}", picture.jpeg.base64()).into();
+            self.size = Some((f64::from(picture.width), f64::from(picture.height)));
+            self.simulator = Some(picture.simulator);
+        }
         self.waiting = false;
         self.refused = None;
+        let shift = self.unchanged_streak.min(3);
+        AGAIN.saturating_mul(1u32 << shift).min(AGAIN_IDLE_MAX)
+    }
+
+    fn reset_backoff(&mut self) {
+        self.unchanged_streak = 0;
     }
 
     fn asking(&mut self) {
@@ -102,6 +130,7 @@ pub(crate) struct Simulators {
     seen: Signal<Seen>,
     active: Signal<bool>,
     width: Stored<u32>,
+    poll_gen: Stored<u64>,
 }
 
 impl Simulators {
@@ -115,6 +144,7 @@ impl Simulators {
             seen: signal(Seen::default()),
             active: signal(false),
             width: stored(FIRST_WIDTH),
+            poll_gen: stored(0),
         }
     }
 
@@ -148,8 +178,11 @@ impl Simulators {
             Update::SimulatorPicture(picture) => {
                 let wanted = self.current_untracked().is_some_and(|current| current.id == picture.simulator);
                 if wanted && self.active.get_untracked() {
-                    self.seen.update(|seen| seen.shown(*picture));
-                    self.look_in(AGAIN);
+                    let mut delay = AGAIN;
+                    self.seen.update(|seen| {
+                        delay = seen.shown(*picture);
+                    });
+                    self.look_in(delay);
                 } else if !wanted {
                     self.seen.update(|seen| seen.waiting = false);
                     if self.active.get_untracked() {
@@ -249,6 +282,7 @@ impl Simulators {
     pub(crate) fn touched(&self, from: (f64, f64), to: (f64, f64)) {
         let (Some(current), Some(touch)) = (self.current_untracked(), touch(from, to)) else { return };
         if self.ask(Call::TouchSimulator { simulator: current.id, touch }) {
+            self.seen.update(Seen::reset_backoff);
             self.look_in(AFTER);
         }
     }
@@ -260,6 +294,7 @@ impl Simulators {
             _ => AFTER,
         };
         if self.ask(Call::TouchSimulator { simulator: current.id, touch }) {
+            self.seen.update(Seen::reset_backoff);
             self.look_in(wait);
         }
     }
@@ -271,6 +306,7 @@ impl Simulators {
             _ => AFTER,
         };
         if self.ask(Call::TouchSimulator { simulator: current.id, touch }) {
+            self.seen.update(Seen::reset_backoff);
             self.look_in(wait);
         }
     }
@@ -278,6 +314,7 @@ impl Simulators {
     pub(crate) fn press(&self, button: SimulatorButton) {
         let Some(current) = self.current_untracked() else { return };
         if self.ask(Call::TouchSimulator { simulator: current.id, touch: Touch::Button { button } }) {
+            self.seen.update(Seen::reset_backoff);
             self.look_in(AFTER);
         }
     }
@@ -296,10 +333,14 @@ impl Simulators {
 
     fn look_in(&self, wait: Duration) {
         let simulators = *self;
+        let gen_id = self.poll_gen.with(|g| {
+            *g = g.wrapping_add(1);
+            *g
+        });
         self.owner.run(|| {
             drop(spawn(async move {
                 timer(wait).await;
-                if !simulators.ended.get_untracked() {
+                if !simulators.ended.get_untracked() && simulators.poll_gen.try_with(|g| *g) == Some(gen_id) {
                     simulators.look();
                 }
             }));
@@ -365,5 +406,19 @@ mod tests {
             newest_started(std::slice::from_ref(&second), &[first.clone(), second.clone(), third.clone()]),
             Some(third.id)
         );
+    }
+
+    #[test]
+    fn simulator_polling_backs_off_on_identical_frames_and_resets_on_change() {
+        let sim = simulator("emulator-5554");
+        let mut seen = Seen::default();
+        assert_eq!(seen.shown(picture(&sim)), AGAIN);
+        assert_eq!(seen.shown(picture(&sim)), AGAIN * 2);
+        assert_eq!(seen.shown(picture(&sim)), AGAIN * 4);
+        assert_eq!(seen.shown(picture(&sim)), AGAIN_IDLE_MAX);
+
+        let mut changed = picture(&sim);
+        changed.jpeg = Bytes(vec![0xff, 0xd8, 0x01]);
+        assert_eq!(seen.shown(changed), AGAIN);
     }
 }

@@ -341,14 +341,23 @@ fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64, co
     )
 }
 
-fn comments_section(host: Host, now_ms: f64, comments: &[GitHubComment], pictures: &Pictures) -> Option<View> {
+fn live_age(host: Host, updated_ms: u64) -> Option<crate::ui::LiveText> {
+    (updated_ms > 0).then(|| {
+        Box::new(move || SharedString::from(timeline::brief(host.now_ms(), updated_ms))) as crate::ui::LiveText
+    })
+}
+
+fn comments_section(host: Host, comments: &[GitHubComment], pictures: &Pictures) -> Option<View> {
     (!comments.is_empty()).then(|| {
         let heading = tr_args("app.github_detail.comments_n", &[("n", &comments.len())]);
         let rows: Vec<View> = comments
             .iter()
             .map(|c| {
-                let age = if c.updated_ms > 0 { timeline::brief(now_ms, c.updated_ms) } else { String::new() };
-                gh_comment_card(c.author.clone(), age, gh_markdown(host, c.body.trim().to_owned(), pictures))
+                gh_comment_card(
+                    c.author.clone(),
+                    live_age(host, c.updated_ms),
+                    gh_markdown(host, c.body.trim().to_owned(), pictures),
+                )
             })
             .collect();
         view()
@@ -360,14 +369,11 @@ fn comments_section(host: Host, now_ms: f64, comments: &[GitHubComment], picture
     })
 }
 
-fn review_thread_card(host: Host, now_ms: f64, thread: &ReviewThread, pictures: &Pictures) -> View {
-    let entries: Vec<(String, String, View)> = thread
+fn review_thread_card(host: Host, thread: &ReviewThread, pictures: &Pictures) -> View {
+    let entries: Vec<crate::ui::ReviewThreadEntry> = thread
         .entries()
         .into_iter()
-        .map(|c| {
-            let age = if c.updated_ms > 0 { timeline::brief(now_ms, c.updated_ms) } else { String::new() };
-            (c.author, age, gh_markdown(host, c.body.trim().to_owned(), pictures))
-        })
+        .map(|c| (c.author, live_age(host, c.updated_ms), gh_markdown(host, c.body.trim().to_owned(), pictures)))
         .collect();
     gh_review_thread_card(thread.path.clone(), thread.line, thread.resolved, entries)
 }
@@ -569,10 +575,9 @@ fn issue_detail_view(
         let mut badges = vec![gh_state(Icon::Issue, format_state(&s.state, false), issue_tone(&s.state))];
         badges.extend(s.labels.iter().cloned().map(gh_meta_pill));
         let linked_bar = linked_sessions_bar(host, mode, &s.linked_sessions);
-        let now_ms = host.now_ms();
         let pictures = Pictures::new(detail.pictures);
         let prose = gh_markdown(host, display_body(&detail.body), &pictures);
-        let comments = comments_section(host, now_ms, &detail.comments, &pictures);
+        let comments = comments_section(host, &detail.comments, &pictures);
         let title: SharedString = format!("#{} {}", s.number, s.title).into();
         let of = proj_stored.with(|p| item_of(host, p, &s.author));
         let stage_title = mode.is_stage().then(|| stage_detail_title(title, of));
@@ -775,6 +780,9 @@ fn pull_detail_view(
         }
     });
     set_interval(PR_DETAIL_POLL_INTERVAL, move || {
+        if untracked(lifecycle) == nsh_core::platform::Lifecycle::Background {
+            return;
+        }
         let needs = pull.with_untracked(|p| {
             p.as_ref().is_some_and(|d| {
                 let live_now = live.get_untracked();
@@ -993,15 +1001,14 @@ fn pull_detail_view(
                     .child(label(move || branch_line.clone(), Type::Meta).text_color(crate::ui::paint::MUTED_FG))
                     .child(linked_sessions_bar(host, mode, &s.linked_sessions));
 
-                let now_ms = host.now_ms();
                 let prose = gh_markdown(host, display_body(&body_text), &pictures);
-                let comments = comments_section(host, now_ms, &comments_list, &pictures);
+                let comments = comments_section(host, &comments_list, &pictures);
 
                 let unresolved: Vec<_> = threads.iter().filter(|t| !t.resolved).collect();
                 let threads_section = (!unresolved.is_empty()).then(|| {
                     let heading = tr_args("app.github_detail.review_comments_n", &[("n", &unresolved.len())]);
                     let rows: Vec<View> =
-                        unresolved.into_iter().map(|t| review_thread_card(host, now_ms, t, &pictures)).collect();
+                        unresolved.into_iter().map(|t| review_thread_card(host, t, &pictures)).collect();
                     view()
                         .gap_2()
                         .child(
@@ -1037,7 +1044,7 @@ fn pull_detail_view(
                         move || show_resolved.get(),
                         move || {
                             let rows: Vec<View> = resolved_stored
-                                .with(|ts| ts.iter().map(|t| review_thread_card(host, now_ms, t, &pictures)).collect());
+                                .with(|ts| ts.iter().map(|t| review_thread_card(host, t, &pictures)).collect());
                             view().gap_2().children(rows)
                         },
                     );
@@ -1292,11 +1299,9 @@ fn pull_detail_view(
                                     });
                                 };
                                 let build_threads = move || {
-                                    let now = host.now_ms();
                                     let pictures = pictures.get();
-                                    threads_stored.with(|ts| {
-                                        ts.iter().map(|t| review_thread_card(host, now, t, &pictures)).collect()
-                                    })
+                                    threads_stored
+                                        .with(|ts| ts.iter().map(|t| review_thread_card(host, t, &pictures)).collect())
                                 };
                                 gh_file_diff_card(
                                     f.path,

@@ -3408,7 +3408,7 @@
         "title": "Hardware y nota para agentes"
       },
       "keep_awake": {
-        "about": "La pantalla aún puede entrar en reposo.",
+        "about": "La pantalla aún puede entrar en reposo. Si está ocupado mantiene el equipo activo mientras ejecuta trabajo y durante 15 minutos mientras espera tu respuesta.",
         "always": "Siempre",
         "off": "Desactivado",
         "status_always_on": "Manteniendo activo · Siempre encendido.",

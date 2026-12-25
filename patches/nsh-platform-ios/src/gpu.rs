@@ -65,6 +65,8 @@ pub(crate) struct SurfaceGpu {
     /// The screen's pixels per point.
     scale: CGFloat,
     link: Retained<CADisplayLink>,
+    /// The surface is in the background; keep the display link paused.
+    suspended: bool,
     /// The link is unpaused; shared with [`GpuViews::on_ready`] to avoid
     /// dispatching to the main queue while the display link already ticks.
     ticking: Arc<AtomicBool>,
@@ -87,7 +89,20 @@ impl SurfaceGpu {
             shown: FxHashMap::default(),
             scale: 2.0,
             link,
+            suspended: false,
             ticking: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn set_suspended(&mut self, suspended: bool) {
+        if self.suspended == suspended {
+            return;
+        }
+        self.suspended = suspended;
+        if suspended {
+            self.pause();
+        } else {
+            self.start();
         }
     }
 
@@ -262,7 +277,7 @@ impl SurfaceGpu {
 
     /// Runs the display link while a view wants a frame.
     fn start(&mut self) {
-        if self.ticking.load(Ordering::SeqCst) || !self.sync() {
+        if self.suspended || self.ticking.load(Ordering::SeqCst) || !self.sync() {
             return;
         }
         self.ticking.store(true, Ordering::SeqCst);
@@ -273,6 +288,10 @@ impl SurfaceGpu {
     /// done, reports the events to `control`, and pauses the link once no
     /// view wants a frame.
     pub(crate) fn frame(&mut self, control: &EngineControl) {
+        if self.suspended {
+            self.pause();
+            return;
+        }
         self.sync();
         let Some(views) = self.views.as_mut() else {
             self.pause();

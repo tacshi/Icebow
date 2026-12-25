@@ -100,6 +100,11 @@ impl Fps {
         fps
     }
 
+    /// Pauses or resumes the FPS display link when the scene backgrounds/foregrounds.
+    pub(crate) fn set_suspended(&self, suspended: bool) {
+        self.link.setPaused(suspended);
+    }
+
     /// The display link's animations ticked in `cost`; `changed`: values
     /// moved.
     pub(crate) fn ticked(&self, cost: Duration, changed: bool) {

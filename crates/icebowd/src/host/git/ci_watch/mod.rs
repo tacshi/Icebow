@@ -925,6 +925,7 @@ impl CiWatch {
         }
         let host = Arc::downgrade(self);
         let wake = Arc::clone(&self.wake);
+        let mut heard = self.shared.listen();
         tokio::spawn(async move {
             let mut unknown_polls: HashMap<SessionId, (String, u8)> = HashMap::new();
             loop {
@@ -934,6 +935,21 @@ impl CiWatch {
                 } else {
                     Vec::new()
                 };
+                if active.is_empty() {
+                    unknown_polls.clear();
+                    drop(watch);
+                    loop {
+                        tokio::select! {
+                            () = wake.notified() => break,
+                            res = heard.recv() => match res {
+                                Ok(Change::Settings) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                                Ok(_) => {}
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let mut starved = false;
                 let mut unmetered = false;
                 let mut any_fresh = false;

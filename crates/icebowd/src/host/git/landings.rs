@@ -26,6 +26,7 @@ use crate::{
 };
 
 const HERE_EVERY: Duration = Duration::from_secs(60);
+const IDLE_TIDY_EVERY: Duration = Duration::from_secs(10 * 60);
 const GITHUB_EVERY: Duration = Duration::from_secs(10 * 60);
 const OPEN_EVERY: Duration = Duration::from_secs(30);
 const OPEN_FOR: Duration = Duration::from_secs(60 * 60);
@@ -100,10 +101,11 @@ impl Landings {
                     }
                 }
                 let now = Instant::now();
+                let tidy_cadence = if watched.is_empty() { IDLE_TIDY_EVERY } else { HERE_EVERY };
                 let github_tidy = github_allowed
                     && last_github_tidy
                         .is_none_or(|at| now >= at + GITHUB_EVERY || (looked && now >= at + LOOKED_EVERY));
-                let local_tidy = github_tidy || last_local_tidy.is_none_or(|at| now >= at + HERE_EVERY);
+                let local_tidy = github_tidy || last_local_tidy.is_none_or(|at| now >= at + tidy_cadence);
                 if local_tidy {
                     last_local_tidy = Some(now);
                     if github_tidy {
@@ -112,7 +114,7 @@ impl Landings {
                     tidy(github_tidy);
                 }
                 drop(shared);
-                let latest = Instant::now() + HERE_EVERY;
+                let latest = Instant::now() + tidy_cadence;
                 let next = watched.values().map(Watched::next).min().map_or(latest, |next| next.min(latest));
                 tokio::select! {
                     () = tokio::time::sleep_until(next) => {}

@@ -66,7 +66,8 @@ impl Drop for PeerPresenceGuard {
 pub type Reached = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
 
 const RELAY_WAIT: Duration = Duration::from_secs(6);
-const NETWORK_HEALTH_INTERVAL: Duration = Duration::from_secs(15);
+const NETWORK_HEALTH_INTERVAL: Duration = Duration::from_secs(30);
+const NETWORK_NUDGE_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 const UNTRUSTED_IDLE: Duration = Duration::from_secs(30);
 const LOCAL_CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -1148,6 +1149,8 @@ async fn listen_with_options(
             interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
         let mut health_tick = tokio::time::interval_at(tokio::time::Instant::now() + health_interval, health_interval);
         health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut offline_nudges: u32 = 0;
+        let mut next_offline_nudge: Option<tokio::time::Instant> = None;
         let refresh_advertised = |ep: &iroh::Endpoint,
                                   relays: &Relays,
                                   tailscale: &Mutex<TailscaleAdvert>,
@@ -1186,6 +1189,8 @@ async fn listen_with_options(
                     if updated.is_err() {
                         break;
                     }
+                    offline_nudges = 0;
+                    next_offline_nudge = None;
                     last_fingerprint =
                         interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
                     refresh_advertised(&watch_endpoint, &watch_relays, &health_tailscale, &near_tx, &health_reach_tx);
@@ -1194,14 +1199,38 @@ async fn listen_with_options(
                     if relay_updated.is_err() {
                         break;
                     }
+                    if carrier::has_connected_relay(&watch_endpoint) {
+                        offline_nudges = 0;
+                        next_offline_nudge = None;
+                    }
                     refresh_advertised(&watch_endpoint, &watch_relays, &health_tailscale, &near_tx, &health_reach_tx);
                 }
                 _ = health_tick.tick() => {
                     let next_fingerprint =
                         interface_fingerprint(&carrier::near(&watch_endpoint), &carrier::tailnet(&watch_endpoint));
                     let has_relay = carrier::has_connected_relay(&watch_endpoint);
+                    if has_relay {
+                        offline_nudges = 0;
+                        next_offline_nudge = None;
+                    }
+                    let fingerprint_changed = next_fingerprint != last_fingerprint;
+                    if fingerprint_changed {
+                        offline_nudges = 0;
+                        next_offline_nudge = None;
+                    }
                     if should_nudge_network_change(&watch_relays, has_relay, &last_fingerprint, &next_fingerprint) {
+                        let now = tokio::time::Instant::now();
+                        if !fingerprint_changed && next_offline_nudge.is_some_and(|at| now < at) {
+                            continue;
+                        }
                         last_fingerprint = next_fingerprint;
+                        if !has_relay {
+                            let backoff = health_interval
+                                .saturating_mul(1u32 << offline_nudges.min(4))
+                                .min(NETWORK_NUDGE_MAX_BACKOFF);
+                            offline_nudges = offline_nudges.saturating_add(1);
+                            next_offline_nudge = Some(now + backoff);
+                        }
                         watch_endpoint.network_change().await;
                         refresh_advertised(&watch_endpoint, &watch_relays, &health_tailscale, &near_tx, &health_reach_tx);
                     }

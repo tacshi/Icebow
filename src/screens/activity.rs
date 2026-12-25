@@ -187,7 +187,12 @@ fn pill_label(needs: usize, working: usize, done: usize) -> String {
 pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     let open = signal(false);
     let filter = signal(String::new());
-    let items = computed(move || collect_activity(desk, rex_open));
+    let items = computed(move || {
+        if !visible() {
+            return Vec::new();
+        }
+        collect_activity(desk, rex_open)
+    });
 
     let counts = computed(move || {
         items.with(|all| {

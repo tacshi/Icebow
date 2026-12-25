@@ -169,6 +169,9 @@ fn apply_state(hwnd: HWND, state: TrayState) {
             return;
         }
 
+        if super::should_skip_tray_update(local.added, local.state.as_ref(), &state) {
+            return;
+        }
         if local.last_tone != Some(state.tone) {
             if let Some(old) = local.icon.take() {
                 unsafe {

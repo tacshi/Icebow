@@ -20,7 +20,7 @@ use super::*;
 use crate::terminal::running_dev_server_ports;
 
 /// Interval between liveness probes while all active tunnels on this host appear healthy.
-const TUNNEL_POLL_HEALTHY: Duration = Duration::from_secs(5);
+const TUNNEL_POLL_HEALTHY: Duration = Duration::from_secs(15);
 /// Faster confirmation interval once a tunnel fails one probe.
 const TUNNEL_POLL_RECHECK: Duration = Duration::from_secs(2);
 /// Follow-up delay after a managed dev server exits if its socket has not closed yet.
@@ -301,6 +301,9 @@ impl Host {
                 }
                 if !self.link.with_untracked(|link| *link == Link::Connected) {
                     self.tunnel_watch.with(TunnelWatch::reset_closed_streaks);
+                    continue;
+                }
+                if untracked(lifecycle) == Lifecycle::Background {
                     continue;
                 }
                 let targets = self.tunnel_watch.with(|watch| watch.snapshot(&active));

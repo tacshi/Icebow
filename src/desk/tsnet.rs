@@ -274,7 +274,15 @@ impl ClientTsnet {
         let home = self.home.get();
         let supervisor = self.supervisor.get();
         icebow_link::spawn_on_link(async move {
+            static LAST_TARGETS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
             let targets = collect_client_tsnet_targets(&home);
+            {
+                let mut prev = LAST_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+                if prev.as_ref() == Some(&targets) {
+                    return;
+                }
+                *prev = Some(targets.clone());
+            }
             supervisor.set_allowed_targets(targets).await;
         });
     }

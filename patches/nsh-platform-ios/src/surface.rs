@@ -903,6 +903,13 @@ impl RootView {
             };
             if ours {
                 view.ivars().lifecycle.set(state);
+                if let Ok(running) = view.ivars().running.try_borrow()
+                    && let Some(running) = running.as_ref()
+                    && let Ok(mut mounter) = running.mounter.get(view.mtm()).try_borrow_mut()
+                    && let Some(mounter) = mounter.as_mut()
+                {
+                    mounter.set_background(state == Lifecycle::Background);
+                }
                 // The keys held in a surface that stopped taking input lose
                 // their releases; forget them without inventing one.
                 if state != Lifecycle::Active {

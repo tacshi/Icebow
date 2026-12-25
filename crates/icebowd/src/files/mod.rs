@@ -40,6 +40,48 @@ pub(crate) fn is_repository(folder: &Path) -> bool {
     git.is_file() || git.join("HEAD").is_file()
 }
 
+/// Resolves the `.git` directory for `folder`, following a worktree's `.git` file pointer.
+pub(super) fn git_dir(folder: &Path) -> Option<PathBuf> {
+    let dot_git = folder.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let pointer = std::fs::read_to_string(&dot_git).ok()?;
+    Some(folder.join(pointer.strip_prefix("gitdir:")?.trim()))
+}
+
+/// Resolves the repository's `config` file path (following `commondir` for linked worktrees).
+pub(crate) fn git_config_path(folder: &Path) -> Option<PathBuf> {
+    let dir = git_dir(folder)?;
+    let commondir = dir.join("commondir");
+    if let Ok(rel) = std::fs::read_to_string(&commondir) {
+        let trimmed = rel.trim();
+        if !trimmed.is_empty() {
+            return Some(dir.join(trimmed).join("config"));
+        }
+    }
+    Some(dir.join("config"))
+}
+
+/// Latest modified time of user-level git config files (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`),
+/// used to invalidate cached remote detection when `insteadOf` or global git settings change.
+pub(crate) fn global_git_config_mtime() -> Option<std::time::SystemTime> {
+    let mut latest: Option<std::time::SystemTime> = None;
+    let mut consider = |path: PathBuf| {
+        if let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) {
+            latest = Some(latest.map_or(modified, |cur| cur.max(modified)));
+        }
+    };
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
+        consider(home.join(".gitconfig"));
+        consider(home.join(".config").join("git").join("config"));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        consider(xdg.join("git").join("config"));
+    }
+    latest
+}
+
 /// Returns the git repository root containing `folder`, when `folder` is inside a git worktree.
 pub(crate) fn git_root(folder: &Path) -> Option<PathBuf> {
     if !folder.is_dir() {

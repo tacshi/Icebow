@@ -9,7 +9,9 @@ use icebow_proto::{Simulator, SimulatorId, SimulatorPicture, Touch};
 use super::super::shared::{Change, Shared};
 use crate::machine::simulators;
 
-const EVERY: Duration = Duration::from_secs(2);
+const EVERY_ACTIVE: Duration = Duration::from_secs(3);
+const EVERY_IDLE_INITIAL: Duration = Duration::from_secs(4);
+const EVERY_IDLE_MAX: Duration = Duration::from_secs(15);
 
 pub(in crate::host) struct Simulators {
     shared: Arc<Shared>,
@@ -33,18 +35,42 @@ impl Simulators {
 
     pub(in crate::host) fn watch(self: &Arc<Self>) {
         let host = Arc::downgrade(self);
+        let mut heard = self.shared.listen();
         tokio::spawn(async move {
+            let mut idle_delay = EVERY_IDLE_INITIAL;
             loop {
                 let Some(simulators) = host.upgrade() else { return };
-                simulators.look_around().await;
+                let has_running = simulators.look_around().await;
                 drop(simulators);
-                tokio::time::sleep(EVERY).await;
+                let delay = if has_running {
+                    idle_delay = EVERY_IDLE_INITIAL;
+                    EVERY_ACTIVE
+                } else {
+                    let d = idle_delay;
+                    idle_delay = (idle_delay * 2).min(EVERY_IDLE_MAX);
+                    d
+                };
+                let deadline = tokio::time::Instant::now() + delay;
+                loop {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(deadline) => break,
+                        res = heard.recv() => match res {
+                            Ok(Change::Shell(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                idle_delay = EVERY_IDLE_INITIAL;
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        }
+                    }
+                }
             }
         });
     }
 
-    async fn look_around(&self) {
+    async fn look_around(&self) -> bool {
         let running = self.machine.running().await;
+        let has_running = !running.is_empty();
         let changed = {
             let mut kept = self.kept();
             let changed = *kept != running;
@@ -54,6 +80,7 @@ impl Simulators {
         if changed {
             self.shared.tell(Change::Simulators);
         }
+        has_running
     }
 
     fn known(&self, simulator: &SimulatorId) -> Result<()> {

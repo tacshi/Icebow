@@ -130,7 +130,8 @@ impl CursorBlink {
             frames,
             KeyframeTiming::new(2.0 * ms(CURSOR_BLINK))
                 .easing(Easing::Linear)
-                .infinite(),
+                .infinite()
+                .frame_rate(20.0),
         );
         // A delay before the loop, not the keyframes' own: theirs would hold
         // the first keyframe, hidden.

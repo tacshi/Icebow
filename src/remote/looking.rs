@@ -20,6 +20,7 @@ const DELAY_DRAG: Duration = Duration::from_millis(45);
 const DELAY_ACTIVE: Duration = Duration::from_millis(75);
 const DELAY_CHANGING: Duration = Duration::from_millis(180);
 const DELAY_IDLE: Duration = Duration::from_millis(320);
+const DELAY_IDLE_MAX: Duration = Duration::from_millis(2000);
 
 /// Normalized zoom viewport over the full remote display (`1.0` = whole display, up to `4.0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -110,6 +111,7 @@ pub(crate) struct Looking {
     active_until_ms: f64,
     target_width: Option<u32>,
     last_hash: Option<u64>,
+    unchanged_streak: u8,
     last_clipboard_seq: Option<u64>,
     refused: Option<SharedString>,
 }
@@ -322,6 +324,7 @@ impl Looking {
 
     pub(crate) fn mark_active(&mut self, now_ms: f64) {
         self.active_until_ms = self.active_until_ms.max(now_ms + ACTIVE_WINDOW_MS);
+        self.unchanged_streak = 0;
         if self.waiting {
             self.refresh_pending = true;
         }
@@ -331,6 +334,7 @@ impl Looking {
         let ended = self.dragging && !dragging;
         self.dragging = dragging;
         self.active_until_ms = self.active_until_ms.max(now_ms + ACTIVE_WINDOW_MS);
+        self.unchanged_streak = 0;
         if ended {
             // Request a crisp settled frame at full quality when the drag finishes.
             self.last_hash = None;
@@ -346,7 +350,9 @@ impl Looking {
         } else if now_ms < self.active_until_ms {
             DELAY_ACTIVE
         } else if unchanged {
-            DELAY_IDLE
+            // Progressive idle backoff (320ms -> 640ms -> 1280ms -> 2000ms) while screen is static.
+            let shift = self.unchanged_streak.saturating_sub(1).min(3);
+            DELAY_IDLE.saturating_mul(1u32 << shift).min(DELAY_IDLE_MAX)
         } else {
             DELAY_CHANGING
         }
@@ -380,6 +386,7 @@ impl Looking {
     pub(crate) fn shown(&mut self, picture: Picture) -> bool {
         let clip_changed = self.observe_clipboard_seq(picture.clipboard_seq);
         self.last_hash = picture.hash;
+        self.unchanged_streak = 0;
         self.source = format!("data:image/jpeg;base64,{}", picture.jpeg.base64()).into();
         self.picture = Some(picture);
         self.waiting = false;
@@ -390,6 +397,7 @@ impl Looking {
     pub(crate) fn unchanged(&mut self, clipboard_seq: Option<u64>) -> bool {
         self.waiting = false;
         self.refused = None;
+        self.unchanged_streak = self.unchanged_streak.saturating_add(1);
         self.observe_clipboard_seq(clipboard_seq)
     }
 
@@ -545,5 +553,24 @@ mod tests {
         assert!(looking.would_sharpen(1100));
         assert!(looking.sharpen(1100));
         assert!(!looking.would_sharpen(1100));
+    }
+
+    #[test]
+    fn idle_screen_polling_backs_off_progressively_and_resets_on_change_or_input() {
+        let mut looking = Looking::default();
+        looking.shown(picture(None));
+        looking.unchanged(None);
+        assert_eq!(looking.next_delay(5000.0, true), DELAY_IDLE);
+        looking.unchanged(None);
+        assert_eq!(looking.next_delay(5000.0, true), DELAY_IDLE * 2);
+        looking.unchanged(None);
+        assert_eq!(looking.next_delay(5000.0, true), DELAY_IDLE * 4);
+        looking.unchanged(None);
+        assert_eq!(looking.next_delay(5000.0, true), DELAY_IDLE_MAX);
+
+        looking.shown(picture(None));
+        assert_eq!(looking.next_delay(5000.0, false), DELAY_CHANGING);
+        looking.unchanged(None);
+        assert_eq!(looking.next_delay(5000.0, true), DELAY_IDLE);
     }
 }

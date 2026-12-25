@@ -560,6 +560,7 @@ pub(crate) struct Rv {
     /// A resize ended: `doc_window` takes the new viewport's window.
     pub(super) window_settled: Signal<u64>,
     blink_task: Rc<RefCell<Option<Spawned<()>>>>,
+    blink_stop: Rc<RefCell<Option<Spawned<()>>>>,
     base_keymap: Rc<Keymap>,
     /// A press on a table's handle or grip being dragged.
     pub(crate) table_gesture: Rc<RefCell<Option<TableGesture>>>,
@@ -673,6 +674,7 @@ impl Rv {
             window_resize: Rc::default(),
             window_settled: signal(0),
             blink_task: Rc::default(),
+            blink_stop: Rc::default(),
             base_keymap: Rc::new(base_keymap),
             table_gesture: Rc::default(),
             table_preview: signal(None),
@@ -3950,8 +3952,11 @@ impl Rv {
     }
 
     fn restart_blink(&self) {
-        if let Some(task) = self.blink_task.borrow_mut().take() {
-            task.cancel();
+        const BLINK_IDLE_STOP: Duration = Duration::from_secs(15);
+        for task in [&self.blink_task, &self.blink_stop] {
+            if let Some(task) = task.borrow_mut().take() {
+                task.cancel();
+            }
         }
         self.blink.set(true);
         // Steady while the keyboard's trackpad moves it, as UIKit's.
@@ -3960,9 +3965,19 @@ impl Rv {
         }
         let blink = self.blink;
         let task = set_interval(Duration::from_millis(530), move || {
-            blink.update(|b| *b = !*b);
+            if untracked(nsh_core::prelude::lifecycle) == nsh_core::platform::Lifecycle::Active {
+                blink.update(|b| *b = !*b);
+            }
         });
         *self.blink_task.borrow_mut() = Some(task);
+        let blinking = self.blink_task.clone();
+        let stop = set_timeout(BLINK_IDLE_STOP, move || {
+            if let Some(task) = blinking.borrow_mut().take() {
+                task.cancel();
+            }
+            blink.set(true);
+        });
+        *self.blink_stop.borrow_mut() = Some(stop);
     }
 
     /// The keyboard's trackpad (iOS: the space bar held, two fingers on an

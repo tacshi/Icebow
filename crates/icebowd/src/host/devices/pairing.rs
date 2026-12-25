@@ -37,6 +37,7 @@ const DISOWN: &str = "disown:";
 const DISOWN_AGAIN: Duration = Duration::from_secs(60);
 const VOUCH_AGAIN: Duration = Duration::from_secs(15);
 const PEER_LINK_EVERY: Duration = Duration::from_secs(15);
+const PEER_LINK_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const REACH_SYNC_AGAIN: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +56,11 @@ pub(crate) struct CachedPeerInfo {
     pub last_seen_ms: u64,
 }
 const TAILSCALE_TTL: Duration = Duration::from_secs(15);
+/// Background health-tick TTL when Tailscale is running (avoids spawning `tailscale status --json`
+/// every 30s while keeping routing changes timely).
+const TAILSCALE_BG_ACTIVE_TTL: Duration = Duration::from_secs(60);
+/// Background health-tick TTL when Tailscale is stopped/uninstalled and not the active relay mode.
+const TAILSCALE_BG_IDLE_TTL: Duration = Duration::from_secs(300);
 const NETWORK_CHANGE_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
@@ -453,7 +459,7 @@ impl Pairing {
         self.shared.tell(change);
     }
 
-    fn linked_ref(&self) -> Option<icebow_link::Linked> {
+    pub(in crate::host) fn linked_ref(&self) -> Option<icebow_link::Linked> {
         self.linked.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -466,7 +472,7 @@ impl Pairing {
         let _ = linked.set_tailscale_with_tsnet(cached_ips, cached_dns, tsnet_entries);
         *self.linked.write().unwrap_or_else(|e| e.into_inner()) = Some(linked);
         self.tell(Change::Settings);
-        self.refresh_tailscale(true);
+        self.refresh_tailscale(true, TAILSCALE_TTL);
         self.vouch_later();
         self.maintain_peer_links();
         self.peer_notify.notify_one();
@@ -510,7 +516,7 @@ impl Pairing {
         });
     }
 
-    fn refresh_tailscale(self: &Arc<Self>, force: bool) {
+    fn refresh_tailscale(self: &Arc<Self>, force: bool, min_ttl: Duration) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
         let endpoint_ips = self.linked_ref().map(|l| l.tailnet()).unwrap_or_default();
         {
@@ -518,7 +524,7 @@ impl Pairing {
             if cache.probing {
                 return;
             }
-            if !force && cache.checked_at.is_some_and(|at| at.elapsed() < TAILSCALE_TTL) {
+            if !force && cache.checked_at.is_some_and(|at| at.elapsed() < min_ttl) {
                 return;
             }
             cache.probing = true;
@@ -588,7 +594,10 @@ impl Pairing {
     }
 
     pub(in crate::host) fn poll_tailscale(self: &Arc<Self>) {
-        self.refresh_tailscale(false);
+        let in_tailscale_mode = self.linked_ref().is_some_and(|l| matches!(l.relays(), icebow_link::Relays::Tailscale));
+        let running = self.tailscale.lock().unwrap_or_else(|e| e.into_inner()).status.running;
+        let ttl = if in_tailscale_mode || running { TAILSCALE_BG_ACTIVE_TTL } else { TAILSCALE_BG_IDLE_TTL };
+        self.refresh_tailscale(false, ttl);
     }
 
     pub(in crate::host) fn tailscale(self: &Arc<Self>) -> TailscaleStatus {
@@ -598,7 +607,7 @@ impl Pairing {
             icebow_link::merge_tailscale_ips(cache.status.clone(), &endpoint_ips)
         };
         status.embedded = Some(self.tsnet.status());
-        self.refresh_tailscale(false);
+        self.refresh_tailscale(false, TAILSCALE_TTL);
         status
     }
 
@@ -1149,9 +1158,20 @@ impl Pairing {
         handle.spawn(async move {
             // Last outcome per computer, so host.log records each change and not every attempt.
             let mut linked_last: HashMap<HostId, &'static str> = HashMap::new();
+            // Per-peer exponential backoff (`next_try`, `delay`) so offline peers don't wake the
+            // network stack every 15 seconds forever; cleared immediately on `peer_notify`.
+            let mut peer_backoff: HashMap<HostId, (Instant, Duration)> = HashMap::new();
+            let mut nudged = true;
             loop {
+                let now = Instant::now();
+                if nudged {
+                    peer_backoff.clear();
+                    nudged = false;
+                }
+                let mut eligible_peers = 0usize;
                 if let Some(linked) = host.linked_ref() {
                     let computers = host.computers();
+                    peer_backoff.retain(|id, _| computers.iter().any(|c| c.id == *id));
                     let mut attempts = tokio::task::JoinSet::new();
                     for computer in computers {
                         let folder = icebow_link::other(host.shared.home(), &computer.id);
@@ -1167,6 +1187,12 @@ impl Pairing {
                             }
                             continue;
                         }
+                        eligible_peers += 1;
+                        if let Some((next_try, _)) = peer_backoff.get(&computer.id)
+                            && now < *next_try
+                        {
+                            continue;
+                        }
                         let linked = linked.clone();
                         attempts.spawn(async move {
                             let up = linked.ensure_peer_link(&computer.id, &computer.reach).await;
@@ -1175,19 +1201,48 @@ impl Pairing {
                     }
                     while let Some(attempt) = attempts.join_next().await {
                         let Ok((computer, up)) = attempt else { continue };
-                        let now = if up { "up" } else { "down" };
-                        if linked_last.insert(computer.id.clone(), now) != Some(now) {
-                            crate::host_log!("peer link to {} is {now}", computer.name);
+                        let status = if up { "up" } else { "down" };
+                        if up {
+                            peer_backoff.remove(&computer.id);
+                        } else {
+                            let prev = peer_backoff.get(&computer.id).map_or(PEER_LINK_EVERY, |(_, d)| *d);
+                            let next_delay = (prev * 2).min(PEER_LINK_MAX_BACKOFF);
+                            peer_backoff.insert(computer.id.clone(), (Instant::now() + prev, next_delay));
+                        }
+                        if linked_last.insert(computer.id.clone(), status) != Some(status) {
+                            crate::host_log!("peer link to {} is {status}", computer.name);
                         }
                     }
                 }
+                let sleep_for = next_peer_link_sleep(eligible_peers, &peer_backoff, Instant::now());
                 tokio::select! {
-                    _ = tokio::time::sleep(PEER_LINK_EVERY) => {}
-                    _ = host.peer_notify.notified() => {}
+                    _ = tokio::time::sleep(sleep_for) => {}
+                    _ = host.peer_notify.notified() => {
+                        nudged = true;
+                    }
                 }
             }
         });
     }
+}
+
+/// Computes the next peer-link maintenance sleep duration.
+/// Whenever at least one eligible peer is not in backoff (healthy or newly added), caps sleep at
+/// [`PEER_LINK_EVERY`] so an offline peer never delays repairing a healthy peer's dropped link.
+fn next_peer_link_sleep(
+    eligible_peers: usize,
+    peer_backoff: &HashMap<HostId, (Instant, Duration)>,
+    now: Instant,
+) -> Duration {
+    if eligible_peers == 0 || peer_backoff.is_empty() || peer_backoff.len() < eligible_peers {
+        return PEER_LINK_EVERY;
+    }
+    peer_backoff
+        .values()
+        .map(|(at, _)| at.saturating_duration_since(now))
+        .min()
+        .unwrap_or(PEER_LINK_EVERY)
+        .clamp(PEER_LINK_EVERY, PEER_LINK_MAX_BACKOFF)
 }
 
 #[cfg(test)]
@@ -1268,5 +1323,41 @@ mod tests {
             ..fresh_running
         };
         assert!(!can_reuse_switch_tailscale_cache(&expired_running));
+    }
+
+    #[test]
+    fn peer_link_sleep_stays_short_when_any_peer_is_healthy_and_backs_off_only_when_all_offline() {
+        use std::collections::HashMap;
+
+        use icebow_proto::HostId;
+
+        use super::{PEER_LINK_EVERY, PEER_LINK_MAX_BACKOFF, next_peer_link_sleep};
+
+        let now = Instant::now();
+        let mut backoff = HashMap::new();
+        backoff.insert(HostId("offline-1".into()), (now + Duration::from_secs(120), Duration::from_secs(240)));
+
+        // 2 eligible peers, 1 offline in backoff + 1 healthy: must keep 15s cadence for the healthy peer.
+        assert_eq!(next_peer_link_sleep(2, &backoff, now), PEER_LINK_EVERY);
+
+        // 1 eligible peer and it is offline in backoff: sleeps up to its backoff deadline.
+        let one_offline = next_peer_link_sleep(1, &backoff, now);
+        assert!(
+            one_offline >= Duration::from_secs(119) && one_offline <= Duration::from_secs(120),
+            "expected ~120s backoff when all peers offline, got {one_offline:?}"
+        );
+
+        // 2 eligible peers, both offline: sleeps until the earliest backoff deadline.
+        backoff.insert(HostId("offline-2".into()), (now + Duration::from_secs(45), Duration::from_secs(90)));
+        let both_offline = next_peer_link_sleep(2, &backoff, now);
+        assert!(
+            both_offline >= Duration::from_secs(44) && both_offline <= Duration::from_secs(45),
+            "expected ~45s earliest backoff, got {both_offline:?}"
+        );
+
+        // Caps at PEER_LINK_MAX_BACKOFF.
+        backoff.clear();
+        backoff.insert(HostId("offline-1".into()), (now + Duration::from_secs(900), PEER_LINK_MAX_BACKOFF));
+        assert_eq!(next_peer_link_sleep(1, &backoff, now), PEER_LINK_MAX_BACKOFF);
     }
 }

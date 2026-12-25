@@ -1140,11 +1140,23 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
         move || tasks.with(|tasks| tasks.iter().any(timeline::live)),
         move || {
             let now = signal(unix_ms());
-            spawn(async move {
-                loop {
-                    timer(TICKS).await;
-                    now.set(unix_ms());
+            let pane_active = crate::keybindings::PaneActive::current();
+            let should_tick = computed(move || {
+                pane_active.is_none_or(|gate| gate.get()) && lifecycle() != nsh_core::platform::Lifecycle::Background
+            });
+            effect(move || {
+                if !should_tick.get() {
+                    return;
                 }
+                let _ = now.try_set(unix_ms());
+                spawn(async move {
+                    loop {
+                        timer(TICKS).await;
+                        if !now.try_set(unix_ms()) {
+                            break;
+                        }
+                    }
+                });
             });
             let says = move || SharedString::from(tasks.with(|tasks| running_says(tasks)).unwrap_or_default());
             let lasted = move || tasks.with(|tasks| running_for(tasks, now.get() as u64)).map(SharedString::from);

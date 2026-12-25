@@ -698,6 +698,9 @@ fn play_via_core_haptics(events: &[HapticEventSpec]) -> bool {
             }
             let engine: Option<Retained<AnyObject>> = msg_send![&*haptics, createEngineWithLocality: locality];
             let Some(engine) = engine else { continue };
+            // Allow CoreHaptics to power down the engine automatically after idle periods instead
+            // of holding the haptic audio/BLE channel active indefinitely.
+            let _: () = msg_send![&*engine, setAutoShutdownEnabled: Bool::YES];
             let mut err: *mut AnyObject = ptr::null_mut();
             let started: Bool = msg_send![&*engine, startAndReturnError: &mut err];
             if !started.as_bool() {

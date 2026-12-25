@@ -470,6 +470,46 @@ impl RemoteTracker {
         }
     }
 
+    /// Returns the earliest instant at which [`Self::tick`] can produce an event, or `None` when
+    /// no gesture, repeat, pending tap, or mic watchdog is active (allowing the HID run loop to
+    /// sleep with zero timer wakeups while idle).
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let mut earliest: Option<Instant> = None;
+        let mut consider = |t: Instant| {
+            earliest = Some(match earliest {
+                Some(cur) => cur.min(t),
+                None => t,
+            });
+        };
+        if let Some((_, deadline)) = self.pending_tap {
+            consider(deadline);
+        }
+        if let Some(last_mic) = self.last_mic_tap_at {
+            consider(last_mic + MIC_DOUBLE_TAP_WINDOW);
+        }
+        for (&button, state) in &self.held {
+            match button {
+                RemoteButton::Mic => {
+                    if !state.hold_fired {
+                        consider(state.pressed_at + MIC_WATCHDOG);
+                    }
+                }
+                RemoteButton::Up | RemoteButton::Down => {
+                    if let Some(next_at) = state.next_repeat {
+                        consider(next_at);
+                    }
+                }
+                RemoteButton::VolUp | RemoteButton::VolDown => {}
+                _ => {
+                    if !state.hold_fired {
+                        consider(state.pressed_at + HOLD_THRESHOLD);
+                    }
+                }
+            }
+        }
+        earliest
+    }
+
     fn release_mic_if_held(&mut self, out: &mut Vec<RemoteEvent>) {
         if let Some(state) = self.held.remove(&RemoteButton::Mic)
             && !state.hold_fired
@@ -904,5 +944,29 @@ mod tests {
         assert!(ctrl.is_stopped());
         assert!(!ctrl.should_seize());
         assert!(!ctrl.should_suppress_any(&[SuppressedEvent::KeyCode(0x24)], now));
+    }
+
+    #[test]
+    fn tracker_next_deadline_is_none_while_idle_and_arms_only_for_active_gestures() {
+        let mut tracker = RemoteTracker::default();
+        let mut events = Vec::new();
+        let t0 = Instant::now();
+        assert_eq!(tracker.next_deadline(), None);
+
+        tracker.on_button_change(RemoteButton::Ok, true, t0, true, false, &mut events);
+        assert_eq!(tracker.next_deadline(), Some(t0 + HOLD_THRESHOLD));
+
+        let t1 = t0 + Duration::from_millis(80);
+        tracker.on_button_change(RemoteButton::Ok, false, t1, true, false, &mut events);
+        assert_eq!(tracker.next_deadline(), None);
+
+        tracker.on_button_change(RemoteButton::Home, true, t1, true, false, &mut events);
+        assert_eq!(tracker.next_deadline(), Some(t1 + HOLD_THRESHOLD));
+        let t2 = t1 + Duration::from_millis(80);
+        tracker.on_button_change(RemoteButton::Home, false, t2, true, false, &mut events);
+        assert_eq!(tracker.next_deadline(), Some(t2 + DOUBLE_TAP_WINDOW));
+
+        tracker.tick(t2 + DOUBLE_TAP_WINDOW, true, &mut events);
+        assert_eq!(tracker.next_deadline(), None);
     }
 }

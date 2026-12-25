@@ -45,7 +45,7 @@ use types::{
 };
 
 const OFFER_LASTS: Duration = Duration::from_secs(5 * 60);
-const TICK: Duration = Duration::from_secs(20);
+const TICK: Duration = Duration::from_secs(30);
 const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
 const LOOK_AFTER: Duration = Duration::from_millis(40);
 const CLIPBOARD_STATUS_SHOWS: Duration = Duration::from_secs(2);
@@ -204,6 +204,7 @@ fn handle_lifecycle(
             behind_since_ms.with(|since| {
                 since.get_or_insert_with(unix_ms);
             });
+            client.with(|client| client.set_background(true));
             host.flush_cache_now();
             host.flush_card_inputs();
         }
@@ -211,10 +212,25 @@ fn handle_lifecycle(
             behind_since_ms.with(|since| {
                 since.get_or_insert_with(unix_ms);
             });
+            // On desktop, uncovering an unfocused window transitions `Background -> Inactive`:
+            // it is visible again, so restore foreground client timings, fresh relative timestamps,
+            // and remote-screen polling while keeping `away` set for full `Active` wake-up work.
+            if cfg!(not(any(target_os = "ios", target_os = "android"))) && away.get() {
+                client.with(|client| client.set_background(false));
+                host.now_ms.set(unix_ms());
+                if host.looking.with_untracked(Option::is_some) {
+                    host.look();
+                }
+            }
             host.flush_cache_now();
             host.flush_card_inputs();
         }
         Lifecycle::Active => {
+            client.with(|client| client.set_background(false));
+            host.now_ms.set(unix_ms());
+            if host.looking.with_untracked(Option::is_some) {
+                host.look();
+            }
             let woke_from_background = away.replace(false);
             let away_ms = behind_since_ms.replace(None).map(|since| (unix_ms() - since).max(0.0));
             // On mobile, `ClientTsnet` handles `Background -> Active` (and prolonged
@@ -873,7 +889,9 @@ impl Host {
                 if self.ended.get_untracked() {
                     break;
                 }
-                self.now_ms.set(unix_ms());
+                if untracked(lifecycle) != Lifecycle::Background {
+                    self.now_ms.set(unix_ms());
+                }
             }
         });
     }

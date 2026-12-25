@@ -62,7 +62,9 @@ fn watch_widgets(desk: crate::desk::Desk) {
     if !cfg!(target_os = "ios") {
         return;
     }
-    const WIDGET_HEARTBEAT_MS: u64 = 60_000;
+    /// Relaxed heartbeat so "updated X ago" stays fresh when quotas haven't changed without
+    /// waking WidgetKit every minute.
+    const WIDGET_HEARTBEAT_MS: u64 = 15 * 60_000;
     let last_synced = stored(None::<widgets::QuotaSnapshot>);
     let pending_write = stored(None::<widgets::QuotaSnapshot>);
     let writing = stored(false);
@@ -201,14 +203,20 @@ fn watch_tray(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     spawn(async move {
         loop {
             timer(Duration::from_secs(60)).await;
-            tick.update(|n| *n = n.wrapping_add(1));
+            if untracked(|| desk.prefs().tray_icon()) {
+                tick.update(|n| *n = n.wrapping_add(1));
+            }
         }
     });
     effect(move || {
+        let visible = desk.prefs().tray_icon();
+        if !visible {
+            tray::update(untracked(|| gather_tray_state_with_limit(desk, false, 0)));
+            return;
+        }
         let _ = tick.get();
         let _ = desk.prefs().language();
         let _ = locale();
-        let visible = desk.prefs().tray_icon();
         tray::update(gather_tray_state_with_limit(desk, visible, tray::MAX_MENU_SESSIONS));
     });
     if let Some(mut actions) = tray::take_actions() {

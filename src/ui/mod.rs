@@ -33,10 +33,10 @@ pub(crate) use devices::{
     screen_picture, secret_field, secret_field_with_focus,
 };
 pub(crate) use github::{
-    GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
-    gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card,
-    gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle,
-    gh_session_link, gh_state, gh_status, gh_status_when, is_safe_http_url,
+    GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, LiveText, ReviewThreadEntry, gh_badge, gh_check_log_row,
+    gh_check_row, gh_comment_card, gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs,
+    gh_detail_tabs_in_stage, gh_file_diff_card, gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card,
+    gh_search_input, gh_section_toggle, gh_session_link, gh_state, gh_status, gh_status_when, is_safe_http_url,
 };
 pub(crate) use icons::{Icon, ProviderLogo, ToolIcon, icon, icon_of, is_shell_command, looks_like_shell_prompt_title};
 #[cfg(test)]

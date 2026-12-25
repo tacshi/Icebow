@@ -1,11 +1,8 @@
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
 };
 
 use icebow_link::DialError;
@@ -22,32 +19,31 @@ const ONCE_HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const ONCE_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 struct ReadDeadlineGuard {
-    done: Arc<AtomicBool>,
+    state: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl ReadDeadlineGuard {
     fn arm(hang_up: Arc<dyn Fn() + Send + Sync>, timeout: Duration) -> Self {
-        let done = Arc::new(AtomicBool::new(false));
-        let done_bg = done.clone();
+        let state = Arc::new((Mutex::new(false), Condvar::new()));
+        let bg = Arc::clone(&state);
         std::thread::spawn(move || {
-            let deadline = Instant::now() + timeout;
-            while Instant::now() < deadline {
-                if done_bg.load(Ordering::Acquire) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            if !done_bg.load(Ordering::Acquire) {
+            let (lock, cv) = &*bg;
+            let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+            let (guard, _) = cv.wait_timeout_while(guard, timeout, |done| !*done).unwrap_or_else(|p| p.into_inner());
+            if !*guard {
+                drop(guard);
                 hang_up();
             }
         });
-        Self { done }
+        Self { state }
     }
 }
 
 impl Drop for ReadDeadlineGuard {
     fn drop(&mut self) {
-        self.done.store(true, Ordering::Release);
+        let (lock, cv) = &*self.state;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        cv.notify_all();
     }
 }
 

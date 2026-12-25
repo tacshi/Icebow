@@ -257,7 +257,8 @@ impl Blink {
             frames,
             KeyframeTiming::new(2.0 * ms(BLINK))
                 .easing(Easing::Linear)
-                .infinite(),
+                .infinite()
+                .frame_rate(20.0),
         );
         // A delay before the loop, not the keyframes' own: theirs would
         // hold the first keyframe, hidden.

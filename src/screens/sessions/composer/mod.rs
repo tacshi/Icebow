@@ -968,11 +968,28 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
 fn context_nudge_pill(desk: Desk) -> impl IntoElement {
     let dismissed: Signal<Option<(SessionId, u64)>> = signal(None);
     let now = signal(nsh_core::time::unix_ms());
-    spawn(async move {
-        loop {
-            timer(std::time::Duration::from_secs(60)).await;
-            now.set(nsh_core::time::unix_ms());
+    let pane_active = crate::keybindings::PaneActive::current();
+    let should_tick = computed(move || {
+        if lifecycle() == nsh_core::platform::Lifecycle::Background || !pane_active.is_none_or(|gate| gate.get()) {
+            return false;
         }
+        desk.current().open_session().is_some_and(|session| {
+            matches!(session.state, SessionState::Done | SessionState::Stopped) && session.context_usage.is_some()
+        })
+    });
+    effect(move || {
+        if !should_tick.get() {
+            return;
+        }
+        let _ = now.try_set(nsh_core::time::unix_ms());
+        spawn(async move {
+            loop {
+                timer(std::time::Duration::from_secs(60)).await;
+                if !now.try_set(nsh_core::time::unix_ms()) {
+                    break;
+                }
+            }
+        });
     });
     let nudge = computed(move || {
         let now_ms = now.get() as u64;

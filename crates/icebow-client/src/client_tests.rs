@@ -1001,3 +1001,17 @@ fn watchdog_detects_wall_clock_sleep_jump_and_resyncs_immediately() {
     assert!(shared.again.load(Ordering::Relaxed));
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn retry_backoff_scales_exponentially_and_relaxes_in_background() {
+    assert_eq!(retry_backoff(1, false), Duration::from_secs(1));
+    assert_eq!(retry_backoff(2, false), Duration::from_secs(2));
+    assert_eq!(retry_backoff(3, false), Duration::from_secs(4));
+    assert_eq!(retry_backoff(6, false), Duration::from_secs(30));
+    assert_eq!(retry_backoff(20, false), Duration::from_secs(30));
+
+    assert_eq!(retry_backoff(1, true), Duration::from_secs(10));
+    assert_eq!(retry_backoff(2, true), Duration::from_secs(20));
+    assert_eq!(retry_backoff(5, true), Duration::from_secs(120));
+    assert_eq!(retry_backoff(20, true), Duration::from_secs(120));
+}

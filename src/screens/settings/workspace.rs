@@ -199,7 +199,9 @@ pub(super) fn permissions(host: Host) -> impl IntoElement {
     let changes = !host.elsewhere();
     host.ask(Call::Permissions {});
     set_interval(LOOK_AGAIN, move || {
-        host.ask(Call::Permissions {});
+        if untracked(lifecycle) != nsh_core::platform::Lifecycle::Background {
+            host.ask(Call::Permissions {});
+        }
     });
     let says = move || SharedString::from(standing(host.permissions().as_ref(), &called(host)));
     let all = move || host.permissions().map(|stand| allowances_of(&stand, changes)).unwrap_or_default();

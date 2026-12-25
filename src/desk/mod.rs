@@ -1435,8 +1435,20 @@ impl Desk {
             .await;
         }));
         spawn(async move {
+            const LOOKS_IDLE: Duration = Duration::from_secs(6);
+            const LOOKS_BACKGROUND: Duration = Duration::from_secs(20);
             loop {
-                timer(LOOKS).await;
+                let state = untracked(lifecycle);
+                let any_connecting = self.hosts.with_untracked(|all| all.iter().any(|h| !h.connected()));
+                let wait = match state {
+                    nsh_core::platform::Lifecycle::Background => LOOKS_BACKGROUND,
+                    _ if any_connecting => LOOKS,
+                    _ => LOOKS_IDLE,
+                };
+                timer(wait).await;
+                if untracked(lifecycle) == nsh_core::platform::Lifecycle::Background {
+                    continue;
+                }
                 self.retry_host_if_due();
                 self.look_async().await;
                 self.meet();

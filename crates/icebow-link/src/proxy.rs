@@ -18,7 +18,7 @@ use crate::relays::{Relays, relay_host_of};
 pub const PROXY_ENV_KEYS: [&str; 8] =
     ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
 
-const SYSTEM_PROXY_TTL: Duration = Duration::from_secs(5);
+const SYSTEM_PROXY_TTL: Duration = Duration::from_secs(60);
 const LOOPBACK_NO_PROXY: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
 static ACTIVE_PROXY: RwLock<ProxySettings> =
@@ -31,6 +31,13 @@ struct OsProxyCache {
 }
 
 static OS_PROXY_CACHE: Mutex<OsProxyCache> = Mutex::new(OsProxyCache { value: SystemProxy::empty(), checked_at: None });
+
+/// Invalidates the cached OS system proxy snapshot so the next lookup re-reads it immediately
+/// (called on network route transitions).
+pub(crate) fn invalidate_os_proxy_cache() {
+    let mut cache = OS_PROXY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.checked_at = None;
+}
 
 fn is_http_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();

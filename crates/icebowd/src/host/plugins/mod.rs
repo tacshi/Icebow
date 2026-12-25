@@ -601,6 +601,7 @@ pub(crate) struct PluginManager {
     session_origins: Mutex<HashMap<SessionId, Option<String>>>,
     staged_updates: Mutex<HashMap<String, StagedUpdate>>,
     update_stop: Arc<AtomicBool>,
+    update_stop_notify: Arc<tokio::sync::Notify>,
     sync_notify: Arc<tokio::sync::Notify>,
     sync_reconcile_lock: tokio::sync::Mutex<()>,
     sync_states: Mutex<BTreeMap<String, PluginSyncState>>,
@@ -641,6 +642,7 @@ impl PluginManager {
             session_origins: Mutex::new(HashMap::new()),
             staged_updates: Mutex::new(HashMap::new()),
             update_stop: Arc::new(AtomicBool::new(false)),
+            update_stop_notify: Arc::new(tokio::sync::Notify::new()),
             sync_notify: Arc::new(tokio::sync::Notify::new()),
             sync_reconcile_lock: tokio::sync::Mutex::new(()),
             sync_states: Mutex::new(BTreeMap::new()),
@@ -678,9 +680,8 @@ impl PluginManager {
         outbox::spawn_loop(self.outbox.clone(), move || {
             let maybe_mgr = weak_outbox.upgrade();
             Box::pin(async move {
-                let Some(mgr) = maybe_mgr else { return false };
-                mgr.drain_outbox_once().await;
-                true
+                let Some(mgr) = maybe_mgr else { return outbox::OutboxStep::Stop };
+                if mgr.drain_outbox_once().await { outbox::OutboxStep::Retry } else { outbox::OutboxStep::Idle }
             })
         });
         let weak_triggers = Arc::downgrade(self);
@@ -1842,6 +1843,7 @@ impl PluginManager {
     /// Gracefully stops background loops and terminates every plugin subprocess group concurrently.
     pub(crate) async fn shutdown(&self) {
         self.update_stop.store(true, Ordering::SeqCst);
+        self.update_stop_notify.notify_waiters();
         self.sync_notify.notify_waiters();
         self.outbox.stop();
         self.triggers.stop();
@@ -1874,6 +1876,8 @@ pub(crate) fn allow_unsandboxed_plugins_on_unsupported_os() {
 impl Drop for PluginManager {
     fn drop(&mut self) {
         self.update_stop.store(true, Ordering::SeqCst);
+        self.update_stop_notify.notify_waiters();
+        self.sync_notify.notify_waiters();
         self.outbox.stop();
         self.triggers.stop();
         if let Ok(slots) = self.slots.read() {

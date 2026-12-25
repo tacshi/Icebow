@@ -74,6 +74,13 @@ unsafe extern "C" {
     fn CFRunLoopGetCurrent() -> *mut c_void;
     fn CFRunLoopRun();
     fn CFRunLoopStop(rl: *mut c_void);
+    fn CFRunLoopWakeUp(rl: *mut c_void);
+    fn CFRunLoopSourceCreate(
+        allocator: *const c_void,
+        order: isize,
+        context: *mut CFRunLoopSourceContext,
+    ) -> *mut c_void;
+    fn CFRunLoopSourceSignal(source: *mut c_void);
     fn CFRunLoopAddSource(rl: *mut c_void, source: *mut c_void, mode: *const c_void);
     fn CFRunLoopRemoveSource(rl: *mut c_void, source: *mut c_void, mode: *const c_void);
     fn CFMachPortCreateRunLoopSource(allocator: *const c_void, port: *mut c_void, order: isize) -> *mut c_void;
@@ -87,7 +94,10 @@ unsafe extern "C" {
         callout: unsafe extern "C" fn(*mut c_void, *mut c_void),
         context: *mut CFRunLoopTimerContext,
     ) -> *mut c_void;
+    fn CFRunLoopTimerSetNextFireDate(timer: *mut c_void, fire_date: f64);
+    fn CFRunLoopTimerSetTolerance(timer: *mut c_void, tolerance: f64);
     fn CFRunLoopAddTimer(rl: *mut c_void, timer: *mut c_void, mode: *const c_void);
+    fn CFRunLoopRemoveTimer(rl: *mut c_void, timer: *mut c_void, mode: *const c_void);
     fn CFAbsoluteTimeGetCurrent() -> f64;
     fn CFStringCreateWithCString(alloc: *const c_void, c_str: *const c_char, encoding: u32) -> *const c_void;
     fn CFStringGetCString(the_string: *const c_void, buf: *mut c_char, buf_size: isize, encoding: u32) -> bool;
@@ -124,13 +134,47 @@ struct CFRunLoopTimerContext {
     copy_description: Option<unsafe extern "C" fn(*const c_void) -> *const c_void>,
 }
 
+#[repr(C)]
+struct CFRunLoopSourceContext {
+    version: isize,
+    info: *mut c_void,
+    retain: Option<unsafe extern "C" fn(*const c_void) -> *const c_void>,
+    release: Option<unsafe extern "C" fn(*const c_void)>,
+    copy_description: Option<unsafe extern "C" fn(*const c_void) -> *const c_void>,
+    equal: Option<unsafe extern "C" fn(*const c_void, *const c_void) -> u8>,
+    hash: Option<unsafe extern "C" fn(*const c_void) -> usize>,
+    schedule: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void)>,
+    cancel: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void)>,
+    perform: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
+/// Sentinel fire date (~300 years in the future) used to disarm the on-demand gesture timer so
+/// the HID run loop sleeps with 0 Hz wakeups whenever no button is held or pending.
+const DISTANT_FUTURE: f64 = 1.0e10;
+
+/// Thread-safe handle for signaling the HID thread's `CFRunLoopSource` from `RemoteControl`.
+struct WakeHandle {
+    run_loop: *mut c_void,
+    source: *mut c_void,
+}
+
+unsafe impl Send for WakeHandle {}
+
+impl WakeHandle {
+    fn wake(&self) {
+        unsafe {
+            CFRunLoopSourceSignal(self.source);
+            CFRunLoopWakeUp(self.run_loop);
+        }
+    }
+}
+
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 const K_IO_HID_OPTIONS_NONE: u32 = 0;
 const K_IO_HID_OPTIONS_SEIZE_DEVICE: u32 = 1;
 const K_IO_HID_MANAGER_OPTION_INDEPENDENT_DEVICES: u32 = 0x8;
 const K_IO_RETURN_NOT_PRIVILEGED: i32 = 0xE000_02C1_u32 as i32;
-const TICK_INTERVAL_SECS: f64 = 0.04;
 
 const K_CG_SESSION_EVENT_TAP: u32 = 1;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
@@ -158,6 +202,7 @@ struct HidContext {
     control: Arc<RemoteControl>,
     reconfigure_dirty: Arc<AtomicBool>,
     run_loop: *mut c_void,
+    timer: *mut c_void,
     tracker: RemoteTracker,
     devices: Vec<OpenRemote>,
     events_buf: Vec<RemoteEvent>,
@@ -262,6 +307,24 @@ impl HidContext {
         }
         self.sync_event_tap(context);
     }
+
+    /// Arms the one-shot gesture timer for the exact next tracker deadline, or disarms it to
+    /// [`DISTANT_FUTURE`] when idle so the run loop wakes 0 times/sec between button presses.
+    fn arm_next_timer(&self, now: Instant) {
+        if self.timer.is_null() {
+            return;
+        }
+        let fire_date = match self.tracker.next_deadline() {
+            Some(deadline) => {
+                let wait = deadline.saturating_duration_since(now).as_secs_f64();
+                unsafe { CFAbsoluteTimeGetCurrent() + wait.max(0.005) }
+            }
+            None => DISTANT_FUTURE,
+        };
+        unsafe {
+            CFRunLoopTimerSetNextFireDate(self.timer, fire_date);
+        }
+    }
 }
 
 pub(crate) fn start(
@@ -271,6 +334,8 @@ pub(crate) fn start(
     let (tx, rx) = unbounded_channel();
     let reconfigure_dirty = Arc::new(AtomicBool::new(false));
     let dirty_for_cb = Arc::clone(&reconfigure_dirty);
+    let wake_slot: Arc<Mutex<Option<WakeHandle>>> = Arc::new(Mutex::new(None));
+    let wake_for_cb = Arc::clone(&wake_slot);
     let atvv = AtvvClient::new();
     let control = Arc::new(RemoteControl {
         exclusive: AtomicBool::new(exclusive),
@@ -281,17 +346,27 @@ pub(crate) fn start(
         suppressor: Mutex::new(EventSuppressor::default()),
         notify_reconfigure: Box::new(move || {
             dirty_for_cb.store(true, Ordering::SeqCst);
+            if let Ok(guard) = wake_for_cb.lock()
+                && let Some(handle) = guard.as_ref()
+            {
+                handle.wake();
+            }
         }),
         atvv,
     });
     let control_thread = Arc::clone(&control);
     let spawned = std::thread::Builder::new().name("icebow-remote-hid".to_owned()).spawn(move || {
-        run_hid_loop(tx, control_thread, reconfigure_dirty);
+        run_hid_loop(tx, control_thread, reconfigure_dirty, wake_slot);
     });
     spawned.ok().map(|_| (rx, control))
 }
 
-fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, reconfigure_dirty: Arc<AtomicBool>) {
+fn run_hid_loop(
+    tx: UnboundedSender<RemoteEvent>,
+    control: Arc<RemoteControl>,
+    reconfigure_dirty: Arc<AtomicBool>,
+    wake_slot: Arc<Mutex<Option<WakeHandle>>>,
+) {
     unsafe {
         let manager = IOHIDManagerCreate(ptr::null(), K_IO_HID_MANAGER_OPTION_INDEPENDENT_DEVICES);
         if manager.is_null() {
@@ -303,6 +378,7 @@ fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, r
             control,
             reconfigure_dirty,
             run_loop,
+            timer: ptr::null_mut(),
             tracker: RemoteTracker::default(),
             devices: Vec::new(),
             events_buf: Vec::with_capacity(8),
@@ -321,22 +397,53 @@ fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, r
             return;
         }
 
+        // One-shot on-demand timer (interval = DISTANT_FUTURE, initially disarmed) armed only
+        // while a remote button is held or a double-tap window is pending.
         let mut timer_ctx =
             CFRunLoopTimerContext { version: 0, info: ctx.cast(), retain: None, release: None, copy_description: None };
-        let timer = CFRunLoopTimerCreate(
-            ptr::null(),
-            CFAbsoluteTimeGetCurrent() + TICK_INTERVAL_SECS,
-            TICK_INTERVAL_SECS,
-            0,
-            0,
-            on_timer_tick,
-            &mut timer_ctx,
-        );
+        let timer =
+            CFRunLoopTimerCreate(ptr::null(), DISTANT_FUTURE, DISTANT_FUTURE, 0, 0, on_timer_tick, &mut timer_ctx);
         if !timer.is_null() {
+            CFRunLoopTimerSetTolerance(timer, 0.005);
+            (*ctx).timer = timer;
             CFRunLoopAddTimer(run_loop, timer, kCFRunLoopDefaultMode);
         }
 
+        // Event-driven run-loop source woken immediately by `RemoteControl` state changes.
+        let mut source_ctx = CFRunLoopSourceContext {
+            version: 0,
+            info: ctx.cast(),
+            retain: None,
+            release: None,
+            copy_description: None,
+            equal: None,
+            hash: None,
+            schedule: None,
+            cancel: None,
+            perform: Some(on_reconfigure_signal),
+        };
+        let wake_source = CFRunLoopSourceCreate(ptr::null(), 0, &mut source_ctx);
+        if !wake_source.is_null() {
+            CFRunLoopAddSource(run_loop, wake_source, kCFRunLoopDefaultMode);
+            if let Ok(mut slot) = wake_slot.lock() {
+                *slot = Some(WakeHandle { run_loop, source: wake_source });
+            }
+            // Handle any reconfigure/stop that raced before the source was published.
+            if (*ctx).reconfigure_dirty.load(Ordering::SeqCst) || (*ctx).control.is_stopped() {
+                CFRunLoopSourceSignal(wake_source);
+            }
+        }
+
         CFRunLoopRun();
+
+        // Clear wake handle before releasing `wake_source` so no caller signals a freed source.
+        if let Ok(mut slot) = wake_slot.lock() {
+            *slot = None;
+        }
+        if !wake_source.is_null() {
+            CFRunLoopRemoveSource(run_loop, wake_source, kCFRunLoopDefaultMode);
+            CFRelease(wake_source);
+        }
 
         // Clean shutdown: disable event tap and release any seized remote devices before closing.
         let mut ctx_box = Box::from_raw(ctx);
@@ -357,6 +464,7 @@ fn run_hid_loop(tx: UnboundedSender<RemoteEvent>, control: Arc<RemoteControl>, r
             CFRelease(entry.device);
         }
         if !timer.is_null() {
+            CFRunLoopRemoveTimer(run_loop, timer, kCFRunLoopDefaultMode);
             CFRelease(timer);
         }
         let _ = IOHIDManagerClose(manager, K_IO_HID_OPTIONS_NONE);
@@ -472,6 +580,7 @@ unsafe extern "C" fn on_input_value(context: *mut c_void, _result: i32, _sender:
     let wake_on_power = ctx.control.wake_on_power();
     ctx.tracker.on_button_change(button, pressed, now, app_active, wake_on_power, &mut ctx.events_buf);
     ctx.flush_events();
+    ctx.arm_next_timer(now);
 }
 
 #[repr(C)]
@@ -545,7 +654,15 @@ fn decode_sys_defined(cg_event: *mut c_void) -> Option<(i16, isize)> {
     })
 }
 
+unsafe extern "C" fn on_reconfigure_signal(info: *mut c_void) {
+    process_pending_work(info);
+}
+
 unsafe extern "C" fn on_timer_tick(_timer: *mut c_void, info: *mut c_void) {
+    process_pending_work(info);
+}
+
+fn process_pending_work(info: *mut c_void) {
     if info.is_null() {
         return;
     }
@@ -568,6 +685,7 @@ unsafe extern "C" fn on_timer_tick(_timer: *mut c_void, info: *mut c_void) {
     }
     ctx.tracker.tick(now, app_active, &mut ctx.events_buf);
     ctx.flush_events();
+    ctx.arm_next_timer(now);
 }
 
 unsafe fn cf_key(key: &CStr) -> *const c_void {

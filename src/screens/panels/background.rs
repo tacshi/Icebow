@@ -52,7 +52,9 @@ fn printed(host: Host, task: ReadSignal<Task>) -> impl IntoElement {
             if !chosen || unseen || !task.with_untracked(timeline::live) {
                 return;
             }
-            host.look_at_task(Some(watched.clone()));
+            if untracked(lifecycle) != nsh_core::platform::Lifecycle::Background {
+                host.look_at_task(Some(watched.clone()));
+            }
         }
     });
     let id = stored(id);
@@ -89,11 +91,22 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                 host.look_at_task(Some(first.id));
             }
             let now = signal(unix_ms());
-            spawn(async move {
-                loop {
-                    timer(TICKS).await;
-                    now.set(unix_ms());
+            let should_tick = computed(move || {
+                lifecycle() != nsh_core::platform::Lifecycle::Background && tasks().iter().any(timeline::live)
+            });
+            effect(move || {
+                if !should_tick.get() {
+                    return;
                 }
+                let _ = now.try_set(unix_ms());
+                spawn(async move {
+                    loop {
+                        timer(TICKS).await;
+                        if !now.try_set(unix_ms()) {
+                            break;
+                        }
+                    }
+                });
             });
             let task_row = move |task: ReadSignal<Task>, idx: ReadSignal<usize>| {
                 let key = task.with_untracked(|task| task.id.clone());

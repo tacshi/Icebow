@@ -161,8 +161,24 @@ impl Shared {
             .spawn(move || read(receive, context, reading))
             .map_err(|_| nsh::jni::errors::Error::JavaException)?;
         let (reading, size) = (Arc::clone(&self.reading), Arc::clone(&self.size));
+        let last_decode = std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
         let proxy = proxy::implement(env, &["android.hardware.Camera$PreviewCallback"], move |env, method, args| {
             if method == "onPreviewFrame" && !reading.load(Ordering::Acquire) {
+                let now = std::time::Instant::now();
+                let ready = last_decode
+                    .lock()
+                    .map(|mut prev| {
+                        if now.duration_since(*prev) >= std::time::Duration::from_millis(125) {
+                            *prev = now;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(true);
+                if !ready {
+                    return Ok(None);
+                }
                 let data = JByteArray::from(env.get_object_array_element(args, 0)?);
                 let (width, height) = (size.0.load(Ordering::Relaxed), size.1.load(Ordering::Relaxed));
                 if let Some(luma) = luma(env, &data, width * height)? {

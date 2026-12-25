@@ -851,6 +851,7 @@ pub(crate) struct Mounter {
     /// Display link for JS frame requests and pending native backdrops.
     frame_link: Retained<objc2_quartz_core::CADisplayLink>,
     frame_requested: Cell<bool>,
+    background: bool,
     /// Parents of screens, header items and modals (which are not
     /// subviews of their parent).
     hosts: rustc_hash::FxHashMap<NodeId, NodeId>,
@@ -1060,6 +1061,7 @@ impl Mounter {
             soft_edges: Vec::new(),
             frame_link: crate::animation::frame_link(&target_for_link),
             frame_requested: Cell::new(false),
+            background: false,
             shaders,
             gpu,
             text_colors: crate::interaction::TextColors::new(&target_for_link),
@@ -7097,7 +7099,29 @@ impl Mounter {
     /// JS waits for a display frame (`requestAnimationFrame`).
     pub(crate) fn request_frame(&self) {
         self.frame_requested.set(true);
-        self.frame_link.setPaused(false);
+        if !self.background {
+            self.frame_link.setPaused(false);
+        }
+    }
+
+    /// Suspends or resumes all surface display links as the scene enters or leaves the background.
+    pub(crate) fn set_background(&mut self, background: bool) {
+        if self.background == background {
+            return;
+        }
+        self.background = background;
+        self.animator.set_suspended(background);
+        self.shaders.set_suspended(background);
+        self.gpu.set_suspended(background);
+        self.text_colors.set_suspended(background);
+        if let Some(fps) = &self.fps {
+            fps.set_suspended(background);
+        }
+        if background {
+            self.frame_link.setPaused(true);
+        } else if self.frame_requested.get() || self.backdrop_waiting.is_some() {
+            self.frame_link.setPaused(false);
+        }
     }
 
     #[cfg(test)]

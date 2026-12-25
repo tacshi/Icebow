@@ -3408,7 +3408,7 @@
         "title": "Hardware & agent note"
       },
       "keep_awake": {
-        "about": "Display may still sleep.",
+        "about": "Display may still sleep. While busy holds awake while work runs and for 15 minutes while waiting on you.",
         "always": "Always",
         "off": "Off",
         "status_always_on": "Holding system awake · Always on.",

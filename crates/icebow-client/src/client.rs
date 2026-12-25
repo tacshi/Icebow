@@ -49,16 +49,27 @@ fn compaction_label(
 }
 
 const RETRY: Duration = Duration::from_millis(1000);
+const RETRY_MAX_FOREGROUND: Duration = Duration::from_secs(30);
+const RETRY_BACKGROUND: Duration = Duration::from_secs(10);
+const RETRY_MAX_BACKGROUND: Duration = Duration::from_secs(120);
 const ANSWERS: Duration = Duration::from_secs(6);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const LOCAL_SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
-const KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(45);
+const KEEPALIVE_IDLE_BACKGROUND: Duration = Duration::from_secs(180);
+const LOCAL_KEEPALIVE_IDLE: Duration = Duration::from_secs(300);
 const KEEPALIVE_RESPONSE: Duration = Duration::from_secs(10);
 const SLEEP_JUMP_THRESHOLD: Duration = Duration::from_secs(5);
 const WATCHDOG_POLL: Duration = Duration::from_millis(100);
 const MAX_WATCHED: usize = 96;
+
+fn retry_backoff(consecutive_failures: u32, background: bool) -> Duration {
+    let (base, cap) = if background { (RETRY_BACKGROUND, RETRY_MAX_BACKGROUND) } else { (RETRY, RETRY_MAX_FOREGROUND) };
+    let shift = consecutive_failures.saturating_sub(1).min(6);
+    base.saturating_mul(1u32 << shift).min(cap)
+}
 
 fn wall_now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -95,6 +106,7 @@ impl WatchdogConfig {
             Host::Here(_) => Self {
                 hello_timeout: LOCAL_HELLO_TIMEOUT,
                 subscribe_idle_timeout: LOCAL_SUBSCRIBE_IDLE_TIMEOUT,
+                keepalive_idle: LOCAL_KEEPALIVE_IDLE,
                 ..Self::default()
             },
             Host::Linked { .. } => Self::default(),
@@ -109,6 +121,7 @@ struct TrackingRead {
     last_read_wall_ms: Arc<AtomicU64>,
     wall_now_ms: fn() -> u64,
     read_activity: Arc<AtomicU64>,
+    shared: Arc<Shared>,
 }
 
 impl Read for TrackingRead {
@@ -119,16 +132,25 @@ impl Read for TrackingRead {
             self.last_read_ms.store(ms.max(1), Ordering::Release);
             self.last_read_wall_ms.store((self.wall_now_ms)(), Ordering::Release);
             self.read_activity.fetch_add(1, Ordering::Release);
+            // Only wake the watchdog thread while a keepalive or `look_again` probe is actively
+            // waiting for a reply; normal streaming lets the watchdog sleep to its deadline.
+            if self.shared.watchdog_probing.load(Ordering::Acquire) > 0 {
+                self.shared.notify_watchdog();
+            }
         }
         Ok(n)
     }
 }
 
-struct SetOnDrop(Arc<AtomicBool>);
+struct SetOnDrop {
+    flag: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+}
 
 impl Drop for SetOnDrop {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        self.flag.store(true, Ordering::Release);
+        self.shared.notify_watchdog();
     }
 }
 
@@ -206,9 +228,29 @@ struct Shared {
     again: AtomicBool,
     compress: AtomicBool,
     light_errand: AtomicBool,
+    background: AtomicBool,
     wake_lock: Mutex<u64>,
     wake_cv: Condvar,
+    wd_lock: Mutex<u64>,
+    wd_cv: Condvar,
+    /// Number of active keepalive / `look_again` probe waiters that need immediate wakeup on read.
+    watchdog_probing: AtomicU64,
     dial_cancel: Mutex<Option<DialCancel>>,
+}
+
+struct ProbingGuard<'a>(&'a AtomicU64);
+
+impl<'a> ProbingGuard<'a> {
+    fn enter(counter: &'a AtomicU64) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for ProbingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,6 +514,26 @@ impl Shared {
         }
     }
 
+    fn notify_watchdog(&self) {
+        {
+            let mut epoch = self.wd_lock.lock().unwrap_or_else(|p| p.into_inner());
+            *epoch = epoch.wrapping_add(1);
+        }
+        self.wd_cv.notify_all();
+    }
+
+    fn wait_watchdog(&self, duration: Duration, mut stop: impl FnMut() -> bool) {
+        if duration.is_zero() || stop() {
+            return;
+        }
+        let guard = self.wd_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let seen = *guard;
+        if stop() {
+            return;
+        }
+        let _ = self.wd_cv.wait_timeout_while(guard, duration, |epoch| *epoch == seen && !stop());
+    }
+
     fn wake_keeper(&self, cancel_dial: bool) {
         if cancel_dial {
             self.again.store(true, Ordering::Relaxed);
@@ -484,6 +546,7 @@ impl Shared {
             *epoch = epoch.wrapping_add(1);
         }
         self.wake_cv.notify_all();
+        self.notify_watchdog();
     }
 
     /// Probes whether the current connection is alive. When `resync` is set on a synced full-UI
@@ -538,10 +601,11 @@ impl Shared {
             }
             return;
         }
+        let _probing = ProbingGuard::enter(&self.watchdog_probing);
         let asked = Instant::now();
         let retry_at = budget / 2;
         let mut retried = !sent_probe;
-        while asked.elapsed() < budget {
+        loop {
             if self.conn_gen.load(Ordering::Acquire) != conn_gen {
                 return;
             }
@@ -550,11 +614,21 @@ impl Shared {
             {
                 return;
             }
-            if !retried && asked.elapsed() >= retry_at {
+            let elapsed = asked.elapsed();
+            if elapsed >= budget {
+                break;
+            }
+            if !retried && elapsed >= retry_at {
                 retried = true;
                 let _ = self.probe_connection(false);
             }
-            std::thread::sleep(Duration::from_millis(50));
+            let next_target = if !retried { retry_at } else { budget };
+            let wait = next_target.saturating_sub(asked.elapsed());
+            self.wait_watchdog(wait, || {
+                self.conn_gen.load(Ordering::Acquire) != conn_gen
+                    || self.heard.load(Ordering::Relaxed) != heard
+                    || self.read_activity.load(Ordering::Acquire) != read_activity
+            });
         }
         self.hang_up_gen(conn_gen, true);
     }
@@ -598,8 +672,12 @@ impl Client {
             again: AtomicBool::new(false),
             compress: AtomicBool::new(false),
             light_errand: AtomicBool::new(false),
+            background: AtomicBool::new(false),
             wake_lock: Mutex::new(0),
             wake_cv: Condvar::new(),
+            wd_lock: Mutex::new(0),
+            wd_cv: Condvar::new(),
+            watchdog_probing: AtomicU64::new(0),
             dial_cancel: Mutex::new(None),
         });
         let watchdog = WatchdogConfig::for_host(&host);
@@ -694,6 +772,22 @@ impl Client {
             shared.doors.reopen();
             shared.look_again();
         });
+    }
+
+    /// Tells the client whether the host UI is currently backgrounded so reconnect backoff and
+    /// idle keepalives relax while backgrounded and snap back to responsive timing on foreground.
+    pub fn set_background(&self, background: bool) {
+        let was = self.shared.background.swap(background, Ordering::AcqRel);
+        if was != background {
+            self.shared.notify_watchdog();
+            if !background {
+                // Returning to foreground: interrupt any long background retry backoff.
+                let mut epoch = self.shared.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
+                *epoch = epoch.wrapping_add(1);
+                drop(epoch);
+                self.shared.wake_cv.notify_all();
+            }
+        }
     }
 
     /// Opens a local loopback port forwarding to `remote_port` on this host, returning the local port.
@@ -851,8 +945,16 @@ impl Keeper {
             emit(&self.hear, Update::Host(name));
         }
         self.emit_link(Link::Connecting);
+        let mut consecutive_failures: u32 = 0;
         while !self.closed() {
+            let before_heard = self.shared.heard.load(Ordering::Relaxed);
             let link = self.connection().unwrap_or_else(Link::Lost);
+            let was_connected = self.shared.heard.load(Ordering::Relaxed) != before_heard;
+            if was_connected {
+                consecutive_failures = 0;
+            } else {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+            }
             for (session, timeline) in &mut self.timelines {
                 if std::mem::take(&mut timeline.replaying) {
                     emit(&self.hear, Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
@@ -881,14 +983,26 @@ impl Keeper {
                 return;
             }
             let again = self.shared.again.swap(false, Ordering::Relaxed);
+            if again {
+                consecutive_failures = 0;
+            }
             let link = if again { Link::Connecting } else { link };
             self.emit_link(link);
             if !again {
+                let background = self.shared.background.load(Ordering::Acquire);
+                let delay = retry_backoff(consecutive_failures, background);
                 let guard = self.shared.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
                 let seen_epoch = *guard;
-                let _ = self.shared.wake_cv.wait_timeout_while(guard, RETRY, |epoch| {
-                    *epoch == seen_epoch && !self.closed() && !self.shared.again.load(Ordering::Relaxed)
-                });
+                let (guard, _) = self
+                    .shared
+                    .wake_cv
+                    .wait_timeout_while(guard, delay, |epoch| {
+                        *epoch == seen_epoch && !self.closed() && !self.shared.again.load(Ordering::Relaxed)
+                    })
+                    .unwrap_or_else(|p| p.into_inner());
+                if *guard != seen_epoch {
+                    consecutive_failures = 0;
+                }
             }
         }
     }
@@ -961,13 +1075,14 @@ impl Keeper {
             last_read_wall_ms: Arc::clone(&last_read_wall_ms),
             wall_now_ms: self.watchdog.wall_now_ms,
             read_activity: Arc::clone(&self.shared.read_activity),
+            shared: Arc::clone(&self.shared),
         };
         let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
         let mut write = write;
         let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
         let stop = hang_up.clone();
         let conn_done = Arc::new(AtomicBool::new(false));
-        let _mark_conn_done = SetOnDrop(Arc::clone(&conn_done));
+        let _mark_conn_done = SetOnDrop { flag: Arc::clone(&conn_done), shared: Arc::clone(&self.shared) };
         let subscribe_synced = Arc::new(AtomicBool::new(matches!(self.subscribe, SubscribeMode::None)));
         self.subscribe_synced = Some(Arc::clone(&subscribe_synced));
         self.shared.subscribe_full.store(matches!(self.subscribe, SubscribeMode::Full), Ordering::Release);
@@ -1003,16 +1118,19 @@ impl Keeper {
             let last_read_wall = Arc::clone(&last_read_wall_ms);
             let timeout_hangup = hang_up.clone();
             let cfg = self.watchdog;
+            let custom_clock = !std::ptr::fn_addr_eq(cfg.wall_now_ms, wall_now_ms as fn() -> u64);
             let mut baseline_wall_ms = (cfg.wall_now_ms)();
             let mut last_tick_mono = Instant::now();
             let mut last_tick_wall_ms = baseline_wall_ms;
             std::thread::spawn(move || {
                 let deadline = Instant::now() + cfg.hello_timeout;
-                while Instant::now() < deadline {
-                    if done.load(Ordering::Acquire) || finished.load(Ordering::Acquire) {
+                while !done.load(Ordering::Acquire) && !finished.load(Ordering::Acquire) {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         break;
                     }
-                    std::thread::sleep(cfg.poll_interval);
+                    shared
+                        .wait_watchdog(remaining, || done.load(Ordering::Acquire) || finished.load(Ordering::Acquire));
                 }
                 if !done.load(Ordering::Acquire) {
                     if !finished.load(Ordering::Acquire) {
@@ -1022,10 +1140,6 @@ impl Keeper {
                 }
                 let mut baseline_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 while !finished.load(Ordering::Acquire) {
-                    std::thread::sleep(cfg.poll_interval);
-                    if finished.load(Ordering::Acquire) {
-                        return;
-                    }
                     let now_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     let last_ms = last_read.load(Ordering::Acquire).max(baseline_ms);
                     let mono_idle = Duration::from_millis(now_ms.saturating_sub(last_ms));
@@ -1051,13 +1165,24 @@ impl Keeper {
                             shared.hang_up_gen(conn_gen, !is_local);
                             return;
                         }
+                        let wait = cfg.subscribe_idle_timeout.saturating_sub(idle);
+                        let wait = if custom_clock { wait.min(cfg.poll_interval) } else { wait };
+                        shared
+                            .wait_watchdog(wait, || finished.load(Ordering::Acquire) || synced.load(Ordering::Acquire));
                         continue;
                     }
 
-                    if sleep_jump || idle >= cfg.keepalive_idle {
+                    let effective_keepalive = if !is_local && shared.background.load(Ordering::Acquire) {
+                        cfg.keepalive_idle.max(KEEPALIVE_IDLE_BACKGROUND)
+                    } else {
+                        cfg.keepalive_idle
+                    };
+
+                    if sleep_jump || idle >= effective_keepalive {
                         let woke_from_sleep = sleep_jump
-                            || (wall_idle >= cfg.keepalive_idle
+                            || (wall_idle >= effective_keepalive
                                 && wall_idle.saturating_sub(mono_idle) >= SLEEP_JUMP_THRESHOLD);
+                        let _probing = ProbingGuard::enter(&shared.watchdog_probing);
                         let before_activity = shared.read_activity.load(Ordering::Acquire);
                         if !shared.probe_connection(woke_from_sleep) {
                             return;
@@ -1067,12 +1192,16 @@ impl Keeper {
                         let retry_at = cfg.keepalive_response / 2;
                         let mut retried = false;
                         let mut answered = false;
-                        while Instant::now() < probe_deadline {
+                        loop {
                             if finished.load(Ordering::Acquire) {
                                 return;
                             }
                             if shared.read_activity.load(Ordering::Acquire) != before_activity {
                                 answered = true;
+                                break;
+                            }
+                            let now = Instant::now();
+                            if now >= probe_deadline {
                                 break;
                             }
                             if !retried && probe_started.elapsed() >= retry_at {
@@ -1081,7 +1210,12 @@ impl Keeper {
                                     return;
                                 }
                             }
-                            std::thread::sleep(cfg.poll_interval);
+                            let next_at = if !retried { probe_started + retry_at } else { probe_deadline };
+                            let wait = next_at.saturating_duration_since(Instant::now());
+                            shared.wait_watchdog(wait, || {
+                                finished.load(Ordering::Acquire)
+                                    || shared.read_activity.load(Ordering::Acquire) != before_activity
+                            });
                         }
                         if !answered && !finished.load(Ordering::Acquire) {
                             shared.hang_up_gen(conn_gen, true);
@@ -1091,13 +1225,19 @@ impl Keeper {
                         baseline_wall_ms = (cfg.wall_now_ms)();
                         last_tick_mono = Instant::now();
                         last_tick_wall_ms = baseline_wall_ms;
+                        continue;
                     }
+
+                    let wait = effective_keepalive.saturating_sub(idle);
+                    let wait = if custom_clock { wait.min(cfg.poll_interval) } else { wait };
+                    shared.wait_watchdog(wait, || finished.load(Ordering::Acquire));
                 }
             });
         }
         let mut reader = Reader::default();
         let hello_frame = next(&mut stream, &mut reader);
         handshake_done.store(true, Ordering::Release);
+        self.shared.notify_watchdog();
         match hello_frame {
             Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
                 self.shared.compress.store(theirs.has(Feature::Deflate), Ordering::Relaxed);
@@ -1253,6 +1393,7 @@ impl Keeper {
                                 synced.store(true, Ordering::Release);
                             }
                             self.shared.subscribe_synced.store(true, Ordering::Release);
+                            self.shared.notify_watchdog();
                             let known: std::collections::HashSet<&SessionId> =
                                 self.sessions.list().iter().map(|s| &s.id).collect();
                             self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| known.contains(s));
@@ -1536,6 +1677,7 @@ impl Keeper {
                         synced.store(true, Ordering::Release);
                     }
                     self.shared.subscribe_synced.store(true, Ordering::Release);
+                    self.shared.notify_watchdog();
                     return;
                 }
                 if let Asking::Watch(session) = asked.asking {

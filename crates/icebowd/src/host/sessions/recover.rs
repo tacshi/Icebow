@@ -182,6 +182,10 @@ impl Default for Watch {
 }
 
 impl Watch {
+    pub(super) fn is_active(&self) -> bool {
+        self.turn.is_some()
+    }
+
     pub(super) fn began(&mut self, turn: u64) {
         *self = Self { turn: Some(turn), ..Self::default() };
     }
@@ -852,15 +856,32 @@ impl Sessions {
             return;
         }
         let host = Arc::downgrade(self);
+        let mut heard = self.shared.listen();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         runtime.spawn(async move {
-            let mut ticks = tokio::time::interval(MONITOR_SWEEP);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            ticks.tick().await;
             loop {
-                ticks.tick().await;
-                let Some(host) = host.upgrade() else { break };
-                host.sweep_stuck_sessions(Instant::now(), now_ms());
+                let busy = {
+                    let Some(host) = host.upgrade() else { break };
+                    let has_live = !host.live().is_empty();
+                    let has_running =
+                        has_live || host.store().running_sessions_for_monitor().map(|r| !r.is_empty()).unwrap_or(false);
+                    if has_running {
+                        host.sweep_stuck_sessions(Instant::now(), now_ms());
+                    }
+                    has_running
+                };
+                if busy {
+                    tokio::time::sleep(MONITOR_SWEEP).await;
+                } else {
+                    loop {
+                        match heard.recv().await {
+                            Ok(super::Change::Shell(_) | super::Change::Busy { .. })
+                            | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                            Ok(_) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        }
+                    }
+                }
             }
         });
     }

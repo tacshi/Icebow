@@ -149,24 +149,26 @@ fn clock() -> ReadSignal<f64> {
 fn every(tick: Duration) -> ReadSignal<f64> {
     let now = signal(unix_ms());
     let active = crate::keybindings::PaneActive::current();
-    if let Some(active) = active {
-        let tick_ms = tick.as_millis() as f64;
-        effect(move || {
-            if active.get() {
-                let current = unix_ms();
-                if current - now.get_untracked() >= tick_ms {
-                    now.set(current);
+    let tick_ms = tick.as_millis() as f64;
+    let should_tick = computed(move || {
+        active.is_none_or(|gate| gate.get()) && lifecycle() != nsh_core::platform::Lifecycle::Background
+    });
+    effect(move || {
+        if !should_tick.get() {
+            return;
+        }
+        let current = unix_ms();
+        if current - now.get_untracked() >= tick_ms {
+            let _ = now.try_set(current);
+        }
+        spawn(async move {
+            loop {
+                timer(tick).await;
+                if !now.try_set(unix_ms()) {
+                    break;
                 }
             }
         });
-    }
-    spawn(async move {
-        loop {
-            timer(tick).await;
-            if active.is_none_or(|gate| gate.get_untracked()) {
-                now.set(unix_ms());
-            }
-        }
     });
     now.read_only()
 }
