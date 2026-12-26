@@ -45,11 +45,11 @@ use crate::{
     keybindings::{ActionId, LastInput, NavHandlers, NavMode, NavPriority, NavZone, focus_scope},
     stage::SurfaceId,
     ui::{
-        BarRoom, BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG,
-        Top, Type, action_tooltip, away_mark, bar, bar_room, bar_row, bindable, border_glow, for_form, frame,
-        frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
-        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with,
-        sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        BarRoom, BarTitle, COLUMN, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover,
+        STRONG, Top, Type, across, action_tooltip, away_mark, bar, bar_room, bar_row, bindable, border_glow, for_form,
+        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
+        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, room_below, side_list, side_list_with_pull,
+        side_search_with, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -132,8 +132,71 @@ impl Ways {
         flags.into_iter().enumerate().fold(0_u16, |mask, (bit, on)| mask | (u16::from(on) << bit))
     }
 
+    /// Whether any back-dismissable overlay currently sits above the session view.
+    pub(super) fn has_back_overlay(&self, include_any_stage: bool) -> bool {
+        let stage_up = if include_any_stage { self.desk.stage().is_open() } else { self.stage_sheet() };
+        self.desk.plugins().has_open_overlay() || self.desk.pending_rex_pair().is_some() || self.covered() || stage_up
+    }
+
+    /// Dismisses the single topmost overlay in reverse mount z-order.
+    pub(super) fn dismiss_top_overlay(&self, include_any_stage: bool) -> bool {
+        if self.desk.plugins().dismiss_overlay() {
+            return true;
+        }
+        if self.palette.with_untracked(Option::is_some) {
+            self.palette.set(None);
+            return true;
+        }
+        if self.open.with_untracked(Option::is_some) {
+            settings::back(self.open);
+            return true;
+        }
+        if self.quota.get_untracked() {
+            self.quota.set(false);
+            return true;
+        }
+        if untracked(|| looking::active_host(self.desk).is_some()) {
+            looking::stop_all(self.desk);
+            return true;
+        }
+        let host = untracked(|| self.desk.current());
+        if let Some(pictures_host) = untracked(|| pictures_host_of(self.desk, host)) {
+            pictures_host.close_pictures();
+            return true;
+        }
+        let stage_open = untracked(|| if include_any_stage { self.desk.stage().is_open() } else { self.stage_sheet() });
+        if stage_open {
+            self.desk.stage().close();
+            if !is_desktop() {
+                dismiss_keyboard();
+            }
+            return true;
+        }
+        if untracked(|| host.background().is_some()) {
+            host.close_background();
+            return true;
+        }
+        if untracked(|| self.gh.is_open()) {
+            self.gh.close();
+            return true;
+        }
+        if untracked(|| host.tray().is_some()) {
+            host.close_tray();
+            return true;
+        }
+        if untracked(|| self.desk.pending_rex_pair().is_some()) {
+            self.desk.dismiss_rex_pair();
+            return true;
+        }
+        if untracked(|| self.desk.glancing()) {
+            self.desk.set_glancing(false);
+            return true;
+        }
+        false
+    }
+
     fn can(&self, go: Go) -> bool {
-        match (go, self.covered() || self.stage_sheet()) {
+        match (go, self.has_back_overlay(false)) {
             (Go::Back, true) => true,
             (Go::Forward, true) => false,
             (_, false) => self.history.can(go),
@@ -141,46 +204,17 @@ impl Ways {
     }
 
     fn go(&self, go: Go) {
-        let (covered, stage_sheet) = untracked(|| (self.covered(), self.stage_sheet()));
-        if !covered && !stage_sheet {
+        if !untracked(|| self.has_back_overlay(false)) {
             return self.history.go(go);
         }
         if go == Go::Forward {
             return;
         }
-        if self.palette.with_untracked(Option::is_some) {
-            return self.palette.set(None);
-        }
-        if self.open.with_untracked(Option::is_some) {
-            return settings::back(self.open);
-        }
-        if self.quota.get_untracked() {
-            return self.quota.set(false);
-        }
-        let host = self.desk.current();
-        if let Some(pictures_host) = untracked(|| pictures_host_of(self.desk, host)) {
-            return pictures_host.close_pictures();
-        }
-        if !covered {
-            self.desk.stage().close();
-            if !is_desktop() {
-                dismiss_keyboard();
-            }
-            return;
-        }
-        if !untracked(|| self.over()) {
-            return self.desk.set_glancing(false);
-        }
-        batch(|| {
-            host.close_tray();
-            self.gh.close();
-            host.close_background();
-            looking::stop_all(self.desk);
-        });
+        let _ = self.dismiss_top_overlay(false);
     }
 
     fn leave(&self) {
-        if untracked(|| self.covered() || self.stage_sheet()) {
+        if untracked(|| self.has_back_overlay(false)) {
             return self.go(Go::Back);
         }
         if untracked(|| self.rex.is_active()) {
@@ -221,17 +255,16 @@ impl Ways {
     }
 
     fn takes_back(&self) -> bool {
-        let (covered, stage_sheet, open, rex_open, composing, searching) = untracked(|| {
+        let (has_overlay, open, rex_open, composing, searching) = untracked(|| {
             (
-                self.covered(),
-                self.stage_sheet(),
+                self.has_back_overlay(false),
                 self.desk.current().shown_session().is_some(),
                 self.rex.is_active(),
                 self.composing.get(),
                 self.desk.searching().is_some_and(|typed| !typed.is_empty()),
             )
         });
-        if covered || stage_sheet || (panes() && (open || rex_open)) {
+        if has_overlay || (panes() && (open || rex_open)) {
             self.leave();
         } else if searching && !open && !rex_open && !composing {
             self.desk.set_search(None);
@@ -358,26 +391,40 @@ fn top(
             .child(new_button(desk, field, ways.composing, ways.rex, || false))
             .child(search)
     });
-    let gear = (!panes()).then(|| {
+    let corner_foot_fits = move || {
+        let stage = desk.stage();
+        is_desktop()
+            && panes()
+            && desk.side()
+            && !beside(desk)
+            && !stage.is_full()
+            && !ways.rex.is_active()
+            && !desk.glancing()
+            && {
+                let stage_w = if stage.is_open() { stage.width() } else { 0.0 };
+                (across() - stage_w - COLUMN) * 0.5 >= 140.0
+            }
+    };
+    let show_top_gear = move || !panes() || (!beside(desk) && !corner_foot_fits());
+    let gear = Some(when(show_top_gear, move || {
         let open_settings = move || open.set(Some(settings::first(desk)));
+        let settings_btn = small_icon_button(
+            Icon::Settings,
+            action_tooltip(|| tr("app.screens_sessions.settings"), ActionId::NavSettings),
+        )
+        .accessibility_label(|| Some(tr("app.screens_sessions.settings")))
+        .when(!panes(), |b| b.test_id("open-settings"))
+        .when(panes(), |b| b.test_id("open-settings-bar"))
+        .on_press(open_settings)
+        .nav_focus_scoped(NavZone::Session, 0, 700, false, move || {
+            open_settings();
+            true
+        });
         view()
             .flex_row()
             .items_center()
             .gap_0p5()
-            .child(bindable(
-                ActionId::NavSettings,
-                small_icon_button(
-                    Icon::Settings,
-                    action_tooltip(|| tr("app.screens_sessions.settings"), ActionId::NavSettings),
-                )
-                .accessibility_label(|| Some(tr("app.screens_sessions.settings")))
-                .test_id("open-settings")
-                .on_press(open_settings)
-                .nav_focus_scoped(NavZone::Session, 0, 700, false, move || {
-                    open_settings();
-                    true
-                }),
-            ))
+            .child(bindable(ActionId::NavSettings, settings_btn))
             .child(when(
                 move || desk.github_shown() && all_fits(),
                 move || {
@@ -388,7 +435,8 @@ fn top(
                             Icon::PullRequest,
                             action_tooltip(github::browser_title, ActionId::NavGitHub),
                         )
-                        .test_id("open-github")
+                        .when(!panes(), |b| b.test_id("open-github"))
+                        .when(panes(), |b| b.test_id("open-github-bar"))
                         .on_press(open_gh)
                         .nav_focus_scoped(NavZone::Session, 0, 710, false, move || {
                             open_gh();
@@ -398,7 +446,7 @@ fn top(
                 },
             ))
             .child(when(all_fits, move || looking::list_button(desk, looking::ListPlace::Bar)))
-    });
+    }));
     let away = move || {
         let active_host = ways.rex.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
         if !ways.rex.is_active()
@@ -429,11 +477,12 @@ fn top(
     // A computer opens the Command Palette from the keyboard (`⇧⌘P`); only a touch screen, which
     // may have none, keeps a button for it.
     let cmd = (!is_desktop()).then(|| palette::button(ways.palette));
+    let has_cmd = cmd.is_some();
     let workspace = when(all_fits, move || files::buttons(desk, field));
     let team_btn = team::toolbar_button(desk);
     let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(crate::ui::paint::BORDER);
     let in_session = move || host().open_session().is_some() && all_fits();
-    let has_after = cmd.is_some() || gear.is_some();
+    let has_after = move || has_cmd || show_top_gear();
     let trail = view()
         .flex_row()
         .items_center()
@@ -446,7 +495,7 @@ fn top(
         .child(when(in_session, rule))
         .child(results)
         .child(tools)
-        .child(when(move || has_after && all_fits(), rule))
+        .child(when(move || has_after() && all_fits(), rule))
         .child(cmd)
         .child(gear);
     let rex_panes = rex::top_bar_panes(desk, ways.rex);
@@ -694,24 +743,35 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         }
     };
     let is_new_session = move || desk.current().open_session().is_none() && !ways.rex.is_active() && !desk.glancing();
+    let corner_foot_shown = move || {
+        is_desktop()
+            && panes()
+            && desk.side()
+            && !beside(desk)
+            && !right_stage.is_full()
+            && !ways.rex.is_active()
+            && !desk.glancing()
+            && {
+                let stage_w = if right_stage.is_open() { right_stage.width() } else { 0.0 };
+                (across() - stage_w - COLUMN) * 0.5 >= 140.0
+            }
+    };
+    let below_room = room_below();
     let cover = view()
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
         .child(rex::rex_plus_drag_overlay())
         .child(rex::rex_pair_confirm_overlay(desk))
-        .child(when(
-            move || is_desktop() && panes() && desk.side() && !beside(desk) && !right_stage.is_full(),
-            move || {
-                focus_scope(
-                    NavZone::Sidebar,
-                    move || !desk.glancing() && !right_stage.is_full() && !ways.over(),
-                    false,
-                    None,
-                    move || corner_foot(desk, open, ways.gh),
-                )
-            },
-        ))
+        .child(when(corner_foot_shown, move || {
+            focus_scope(
+                NavZone::Sidebar,
+                move || !desk.glancing() && !right_stage.is_full() && !ways.over(),
+                false,
+                None,
+                move || corner_foot(desk, open, ways.gh),
+            )
+        }))
         .child(dynamic(move || tray_host.get().map(|host| untracked(|| tray::sheet(host, ways.gh).into_element()))))
         .child(dynamic(move || {
             github_open.get().then(|| {
@@ -745,7 +805,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom_4()
+                    .bottom(move || px(below_room().max(safe_area().bottom.0) + 16.0))
+                    .pb_keyboard()
                     .pointer_events(PointerEvents::BoxNone)
                     .child(toast(move || desk.trouble().unwrap_or_default()))
             },
@@ -1145,7 +1206,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     let stage_full = move || right_stage.is_full() && !desk.glancing();
-    if panes() && !is_desktop() {
+    let framed = if panes() && !is_desktop() {
         let (groups, folds) = inbox(desk, ways.rex);
         let list = side_list_with_pull(
             quiet_head(desk, open),
@@ -1248,7 +1309,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         frame_with_sub(
             Top::Own(bar),
             plugin_strip,
-            column(desk, field, finder, None, ways.gh, ways.rex, ways.palette, composing, open),
+            column(desk, field, finder, None, ways),
             None::<View>,
             || true,
             None::<View>,
@@ -1262,7 +1323,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let line = steps_aside(move || ways.rex.is_active(), line);
         frame(
             top,
-            column(desk, field, finder, Some(bars), ways.gh, ways.rex, ways.palette, composing, open),
+            column(desk, field, finder, Some(bars), ways),
             None::<View>,
             || true,
             None::<View>,
@@ -1271,7 +1332,24 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             line,
             cover,
         )
-    }
+    };
+    let glow = border_glow(
+        move || {
+            let hosts: Vec<HostGlowInput> = desk
+                .hosts()
+                .into_iter()
+                .map(|host| HostGlowInput {
+                    home: host.place().home().to_path_buf(),
+                    computer_name: host.computer_name(),
+                    elsewhere: host.elsewhere(),
+                    activity: host.activity(),
+                })
+                .collect();
+            resolve_glow(&hosts, desk.several())
+        },
+        move |home, id| desk.open(&home, &id),
+    );
+    view().relative().flex_1().min_h(px(0.0)).child(framed).child(glow)
 }
 
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
@@ -1330,6 +1408,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
             ways.go(Go::Forward);
             true
         });
+        install_desktop_application_menu(kb);
     } else {
         on_back_press(move || ways.takes_back());
         let hw_keys = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
@@ -1353,23 +1432,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }),
         false => whole,
     };
-    let glow = border_glow(
-        move || {
-            let hosts: Vec<HostGlowInput> = desk
-                .hosts()
-                .into_iter()
-                .map(|host| HostGlowInput {
-                    home: host.place().home().to_path_buf(),
-                    computer_name: host.computer_name(),
-                    elsewhere: host.elsewhere(),
-                    activity: host.activity(),
-                })
-                .collect();
-            resolve_glow(&hosts, desk.several())
-        },
-        move |home, id| desk.open(&home, &id),
-    );
-    whole.child(kb.keyboard_host()).child(for_form(move || screen(desk, open, ways))).child(glow)
+    whole.child(kb.keyboard_host()).child(for_form(move || screen(desk, open, ways)))
 }
 
 /// Compact top-bar attention pill shown right beside Activity whenever any connected Rex pane is
@@ -1452,12 +1515,121 @@ fn toggle_new_session_branching(desk: Desk) -> bool {
     if !untracked(|| host.can_branch()) {
         return false;
     }
-    let next = match untracked(|| host.branching()) {
-        Branching::Here => Branching::New { from: Base::Trunk },
-        _ => Branching::Here,
-    };
-    host.choose_branching(next);
+    match host.branching() {
+        Branching::Here => host.choose_branching(Branching::New { from: Base::Trunk }),
+        _ => host.choose_branching(Branching::Here),
+    }
     true
+}
+
+fn install_desktop_application_menu(kb: crate::keybindings::Keybindings) {
+    use crate::keybindings::Binding;
+    use nsh_core::{
+        desktop::{MenuRole, Shortcut},
+        element::desktop::{MenuItem, set_application_menu},
+        platform::Os,
+    };
+
+    let build_action = move |action: ActionId| -> MenuItem {
+        let is_mac = os() == Os::MacOs;
+        let label = action.label().to_string();
+        let shortcut = kb.bindings_for(action).into_iter().find_map(|binding| match binding {
+            Binding::Key(stroke)
+                if (stroke.contains("mod+")
+                    || stroke.contains("ctrl+")
+                    || stroke.contains("cmd+")
+                    || stroke.contains("alt+")
+                    || stroke.starts_with('f'))
+                    && Shortcut::parse(&stroke, is_mac).is_ok() =>
+            {
+                Some(stroke)
+            }
+            _ => None,
+        });
+        let mut item = MenuItem::new(label).on_select(move || {
+            let _ = kb.dispatch_action(action);
+        });
+        if let Some(ref stroke) = shortcut {
+            item = item.shortcut(stroke);
+        }
+        item
+    };
+
+    effect(move || {
+        let is_mac = os() == Os::MacOs;
+        let mut menus = Vec::new();
+        if is_mac {
+            menus.push(MenuItem::submenu(
+                "Icebow",
+                [
+                    MenuItem::role(MenuRole::About),
+                    MenuItem::separator(),
+                    build_action(ActionId::NavSettings),
+                    MenuItem::separator(),
+                    MenuItem::role(MenuRole::Hide),
+                    MenuItem::role(MenuRole::HideOthers),
+                    MenuItem::role(MenuRole::ShowAll),
+                    MenuItem::separator(),
+                    MenuItem::role(MenuRole::Quit),
+                ],
+            ));
+        }
+
+        let mut file_items = vec![
+            build_action(ActionId::SessionNew),
+            build_action(ActionId::NavPaletteSessions),
+            build_action(ActionId::NavPaletteCommands),
+            build_action(ActionId::SessionSearch),
+        ];
+        if !is_mac {
+            file_items.push(MenuItem::separator());
+            file_items.push(build_action(ActionId::NavSettings));
+            file_items.push(MenuItem::separator());
+            file_items.push(MenuItem::role(MenuRole::Quit));
+        }
+        menus.push(MenuItem::submenu(ActionId::SessionNew.group().title().to_string(), file_items));
+
+        menus.push(MenuItem::submenu(
+            "Edit",
+            [
+                MenuItem::role(MenuRole::Undo),
+                MenuItem::role(MenuRole::Redo),
+                MenuItem::separator(),
+                MenuItem::role(MenuRole::Cut),
+                MenuItem::role(MenuRole::Copy),
+                MenuItem::role(MenuRole::Paste),
+                MenuItem::role(MenuRole::SelectAll),
+            ],
+        ));
+
+        menus.push(MenuItem::submenu(
+            ActionId::StageToggleTerminal.group().title().to_string(),
+            [
+                build_action(ActionId::NavSidebar),
+                build_action(ActionId::NavGlance),
+                MenuItem::separator(),
+                build_action(ActionId::StageToggleTerminal),
+                build_action(ActionId::StageToggleFiles),
+                build_action(ActionId::StageToggleFull),
+                MenuItem::separator(),
+                build_action(ActionId::NavBack),
+                build_action(ActionId::NavForward),
+            ],
+        ));
+
+        menus.push(MenuItem::submenu(
+            "Window",
+            [
+                MenuItem::role(MenuRole::Minimize),
+                MenuItem::role(MenuRole::Zoom),
+                MenuItem::role(MenuRole::ToggleFullScreen),
+                MenuItem::separator(),
+                MenuItem::role(MenuRole::Close),
+            ],
+        ));
+
+        set_application_menu(Some(menus));
+    });
 }
 
 #[cfg(test)]

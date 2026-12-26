@@ -76,6 +76,21 @@ impl Shared {
         self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Runs a synchronous SQLite closure on Tokio's blocking thread pool so heavy queries (full
+    /// snapshots, timeline replays) do not starve async worker threads.
+    pub(super) async fn with_store<T: Send + 'static>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let shared = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let mut store = shared.store();
+            f(&mut store)
+        })
+        .await
+        .map_err(|err| anyhow::anyhow!("store worker panicked: {err}"))?
+    }
+
     pub(super) fn tell(&self, change: Change) {
         if let Change::Shell(event) = &change {
             self.recent_shell.keep(event);
@@ -88,6 +103,13 @@ impl Shared {
     pub(super) fn shell_since(&self, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
         let top = self.store().light_snapshot(None)?.seq();
         Ok(self.recent_shell.since(cursor, top).map(|events| (top, events)))
+    }
+
+    pub(super) async fn shell_since_async(self: &Arc<Self>, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
+        let shared = Arc::clone(self);
+        tokio::task::spawn_blocking(move || shared.shell_since(cursor))
+            .await
+            .map_err(|err| anyhow::anyhow!("store worker panicked: {err}"))?
     }
 
     pub(super) fn listen(&self) -> broadcast::Receiver<Change> {

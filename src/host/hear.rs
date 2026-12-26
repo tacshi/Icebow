@@ -92,8 +92,9 @@ fn enqueue_client_controller_op(op: ClientControllerOp) {
 }
 
 use super::pending::{
-    has_settled_pending_sends, promote_pending_attachments, reconcile_pending_roles_with_steps,
-    reconcile_pending_sends, reconcile_pending_sidecar_messages_with_steps, resolve_started,
+    has_settled_pending_sends, promote_pending_attachments, reconcile_pending_follow_up_messages_with_sessions,
+    reconcile_pending_follow_up_messages_with_steps, reconcile_pending_roles_with_steps, reconcile_pending_sends,
+    reconcile_pending_sidecar_messages_with_steps, resolve_started,
 };
 use super::*;
 
@@ -341,6 +342,7 @@ impl Host {
             Update::RexSent(sent) => self.hear_rex_sent(*sent),
             Update::RexStarted(started) => self.hear_rex_started(*started),
             Update::RexPaneAdded(added) => self.hear_rex_pane_added(*added),
+            Update::RexAddPaneFailed { host, session, why } => self.hear_rex_add_pane_failed(&host, &session, why),
             Update::RexPaneClosed { .. } | Update::RexSessionRenamed { .. } | Update::RexSessionDeleted { .. } => {
                 self.rex_refresh_list(None)
             }
@@ -645,6 +647,9 @@ impl Host {
         if self.pending_roles.with_untracked(|all| all.keys().any(|id| !known.contains(id))) {
             self.pending_roles.update(|all| all.retain(|id, _| known.contains(id)));
         }
+        if self.pending_follow_up_messages.with_untracked(|all| all.keys().any(|id| !known.contains(id))) {
+            self.pending_follow_up_messages.update(|all| all.retain(|id, _| known.contains(id)));
+        }
         if self.pending_sidecar_messages.with_untracked(|all| all.keys().any(|id| !known.contains(id))) {
             self.pending_sidecar_messages.update(|all| all.retain(|id, _| known.contains(id)));
         }
@@ -684,6 +689,15 @@ impl Host {
             }
             if self.pending_sends.with_untracked(|pending| has_settled_pending_sends(pending, &sessions)) {
                 self.pending_sends.update(|pending| reconcile_pending_sends(pending, &sessions));
+            }
+            if self.pending_follow_up_messages.with_untracked(|all| !all.is_empty()) {
+                let mut reconciled = Vec::new();
+                self.pending_follow_up_messages.update(|all| {
+                    reconciled = reconcile_pending_follow_up_messages_with_sessions(all, &sessions);
+                });
+                for id in reconciled {
+                    self.bump_timeline_rev(&id);
+                }
             }
             self.drafts.apply_remote(self.place().home(), &sessions);
             self.sync_session_signals(&sessions);
@@ -729,6 +743,16 @@ impl Host {
                 self.pending_sidecar_messages.update(|all| {
                     if let Some(entries) = all.get_mut(&session) {
                         reconcile_pending_sidecar_messages_with_steps(entries, &steps);
+                        if entries.is_empty() {
+                            all.remove(&session);
+                        }
+                    }
+                });
+            }
+            if self.pending_follow_up_messages.with_untracked(|all| all.contains_key(&session)) {
+                self.pending_follow_up_messages.update(|all| {
+                    if let Some(entries) = all.get_mut(&session) {
+                        reconcile_pending_follow_up_messages_with_steps(entries, &steps);
                         if entries.is_empty() {
                             all.remove(&session);
                         }
@@ -843,6 +867,9 @@ impl Host {
             } else if let Some((sidecar_host, sidecar_id, seq)) = outgoing.pending_sidecar_message {
                 sidecar_host.mark_pending_sidecar_message_taken(sidecar_id, seq);
             } else if let Some(session) = outgoing.line.1 {
+                if let Some(seq) = outgoing.pending_follow_up_message {
+                    self.mark_pending_follow_up_message_taken(session.clone(), seq);
+                }
                 self.quiet_sends.with(|all| all.push(session));
             }
         }
@@ -1091,7 +1118,7 @@ impl Host {
                     delay = looking.next_delay(now, false);
                 }
             });
-            if clip_changed && self.screen_clipboard_sync.get_untracked() {
+            if clip_changed && self.clipboard_sync.enabled.get_untracked() {
                 self.pull_remote_clipboard(false);
             }
             self.look_in(delay);
@@ -1109,7 +1136,7 @@ impl Host {
                     delay = looking.next_delay(now, true);
                 }
             });
-            if clip_changed && self.screen_clipboard_sync.get_untracked() {
+            if clip_changed && self.clipboard_sync.enabled.get_untracked() {
                 self.pull_remote_clipboard(false);
             }
             self.look_in(delay);
@@ -1124,14 +1151,14 @@ impl Host {
     }
 
     fn hear_remote_clipboard(&self, content: icebow_proto::ClipboardContent) {
-        let notify = self.pending_clipboard_notify.replace(false);
+        let notify = self.clipboard_sync.pending_notify.replace(false);
         let Some(text) = content.text.filter(|t| !t.is_empty()) else {
             if notify {
                 self.flash_clipboard_status(tr("app.host_hear.remote_clipboard_is_empty"));
             }
             return;
         };
-        let is_echo = self.last_pushed_clipboard.with(|last| last.as_deref() == Some(text.as_str()));
+        let is_echo = self.clipboard_sync.last_pushed.with(|last| last.as_deref() == Some(text.as_str()));
         if is_echo && !notify {
             return;
         }
@@ -1543,6 +1570,15 @@ impl Host {
         self.rex_refresh_list(None);
     }
 
+    fn hear_rex_add_pane_failed(&self, host: &str, session: &str, why: String) {
+        self.rex_pending_ops.with(|pending| pending.remove_add_intents_for(host, session));
+        self.rex.update(|r| {
+            r.adding_pane = false;
+            r.pane_error = Some(why.clone());
+        });
+        self.say(why);
+    }
+
     fn hear_rex_sent(&self, sent: icebow_proto::RexSendOutcome) {
         let host_key = if sent.host_id.is_empty() { sent.host.clone() } else { sent.host_id.clone() };
         let session_id = sent.session_id.clone();
@@ -1570,12 +1606,8 @@ impl Host {
     }
 
     fn fail_rex_loading(&self, why: &str) -> bool {
-        let was_loading =
-            self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.sending || r.starting || r.adding_pane);
+        let was_loading = self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.sending || r.starting);
         if was_loading {
-            if self.rex.with_untracked(|r| r.adding_pane) {
-                self.rex_pending_ops.with(|pending| pending.clear_add_intents());
-            }
             self.rex.update(|r| {
                 if r.list_loading {
                     r.list_error = Some(why.to_owned());
@@ -1590,7 +1622,6 @@ impl Host {
                 r.pane_loading = false;
                 r.sending = false;
                 r.starting = false;
-                r.adding_pane = false;
             });
         }
         was_loading

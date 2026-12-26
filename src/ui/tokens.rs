@@ -27,7 +27,7 @@ const IOS: [(&str, u32, u32); 40] = [
     ("segment-active", 0xFFFFFF, 0x3A3A3C),
     ("accent", 0xEEEEF0, 0x2C2C2E),
     ("accent-foreground", 0x000000, 0xFFFFFF),
-    ("destructive", 0xD70015, 0xFF453A),
+    ("destructive", 0xD70015, 0xFF6961),
     ("del-wash", 0xFDECEC, 0x3D1C1C),
     ("border", 0xE5E5EA, 0x38383A),
     ("input", 0xE5E5EA, 0x38383A),
@@ -64,14 +64,16 @@ fn base_theme_for(is_ios: bool) -> Theme {
 
 /// The contrast words need against what is behind them (WCAG AA).
 const READABLE: f32 = 4.5;
+/// The contrast focus rings and UI indicators need against adjacent surfaces (WCAG AA 1.4.11).
+const RING_CONTRAST: f32 = 3.0;
 
-/// `accent` as words can wear it: the same hue, taken towards the text's colour only as far as it
-/// takes to be read on the page and on a card. The system lets a person choose yellow.
-fn readable(accent: AdaptiveColor, theme: &Theme) -> AdaptiveColor {
+/// `accent` deepened towards the text's colour only as far as needed to reach `min_contrast` on the
+/// page and on a card. Already-contrasting accents remain untouched (`step == 0`).
+fn readable_with_contrast(accent: AdaptiveColor, theme: &Theme, min_contrast: f32) -> AdaptiveColor {
     let deepen = |accent: Hsla, text: Hsla, behind: [Hsla; 2]| {
         (0..=20)
             .map(|step| accent.mix(text, 1.0 - step as f32 / 20.0))
-            .find(|color| behind.iter().all(|behind| color.contrast_ratio(*behind) >= READABLE))
+            .find(|color| behind.iter().all(|behind| color.contrast_ratio(*behind) >= min_contrast))
             .unwrap_or(text)
     };
     let (page, card, text) = (theme.background, theme.card, theme.foreground);
@@ -81,10 +83,15 @@ fn readable(accent: AdaptiveColor, theme: &Theme) -> AdaptiveColor {
     }
 }
 
+fn readable(accent: AdaptiveColor, theme: &Theme) -> AdaptiveColor {
+    readable_with_contrast(accent, theme, READABLE)
+}
+
 fn themed_with_accent(mut theme: Theme, accent: Option<AdaptiveColor>) -> Theme {
     if let Some(accent) = accent {
         let words = readable(accent, &theme);
-        theme.set_color("ring", accent);
+        let ring = readable_with_contrast(accent, &theme, RING_CONTRAST);
+        theme.set_color("ring", ring);
         theme.set_color("live", words);
         theme.set_color("link", words);
         theme.set_color("live-wash", accent.opacity(0.14));
@@ -280,6 +287,10 @@ mod tests {
         let accented = themed_with_accent(base_theme_for(false), Some(yellow));
         assert_ne!(accented.color("link"), Some(accented.foreground), "it keeps some of its hue");
         for theme in [base_theme_for(true), accented] {
+            for behind in [theme.background, theme.card] {
+                assert!(theme.ring.light.contrast_ratio(behind.light) >= RING_CONTRAST, "ring in light");
+                assert!(theme.ring.dark.contrast_ratio(behind.dark) >= RING_CONTRAST, "ring in dark");
+            }
             for name in ["live", "link", "destructive"] {
                 let color = theme.color(name).unwrap_or(theme.destructive);
                 for behind in [theme.background, theme.card] {

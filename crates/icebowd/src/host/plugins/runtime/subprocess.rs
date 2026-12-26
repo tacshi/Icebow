@@ -64,22 +64,49 @@ impl fmt::Display for RpcCallError {
 
 impl std::error::Error for RpcCallError {}
 
-pub(in crate::host::plugins) type PgidRegistry = Arc<Mutex<HashSet<u32>>>;
+#[derive(Clone, Default)]
+pub(in crate::host::plugins) struct PgidRegistry {
+    pids: Arc<Mutex<HashSet<u32>>>,
+    tsnet: Arc<std::sync::OnceLock<Arc<icebow_link::TsnetSupervisor>>>,
+}
+
+impl PgidRegistry {
+    pub(in crate::host::plugins) fn attach_tsnet(&self, tsnet: Arc<icebow_link::TsnetSupervisor>) {
+        let _ = self.tsnet.set(tsnet);
+        self.push_to_tsnet();
+    }
+
+    fn push_to_tsnet(&self) {
+        let Some(sup) = self.tsnet.get().cloned() else {
+            return;
+        };
+        let snapshot: Vec<u32> = self.pids.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+        icebow_link::spawn_on_link(async move {
+            sup.set_denied_pids(snapshot).await;
+        });
+    }
+}
 
 pub(in crate::host::plugins) fn register_pgid(reg: &PgidRegistry, pid: Option<u32>) {
     if let Some(p) = pid {
-        reg.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+        let changed = reg.pids.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+        if changed {
+            reg.push_to_tsnet();
+        }
     }
 }
 
 pub(in crate::host::plugins) fn unregister_pgid(reg: &PgidRegistry, pid: Option<u32>) {
     if let Some(p) = pid {
-        reg.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+        let changed = reg.pids.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+        if changed {
+            reg.push_to_tsnet();
+        }
     }
 }
 
 pub(in crate::host::plugins) fn is_plugin_peer(reg: &PgidRegistry, peer_pid: u32) -> bool {
-    let set = reg.lock().unwrap_or_else(|e| e.into_inner());
+    let set = reg.pids.lock().unwrap_or_else(|e| e.into_inner());
     if set.is_empty() {
         return false;
     }

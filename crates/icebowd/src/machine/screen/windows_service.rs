@@ -40,20 +40,23 @@ use windows_sys::Win32::{
         GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::{
-        ACL, AdjustTokenPrivileges,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, AdjustTokenPrivileges,
         Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-            SE_FILE_OBJECT, SetNamedSecurityInfoW,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SetNamedSecurityInfoW, SetSecurityInfo,
         },
-        DACL_SECURITY_INFORMATION, DuplicateTokenEx, GetSecurityDescriptorDacl, GetTokenInformation,
-        LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, SecurityIdentification, SetTokenInformation,
-        TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
-        TokenElevation, TokenPrimary, TokenSessionId, TokenUIAccess, TokenUser,
+        DACL_SECURITY_INFORMATION, DuplicateTokenEx, GROUP_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl,
+        GetSecurityDescriptorGroup, GetSecurityDescriptorOwner, GetSidSubAuthority, GetSidSubAuthorityCount,
+        GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES,
+        SecurityIdentification, SetTokenInformation, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_ELEVATION,
+        TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel,
+        TokenPrimary, TokenSessionId, TokenUIAccess, TokenUser,
     },
     Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_OVERLAPPED, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
-        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+        CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+        FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        SYNCHRONIZE, WRITE_DAC, WRITE_OWNER, WriteFile,
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -90,9 +93,13 @@ use windows_sys::Win32::{
 };
 
 use super::windows_ipc::{
-    HelperRequest, HelperResponse, PROTOCOL_VERSION, PUBLIC_PIPE_NAME, canonical_windows_path, client_path_matches,
-    is_valid_sid, public_pipe_sddl, read_frame, service_binary_sddl, worker_pipe_sddl, write_frame,
+    HelperRequest, HelperResponse, PROTOCOL_VERSION, PUBLIC_PIPE_NAME, ace_grants_unprivileged_mutation,
+    canonical_windows_path, client_path_matches, host_process_protection_sddl, is_privileged_windows_sid, is_valid_sid,
+    public_pipe_sddl, read_frame, service_binary_sddl, worker_pipe_sddl, write_frame,
 };
+
+const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
+const SECURITY_MANDATORY_MEDIUM_RID_U32: u32 = 0x0000_2000;
 
 const SERVICE_NAME: &str = "IcebowScreen";
 const SERVICE_DISPLAY_NAME: &str = "Icebow Screen Service";
@@ -188,27 +195,63 @@ impl SecurityDescriptor {
         }
     }
 
-    fn apply_protected_dacl_to_file(&self, path: &Path) -> Result<()> {
-        let mut present = 0;
-        let mut defaulted = 0;
+    fn apply_owner_and_protected_dacl_to_file(&self, path: &Path) -> Result<()> {
+        let mut dacl_present = 0;
+        let mut dacl_defaulted = 0;
         let mut dacl: *mut ACL = null_mut();
-        if unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) } == 0 || present == 0 {
+        if unsafe { GetSecurityDescriptorDacl(self.0, &mut dacl_present, &mut dacl, &mut dacl_defaulted) } == 0
+            || dacl_present == 0
+        {
             bail!("GetSecurityDescriptorDacl failed: {}", io::Error::last_os_error());
         }
+        let mut owner: *mut c_void = null_mut();
+        let mut owner_defaulted = 0;
+        let _ = unsafe { GetSecurityDescriptorOwner(self.0, &mut owner, &mut owner_defaulted) };
+        let mut group: *mut c_void = null_mut();
+        let mut group_defaulted = 0;
+        let _ = unsafe { GetSecurityDescriptorGroup(self.0, &mut group, &mut group_defaulted) };
+
+        let mut flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        if !owner.is_null() {
+            flags |= OWNER_SECURITY_INFORMATION;
+        }
+        if !group.is_null() {
+            flags |= GROUP_SECURITY_INFORMATION;
+        }
         let wide = wide_path(path);
-        let rc = unsafe {
-            SetNamedSecurityInfoW(
-                wide.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                dacl,
-                null(),
-            )
-        };
+        let rc = unsafe { SetNamedSecurityInfoW(wide.as_ptr(), SE_FILE_OBJECT, flags, owner, group, dacl, null()) };
         if rc != 0 {
             bail!("SetNamedSecurityInfoW({}) failed (error {rc})", path.display());
+        }
+        Ok(())
+    }
+
+    fn apply_to_kernel_object(&self, handle: HANDLE) -> Result<()> {
+        let mut dacl_present = 0;
+        let mut dacl_defaulted = 0;
+        let mut dacl: *mut ACL = null_mut();
+        if unsafe { GetSecurityDescriptorDacl(self.0, &mut dacl_present, &mut dacl, &mut dacl_defaulted) } == 0
+            || dacl_present == 0
+        {
+            bail!("GetSecurityDescriptorDacl failed: {}", io::Error::last_os_error());
+        }
+        let mut owner: *mut c_void = null_mut();
+        let mut owner_defaulted = 0;
+        let _ = unsafe { GetSecurityDescriptorOwner(self.0, &mut owner, &mut owner_defaulted) };
+        let mut group: *mut c_void = null_mut();
+        let mut group_defaulted = 0;
+        let _ = unsafe { GetSecurityDescriptorGroup(self.0, &mut group, &mut group_defaulted) };
+
+        let mut flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        if !owner.is_null() {
+            flags |= OWNER_SECURITY_INFORMATION;
+        }
+        if !group.is_null() {
+            flags |= GROUP_SECURITY_INFORMATION;
+        }
+        let rc = unsafe { SetSecurityInfo(handle, SE_KERNEL_OBJECT, flags, owner, group, dacl, null()) };
+        if rc != 0 {
+            bail!("SetSecurityInfo(process) failed (error {rc})");
         }
         Ok(())
     }
@@ -401,36 +444,168 @@ fn query_process_image_path(pid: u32) -> Option<String> {
     (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&buffer[..len as usize]))
 }
 
-fn current_user_sid() -> Result<String> {
-    let mut token: HANDLE = null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        bail!("OpenProcessToken failed: {}", io::Error::last_os_error());
+fn sid_ptr_to_string(sid: *mut c_void) -> Result<String> {
+    if sid.is_null() {
+        bail!("null SID pointer");
     }
-    let token = OwnedHandle::new(token).ok_or_else(|| anyhow!("invalid process token"))?;
-    let mut needed = 0u32;
-    unsafe { GetTokenInformation(token.raw(), TokenUser, null_mut(), 0, &mut needed) };
-    if needed == 0 {
-        bail!("GetTokenInformation(TokenUser) returned zero size");
-    }
-    let mut buf = vec![0u8; needed as usize];
-    if unsafe { GetTokenInformation(token.raw(), TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
-        bail!("GetTokenInformation(TokenUser) failed: {}", io::Error::last_os_error());
-    }
-    let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
     let mut sid_ptr: *mut u16 = null_mut();
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_ptr) } == 0 || sid_ptr.is_null() {
+    if unsafe { ConvertSidToStringSidW(sid, &mut sid_ptr) } == 0 || sid_ptr.is_null() {
         bail!("ConvertSidToStringSidW failed: {}", io::Error::last_os_error());
     }
     let mut len = 0usize;
     while len < 256 && unsafe { *sid_ptr.add(len) } != 0 {
         len += 1;
     }
-    let sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid_ptr, len) });
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid_ptr, len) });
     unsafe { LocalFree(sid_ptr.cast()) };
-    if !is_valid_sid(&sid) {
-        bail!("unexpected user SID format: {sid}");
+    if !is_valid_sid(&text) {
+        bail!("unexpected SID format: {text}");
     }
-    Ok(sid)
+    Ok(text)
+}
+
+fn token_user_sid(token: HANDLE) -> Result<String> {
+    let mut needed = 0u32;
+    unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        bail!("GetTokenInformation(TokenUser) returned zero size");
+    }
+    let mut buf = vec![0u8; needed as usize];
+    if unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
+        bail!("GetTokenInformation(TokenUser) failed: {}", io::Error::last_os_error());
+    }
+    let user = unsafe { &*(buf.as_ptr().cast::<TOKEN_USER>()) };
+    sid_ptr_to_string(user.User.Sid)
+}
+
+fn token_integrity_rid(token: HANDLE) -> Result<u32> {
+    let mut needed = 0u32;
+    unsafe { GetTokenInformation(token, TokenIntegrityLevel, null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        bail!("GetTokenInformation(TokenIntegrityLevel) returned zero size");
+    }
+    let mut buf = vec![0u8; needed as usize];
+    if unsafe { GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
+        bail!("GetTokenInformation(TokenIntegrityLevel) failed: {}", io::Error::last_os_error());
+    }
+    let label = unsafe { &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()) };
+    if label.Label.Sid.is_null() {
+        bail!("missing token integrity SID");
+    }
+    let count_ptr = unsafe { GetSidSubAuthorityCount(label.Label.Sid) };
+    if count_ptr.is_null() {
+        bail!("GetSidSubAuthorityCount failed");
+    }
+    let count = u32::from(unsafe { *count_ptr });
+    if count == 0 {
+        bail!("empty token integrity SID");
+    }
+    let rid_ptr = unsafe { GetSidSubAuthority(label.Label.Sid, count - 1) };
+    if rid_ptr.is_null() {
+        bail!("GetSidSubAuthority failed");
+    }
+    Ok(unsafe { *rid_ptr })
+}
+
+fn current_user_sid() -> Result<String> {
+    let mut token: HANDLE = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        bail!("OpenProcessToken failed: {}", io::Error::last_os_error());
+    }
+    let token = OwnedHandle::new(token).ok_or_else(|| anyhow!("invalid process token"))?;
+    token_user_sid(token.raw())
+}
+
+fn reject_reparse_point(path: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+                bail!("refusing reparse point or symlink at {}", path.display());
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("could not inspect {}", path.display())),
+    }
+}
+
+/// Verifies that `exe` (`AllowedHostPath`), its immediate folder, and every ancestor directory up
+/// to the volume root contain no reparse points and are owned and writable exclusively by
+/// `NT AUTHORITY\SYSTEM`, `BUILTIN\Administrators`, or `NT SERVICE\TrustedInstaller`.
+fn verify_admin_only_executable_path(exe: &Path) -> Result<()> {
+    let clean = crate::machine::acl::strip_verbatim_prefix(exe);
+    if !clean.is_file() {
+        bail!("executable does not exist: {}", clean.display());
+    }
+    let mut depth = 0usize;
+    let mut cur = Some(clean.as_path());
+    while let Some(target) = cur {
+        reject_reparse_point(target)?;
+        let wide = wide_path(target);
+        let mut owner_sid: *mut c_void = null_mut();
+        let mut dacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let rc = unsafe {
+            GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner_sid,
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut sd,
+            )
+        };
+        if rc != 0 || sd.is_null() {
+            bail!("could not inspect security descriptor of {} (error {rc})", target.display());
+        }
+        let check_res = (|| -> Result<()> {
+            let owner_str = sid_ptr_to_string(owner_sid)?;
+            if !is_privileged_windows_sid(&owner_str) {
+                bail!(
+                    "Icebow must be installed in an Administrator-protected folder (such as C:\\Program Files\\Icebow) before enabling Admin & UAC prompts ({} is owned by {owner_str}).",
+                    target.display()
+                );
+            }
+            if dacl.is_null() {
+                bail!("refusing path with unprotected null DACL: {}", target.display());
+            }
+            let is_higher_ancestor = depth >= 2;
+            let ace_count = u32::from(unsafe { (*dacl).AceCount });
+            for idx in 0..ace_count {
+                let mut ace_ptr: *mut c_void = null_mut();
+                if unsafe { GetAce(dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+                    bail!("GetAce failed on {}", target.display());
+                }
+                let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
+                if header.AceType != ACCESS_ALLOWED_ACE_TYPE_U8 {
+                    continue;
+                }
+                let allowed = ace_ptr.cast::<ACCESS_ALLOWED_ACE>();
+                let mask = unsafe { std::ptr::addr_of!((*allowed).Mask).read() };
+                let sid_ptr = unsafe { std::ptr::addr_of!((*allowed).SidStart).cast_mut().cast::<c_void>() };
+                let Ok(sid_str) = sid_ptr_to_string(sid_ptr) else {
+                    continue;
+                };
+                if ace_grants_unprivileged_mutation(&sid_str, header.AceFlags, mask, is_higher_ancestor) {
+                    bail!(
+                        "Icebow must be installed in an Administrator-protected folder (such as C:\\Program Files\\Icebow) before enabling Admin & UAC prompts ({} is writable by {sid_str}).",
+                        target.display()
+                    );
+                }
+            }
+            Ok(())
+        })();
+        unsafe { LocalFree(sd) };
+        check_res?;
+
+        let next = target.parent().filter(|p| !p.as_os_str().is_empty() && *p != target);
+        cur = next;
+        depth += 1;
+    }
+    Ok(())
 }
 
 fn is_elevated() -> bool {
@@ -453,12 +628,19 @@ fn is_elevated() -> bool {
     ok != 0 && elevation.TokenIsElevated != 0
 }
 
-fn service_install_dir() -> PathBuf {
-    let base = std::env::var_os("ProgramData")
+fn program_data_base_dir() -> PathBuf {
+    std::env::var_os("ProgramData")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join("Icebow").join("ScreenService")
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+}
+
+fn service_parent_dir() -> PathBuf {
+    program_data_base_dir().join("Icebow")
+}
+
+fn service_install_dir() -> PathBuf {
+    service_parent_dir().join("ScreenService")
 }
 
 fn service_binary_path() -> PathBuf {
@@ -591,6 +773,8 @@ fn run_elevated_self(args: &[String], wait: bool) -> Result<()> {
 /// Non-blocking trigger used by Settings → Permissions (`Call::Allow { permission: "uac" }`).
 pub(super) fn request_install_elevated() -> Result<()> {
     let exe = std::env::current_exe().context("could not find icebowd.exe")?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    verify_admin_only_executable_path(&exe)?;
     let sid = current_user_sid()?;
     if is_elevated() {
         let _ = install(Some(&exe), Some(&sid))?;
@@ -639,6 +823,7 @@ pub(super) fn install(host_exe: Option<&Path>, user_sid: Option<&str>) -> Result
         None => std::env::current_exe().context("could not find icebowd.exe")?,
     };
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    verify_admin_only_executable_path(&exe)?;
     let sid = match user_sid {
         Some(sid) if is_valid_sid(sid) => sid.to_owned(),
         Some(bad) => bail!("invalid Windows user SID: {bad}"),
@@ -658,16 +843,31 @@ pub(super) fn install(host_exe: Option<&Path>, user_sid: Option<&str>) -> Result
         return Ok("Installed and started the Icebow Screen Service.".to_owned());
     }
 
+    enable_privilege("SeTakeOwnershipPrivilege");
+    enable_privilege("SeRestorePrivilege");
+
     let scm = OwnedScHandle::new(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_ALL_ACCESS) })
         .ok_or_else(|| anyhow!("OpenSCManagerW failed: {}", io::Error::last_os_error()))?;
     stop_existing_service(scm.raw());
 
+    let program_data = program_data_base_dir();
+    let parent_dir = service_parent_dir();
     let dir = service_install_dir();
-    std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+    reject_reparse_point(&program_data)?;
+    reject_reparse_point(&parent_dir)?;
+    reject_reparse_point(&dir)?;
+
     let sd = SecurityDescriptor::from_sddl(service_binary_sddl())?;
-    sd.apply_protected_dacl_to_file(&dir)?;
+    std::fs::create_dir_all(&parent_dir).with_context(|| format!("could not create {}", parent_dir.display()))?;
+    reject_reparse_point(&parent_dir)?;
+    sd.apply_owner_and_protected_dacl_to_file(&parent_dir)?;
+
+    std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+    reject_reparse_point(&dir)?;
+    sd.apply_owner_and_protected_dacl_to_file(&dir)?;
 
     let dst = service_binary_path();
+    reject_reparse_point(&dst)?;
     let mut copied = Err(io::Error::other("not attempted"));
     for _ in 0..20 {
         copied = std::fs::copy(&exe, &dst);
@@ -677,7 +877,8 @@ pub(super) fn install(host_exe: Option<&Path>, user_sid: Option<&str>) -> Result
         std::thread::sleep(Duration::from_millis(150));
     }
     copied.with_context(|| format!("could not copy {} to {}", exe.display(), dst.display()))?;
-    sd.apply_protected_dacl_to_file(&dst)?;
+    reject_reparse_point(&dst)?;
+    sd.apply_owner_and_protected_dacl_to_file(&dst)?;
 
     write_registry_config(&exe, &sid)?;
 
@@ -1016,7 +1217,7 @@ fn spawn_session_worker(session_id: u32, stop_event: HANDLE) -> Result<ActiveWor
     let pipe_raw = unsafe {
         CreateNamedPipeW(
             pipe_w.as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             PIPE_BUF_SIZE,
@@ -1140,7 +1341,12 @@ fn spawn_session_worker(session_id: u32, stop_event: HANDLE) -> Result<ActiveWor
     Ok(ActiveWorker { session_id, process, pipe })
 }
 
-fn verify_public_client(pipe: HANDLE, allowed_hosts: &[String]) -> Result<u32> {
+struct VerifiedClient {
+    pid: u32,
+    session_id: u32,
+}
+
+fn verify_public_client(pipe: HANDLE, allowed_hosts: &[String], allowed_sid: Option<&str>) -> Result<VerifiedClient> {
     let mut client_pid = 0u32;
     if unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) } == 0 || client_pid == 0 {
         bail!("could not identify connecting process");
@@ -1151,6 +1357,28 @@ fn verify_public_client(pipe: HANDLE, allowed_hosts: &[String]) -> Result<u32> {
     if !client_path_matches(&client_path, allowed_hosts) {
         bail!("unauthorized process image: {client_path}");
     }
+    verify_admin_only_executable_path(Path::new(&client_path))?;
+
+    let proc_handle = OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, client_pid) })
+        .ok_or_else(|| anyhow!("could not open connecting process {client_pid}"))?;
+    let mut raw_tok: HANDLE = null_mut();
+    if unsafe { OpenProcessToken(proc_handle.raw(), TOKEN_QUERY, &mut raw_tok) } == 0 {
+        bail!("could not open connecting process token");
+    }
+    let tok = OwnedHandle::new(raw_tok).ok_or_else(|| anyhow!("invalid connecting process token"))?;
+    let integrity = token_integrity_rid(tok.raw())?;
+    if integrity < SECURITY_MANDATORY_MEDIUM_RID_U32 {
+        bail!("connecting process integrity level ({integrity:#x}) is below Medium");
+    }
+    let client_sid = token_user_sid(tok.raw())?;
+    if let Some(expected_sid) = allowed_sid.filter(|s| is_valid_sid(s)) {
+        if !client_sid.eq_ignore_ascii_case(expected_sid) && !is_privileged_windows_sid(&client_sid) {
+            bail!("unauthorized connecting user SID: {client_sid}");
+        }
+    } else if !is_privileged_windows_sid(&client_sid) {
+        bail!("no AllowedUserSid configured for non-administrative client {client_sid}");
+    }
+
     let mut client_session = 0u32;
     if unsafe { ProcessIdToSessionId(client_pid, &mut client_session) } == 0 || client_session == 0 {
         bail!("connecting process is not in an interactive desktop session");
@@ -1159,12 +1387,39 @@ fn verify_public_client(pipe: HANDLE, allowed_hosts: &[String]) -> Result<u32> {
     if active_console == u32::MAX || client_session != active_console {
         bail!("connecting session {client_session} is not the active console session ({active_console})");
     }
-    Ok(client_session)
+    Ok(VerifiedClient { pid: client_pid, session_id: client_session })
+}
+
+fn harden_and_bind_active_host(
+    client_pid: u32,
+    allowed_sid: Option<&str>,
+    active_host: &Mutex<Option<(u32, OwnedHandle)>>,
+) -> Result<()> {
+    let mut guard = active_host.lock().map_err(|_| anyhow!("active host lock poisoned"))?;
+    if let Some((bound_pid, ref bound_proc)) = *guard {
+        if bound_pid == client_pid {
+            return Ok(());
+        }
+        if unsafe { WaitForSingleObject(bound_proc.raw(), 0) == WAIT_TIMEOUT } {
+            bail!("another Icebow host process (PID {bound_pid}) already owns the Windows Screen Service session");
+        }
+    }
+    let sync_proc = OwnedHandle::new(unsafe { OpenProcess(SYNCHRONIZE, 0, client_pid) })
+        .ok_or_else(|| anyhow!("could not open host process {client_pid} for lifecycle tracking"))?;
+    if let Some(acl_proc) = OwnedHandle::new(unsafe { OpenProcess(WRITE_DAC | WRITE_OWNER, 0, client_pid) })
+        && let Ok(sd) = SecurityDescriptor::from_sddl(&host_process_protection_sddl(allowed_sid))
+    {
+        let _ = sd.apply_to_kernel_object(acl_proc.raw());
+    }
+    *guard = Some((client_pid, sync_proc));
+    Ok(())
 }
 
 fn handle_client_connection(
     mut pipe: OverlappedPipe,
     allowed_hosts: Arc<Vec<String>>,
+    allowed_sid: Option<String>,
+    active_host: Arc<Mutex<Option<(u32, OwnedHandle)>>>,
     bridge: Arc<Mutex<WorkerBridge>>,
     active_clients: Arc<AtomicUsize>,
 ) {
@@ -1176,8 +1431,8 @@ fn handle_client_connection(
     }
     let _guard = Decrement(active_clients);
 
-    let client_session = match verify_public_client(pipe.raw(), &allowed_hosts) {
-        Ok(session) => session,
+    let verified = match verify_public_client(pipe.raw(), &allowed_hosts, allowed_sid.as_deref()) {
+        Ok(client) => client,
         Err(why) => {
             let _ = write_frame(&mut pipe, &HelperResponse::Error(format!("{why:#}")));
             return;
@@ -1189,11 +1444,19 @@ fn handle_client_connection(
             Ok(req) => req,
             Err(_) => break,
         };
+        if !matches!(req, HelperRequest::Ping)
+            && let Err(why) = harden_and_bind_active_host(verified.pid, allowed_sid.as_deref(), &active_host)
+        {
+            if write_frame(&mut pipe, &HelperResponse::Error(format!("{why:#}"))).is_err() {
+                break;
+            }
+            continue;
+        }
         let active_console = unsafe { WTSGetActiveConsoleSessionId() };
-        let resp = if active_console == u32::MAX || client_session != active_console {
+        let resp = if active_console == u32::MAX || verified.session_id != active_console {
             HelperResponse::Error("Host session is no longer the active console session.".to_owned())
         } else if let Ok(mut guard) = bridge.lock() {
-            guard.dispatch(client_session, &req)
+            guard.dispatch(verified.session_id, &req)
         } else {
             HelperResponse::Error("Icebow Screen Service worker bridge unavailable.".to_owned())
         };
@@ -1203,10 +1466,34 @@ fn handle_client_connection(
     }
 }
 
+fn create_public_pipe_instance(pipe_w: &[u16], sd: &SecurityDescriptor, first_instance: bool) -> Option<OwnedHandle> {
+    let sa = sd.as_security_attributes();
+    let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    if first_instance {
+        open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    let raw = unsafe {
+        CreateNamedPipeW(
+            pipe_w.as_ptr(),
+            open_mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            PIPE_BUF_SIZE,
+            PIPE_BUF_SIZE,
+            0,
+            &sa,
+        )
+    };
+    OwnedHandle::new(raw)
+}
+
 fn serve_public_pipe(stop_event: HANDLE) {
     enable_privilege("SeTcbPrivilege");
     enable_privilege("SeAssignPrimaryTokenPrivilege");
     enable_privilege("SeIncreaseQuotaPrivilege");
+    enable_privilege("SeTakeOwnershipPrivilege");
+    enable_privilege("SeRestorePrivilege");
+    enable_privilege("SeDebugPrivilege");
 
     let mut allowed = Vec::new();
     if let Some(host_path) = read_registry_sz(REG_ALLOWED_HOST) {
@@ -1219,30 +1506,19 @@ fn serve_public_pipe(stop_event: HANDLE) {
         return;
     };
     let pipe_w = wide_null(PUBLIC_PIPE_NAME);
+    // Fail closed if `PUBLIC_PIPE_NAME` was pre-squatted by another local process before service startup.
+    let Some(mut next_pipe) = create_public_pipe_instance(&pipe_w, &sd, true) else {
+        return;
+    };
     let bridge = Arc::new(Mutex::new(WorkerBridge::new(stop_event)));
+    let active_host: Arc<Mutex<Option<(u32, OwnedHandle)>>> = Arc::new(Mutex::new(None));
     let active_clients = Arc::new(AtomicUsize::new(0));
 
     loop {
         if unsafe { WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0 } {
             break;
         }
-        let sa = sd.as_security_attributes();
-        let pipe_raw = unsafe {
-            CreateNamedPipeW(
-                pipe_w.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                PIPE_BUF_SIZE,
-                PIPE_BUF_SIZE,
-                0,
-                &sa,
-            )
-        };
-        let Some(pipe_handle) = OwnedHandle::new(pipe_raw) else {
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
-        };
+        let pipe_handle = next_pipe;
         let Ok(connect_event) = create_manual_event() else {
             break;
         };
@@ -1268,16 +1544,35 @@ fn serve_public_pipe(stop_event: HANDLE) {
                         let mut ignored = 0u32;
                         let _ = GetOverlappedResult(pipe_handle.raw(), &overlapped, &mut ignored, 1);
                     }
+                    let Some(replacement) = create_public_pipe_instance(&pipe_w, &sd, false) else {
+                        break;
+                    };
+                    next_pipe = replacement;
                     continue;
                 }
                 let mut ignored = 0u32;
                 if unsafe { GetOverlappedResult(pipe_handle.raw(), &overlapped, &mut ignored, 1) } == 0 {
+                    let Some(replacement) = create_public_pipe_instance(&pipe_w, &sd, false) else {
+                        break;
+                    };
+                    next_pipe = replacement;
                     continue;
                 }
             } else if err != ERROR_PIPE_CONNECTED {
+                let Some(replacement) = create_public_pipe_instance(&pipe_w, &sd, false) else {
+                    break;
+                };
+                next_pipe = replacement;
                 continue;
             }
         }
+
+        // Pre-create the next server pipe instance BEFORE handing off or disconnecting `pipe_handle`
+        // so the instance count of `PUBLIC_PIPE_NAME` never drops to zero while the service runs.
+        let Some(standby) = create_public_pipe_instance(&pipe_w, &sd, false) else {
+            break;
+        };
+        next_pipe = standby;
 
         if active_clients.load(Ordering::Acquire) >= MAX_CONCURRENT_CLIENTS {
             unsafe { DisconnectNamedPipe(pipe_handle.raw()) };
@@ -1288,11 +1583,13 @@ fn serve_public_pipe(stop_event: HANDLE) {
         };
         active_clients.fetch_add(1, Ordering::AcqRel);
         let allowed_hosts = allowed_hosts.clone();
+        let allowed_sid = user_sid.clone();
+        let active_host = active_host.clone();
         let bridge = bridge.clone();
         let active_clients = active_clients.clone();
-        let _ = std::thread::Builder::new()
-            .name("icebow-screen-client".into())
-            .spawn(move || handle_client_connection(pipe, allowed_hosts, bridge, active_clients));
+        let _ = std::thread::Builder::new().name("icebow-screen-client".into()).spawn(move || {
+            handle_client_connection(pipe, allowed_hosts, allowed_sid, active_host, bridge, active_clients)
+        });
     }
 
     if let Ok(mut guard) = bridge.lock() {
@@ -1364,4 +1661,52 @@ pub(super) fn run_helper(pipe_name: &str, mut handle: impl FnMut(HelperRequest) 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_admin_only_executable_path_accepts_system32_and_rejects_user_writable_temp() {
+        let system_root =
+            std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let cmd_exe = system_root.join("System32").join("cmd.exe");
+        if cmd_exe.is_file() {
+            verify_admin_only_executable_path(&cmd_exe)
+                .expect("TrustedInstaller/System-protected System32 binary must pass");
+        }
+
+        let tmp_dir = std::env::temp_dir().join(format!("icebow-screen-svc-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let user_exe = tmp_dir.join("icebowd.exe");
+        std::fs::write(&user_exe, b"MZ").unwrap();
+        let err = verify_admin_only_executable_path(&user_exe)
+            .expect_err("user-owned/writable executable in %TEMP% must be rejected");
+        assert!(
+            format!("{err:#}").contains("Administrator-protected"),
+            "unexpected error for user-writable binary: {err:#}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn first_pipe_instance_flag_rejects_pre_squatted_named_pipe() {
+        let pipe_name = format!(r"\\.\pipe\icebow-screen-squat-test-{}-{}", std::process::id(), random_hex_128());
+        let pipe_w = wide_null(&pipe_name);
+        let sid = current_user_sid().unwrap();
+        let sd = SecurityDescriptor::from_sddl(&public_pipe_sddl(Some(&sid))).unwrap();
+
+        let first = create_public_pipe_instance(&pipe_w, &sd, true).expect("initial FIRST_PIPE_INSTANCE bind");
+        assert!(
+            create_public_pipe_instance(&pipe_w, &sd, true).is_none(),
+            "second FIRST_PIPE_INSTANCE bind on pre-existing pipe must fail closed"
+        );
+        assert!(
+            create_public_pipe_instance(&pipe_w, &sd, false).is_some(),
+            "same-process standby pipe creation without FIRST_PIPE_INSTANCE must succeed"
+        );
+        drop(first);
+    }
 }

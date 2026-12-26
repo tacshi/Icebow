@@ -154,6 +154,7 @@ pub(super) fn connector_choices(accounts: &[MergedAccount]) -> Vec<Pick> {
 }
 
 /// Splits a command line string into argv tokens, honoring single and double quotes.
+#[cfg(test)]
 pub(super) fn split_command_line(raw: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut cur = String::new();
@@ -313,16 +314,31 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
             if raw.is_empty() {
                 return;
             }
+            if !untracked(|| own_host.connected()) {
+                own_host.say(tr_string("i18n_fixes.offline_keep_draft"));
+                return;
+            }
             install_path.set(String::new());
             own_host.command(Call::AddPlugin { path: raw });
         };
 
         let submit_mcp = move || {
+            if !untracked(|| own_host.connected()) {
+                own_host.say(tr_string("i18n_fixes.offline_keep_draft"));
+                return;
+            }
             let raw_name = mcp_name.get_untracked().trim().to_owned();
             let name = (!raw_name.is_empty()).then_some(raw_name.clone());
             if mcp_transport.get_untracked() == MCP_HTTP {
                 let raw_url = mcp_url.get_untracked().trim().to_owned();
                 if raw_url.is_empty() {
+                    return;
+                }
+                let lower_url = raw_url.to_ascii_lowercase();
+                if !(lower_url.starts_with("https://") || lower_url.starts_with("http://"))
+                    || raw_url.chars().any(char::is_whitespace)
+                {
+                    own_host.say(tr_string("i18n_fixes.invalid_mcp_url"));
                     return;
                 }
                 let id = slugify_mcp_url(&raw_name, &raw_url);
@@ -342,7 +358,14 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                 });
                 return;
             }
-            let command = split_command_line(&mcp_command.get_untracked());
+            let raw_cmd = mcp_command.get_untracked();
+            if raw_cmd.trim().is_empty() {
+                return;
+            }
+            let Ok(command) = shell_words::split(raw_cmd.trim()) else {
+                own_host.say(tr_string("i18n_fixes.invalid_mcp_command"));
+                return;
+            };
             if command.is_empty() {
                 return;
             }

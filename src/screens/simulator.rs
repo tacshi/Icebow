@@ -409,8 +409,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         }
     };
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
-    let tool =
-        |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into()).rounded_full();
+    let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, l(label_text)).rounded_full();
     let back = move || {
         tool(Icon::Back, "app.line_file_browser.back")
             .on_press(move || simulators.press(SimulatorButton::Back))
@@ -598,12 +597,41 @@ fn phone_sheet_view(ctx: SurfaceContext, simulators: Simulators) -> impl IntoEle
         let avail = room.with(|r| r.height.0) - top_at() - bottom_at();
         Length::from(px(picture_height().min(avail.max(0.0))))
     };
+    let tab_left = signal(false);
+    let tab_top = signal(true);
+    let tab_drag_x = animated_value(0.0);
+    let tab_drag_y = animated_value(0.0);
+    let card_size = signal(nsh_core::Size::<Points>::default());
     let toggle_tab = view()
         .absolute()
-        .right(px(MARGIN))
-        .bottom(move || {
-            let inset = if covers() { safe_area().bottom.0 } else { 0.0 };
-            px(MARGIN + inset)
+        .style_with(move |s| {
+            let s = if tab_left.get() { s.left(px(MARGIN)) } else { s.right(px(MARGIN)) };
+            if covers() && tab_top.get() {
+                s.top(px(MARGIN))
+            } else {
+                let inset = if covers() { safe_area().bottom.0 } else { 0.0 };
+                s.bottom(px(MARGIN + inset))
+            }
+        })
+        .style_when(covers, |s| s.opacity(0.76))
+        .bind_translate_x(&tab_drag_x)
+        .bind_translate_y(&tab_drag_y)
+        .pan_values(Some(&tab_drag_x), Some(&tab_drag_y))
+        .pan_activation(PanActivation::default().active_offset_x(px(8.0)).active_offset_y(px(8.0)))
+        .on_pan_end(move |event: &PanEvent| {
+            let dx = event.value_x.unwrap_or(event.translation.x.0);
+            let dy = event.value_y.unwrap_or(event.translation.y.0);
+            let sz = card_size.get_untracked();
+            let w = sz.width.0.max(240.0);
+            let h = sz.height.0.max(240.0);
+            let cur_x = if tab_left.get_untracked() { MARGIN + 22.0 } else { w - MARGIN - 22.0 };
+            let cur_y = if untracked(covers) && tab_top.get_untracked() { MARGIN + 22.0 } else { h - MARGIN - 22.0 };
+            tab_left.set(cur_x + dx + event.velocity_x * 0.12 < w * 0.5);
+            if untracked(covers) {
+                tab_top.set(cur_y + dy + event.velocity_y * 0.12 < h * 0.5);
+            }
+            tab_drag_x.set(0.0);
+            tab_drag_y.set(0.0);
         })
         .child(tab(shown_head));
     let sheet_card = view()
@@ -616,6 +644,11 @@ fn phone_sheet_view(ctx: SurfaceContext, simulators: Simulators) -> impl IntoEle
         .border_1()
         .border_color(crate::ui::paint::BORDER)
         .overflow_hidden()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if card_size.get_untracked() != bounds.size {
+                card_size.set(bounds.size);
+            }
+        })
         .test_id("simulator")
         .child(screen_body(simulators, fitted_height))
         .child(phone_head(ctx.stage, simulators, shown_head))

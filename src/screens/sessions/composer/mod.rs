@@ -720,6 +720,7 @@ pub(super) fn bar(
     let auto_send_seq = signal(0_u64);
     let auto_send_pending = signal(false);
     let voice_run_id = stored(0_u64);
+    let pre_voice_draft: Stored<Option<String>> = stored(None);
     let kb = desk.keybindings();
 
     let cancel_voice_all = move || {
@@ -735,6 +736,12 @@ pub(super) fn bar(
             voice_level.set(0.0);
             kb.stop_external_mic_pcm();
             voice::stop();
+        }
+    };
+    let cancel_voice_restore = move || {
+        cancel_voice_all();
+        if let Some(before) = pre_voice_draft.replace(None) {
+            desk.drafts().draft().set(before);
         }
     };
 
@@ -861,6 +868,7 @@ pub(super) fn bar(
                                 draft.set(merged.clone());
                                 merged
                             };
+                            let _ = pre_voice_draft.replace(None);
                             listening.set(false);
                             starting.set(false);
                             finishing.set(false);
@@ -944,6 +952,7 @@ pub(super) fn bar(
             remote_hands_free.set(hands_free);
 
             let prefix = desk.drafts().draft().get_untracked();
+            let _ = pre_voice_draft.replace(Some(prefix.clone()));
             let run_id = voice_run_id.with(|id| {
                 *id = id.wrapping_add(1);
                 *id
@@ -1113,10 +1122,18 @@ pub(super) fn bar(
                         move || auto_send_pending.get() || remote_draft_ready.get().is_some(),
                         move || {
                             let cancel_voice = move || {
+                                if auto_send_pending.get_untracked() {
+                                    // Abort only the auto-send countdown, preserving the dictated draft.
+                                    auto_send_pending.set(false);
+                                    auto_send_seq.update(|s| *s = s.wrapping_add(1));
+                                    remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
+                                    return;
+                                }
                                 auto_send_pending.set(false);
                                 auto_send_seq.update(|s| *s = s.wrapping_add(1));
                                 remote_draft_ready.set(None);
-                                desk.drafts().draft().set(String::new());
+                                let restored = pre_voice_draft.replace(None).unwrap_or_default();
+                                desk.drafts().draft().set(restored);
                             };
                             button(Variant::Ghost, ButtonSize::Xs, move || {
                                 if auto_send_pending.get() {
@@ -1145,7 +1162,7 @@ pub(super) fn bar(
             Rc::new(move || {
                 if listening.get_untracked() {
                     if finishing.get_untracked() {
-                        cancel_voice_all();
+                        cancel_voice_restore();
                     } else {
                         finishing.set(true);
                         voice_level.set(0.0);
@@ -1155,17 +1172,21 @@ pub(super) fn bar(
                     return;
                 }
                 if starting.get_untracked() || finishing.get_untracked() {
-                    cancel_voice_all();
+                    cancel_voice_restore();
                     return;
                 }
                 let prefix = desk.drafts().draft().get_untracked();
+                let _ = pre_voice_draft.replace(Some(prefix.clone()));
                 let run_id = voice_run_id.with(|id| {
                     *id = id.wrapping_add(1);
                     *id
                 });
                 match voice::start() {
                     Ok(events) => drive_voice(events, prefix, false, run_id),
-                    Err(why) => host().say(why),
+                    Err(why) => {
+                        let _ = pre_voice_draft.replace(None);
+                        host().say(why);
+                    }
                 }
             }) as Rc<dyn Fn()>
         });
@@ -1235,6 +1256,7 @@ pub(super) fn bar(
                 return false;
             }
             batch(|| {
+                let _ = pre_voice_draft.replace(None);
                 remote_draft_ready.set(None);
                 cancel_voice_all();
                 desk.drafts().draft().set(String::new());
@@ -1247,17 +1269,19 @@ pub(super) fn bar(
                 return false;
             }
             if remote_hands_free.get_untracked() {
-                cancel_voice_all();
+                cancel_voice_restore();
                 return true;
             }
             if auto_send_pending.get_untracked() {
                 auto_send_pending.set(false);
                 auto_send_seq.update(|s| *s = s.wrapping_add(1));
+                remote_draft_ready.set(Some(RemoteDraftKind::Dictated));
                 return true;
             }
             if remote_draft_ready.get_untracked().is_some() {
                 remote_draft_ready.set(None);
-                desk.drafts().draft().set(String::new());
+                let restored = pre_voice_draft.replace(None).unwrap_or_default();
+                desk.drafts().draft().set(restored);
                 return true;
             }
             false
@@ -1318,6 +1342,7 @@ pub(super) fn bar(
             field,
             ready: move || host().can_send(),
             on_send: move |text: String| {
+                let _ = pre_voice_draft.replace(None);
                 remote_draft_ready.set(None);
                 cancel_voice_all();
                 desk.send(text);

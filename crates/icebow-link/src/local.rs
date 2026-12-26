@@ -297,6 +297,97 @@ pub fn open_locally_locked(home: &Path, how: Local, _lock: &LocalLock) -> Result
     bind_local_door(home, how, None)
 }
 
+/// Resolves the owning PID of the local client connected to `stream` via `GetExtendedTcpTable`.
+/// Called while the client is still awaiting the 1-byte handshake acknowledgement so its TCP row
+/// is guaranteed to remain `ESTABLISHED` in the kernel table.
+#[cfg(windows)]
+pub(crate) fn loopback_peer_pid(stream: &tokio::net::TcpStream) -> Option<u32> {
+    use std::net::SocketAddr;
+
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
+        },
+        Networking::WinSock::AF_INET,
+    };
+
+    let (SocketAddr::V4(server), SocketAddr::V4(client)) = (stream.local_addr().ok()?, stream.peer_addr().ok()?) else {
+        return None;
+    };
+    let client_ip = u32::from_ne_bytes(client.ip().octets());
+    let server_ip = u32::from_ne_bytes(server.ip().octets());
+    let client_port_be = u32::from(client.port().to_be());
+    let server_port_be = u32::from(server.port().to_be());
+
+    let mut byte_len: u32 = 0;
+    let first_rc = unsafe {
+        GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut byte_len,
+            0,
+            u32::from(AF_INET),
+            TCP_TABLE_OWNER_PID_CONNECTIONS,
+            0,
+        )
+    };
+    if first_rc != ERROR_INSUFFICIENT_BUFFER || byte_len == 0 {
+        return None;
+    }
+
+    let mut buf: Vec<u32> = Vec::new();
+    let mut loaded = false;
+    for _ in 0..3 {
+        let alloc_bytes = (byte_len as usize).saturating_add(4096);
+        let words = alloc_bytes.div_ceil(std::mem::size_of::<u32>());
+        buf.resize(words, 0);
+        byte_len = (words * std::mem::size_of::<u32>()) as u32;
+        let rc = unsafe {
+            GetExtendedTcpTable(
+                buf.as_mut_ptr().cast(),
+                &mut byte_len,
+                0,
+                u32::from(AF_INET),
+                TCP_TABLE_OWNER_PID_CONNECTIONS,
+                0,
+            )
+        };
+        if rc == NO_ERROR {
+            loaded = true;
+            break;
+        }
+        if rc != ERROR_INSUFFICIENT_BUFFER {
+            return None;
+        }
+    }
+    if !loaded {
+        return None;
+    }
+
+    let total_bytes = buf.len() * std::mem::size_of::<u32>();
+    if total_bytes < std::mem::size_of::<u32>() {
+        return None;
+    }
+    let table_ptr = buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+    let count = unsafe { std::ptr::addr_of!((*table_ptr).dwNumEntries).read() } as usize;
+    let rows_offset = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+    let max_rows = total_bytes.saturating_sub(rows_offset) / std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+    let rows_ptr = unsafe { std::ptr::addr_of!((*table_ptr).table).cast::<MIB_TCPROW_OWNER_PID>() };
+    let rows = unsafe { std::slice::from_raw_parts(rows_ptr, count.min(max_rows)) };
+
+    for row in rows {
+        if row.dwLocalAddr == client_ip
+            && (row.dwLocalPort & 0xFFFF) == client_port_be
+            && row.dwRemoteAddr == server_ip
+            && (row.dwRemotePort & 0xFFFF) == server_port_be
+            && row.dwOwningPid != 0
+        {
+            return Some(row.dwOwningPid);
+        }
+    }
+    None
+}
+
 impl LocalDoor {
     pub async fn answer(self, speak: impl Fn(Hears, Says, Option<u32>) + Send + Sync + 'static) -> Result<()> {
         let Self { listener, _cleanup: keep_cleanup, _lock: keep_lock } = self;
@@ -348,11 +439,18 @@ impl LocalDoor {
                         if !matches!(heard, Ok(Ok(_))) || !same(&said, secret.as_bytes()) {
                             return;
                         }
+                        #[cfg(windows)]
+                        let peer_pid = match loopback_peer_pid(&stream) {
+                            Some(pid) => Some(pid),
+                            None => return,
+                        };
+                        #[cfg(not(windows))]
+                        let peer_pid = None;
                         if stream.write_all(&[1]).await.is_err() {
                             return;
                         }
                         let (read, write) = stream.into_split();
-                        speak(Box::new(read), Box::new(write), None);
+                        speak(Box::new(read), Box::new(write), peer_pid);
                     });
                 }
             }
@@ -646,6 +744,24 @@ mod tests {
         drop(lock);
         assert!(!LocalLock::is_held(&home));
         assert_eq!(probe_local_host(&home, Duration::from_millis(150)), LocalHostState::Absent);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loopback_door_identifies_connecting_peer_pid_on_windows() {
+        let home = folder("peer-pid-win");
+        let door = open_locally(&home, Local::Loopback).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        runtime.spawn(door.answer(move |_hears, _says, pid| {
+            let _ = tx.send(pid);
+        }));
+        let line = reach_locally(&home).expect("reach loopback door");
+        let observed = rx.recv_timeout(Duration::from_secs(2)).expect("peer_pid delivered");
+        assert_eq!(observed, Some(std::process::id()), "LocalDoor must identify connecting client PID on Windows");
+        drop(line);
+        drop(runtime);
         let _ = std::fs::remove_dir_all(&home);
     }
 

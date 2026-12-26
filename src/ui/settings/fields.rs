@@ -623,13 +623,13 @@ pub fn kept_words_with<E>(
                 .text_color(crate::ui::paint::PRIMARY_FG)
         })
         .hover(move |s| {
-            s.bg(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().muted })
+            s.bg(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().background })
                 .border_color(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().border })
         })
         .active(move |s| {
-            s.bg(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().border })
+            s.bg(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().background })
                 .border_color(move || if can_save() { tokens::ink(Ink::PrimaryHover) } else { theme().border })
-                .scale(scale)
+                .scale(move || if can_save() { scale } else { 1.0 })
         })
         .on_press(move || typing.keep())
         .nav_focus_in_scope_when(2, 150, false, can_save, move || {

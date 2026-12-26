@@ -204,9 +204,9 @@ pub fn quota_subtitle_for(quota: &AgentQuota, model: &str, now_ms: f64) -> Strin
     let spent = quota.spent || binding.is_some_and(|w| w.remaining_pct == 0);
     let mut parts = Vec::new();
     if spent {
-        parts.push("0% left".to_owned());
+        parts.push(tr_args_string("i18n_fixes.pct_left", &[("pct", &0)]));
     } else if let Some(binding) = binding {
-        parts.push(format!("{}% left", binding.remaining_pct));
+        parts.push(tr_args_string("i18n_fixes.pct_left", &[("pct", &binding.remaining_pct)]));
     } else if let Some(credits) = &quota.credits {
         if credits.unlimited {
             parts.push(tr_string("app.widgets_quota.unlimited"));
@@ -1053,7 +1053,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
 fn spoken_name(entry: &QuotaEntry, among: &[QuotaEntry]) -> String {
     match &entry.host {
         Some(host) if among.iter().filter(|other| other.name == entry.name).count() > 1 => {
-            format!("{} on {host}", entry.name)
+            tr_args_string("i18n_fixes.what_on_host", &[("what", &entry.name), ("host", host)])
         }
         _ => entry.name.to_string(),
     }
@@ -1061,7 +1061,7 @@ fn spoken_name(entry: &QuotaEntry, among: &[QuotaEntry]) -> String {
 
 /// `left` beside a percentage, for it not to read as how much was used.
 fn left_word() -> impl IntoElement {
-    label("left", Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
+    label(Tr("i18n_fixes.left"), Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn entries_summary(entries: &[QuotaEntry]) -> String {
@@ -1069,18 +1069,28 @@ fn entries_summary(entries: &[QuotaEntry]) -> String {
         && let Some(quota) = &entry.quota
         && let Some((five_h, weekly)) = summary_window_pair(quota)
     {
-        return format!("{} 5-hour {}% left, weekly {}% left", entry.name, five_h.remaining_pct, weekly.remaining_pct);
+        return tr_args_string(
+            "i18n_fixes.quota_two_windows",
+            &[("name", &entry.name), ("five", &five_h.remaining_pct), ("week", &weekly.remaining_pct)],
+        );
     }
     entries
         .iter()
         .map(|entry| {
             let name = spoken_name(entry, entries);
-            let Some(quota) = &entry.quota else { return format!("{name} unavailable") };
+            let Some(quota) = &entry.quota else {
+                return tr_args_string("i18n_fixes.quota_unavailable", &[("name", &name)]);
+            };
             if let Some(window) = quota.summary_window() {
-                return format!("{name} {}% left", window.remaining_pct);
+                let left = tr_args_string("i18n_fixes.pct_left", &[("pct", &window.remaining_pct)]);
+                return format!("{name} {left}");
             }
             let text = glance_text(quota);
-            if text.ends_with('%') { format!("{name} {text} left") } else { format!("{name} {text}") }
+            if text.ends_with('%') {
+                tr_args_string("i18n_fixes.quota_item_left", &[("name", &name), ("value", &text)])
+            } else {
+                format!("{name} {text}")
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")

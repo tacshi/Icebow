@@ -72,18 +72,23 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             move || kb.has_any_overrides(),
             move || {
                 let has_above = move || !kb.plugin_presets().is_empty();
+                let confirm_reset = move || {
+                    recording_action.set(None);
+                    crate::ui::confirm_destructive(
+                        tr("confirm.reset_shortcuts_title"),
+                        tr("confirm.reset_shortcuts_about"),
+                        tr("settings.shortcuts.reset_all"),
+                        move || kb.reset_all(),
+                    );
+                };
                 view().child(when(has_above, rule)).child(setting(
                     Tr("settings.shortcuts.reset_title"),
                     Tr("settings.shortcuts.reset_about"),
-                    row_button(Tr("settings.shortcuts.reset_all"), false)
+                    row_button(Tr("settings.shortcuts.reset_all"), true)
                         .test_id("shortcuts-reset-all")
-                        .on_press(move || {
-                            recording_action.set(None);
-                            kb.reset_all();
-                        })
+                        .on_press(confirm_reset)
                         .nav_focus_in_trap(2, 25, false, move || {
-                            recording_action.set(None);
-                            kb.reset_all();
+                            confirm_reset();
                             true
                         }),
                     false,

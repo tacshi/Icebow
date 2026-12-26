@@ -15,8 +15,8 @@ use nsh_core::prelude::*;
 use finder::viewfinder;
 use qr::qr_code;
 pub use screen::{
-    RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, screen_picture, secret_field,
-    secret_field_with_focus,
+    RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, screen_picture,
+    screen_picture_with_scroll, secret_field, secret_field_with_focus,
 };
 pub(crate) use secrets::Secrets;
 use secrets::shows_secret;
@@ -168,10 +168,10 @@ fn build_devices_rows(inner: DevicesInner) -> View {
             })
             .label(Tr("app.ui_devices.device_name"))
             .caret_color(|| color(theme().ring))
-            .h(px(22.0))
+            .h(px(if is_desktop() { 22.0 } else { room::touch_target() }))
             .mx(px(-4.0))
             .px_1()
-            .text_size(px(13.0))
+            .text_size(px(if is_desktop() { 13.0 } else { 16.0 }))
             .font_weight(STRONG)
             .rounded(crate::ui::paint::CORNER_SM)
             .hover(|s| s.bg(crate::ui::paint::MUTED))

@@ -80,6 +80,11 @@ impl WatchedSessions {
         self.entries.insert(session, seq);
     }
 
+    fn remove(&mut self, session: &SessionId) {
+        self.entries.remove(session);
+        self.order.retain(|id| id != session);
+    }
+
     fn snapshot(&self) -> Vec<(SessionId, Seq)> {
         self.order.iter().rev().filter_map(|id| self.entries.get(id).map(|&seq| (id.clone(), seq))).collect()
     }
@@ -150,6 +155,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::ForgeQuery { .. }
             | Call::GitHubLink { .. }
             | Call::GitHubWatchPr { .. }
+            | Call::WatchBackground { .. }
             | Call::GitHubCiLogs { .. }
             | Call::GitHubRequestApproval { .. }
             | Call::RunOnComputer { .. }
@@ -1011,12 +1017,15 @@ impl Connection {
             tokio::select! {
                 reach = &mut told, if telling => {
                     telling = false;
-                    if let Ok(reach) = reach
-                        && !reach.is_empty()
-                        && last_sent_reach.as_ref() != Some(&reach)
-                    {
-                        last_sent_reach = Some(reach.clone());
-                        self.send(&Frame::Reach { reach }).await?;
+                    if let Ok(reach) = reach {
+                        let reach = match &device {
+                            Some(dev) => icebow_link::device_reach(&reach, dev),
+                            None => reach,
+                        };
+                        if !reach.is_empty() && last_sent_reach.as_ref() != Some(&reach) {
+                            last_sent_reach = Some(reach.clone());
+                            self.send(&Frame::Reach { reach }).await?;
+                        }
                     }
                 }
                 changed = async {
@@ -1028,6 +1037,10 @@ impl Connection {
                     match changed {
                         Ok(()) => {
                             let reach = reach_watch.as_ref().map(|rx| rx.borrow().clone()).unwrap_or_default();
+                            let reach = match &device {
+                                Some(dev) => icebow_link::device_reach(&reach, dev),
+                                None => reach,
+                            };
                             if !reach.is_empty() && last_sent_reach.as_ref() != Some(&reach) {
                                 last_sent_reach = Some(reach.clone());
                                 self.send(&Frame::Reach { reach }).await?;
@@ -1475,7 +1488,7 @@ impl Connection {
             | Call::TeamRegisterRemote { .. }) => {
                 host.answer_team_on(call, device.as_ref(), screen, agent_peer, ui_client).await
             }
-            call => host.answer_on(call, device.as_ref(), screen).await,
+            call => host.answer_on_with_origin(call, device.as_ref(), screen, agent_peer).await,
         }?;
         Ok((value, None))
     }
@@ -1530,6 +1543,10 @@ impl Connection {
                 self.flush_batch(&mut batch, true).await?;
                 self.watching.touch(session, last);
                 Ok(json!({ "seq": last }))
+            }
+            Call::Unwatch { session } => {
+                self.watching.remove(&session);
+                Ok(Value::Null)
             }
             call @ (Call::Draw { .. }
             | Call::Busy { .. }
@@ -1768,7 +1785,7 @@ impl Connection {
     /// after it when they are all still remembered, else a whole snapshot. Returns where it stands.
     async fn tell_shell_since(&mut self, cursor: Option<Seq>) -> Result<Seq> {
         if let Some(cursor) = cursor
-            && let Some((top, events)) = self.host.shell_since(cursor)?
+            && let Some((top, events)) = self.host.shell_since_async(cursor).await?
         {
             self.shell = Some(top);
             for event in events {
@@ -1776,7 +1793,7 @@ impl Connection {
             }
             return Ok(top);
         }
-        let snapshot = self.host.snapshot()?;
+        let snapshot = self.host.snapshot_async().await?;
         let seq = snapshot.seq();
         self.shell = Some(seq);
         self.send(&Frame::Event(snapshot)).await?;
@@ -1793,7 +1810,7 @@ impl Connection {
         if self.shell.is_some() {
             let snapshot: Event = match &self.shell_light {
                 Some(session) => self.host.recent_snapshot(session.as_ref(), 12, false)?,
-                None => self.host.snapshot()?,
+                None => self.host.snapshot_async().await?,
             };
             self.shell = Some(snapshot.seq());
             self.send(&Frame::Event(snapshot)).await?;
@@ -1962,6 +1979,22 @@ mod tests {
             Call::Survey { computer: None },
             Call::Terminals {},
             Call::RexList { host: None },
+            Call::WatchBackground {
+                session: SessionId("w1".into()),
+                name: String::new(),
+                kind: String::new(),
+                run_id: None,
+                workflow: None,
+                branch: None,
+                repo: None,
+                command: None,
+                cwd: None,
+                on_done: None,
+                wake_on_done: false,
+                timeout_seconds: None,
+                stop: false,
+                task: None,
+            },
             Call::ForgeQuery { session: SessionId("w1".into()), query: icebow_proto::ForgeQuery::Hosts },
             Call::TeamRead { session: SessionId("w1".into()), since_post: None },
             Call::BoardPost {

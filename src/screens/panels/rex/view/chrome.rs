@@ -855,7 +855,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
 #[derive(Clone)]
 pub(in crate::screens::panels::rex) struct AttentionCallbacks {
     pub on_write_raw: Rc<dyn Fn(&str)>,
-    pub on_send_reply: Rc<dyn Fn(String)>,
+    pub on_send_reply: Rc<dyn Fn(String) -> bool>,
     pub on_select_choice: Rc<dyn Fn(&PromptAction)>,
     pub on_focus_terminal: Rc<dyn Fn()>,
     pub on_dismiss: Rc<dyn Fn()>,
@@ -1011,14 +1011,16 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                         }),
                 )
                 .child(
-                    button(Variant::Danger, btn_size, "Ctrl+C")
-                        .test_id("rex-quick-ctrl-c")
-                        .accessibility_label(|| Some(tr("app.view_chrome.send_control_c")))
-                        .on_press(move || ctrl_c_cb("\u{0003}"))
-                        .nav_focus_scoped(NavZone::Session, 3, 220, false, move || {
-                            ctrl_c_remote("\u{0003}");
-                            true
-                        }),
+                    view().ml_1p5().child(
+                        button(Variant::Danger, btn_size, "Ctrl+C")
+                            .test_id("rex-quick-ctrl-c")
+                            .accessibility_label(|| Some(tr("app.view_chrome.send_control_c")))
+                            .on_press(move || ctrl_c_cb("\u{0003}"))
+                            .nav_focus_scoped(NavZone::Session, 3, 220, false, move || {
+                                ctrl_c_remote("\u{0003}");
+                                true
+                            }),
+                    ),
                 );
         }
 
@@ -1028,8 +1030,9 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
             if text.trim().is_empty() {
                 return;
             }
-            reply_draft.set(String::new());
-            send_submit(text);
+            if send_submit(text) {
+                reply_draft.set(String::new());
+            }
         });
         let submit_enter = submit_reply.clone();
         let submit_btn = submit_reply.clone();

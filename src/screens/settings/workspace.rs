@@ -201,6 +201,7 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
         let id_act = id_for_remove.clone();
         let id_nav = id_for_remove.clone();
         let status = host.managed_project_status(&id_act);
+        let status_ready = status.is_some();
         let active_blocked = status.as_ref().is_some_and(|s| s.active_sessions > 0);
         let needs_force = status.as_ref().is_some_and(ManagedProjectStatus::has_unsaved_work);
         let cancel = button(Variant::Default, Size::Sm, Tr("common.cancel"))
@@ -210,11 +211,14 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
                 true
             });
         let delete = button(Variant::Danger, Size::Sm, Tr("settings.projects.delete_local_copy"))
-            .disabled(move || !host.connected() || active_blocked)
+            .disabled(move || !status_ready || !host.connected() || active_blocked)
             .accessibility_label(move || {
                 Some(tr_args("app.settings_workspace.delete_local_copy_of_name", &[("name", &name())]))
             })
             .on_press(move || {
+                if !status_ready {
+                    return;
+                }
                 host.remove_managed_project(&id_act, needs_force);
                 confirming.set(false);
             })
@@ -222,7 +226,7 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
                 2,
                 105,
                 false,
-                move || host.connected() && !active_blocked,
+                move || status_ready && host.connected() && !active_blocked,
                 move || {
                     host.remove_managed_project(&id_nav, needs_force);
                     confirming.set(false);

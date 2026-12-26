@@ -339,6 +339,11 @@ pub enum Update {
     RexSent(Box<icebow_proto::RexSendOutcome>),
     RexStarted(Box<icebow_proto::RexStartOutcome>),
     RexPaneAdded(Box<icebow_proto::RexStartOutcome>),
+    RexAddPaneFailed {
+        host: String,
+        session: String,
+        why: String,
+    },
     RexPaneClosed {
         host_id: String,
         session_id: String,

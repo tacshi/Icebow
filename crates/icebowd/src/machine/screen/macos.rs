@@ -173,6 +173,7 @@ const CENTER: u32 = 2;
 const CLICK_STATE_FIELD: u32 = 1;
 const SCROLL_UNIT_PIXEL: u32 = 0;
 const HARDWARE: u32 = 0;
+const SESSION_TAP: u32 = 1;
 const SHIFT: u64 = 0x0002_0000;
 const CONTROL: u64 = 0x0004_0000;
 const ALTERNATE: u64 = 0x0008_0000;
@@ -465,8 +466,12 @@ fn may_move() -> Result<()> {
 }
 
 fn post(event: Ref) {
+    post_at(HARDWARE, event);
+}
+
+fn post_at(tap: u32, event: Ref) {
     let Some(event) = Owned::new(event) else { return };
-    unsafe { CGEventPost(HARDWARE, event.0) };
+    unsafe { CGEventPost(tap, event.0) };
 }
 
 fn button_bit(button: MouseButton) -> u8 {
@@ -573,11 +578,15 @@ pub(super) fn scroll(display: usize, x: f64, y: f64, dx: f64, dy: f64) -> Result
     let at = screen_point(display, x, y)?;
     wake();
     mouse_event(MOUSE_MOVED, at, LEFT, None);
-    // macOS pixel scroll uses positive wheel1 for scrolling up and positive wheel2 for scrolling left.
+    // Post synthetic pixel scroll at `kCGSessionEventTap` (`SESSION_TAP`) so macOS does not apply
+    // the host trackpad's `com.apple.swipescrolldirection` (Natural Scrolling) a second time:
+    // positive `dy` always scrolls down (`wheel1 < 0`) and positive `dx` scrolls right (`wheel2 < 0`).
     let wheel1 = (-dy).round().clamp(-2000.0, 2000.0) as i32;
     let wheel2 = (-dx).round().clamp(-2000.0, 2000.0) as i32;
     if wheel1 != 0 || wheel2 != 0 {
-        post(unsafe { CGEventCreateScrollWheelEvent2(std::ptr::null(), SCROLL_UNIT_PIXEL, 2, wheel1, wheel2, 0) });
+        post_at(SESSION_TAP, unsafe {
+            CGEventCreateScrollWheelEvent2(std::ptr::null(), SCROLL_UNIT_PIXEL, 2, wheel1, wheel2, 0)
+        });
     }
     Ok(())
 }

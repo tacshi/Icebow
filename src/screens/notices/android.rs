@@ -361,7 +361,11 @@ pub extern "system" fn Java_dev_icebow_app_notices_NoticeBridge_nativeHandleActi
     deny: JString<'_>,
     choice: JString<'_>,
     verified: JString<'_>,
-) -> jboolean {
+) -> jni::sys::jint {
+    const ACTION_UNREACHED: jni::sys::jint = 0;
+    const ACTION_DELIVERED: jni::sys::jint = 1;
+    const ACTION_REJECTED: jni::sys::jint = 2;
+
     let files_dir = PathBuf::from(read_jstring(&mut env, &files_dir));
     let kind = read_jstring(&mut env, &kind);
     let host_or_home = read_jstring(&mut env, &host_or_home);
@@ -373,7 +377,7 @@ pub extern "system" fn Java_dev_icebow_app_notices_NoticeBridge_nativeHandleActi
     let verified = read_jstring(&mut env, &verified);
 
     if session.0.is_empty() || request.is_empty() || (choice != allow && choice != deny) {
-        return 0;
+        return ACTION_REJECTED;
     }
 
     let home: Box<dyn Fn() -> Option<PathBuf>> = match kind.as_str() {
@@ -381,11 +385,11 @@ pub extern "system" fn Java_dev_icebow_app_notices_NoticeBridge_nativeHandleActi
             let host_id = HostId(host_or_home);
             let Some(master) = master_key_in(&files_dir) else {
                 log::warn!("notices: rejected Android push action without notices.key");
-                return 0;
+                return ACTION_REJECTED;
             };
             if !icebow_link::verify_push_action(&master, &host_id, &session, &request, &allow, &deny, &verified) {
                 log::warn!("notices: rejected unverified Android push action for {}", session.0);
-                return 0;
+                return ACTION_REJECTED;
             }
             Box::new(move || {
                 crate::desk::home_of(&host_id)
@@ -396,21 +400,23 @@ pub extern "system" fn Java_dev_icebow_app_notices_NoticeBridge_nativeHandleActi
         "local" => {
             if !constant_time_eq_hex(&verified, local_notice_token()) {
                 log::warn!("notices: rejected unverified Android local notification action for {}", session.0);
-                return 0;
+                return ACTION_REJECTED;
             }
             let home = PathBuf::from(host_or_home);
             Box::new(move || Some(home.clone()))
         }
-        _ => return 0,
+        _ => return ACTION_REJECTED,
     };
 
+    // Pass a no-op fallback callback because `NoticeActionReceiver` handles user-visible fallback
+    // notifications via `appContext` directly (which works even on cold start without an Activity).
     let delivered = super::answer::deliver_blocking(
         home,
         Call::Choose { session, request, choice, override_agent: None, override_chosen: Vec::new() },
         ACTION_BUDGET,
-        post_unreached_notice,
+        || {},
     );
-    u8::from(delivered)
+    if delivered { ACTION_DELIVERED } else { ACTION_UNREACHED }
 }
 
 #[allow(dead_code)]

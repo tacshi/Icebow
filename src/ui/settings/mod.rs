@@ -21,6 +21,31 @@ use super::{
 
 use crate::i18n::{Tr, tr, tr_or_literal};
 
+/// Prompts with the platform's native destructive alert dialog before running an irreversible action.
+pub fn confirm_destructive(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    on_confirm: impl FnOnce() + 'static,
+) {
+    let title = title.into();
+    let description = description.into();
+    let confirm_label = confirm_label.into();
+    let cancel_label = tr("common.cancel");
+    spawn(async move {
+        let answer = nsh_base::alert_dialog()
+            .title(title)
+            .description(description)
+            .cancel("cancel", cancel_label)
+            .destructive("confirm", confirm_label)
+            .show()
+            .await;
+        if matches!(answer, Ok(res) if res.action.as_deref() == Some("confirm")) {
+            on_confirm();
+        }
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Part {
     pub key: &'static str,
@@ -257,12 +282,25 @@ pub fn settings_frame<B>(
         .p(move || px(if wide.get() { AROUND } else { room::MARGIN }))
         .pointer_events(PointerEvents::BoxNone)
         .child(card);
-    view()
-        .absolute()
-        .inset_0()
+    let wrapper = view()
+        .flex_1()
+        .relative()
         .style_when(move || !interactive(), |s| s.pointer_events(PointerEvents::None))
         .child(backdrop)
-        .child(room)
+        .child(room);
+    view().flex_1().child(
+        nsh_base::dialog()
+            .label(tr("settings.title"))
+            .animation(ModalAnimation::Fade)
+            .on_cancel(move || {
+                let recording = crate::keybindings::current_keybindings().is_some_and(|kb| kb.is_recording());
+                if !recording {
+                    on_close();
+                }
+            })
+            .flex_1()
+            .child(wrapper),
+    )
 }
 
 /// One part of Settings to show, among the others: its glyph `marked` beside the part shown.

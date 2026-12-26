@@ -206,9 +206,9 @@ pub fn kept_in_view<M>(content: impl IntoChild<M>) -> View {
     let laid_out = signal(false);
     effect(move || {
         let typing = keyboard_height().0 > 0.0;
-        if laid_out.get() {
+        if laid_out.get() && typing {
             let nearest = RevealOptions::default().vertical(ScrollAlignment::Nearest);
-            reach.reveal(nearest.animated(!typing && !reduce_motion()));
+            reach.reveal(nearest.animated(false));
         }
     });
     let with_room = view()
@@ -1105,6 +1105,7 @@ fn sidebar_reveal_edge(
     on_show_side: Option<std::rc::Rc<dyn Fn()>>,
 ) -> Option<AnyElement> {
     let above = room_above();
+    let below = room_below();
     (!is_desktop()).then_some(on_show_side).flatten().map(|on_show_side| {
         when(
             move || !side() && !stage_full(),
@@ -1114,8 +1115,8 @@ fn sidebar_reveal_edge(
                     .absolute()
                     .left_0()
                     .top(move || px(above()))
-                    .bottom_0()
-                    .w(px(24.0))
+                    .bottom(move || px(below()))
+                    .w(px(18.0))
                     .test_id("sidebar-edge")
                     .pan_activation(
                         PanActivation::default()
@@ -1147,6 +1148,7 @@ fn stage_reveal_edge(
     stage_open: Option<std::rc::Rc<dyn Fn() -> bool>>,
 ) -> Option<AnyElement> {
     let above = room_above();
+    let below = room_below();
     (!is_desktop()).then(|| on_open_stage.zip(stage_open)).flatten().map(|(on_open_stage, is_stage_open)| {
         when(
             move || !is_stage_open() && !stage_full(),
@@ -1156,8 +1158,8 @@ fn stage_reveal_edge(
                     .absolute()
                     .right_0()
                     .top(move || px(above()))
-                    .bottom_0()
-                    .w(px(24.0))
+                    .bottom(move || px(below()))
+                    .w(px(18.0))
                     .test_id("stage-edge")
                     .pan_activation(
                         PanActivation::default()
@@ -1631,6 +1633,13 @@ fn following_with<M>(
     };
     let counted = std::cell::Cell::new(None::<usize>);
     effect({
+        let settle = settle.clone();
+        move || {
+            let paused = hide_latest();
+            settle(&|follow| follow.set_paused(paused));
+        }
+    });
+    effect({
         let to_end = to_end.clone();
         move || {
             let Some(now) = sent() else { return };
@@ -1642,13 +1651,20 @@ fn following_with<M>(
     let room = room_below();
     let below = move || if under_line { room() } else { 0.0 };
     let last_size = std::cell::Cell::new((0.0_f32, 0.0_f32));
-    let laid_out = follow.clone();
+    let (laid_out, settle_layout) = (follow.clone(), settle.clone());
     let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below()))).on_layout(
         move |bounds: &Bounds<Points>| {
             let (prev_w, prev_h) = last_size.replace((bounds.size.width.0, bounds.size.height.0));
             let width_changed = prev_w > 0.0 && (prev_w - bounds.size.width.0).abs() > 0.5;
             let height_changed = prev_h > 0.0 && (prev_h - bounds.size.height.0).abs() > 0.5;
-            if laid_out.borrow_mut().layout_changed() {
+            let paused = untracked(hide_latest);
+            let should_scroll = std::cell::Cell::new(false);
+            settle_layout(&|follow| {
+                follow.set_paused(paused);
+                should_scroll.set(follow.layout_changed());
+            });
+            let _ = &laid_out;
+            if should_scroll.get() {
                 list.scroll_to_end(width_changed && height_changed && motion::pane_animating());
             }
         },
@@ -1682,13 +1698,23 @@ fn following_with<M>(
         .on_momentum_start(move |_: &Point<Points>| coasts(&Follow::momentum_started))
         .on_momentum_end(move |_: &Point<Points>| rests(&Follow::momentum_ended))
         .on_scroll_end(move |_: &Point<Points>| {
-            if settled.borrow_mut().settled() {
+            let paused = untracked(hide_latest);
+            let should_scroll = {
+                let mut follow = settled.borrow_mut();
+                follow.set_paused(paused);
+                follow.settled()
+            };
+            if should_scroll {
                 list.scroll_to_end(!reduce_motion());
             }
         })
         .on_scroll(move |moved: &ScrollEvent| {
+            let paused = untracked(hide_latest);
             let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
-            settle_scroll(&|follow| follow.moved(moved.offset.y.0, end));
+            settle_scroll(&|follow| {
+                follow.set_paused(paused);
+                follow.moved(moved.offset.y.0, end);
+            });
         })
         .child(body);
     let latest = when(

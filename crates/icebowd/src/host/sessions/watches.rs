@@ -662,17 +662,31 @@ impl Sessions {
         let mut written = 0usize;
         append_bounded_log(&mut log_file, &mut written, &format!("$ {command}"));
 
-        let mut cmd = if cfg!(windows) {
-            let mut c = Command::new("cmd");
-            c.args(["/C", &command]);
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.args(["-c", &command]);
-            c
+        let mut cmd = {
+            #[cfg(windows)]
+            {
+                let mut c = Command::new("cmd");
+                c.args(["/D", "/S", "/C", &command]);
+                c.creation_flags(0x0800_0000);
+                c
+            }
+            #[cfg(unix)]
+            {
+                let mut c = Command::new("sh");
+                c.args(["-c", &command]);
+                c.process_group(0);
+                c
+            }
+            #[cfg(not(any(windows, unix)))]
+            {
+                let mut c = Command::new("sh");
+                c.args(["-c", &command]);
+                c
+            }
         };
         cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().with_context(|| format!("Could not start `{command}`."))?;
+        let tree = crate::machine::terminals::Tree::of(child.id());
 
         let (cancel_tx, mut cancel_rx) = oneshot::channel();
         let task = Task {
@@ -728,12 +742,18 @@ impl Sessions {
                 tokio::select! {
                     _ = &mut cancel_rx => {
                         cancelled = true;
+                        if let Some(tree) = &tree {
+                            tree.end();
+                        }
                         let _ = child.kill().await;
                         let _ = child.wait().await;
                         break None;
                     }
                     _ = &mut deadline => {
                         timed_out = true;
+                        if let Some(tree) = &tree {
+                            tree.end();
+                        }
                         let _ = child.kill().await;
                         let _ = child.wait().await;
                         break None;
@@ -751,14 +771,23 @@ impl Sessions {
                                 }
                             }
                         } else if let Ok(status) = child.wait().await {
+                            if let Some(tree) = &tree {
+                                tree.end_after_reap();
+                            }
                             break Some(status);
                         } else {
+                            if let Some(tree) = &tree {
+                                tree.end();
+                            }
                             break None;
                         }
                     }
                     status = child.wait() => {
                         while let Ok(line) = line_rx.try_recv() {
                             append_bounded_log(&mut log_file, &mut written, &line);
+                        }
+                        if let Some(tree) = &tree {
+                            tree.end_after_reap();
                         }
                         break status.ok();
                     }

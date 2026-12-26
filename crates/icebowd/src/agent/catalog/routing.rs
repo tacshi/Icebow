@@ -5,20 +5,15 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
+pub(crate) use icebow_proto::routing::{HealthTier, LOW_QUOTA_PCT};
 use icebow_proto::{
     AGENT_AUTO, AgentOffer, Described, DescribedAgent, HostSettings, MachineInfo, MachineResources, MemoryPressure,
-    OptionKind, SessionState, SessionSummary,
+    SessionState, SessionSummary,
+    routing::{
+        active_session_load, agent_active_load as shared_agent_active_load, agent_health_tier,
+        glance_remaining_pct as shared_glance_remaining_pct, is_offer_spent, quota_headroom_bucket, signed_in_rank,
+    },
 };
-
-/// Remaining quota percentage at or below which a provider is considered low on headroom.
-pub(crate) const LOW_QUOTA_PCT: u8 = 15;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum HealthTier {
-    Healthy,
-    LowQuota,
-    Unavailable,
-}
 
 /// Coarse live host resource pressure tier used by `computer: "auto"` routing and `list_computers`
 /// so routing avoids flapping on small utilization ticks.
@@ -194,68 +189,29 @@ pub(crate) struct ComputerRoute {
 /// Counts active (`Running`, `Waiting`, or scheduled retry backoff `retrying()`, non-archived,
 /// non-settled) sessions per normalized agent identifier/display name.
 pub(crate) fn active_load_from_sessions(sessions: &[SessionSummary]) -> HashMap<String, usize> {
-    let mut load = HashMap::new();
-    for session in sessions {
-        if session.archived || session.settled {
-            continue;
-        }
-        if !matches!(session.state, SessionState::Running | SessionState::Waiting) && !session.retrying() {
-            continue;
-        }
-        let key = session.agent.trim().to_ascii_lowercase();
-        if !key.is_empty() {
-            *load.entry(key).or_insert(0) += 1;
-        }
-    }
-    load
+    active_session_load(sessions).1
 }
 
 pub(crate) fn agent_active_load(id: &str, name: &str, load: &HashMap<String, usize>) -> usize {
-    let name_key = name.trim().to_ascii_lowercase();
-    let id_key = id.trim().to_ascii_lowercase();
-    let by_name = if name_key.is_empty() { 0 } else { load.get(&name_key).copied().unwrap_or(0) };
-    if id_key.is_empty() || id_key == name_key { by_name } else { by_name + load.get(&id_key).copied().unwrap_or(0) }
+    shared_agent_active_load(id, name, load)
 }
 
 pub(crate) fn glance_remaining_pct(offer: &AgentOffer) -> Option<u8> {
-    let quota = offer.quota.as_ref()?;
-    let model = OptionKind::Model.chosen_name(&offer.options);
-    let win = quota.glance_window((!model.is_empty()).then_some(model.as_str())).or_else(|| quota.binding_window())?;
-    Some(win.remaining_pct)
+    shared_glance_remaining_pct(offer)
 }
 
 pub(crate) fn is_spent(offer: &AgentOffer) -> bool {
-    offer.quota.as_ref().is_some_and(icebow_proto::AgentQuota::is_spent) || glance_remaining_pct(offer) == Some(0)
+    is_offer_spent(offer)
 }
 
 pub(crate) fn health_tier(offer: &AgentOffer) -> HealthTier {
-    if !offer.found || offer.disabled || offer.signed_in == Some(false) || is_spent(offer) {
-        return HealthTier::Unavailable;
-    }
-    if glance_remaining_pct(offer).is_some_and(|pct| pct <= LOW_QUOTA_PCT) {
-        return HealthTier::LowQuota;
-    }
-    HealthTier::Healthy
+    agent_health_tier(offer)
 }
 
 /// Coarse quota headroom bucket so routing prefers meaningful headroom differences without
 /// jittering on 1-5% quota ticks.
 fn headroom_bucket(remaining_pct: Option<u8>) -> u8 {
-    match remaining_pct {
-        Some(pct) if pct >= 75 => 0,
-        Some(pct) if pct >= 50 => 1,
-        None => 1,
-        Some(pct) if pct >= 25 => 2,
-        Some(_) => 3,
-    }
-}
-
-fn signed_in_rank(signed_in: Option<bool>) -> u8 {
-    match signed_in {
-        Some(true) => 0,
-        None => 1,
-        Some(false) => 2,
-    }
+    quota_headroom_bucket(remaining_pct)
 }
 
 fn order_rank(id: &str, failover_order: &[String]) -> usize {

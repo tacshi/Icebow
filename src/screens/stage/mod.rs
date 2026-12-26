@@ -1392,6 +1392,17 @@ fn docked_with(
             easing: Easing::Linear,
         },
     );
+    let surface_owns_horizontal_pan = move || {
+        let owns = |id: &SurfaceId| {
+            id.as_str().starts_with("canvas:")
+                || *id == SurfaceId::preview()
+                || *id == SurfaceId::file()
+                || *id == SurfaceId::github()
+                || (*id == SurfaceId::files()
+                    && (stage.files_tab() == crate::stage::FilesTab::Changes || stage.shows_folder_file()))
+        };
+        shown.primary().is_some_and(|id| owns(&id)) || stage.split_bottom().is_some_and(|id| owns(&id))
+    };
     let touch_close_edge = move || {
         view()
             .absolute()
@@ -1407,7 +1418,7 @@ fn docked_with(
                     .active_offset_x(px(12.0))
                     .fail_offset_y(px(10.0)),
             )
-            .pan_enabled(move || visible.get() && !swipe_dismissing.get())
+            .pan_enabled(move || visible.get() && !swipe_dismissing.get() && !surface_owns_horizontal_pan())
             .on_pan_end(move |event: &PanEvent| {
                 if swipe_dismissing.get_untracked() {
                     return;
@@ -1451,7 +1462,7 @@ fn docked_with(
         .bind_translate_x(&right_slide)
         .child(stage_inner(glancing, stage, shown, true, field))
         .child(when(move || is_desktop() && visible.get() && !full(), resize_grip))
-        .child(when(move || !is_desktop() && visible.get(), touch_close_edge));
+        .child(when(move || !is_desktop() && visible.get() && !surface_owns_horizontal_pan(), touch_close_edge));
 
     let kb = current_keybindings();
     let stage_remote_focused = move || kb.is_some_and(|kb| kb.nav().mode() == NavMode::Stage);
@@ -1702,10 +1713,23 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
             move || stage_inner(move || desk.glancing(), stage, shown, false, field),
         ))
         .child(back_edge_anchor);
+    let sheet_surface_owns_pan = move || {
+        let owns = |id: &SurfaceId| {
+            id.as_str().starts_with("canvas:")
+                || *id == SurfaceId::preview()
+                || *id == SurfaceId::file()
+                || *id == SurfaceId::github()
+                || (*id == SurfaceId::files()
+                    && (stage.files_tab() == crate::stage::FilesTab::Changes || stage.shows_folder_file()))
+        };
+        shown.primary().is_some_and(|id| owns(&id)) || stage.split_bottom().is_some_and(|id| owns(&id))
+    };
     let body = if !is_desktop() {
         body.pan_values(Some(&drag_x), None)
             .pan_activation(PanActivation::default().edge(PanEdge::Left))
-            .pan_enabled(move || stage.is_open() && !owns_sheet_chrome() && !dismissing.get())
+            .pan_enabled(move || {
+                stage.is_open() && !owns_sheet_chrome() && !dismissing.get() && !sheet_surface_owns_pan()
+            })
             .on_pan_end(move |event: &PanEvent| {
                 if dismissing.get_untracked() {
                     return;

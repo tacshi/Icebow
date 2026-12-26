@@ -705,7 +705,8 @@ impl Desk {
             self.owner.run(|| {
                 drop(spawn(async move {
                     match off_thread(move || write_local_copy(&cache_root, &computer, &path, &text)).await {
-                        Some(Ok(local)) => drop(open_path(local)),
+                        Some(Ok(local)) if crate::host::is_safe_os_open(&local) => drop(open_path(local)),
+                        Some(Ok(_)) => {}
                         Some(Err(why)) => {
                             host.say(tr_args_string("app.desk_hosts.could_not_save_local_copy_why", &[("why", &why)]))
                         }
@@ -747,6 +748,8 @@ fn write_local_copy(
     let safe_name: String =
         name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
     let safe_name = if matches!(safe_name.as_str(), "" | "." | "..") { "file.txt".to_owned() } else { safe_name };
+    let safe_name =
+        if crate::host::is_safe_os_open(Path::new(&safe_name)) { safe_name } else { format!("{safe_name}.txt") };
     let dir = cache_root.join(host_dir);
     std::fs::create_dir_all(&dir)?;
     #[cfg(unix)]

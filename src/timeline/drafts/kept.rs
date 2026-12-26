@@ -69,15 +69,23 @@ fn read(folder: &Path) -> Unsent {
 }
 
 fn write(folder: &Path, unsent: Unsent) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     let target = folder.join(FILE);
     if unsent == Unsent::default() {
         let _ = std::fs::remove_file(target);
         return;
     }
     let Ok(bytes) = serde_json::to_vec(&Kept::of(unsent)) else { return };
-    let unfinished = folder.join(format!("{FILE}.tmp"));
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let unfinished = folder.join(format!("{FILE}.tmp.{}.{seq}", std::process::id()));
     if std::fs::write(&unfinished, bytes).is_ok() {
-        let _ = std::fs::rename(&unfinished, target);
+        if std::fs::rename(&unfinished, target).is_err() {
+            let _ = std::fs::remove_file(&unfinished);
+        }
+    } else {
+        let _ = std::fs::remove_file(&unfinished);
     }
 }
 
@@ -102,7 +110,7 @@ pub(crate) fn keep(drafts: Drafts, folder: PathBuf, owner: Owner) {
                 }
                 let now = untracked(|| drafts.new_session());
                 if written.replace(now.clone()) != now {
-                    write(&folder, now);
+                    let _ = crate::host::off_thread(move || write(&folder, now)).await;
                 }
             }));
         });

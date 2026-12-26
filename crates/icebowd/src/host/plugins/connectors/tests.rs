@@ -339,6 +339,26 @@ async fn discover_oauth_reads_openid_configuration() {
     assert_eq!(token, "https://sso.example.com/token");
 }
 
+#[tokio::test]
+async fn discover_oauth_rejects_redirects_oversized_bodies_and_non_test_loopback() {
+    assert!(validate_oauth_endpoint_with_loopback("http://127.0.0.1:8080/auth", "issuer", false).is_err());
+    assert!(validate_oauth_endpoint_with_loopback("https://169.254.169.254/latest", "issuer", false).is_err());
+    assert!(validate_oauth_endpoint_with_loopback("https://sso.example.com/auth", "issuer", false).is_ok());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = sock.read(&mut buf).await;
+        let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = sock.write_all(resp.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+    let err = discover_oauth(&format!("http://{addr}")).await.unwrap_err().to_string();
+    assert!(err.contains("redirected"), "expected redirect refusal, got: {err}");
+}
+
 #[test]
 fn grant_read_handles_slack_errors_and_authed_user_tokens() {
     assert!(Grant::read(&serde_json::json!({ "ok": false, "error": "invalid_code" }), false).is_err());

@@ -37,20 +37,28 @@ pub(super) fn remove_plugin_button(
 ) -> impl IntoElement {
     let pid_remove = stored(plugin_id.to_owned());
     let on_remove = Rc::new(on_remove);
-    let on_remove_nav = Rc::clone(&on_remove);
+    let confirm_remove = {
+        let on_remove = Rc::clone(&on_remove);
+        move || {
+            let plugin = pid_remove.get();
+            let on_remove = Rc::clone(&on_remove);
+            crate::ui::confirm_destructive(
+                tr_args("confirm.remove_plugin_title", &[("name", &plugin)]),
+                tr("confirm.remove_plugin_about"),
+                tr("common.remove"),
+                move || {
+                    expanded.set(None);
+                    on_remove(plugin);
+                },
+            );
+        }
+    };
+    let confirm_remove_nav = confirm_remove.clone();
     row_button(Tr("common.remove"), true)
         .test_id(&format!("settings-plugin-remove-{plugin_id}"))
-        .on_press(move || {
-            // Read the owner-scoped `Stored` id BEFORE collapsing `expanded`, because setting
-            // `expanded` to `None` immediately disposes the `when(is_open, ...)` owner that owns it.
-            let plugin = pid_remove.get();
-            expanded.set(None);
-            on_remove(plugin);
-        })
+        .on_press(confirm_remove)
         .nav_focus_in_trap(2, 180, false, move || {
-            let plugin = pid_remove.get();
-            expanded.set(None);
-            on_remove_nav(plugin);
+            confirm_remove_nav();
             true
         })
 }
@@ -970,6 +978,10 @@ mod tests {
         let config = EngineConfig::new(Root::of::<RemovePluginBench>());
         let mut app = Headless::start(config).map_err(|e| e.to_string())?;
         app.wait_for("id:settings-plugin-remove-ops-pulse")?;
+        // Default cancel leaves the plugin intact.
+        app.press("id:settings-plugin-remove-ops-pulse")?;
+        assert!(removed_log.lock().unwrap().is_empty(), "Cancel must not remove plugin");
+        app.on_dialog(|_| nsh_testing::DialogAnswer::Press(tr_string("common.remove")));
         app.press("id:settings-plugin-remove-ops-pulse")?;
         app.wait_for("text:/^collapsed$/")?;
 

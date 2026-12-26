@@ -27,12 +27,15 @@ pub use local::{
     own_program, probe_local_host, reach_locally,
 };
 pub use nearby::ask_leave_to_look;
-pub use pairing::{Code, Given, NotACode, PairError, Ticket, pair, push_action_tag, push_host_key, verify_push_action};
+pub use pairing::{
+    Code, Given, NotACode, PairError, Ticket, pair, push_action_tag, push_host_key, sign_host_join_proof,
+    verify_host_join_proof, verify_push_action,
+};
 pub use proxy::{
     PROXY_ENV_KEYS, SubprocessProxyEnv, SystemProxy, active_subprocess_env, detect_system_proxy,
     invalidate_system_proxy_cache, merge_no_proxy_with_loopback, proxy, subprocess_env,
 };
-pub use relays::Relays;
+pub use relays::{Relays, device_reach};
 pub use tailscale::{
     AsyncByteStream, BoxStream as TsnetStream, ICEBOW_TSNET_PORT, TsnetConfig, TsnetSupervisor,
     apply_login_config as apply_tsnet_login_config, clear_config_on_logout as clear_tsnet_config_on_logout,

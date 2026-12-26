@@ -294,7 +294,7 @@ pub(crate) fn wrap_untrusted_plugin_output(plugin: &str, tool: &str, value: Valu
 }
 
 /// Puts `raw` between delimiters, after spoiling any in it, which would end them early.
-pub(super) fn fence_untrusted(plugin: &str, tool: &str, raw: &str) -> String {
+pub(crate) fn fence_untrusted(plugin: &str, tool: &str, raw: &str) -> String {
     const FENCE: &str = "untrusted_plugin_output";
     let mut inside = String::with_capacity(raw.len());
     let mut from = 0;

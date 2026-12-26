@@ -159,7 +159,7 @@ fn card(thing: ReadSignal<Along>) -> View {
                 let top = view().w(px(108.0)).h(px(10.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.22));
                 let bottom = view().w(px(64.0)).h(px(8.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.16));
                 let bars = view().flex_shrink(1.0).min_w(px(0.0)).gap_1p5().child(top).child(bottom);
-                if reduce_motion() {
+                if motion::is_reduced() {
                     bars.into_element()
                 } else {
                     let pulse = motion();
@@ -221,7 +221,7 @@ pub fn along_row(
     on_look: impl Fn(&SharedString) + Copy + 'static,
 ) -> impl IntoElement {
     let take_off = move |key: &SharedString| {
-        if !reduce_motion() {
+        if !motion::is_reduced() {
             let glides = LayoutTransition::new(LayoutCurve::EaseInEaseOut, motion::BASE);
             animate_layout(LayoutAnimation { create: None, update: Some(glides), delete: None });
         }

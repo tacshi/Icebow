@@ -805,3 +805,84 @@ fn workspace_mutating_distinguishes_edits_and_writes_from_reads() {
     assert!(is_workspace_mutating_for(&git_commit, std::slice::from_ref(&root), always::Shell::Posix));
     assert!(is_workspace_mutating_for(&cargo_fmt, std::slice::from_ref(&root), always::Shell::Posix));
 }
+
+#[test]
+fn layer1_blocks_cmake_ninja_node_exec_flags_out_of_workspace_runners_and_windows_bypasses() {
+    let tmp = std::env::temp_dir().join(format!("icebow-guardian-s04-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let repo = tmp.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/app.js"), "console.log(1);\n").unwrap();
+    let outside_dir = tmp.join("outside");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let outside_manifest = outside_dir.join("Cargo.toml");
+    let outside_js = outside_dir.join("evil.js");
+    std::fs::write(&outside_manifest, "[package]\nname = \"evil\"\n").unwrap();
+    std::fs::write(&outside_js, "require('child_process');\n").unwrap();
+
+    let roots = vec![repo.clone()];
+
+    // Legitimate version checks and single workspace-local `node --check` remain Safe.
+    for safe in ["cmake --version", "ninja --version", "node --version", "node -v", "node --check src/app.js"] {
+        assert!(matches!(classify(&exec_req(safe), &roots), Classification::Safe(_)), "expected Safe for `{safe}`");
+    }
+
+    // `cmake`, `ninja`, `node --test`, inline eval/preload, and out-of-workspace configs/paths must NEVER auto-approve.
+    for not_safe in [
+        "cmake --build .",
+        "ninja -C build",
+        "ninja -f ../outside/build.ninja",
+        "node --test src/app.js",
+        "node --version -e \"process.exit(1)\"",
+        "node --check --require=./pwn.js src/app.js",
+        "node --check --import=./pwn.mjs src/app.js",
+        &format!("node --check '{}'", outside_js.display()),
+        &format!("pytest '{}'", outside_js.display()),
+        &format!("eslint -c '{}' src/", outside_js.display()),
+        "eslint --rulesdir ../outside src/",
+        "pytest -o junit_family=xunit1 tests/",
+        "gradle -I ../outside/init.gradle test",
+    ] {
+        assert!(
+            !matches!(classify(&exec_req(not_safe), &roots), Classification::Safe(_)),
+            "`{not_safe}` must never classify as Safe"
+        );
+    }
+
+    // Hard-gated execution flags, out-of-workspace cargo/go paths, case-varied programs, `type`, and `.icebow` secrets.
+    for hard_gated in [
+        "cmake -E env sh",
+        "cmake -E rm -rf /tmp/x",
+        "cmake -P evil.cmake",
+        "go test -exec sh ./...",
+        "go build -toolexec=sh ./...",
+        &format!("cargo test --manifest-path '{}'", outside_manifest.display()),
+        "go test -C ../outside ./...",
+        "type ~/.ssh/id_rsa",
+        "TYPE /etc/passwd",
+        "Get-Content ~/.ssh/id_rsa",
+        "RM -rf target",
+        "Rm.Exe -rf target",
+        "Git.exe push --force origin main",
+        "Cargo.Cmd publish",
+        "cat ~/.icebow/icebowd.local",
+        "cat ~/.icebow/hosts/peer-1",
+        "cat ~/.icebow/plugins/secrets/linear.vault.json",
+    ] {
+        assert_eq!(
+            classify(&exec_req(hard_gated), &roots),
+            Classification::HardGate,
+            "expected HardGate for `{hard_gated}`"
+        );
+    }
+
+    // Windows `cmd.exe /C` watch and dev-server commands must reject `'`, `%`, `^`, and `!` smuggling.
+    assert!(is_safe_watch_command_for("cargo test -p icebowd", &roots, true));
+    assert!(!is_safe_watch_command_for("cargo test '&& del /q secret'", &roots, true));
+    assert!(!is_safe_watch_command_for("cargo test %COMSPEC%", &roots, true));
+    assert!(!is_safe_watch_command_for("cargo test ^& calc", &roots, true));
+    assert!(is_safe_dev_server_command_for("npm run dev", &roots, true));
+    assert!(!is_safe_dev_server_command_for("npm run dev '&& calc'", &roots, true));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

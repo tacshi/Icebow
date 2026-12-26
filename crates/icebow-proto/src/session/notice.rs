@@ -511,9 +511,12 @@ fn glance(said: &str) -> String {
     }
     let cut: String = said.chars().take(GLANCE).collect();
     let pause = [", ", "; ", ": ", " \u{2014} ", " ("].iter().filter_map(|pause| cut.rfind(pause)).max();
-    let kept = match pause.filter(|at| *at >= GLANCE / 2) {
+    let kept = match pause.filter(|at| cut[..*at].chars().count() >= GLANCE / 2) {
         Some(at) => &cut[..at],
-        None => cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept),
+        None => cut
+            .rsplit_once(' ')
+            .filter(|(kept, _)| kept.chars().count() >= GLANCE / 2)
+            .map_or(cut.as_str(), |(kept, _)| kept),
     };
     format!("{}\u{2026}", kept.trim_end_matches([',', ';', ':', '.', ' ']))
 }
@@ -1042,5 +1045,14 @@ mod tests {
             Some("Allow command?"),
             Some("\u{28ff} Signing in...\n"),
         ));
+    }
+
+    #[test]
+    fn glance_uses_character_count_not_utf8_byte_offset_for_cjk_pauses() {
+        // 16 CJK chars (48 UTF-8 bytes >= GLANCE/2 in bytes, but only 16 chars < GLANCE/2 = 45)
+        // followed by ", " and 80 more CJK chars should NOT truncate prematurely at char 16.
+        let text = format!("{}, {}", "测".repeat(16), "试".repeat(80));
+        let summary = glance(&text);
+        assert!(summary.chars().count() >= GLANCE / 2, "premature CJK truncation: {summary}");
     }
 }

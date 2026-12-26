@@ -150,6 +150,7 @@ impl Host {
         let preview = Arc::new(PreviewHub::default());
         let (plugins, plugin_bridge) =
             open_plugins_with_bridge(home, &shared, jobs.clone(), connectors.clone(), preview.clone())?;
+        plugins.attach_tsnet(pairing.tsnet_supervisor());
         plugins.attach_forges(forges.clone());
         forge.attach_plugin_bridge(plugins.clone());
         setup.attach_plugins(plugins.clone());
@@ -546,12 +547,34 @@ impl Host {
         self.sessions.consult_sidecar_async(&req, screen, agent_peer).await
     }
 
+    pub(crate) fn is_own_or_paired_computer(&self, screen: Screen, from: Option<&DeviceId>) -> bool {
+        screen == Screen::Own
+            || from.is_some_and(|device| crate::vouch::computer_screened_by(self.home(), device).is_some())
+    }
+
+    fn require_own_or_paired_computer(&self, screen: Screen, from: Option<&DeviceId>, what: &str) -> Result<()> {
+        if !self.is_own_or_paired_computer(screen, from) {
+            bail!("{what} only from this computer\u{2019}s own screen or a paired computer.");
+        }
+        Ok(())
+    }
+
     pub(crate) async fn answer_on(&self, call: Call, from: Option<&DeviceId>, screen: Screen) -> Result<Value> {
+        self.answer_on_with_origin(call, from, screen, false).await
+    }
+
+    pub(crate) async fn answer_on_with_origin(
+        &self,
+        call: Call,
+        from: Option<&DeviceId>,
+        screen: Screen,
+        agent_peer: bool,
+    ) -> Result<Value> {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
             Call::Send(said) => sessions.take_said(said, screen).await,
-            Call::Consult(req) => self.consult_on(req, screen, false).await,
+            Call::Consult(req) => self.consult_on(req, screen, agent_peer).await,
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
             Call::SetSidecarAccess { session, access, retry } => {
                 let sessions = Arc::clone(sessions);
@@ -580,7 +603,9 @@ impl Host {
             Call::SidecarMirrorBase { parent, child, repos, names } => {
                 sessions.sidecar_mirror_base(&parent, child.as_ref(), &repos, &names)
             }
-            Call::SyncConfig { config } => setup.sync_config(&config).map(done),
+            Call::SyncConfig { config } => {
+                setup.sync_config_with_policy(&config, self.is_own_or_paired_computer(screen, from)).map(done)
+            }
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
             Call::SwitchAgent { session, agent, resume } => sessions.switch_agent(&session, &agent, resume).map(done),
@@ -789,10 +814,12 @@ impl Host {
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::ExportPluginBundle { plugin, expected_hash } => {
+                self.require_own_or_paired_computer(screen, from, "Plugin bundles are exported")?;
                 let bundle = self.plugins.export_bundle(&plugin, &expected_hash)?;
                 Ok(json!({ "bundle": bundle }))
             }
             Call::ImportPluginBundle { bundle } => {
+                self.require_own_or_paired_computer(screen, from, "Plugin bundles are imported")?;
                 let imported = self.plugins.import_bundle(bundle).await?;
                 Ok(json!({ "imported": imported }))
             }
@@ -853,6 +880,7 @@ impl Host {
                 Ok(json!({ "authorize_url": authorize_url, "token_url": token_url }))
             }
             Call::ExportConnectorSecrets { forges, oauth_apps, accounts, plugins } => {
+                self.require_own_or_paired_computer(screen, from, "Connection secrets are exported")?;
                 let bundle = icebow_proto::ConnectorSecretBundle {
                     forges: self.forges.export_secrets(&forges),
                     oauth_apps: self.connectors.export_app_secrets(&oauth_apps),
@@ -862,6 +890,7 @@ impl Host {
                 Ok(json!({ "bundle": bundle }))
             }
             Call::ImportConnectorSecrets { bundle } => {
+                self.require_own_or_paired_computer(screen, from, "Connection secrets are imported")?;
                 let mut imported = false;
                 imported |= self.forges.import_secrets(&bundle.forges)?;
                 imported |= self.connectors.import_app_secrets(&bundle.oauth_apps)?;
@@ -927,6 +956,13 @@ impl Host {
                     self.shared.tell(Change::Settings);
                     return Ok(json!({ "result": result }));
                 }
+                if plugin == "preview-tunnel"
+                    && method.trim() == "open"
+                    && params.get("provider").and_then(Value::as_str) != Some("loopback")
+                    && !self.allows_tunnels()
+                {
+                    bail!("Preview tunnels are turned off in this host\u{2019}s settings.");
+                }
                 let result =
                     self.plugins.call_plugin(&plugin, session.as_ref(), canvas.as_deref(), &method, params).await?;
                 Ok(json!({ "result": result }))
@@ -946,7 +982,15 @@ impl Host {
                 if !is_read_only {
                     self.reject_if_read_only_role(&session, &mcp_name)?;
                 }
-                if policy.as_ref().is_some_and(|spec| spec.approval == icebow_proto::PluginToolApproval::Always) {
+                let is_external_preview_tunnel = plugin == "preview-tunnel"
+                    && tool == "open"
+                    && arguments.get("provider").and_then(Value::as_str) != Some("loopback");
+                if is_external_preview_tunnel && !self.allows_tunnels() {
+                    bail!("Preview tunnels are turned off in this host\u{2019}s settings (`allow_tunnels`).");
+                }
+                let requires_approval = is_external_preview_tunnel
+                    || policy.as_ref().is_some_and(|spec| spec.approval == icebow_proto::PluginToolApproval::Always);
+                if requires_approval {
                     let pretty_args =
                         serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| arguments.to_string());
                     let summary = policy
@@ -1274,6 +1318,30 @@ impl Host {
                 if let Some(ref sid) = from_session {
                     self.reject_if_read_only_role(sid, "message_rex")?;
                 }
+                if agent_peer {
+                    let Some(ref sid) = from_session else {
+                        bail!("Agent `message_rex` calls must specify `from_session`.");
+                    };
+                    if !self.pairing.unasked(&HostId(icebow_proto::THIS_COMPUTER.to_owned())) {
+                        let approved = sessions
+                            .request_plugin_approval(plugins::PluginApprovalPrompt {
+                                session: sid.clone(),
+                                title: format!("Send input to Rex `{host}` (`{session}`)"),
+                                summary: "An agent wants to write to a Rex terminal session.".to_owned(),
+                                details: vec![icebow_proto::RequestDetail {
+                                    label: "Terminal input".to_owned(),
+                                    text: plugins::PluginApprovalPrompt::shown(&message, plugins::MAX_APPROVAL_TEXT),
+                                }],
+                                confirm_label: "Allow".to_owned(),
+                                cancel_label: "Decline".to_owned(),
+                                wait_secs: 180,
+                            })
+                            .await?;
+                        if !approved {
+                            bail!("Declined by the person. `message_rex` did not run.");
+                        }
+                    }
+                }
                 self.rex
                     .send(
                         &host,
@@ -1303,6 +1371,39 @@ impl Host {
             } => {
                 if let Some(ref sid) = from_session {
                     self.reject_if_read_only_role(sid, "start_rex")?;
+                }
+                if agent_peer {
+                    let Some(ref sid) = from_session else {
+                        bail!("Agent `start_rex` calls must specify `from_session`.");
+                    };
+                    if !self.pairing.unasked(&HostId(icebow_proto::THIS_COMPUTER.to_owned())) {
+                        let target_host = if host.trim().is_empty() { "default Rex host" } else { host.trim() };
+                        let mut details = Vec::new();
+                        if let Some(ref cmd) = command {
+                            details.push(icebow_proto::RequestDetail {
+                                label: "Command".to_owned(),
+                                text: plugins::PluginApprovalPrompt::shown(cmd, plugins::MAX_APPROVAL_TEXT),
+                            });
+                        }
+                        if let Some(ref dir) = cwd {
+                            details
+                                .push(icebow_proto::RequestDetail { label: "Directory".to_owned(), text: dir.clone() });
+                        }
+                        let approved = sessions
+                            .request_plugin_approval(plugins::PluginApprovalPrompt {
+                                session: sid.clone(),
+                                title: format!("Start Rex session on `{target_host}`"),
+                                summary: "An agent wants to start a new Rex terminal session.".to_owned(),
+                                details,
+                                confirm_label: "Allow".to_owned(),
+                                cancel_label: "Decline".to_owned(),
+                                wait_secs: 180,
+                            })
+                            .await?;
+                        if !approved {
+                            bail!("Declined by the person. `start_rex` did not run.");
+                        }
+                    }
                 }
                 self.rex
                     .start(
@@ -1512,9 +1613,9 @@ impl Host {
                 let (queued, reach) = pairing.introduce(asking, &host, &device, &name).await?;
                 Ok(json!({ "introduced": host, "queued": queued, "reach": reach }))
             }
-            Call::Vouch { device, name, of } => {
+            Call::Vouch { device, name, of, mobile_only } => {
                 let Some(asking) = from else { bail!("Only another computer vouches for a device.") };
-                pairing.vouch(asking, &device, &name, &of)?;
+                pairing.vouch(asking, &device, &name, &of, mobile_only)?;
                 Ok(json!({ "vouched": device }))
             }
             Call::Disown { of } => {
@@ -1522,9 +1623,20 @@ impl Host {
                 pairing.disown(asking, &of)?;
                 Ok(Value::Null)
             }
-            Call::Join { host, reach, name } => {
+            Call::Join { host, reach, name, screen: allowed_screen, proof, proof_ts_ms } => {
                 let Some(asking) = from else { bail!("A host's own screen has no other host to bring.") };
-                Ok(json!({ "screen": pairing.join(asking, &host, &reach, &name)?, "name": self.name() }))
+                Ok(json!({
+                    "screen": pairing.join(
+                        asking,
+                        &host,
+                        &reach,
+                        &name,
+                        allowed_screen.as_ref(),
+                        proof.as_deref(),
+                        proof_ts_ms,
+                    )?,
+                    "name": self.name()
+                }))
             }
             _ => bail!("The host's own connection answers that, not the host."),
         }
@@ -1567,13 +1679,12 @@ impl Host {
         settings
     }
 
-    pub(crate) fn snapshot(&self) -> Result<Event> {
-        self.sessions.snapshot()
+    pub(crate) async fn snapshot_async(&self) -> Result<Event> {
+        self.shared.with_store(|store| store.snapshot()).await
     }
 
-    /// The shell events after `cursor`, when they are all still remembered; see `Shared::shell_since`.
-    pub(crate) fn shell_since(&self, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
-        self.shared.shell_since(cursor)
+    pub(crate) async fn shell_since_async(&self, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
+        self.shared.shell_since_async(cursor).await
     }
 
     pub(crate) fn light_snapshot(&self, session: Option<&SessionId>) -> Result<Event> {

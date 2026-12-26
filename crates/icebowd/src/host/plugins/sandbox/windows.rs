@@ -109,7 +109,8 @@ const SDDL_MEDIUM_NO_WRITE_DIR: &str = "S:(ML;OICI;NW;;;ME)";
 const SDDL_LOW_WRITABLE_DIR: &str = "S:(ML;OICI;NW;;;LW)";
 const SDDL_LOW_TRAVERSE_PARENT_DIR: &str = "S:(ML;;NW;;;LW)";
 
-const PRIVATE_ICEBOW_SUBDIRS: &[&str] = &["hosts", "tsnet", "forges", "connectors", "plugins\\secrets"];
+const PRIVATE_ICEBOW_SUBDIRS: &[&str] =
+    &["hosts", "tsnet", "forges", "connectors", "plugins\\secrets", "attached", "handed", "received"];
 const NODE_NO_NET_FILENAME: &str = ".icebow-no-net.cjs";
 
 const NODE_NO_NET_PRELOAD: &str = r#"'use strict';
@@ -180,12 +181,34 @@ for (const m of ['node:child_process', 'child_process']) {
     cp[fn] = denySync;
   }
 }
+for (const m of ['node:worker_threads', 'worker_threads']) {
+  try {
+    const wt = require(m);
+    wt.Worker = function Worker() { throw err(); };
+  } catch {}
+}
+for (const m of ['node:inspector', 'inspector', 'node:inspector/promises']) {
+  try {
+    const ins = require(m);
+    ins.open = denySync;
+    ins.waitForDebugger = denySync;
+  } catch {}
+}
 if (typeof globalThis.fetch === 'function') globalThis.fetch = denyPromise;
 if (typeof globalThis.WebSocket === 'function') globalThis.WebSocket = function () { throw err(); };
 try {
   const mod = require('node:module');
   if (typeof mod.syncBuiltinESMExports === 'function') mod.syncBuiltinESMExports();
 } catch {}
+for (const prop of ['binding', '_linkedBinding', 'dlopen']) {
+  try {
+    Object.defineProperty(process, prop, {
+      value: denySync,
+      writable: false,
+      configurable: false,
+    });
+  } catch {}
+}
 "#;
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -930,6 +953,218 @@ fn is_node_exe(path: &Path) -> bool {
     path.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
+fn parse_node_permission_flag(version_stdout: &str) -> Option<&'static str> {
+    let trimmed = version_stdout.trim().strip_prefix('v')?;
+    let mut parts = trimmed.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    if major >= 23 || (major == 22 && minor >= 13) {
+        Some("--permission")
+    } else if major >= 20 {
+        Some("--experimental-permission")
+    } else {
+        None
+    }
+}
+
+fn detect_node_permission_flag(node_exe: &Path) -> Option<&'static str> {
+    use std::{collections::HashMap, os::windows::process::CommandExt};
+
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<&'static str>>>> = OnceLock::new();
+    let key = clean_canonical(node_exe);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return cached;
+    }
+    let flag = std::process::Command::new(node_exe)
+        .arg("--version")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| parse_node_permission_flag(&String::from_utf8_lossy(&o.stdout)));
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, flag);
+    flag
+}
+
+fn is_sensitive_windows_user_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        ".icebow"
+            | ".ssh"
+            | ".aws"
+            | ".gnupg"
+            | ".kube"
+            | ".docker"
+            | ".azure"
+            | ".claude"
+            | ".codex"
+            | ".gemini"
+            | ".1password"
+            | ".password-store"
+            | ".mozilla"
+            | ".config"
+            | ".local"
+            | ".cargo"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".git-credentials"
+            | ".claude.json"
+            | "appdata"
+            | "ntuser.dat"
+    )
+}
+
+fn push_unique_clean_path(out: &mut Vec<PathBuf>, candidate: &Path) {
+    let clean = clean_canonical(candidate);
+    if !clean.as_os_str().is_empty()
+        && !out.iter().any(|p| p.to_string_lossy().eq_ignore_ascii_case(&clean.to_string_lossy()))
+    {
+        out.push(clean);
+    }
+}
+
+/// Builds Node.js 20+ native C++ Permission Model flags (`--permission`, `--allow-fs-read=...`,
+/// `--allow-fs-write=...`) so a Low-Integrity Node plugin cannot read `%USERPROFILE%\.ssh`,
+/// user repositories, or `<ICEBOW_HOME>\worktrees` under `FsMode::None`, nor spawn `worker_threads`
+/// or `child_process` to escape preload restrictions.
+fn build_node_permission_args(
+    node_exe: &Path,
+    cfg: &SpawnConfig<'_>,
+    fs_mode: FsMode,
+    net_blocked: bool,
+    preload: Option<&Path>,
+) -> Vec<String> {
+    if fs_mode == FsMode::Host {
+        return Vec::new();
+    }
+    let Some(perm_flag) = detect_node_permission_flag(node_exe) else {
+        return Vec::new();
+    };
+
+    let icebow_home_clean = clean_canonical(cfg.paths.icebow_home);
+    let icebow_home_lower = icebow_home_clean.to_string_lossy().to_ascii_lowercase();
+    let user_home_clean =
+        std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()).map(|v| clean_canonical(Path::new(&v)));
+
+    let mut read_paths = Vec::new();
+    if let Some(node_dir) = node_exe.parent() {
+        push_unique_clean_path(&mut read_paths, node_dir);
+    }
+    push_unique_clean_path(&mut read_paths, cfg.paths.plugin_dir);
+    push_unique_clean_path(&mut read_paths, cfg.paths.data_dir);
+    if let Some(preload_path) = preload {
+        push_unique_clean_path(&mut read_paths, preload_path);
+    }
+
+    // Allow manifest-configured script entrypoints (e.g. `"tier": "mcp"` pointing at an external `.mjs`/`.js`)
+    // without opening `<ICEBOW_HOME>` secrets or sensitive `$HOME` dot-directories.
+    for arg in cfg.args {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let raw = Path::new(arg);
+        let candidate = if raw.is_absolute() { raw.to_path_buf() } else { cfg.current_dir.join(raw) };
+        if !candidate.is_file() {
+            continue;
+        }
+        let canon = clean_canonical(&candidate);
+        let canon_lower = canon.to_string_lossy().to_ascii_lowercase();
+        let inside_icebow_home = canon_lower.starts_with(icebow_home_lower.trim_end_matches(['\\', '/']));
+        if inside_icebow_home {
+            // `plugin_dir` and `data_dir` are already granted above; never grant other `<ICEBOW_HOME>` files.
+            continue;
+        }
+        if canon.components().any(|c| c.as_os_str().to_str().is_some_and(is_sensitive_windows_user_entry)) {
+            continue;
+        }
+        push_unique_clean_path(&mut read_paths, &canon);
+        if let Some(parent) = canon.parent() {
+            let pkg_json = parent.join("package.json");
+            if pkg_json.is_file() {
+                push_unique_clean_path(&mut read_paths, &pkg_json);
+            }
+            let node_modules = parent.join("node_modules");
+            if node_modules.is_dir() {
+                push_unique_clean_path(&mut read_paths, &node_modules);
+            }
+        }
+    }
+
+    let mut write_paths = Vec::new();
+    push_unique_clean_path(&mut write_paths, cfg.paths.data_dir);
+
+    if matches!(fs_mode, FsMode::WorktreeRead | FsMode::WorktreeWrite) {
+        let can_write_wt = fs_mode == FsMode::WorktreeWrite;
+        for root in cfg.paths.workspace_roots {
+            let canon_root = clean_canonical(root);
+            let root_lower = canon_root.to_string_lossy().to_ascii_lowercase();
+            // Never open `<ICEBOW_HOME>` as a whole; allow only `<ICEBOW_HOME>\worktrees` underneath it.
+            if root_lower == icebow_home_lower.trim_end_matches(['\\', '/']) {
+                let wt = icebow_home_clean.join("worktrees");
+                let _ = std::fs::create_dir_all(&wt);
+                push_unique_clean_path(&mut read_paths, &wt);
+                if can_write_wt {
+                    push_unique_clean_path(&mut write_paths, &wt);
+                }
+                continue;
+            }
+            // If `$HOME` (`%USERPROFILE%`) itself is a workspace root, expand only non-sensitive children.
+            if user_home_clean
+                .as_ref()
+                .is_some_and(|uh| uh.to_string_lossy().eq_ignore_ascii_case(&canon_root.to_string_lossy()))
+            {
+                if let Ok(entries) = std::fs::read_dir(&canon_root) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if is_sensitive_windows_user_entry(&name) {
+                            continue;
+                        }
+                        let ep = entry.path();
+                        push_unique_clean_path(&mut read_paths, &ep);
+                        if can_write_wt {
+                            push_unique_clean_path(&mut write_paths, &ep);
+                        }
+                    }
+                }
+                continue;
+            }
+            if root_lower.starts_with(icebow_home_lower.trim_end_matches(['\\', '/'])) {
+                let wt_prefix = icebow_home_clean.join("worktrees").to_string_lossy().to_ascii_lowercase();
+                if !root_lower.starts_with(wt_prefix.trim_end_matches(['\\', '/'])) {
+                    continue;
+                }
+                let _ = std::fs::create_dir_all(&canon_root);
+            }
+            if canon_root.exists() {
+                push_unique_clean_path(&mut read_paths, &canon_root);
+                if can_write_wt {
+                    push_unique_clean_path(&mut write_paths, &canon_root);
+                }
+            }
+        }
+    }
+
+    let mut flags = Vec::with_capacity(2 + read_paths.len() + write_paths.len());
+    flags.push(perm_flag.to_owned());
+    // Built-in tunnel/OTA helpers (`network: ["*"]`) invoke `cloudflared` / `tailscale` CLIs.
+    if !net_blocked && matches!(cfg.plugin_id, "preview-tunnel" | "mobile-ota") {
+        flags.push("--allow-child-process".to_owned());
+        if perm_flag == "--permission" {
+            flags.push("--disable-warning=PERM0002".to_owned());
+        }
+    }
+    for rp in read_paths {
+        flags.push(format!("--allow-fs-read={}", rp.display()));
+    }
+    for wp in write_paths {
+        flags.push(format!("--allow-fs-write={}", wp.display()));
+    }
+    flags
+}
+
 fn is_system_accessible_exe(app_path: &Path, plugin_dir: &Path) -> bool {
     let cand = clean_canonical(app_path).to_string_lossy().to_ascii_lowercase();
     let pdir = clean_canonical(plugin_dir).to_string_lossy().to_ascii_lowercase();
@@ -1389,6 +1624,14 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
 
     let clean_cwd = strip_verbatim_prefix(cfg.current_dir);
     let resolved = resolve_program(cfg.program, &clean_cwd, &child_env)?;
+    if is_node_exe(&resolved) {
+        // Never allow untrusted `NODE_OPTIONS` to inject `--import`/`--require` or weaken `--permission`.
+        let node_opt_keys: Vec<String> =
+            child_env.keys().filter(|k| k.eq_ignore_ascii_case("NODE_OPTIONS")).cloned().collect();
+        for k in node_opt_keys {
+            child_env.remove(&k);
+        }
+    }
     let job = create_hardened_job()?;
 
     // 1. Prefer kernel AppContainer (`CapabilityCount = 0`) for non-Node native binaries when
@@ -1430,18 +1673,28 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
             let mut effective_args: Vec<String> = cfg.args.to_vec();
             {
                 let _acl_guard = ACL_SEAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let mut preload_path = None;
                 if net_blocked {
                     if is_node_exe(&resolved) {
-                        let preload = ensure_node_no_net_preload(cfg.paths.icebow_home)?;
-                        let mut with_preload = vec!["--require".to_owned(), preload.to_string_lossy().into_owned()];
-                        with_preload.extend(effective_args);
-                        effective_args = with_preload;
+                        preload_path = Some(ensure_node_no_net_preload(cfg.paths.icebow_home)?);
                     } else {
                         bail!(
                             "Plugin `{}` requests `permissions.network: false` with native executable `{}` in a configuration where Windows AppContainer network isolation cannot launch it; refusing to run with open WinSock unless `{SANDBOX_ENV}=off` is set explicitly.",
                             cfg.plugin_id,
                             resolved.display()
                         );
+                    }
+                }
+                if is_node_exe(&resolved) {
+                    let mut prefix =
+                        build_node_permission_args(&resolved, cfg, fs_mode, net_blocked, preload_path.as_deref());
+                    if let Some(ref preload) = preload_path {
+                        prefix.push("--require".to_owned());
+                        prefix.push(preload.to_string_lossy().into_owned());
+                    }
+                    if !prefix.is_empty() {
+                        prefix.extend(effective_args);
+                        effective_args = prefix;
                     }
                 }
                 seal_icebow_home(cfg.paths.icebow_home, &host_sids, None)?;
@@ -1493,6 +1746,148 @@ mod tests {
 
     use super::*;
     use crate::host::plugins::manifest::{NetworkPermission, PermissionsSpec};
+
+    #[test]
+    fn parses_node_permission_flag_across_node_versions() {
+        assert_eq!(parse_node_permission_flag("v24.22.3\r\n"), Some("--permission"));
+        assert_eq!(parse_node_permission_flag("v22.13.0\n"), Some("--permission"));
+        assert_eq!(parse_node_permission_flag("v22.12.0\n"), Some("--experimental-permission"));
+        assert_eq!(parse_node_permission_flag("v20.11.1\n"), Some("--experimental-permission"));
+        assert_eq!(parse_node_permission_flag("v18.19.0\n"), None);
+    }
+
+    #[tokio::test]
+    async fn node_fs_none_net_blocked_prevents_worker_threads_binding_inspector_and_outside_reads() {
+        let tmp = std::env::temp_dir().join(format!("icebow-win-escape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let icebow_home = tmp.join("icebow-home");
+        let plugin_dir = icebow_home.join("plugins").join("escape-sim");
+        let data_dir = icebow_home.join("plugins").join("data").join("escape-sim");
+        let worktree_dir = icebow_home.join("worktrees").join("w1").join("repo");
+        let attached_dir = icebow_home.join("attached").join("a1");
+        let outside_user_dir = tmp.join("simulated-user-ssh");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&worktree_dir).unwrap();
+        std::fs::create_dir_all(&attached_dir).unwrap();
+        std::fs::create_dir_all(&outside_user_dir).unwrap();
+
+        let wt_secret = worktree_dir.join("secret.env");
+        let attached_secret = attached_dir.join("shot.txt");
+        let outside_secret = outside_user_dir.join("id_rsa");
+        std::fs::write(&wt_secret, "WT_SECRET=1").unwrap();
+        std::fs::write(&attached_secret, "ATTACHED=1").unwrap();
+        std::fs::write(&outside_secret, "PRIVATE_KEY").unwrap();
+
+        std::fs::write(
+            plugin_dir.join("server.mjs"),
+            r#"import fs from 'node:fs';
+import { Worker } from 'node:worker_threads';
+import inspector from 'node:inspector';
+
+const res = {
+  workerBlocked: false,
+  bindingBlocked: false,
+  dlopenBlocked: false,
+  inspectorBlocked: false,
+  outsideReadBlocked: false,
+  worktreeReadBlocked: false,
+  attachedReadBlocked: false,
+};
+
+try {
+  new Worker("require('node:net').createServer().listen(0);", { eval: true, execArgv: [] });
+} catch {
+  res.workerBlocked = true;
+}
+try {
+  process.binding('tcp_wrap');
+} catch {
+  res.bindingBlocked = true;
+}
+try {
+  process.dlopen({ exports: {} }, 'evil.node');
+} catch {
+  res.dlopenBlocked = true;
+}
+try {
+  inspector.open(0, '127.0.0.1', false);
+} catch {
+  res.inspectorBlocked = true;
+}
+try {
+  fs.readFileSync(process.env.PROBE_OUTSIDE, 'utf8');
+} catch {
+  res.outsideReadBlocked = true;
+}
+try {
+  fs.readFileSync(process.env.PROBE_WT, 'utf8');
+} catch {
+  res.worktreeReadBlocked = true;
+}
+try {
+  fs.readFileSync(process.env.PROBE_ATTACHED, 'utf8');
+} catch {
+  res.attachedReadBlocked = true;
+}
+process.stdout.write(JSON.stringify(res) + '\n');
+"#,
+        )
+        .unwrap();
+
+        let perms = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "none".into(),
+            secrets: Vec::new(),
+            auth: Vec::new(),
+        };
+        let roots = vec![icebow_home.join("worktrees")];
+        let paths = SandboxPaths {
+            icebow_home: &icebow_home,
+            plugin_dir: &plugin_dir,
+            data_dir: &data_dir,
+            workspace_roots: &roots,
+        };
+        let mut env = BTreeMap::new();
+        env.insert("NODE_OPTIONS".into(), "--import=data:text/javascript,console.log(1)".into());
+        env.insert("PROBE_OUTSIDE".into(), outside_secret.to_string_lossy().into_owned());
+        env.insert("PROBE_WT".into(), wt_secret.to_string_lossy().into_owned());
+        env.insert("PROBE_ATTACHED".into(), attached_secret.to_string_lossy().into_owned());
+        let extra = [("ICEBOW_PLUGIN_DATA_DIR", data_dir.to_string_lossy().into_owned())];
+        let cfg = SpawnConfig {
+            plugin_id: "escape-sim",
+            program: "node",
+            args: &["server.mjs".into()],
+            current_dir: &plugin_dir,
+            env: &env,
+            extra_env: &extra,
+            permissions: &perms,
+            paths: &paths,
+        };
+        let mut child = spawn_sandboxed(&cfg).expect("spawn node escape probe");
+        let mut stdout_text = String::new();
+        let mut stderr_text = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            child.stdout.read_to_string(&mut stdout_text).await.unwrap();
+            child.stderr.read_to_string(&mut stderr_text).await.unwrap();
+        })
+        .await
+        .expect("escape probe must finish promptly");
+        child.handle.kill_and_wait().await;
+        drop(child.tree);
+
+        let parsed: serde_json::Value = serde_json::from_str(stdout_text.trim())
+            .unwrap_or_else(|e| panic!("invalid json `{stdout_text}` (stderr: `{stderr_text}`): {e}"));
+        assert_eq!(parsed["workerBlocked"], true, "worker_threads execArgv:[] bypass must be blocked: {parsed}");
+        assert_eq!(parsed["bindingBlocked"], true, "process.binding('tcp_wrap') must be blocked: {parsed}");
+        assert_eq!(parsed["dlopenBlocked"], true, "process.dlopen must be blocked: {parsed}");
+        assert_eq!(parsed["inspectorBlocked"], true, "inspector.open must be blocked: {parsed}");
+        assert_eq!(parsed["outsideReadBlocked"], true, "outside user files must be unreadable under fs:none: {parsed}");
+        assert_eq!(parsed["worktreeReadBlocked"], true, "worktrees must be unreadable under fs:none: {parsed}");
+        assert_eq!(parsed["attachedReadBlocked"], true, "attached files must be unreadable under fs:none: {parsed}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[tokio::test]
     async fn node_fs_none_net_blocked_runs_stdio_rpc_and_blocks_esm_network_and_spawn() {

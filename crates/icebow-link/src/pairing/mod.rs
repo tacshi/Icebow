@@ -127,6 +127,96 @@ pub fn verify_push_action(
     mac.verify_slice(&given).is_ok()
 }
 
+fn decode_hex_64(hex: &str) -> Option<[u8; 64]> {
+    if hex.len() != 128 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn join_proof_message(
+    target_host: &HostId,
+    allowed_screen: &DeviceId,
+    claiming_host: &HostId,
+    reach: &[String],
+    name: &str,
+    ts_ms: u64,
+) -> Vec<u8> {
+    let mut msg = Vec::from(&b"icebow-host-join-v1\0"[..]);
+    let push_field = |buf: &mut Vec<u8>, s: &str| {
+        let len = u32::try_from(s.len()).unwrap_or(u32::MAX);
+        buf.extend_from_slice(&len.to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    push_field(&mut msg, &target_host.0);
+    push_field(&mut msg, &allowed_screen.0);
+    push_field(&mut msg, &claiming_host.0);
+    let reach_count = u32::try_from(reach.len()).unwrap_or(u32::MAX);
+    msg.extend_from_slice(&reach_count.to_le_bytes());
+    for entry in reach {
+        push_field(&mut msg, entry);
+    }
+    push_field(&mut msg, name.trim());
+    msg.extend_from_slice(&ts_ms.to_le_bytes());
+    msg
+}
+
+/// Signs an Ed25519 proof-of-possession using `home/host.key` proving that the caller controls
+/// `claiming_host`'s private key when registering with `target_host` via `Call::Join`.
+pub fn sign_host_join_proof(
+    home: &Path,
+    target_host: &HostId,
+    allowed_screen: &DeviceId,
+    claiming_host: &HostId,
+    reach: &[String],
+    name: &str,
+) -> anyhow::Result<(String, u64)> {
+    let key_path = home.join("host.key");
+    anyhow::ensure!(key_path.is_file(), "this computer's host key (`host.key`) does not exist");
+    let key = identity(&key_path)?;
+    anyhow::ensure!(
+        name_of(key.public()) == claiming_host.0,
+        "this computer's `host.key` does not match the claimed HostId"
+    );
+    let ts_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let msg = join_proof_message(target_host, allowed_screen, claiming_host, reach, name, ts_ms);
+    let sig = key.sign(&msg);
+    Ok((encode_hex(&sig.to_bytes()), ts_ms))
+}
+
+/// Verifies an Ed25519 `Call::Join` proof against `claiming_host`'s public key (`EndpointId`).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_host_join_proof(
+    target_host: &HostId,
+    asking: &DeviceId,
+    allowed_screen: Option<&DeviceId>,
+    claiming_host: &HostId,
+    reach: &[String],
+    name: &str,
+    ts_ms: u64,
+    sig_hex: &str,
+) -> bool {
+    use std::str::FromStr;
+
+    let screen = allowed_screen.unwrap_or(asking);
+    if asking != screen && asking.0 != claiming_host.0 {
+        return false;
+    }
+    let Ok(pubkey) = iroh::EndpointId::from_str(&claiming_host.0) else {
+        return false;
+    };
+    let Some(sig_bytes) = decode_hex_64(sig_hex.trim()) else {
+        return false;
+    };
+    let sig = iroh::Signature::from_bytes(&sig_bytes);
+    let msg = join_proof_message(target_host, screen, claiming_host, reach, name, ts_ms);
+    pubkey.verify(&msg, &sig).is_ok()
+}
+
 const HOST: &[u8] = b"icebow pairing: the host";
 const DEVICE: &[u8] = b"icebow pairing: the device";
 
@@ -673,5 +763,77 @@ mod tests {
             !verify_push_action(&master, &host, &session, "r1", "yes:no", "deny", &tag),
             "colon boundary shift must not collide"
         );
+    }
+
+    #[test]
+    fn host_join_proof_verifies_ed25519_key_and_rejects_wrong_host_or_screen() {
+        let dir = std::env::temp_dir().join(format!("icebow-join-proof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let key = identity(&dir.join("host.key")).unwrap();
+        let claiming_host = HostId(name_of(key.public()));
+        let target_host = HostId(name_of(iroh::SecretKey::generate().public()));
+        let screen = DeviceId(name_of(iroh::SecretKey::generate().public()));
+        let other_screen = DeviceId(name_of(iroh::SecretKey::generate().public()));
+        let reach = vec!["192.168.1.10:44330".to_owned(), "tsnet:100.64.0.2:44330".to_owned()];
+
+        let (sig, ts_ms) =
+            sign_host_join_proof(&dir, &target_host, &screen, &claiming_host, &reach, "StudioPC").unwrap();
+
+        assert!(verify_host_join_proof(
+            &target_host,
+            &screen,
+            Some(&screen),
+            &claiming_host,
+            &reach,
+            "StudioPC",
+            ts_ms,
+            &sig
+        ));
+        // Reverse peer connection authenticated directly with `claiming_host`'s Ed25519 TLS cert is also accepted.
+        assert!(verify_host_join_proof(
+            &target_host,
+            &DeviceId(claiming_host.0.clone()),
+            Some(&screen),
+            &claiming_host,
+            &reach,
+            "StudioPC",
+            ts_ms,
+            &sig
+        ));
+        // Wrong asking screen, wrong target host, or tampered reach must fail verification.
+        assert!(!verify_host_join_proof(
+            &target_host,
+            &other_screen,
+            Some(&screen),
+            &claiming_host,
+            &reach,
+            "StudioPC",
+            ts_ms,
+            &sig
+        ));
+        assert!(!verify_host_join_proof(
+            &claiming_host,
+            &screen,
+            Some(&screen),
+            &claiming_host,
+            &reach,
+            "StudioPC",
+            ts_ms,
+            &sig
+        ));
+        assert!(!verify_host_join_proof(
+            &target_host,
+            &screen,
+            Some(&screen),
+            &claiming_host,
+            &["tsnet:100.64.0.2:6379".to_owned()],
+            "StudioPC",
+            ts_ms,
+            &sig
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

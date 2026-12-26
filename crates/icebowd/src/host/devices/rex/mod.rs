@@ -1557,7 +1557,7 @@ impl RexBridge {
                         (prev.id.clone(), prev.enabled, prev.notify_blocked, ep_changed)
                     }
                     None => {
-                        let en = persisted.is_none_or(|o| o.enabled);
+                        let en = persisted.map_or(parent_is_local, |o| o.enabled);
                         let nb = persisted.is_none_or(|o| o.notify_blocked);
                         (make_rex_id_among(label, &used_ids), en, nb, false)
                     }
@@ -1719,6 +1719,7 @@ impl RexBridge {
                         REX_CLIENT_LABEL,
                         &fallback_label,
                         prev_token.as_deref(),
+                        is_configured,
                         on_perform,
                         Some(on_sessions),
                         Some(on_block_event),

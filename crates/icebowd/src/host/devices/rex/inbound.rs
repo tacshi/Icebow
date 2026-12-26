@@ -62,7 +62,7 @@ impl RexBridge {
             "icebow.list_computers" => self.action_list_computers(),
             "icebow.consult" => self.action_consult(host_id, host_label, &req).await,
             "icebow.notify" => self.action_notify(host_id, host_label, &req),
-            "icebow.hand_file" => self.action_hand_file(&req.args),
+            "icebow.hand_file" => self.action_hand_file(host_id, &req),
             "icebow.run_on_computer" => self.action_run_on_computer(host_id, &req).await,
             "icebow.remote_job" => self.action_remote_job(&req).await,
             other => RexPerformReply::Err {
@@ -165,10 +165,22 @@ impl RexBridge {
                 }
             },
         };
+        let parent_session =
+            req.args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| SessionId(s.to_owned()));
         if access == SidecarAccess::Workspace && !self.is_host_unasked() {
             return RexPerformReply::Err {
                 code: "refused".to_owned(),
                 message: "Workspace-write sidecar consultation from Rex requires `Auto-allow on this computer` (`unasked`) to be enabled on the Icebow host.".to_owned(),
+            };
+        }
+        if !self.is_host_unasked()
+            && !parent_session.as_ref().is_some_and(|sid| {
+                self.has_recent_outbound(sid, host_id, req.session_id.as_deref(), req.block_id.as_deref())
+            })
+        {
+            return RexPerformReply::Err {
+                code: "refused".to_owned(),
+                message: "Consulting an Icebow sidecar from Rex requires `Auto-allow on this computer` (`unasked`) to be enabled unless that Icebow session already messaged this Rex pane.".to_owned(),
             };
         }
         if let Err(reason) = self.check_wake_budget(host_id) {
@@ -181,8 +193,6 @@ impl RexBridge {
             };
         };
 
-        let parent_session =
-            req.args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| SessionId(s.to_owned()));
         let model = req.args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
         let effort = req.args["effort"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
         let reset = req.args["reset"].as_bool().unwrap_or(false);
@@ -318,7 +328,8 @@ impl RexBridge {
         }))
     }
 
-    fn action_hand_file(&self, args: &Value) -> RexPerformReply {
+    fn action_hand_file(&self, host_id: &str, req: &RexPerformRequest) -> RexPerformReply {
+        let args = &req.args;
         let Some(raw_session) = args["session"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return RexPerformReply::Err {
                 code: "bad_request".to_owned(),
@@ -336,6 +347,17 @@ impl RexBridge {
             Err(message) => return RexPerformReply::Err { code: "bad_request".to_owned(), message },
         };
         let session = SessionId(raw_session.to_owned());
+        if !self.is_host_unasked()
+            && !self.has_recent_outbound(&session, host_id, req.session_id.as_deref(), req.block_id.as_deref())
+        {
+            return RexPerformReply::Err {
+                code: "refused".to_owned(),
+                message: "Handing files to an Icebow session from Rex requires `Auto-allow on this computer` (`unasked`) to be enabled unless that Icebow session already messaged this Rex pane.".to_owned(),
+            };
+        }
+        if let Err(reason) = self.check_wake_budget(host_id) {
+            return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
+        }
         if !crate::attached::valid_session(&session) || self.shared.store().summary(&session).ok().flatten().is_none() {
             return RexPerformReply::Err {
                 code: "not_found".to_owned(),
@@ -814,6 +836,19 @@ impl RexBridge {
             Err(message) => return RexPerformReply::Err { code: "bad_request".to_owned(), message },
         };
         let session = SessionId(raw_id.to_owned());
+        if reply_target.is_some() {
+            if !self.is_host_unasked()
+                && !self.has_recent_outbound(&session, host_id, req.session_id.as_deref(), req.block_id.as_deref())
+            {
+                return RexPerformReply::Err {
+                    code: "refused".to_owned(),
+                    message: "Arming `reply_back` on an Icebow session from Rex requires `Auto-allow on this computer` (`unasked`) to be enabled unless that Icebow session already messaged this Rex pane.".to_owned(),
+                };
+            }
+            if let Err(reason) = self.check_wake_budget(host_id) {
+                return RexPerformReply::Err { code: "refused".to_owned(), message: reason };
+            }
+        }
         let mut rx = self.shared.listen();
         let started_at = Instant::now();
 
@@ -1006,15 +1041,7 @@ async fn write_reply_back_message(client: &RexClient, session_id: &str, block_id
     let (payload, send_enter) = encode_reply_back_input(text);
     if !payload.is_empty() {
         client
-            .call(
-                "com.superlogical.terminal.write",
-                json!({
-                    "session_id": session_id,
-                    "block_id": block_id,
-                    "args": { "data": payload },
-                }),
-                REX_RPC_TIMEOUT,
-            )
+            .write_terminal_chunked(session_id, block_id, &payload, REX_RPC_TIMEOUT)
             .await
             .context("write reply_back message to Rex terminal")?;
     }

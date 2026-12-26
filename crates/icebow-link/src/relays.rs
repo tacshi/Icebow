@@ -108,6 +108,7 @@ pub(crate) fn invite_reach(reach: &[String]) -> Vec<String> {
                 && !token.is_empty()
                 && !token.contains('/')
                 && !token.starts_with("invite_")
+                && !token.starts_with("dev_")
                 && RelayUrl::from_str(&format!("{scheme}://{at}")).is_ok()
                 && let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(token.as_bytes())
             {
@@ -115,6 +116,40 @@ pub(crate) fn invite_reach(reach: &[String]) -> Vec<String> {
                 let full = mac.finalize().into_bytes();
                 let tag: String = full[..16].iter().map(|b| format!("{b:02x}")).collect();
                 format!("{scheme}://invite_{bucket}_{tag}@{at}")
+            } else {
+                place.clone()
+            }
+        })
+        .collect()
+}
+
+/// Replaces any static self-hosted relay master token in `reach` with a per-device HMAC credential
+/// bound to `device` (`dev_<device>_<hmac>`), so paired devices never receive the master relay
+/// token and can be individually revoked on `icebow-relay`.
+pub fn device_reach(reach: &[String], device: &icebow_proto::DeviceId) -> Vec<String> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let dev = device.0.trim();
+    if dev.is_empty() || !dev.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')) {
+        return reach.to_vec();
+    }
+    reach
+        .iter()
+        .map(|place| {
+            if let Some((scheme, rest)) = place.split_once("://")
+                && matches!(scheme, "http" | "https")
+                && let Some((token, at)) = rest.split_once('@')
+                && !token.is_empty()
+                && !token.contains('/')
+                && !token.starts_with("invite_")
+                && !token.starts_with("dev_")
+                && RelayUrl::from_str(&format!("{scheme}://{at}")).is_ok()
+                && let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(token.as_bytes())
+            {
+                mac.update(format!("icebow-relay-device:{dev}").as_bytes());
+                let full = mac.finalize().into_bytes();
+                let tag: String = full[..16].iter().map(|b| format!("{b:02x}")).collect();
+                format!("{scheme}://dev_{dev}_{tag}@{at}")
             } else {
                 place.clone()
             }
@@ -167,5 +202,14 @@ mod tests {
         );
         assert_eq!(relay(own).unwrap().1, None);
         assert!(relay("127.0.0.1:4433").is_none() && relay("ftp://relay.example.com").is_none());
+
+        let scoped =
+            device_reach(&[asking.to_owned(), "127.0.0.1:4433".to_owned()], &icebow_proto::DeviceId("phone-1".into()));
+        assert_eq!(scoped[1], "127.0.0.1:4433");
+        let (scoped_url, scoped_tok) = relay(&scoped[0]).unwrap();
+        assert_eq!(scoped_url.to_string(), "https://relay.example.com/");
+        let tok = scoped_tok.expect("per-device token");
+        assert!(tok.starts_with("dev_phone-1_"), "unexpected token: {tok}");
+        assert!(!tok.contains("00112233445566778899aabbccddeeff"));
     }
 }

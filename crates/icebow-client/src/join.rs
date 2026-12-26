@@ -103,6 +103,7 @@ fn reached(
 }
 
 fn bring(
+    home: &Path,
     own: Own,
     folder: &Path,
     other: &Client,
@@ -110,7 +111,22 @@ fn bring(
     called: Option<String>,
     name: &str,
 ) -> Result<(), String> {
-    other.ask(Call::Join { host: own.host, reach: own.reach, name: own.name.unwrap_or_else(|| name.to_owned()) });
+    let target_host =
+        icebow_link::host_of(folder).ok_or_else(|| "This device has not recorded that computer yet.".to_owned())?;
+    let allowed_screen =
+        icebow_link::device_of(folder).map_err(|why| format!("This device could not read its key: {why}."))?;
+    let join_name = own.name.unwrap_or_else(|| name.to_owned());
+    let (proof, proof_ts_ms) =
+        icebow_link::sign_host_join_proof(home, &target_host, &allowed_screen, &own.host, &own.reach, &join_name)
+            .map_err(|why| format!("This computer could not sign its pairing proof: {why}."))?;
+    other.ask(Call::Join {
+        host: own.host,
+        reach: own.reach,
+        name: join_name,
+        screen: Some(allowed_screen),
+        proof: Some(proof),
+        proof_ts_ms: Some(proof_ts_ms),
+    });
     let screen = heard(updates, |update| match update {
         Update::Joined { screen, name } => Some((screen.clone(), name.clone())),
         _ => None,
@@ -145,7 +161,7 @@ pub fn join(home: &Path, code: &str, name: &str, hosts: bool) -> Result<Joined, 
     let folder = pair::pair(&given, name, place)?;
     let (other, updates, called) = reached(&folder, name, !existed)?;
     if let Some(own) = own {
-        bring(own, &folder, &other, &updates, called.clone(), name)?;
+        bring(home, own, &folder, &other, &updates, called.clone(), name)?;
     }
     Ok(Joined { folder, name: called, pending: false })
 }
@@ -215,7 +231,7 @@ fn introduce_with(
         }
     };
     if let Some(own) = own
-        && let Err(why) = bring(own, &folder, &other, &updates, called.clone(), name)
+        && let Err(why) = bring(home, own, &folder, &other, &updates, called.clone(), name)
     {
         drop(other);
         cleanup_if_new();

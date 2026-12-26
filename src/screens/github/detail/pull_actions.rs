@@ -6,8 +6,7 @@ use super::super::{
     state::DetailMode,
 };
 use super::{act, asked, pr_link, send_session, start_session};
-use crate::i18n::tr;
-use crate::i18n::{Tr, tr_args_string};
+use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use crate::{
     host::{GitHubAct, Host},
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
@@ -506,7 +505,21 @@ pub(super) fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail)
     let asked = asked(host);
     let deleting = project.clone();
     let delete = (detail.branch == BranchLeft::Deletable).then(|| {
-        let deleting_nav = deleting.clone();
+        let confirm_delete = {
+            let deleting = deleting.clone();
+            move || {
+                let deleting = deleting.clone();
+                crate::ui::confirm_destructive(
+                    tr("confirm.delete_branch_title"),
+                    tr_args("confirm.delete_branch_about", &[("number", &number)]),
+                    tr("app.github_detail.delete_branch"),
+                    move || {
+                        act(host, GitHubAct::DeleteBranch, Call::GitHubDeleteBranch { project: deleting, number });
+                    },
+                );
+            }
+        };
+        let confirm_delete_nav = confirm_delete.clone();
         let says = move || {
             if asked() == Some(GitHubAct::DeleteBranch) {
                 tr("app.github_detail.deleting_branch")
@@ -514,28 +527,36 @@ pub(super) fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail)
                 tr("app.github_detail.delete_branch")
             }
         };
-        button(Variant::Default, Size::Sm, says)
+        button(Variant::Danger, Size::Sm, says)
             .disabled(move || asked().is_some())
-            .on_press(move || {
-                act(host, GitHubAct::DeleteBranch, Call::GitHubDeleteBranch { project: deleting.clone(), number })
-            })
+            .on_press(confirm_delete)
             .nav_focus_in_scope_when(
                 3,
                 10,
                 false,
                 move || asked().is_none(),
                 move || {
-                    act(
-                        host,
-                        GitHubAct::DeleteBranch,
-                        Call::GitHubDeleteBranch { project: deleting_nav.clone(), number },
-                    );
+                    confirm_delete_nav();
                     true
                 },
             )
     });
     let revert = forge_can(detail, |can| can.revert_pr).then(|| {
-        let revert_proj = project.clone();
+        let confirm_revert = {
+            let revert_proj = project.clone();
+            move || {
+                let revert_proj = revert_proj.clone();
+                crate::ui::confirm_destructive(
+                    tr_args("confirm.revert_pr_title", &[("number", &number)]),
+                    tr_args("confirm.revert_pr_about", &[("number", &number)]),
+                    tr("app.github_detail.revert"),
+                    move || {
+                        act(host, GitHubAct::Revert, Call::GitHubRevert { project: revert_proj, number });
+                    },
+                );
+            }
+        };
+        let confirm_revert_nav = confirm_revert.clone();
         let says = move || {
             if asked() == Some(GitHubAct::Revert) {
                 tr("app.github_detail.reverting")
@@ -545,14 +566,14 @@ pub(super) fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail)
         };
         button(Variant::Default, Size::Sm, says)
             .disabled(move || asked().is_some())
-            .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }))
+            .on_press(confirm_revert)
             .nav_focus_in_scope_when(
                 3,
                 20,
                 false,
                 move || asked().is_none(),
                 move || {
-                    act(host, GitHubAct::Revert, Call::GitHubRevert { project: revert_proj.clone(), number });
+                    confirm_revert_nav();
                     true
                 },
             )

@@ -204,8 +204,8 @@ impl PendingRexQueue {
         Some(self.pending_adds.remove(pos))
     }
 
-    pub(in crate::host) fn clear_add_intents(&mut self) {
-        self.pending_adds.clear();
+    pub(in crate::host) fn remove_add_intents_for(&mut self, host: &str, session: &str) {
+        self.pending_adds.retain(|item| !(item.session == session && same_host_key(&item.host, host)));
     }
 
     #[cfg(test)]

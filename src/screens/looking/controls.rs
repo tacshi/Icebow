@@ -23,6 +23,28 @@ pub(super) const ROW_HEIGHT: f32 = 32.0;
 
 const BUTTON_SCROLL_DELTA: f64 = 180.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HudCorner {
+    BottomRight,
+    BottomLeft,
+    TopLeft,
+    TopRight,
+}
+
+impl HudCorner {
+    fn is_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+
+    fn is_left(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::TopLeft)
+    }
+
+    fn expand_icon(self) -> Icon {
+        if self.is_top() { Icon::ChevronDown } else { Icon::ChevronUp }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct RemoteControls {
     mode: Signal<ScreenInputMode>,
@@ -30,6 +52,8 @@ pub(super) struct RemoteControls {
     drag_locked: Signal<bool>,
     zoom: Signal<ZoomView>,
     hud_shown: Signal<bool>,
+    hud_corner: Signal<HudCorner>,
+    natural_scroll: Signal<bool>,
     mobile_typing: Signal<bool>,
     guide_open: Signal<bool>,
     right_click: Signal<bool>,
@@ -45,12 +69,30 @@ impl RemoteControls {
             drag_locked: signal(false),
             zoom: signal(ZoomView::default()),
             hud_shown: signal(true),
+            hud_corner: signal(HudCorner::BottomRight),
+            natural_scroll: signal(false),
             mobile_typing: signal(false),
             guide_open: signal(false),
             right_click: signal(false),
             modifiers: signal(KeyModifiers::default()),
             last_point: stored((0.5, 0.5)),
         }
+    }
+
+    pub(super) fn is_natural_scroll(self) -> bool {
+        self.natural_scroll.get()
+    }
+
+    fn toggle_natural_scroll(self) {
+        self.natural_scroll.update(|v| *v = !*v);
+    }
+
+    fn hud_corner(self) -> HudCorner {
+        self.hud_corner.get()
+    }
+
+    fn set_hud_corner(self, corner: HudCorner) {
+        self.hud_corner.set(corner);
     }
 
     pub(super) fn mode(self) -> ScreenInputMode {
@@ -712,6 +754,7 @@ pub(super) fn mobile_thumb_hud(
     controls: RemoteControls,
     input_focused: Signal<bool>,
     live_field: ElementRef,
+    on_leave: Option<std::rc::Rc<dyn Fn()>>,
 ) -> impl IntoElement {
     let shown = move || {
         !is_desktop()
@@ -724,6 +767,7 @@ pub(super) fn mobile_thumb_hud(
     };
     when(shown, move || {
         let is_trackpad = move || controls.mode() == ScreenInputMode::Trackpad;
+        let on_leave = stored(on_leave.clone());
 
         let expanded = when(
             move || controls.is_hud_shown(),
@@ -815,6 +859,42 @@ pub(super) fn mobile_thumb_hud(
                     });
                 });
 
+                let scroll_dir_btn = when(is_trackpad, move || {
+                    let inverted = move || controls.is_natural_scroll();
+                    let glyph = move || if inverted() { Icon::ChevronUp } else { Icon::ChevronDown };
+                    let spoken = move || -> SharedString { tr("app.looking_controls.2_finger_drag") };
+                    small_icon_button_sized(Icon::Refresh, mobile_hud_button_height(), spoken)
+                        .child(icon_of(glyph, 14.0))
+                        .style_when(inverted, |s| s.text_color(crate::ui::paint::PRIMARY))
+                        .rounded_full()
+                        .test_id("screen-scroll-direction")
+                        .on_press(move || {
+                            controls.toggle_natural_scroll();
+                            haptic(Haptic::Selection);
+                        })
+                });
+
+                let guide_btn = small_icon_button_sized(Icon::About, mobile_hud_button_height(), || {
+                    tr("app.looking.how_to_control")
+                })
+                .rounded_full()
+                .test_id("screen-hud-guide")
+                .on_press(move || {
+                    controls.toggle_guide();
+                    haptic(Haptic::Selection);
+                });
+
+                let leave_btn = on_leave.get().map(|leave_fn| {
+                    small_icon_button_sized(Icon::Shrink, mobile_hud_button_height(), || {
+                        tr("app.looking.leave_full_screen")
+                    })
+                    .rounded_full()
+                    .test_id("screen-hud-leave")
+                    .on_press(move || {
+                        leave_fn();
+                    })
+                });
+
                 let collapse_btn = small_icon_button_sized(Icon::ChevronDown, mobile_hud_button_height(), || {
                     tr("app.looking_controls.hide_controls")
                 })
@@ -882,36 +962,100 @@ pub(super) fn mobile_thumb_hud(
                                 .child(drag_lock_btn)
                                 .child(right_click_btn)
                                 .child(keyboard_btn)
+                                .child(scroll_dir_btn)
                                 .child(shortcuts_control(host, looking))
                                 .child(clipboard_control(host))
+                                .child(guide_btn)
+                                .child(leave_btn)
                                 .child(collapse_btn),
                         ),
                     )
             },
         );
 
+        let hud_bounds = signal(nsh_core::Size::<Points>::default());
         let collapsed = when(
             move || !controls.is_hud_shown(),
             move || {
-                view().w_full().flex_row().justify_end().px_2p5().child(
-                    corner_icon_button_of(|| Icon::ChevronUp, || tr("app.looking_controls.show_controls"))
-                        .test_id("screen-hud-expand")
-                        .on_press(move || {
-                            controls.set_hud_shown(true);
-                            haptic(Haptic::Selection);
-                        }),
+                let drag_x = animated_value(0.0_f32);
+                let drag_y = animated_value(0.0_f32);
+                let expand_btn = corner_icon_button_of(
+                    move || controls.hud_corner().expand_icon(),
+                    || tr("app.looking_controls.show_controls"),
                 )
+                .opacity(0.76)
+                .hover(|s| s.opacity(1.0))
+                .active(|s| s.opacity(1.0))
+                .focus_within(|s| s.opacity(1.0))
+                .test_id("screen-hud-expand")
+                .on_press(move || {
+                    controls.set_hud_shown(true);
+                    haptic(Haptic::Selection);
+                });
+                view()
+                    .absolute()
+                    .style_with(move |s| {
+                        let corner = controls.hud_corner();
+                        let s = if corner.is_top() { s.top(px(10.0)) } else { s.bottom(px(10.0)) };
+                        if corner.is_left() { s.left(px(10.0)) } else { s.right(px(10.0)) }
+                    })
+                    .bind_translate_x(&drag_x)
+                    .bind_translate_y(&drag_y)
+                    .pan_values(Some(&drag_x), Some(&drag_y))
+                    .pan_activation(PanActivation::default().active_offset_x(px(8.0)).active_offset_y(px(8.0)))
+                    .on_pan_end(move |ev: &PanEvent| {
+                        let cur = controls.hud_corner();
+                        let sz = hud_bounds.get_untracked();
+                        let w = sz.width.0.max(240.0);
+                        let h = sz.height.0.max(240.0);
+                        let start_x = if cur.is_left() { 28.0 } else { w - 28.0 };
+                        let start_y = if cur.is_top() { 28.0 } else { h - 28.0 };
+                        let end_x = start_x + ev.translation.x.0 + ev.velocity_x * 0.12;
+                        let end_y = start_y + ev.translation.y.0 + ev.velocity_y * 0.12;
+                        let next_left = end_x < w * 0.5;
+                        let next_top = end_y < h * 0.5;
+                        let next = match (next_top, next_left) {
+                            (false, false) => HudCorner::BottomRight,
+                            (false, true) => HudCorner::BottomLeft,
+                            (true, true) => HudCorner::TopLeft,
+                            (true, false) => HudCorner::TopRight,
+                        };
+                        if next != cur {
+                            controls.set_hud_corner(next);
+                            haptic(Haptic::Selection);
+                        }
+                        if reduce_motion() {
+                            drag_x.set(0.0);
+                            drag_y.set(0.0);
+                        } else {
+                            let cfg = crate::ui::swipe_spring(0.0);
+                            spawn(async move {
+                                let _ = drag_x.spring(0.0, cfg).await;
+                            });
+                            spawn(async move {
+                                let _ = drag_y.spring(0.0, cfg).await;
+                            });
+                        }
+                    })
+                    .child(expand_btn)
             },
         );
 
         view()
             .absolute()
-            .left_0()
-            .right_0()
-            .bottom_2p5()
-            .items_center()
+            .inset_0()
+            .on_layout(move |bounds: &Bounds<Points>| hud_bounds.set(bounds.size))
             .pointer_events(PointerEvents::BoxNone)
-            .child(expanded)
+            .child(
+                view()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_2p5()
+                    .items_center()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(expanded),
+            )
             .child(collapsed)
     })
 }

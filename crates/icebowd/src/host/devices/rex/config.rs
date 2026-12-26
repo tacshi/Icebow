@@ -138,11 +138,15 @@ pub(super) fn encode_terminal_input(text: &str, submit: bool) -> (String, bool) 
         return (String::new(), true);
     }
     let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
-    if normalized.contains('\n') {
-        let sanitized = normalized.replace(BRACKETED_PASTE_END, "");
+    let mut sanitized = normalized;
+    while sanitized.contains(BRACKETED_PASTE_END) {
+        sanitized = sanitized.replace(BRACKETED_PASTE_END, "");
+    }
+    sanitized.retain(|c| c == '\n' || c == '\t' || !c.is_control());
+    if sanitized.contains('\n') {
         (format!("{BRACKETED_PASTE_START}{sanitized}{BRACKETED_PASTE_END}"), true)
     } else {
-        (normalized, true)
+        (sanitized, true)
     }
 }
 

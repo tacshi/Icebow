@@ -341,7 +341,7 @@ pub(crate) fn layout_resize_split(
         return true;
     }
     if *dir == direction && layout_contains(before, before_block) && layout_contains(after, after_block) {
-        *cur_ratio = ratio.clamp(0.10, 0.90);
+        *cur_ratio = icebow_proto::clamp_rex_split_ratio(ratio);
         return true;
     }
     false
@@ -452,12 +452,8 @@ pub(super) fn rebuild_window_block_ids(win: &mut RexWindowInfo) {
     }
 }
 
-pub(super) fn clamp_floating_bounds([x, y, w, h]: [f32; 4]) -> [f32; 4] {
-    let w = if w.is_finite() { w.clamp(0.18, 1.0) } else { 0.70 };
-    let h = if h.is_finite() { h.clamp(0.18, 1.0) } else { 0.72 };
-    let x = if x.is_finite() { x.clamp(0.0, (1.0 - w).max(0.0)) } else { 0.15 };
-    let y = if y.is_finite() { y.clamp(0.0, (1.0 - h).max(0.0)) } else { 0.12 };
-    [x, y, w, h]
+pub(super) fn clamp_floating_bounds(bounds: [f32; 4]) -> [f32; 4] {
+    icebow_proto::clamp_rex_floating_bounds(bounds)
 }
 
 pub(super) fn window_of<'a>(s: &'a RexSessionInfo, block: &str) -> Option<&'a RexWindowInfo> {

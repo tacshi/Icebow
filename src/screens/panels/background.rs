@@ -94,15 +94,19 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
             let should_tick = computed(move || {
                 lifecycle() != nsh_core::platform::Lifecycle::Background && tasks().iter().any(timeline::live)
             });
+            let ticking = std::rc::Rc::new(std::cell::Cell::new(false));
             effect(move || {
-                if !should_tick.get() {
+                if !should_tick.get() || ticking.get() {
                     return;
                 }
+                ticking.set(true);
                 let _ = now.try_set(unix_ms());
+                let ticking_guard = ticking.clone();
                 spawn(async move {
                     loop {
                         timer(TICKS).await;
-                        if !now.try_set(unix_ms()) {
+                        if !should_tick.get_untracked() || !now.try_set(unix_ms()) {
+                            ticking_guard.set(false);
                             break;
                         }
                     }

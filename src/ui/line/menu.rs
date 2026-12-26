@@ -20,7 +20,8 @@ pub(super) fn card(wide: f32) -> View {
         .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
         .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::CARD)
+        .bg(crate::ui::paint::POPOVER)
+        .text_color(crate::ui::paint::POPOVER_FG)
         .shadow_lg()
 }
 

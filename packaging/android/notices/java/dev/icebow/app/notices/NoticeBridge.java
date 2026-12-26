@@ -98,11 +98,15 @@ public final class NoticeBridge {
         NoticePoster.postSimple(context.getApplicationContext(), tag, title, body);
     }
 
+    public static final int ACTION_UNREACHED = 0;
+    public static final int ACTION_DELIVERED = 1;
+    public static final int ACTION_REJECTED = 2;
+
     static native void nativeOnPushToken(String token);
 
     static native void nativeOnPushTokenError(String error);
 
-    static native boolean nativeHandleAction(
+    static native int nativeHandleAction(
             String filesDir,
             String kind,
             String hostOrHome,

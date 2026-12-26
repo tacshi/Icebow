@@ -268,7 +268,12 @@ fn is_subcommand(word: &str) -> bool {
 }
 
 pub(super) fn program_name(program: &str) -> &str {
-    program.strip_suffix(".exe").or_else(|| program.strip_suffix(".EXE")).unwrap_or(program)
+    for ext in [".exe", ".cmd", ".bat", ".com"] {
+        if program.len() > ext.len() && program[program.len() - ext.len()..].eq_ignore_ascii_case(ext) {
+            return &program[..program.len() - ext.len()];
+        }
+    }
+    program
 }
 
 pub(super) fn base_program_lower(program: &str) -> String {
@@ -452,8 +457,8 @@ pub(super) fn is_routine_git_or_gh_at(
     if raw_prog.contains('/') || raw_prog.contains('\\') {
         return false;
     }
-    let program = program_name(raw_prog);
-    match program {
+    let program = base_program_lower(raw_prog);
+    match program.as_str() {
         "git" => {
             let mut git_cwd = effective_cwd.map(Path::to_path_buf);
             let mut at = 1;
@@ -1269,13 +1274,6 @@ impl Reading {
 /// expansions, unsafe output redirections, or `UNTOLD` wrappers.
 pub(super) fn parse_line_for(line: &str, shell: Shell) -> Option<Vec<ParsedCommand>> {
     Reading::new(shell).parse_line(line)
-}
-
-/// Parses `line` as POSIX shell into its individual commands and `< file` input redirections, or
-/// `None` when the line contains arbitrary subshells, variable/brace expansions, unsafe output
-/// redirections, or `UNTOLD` wrappers.
-pub(super) fn parse_line(line: &str) -> Option<Vec<ParsedCommand>> {
-    parse_line_for(line, Shell::Posix)
 }
 
 /// The commands a line runs under `shell`, each as its words, or None when the line does what its

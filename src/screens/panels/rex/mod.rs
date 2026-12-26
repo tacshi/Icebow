@@ -1049,7 +1049,12 @@ impl Open {
     /// `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, `Ctrl+Shift+Arrows`).
     pub(in crate::screens) fn owns_terminal_shortcuts(self, desk: Desk) -> bool {
         untracked(|| {
-            if self.picked().is_none() || desk.glancing() || desk.stage().is_full() {
+            if self.picked().is_none()
+                || desk.glancing()
+                || desk.stage().is_full()
+                || desk.pending_rex_pair().is_some()
+                || desk.keybindings().overlay_blocks_cards()
+            {
                 return false;
             }
             if !desk.stage().is_surface_visible(&SurfaceId::terminal()) {
@@ -1062,7 +1067,12 @@ impl Open {
     /// Returns whether a live Rex pane currently holds keyboard focus and should capture `Cmd+W`
     /// to close that pane rather than letting `Cmd+W` close the focused OS window.
     pub(in crate::screens) fn owns_close_shortcut(self, desk: Desk) -> bool {
-        self.picked().is_some() && !desk.glancing() && !desk.stage().is_full() && self.is_surface_focused()
+        self.picked().is_some()
+            && !desk.glancing()
+            && !desk.stage().is_full()
+            && desk.pending_rex_pair().is_none()
+            && !desk.keybindings().overlay_blocks_cards()
+            && self.is_surface_focused()
     }
 
     pub(in crate::screens) fn start_creating(self, desk: Desk, host: Host) {
