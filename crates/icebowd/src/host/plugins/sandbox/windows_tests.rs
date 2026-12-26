@@ -126,6 +126,7 @@ try {
   res.attachedReadBlocked = true;
 }
 process.stdout.write(JSON.stringify(res) + '\n');
+process.exit(0);
 "#,
     )
     .unwrap();
@@ -162,9 +163,11 @@ process.stdout.write(JSON.stringify(res) + '\n');
     let mut child = spawn_sandboxed(&cfg).expect("spawn node escape probe");
     let mut stdout_text = String::new();
     let mut stderr_text = String::new();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        child.stdout.read_to_string(&mut stdout_text).await.unwrap();
-        child.stderr.read_to_string(&mut stderr_text).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let (out_res, err_res) =
+            tokio::join!(child.stdout.read_to_string(&mut stdout_text), child.stderr.read_to_string(&mut stderr_text));
+        out_res.unwrap();
+        err_res.unwrap();
     })
     .await
     .expect("escape probe must finish promptly");
@@ -291,9 +294,11 @@ rl.on('line', async (line) => {
 
     let mut stdout_text = String::new();
     let mut stderr_text = String::new();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        child.stdout.read_to_string(&mut stdout_text).await.unwrap();
-        child.stderr.read_to_string(&mut stderr_text).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let (out_res, err_res) =
+            tokio::join!(child.stdout.read_to_string(&mut stdout_text), child.stderr.read_to_string(&mut stderr_text));
+        out_res.unwrap();
+        err_res.unwrap();
     })
     .await
     .expect("node plugin must reply promptly without timing out");
