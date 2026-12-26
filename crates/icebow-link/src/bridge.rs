@@ -178,7 +178,7 @@ where
                         }
                         #[cfg(windows)]
                         {
-                            let Some(pid) = crate::local::loopback_peer_pid(&stream) else {
+                            let Some(pid) = crate::conn::loopback_peer_pid(&stream) else {
                                 return;
                             };
                             if !allows_pid(pid) {

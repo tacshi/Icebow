@@ -6,7 +6,6 @@ mod git;
 mod id;
 mod plugin;
 mod rex;
-pub mod routing;
 mod session;
 mod settings;
 mod stage;
@@ -75,6 +74,7 @@ pub use rex::{
 };
 pub use session::error as session_error;
 pub use session::notice;
+pub use session::routing;
 pub use session::sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
     valid_sidecar_handle,

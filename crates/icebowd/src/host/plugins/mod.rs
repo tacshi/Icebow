@@ -52,7 +52,7 @@ pub(crate) use self::runtime::forge::enabled_plugin_forge_for_host;
 pub(crate) use self::{
     connectors::{HostConnectors, discover_oauth, identify_key, parse_cloudflare_api_key},
     extensions::{McpSpec, PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
-    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
+    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch, fence_untrusted},
     runtime::subprocess::{
         BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt,
     },

@@ -20,8 +20,8 @@ use tar::Archive;
 use super::super::{
     INSTALL_SEQ, PluginManager, PluginSlot, StagedUpdate, builtin,
     manifest::{
-        CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, PluginManifest, PluginSource, hash_files, is_blocked_ip,
-        is_safe_relative, sha256_bytes, valid_github_repo, validate_url_syntax,
+        CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, PluginManifest, PluginSource, hash_files, is_safe_relative,
+        sha256_bytes, valid_github_repo, validate_url_syntax,
     },
     triggers::now_unix_ms,
 };
@@ -196,7 +196,7 @@ async fn ensure_safe_destination(
             let host = url.host_str().context("URL missing host")?.trim_start_matches('[').trim_end_matches(']');
             let port = url.port_or_known_default().unwrap_or(443);
             if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-                if is_blocked_ip(ip) {
+                if crate::http::is_blocked_ip(ip) {
                     bail!("Refusing to fetch plugin update from private/local address `{ip}`.");
                 }
                 return Ok(None);
@@ -209,7 +209,7 @@ async fn ensure_safe_destination(
                 bail!("Could not resolve host `{host}`.");
             }
             for addr in &resolved {
-                if is_blocked_ip(addr.ip()) {
+                if crate::http::is_blocked_ip(addr.ip()) {
                     bail!("Refusing to fetch plugin update from private/local address `{}`.", addr.ip());
                 }
             }

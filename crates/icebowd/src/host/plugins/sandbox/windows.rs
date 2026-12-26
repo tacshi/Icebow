@@ -1018,11 +1018,21 @@ fn is_sensitive_windows_user_entry(name: &str) -> bool {
 }
 
 fn push_unique_clean_path(out: &mut Vec<PathBuf>, candidate: &Path) {
+    let mut push_one = |p: PathBuf| {
+        if !p.as_os_str().is_empty()
+            && !out.iter().any(|existing| existing.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+        {
+            out.push(p);
+        }
+    };
+    let raw = strip_verbatim_prefix(candidate);
     let clean = clean_canonical(candidate);
-    if !clean.as_os_str().is_empty()
-        && !out.iter().any(|p| p.to_string_lossy().eq_ignore_ascii_case(&clean.to_string_lossy()))
-    {
-        out.push(clean);
+    push_one(clean);
+    // Preserve non-canonicalized absolute forms (such as Windows 8.3 short paths like `RUNNER~1`
+    // in `%TEMP%`) because Node.js `--allow-fs-read`/`--allow-fs-write` matches prefix strings
+    // without expanding 8.3 aliases.
+    if raw.is_absolute() {
+        push_one(raw);
     }
 }
 
@@ -1080,8 +1090,8 @@ fn build_node_permission_args(
         if canon.components().any(|c| c.as_os_str().to_str().is_some_and(is_sensitive_windows_user_entry)) {
             continue;
         }
-        push_unique_clean_path(&mut read_paths, &canon);
-        if let Some(parent) = canon.parent() {
+        push_unique_clean_path(&mut read_paths, &candidate);
+        for parent in [candidate.parent(), canon.parent()].into_iter().flatten() {
             let pkg_json = parent.join("package.json");
             if pkg_json.is_file() {
                 push_unique_clean_path(&mut read_paths, &pkg_json);
@@ -1103,7 +1113,7 @@ fn build_node_permission_args(
             let root_lower = canon_root.to_string_lossy().to_ascii_lowercase();
             // Never open `<ICEBOW_HOME>` as a whole; allow only `<ICEBOW_HOME>\worktrees` underneath it.
             if root_lower == icebow_home_lower.trim_end_matches(['\\', '/']) {
-                let wt = icebow_home_clean.join("worktrees");
+                let wt = cfg.paths.icebow_home.join("worktrees");
                 let _ = std::fs::create_dir_all(&wt);
                 push_unique_clean_path(&mut read_paths, &wt);
                 if can_write_wt {
@@ -1139,9 +1149,9 @@ fn build_node_permission_args(
                 let _ = std::fs::create_dir_all(&canon_root);
             }
             if canon_root.exists() {
-                push_unique_clean_path(&mut read_paths, &canon_root);
+                push_unique_clean_path(&mut read_paths, root);
                 if can_write_wt {
-                    push_unique_clean_path(&mut write_paths, &canon_root);
+                    push_unique_clean_path(&mut write_paths, root);
                 }
             }
         }
@@ -1741,440 +1751,5 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
 }
 
 #[cfg(test)]
-mod tests {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    use super::*;
-    use crate::host::plugins::manifest::{NetworkPermission, PermissionsSpec};
-
-    #[test]
-    fn parses_node_permission_flag_across_node_versions() {
-        assert_eq!(parse_node_permission_flag("v24.22.3\r\n"), Some("--permission"));
-        assert_eq!(parse_node_permission_flag("v22.13.0\n"), Some("--permission"));
-        assert_eq!(parse_node_permission_flag("v22.12.0\n"), Some("--experimental-permission"));
-        assert_eq!(parse_node_permission_flag("v20.11.1\n"), Some("--experimental-permission"));
-        assert_eq!(parse_node_permission_flag("v18.19.0\n"), None);
-    }
-
-    #[tokio::test]
-    async fn node_fs_none_net_blocked_prevents_worker_threads_binding_inspector_and_outside_reads() {
-        let tmp = std::env::temp_dir().join(format!("icebow-win-escape-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let icebow_home = tmp.join("icebow-home");
-        let plugin_dir = icebow_home.join("plugins").join("escape-sim");
-        let data_dir = icebow_home.join("plugins").join("data").join("escape-sim");
-        let worktree_dir = icebow_home.join("worktrees").join("w1").join("repo");
-        let attached_dir = icebow_home.join("attached").join("a1");
-        let outside_user_dir = tmp.join("simulated-user-ssh");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::create_dir_all(&worktree_dir).unwrap();
-        std::fs::create_dir_all(&attached_dir).unwrap();
-        std::fs::create_dir_all(&outside_user_dir).unwrap();
-
-        let wt_secret = worktree_dir.join("secret.env");
-        let attached_secret = attached_dir.join("shot.txt");
-        let outside_secret = outside_user_dir.join("id_rsa");
-        std::fs::write(&wt_secret, "WT_SECRET=1").unwrap();
-        std::fs::write(&attached_secret, "ATTACHED=1").unwrap();
-        std::fs::write(&outside_secret, "PRIVATE_KEY").unwrap();
-
-        std::fs::write(
-            plugin_dir.join("server.mjs"),
-            r#"import fs from 'node:fs';
-import { Worker } from 'node:worker_threads';
-import inspector from 'node:inspector';
-
-const res = {
-  workerBlocked: false,
-  bindingBlocked: false,
-  dlopenBlocked: false,
-  inspectorBlocked: false,
-  outsideReadBlocked: false,
-  worktreeReadBlocked: false,
-  attachedReadBlocked: false,
-};
-
-try {
-  new Worker("require('node:net').createServer().listen(0);", { eval: true, execArgv: [] });
-} catch {
-  res.workerBlocked = true;
-}
-try {
-  process.binding('tcp_wrap');
-} catch {
-  res.bindingBlocked = true;
-}
-try {
-  process.dlopen({ exports: {} }, 'evil.node');
-} catch {
-  res.dlopenBlocked = true;
-}
-try {
-  inspector.open(0, '127.0.0.1', false);
-} catch {
-  res.inspectorBlocked = true;
-}
-try {
-  fs.readFileSync(process.env.PROBE_OUTSIDE, 'utf8');
-} catch {
-  res.outsideReadBlocked = true;
-}
-try {
-  fs.readFileSync(process.env.PROBE_WT, 'utf8');
-} catch {
-  res.worktreeReadBlocked = true;
-}
-try {
-  fs.readFileSync(process.env.PROBE_ATTACHED, 'utf8');
-} catch {
-  res.attachedReadBlocked = true;
-}
-process.stdout.write(JSON.stringify(res) + '\n');
-"#,
-        )
-        .unwrap();
-
-        let perms = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "none".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
-        let roots = vec![icebow_home.join("worktrees")];
-        let paths = SandboxPaths {
-            icebow_home: &icebow_home,
-            plugin_dir: &plugin_dir,
-            data_dir: &data_dir,
-            workspace_roots: &roots,
-        };
-        let mut env = BTreeMap::new();
-        env.insert("NODE_OPTIONS".into(), "--import=data:text/javascript,console.log(1)".into());
-        env.insert("PROBE_OUTSIDE".into(), outside_secret.to_string_lossy().into_owned());
-        env.insert("PROBE_WT".into(), wt_secret.to_string_lossy().into_owned());
-        env.insert("PROBE_ATTACHED".into(), attached_secret.to_string_lossy().into_owned());
-        let extra = [("ICEBOW_PLUGIN_DATA_DIR", data_dir.to_string_lossy().into_owned())];
-        let cfg = SpawnConfig {
-            plugin_id: "escape-sim",
-            program: "node",
-            args: &["server.mjs".into()],
-            current_dir: &plugin_dir,
-            env: &env,
-            extra_env: &extra,
-            permissions: &perms,
-            paths: &paths,
-        };
-        let mut child = spawn_sandboxed(&cfg).expect("spawn node escape probe");
-        let mut stdout_text = String::new();
-        let mut stderr_text = String::new();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            child.stdout.read_to_string(&mut stdout_text).await.unwrap();
-            child.stderr.read_to_string(&mut stderr_text).await.unwrap();
-        })
-        .await
-        .expect("escape probe must finish promptly");
-        child.handle.kill_and_wait().await;
-        drop(child.tree);
-
-        let parsed: serde_json::Value = serde_json::from_str(stdout_text.trim())
-            .unwrap_or_else(|e| panic!("invalid json `{stdout_text}` (stderr: `{stderr_text}`): {e}"));
-        assert_eq!(parsed["workerBlocked"], true, "worker_threads execArgv:[] bypass must be blocked: {parsed}");
-        assert_eq!(parsed["bindingBlocked"], true, "process.binding('tcp_wrap') must be blocked: {parsed}");
-        assert_eq!(parsed["dlopenBlocked"], true, "process.dlopen must be blocked: {parsed}");
-        assert_eq!(parsed["inspectorBlocked"], true, "inspector.open must be blocked: {parsed}");
-        assert_eq!(parsed["outsideReadBlocked"], true, "outside user files must be unreadable under fs:none: {parsed}");
-        assert_eq!(parsed["worktreeReadBlocked"], true, "worktrees must be unreadable under fs:none: {parsed}");
-        assert_eq!(parsed["attachedReadBlocked"], true, "attached files must be unreadable under fs:none: {parsed}");
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[tokio::test]
-    async fn node_fs_none_net_blocked_runs_stdio_rpc_and_blocks_esm_network_and_spawn() {
-        let tmp = std::env::temp_dir().join(format!("icebow-win-nonet-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let icebow_home = tmp.join("icebow-home");
-        let plugin_dir = icebow_home.join("plugins").join("goals-sim");
-        let data_dir = icebow_home.join("plugins").join("data").join("goals-sim");
-        let sibling_data_dir = icebow_home.join("plugins").join("data").join("sibling");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::create_dir_all(&sibling_data_dir).unwrap();
-        std::fs::write(icebow_home.join("icebowd.local"), "secret").unwrap();
-        std::fs::write(sibling_data_dir.join("kv.json"), r#"{"k":"v"}"#).unwrap();
-
-        std::fs::write(
-            plugin_dir.join("server.mjs"),
-            r#"import fs from 'node:fs';
-import net from 'node:net';
-import { request as httpRequest } from 'node:http';
-import { spawn as cpSpawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
-
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', async (line) => {
-  const msg = JSON.parse(line);
-  const res = {
-    echo: msg.ping,
-    dataRealpathOk: false,
-    netBlocked: false,
-    httpBlocked: false,
-    fetchBlocked: false,
-    spawnBlocked: false,
-    siblingBlocked: false,
-    localBlocked: false,
-  };
-  try {
-    res.dataRealpathOk = Boolean(fs.realpathSync(process.env.ICEBOW_PLUGIN_DATA_DIR));
-  } catch {}
-  try {
-    await new Promise((resolve, reject) => {
-      const srv = net.createServer();
-      srv.once('error', reject);
-      srv.listen(0, '127.0.0.1', () => srv.close(() => resolve()));
-    });
-  } catch (e) {
-    res.netBlocked = e.code === 'EACCES';
-  }
-  try {
-    httpRequest('http://127.0.0.1:1');
-  } catch (e) {
-    res.httpBlocked = e.code === 'EACCES';
-  }
-  try {
-    await fetch('http://127.0.0.1:1');
-  } catch (e) {
-    res.fetchBlocked = e.code === 'EACCES';
-  }
-  try {
-    cpSpawn('cmd.exe', ['/c', 'echo', 'hi']);
-  } catch (e) {
-    res.spawnBlocked = e.code === 'EACCES';
-  }
-  try {
-    fs.readFileSync(process.env.PROBE_SIBLING, 'utf8');
-  } catch {
-    res.siblingBlocked = true;
-  }
-  try {
-    fs.readFileSync(process.env.PROBE_LOCAL, 'utf8');
-  } catch {
-    res.localBlocked = true;
-  }
-  process.stdout.write(JSON.stringify(res) + '\n');
-  process.exit(0);
-});
-"#,
-        )
-        .unwrap();
-
-        let perms = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "none".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
-        let paths = SandboxPaths {
-            icebow_home: &icebow_home,
-            plugin_dir: &plugin_dir,
-            data_dir: &data_dir,
-            workspace_roots: &[],
-        };
-        let mut env = BTreeMap::new();
-        env.insert("PROBE_SIBLING".into(), sibling_data_dir.join("kv.json").to_string_lossy().into_owned());
-        env.insert("PROBE_LOCAL".into(), icebow_home.join("icebowd.local").to_string_lossy().into_owned());
-        let extra = [("ICEBOW_PLUGIN_DATA_DIR", data_dir.to_string_lossy().into_owned())];
-        let cfg = SpawnConfig {
-            plugin_id: "goals-sim",
-            program: "node",
-            args: &["server.mjs".into()],
-            current_dir: &plugin_dir,
-            env: &env,
-            extra_env: &extra,
-            permissions: &perms,
-            paths: &paths,
-        };
-        let mut child = spawn_sandboxed(&cfg).expect("spawn node fs=none net=blocked");
-        child.stdin.write_all(b"{\"ping\":\"pong\"}\n").await.unwrap();
-        child.stdin.flush().await.unwrap();
-
-        let mut stdout_text = String::new();
-        let mut stderr_text = String::new();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            child.stdout.read_to_string(&mut stdout_text).await.unwrap();
-            child.stderr.read_to_string(&mut stderr_text).await.unwrap();
-        })
-        .await
-        .expect("node plugin must reply promptly without timing out");
-        child.handle.kill_and_wait().await;
-        drop(child.tree);
-
-        let parsed: serde_json::Value = serde_json::from_str(stdout_text.trim())
-            .unwrap_or_else(|e| panic!("invalid json `{stdout_text}` (stderr: `{stderr_text}`): {e}"));
-        assert_eq!(parsed["echo"], "pong");
-        assert_eq!(parsed["dataRealpathOk"], true, "realpathSync(ICEBOW_PLUGIN_DATA_DIR) must succeed: {parsed}");
-        assert_eq!(parsed["netBlocked"], true, "net.Server.listen must be blocked: {parsed}");
-        assert_eq!(parsed["httpBlocked"], true, "ESM http.request must be blocked: {parsed}");
-        assert_eq!(parsed["fetchBlocked"], true, "globalThis.fetch must be blocked: {parsed}");
-        assert_eq!(parsed["spawnBlocked"], true, "ESM child_process.spawn must be blocked: {parsed}");
-        assert_eq!(parsed["siblingBlocked"], true, "sibling plugin data must stay sealed: {parsed}");
-        assert_eq!(parsed["localBlocked"], true, "icebowd.local must stay sealed: {parsed}");
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[tokio::test]
-    async fn concurrent_spawns_do_not_race_or_stall_with_worktrees_present() {
-        let tmp = std::env::temp_dir().join(format!("icebow-win-concurrent-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let icebow_home = tmp.join("icebow-home");
-        let worktree_dir = icebow_home.join("worktrees").join("w1").join("repo");
-        std::fs::create_dir_all(&worktree_dir).unwrap();
-        std::fs::write(worktree_dir.join("file.txt"), "repo").unwrap();
-
-        let ids = ["goals", "linear", "preview-tunnel", "repo-memory"];
-        for id in ids {
-            let pdir = icebow_home.join("plugins").join(id);
-            let ddir = icebow_home.join("plugins").join("data").join(id);
-            std::fs::create_dir_all(&pdir).unwrap();
-            std::fs::create_dir_all(&ddir).unwrap();
-            std::fs::write(pdir.join("ping.mjs"), format!("process.stdout.write('{id}\\n');\n")).unwrap();
-        }
-
-        let mut tasks = Vec::new();
-        for (idx, id) in ids.into_iter().enumerate() {
-            let ah = icebow_home.clone();
-            tasks.push(tokio::spawn(async move {
-                let pdir = ah.join("plugins").join(id);
-                let ddir = ah.join("plugins").join("data").join(id);
-                let perms = PermissionsSpec {
-                    network: if idx % 2 == 0 { NetworkPermission::Blocked } else { NetworkPermission::Unrestricted },
-                    filesystem: "none".into(),
-                    secrets: Vec::new(),
-                    auth: Vec::new(),
-                };
-                let paths = SandboxPaths { icebow_home: &ah, plugin_dir: &pdir, data_dir: &ddir, workspace_roots: &[] };
-                let env = BTreeMap::new();
-                let extra = [("ICEBOW_PLUGIN_DATA_DIR", ddir.to_string_lossy().into_owned())];
-                let cfg = SpawnConfig {
-                    plugin_id: id,
-                    program: "node",
-                    args: &["ping.mjs".into()],
-                    current_dir: &pdir,
-                    env: &env,
-                    extra_env: &extra,
-                    permissions: &perms,
-                    paths: &paths,
-                };
-                let mut child = spawn_sandboxed(&cfg)?;
-                let mut out = String::new();
-                let mut err = String::new();
-                child.stdout.read_to_string(&mut out).await?;
-                child.stderr.read_to_string(&mut err).await?;
-                child.handle.kill_and_wait().await;
-                drop(child.tree);
-                anyhow::ensure!(out.trim() == id, "plugin `{id}` got stdout={out:?} stderr={err:?}");
-                Ok::<(), anyhow::Error>(())
-            }));
-        }
-
-        for task in tasks {
-            tokio::time::timeout(std::time::Duration::from_secs(10), task)
-                .await
-                .expect("concurrent spawn must not time out")
-                .unwrap()
-                .unwrap();
-        }
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-}
-
-#[cfg(test)]
-mod legacy_appcontainer_ace_tests {
-    use tokio::io::AsyncReadExt;
-
-    use super::*;
-    use crate::host::plugins::manifest::{NetworkPermission, PermissionsSpec};
-
-    const LEGACY_AC_SID: &str = "S-1-15-2-1732125029-1172485447-455639235-2602297491-614206955-1411567730-2610280474";
-
-    #[test]
-    fn strips_only_explicit_appcontainer_aces() {
-        let sddl = format!(
-            "D:PAI(A;OICI;FA;;;SY)(A;;0x100020;;;{LEGACY_AC_SID})(A;OICIID;FA;;;{LEGACY_AC_SID})(A;;0x100020;;;S-1-15-3-1024-1)(A;;0x100020;;;AC)"
-        );
-        let stripped = without_appcontainer_aces(&sddl).expect("explicit AppContainer ACE must be removed");
-        assert_eq!(
-            stripped,
-            format!(
-                "D:PAI(A;OICI;FA;;;SY)(A;OICIID;FA;;;{LEGACY_AC_SID})(A;;0x100020;;;S-1-15-3-1024-1)(A;;0x100020;;;AC)"
-            )
-        );
-        assert!(dacl_is_protected(&stripped));
-        assert!(!dacl_is_protected("D:AI(A;OICIID;FA;;;SY)"));
-        assert_eq!(without_appcontainer_aces("D:AI(A;OICIID;FA;;;SY)"), None);
-    }
-
-    /// Earlier builds left `(A;;0x100020;;;<AppContainer SID>)` on `<ICEBOW_HOME>` and
-    /// `<ICEBOW_HOME>\plugins`, which made Node's startup `realpathSync` fail with `EPERM` under the
-    /// Restricted-SID token.
-    #[tokio::test]
-    async fn node_plugin_starts_when_home_has_legacy_appcontainer_ace() {
-        let tmp = std::env::temp_dir().join(format!("icebow-win-legacy-ac-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let icebow_home = tmp.join("icebow-home");
-        let plugin_dir = icebow_home.join("plugins").join("legacy-sim");
-        let data_dir = icebow_home.join("plugins").join("data").join("legacy-sim");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(plugin_dir.join("server.mjs"), "process.stdout.write('ready\\n');\n").unwrap();
-
-        let host_sids = inspect_current_process_sids().unwrap();
-        let poisoned = format!(
-            "D:P{}(A;OICI;FA;;;{})(A;;0x100020;;;{LEGACY_AC_SID})",
-            build_host_full_access_aces(&host_sids),
-            host_sids.user_sid
-        );
-        for dir in [&icebow_home, &icebow_home.join("plugins")] {
-            set_protected_dacl_and_sacl_in_home(&icebow_home, dir, &poisoned).unwrap();
-        }
-
-        let perms = PermissionsSpec {
-            network: NetworkPermission::Blocked,
-            filesystem: "none".into(),
-            secrets: Vec::new(),
-            auth: Vec::new(),
-        };
-        let paths = SandboxPaths {
-            icebow_home: &icebow_home,
-            plugin_dir: &plugin_dir,
-            data_dir: &data_dir,
-            workspace_roots: &[],
-        };
-        let env = BTreeMap::new();
-        let cfg = SpawnConfig {
-            plugin_id: "legacy-sim",
-            program: "node",
-            args: &["server.mjs".into()],
-            current_dir: &plugin_dir,
-            env: &env,
-            extra_env: &[],
-            permissions: &perms,
-            paths: &paths,
-        };
-        let mut child = spawn_sandboxed(&cfg).expect("spawn node plugin");
-        let mut stdout_text = String::new();
-        let mut stderr_text = String::new();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            child.stdout.read_to_string(&mut stdout_text).await.unwrap();
-            child.stderr.read_to_string(&mut stderr_text).await.unwrap();
-        })
-        .await
-        .expect("node plugin must exit promptly");
-        child.handle.kill_and_wait().await;
-        drop(child.tree);
-        let _ = std::fs::remove_dir_all(&tmp);
-
-        assert_eq!(stdout_text.trim(), "ready", "node plugin failed to start (stderr: `{stderr_text}`)");
-    }
-}
+#[path = "windows_tests.rs"]
+mod tests;

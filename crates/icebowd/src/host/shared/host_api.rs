@@ -1,0 +1,331 @@
+use std::{future::Future, path::PathBuf, sync::Arc};
+
+use anyhow::{Result, bail};
+use icebow_proto::{
+    Cells, Computer, DeviceId, HostId, HostSettings, ProjectId, Request, SessionId, SessionSummary, Shell, StepDetail,
+};
+use tokio::sync::oneshot;
+
+use super::{CallerAnswer, Host, Screen, Setup, devices};
+
+impl Host {
+    pub(crate) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
+        self.sessions.check_team_live_limit(session)
+    }
+
+    pub(crate) async fn check_team_live_limit_async(&self, session: &SessionId) -> Result<()> {
+        self.sessions.check_team_live_limit_async(session).await
+    }
+
+    pub(crate) fn asker_team_context(
+        &self,
+        session: &SessionId,
+        target_here: bool,
+    ) -> (Option<SessionId>, Option<HostId>, Option<String>) {
+        self.sessions.asker_team_context(session, target_here)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_team_child(
+        &self,
+        parent: &SessionId,
+        target_host: &HostId,
+        child: &SessionId,
+        computer: &str,
+        title: &str,
+        agent_id: &str,
+        agent_name: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        branch: Option<&str>,
+    ) {
+        self.sessions.register_team_child(
+            parent,
+            target_host,
+            child,
+            computer,
+            title,
+            agent_id,
+            agent_name,
+            model,
+            effort,
+            branch,
+        );
+    }
+
+    pub(crate) fn active_teams(&self) -> Result<Vec<icebow_proto::TeamSnapshot>> {
+        self.sessions.active_teams()
+    }
+
+    pub(crate) fn team_snapshot_for(&self, session: &SessionId) -> Result<Option<icebow_proto::TeamSnapshot>> {
+        self.sessions.team_snapshot_for(session)
+    }
+
+    pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
+        self.sessions.summary(session)
+    }
+
+    pub(crate) fn hops(&self, session: &SessionId) -> Result<u32> {
+        self.sessions.hops(session)
+    }
+
+    pub(crate) fn attended(&self, session: &SessionId) -> bool {
+        self.sessions.attended(session)
+    }
+
+    pub(crate) fn was_stopped(&self, session: &SessionId) -> bool {
+        self.sessions.was_stopped(session)
+    }
+
+    pub(crate) fn step(&self, session: &SessionId, text: &str) {
+        self.sessions.step(session, text);
+    }
+
+    pub(crate) fn step_detail(&self, session: &SessionId, text: &str, detail: Option<StepDetail>, update: bool) {
+        self.sessions.step_detail(session, text, detail, update);
+    }
+
+    pub(crate) fn set_job_busy(&self, session: &SessionId, text: Option<String>) {
+        self.sessions.set_job_busy(session, text);
+    }
+
+    pub(crate) fn record_spawned(&self, session: &SessionId, item: icebow_proto::Item) {
+        self.sessions.record_spawned(session, item);
+    }
+
+    pub(crate) fn record_child(&self, parent: &SessionId, host: &HostId, child: &SessionId) {
+        let _ = self.shared.store().add_child(parent, host, child);
+    }
+
+    pub(crate) fn track_errand(&self, parent: &SessionId) -> devices::ActiveErrand {
+        self.pushes.track_errand(parent)
+    }
+
+    pub(crate) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
+        self.sessions.raise(session, request)
+    }
+
+    pub(crate) fn expire_approval(&self, session: &SessionId, request: &str) -> Result<bool> {
+        self.sessions.expire_approval(session, request)
+    }
+
+    pub(crate) fn reject_if_sidecar(&self, session: &SessionId, tool: &str) -> Result<()> {
+        if let Some(summary) = self.sessions.summary(session)?
+            && let Some(sidecar) = summary.role
+        {
+            bail!("Sidecar `@{}` cannot call `{tool}`.", sidecar.handle);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reject_if_read_only_role(&self, session: &SessionId, tool: &str) -> Result<()> {
+        if let Some(summary) = self.sessions.summary(session)?
+            && let Some(sidecar) = summary.role
+            && sidecar.access == icebow_proto::SidecarAccess::ReadOnly
+        {
+            bail!("Read-only sidecar `@{}` cannot call `{tool}`.", sidecar.handle);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn raise_with_overrides(
+        &self,
+        session: &SessionId,
+        request: Request,
+    ) -> Result<oneshot::Receiver<CallerAnswer>> {
+        self.sessions.raise_with_overrides(session, request)
+    }
+
+    pub(crate) fn errand_defaults_only(&self) -> bool {
+        self.setup.errand_defaults_only()
+    }
+
+    pub(crate) async fn probe_agents_now(&self, only: Option<&str>) {
+        self.setup.probe_agents_now(only).await;
+    }
+
+    pub(crate) fn program(&self) -> Option<PathBuf> {
+        self.sessions.program()
+    }
+
+    /// Gives `what` to the session's agent, so that no other session here uses it until its turn
+    /// ends, waiting up to `wait` seconds while another holds it; what the sessions it works for
+    /// (`asking`) hold is its own too. Says how it stands, in words for the agent, with this
+    /// computer's load now so the agent can judge whether to start heavy work.
+    pub(crate) async fn claim(
+        &self,
+        session: &SessionId,
+        what: &str,
+        why: &str,
+        wait: u64,
+        asking: &[SessionId],
+    ) -> Result<String> {
+        let told = self.claims.claim(session, what, why, wait, asking).await?;
+        let setup = Arc::clone(&self.setup);
+        let load = tokio::task::spawn_blocking(move || Self::load_now(&setup)).await.ok().flatten();
+        Ok(match load {
+            Some(load) => format!("{told}\n\n{load}"),
+            None => told,
+        })
+    }
+
+    /// This computer's load now, in words for an agent.
+    fn load_now(setup: &Setup) -> Option<String> {
+        crate::agent::load_now(&setup.machine(), setup.resources().as_ref())
+    }
+
+    /// Lets go of what the session's agent claimed: `what`, or else all of it.
+    pub(crate) fn release_claim(&self, session: &SessionId, what: Option<&str>) -> Result<String> {
+        self.claims.release(session, what)
+    }
+
+    pub(crate) fn shell_folder(&self, session: Option<&SessionId>, chosen: &[ProjectId]) -> Result<PathBuf> {
+        self.sessions.shell_folder(session, chosen)
+    }
+
+    pub(crate) fn canvases_for(&self, session: Option<&SessionId>) -> Result<Vec<icebow_proto::Canvas>> {
+        self.sessions.canvases_for(session)
+    }
+
+    pub(crate) async fn run(&self, session: &SessionId, command: &str, size: Cells, screen: Screen) -> Result<Shell> {
+        self.sessions.run(session, command, size, screen).await
+    }
+
+    /// Runs one way an agent signs in, in a terminal of its own.
+    pub(crate) async fn sign_in(&self, agent: &str, way: &str, size: Cells) -> Result<Shell> {
+        self.setup.sign_in(agent, way, size).await
+    }
+
+    pub(crate) fn inbox(&self, session: &SessionId) -> Result<PathBuf> {
+        self.results.inbox(session)
+    }
+
+    pub(crate) fn serves(&self, port: u16) -> bool {
+        self.results.serves(port) || self.jobs.serves(port) || self.github.serves(port)
+    }
+
+    pub(crate) fn allows_tunnels(&self) -> bool {
+        self.setup.allow_tunnels()
+    }
+
+    pub(crate) fn active_agent_load(&self) -> std::collections::HashMap<String, usize> {
+        self.setup.active_agent_load()
+    }
+
+    pub(crate) fn settings(&self) -> HostSettings {
+        let mut s = self.setup.settings();
+        s.supports_plugins = true;
+        s.plugins = self.plugins.list();
+        s.built_in_plugins = self.plugins.built_in_catalog();
+        s.rex_hosts = self.rex.statuses();
+        s
+    }
+
+    pub(crate) fn settings_for(&self, screen: Screen) -> HostSettings {
+        let mut s = self.settings();
+        if screen == Screen::Elsewhere {
+            s.proxy.url = icebow_proto::ProxySettings::redact_url(&s.proxy.url);
+            s.relays = icebow_proto::ProxySettings::redact_url(&s.relays);
+            if let Some(embedded) = s.tailscale.embedded.as_mut()
+                && let Some(url) = embedded.control_url.as_mut()
+            {
+                *url = icebow_proto::ProxySettings::redact_url(url);
+            }
+        }
+        s
+    }
+
+    pub(crate) fn relays(&self) -> Option<String> {
+        self.setup.relays()
+    }
+
+    pub(crate) fn proxy(&self) -> icebow_proto::ProxySettings {
+        self.setup.proxy()
+    }
+
+    pub(crate) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
+        self.pairing.relays_changed()
+    }
+
+    pub(crate) fn linked(&self, linked: icebow_link::Linked) {
+        self.pairing.linked(linked);
+    }
+
+    pub(crate) fn unlinked(&self) {
+        self.pairing.unlinked();
+    }
+
+    pub(crate) fn poll_tailscale(&self) {
+        self.pairing.poll_tailscale();
+    }
+
+    pub(crate) fn tsnet(&self) -> Arc<icebow_link::TsnetSupervisor> {
+        self.pairing.tsnet()
+    }
+
+    pub(crate) fn sync_tsnet_listener(&self, relays: &icebow_link::Relays) {
+        self.pairing.sync_tsnet_listener(relays);
+    }
+
+    pub(crate) async fn tailscale_for_switch(&self) -> (Vec<std::net::IpAddr>, Option<String>, Vec<String>) {
+        self.pairing.tailscale_for_switch().await
+    }
+
+    pub(crate) fn sync_reach_to_peers(&self) {
+        self.pairing.sync_reach_to_peers();
+    }
+
+    pub(crate) fn whereabouts(&self) -> Option<impl Future<Output = Option<Vec<String>>> + Send + 'static> {
+        self.pairing.whereabouts()
+    }
+
+    pub(crate) fn watch_reach(&self) -> Option<tokio::sync::watch::Receiver<Vec<String>>> {
+        self.pairing.watch_reach()
+    }
+
+    pub(crate) fn present(&self, device: &DeviceId, came: bool) {
+        self.pairing.present(device, came);
+    }
+
+    pub(crate) fn trusts(&self, device: &DeviceId) -> bool {
+        self.pairing.trusts(device)
+    }
+
+    pub(crate) fn trust_device(&self, device: &DeviceId, name: &str) -> Result<()> {
+        self.pairing.trust_device(device, name)
+    }
+
+    pub(crate) fn computers(&self) -> Vec<Computer> {
+        self.pairing.computers()
+    }
+
+    pub(crate) fn unasked(&self, computer: &HostId) -> bool {
+        self.pairing.unasked(computer)
+    }
+
+    pub(crate) fn set_unasked(&self, computer: &HostId, unasked: bool) -> Result<()> {
+        self.pairing.set_unasked(computer, unasked)
+    }
+
+    pub(crate) fn running_jobs(&self) -> Vec<icebow_proto::JobSummary> {
+        self.jobs.running_summaries()
+    }
+
+    pub(crate) fn resources(&self) -> Option<icebow_proto::MachineResources> {
+        self.setup.resources()
+    }
+
+    pub(crate) fn remember_peer_info(
+        &self,
+        computer: &HostId,
+        system: &str,
+        machine: &icebow_proto::MachineInfo,
+        last_seen_ms: u64,
+    ) {
+        self.pairing.remember_peer_info(computer, system, machine, last_seen_ms);
+    }
+
+    pub(crate) fn cached_peer_info(&self, computer: &HostId) -> Option<devices::CachedPeerInfo> {
+        self.pairing.cached_peer_info(computer)
+    }
+}

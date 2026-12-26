@@ -8,6 +8,7 @@ use crate::{
 
 pub mod error;
 pub mod notice;
+pub mod routing;
 pub mod sidecar;
 pub mod team;
 

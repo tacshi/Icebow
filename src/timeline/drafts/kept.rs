@@ -110,7 +110,9 @@ pub(crate) fn keep(drafts: Drafts, folder: PathBuf, owner: Owner) {
                 }
                 let now = untracked(|| drafts.new_session());
                 if written.replace(now.clone()) != now {
-                    let _ = crate::host::off_thread(move || write(&folder, now)).await;
+                    let _ = std::thread::Builder::new()
+                        .name("icebow-draft-write".into())
+                        .spawn(move || write(&folder, now));
                 }
             }));
         });
