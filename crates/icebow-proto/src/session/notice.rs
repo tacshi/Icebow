@@ -7,7 +7,8 @@ use std::{collections::HashMap, hash::Hash, time::Duration};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChoiceKind, CiState, GitHubKind, HostId, PrOffer, Request, SessionId, SessionState, SessionSummary, TaskState,
+    AutoMergeStop, ChoiceKind, CiState, GitHubKind, GitHubLink, HostId, PrOffer, Request, SessionId, SessionState,
+    SessionSummary, TaskState,
 };
 
 /// How long a `Done` notice waits when a session has an active or opening pull request, so an
@@ -25,6 +26,10 @@ pub enum News {
     CiFailed,
     /// Its pull request's watch offers something to do about it.
     Offered,
+    /// Its pull request merged by itself once checks passed, as the person had set.
+    AutoMerged,
+    /// Its pull request was to merge by itself, and that was given up.
+    AutoMergeStopped,
     /// Its turn stopped by itself and Icebow's retries did not mend it.
     Failed,
 }
@@ -161,6 +166,12 @@ pub fn cancel_held_done(session: &SessionSummary) -> bool {
         || session.pr_watch.as_ref().is_some_and(|watch| watch.conflicts || watch.pending_offer.is_some())
 }
 
+/// The session's pull requests that are merged, the latest linked last.
+fn merged_pulls(session: &SessionSummary) -> impl Iterator<Item = u64> + '_ {
+    let merged = |link: &&GitHubLink| link.kind == GitHubKind::PullRequest && link.state.eq_ignore_ascii_case("merged");
+    session.links.iter().filter(merged).map(|link| link.number)
+}
+
 /// How a session stands, as far as news goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stands {
@@ -169,6 +180,10 @@ struct Stands {
     ci_failed: bool,
     offered: bool,
     pr_conflicts: bool,
+    /// The pull request waiting to merge by itself.
+    auto_merging: Option<u64>,
+    auto_merge_stopped: bool,
+    merged: Vec<u64>,
     in_background: bool,
     archived: bool,
     retrying: bool,
@@ -181,12 +196,18 @@ impl Stands {
         let ci_failed = !pr_auto_wake && session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
         let offered = session.pr_watch.as_ref().is_some_and(|watch| watch.pending_offer.is_some());
         let pr_conflicts = session.pr_watch.as_ref().is_some_and(|watch| watch.conflicts);
+        let auto_merging = session.pr_watch.as_ref().filter(|watch| watch.auto_merge.is_some()).map(|w| w.number);
+        let auto_merge_stopped = session.pr_watch.as_ref().is_some_and(|watch| watch.auto_merge_stopped.is_some());
+        let merged = merged_pulls(session).collect();
         Stands {
             request: session.request.as_ref().map(|r| r.id.clone()),
             state: session.state,
             ci_failed,
             offered,
             pr_conflicts,
+            auto_merging,
+            auto_merge_stopped,
+            merged,
             in_background: has_background_jobs(session),
             archived: session.archived,
             retrying: session.retrying(),
@@ -217,7 +238,10 @@ impl Stands {
             }
             _ => None,
         };
+        let auto_merged = self.auto_merging.is_some_and(|pr| !self.merged.contains(&pr) && now.merged.contains(&pr));
         turned
+            .or(auto_merged.then_some(News::AutoMerged))
+            .or((!self.auto_merge_stopped && now.auto_merge_stopped).then_some(News::AutoMergeStopped))
             .or((!self.ci_failed && now.ci_failed).then_some(News::CiFailed))
             .or((!self.offered && now.offered).then_some(News::Offered))
             .or((!self.gave_up && now.gave_up).then_some(News::Failed))
@@ -251,6 +275,19 @@ fn answers(request: &Request) -> Option<Answers> {
 const GLANCE: usize = 80;
 const ASKS: &str = "Waiting for you.";
 
+/// Why a pull request no longer merges by itself, in a few words.
+pub fn why_stopped(stop: &AutoMergeStop) -> String {
+    match stop {
+        AutoMergeStop::ChecksFailed { checks } if checks.is_empty() => "checks did not pass".to_owned(),
+        AutoMergeStop::ChecksFailed { checks } => format!("{} did not pass", checks.join(", ")),
+        AutoMergeStop::NewCommit { head_sha } => format!("new commit {}", head_sha.get(..7).unwrap_or(head_sha)),
+        AutoMergeStop::ChangesRequested => "changes requested".to_owned(),
+        AutoMergeStop::Conflicts { base } => format!("conflicts with {base}"),
+        AutoMergeStop::Refused { why } if !why.trim().is_empty() => why.trim().to_owned(),
+        AutoMergeStop::Refused { .. } | AutoMergeStop::Unknown => "it could not be merged".to_owned(),
+    }
+}
+
 /// The notice of `news` in `session`.
 fn notice(news: News, session: &SessionSummary) -> Notice {
     let offer = session.pr_watch.as_ref().and_then(|watch| Some((watch.number, watch.pending_offer.as_ref()?)));
@@ -263,6 +300,8 @@ fn notice(news: News, session: &SessionSummary) -> Notice {
         (News::Offered, Some((_, PrOffer::ChecksAwaitingApproval { .. }))) => "Checks await approval",
         (News::Offered, Some((_, PrOffer::ReadyToMerge { .. }))) => "Ready to merge",
         (News::Offered, _) => "Its pull request",
+        (News::AutoMerged, _) => "Merged",
+        (News::AutoMergeStopped, _) => "Auto-merge cancelled",
         (News::Failed, _) => "Stopped",
     };
     let why = match (news, &session.ci, &session.request, offer) {
@@ -270,6 +309,14 @@ fn notice(news: News, session: &SessionSummary) -> Notice {
         (News::CiFailed, Some(ci), _, _) => format!("On {}", ci.branch),
         (News::NeedsYou, _, Some(request), _) => request.title.clone(),
         (News::Offered, _, _, Some((number, _))) => format!("PR #{number}"),
+        (News::AutoMerged, ..) => {
+            let watched = session.pr_watch.as_ref().map(|watch| watch.number);
+            watched.or_else(|| merged_pulls(session).last()).map(|pr| format!("PR #{pr}")).unwrap_or_default()
+        }
+        (News::AutoMergeStopped, ..) => {
+            let stopped = session.pr_watch.as_ref().and_then(|w| Some((w.number, w.auto_merge_stopped.as_ref()?)));
+            stopped.map(|(pr, why)| format!("PR #{pr} \u{00b7} {}", why_stopped(why))).unwrap_or_default()
+        }
         (News::Failed, ..) => session.recovery.as_ref().map(|recovery| recovery.why.clone()).unwrap_or_default(),
         _ => session.says.trim_start_matches(ASKS).trim().to_owned(),
     };
@@ -557,6 +604,9 @@ mod tests {
             ci_failed,
             offered: false,
             pr_conflicts: false,
+            auto_merging: None,
+            auto_merge_stopped: false,
+            merged: Vec::new(),
             in_background: false,
             archived: false,
             retrying: false,
@@ -693,6 +743,38 @@ mod tests {
             "pr_watch": {"number": 161, "auto_wake": true, "pending_offer": {"kind": "ready_to_merge", "pr": 161}}
         }));
         assert_eq!(seen.heard("w2", &with_offer).map(|v| v.0), Some(News::Offered));
+    }
+
+    #[test]
+    fn a_pull_request_that_merges_by_itself_or_no_longer_will_is_news_once() {
+        let link = |state| json!([{"kind": "pull_request", "number": 7, "title": "Tides", "url": "", "state": state}]);
+        let agreed = json!({"number": 7, "auto_merge": {"head_sha": "abc1234", "method": "squash"}});
+        let waiting = session(json!({"links": link("open"), "pr_watch": agreed}));
+        let merged = session(json!({"links": link("merged"), "pr_watch": agreed}));
+        let let_go = session(json!({"links": link("merged")}));
+
+        let mut seen = Seen::default();
+        assert_eq!(seen.heard("w1", &waiting), None);
+        let (news, told) = seen.heard("w1", &merged).expect("a merge nobody was there for is news");
+        assert_eq!((news, told.body.as_str()), (News::AutoMerged, "Merged \u{00b7} PR #7"));
+        assert_eq!(seen.heard("w1", &let_go), None);
+
+        let stopped =
+            |why| session(json!({"links": link("open"), "pr_watch": {"number": 7, "auto_merge_stopped": why}}));
+        let failed = stopped(json!({"kind": "checks_failed", "checks": ["Windows"]}));
+        let mut seen = Seen::default();
+        assert_eq!(seen.heard("w1", &waiting), None);
+        let (news, told) = seen.heard("w1", &failed).expect("giving up is news");
+        assert_eq!(news, News::AutoMergeStopped);
+        assert_eq!(told.body, "Auto-merge cancelled \u{00b7} PR #7 \u{00b7} Windows did not pass");
+        assert_eq!(seen.heard("w1", &failed), None);
+        assert_eq!(seen.heard("w1", &waiting), None, "setting it again is the person's own doing");
+
+        let mut seen = Seen::default();
+        assert_eq!(seen.heard("w1", &session(json!({"links": link("open"), "pr_watch": {"number": 7}}))), None);
+        assert_eq!(seen.heard("w1", &let_go), None, "a merge by hand is not");
+        let later = stopped(json!({"kind": "from_a_newer_host"}));
+        assert_eq!(later.pr_watch.unwrap().auto_merge_stopped, Some(AutoMergeStop::Unknown));
     }
 
     #[test]

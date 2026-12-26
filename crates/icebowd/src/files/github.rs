@@ -586,6 +586,8 @@ pub(crate) struct PrSnapshot {
     pub review_decision: ReviewDecision,
     pub viewer: String,
     pub checks: Vec<CheckItem>,
+    /// Whether there are more checks than `checks` lists.
+    pub checks_unread: bool,
     pub remarks: Vec<PrRemark>,
 }
 
@@ -700,6 +702,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           commit {
             statusCheckRollup {
               contexts(first: 100) {
+                pageInfo { hasNextPage }
                 nodes {
                   __typename
                   ... on CheckRun {
@@ -1523,6 +1526,11 @@ fn graphql_checks(pr: &Value) -> Vec<CheckItem> {
     parse_checks_array(nodes)
 }
 
+/// Whether the pull request has more checks than one answer lists.
+fn graphql_checks_unread(pr: &Value) -> bool {
+    pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["pageInfo"]["hasNextPage"] == true
+}
+
 fn graphql_threads(pr: &Value) -> Vec<ReviewThread> {
     pr["reviewThreads"]["nodes"]
         .as_array()
@@ -1642,6 +1650,7 @@ pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
         review_decision: parse_review_decision(pr["reviewDecision"].as_str()),
         viewer,
         checks,
+        checks_unread: graphql_checks_unread(pr),
         remarks,
     })
 }

@@ -5,7 +5,11 @@ use super::super::{
     markdown::{pr_carry_on_prompt, pr_conflict_prompt, pr_review_prompt},
     state::DetailMode,
 };
-use super::{act, asked, pr_link, send_session, start_session};
+use super::{
+    act, asked,
+    auto_merge::{agreed_status, auto_merging, cancel_button, checks_running, method_into, stopped_status},
+    pr_link, send_session, start_session,
+};
 use crate::i18n::tr;
 use crate::i18n::{Tr, tr_args_string};
 use crate::{
@@ -135,8 +139,14 @@ pub(super) fn review_picker(
 
 /// What the foot of a pull request not merged offers: whether it merges without conflicts while
 /// it is open, the sessions to start on it, and merging it in place without shifting the footer's
-/// height or nesting another card.
-pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDetail) -> View {
+/// height or nesting another card. While checks run, it can be left to merge once they pass.
+pub(super) fn pull_offers(
+    host: Host,
+    mode: DetailMode,
+    project: ProjectId,
+    detail: &PullDetail,
+    pull: Memo<Option<PullDetail>>,
+) -> View {
     let s = &detail.summary;
     let is_draft = s.draft;
     let merging = signal(false);
@@ -152,6 +162,22 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
     let merge_base = stored(s.base_branch.clone());
     let merge_session = stored(s.linked_sessions.first().cloned());
 
+    let auto_of = stored(s.clone());
+    let auto = computed(move || auto_of.with(|pr| host.with_sessions(|all| auto_merging(all, pr))));
+    let agreed = computed(move || auto.with(|auto| auto.agreed.clone().zip(auto.session.clone())));
+    // The host answers in how the session's watch stands.
+    effect(move || {
+        let waits = auto.with(|auto| auto.agreed.is_some());
+        untracked(|| {
+            if waits {
+                merging.set(false);
+            }
+            if asked() == Some(GitHubAct::AutoMerge) {
+                host.github().update(|g| g.asked = None);
+            }
+        });
+    });
+
     let merge_confirm = when(
         move || merging.get(),
         move || {
@@ -161,14 +187,14 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
                 }
             });
             let short = SharedString::from(merge_sha.with(|sha| sha.get(..7).unwrap_or(sha).to_owned()));
-            let summary_says = move || {
-                let verb = match chosen_method.get() {
-                    MergeMethod::Squash => tr("app.github_detail.squash_into"),
-                    MergeMethod::Merge => tr("app.github_detail.merge_into"),
-                    MergeMethod::Rebase => tr("app.github_detail.rebase_onto"),
-                };
-                SharedString::from(format!("{verb} {}", merge_base.get()))
-            };
+            let summary_says =
+                move || SharedString::from(format!("{} {}", method_into(chosen_method.get()), merge_base.get()));
+            // Settled as the question is put, so that no button turns into another under the pointer.
+            let waits_with = stored(untracked(|| {
+                let can = host.supports_auto_merge() && pull.with(|p| p.as_ref().is_some_and(checks_running));
+                auto.with(|auto| auto.session.clone()).filter(|_| can)
+            }));
+            let can_wait = waits_with.with(|session| session.is_some());
             let method_picks = move || {
                 allowed_methods
                     .get()
@@ -230,6 +256,21 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
                 act(host, GitHubAct::Merge, call);
                 true
             };
+            let do_wait = move || {
+                let Some(session) = waits_with.get().filter(|_| !is_draft && untracked(asked).is_none()) else {
+                    return false;
+                };
+                let call = Call::GitHubAutoMerge {
+                    project: merge_proj.get(),
+                    session,
+                    number: merge_num,
+                    expected_head_sha: merge_sha.get(),
+                    method: chosen_method.get_untracked(),
+                };
+                act(host, GitHubAct::AutoMerge, call);
+                true
+            };
+            let do_primary = move || if can_wait { do_wait() } else { do_confirm() };
             let do_cancel = move || {
                 if untracked(asked).is_some() {
                     return false;
@@ -255,7 +296,7 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
                 kb.register_card(
                     CardPriority::PlanSurface,
                     CardHandlers {
-                        primary: Some(Rc::new(do_confirm)),
+                        primary: Some(Rc::new(do_primary)),
                         reject: Some(Rc::new(do_cancel)),
                         prev_page: Some(Rc::new(move || step_method(-1))),
                         next_page: Some(Rc::new(move || step_method(1))),
@@ -268,16 +309,36 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
             let says = move || {
                 if asked() == Some(GitHubAct::Merge) {
                     tr("app.github_detail.merging")
+                } else if can_wait {
+                    tr("app.github_detail.merge_now")
                 } else {
                     tr("app.github_detail.confirm_merge")
                 }
             };
-            let confirm = action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
-                .disabled(move || is_draft || asked().is_some())
-                .on_press(move || {
-                    let _ = do_confirm();
-                })
-                .nav_focus_ring_in_scope_when(3, 10, true, move || !is_draft && asked().is_none(), do_confirm);
+            let wait = can_wait.then(|| {
+                let says = Tr("app.github_detail.merge_when_checks_pass");
+                action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
+                    .disabled(move || is_draft || asked().is_some())
+                    .on_press(move || {
+                        let _ = do_wait();
+                    })
+                    .nav_focus_ring_in_scope_when(3, 5, true, move || !is_draft && asked().is_none(), do_wait)
+            });
+            let confirm = if can_wait {
+                button(Variant::Default, Size::Sm, says)
+                    .disabled(move || is_draft || asked().is_some())
+                    .on_press(move || {
+                        let _ = do_confirm();
+                    })
+                    .nav_focus_in_scope_when(3, 10, false, move || !is_draft && asked().is_none(), do_confirm)
+            } else {
+                action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
+                    .disabled(move || is_draft || asked().is_some())
+                    .on_press(move || {
+                        let _ = do_confirm();
+                    })
+                    .nav_focus_ring_in_scope_when(3, 10, true, move || !is_draft && asked().is_none(), do_confirm)
+            };
             let cancel = action_button(Variant::Default, Size::Sm, tr("common.cancel"), ActionId::CardReject, active)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
@@ -285,7 +346,15 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
                 })
                 .nav_focus_in_scope_when(3, 30, false, move || asked().is_none(), do_cancel);
             let block = view().gap_2p5().child(gh_merge_summary(summary_says, short)).child(
-                view().flex_row().flex_wrap().items_center().gap_2().child(confirm).child(method_control).child(cancel),
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(wait)
+                    .child(confirm)
+                    .child(method_control)
+                    .child(cancel),
             );
             if reduce_motion() {
                 block
@@ -339,34 +408,36 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
             })
         },
     );
+    let do_review = move || {
+        host.look_settings();
+        toggled.set(true);
+        reviewing.set(true);
+        true
+    };
+    let do_carry = move || {
+        start_session(host, mode, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
+        true
+    };
+    let review_btn = move || {
+        let btn = button(review_variant, Size::Sm, Tr("app.github_detail.review_pr")).on_press(move || {
+            let _ = do_review();
+        });
+        if review_variant == Variant::Primary {
+            btn.nav_focus_ring_in_scope(3, 30, false, do_review)
+        } else {
+            btn.nav_focus_in_scope(3, 30, false, do_review)
+        }
+    };
+    let carry_btn = move || {
+        button(Variant::Default, Size::Sm, Tr("app.github_detail.carry_on_fix"))
+            .on_press(move || {
+                let _ = do_carry();
+            })
+            .nav_focus_in_scope(3, 20, !can_merge && !has_conflicts, do_carry)
+    };
     let resting = when(
-        move || !merging.get() && !reviewing.get(),
+        move || !merging.get() && !reviewing.get() && agreed.with(Option::is_none),
         move || {
-            let do_review = move || {
-                host.look_settings();
-                toggled.set(true);
-                reviewing.set(true);
-                true
-            };
-            let do_carry = move || {
-                start_session(host, mode, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
-                true
-            };
-            let review_btn = {
-                let btn = button(review_variant, Size::Sm, Tr("app.github_detail.review_pr")).on_press(move || {
-                    let _ = do_review();
-                });
-                if review_variant == Variant::Primary {
-                    btn.nav_focus_ring_in_scope(3, 30, false, do_review)
-                } else {
-                    btn.nav_focus_in_scope(3, 30, false, do_review)
-                }
-            };
-            let carry_btn = button(Variant::Default, Size::Sm, Tr("app.github_detail.carry_on_fix"))
-                .on_press(move || {
-                    let _ = do_carry();
-                })
-                .nav_focus_in_scope(3, 20, !can_merge && !has_conflicts, do_carry);
             let open_merge = move || {
                 if !can_merge {
                     return false;
@@ -427,7 +498,12 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
                 })
                 .nav_focus_ring_in_scope_when(3, 10, can_merge, move || can_merge, open_merge)
             });
-            let status = is_open.then(|| summary_for_rest.with(|s| conflicts(s)));
+            let status = is_open.then(|| {
+                dynamic(move || match auto.with(|auto| auto.stopped.clone()) {
+                    Some(stop) => stopped_status(&stop).into_element(),
+                    None => summary_for_rest.with(|s| conflicts(s)).into_element(),
+                })
+            });
             let actions = view()
                 .flex_row()
                 .flex_wrap()
@@ -435,8 +511,8 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
                 .gap_2()
                 .child(merge_btn)
                 .child(conflict_btn)
-                .child(carry_btn)
-                .child(review_btn);
+                .child(carry_btn())
+                .child(review_btn());
             let block = view().gap_2p5().child(status).child(actions);
             if toggled.get_untracked() && !reduce_motion() {
                 let enters = motion().entering(words_rise());
@@ -447,7 +523,26 @@ pub(super) fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, deta
         },
     );
 
-    view().child(resting).child(merge_confirm).child(review_confirm)
+    let waiting = when(
+        move || agreed.with(Option::is_some) && !reviewing.get(),
+        move || {
+            dynamic(move || {
+                let Some((agreed, session)) = agreed.get() else { return view().into_element() };
+                let actions = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(cancel_button(host, session, merge_num))
+                    .child(carry_btn())
+                    .child(review_btn());
+                let status = merge_base.with(|base| agreed_status(host, &agreed, base));
+                view().gap_2p5().child(status).child(actions).into_element()
+            })
+        },
+    );
+
+    view().child(resting).child(waiting).child(merge_confirm).child(review_confirm)
 }
 
 /// Whether an open pull request merges into its base without conflicts, as GitHub's merge box

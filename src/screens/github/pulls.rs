@@ -123,6 +123,12 @@ pub(super) fn is_finished(session: &SessionSummary, pr: &GitHubLink) -> bool {
             .is_some_and(|ci| ci.state == CiState::Merged)
 }
 
+/// Whether `session`'s pull request `pr` merges by itself once its checks pass.
+pub(in crate::screens) fn waits_to_merge(session: &SessionSummary, pr: &GitHubLink) -> bool {
+    let watch = session.pr_watch.as_ref().filter(|w| pr_matches_link(pr, w.number, &w.url));
+    watch.is_some_and(|w| w.auto_merge.is_some())
+}
+
 pub(in crate::screens) fn pull_request_chip_state(
     session: &SessionSummary,
     pr: &GitHubLink,
@@ -148,6 +154,9 @@ pub(super) fn chip_state_among(
         (PullRequestChipStatus::Merged, tr_args_string("app.github_pulls.prefix_merged", &[("prefix", &prefix)]))
     } else if pr.state.eq_ignore_ascii_case("closed") {
         (PullRequestChipStatus::Closed, tr_args_string("app.github_pulls.prefix_closed", &[("prefix", &prefix)]))
+    } else if waits_to_merge(session, pr) {
+        let says = tr_args_string("app.github_pulls.prefix_merges_when_checks_pass", &[("prefix", &prefix)]);
+        (PullRequestChipStatus::Open, says)
     } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
         (PullRequestChipStatus::Conflicts, tr_args_string("app.github_pulls.prefix_conflicts", &[("prefix", &prefix)]))
     } else if ci_state == Some(CiState::Failed) || matches!(watch_offer, Some(icebow_proto::PrOffer::FixCi { .. })) {
@@ -401,6 +410,22 @@ pub(in crate::screens) mod tests {
 
         session.links[0].state = "merged".into();
         assert!(running_checks(&session).is_none(), "merged PR never shows Running");
+    }
+
+    #[test]
+    fn a_pull_request_that_merges_by_itself_says_so_while_its_checks_run() {
+        let mut session = session();
+        session.ci = Some(ci(CiState::Running, Some(7)));
+        let auto_merge = Some(icebow_proto::AutoMerge { head_sha: "abc1234".into(), ..Default::default() });
+        session.pr_watch = Some(PrWatchState { number: 7, auto_merge, ..Default::default() });
+        let pr = primary_pull_request(&session).unwrap();
+        assert!(waits_to_merge(&session, &pr));
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Open, "PR #7 \u{b7} Merges when checks pass".to_owned())
+        );
+        session.pr_watch.as_mut().unwrap().auto_merge = None;
+        assert!(!waits_to_merge(&session, &pr));
     }
 
     #[test]

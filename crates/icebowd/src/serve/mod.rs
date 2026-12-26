@@ -119,7 +119,8 @@ impl Drop for ActiveRexWatch {
 /// Strict allowlist of `LocalDoor` RPCs that `icebowd tool` (or any process in an ACP agent's
 /// child process tree) is permitted to invoke. Blocks UI approval/escalation RPCs such as
 /// `Choose`, `Reply`, `Unasked`, `Set`, `AddPlugin`, `AddMcpPlugin`, `SetPluginSecret`,
-/// `GitHubMerge`, `GitHubReview`, `StartJob`, `OpenTerminal`, `Run`, `Input`, and `RexAddHost`.
+/// `GitHubMerge`, `GitHubAutoMerge`, `GitHubReview`, `StartJob`, `OpenTerminal`, `Run`, `Input`,
+/// and `RexAddHost`.
 fn is_allowed_agent_local_call(call: &Call) -> bool {
     matches!(
         call,
@@ -959,7 +960,8 @@ impl Connection {
             .with(Feature::Jobs, true)
             .with(Feature::LightErrand, true)
             .with(Feature::SaidOnce, true)
-            .with(Feature::Board, true);
+            .with(Feature::Board, true)
+            .with(Feature::AutoMerge, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1240,6 +1242,7 @@ impl Connection {
                 | Call::ForgeQuery { .. }
                 | Call::GitHubLink { .. }
                 | Call::GitHubMerge { .. }
+                | Call::GitHubAutoMerge { .. }
                 | Call::GitHubDeleteBranch { .. }
                 | Call::GitHubRevert { .. }
                 | Call::GitHubComment { .. }

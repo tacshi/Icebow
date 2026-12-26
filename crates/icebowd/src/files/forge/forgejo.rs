@@ -34,6 +34,8 @@ use crate::{
 
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many checks of a commit are read.
+const CHECKS_READ: usize = 50;
 /// The most items a server gives a page unless it is set up otherwise.
 const LARGEST_PAGE: usize = 50;
 /// A server may give fewer a page than asked for, though hardly fewer than its default.
@@ -229,7 +231,7 @@ impl ForgejoProvider {
             return Ok(Vec::new());
         }
         let (owner, name) = split_owner_repo(&remote.repo)?;
-        let path = format!("/repos/{owner}/{name}/commits/{sha}/status?limit=50");
+        let path = format!("/repos/{owner}/{name}/commits/{sha}/status?limit={CHECKS_READ}");
         let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
         Ok(parse_commit_statuses(&told))
     }
@@ -720,6 +722,7 @@ impl ForgeProvider for ForgejoProvider {
                 mergeable: parse_mergeability(&pr),
                 review_decision: parse_review_decision(&reviews),
                 viewer,
+                checks_unread: checks.len() >= CHECKS_READ,
                 checks,
                 remarks,
             })

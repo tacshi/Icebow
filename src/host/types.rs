@@ -465,6 +465,8 @@ impl GitHubCache {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GitHubAct {
     Merge,
+    /// To merge by itself once checks pass, or no longer to.
+    AutoMerge,
     DeleteBranch,
     Revert,
     Comment,

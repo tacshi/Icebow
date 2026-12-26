@@ -576,6 +576,7 @@ impl ForgeProvider for PluginForgeProvider {
                 review_decision: s.review_decision,
                 viewer: parsed.viewer,
                 checks: parsed.detail.checks,
+                checks_unread: false,
                 remarks: parsed.remarks,
             })
         })
