@@ -1017,6 +1017,55 @@ fn is_sensitive_windows_user_entry(name: &str) -> bool {
     )
 }
 
+/// If `canonical` sits underneath a Windows environment directory whose raw value uses an 8.3
+/// short alias (for example `TEMP=C:\Users\RUNNER~1\AppData\Local\Temp` resolving to
+/// `C:\Users\runneradmin\AppData\Local\Temp`), returns the equivalent path prefixed with that raw
+/// alias so Node.js `--allow-fs-read`/`--allow-fs-write` matches callers passing `%TEMP%` paths.
+fn env_alias_path_for(canonical: &Path, raw_dir: &Path, canon_dir: &Path) -> Option<PathBuf> {
+    if !raw_dir.is_absolute() {
+        return None;
+    }
+    let raw_str = raw_dir.to_string_lossy();
+    let canon_dir_str = canon_dir.to_string_lossy();
+    if raw_str.eq_ignore_ascii_case(&canon_dir_str) {
+        return None;
+    }
+    let canon_str = canonical.to_string_lossy();
+    let canon_lower = canon_str.to_ascii_lowercase();
+    let canon_dir_trimmed = canon_dir_str.trim_end_matches(['\\', '/']);
+    let canon_dir_lower = canon_dir_trimmed.to_ascii_lowercase();
+    if canon_dir_lower.is_empty() {
+        return None;
+    }
+    if canon_lower == canon_dir_lower {
+        return Some(raw_dir.to_path_buf());
+    }
+    if canon_lower.starts_with(&canon_dir_lower) {
+        let rest = &canon_str[canon_dir_trimmed.len()..];
+        if rest.starts_with('\\') || rest.starts_with('/') {
+            let raw_trimmed = raw_str.trim_end_matches(['\\', '/']);
+            return Some(PathBuf::from(format!("{raw_trimmed}{rest}")));
+        }
+    }
+    None
+}
+
+fn windows_env_alias_paths(canonical: &Path) -> Vec<PathBuf> {
+    let mut aliases = Vec::new();
+    for key in ["TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+        let Some(raw_os) = std::env::var_os(key) else { continue };
+        if raw_os.is_empty() {
+            continue;
+        }
+        let raw_dir = strip_verbatim_prefix(Path::new(&raw_os));
+        let canon_dir = clean_canonical(&raw_dir);
+        if let Some(alias) = env_alias_path_for(canonical, &raw_dir, &canon_dir) {
+            aliases.push(alias);
+        }
+    }
+    aliases
+}
+
 fn push_unique_clean_path(out: &mut Vec<PathBuf>, candidate: &Path) {
     let mut push_one = |p: PathBuf| {
         if !p.as_os_str().is_empty()
@@ -1027,12 +1076,16 @@ fn push_unique_clean_path(out: &mut Vec<PathBuf>, candidate: &Path) {
     };
     let raw = strip_verbatim_prefix(candidate);
     let clean = clean_canonical(candidate);
+    let env_aliases = windows_env_alias_paths(&clean);
     push_one(clean);
     // Preserve non-canonicalized absolute forms (such as Windows 8.3 short paths like `RUNNER~1`
     // in `%TEMP%`) because Node.js `--allow-fs-read`/`--allow-fs-write` matches prefix strings
     // without expanding 8.3 aliases.
     if raw.is_absolute() {
         push_one(raw);
+    }
+    for alias in env_aliases {
+        push_one(alias);
     }
 }
 

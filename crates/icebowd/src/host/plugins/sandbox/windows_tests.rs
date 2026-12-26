@@ -34,6 +34,23 @@ fn push_unique_clean_path_keeps_both_non_canonical_and_canonical_absolute_forms(
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn env_alias_path_rewrites_canonical_temp_workspace_to_short_env_prefix() {
+    let raw_temp = Path::new(r"C:\Users\RUNNER~1\AppData\Local\Temp");
+    let canon_temp = Path::new(r"C:\Users\runneradmin\AppData\Local\Temp");
+    let workspace = Path::new(r"C:\Users\runneradmin\AppData\Local\Temp\icebowd-mobile-ota-ext-2876\workspace");
+    let aliased = env_alias_path_for(workspace, raw_temp, canon_temp);
+    assert_eq!(
+        aliased.as_deref(),
+        Some(Path::new(r"C:\Users\RUNNER~1\AppData\Local\Temp\icebowd-mobile-ota-ext-2876\workspace"))
+    );
+    // Sibling prefix (`Temp2`) must never match `Temp`.
+    assert_eq!(
+        env_alias_path_for(Path::new(r"C:\Users\runneradmin\AppData\Local\Temp2\ws"), raw_temp, canon_temp),
+        None
+    );
+}
+
 #[tokio::test]
 async fn node_fs_none_net_blocked_prevents_worker_threads_binding_inspector_and_outside_reads() {
     let tmp = std::env::temp_dir().join(format!("icebow-win-escape-{}", std::process::id()));
