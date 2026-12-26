@@ -224,6 +224,13 @@ impl Replay {
 }
 
 pub(in crate::agent) fn predicted(update: &Value) -> Option<Option<String>> {
+    // Codex ACP publishes plain-text suggestions alongside other session metadata.
+    if update["sessionUpdate"] == "session_info_update" {
+        let suggestions = update["_meta"]["promptSuggestions"]["suggestions"].as_array()?;
+        let Some(first) = suggestions.first() else { return Some(None) };
+        let text = first["text"].as_str()?.trim();
+        return Some((!text.is_empty()).then(|| text.to_owned()));
+    }
     if update["sessionUpdate"] != "prompt_suggestions_update" {
         return None;
     }
