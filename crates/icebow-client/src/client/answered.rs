@@ -64,6 +64,30 @@ impl Keeper {
                                 );
                             }
                         }
+                        if let Some(invoked) = value.get("sidecar_invoked")
+                            && let (Some(parent), Some(child), Some(agent), Some(handle)) = (
+                                invoked["parent"].as_str(),
+                                invoked["child"].as_str(),
+                                invoked["agent"].as_str(),
+                                invoked["handle"].as_str(),
+                            )
+                        {
+                            let host = invoked["host"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| HostId(s.to_owned()));
+                            emit(
+                                &self.hear,
+                                Update::SidecarInvoked {
+                                    parent: SessionId(parent.to_owned()),
+                                    child: SessionId(child.to_owned()),
+                                    host,
+                                    agent: agent.to_owned(),
+                                    handle: handle.to_owned(),
+                                },
+                            );
+                        }
                         return;
                     }
                     Asking::Push => {

@@ -925,10 +925,6 @@ impl Keybindings {
         self.is_recording.set(active);
     }
 
-    pub(crate) fn is_recording(self) -> bool {
-        self.is_recording.get_untracked()
-    }
-
     pub(crate) fn set_remote_screen_capturing(self, capturing: bool) {
         if self.remote_screen_capturing.get_untracked() != capturing {
             self.remote_screen_capturing.set(capturing);

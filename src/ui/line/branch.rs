@@ -113,6 +113,7 @@ where
                 move || {
                     row()
                         .role(AccessibilityRole::Menuitem)
+                        .accessibility_label(l(CARRY_ON))
                         .on_press(move || carrying.set(true))
                         .nav_focus_in_trap(250, 10, false, move || {
                             carrying.set(true);
@@ -142,6 +143,7 @@ where
         let sub_level = move || {
             let back_btn = row()
                 .role(AccessibilityRole::Menuitem)
+                .accessibility_label(tr("app.line_branch.back_to_where_the_work_goes"))
                 .on_press(move || carrying.set(false))
                 .nav_focus_in_trap(0, 10, false, move || {
                     carrying.set(false);
@@ -150,7 +152,11 @@ where
                 .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Back, 14.0)))
                 .child(label(l(CARRY_ON), Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG));
             view().role(AccessibilityRole::Menu).gap_0p5().child(back_btn).child(
-                scroll().max_h(px(CARRIED_MOST)).child(view().gap_0p5().child(each(keyed_others, key, choice_row))),
+                scroll().max_h(px(CARRIED_MOST)).label(tr(CARRY_ON)).child(view().gap_0p5().child(each(
+                    keyed_others,
+                    key,
+                    choice_row,
+                ))),
             )
         };
         let popup_body = move || {

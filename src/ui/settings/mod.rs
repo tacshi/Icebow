@@ -282,25 +282,14 @@ pub fn settings_frame<B>(
         .p(move || px(if wide.get() { AROUND } else { room::MARGIN }))
         .pointer_events(PointerEvents::BoxNone)
         .child(card);
-    let wrapper = view()
-        .flex_1()
-        .relative()
+    view()
+        .absolute()
+        .inset_0()
+        .role(AccessibilityRole::Dialog)
+        .label(l("settings.title"))
         .style_when(move || !interactive(), |s| s.pointer_events(PointerEvents::None))
         .child(backdrop)
-        .child(room);
-    view().flex_1().child(
-        nsh_base::dialog()
-            .label(tr("settings.title"))
-            .animation(ModalAnimation::Fade)
-            .on_cancel(move || {
-                let recording = crate::keybindings::current_keybindings().is_some_and(|kb| kb.is_recording());
-                if !recording {
-                    on_close();
-                }
-            })
-            .flex_1()
-            .child(wrapper),
-    )
+        .child(room)
 }
 
 /// One part of Settings to show, among the others: its glyph `marked` beside the part shown.
