@@ -761,6 +761,48 @@ struct QuotaMeterBar: View {
     }
 }
 
+struct HeroValueTagRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let agent: WidgetAgent
+    let fontSize: CGFloat
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            fittedRow(tag: agent.primaryShortTag)
+            fittedRow(tag: agent.primaryDurationTag)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(agent.valueText)
+                    .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(2)
+                    .widgetAccentable()
+                WindowTagPill(text: agent.primaryDurationTag)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func fittedRow(tag: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(agent.valueText)
+                .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .widgetAccentable()
+            WindowTagPill(text: tag)
+                .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
 struct WindowTagPill: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.widgetRenderingMode) private var renderingMode
@@ -772,6 +814,7 @@ struct WindowTagPill: View {
                 .font(.system(size: 9, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .padding(.horizontal, 4.5)
                 .padding(.vertical, 1.5)
                 .background(
@@ -861,6 +904,7 @@ struct SessionStatusPill: View {
                 .fill(renderingMode == .fullColor ? bg : Color.primary.opacity(0.12))
         )
         .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -954,15 +998,7 @@ struct SmallQuotaView: View {
                 }
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(agent.valueText)
-                    .font(.system(size: 27, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(agent.tone.textColor(for: colorScheme))
-                    .widgetAccentable()
-                WindowTagPill(text: agent.primaryShortTag)
-                Spacer(minLength: 0)
-            }
+            HeroValueTagRow(agent: agent, fontSize: 27)
 
             QuotaMeterBar(pct: agent.effectivePct, spent: agent.spent, unlimited: agent.unlimited, height: 5.5)
 
@@ -989,11 +1025,14 @@ struct SmallQuotaView: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                     Spacer(minLength: 4)
                     Text("\(sec.remainingPct)%")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(sec.tone.textColor(for: colorScheme))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
         }
@@ -1002,41 +1041,48 @@ struct SmallQuotaView: View {
     private func smallTwoProviders(_ agents: [WidgetAgent], now: Date) -> some View {
         VStack(spacing: 6) {
             ForEach(agents.prefix(2)) { agent in
-                ProviderCardContainer(cornerRadius: 10, paddingH: 8.5, paddingV: 6.5) {
+                ProviderCardContainer(cornerRadius: 10, paddingH: 8, paddingV: 6.5) {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            ProviderMarkView(provider: agent.agentProvider, size: 12.5)
-                            Text(agent.shortName)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                            Spacer(minLength: 2)
+                        HStack(spacing: 0) {
+                            HStack(spacing: 4) {
+                                ProviderMarkView(provider: agent.agentProvider, size: 12)
+                                Text(agent.shortName)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                            }
+                            Spacer(minLength: 3)
                             Text(agent.valueText)
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .widgetAccentable()
                         }
                         QuotaMeterBar(pct: agent.effectivePct, spent: agent.spent, unlimited: agent.unlimited, height: 4)
                         HStack(spacing: 4) {
-                            if let left = countdownText(from: now, to: agent.resetDate, compact: false) {
-                                Text(left == "now" ? "Resetting" : "\(agent.primaryShortTag) · \(left)")
+                            if let left = countdownText(from: now, to: agent.resetDate, compact: true) {
+                                Text(left == "now" ? "Resetting" : "\(agent.primaryDurationTag) · \(left)")
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                             } else {
-                                Text(agent.primaryShortTag)
+                                Text(agent.primaryDurationTag)
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 2)
-                            if let sec = agent.secondaryPct, !agent.secondaryShortTag.isEmpty {
-                                Text("\(agent.secondaryShortTag) \(sec)%")
+                            if let sec = agent.secondaryPct, !agent.secondaryDurationTag.isEmpty {
+                                Text("\(agent.secondaryDurationTag) \(sec)%")
                                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                     }
@@ -1057,17 +1103,21 @@ struct SmallQuotaView: View {
                             Text(agent.shortName)
                                 .font(.system(size: tight ? 11 : 11.5, weight: .semibold))
                                 .lineLimit(1)
-                            if !tight, !agent.primaryShortTag.isEmpty, agent.primaryShortTag.count <= 4 {
-                                Text(agent.primaryShortTag)
+                                .minimumScaleFactor(0.8)
+                            if !tight, !agent.primaryDurationTag.isEmpty, agent.primaryDurationTag.count <= 4 {
+                                Text(agent.primaryDurationTag)
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             Spacer(minLength: 2)
                             Text(agent.valueText)
                                 .font(.system(size: tight ? 11 : 12, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .widgetAccentable()
                         }
                         QuotaMeterBar(
@@ -1157,6 +1207,7 @@ struct MediumQuotaView: View {
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -1179,14 +1230,7 @@ struct MediumQuotaView: View {
 
                     Spacer(minLength: 0)
 
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(agent.valueText)
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(agent.tone.textColor(for: colorScheme))
-                            .widgetAccentable()
-                        WindowTagPill(text: agent.primaryShortTag)
-                    }
+                    HeroValueTagRow(agent: agent, fontSize: 28)
 
                     QuotaMeterBar(pct: agent.effectivePct, spent: agent.spent, unlimited: agent.unlimited, height: 5.5)
 
@@ -1224,17 +1268,22 @@ struct MediumQuotaView: View {
                                         .font(.system(size: 10.5, weight: .medium))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.82)
                                     Spacer(minLength: 2)
                                     if let left = countdownText(from: now, to: win.resetDate, compact: true), left != "now" {
                                         Text(left)
                                             .font(.system(size: 9.5, weight: .medium))
                                             .foregroundStyle(.tertiary)
                                             .monospacedDigit()
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                     }
                                     Text("\(win.remainingPct)%")
                                         .font(.system(size: 11, weight: .bold, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundStyle(win.tone.textColor(for: colorScheme))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                                 QuotaMeterBar(pct: win.remainingPct, spent: win.remainingPct == 0, height: 3.5)
                             }
@@ -1273,35 +1322,21 @@ struct MediumQuotaView: View {
     private func mediumTwoProviders(_ agents: [WidgetAgent], now: Date) -> some View {
         HStack(spacing: 8) {
             ForEach(agents.prefix(2)) { agent in
-                ProviderCardContainer(cornerRadius: 12, paddingH: 10, paddingV: 8.5) {
+                ProviderCardContainer(cornerRadius: 12, paddingH: 9.5, paddingV: 8.5) {
                     VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 5.5) {
+                        HStack(spacing: 5) {
                             ProviderIconTile(provider: agent.agentProvider, tileSize: 19)
                             Text(agent.name)
                                 .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                             Spacer(minLength: 2)
                             if agent.resetTickets > 0 {
                                 TicketPill(count: agent.resetTickets, compact: true)
                             }
                         }
 
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(agent.valueText)
-                                .font(.system(size: 22, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(agent.tone.textColor(for: colorScheme))
-                                .widgetAccentable()
-                            WindowTagPill(text: agent.primaryShortTag)
-                            Spacer(minLength: 2)
-                            if let left = countdownText(from: now, to: agent.resetDate) {
-                                Text(left == "now" ? "now" : left)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            }
-                        }
+                        mediumTwoProviderHeroRow(agent, now: now)
 
                         QuotaMeterBar(pct: agent.effectivePct, spent: agent.spent, unlimited: agent.unlimited, height: 4.5)
 
@@ -1314,11 +1349,14 @@ struct MediumQuotaView: View {
                                         .font(.system(size: 9.5, weight: .medium))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.82)
                                     Spacer(minLength: 2)
                                     Text("\(secWindow.remainingPct)%")
                                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundStyle(secWindow.tone.textColor(for: colorScheme))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                                 QuotaMeterBar(pct: secWindow.remainingPct, spent: secWindow.remainingPct == 0, height: 3)
                             }
@@ -1334,19 +1372,87 @@ struct MediumQuotaView: View {
         }
     }
 
+    private func mediumTwoProviderHeroRow(_ agent: WidgetAgent, now: Date) -> some View {
+        let fullLeft = countdownText(from: now, to: agent.resetDate)
+        let compactLeft = countdownText(from: now, to: agent.resetDate, compact: true)
+
+        return ViewThatFits(in: .horizontal) {
+            mediumTwoProviderHeroCandidate(agent, valueSize: 21, countdownSize: 10, tagGap: 4, left: fullLeft)
+            mediumTwoProviderHeroCandidate(agent, valueSize: 19.5, countdownSize: 9.5, tagGap: 3.5, left: fullLeft)
+            mediumTwoProviderHeroCandidate(agent, valueSize: 19.5, countdownSize: 9.5, tagGap: 3.5, left: compactLeft)
+
+            // Fallback: keep the hero value legible even for unusually long custom tags or balances.
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(agent.valueText)
+                    .font(.system(size: 19.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .layoutPriority(2)
+                    .widgetAccentable()
+                WindowTagPill(text: agent.primaryDurationTag)
+                    .layoutPriority(1)
+                Spacer(minLength: 2)
+                if let left = compactLeft {
+                    Text(left == "now" ? "now" : left)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+        }
+        .frame(minHeight: 25, alignment: .bottomLeading)
+    }
+
+    private func mediumTwoProviderHeroCandidate(
+        _ agent: WidgetAgent,
+        valueSize: CGFloat,
+        countdownSize: CGFloat,
+        tagGap: CGFloat,
+        left: String?
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: tagGap) {
+                Text(agent.valueText)
+                    .font(.system(size: valueSize, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .widgetAccentable()
+                WindowTagPill(text: agent.primaryDurationTag)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            Spacer(minLength: 3)
+            if let left {
+                Text(left == "now" ? "now" : left)
+                    .font(.system(size: countdownSize, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+    }
+
     /// 3 providers: three balanced vertical provider cards with icon, hero %, bar, reset, and secondary metric.
     private func mediumThreeProviders(_ agents: [WidgetAgent], now: Date) -> some View {
         HStack(spacing: 7) {
             ForEach(agents.prefix(3)) { agent in
-                ProviderCardContainer(cornerRadius: 12, paddingH: 8.5, paddingV: 7.5) {
+                ProviderCardContainer(cornerRadius: 12, paddingH: 8, paddingV: 7.5) {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 4) {
-                            ProviderMarkView(provider: agent.agentProvider, size: 12.5)
-                            Text(agent.compactCardName)
-                                .font(.system(size: 11, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.78)
-                            Spacer(minLength: 0)
+                        HStack(spacing: 0) {
+                            HStack(spacing: 3.5) {
+                                ProviderMarkView(provider: agent.agentProvider, size: 12)
+                                Text(agent.compactCardName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.72)
+                            }
+                            Spacer(minLength: 2)
                             if agent.resetTickets > 0 {
                                 TicketPill(count: agent.resetTickets, compact: true)
                             }
@@ -1354,18 +1460,23 @@ struct MediumQuotaView: View {
 
                         Spacer(minLength: 0)
 
-                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
                             Text(agent.valueText)
-                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.72)
+                                .layoutPriority(2)
                                 .widgetAccentable()
-                            Spacer(minLength: 0)
+                            Spacer(minLength: 2)
                             if !agent.primaryDurationTag.isEmpty, agent.primaryDurationTag.count <= 4 {
                                 Text(agent.primaryDurationTag)
                                     .font(.system(size: 9, weight: .semibold, design: .rounded))
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .layoutPriority(1)
                             }
                         }
 
@@ -1378,6 +1489,7 @@ struct MediumQuotaView: View {
                                 Text(left == "now" ? "Resetting" : left)
                                     .font(.system(size: 9.5, weight: .medium))
                                     .monospacedDigit()
+                                    .minimumScaleFactor(0.85)
                             }
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -1397,11 +1509,14 @@ struct MediumQuotaView: View {
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                                 Spacer(minLength: 2)
                                 Text("\(sec.remainingPct)%")
                                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                         .frame(minHeight: 12)
@@ -1437,11 +1552,14 @@ struct MediumQuotaView: View {
                     Text(agent.shortName)
                         .font(.system(size: 11, weight: .semibold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Spacer(minLength: 2)
                     Text(agent.valueText)
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(agent.tone.textColor(for: colorScheme))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .widgetAccentable()
                 }
                 QuotaMeterBar(pct: agent.effectivePct, spent: agent.spent, unlimited: agent.unlimited, height: 3.5)
@@ -1452,6 +1570,7 @@ struct MediumQuotaView: View {
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     } else {
                         Text(agent.primaryDurationTag)
                             .font(.system(size: 9.5, weight: .medium))
@@ -1465,6 +1584,7 @@ struct MediumQuotaView: View {
                             .monospacedDigit()
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
@@ -1554,17 +1674,21 @@ struct LargeQuotaView: View {
                     Text(agent.name)
                         .font(.system(size: sideBySideWindows ? 12 : 12.5, weight: .semibold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 4)
                     if altPoolHidden, let alt = altPool {
                         WindowTagPill(text: "\(alt.pool) \(alt.remainingPct)%")
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     if agent.resetTickets > 0 {
                         TicketPill(count: agent.resetTickets, verbose: !sideBySideWindows)
                     }
                     if agent.unlimited {
                         WindowTagPill(text: "Unlimited")
+                            .fixedSize(horizontal: true, vertical: false)
                     } else if !agent.balance.isEmpty {
                         WindowTagPill(text: agent.balance)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 
@@ -1601,6 +1725,7 @@ struct LargeQuotaView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Spacer(minLength: 4)
                 if let left = countdownText(from: now, to: win.resetDate) {
                     Text(left == "now" ? "Resetting…" : "Resets in \(left)")
@@ -1608,11 +1733,14 @@ struct LargeQuotaView: View {
                         .foregroundStyle(.tertiary)
                         .monospacedDigit()
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text("\(win.remainingPct)%")
                     .font(.system(size: 11.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(win.tone.textColor(for: colorScheme))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .widgetAccentable()
             }
             QuotaMeterBar(pct: win.remainingPct, spent: win.remainingPct == 0, height: 4)
@@ -1626,17 +1754,22 @@ struct LargeQuotaView: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 2)
                 if let left = countdownText(from: now, to: win.resetDate, compact: true), left != "now" {
                     Text(left)
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.tertiary)
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text("\(win.remainingPct)%")
                     .font(.system(size: 10.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(win.tone.textColor(for: colorScheme))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .widgetAccentable()
             }
             QuotaMeterBar(pct: win.remainingPct, spent: win.remainingPct == 0, height: 3.5)
@@ -1743,10 +1876,13 @@ struct RectangularQuotaView: View {
                             Text(agent.shortName)
                                 .font(.system(size: showThree ? 11 : 12, weight: .semibold))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.82)
                             Spacer(minLength: 3)
                             Text(agent.valueText)
                                 .font(.system(size: showThree ? 11 : 12, weight: .bold, design: .rounded))
                                 .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             if let left = countdownText(from: entry.date, to: agent.resetDate, compact: true),
                                left != "now"
                             {
@@ -1755,6 +1891,7 @@ struct RectangularQuotaView: View {
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                                     .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                         if !showThree {
