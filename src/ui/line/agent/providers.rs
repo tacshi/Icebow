@@ -1,23 +1,24 @@
-//! The providers across the top of the picker: each by name, with what it has left. A press only
-//! looks at its models; the session changes hands when one of them is picked.
+//! The vertical provider rail on the left of the picker: Pinned first, then each provider by name
+//! (with its remote computer quietly underneath when it runs on a paired host). A press only looks
+//! at its models; the session changes hands when one of them is picked.
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::Taker;
 use crate::{
-    i18n::tr,
+    i18n::{Tr, tr},
     keybindings::NavZone,
     ui::{
-        button::{NavFocusable, focus_ring, hint_on},
+        button::{NavFocusable, focus_ring},
         icons::{Icon, icon, icon_of},
-        motion,
+        motion, room,
         text::{STRONG, Type, label},
-        widgets::quota::quota_meter,
     },
 };
 
-const TAB_MIN_W: f32 = 112.0;
+const RAIL_W: f32 = 146.0;
+const RAIL_W_COMPACT: f32 = 126.0;
 
 /// Which models the list shows while nothing is searched for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,47 +38,83 @@ impl Shelf {
     }
 }
 
-pub(super) fn provider_tabs(
+pub(super) fn provider_rail(
     takers: impl Fn() -> Vec<Taker> + Copy + 'static,
     shelf: Signal<Shelf>,
     query: Signal<String>,
-    model: impl Fn() -> SharedString + Copy + 'static,
+    pin_count: impl Fn() -> usize + Copy + 'static,
     on_take: impl Fn(&SharedString) + Copy + 'static,
 ) -> View {
     let searching = move || query.with(|q| !q.trim().is_empty());
-    let pinned_tab = when(
-        move || takers().len() > 1,
-        move || {
-            let selected = move || !searching() && shelf.get() == Shelf::Pinned;
-            let press = move || {
-                query.set(String::new());
-                shelf.update(|now| *now = if *now == Shelf::Pinned { Shelf::Chosen } else { Shelf::Pinned });
-            };
-            tab(selected)
-                .flex_shrink_0()
+
+    let pinned_selected = move || !searching() && shelf.get() == Shelf::Pinned;
+    let pinned_press = move || {
+        query.set(String::new());
+        shelf.update(|now| *now = if *now == Shelf::Pinned { Shelf::Chosen } else { Shelf::Pinned });
+    };
+    let pinned_row = rail_item(pinned_selected)
+        .accessibility_label(tr("app.line_agent.pinned_models"))
+        .on_press(pinned_press)
+        .nav_focus_scoped(NavZone::Session, 1, 0, false, move || {
+            pinned_press();
+            true
+        })
+        .child(
+            view()
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .w(px(40.0))
-                .accessibility_label(tr("app.line_agent.pinned_models"))
-                .child(hint_on(|| tr("app.line_agent.pinned_models"), Placement::Top))
-                .on_press(press)
-                .nav_focus_scoped(NavZone::Session, 1, 0, false, move || {
-                    press();
-                    true
-                })
-                .child(icon_of(move || if selected() { Icon::StarFilled } else { Icon::Star }, 16.0))
-        },
-    );
+                .gap_1p5()
+                .min_w(px(0.0))
+                .child(
+                    view()
+                        .size(px(14.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .style_with(move |s| {
+                            if pinned_selected() {
+                                s.text_color(crate::ui::paint::ATTENTION_TEXT)
+                            } else {
+                                s.text_color(crate::ui::paint::MUTED_FG)
+                            }
+                        })
+                        .child(icon_of(move || if pinned_selected() { Icon::StarFilled } else { Icon::Star }, 14.0)),
+                )
+                .child(
+                    label(Tr("app.line_agent.pinned"), Type::Meta)
+                        .number_of_lines(1)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .style_with(move |s| {
+                            if pinned_selected() {
+                                s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
+                            } else {
+                                s.font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::FOREGROUND)
+                            }
+                        }),
+                )
+                .child(when(
+                    move || pin_count() > 0,
+                    move || {
+                        label(move || SharedString::from(pin_count().to_string()), Type::Micro)
+                            .tabular_nums()
+                            .flex_shrink_0()
+                            .text_color(crate::ui::paint::MUTED_FG)
+                    },
+                )),
+        );
+
+    let separator = view().h(px(1.0)).mx_1().my_1().flex_shrink_0().bg(crate::ui::paint::BORDER);
 
     let provider = move |taker: ReadSignal<Taker>, index: ReadSignal<usize>| {
         let key = stored(taker.with_untracked(|t| t.key.clone()));
         let logo = taker.with_untracked(|t| Icon::of_agent(&t.name));
         let selected = move || !searching() && taker.with(|t| shelf.with(|now| now.shows(t)));
         let spoken = move || {
-            let (name, note, chosen) = taker.with(|t| (t.name.clone(), t.quota_note.clone(), t.chosen));
+            let (name, host, chosen) = taker.with(|t| (t.name.clone(), t.host.clone(), t.chosen));
             let mut parts = vec![name.to_string()];
-            if !note.is_empty() {
-                parts.push(note.to_string());
+            if let Some(host) = host.filter(|h| !h.is_empty()) {
+                parts.push(host.to_string());
             }
             if chosen {
                 parts.push("chosen".to_owned());
@@ -98,43 +135,57 @@ pub(super) fn provider_tabs(
             }
         };
 
-        let name_line = view()
+        let top_row = view()
             .flex_row()
             .items_center()
             .gap_1p5()
-            .child(view().flex_shrink_0().child(icon(logo, 14.0)))
+            .min_w(px(0.0))
+            .child(
+                view()
+                    .size(px(14.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .style_with(move |s| {
+                        if selected() {
+                            s.text_color(crate::ui::paint::FOREGROUND)
+                        } else {
+                            s.text_color(crate::ui::paint::MUTED_FG)
+                        }
+                    })
+                    .child(icon(logo, 14.0)),
+            )
             .child(
                 label(move || taker.with(|t| t.name.clone()), Type::Meta)
-                    .font_weight(STRONG)
                     .number_of_lines(1)
-                    .flex_shrink(1.0)
+                    .flex_1()
                     .min_w(px(0.0))
-                    .text_color(crate::ui::paint::FOREGROUND),
+                    .style_with(move |s| {
+                        if selected() {
+                            s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
+                        } else {
+                            s.font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::FOREGROUND)
+                        }
+                    }),
             )
-            // Whose session this is, while another's models are looked at.
             .child(when(
-                move || taker.with(|t| t.chosen) && !selected(),
-                || view().flex_shrink_0().child(icon(Icon::Check, 11.0)),
+                move || taker.with(|t| t.chosen),
+                || view().size(px(5.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::LIVE),
             ));
 
-        let meter = dynamic(move || {
-            let (quota, chosen) = taker.with(|t| (t.quota.clone(), t.chosen));
-            let running = if chosen { model() } else { SharedString::default() };
-            let running = Some(running.as_str()).filter(|model| !model.is_empty());
-            let left = quota.as_ref().and_then(|quota| {
-                let window = quota.binding_window_for(running)?;
-                Some((window.remaining_pct, quota.spent || window.remaining_pct == 0))
-            });
-            match left {
-                Some((pct, spent)) => quota_meter(pct, spent, None).into_element(),
-                None => view().into_element(),
-            }
-        });
+        let host_line = when(
+            move || taker.with(|t| t.host.as_ref().is_some_and(|h| !h.is_empty())),
+            move || {
+                label(move || taker.with(|t| t.host.clone().unwrap_or_default()), Type::Micro)
+                    .text_size(px(10.0))
+                    .pl(px(20.0))
+                    .number_of_lines(1)
+                    .text_color(crate::ui::paint::MUTED_FG)
+            },
+        );
 
-        tab(selected)
-            .flex_1()
-            .min_w(px(TAB_MIN_W))
-            .gap_1()
+        rail_item(selected)
+            .gap(px(1.0))
             .accessibility_label(spoken)
             .on_press(press)
             .nav_focus_scoped(
@@ -147,31 +198,26 @@ pub(super) fn provider_tabs(
                     true
                 },
             )
-            .child(name_line)
-            .child(meter)
-            .child(when(
-                move || taker.with(|t| !t.quota_note.is_empty()),
-                move || {
-                    label(move || taker.with(|t| t.quota_note.clone()), Type::Micro)
-                        .number_of_lines(1)
-                        .text_color(crate::ui::paint::MUTED_FG)
-                },
-            ))
+            .child(top_row)
+            .child(host_line)
     };
 
     view()
-        .flex_row()
-        .flex_wrap()
-        .items_stretch()
-        .gap_1()
-        .p_1p5()
-        .border_b(px(1.0))
+        .style_with(|s| s.w(px(if room::compact() { RAIL_W_COMPACT } else { RAIL_W })))
+        .flex_shrink_0()
+        .border_r(px(1.0))
         .border_color(crate::ui::paint::BORDER)
-        .child(pinned_tab)
-        .child(each(takers, |t: &Taker| t.key.clone(), provider))
+        .bg(|| theme().muted.opacity(0.30))
+        .child(scroll().flex_1().min_h(px(0.0)).label(Tr("app.line_agent.which_agent")).child(
+            view().p_1p5().gap_0p5().child(pinned_row).child(separator).child(each(
+                takers,
+                |t: &Taker| t.key.clone(),
+                provider,
+            )),
+        ))
 }
 
-fn tab(selected: impl Fn() -> bool + Copy + 'static) -> nsh_base::ButtonElement {
+fn rail_item(selected: impl Fn() -> bool + Copy + 'static) -> nsh_base::ButtonElement {
     let scale = motion::press_scale(false);
     nsh_base::button()
         .px_2()
@@ -183,13 +229,14 @@ fn tab(selected: impl Fn() -> bool + Copy + 'static) -> nsh_base::ButtonElement 
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
+        .hover(|s| s.bg(|| theme().muted.opacity(0.75)))
         .active(move |s| s.scale(scale))
         .focus_visible(focus_ring)
         .selected(selected)
         .style_when(selected, |s| {
-            s.bg(crate::ui::paint::MUTED)
+            s.bg(crate::ui::paint::POPOVER)
                 .border_color(crate::ui::paint::BORDER)
                 .text_color(crate::ui::paint::FOREGROUND)
+                .shadow_xs()
         })
 }

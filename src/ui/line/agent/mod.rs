@@ -20,17 +20,18 @@ use crate::{
         settings::choices::Pick,
         text::{STRONG, Type, label},
         tokens::{self, Ink},
-        widgets::effort::{Effort, effort_control},
+        widgets::effort::{Effort, effort_slider_row},
     },
 };
-use providers::{Shelf, provider_tabs};
+use providers::{Shelf, provider_rail};
 
-const WIDTH: f32 = 440.0;
+const WIDTH: f32 = 452.0;
 const WIDTH_SOLO: f32 = 360.0;
 const HEADER_H: f32 = 38.0;
+const MODELS_MIN_H: f32 = 204.0;
 const MODELS_MAX_H: f32 = 236.0;
-/// The effort area keeps this height for a model without one, so the models do not move.
-const EFFORT_MIN_H: f32 = 88.0;
+/// The effort row keeps this height for a model without one, so the models do not move.
+const EFFORT_MIN_H: f32 = 40.0;
 const INLINE_MAX_CHOICES: usize = 4;
 const INLINE_MAX_CHARS: usize = 36;
 /// How wide a setting's name grows, beside its choices in the footer, before it truncates.
@@ -41,6 +42,7 @@ pub struct Taker {
     pub key: SharedString,
     pub name: SharedString,
     pub chosen: bool,
+    pub host: Option<SharedString>,
     pub quota: Option<AgentQuota>,
     pub quota_note: SharedString,
     pub model_option: SharedString,
@@ -773,7 +775,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             },
         );
 
-        let model_list = scroll().max_h(px(MODELS_MAX_H)).label(Tr("app.line_agent.models")).child(
+        let model_list = scroll().flex_1().min_w(px(0.0)).min_h(px(0.0)).label(Tr("app.line_agent.models")).child(
             view()
                 .px_1p5()
                 .pt_1p5()
@@ -782,6 +784,20 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 .child(each(move || entries.get(), |e: &ModelEntry| e.id.clone(), model_row))
                 .child(empty_models),
         );
+
+        let pin_count =
+            computed(move || visible_models(&takers(), &all(), &pinned(), "", &Shelf::Pinned, &agent()).len());
+
+        let rail = when(several, move || provider_rail(takers, shelf, query, move || pin_count.get(), on_take));
+
+        let body = view()
+            .flex_row()
+            .style_with(move |s| {
+                let s = s.max_h(px(MODELS_MAX_H));
+                if several() { s.min_h(px(MODELS_MIN_H)) } else { s }
+            })
+            .child(rail)
+            .child(model_list);
 
         // The effort of the model in use, whichever provider's models are looked at.
         let effort_section = when(
@@ -805,8 +821,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                                 on_choose(&option.key, key);
                             }
                         };
-                        let of = move || SharedString::from(unpraised(&model()).to_owned());
-                        effort_control(header, of, value, choose, 3).into_element()
+                        effort_slider_row(header, value, choose, 3).into_element()
                     })
                 });
                 view()
@@ -980,8 +995,6 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 .child(bar)
         });
 
-        let providers = when(move || !takers().is_empty(), move || provider_tabs(takers, shelf, query, model, on_take));
-
         view()
             .style_with(move |s| s.w(px(card_width(compact(), several()))))
             .overflow_hidden()
@@ -993,8 +1006,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             .shadow_lg()
             .test_id("agent-picker")
             .child(top_bar)
-            .child(providers)
-            .child(model_list)
+            .child(body)
             .child(effort_section)
             .child(footer)
     };

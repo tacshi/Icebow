@@ -7,7 +7,8 @@ use crate::{
     i18n::{Tr, tr, tr_args},
     keybindings::NavZone,
     ui::{
-        button::{NavFocusable, focus_ring, hint_with_detail},
+        button::{NavFocusable, focus_ring, hint_on, hint_with_detail},
+        icons::{Icon, icon},
         motion,
         settings::choices::Pick,
         text::{STRONG, Type, label},
@@ -18,6 +19,10 @@ const THUMB: f32 = 18.0;
 const RAIL_H: f32 = 6.0;
 const TRACK_H: f32 = 26.0;
 const DOT: f32 = 4.0;
+const SLIM_THUMB: f32 = 16.0;
+const SLIM_RAIL_H: f32 = 5.0;
+const SLIM_TRACK_H: f32 = 24.0;
+const SLIM_READOUT_MIN_W: f32 = 92.0;
 
 /// The levels an agent offers for a model, the one chosen, and the one it starts at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -58,6 +63,12 @@ impl Effort {
             }
             _ => chosen.name.clone(),
         }
+    }
+
+    /// The resolved step name shown beside a slim slider (`High` even when left to the agent's default).
+    fn current_name(&self) -> SharedString {
+        let standing = if leaves_it_to_the_agent(&self.chosen) { &self.default } else { &self.chosen };
+        self.level(standing).or_else(|| self.level(&self.chosen)).map(|level| level.name.clone()).unwrap_or_default()
     }
 
     fn about(&self) -> SharedString {
@@ -183,6 +194,192 @@ pub fn effort_control(
     );
 
     view().gap_0p5().child(header).child(track).child(about)
+}
+
+/// Compact single-row effort slider: label on the left, discrete slider in the middle, and the
+/// current value (+ Default badge or reset button) right-aligned in a fixed-width readout lane.
+pub fn effort_slider_row(
+    title: impl Fn() -> SharedString + Copy + 'static,
+    effort: impl Fn() -> Effort + Copy + 'static,
+    on_choose: impl Fn(&SharedString) + Copy + 'static,
+    column: u8,
+) -> View {
+    let dragged = signal(None::<usize>);
+    let shown = computed(move || {
+        let mut now = effort();
+        if let Some(step) = dragged.get().and_then(|at| now.steps().get(at).cloned()) {
+            now.chosen = step.key;
+        }
+        now
+    });
+    let steps = computed(move || effort().steps());
+
+    let track = dynamic(move || {
+        let steps = steps.get();
+        untracked(move || slim_track(steps, shown, dragged, title, on_choose).into_element())
+    });
+
+    let default_badge = when(
+        move || shown.with(|now| now.reset().is_none() && now.rank().is_some()),
+        || {
+            view()
+                .flex_shrink_0()
+                .h(px(16.0))
+                .px_1p5()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .bg(crate::ui::paint::MUTED)
+                .child(
+                    label(Tr("common.default"), Type::Micro).text_size(px(10.0)).text_color(crate::ui::paint::MUTED_FG),
+                )
+        },
+    );
+
+    let reset_btn = when(
+        move || shown.with(|now| now.reset().is_some()),
+        move || {
+            let scale = motion::press_scale(true);
+            let press = move || {
+                if let Some(key) = untracked(|| effort().reset()) {
+                    on_choose(&key);
+                }
+            };
+            nsh_base::button()
+                .size(px(20.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(crate::ui::paint::CORNER_SM)
+                .text_color(crate::ui::paint::MUTED_FG)
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                .active(move |s| s.scale(scale))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || Some(tr("app.line_agent.use_default")))
+                .child(hint_on(|| tr("app.line_agent.use_default"), Placement::Top))
+                .on_press(press)
+                .nav_focus_scoped(NavZone::Session, column, 90, false, move || {
+                    press();
+                    true
+                })
+                .child(icon(Icon::Refresh, 12.0))
+        },
+    );
+
+    let readout = view()
+        .flex_shrink_0()
+        .min_w(px(SLIM_READOUT_MIN_W))
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap_1p5()
+        .test_id("effort-readout")
+        .child(
+            label(move || shown.with(Effort::current_name), Type::Meta)
+                .font_weight(STRONG)
+                .number_of_lines(1)
+                .text_color(crate::ui::paint::FOREGROUND),
+        )
+        .child(default_badge)
+        .child(reset_btn);
+
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(
+            label(title, Type::Meta)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .flex_shrink_0()
+                .text_color(crate::ui::paint::MUTED_FG),
+        )
+        .child(view().flex_1().min_w(px(0.0)).child(track))
+        .child(readout)
+}
+
+fn slim_track(
+    steps: Vec<Pick>,
+    shown: Memo<Effort>,
+    dragged: Signal<Option<usize>>,
+    title: impl Fn() -> SharedString + Copy + 'static,
+    on_choose: impl Fn(&SharedString) + Copy + 'static,
+) -> View {
+    let count = steps.len();
+    if count <= 1 {
+        return view();
+    }
+    let last = (count - 1) as f32;
+    let keys = stored(steps.iter().map(|step| step.key.clone()).collect::<Vec<_>>());
+    let at = move || shown.with(Effort::rank).map(|(index, _)| index);
+    let index_of = move |value: &SliderValue| (value.end().round() as usize).min(count.saturating_sub(1));
+
+    let dots = (0..count).map(move |index| {
+        view()
+            .absolute()
+            .top(px((SLIM_TRACK_H - DOT) / 2.0))
+            .left(relative(index as f32 / last))
+            .ml(px(-DOT / 2.0))
+            .size(px(DOT))
+            .rounded_full()
+            .pointer_events(PointerEvents::None)
+            .bg(move || match at() {
+                Some(here) if index == here => theme().primary.opacity(0.0),
+                Some(here) if index < here => theme().primary_foreground.opacity(0.7),
+                _ => theme().muted_foreground.opacity(0.7),
+            })
+    });
+
+    let default_mark = dynamic(move || {
+        let now = shown.get();
+        let default = keys.with(|keys| keys.iter().position(|key| *key == now.default));
+        let Some(default) = default.filter(|index| Some(*index) != now.rank().map(|(at, _)| at)) else {
+            return view().into_element();
+        };
+        view()
+            .absolute()
+            .bottom(px(0.0))
+            .left(relative(default as f32 / last))
+            .ml(px(-5.0))
+            .w(px(10.0))
+            .h(px(2.0))
+            .rounded_full()
+            .pointer_events(PointerEvents::None)
+            .bg(|| theme().muted_foreground.opacity(0.8))
+            .into_element()
+    });
+
+    let slider = nsh_base::slider()
+        .value(move || Some(SliderValue::Single(at().unwrap_or(0) as f64)))
+        .max(last as f64)
+        .step(1.0)
+        .accessibility_label(move || Some(tr_args_title(title(), shown.with(Effort::says))))
+        .on_change(move |value: &SliderValue| dragged.set(Some(index_of(value))))
+        .on_change_end(move |value: &SliderValue| {
+            let picked = keys.with(|keys| keys.get(index_of(value)).cloned());
+            dragged.set(None);
+            if let Some(key) = picked {
+                on_choose(&key);
+            }
+        })
+        .track_style(|s| s.h(px(SLIM_TRACK_H)).justify_center())
+        .indicator_style(|s| s.h(px(SLIM_RAIL_H)).w_full().rounded_full().bg(crate::ui::paint::BORDER))
+        .range_style(|s| s.rounded_full().bg(crate::ui::paint::PRIMARY))
+        .thumb_style(move |s| {
+            let s = s
+                .size(px(SLIM_THUMB))
+                .rounded_full()
+                .bg(crate::ui::paint::CARD)
+                .border_2()
+                .border_color(crate::ui::paint::PRIMARY)
+                .shadow_xs();
+            if at().is_none() { s.opacity(0.0) } else { s }
+        });
+
+    view().relative().w_full().child(slider).children(dots).child(default_mark)
 }
 
 fn steps_track(
@@ -399,5 +596,56 @@ mod tests {
     fn nothing_chosen_and_nothing_known_stands_nowhere() {
         assert_eq!(effort("", "").rank(), None);
         assert_eq!(effort("", "").says(), "Default");
+    }
+
+    #[test]
+    fn slim_effort_row_drags_live_commits_on_release_and_resets_to_default() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::{Headless, TouchAction, TouchPointer};
+
+        #[component]
+        fn SlimSliderBench() -> impl IntoElement {
+            let chosen = signal(SharedString::from("low"));
+            let asked = signal(0_u32);
+            let levels =
+                || vec![level("low", "Low"), level("medium", "Medium"), level("high", "High"), level("max", "Max")];
+            let content = move || {
+                let row = effort_slider_row(
+                    || "Effort".into(),
+                    move || Effort { levels: levels(), chosen: chosen.get(), default: "medium".into() },
+                    move |key: &SharedString| {
+                        asked.update(|n| *n += 1);
+                        chosen.set(key.clone());
+                    },
+                    0,
+                );
+                view()
+                    .w(px(420.0))
+                    .p_3()
+                    .child(row)
+                    .child(label(move || SharedString::from(format!("asked {}", asked.get())), Type::Micro))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(content)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<SlimSliderBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(440.0), Points(120.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:Effort: Low").unwrap();
+        app.wait_for("id:effort-readout >> text:/^Low$/").unwrap();
+
+        let grip = TouchAction::Down { target: "label:Effort: Low".into(), position: None };
+        let across = TouchAction::Move { position: Point::new(Points(600.0), Points(20.0)) };
+        app.touch(&[TouchPointer::new(1, vec![grip, across])]).unwrap();
+        app.wait_for("id:effort-readout >> text:/^Max$/").unwrap();
+        app.wait_for("text:asked 0").unwrap();
+        app.touch(&[TouchPointer::new(1, vec![TouchAction::Up])]).unwrap();
+        app.wait_for("text:asked 1").unwrap();
+
+        app.press("label:Use default").unwrap();
+        app.wait_for("id:effort-readout >> text:/^Medium$/").unwrap();
+        app.wait_for("id:effort-readout >> text:/^Default$/").unwrap();
     }
 }

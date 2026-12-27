@@ -22,6 +22,7 @@ fn taker(key: &str, name: &str, chosen: bool, models: Vec<Pick>) -> Taker {
         key: key.to_owned().into(),
         name: name.to_owned().into(),
         chosen,
+        host: None,
         quota: None,
         quota_note: SharedString::default(),
         model_option: "model".into(),
@@ -139,8 +140,9 @@ fn PickerBench() -> impl IntoElement {
                     key: "claude-agent-acp".into(),
                     name: "Claude Code".into(),
                     chosen: active.as_str() == "claude-agent-acp",
+                    host: None,
                     quota: None,
-                    quota_note: SharedString::default(),
+                    quota_note: "94% left".into(),
                     model_option: "model".into(),
                     models: claude_models.clone(),
                 },
@@ -148,6 +150,7 @@ fn PickerBench() -> impl IntoElement {
                     key: "codex-acp".into(),
                     name: "Codex".into(),
                     chosen: active.as_str() == "codex-acp",
+                    host: None,
                     quota: None,
                     quota_note: SharedString::default(),
                     model_option: "model".into(),
@@ -322,19 +325,23 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.press("label:/^Agent: Claude Code/").unwrap();
     app.wait_for("id:agent-picker").unwrap();
 
-    // Provider tabs, models, the effort slider, Mode segmented bar, and Speed segmented bar, all flat.
+    // Provider rail, models, slim effort slider, Mode segmented bar, and Speed segmented bar, all flat.
     app.wait_for("label:Claude Opus 4.6, chosen").unwrap();
-    app.wait_for("label:Extra High, chosen").unwrap();
+    app.wait_for("label:Reasoning: Extra High").unwrap();
+    app.wait_for("id:effort-readout >> text:/^Extra High$/").unwrap();
+    assert_eq!(app.screen().count("text:/94% left/").unwrap(), 0, "provider rail does not repeat quota");
     app.wait_for("label:Mode: Auto").unwrap();
     app.wait_for("label:Speed: Standard").unwrap();
     // An extra setting says its own name beside its choices; the mode has its shield instead.
     app.wait_for("text:/^Speed$/").unwrap();
     assert_eq!(app.screen().count("text:/^Mode$/").unwrap(), 0, "the mode is not named twice");
 
-    // 1-click reasoning, mode, and speed updates without drill-down.
-    app.press("label:High").unwrap();
-    app.wait_for("label:High, chosen").unwrap();
-    app.wait_for("label:Agent: Claude Code \u{00b7} Claude Opus 4.6 \u{00b7} High").unwrap();
+    // 1-click reset to default effort, plus mode and speed updates without drill-down.
+    app.press("label:Use default").unwrap();
+    app.wait_for("label:Reasoning: Medium").unwrap();
+    app.wait_for("id:effort-readout >> text:/^Medium$/").unwrap();
+    app.wait_for("id:effort-readout >> text:/^Default$/").unwrap();
+    app.wait_for("label:Agent: Claude Code \u{00b7} Claude Opus 4.6 \u{00b7} Medium").unwrap();
     app.press("label:Plan").unwrap();
     app.wait_for("label:Mode: Plan").unwrap();
     app.press("label:Fast").unwrap();
@@ -350,7 +357,7 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.press("label:GPT-5.4").unwrap();
     app.wait_for("label:Codex, chosen").unwrap();
     app.wait_for("label:GPT-5.4, chosen").unwrap();
-    assert_eq!(app.screen().count("label:Extra High").unwrap(), 0, "Codex has no effort to slide");
+    assert_eq!(app.screen().count("id:effort-readout").unwrap(), 0, "Codex has no effort to slide");
     app.wait_for("text:/^GPT-5\\.4 has no effort setting\\.$/").unwrap();
 
     // Cross-provider search finds Claude Haiku while on Codex and switches both provider + model in 1 click.
@@ -392,9 +399,115 @@ fn compact_window_keeps_the_picker_inside_the_screen() {
     app.press("label:/^Agent: Claude Code/").unwrap();
     app.wait_for("id:agent-picker").unwrap();
     app.wait_for("label:Claude Opus 4.6, chosen").unwrap();
-    app.wait_for("label:Extra High, chosen").unwrap();
+    app.wait_for("label:Reasoning: Extra High").unwrap();
     let picker = app.screen().layout("id:agent-picker").unwrap().unwrap().bounds;
     assert!(picker.size.width.0 <= 390.0, "compact picker stays inside 390pt viewport: {picker:?}");
+}
+
+#[test]
+fn left_rail_shows_remote_host_sits_beside_models_and_keeps_effort_row_slim() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RailGeometryBench() -> impl IntoElement {
+        let models = vec![pick("opus", "Claude Opus 4.6"), pick("sonnet", "Claude Sonnet 4.6")];
+        let takers = {
+            let models = models.clone();
+            move || {
+                vec![
+                    Taker {
+                        key: "agy".into(),
+                        name: "Antigravity".into(),
+                        chosen: true,
+                        host: None,
+                        quota: None,
+                        quota_note: "99% left".into(),
+                        model_option: "model".into(),
+                        models: vec![pick("neon", "Gemini Neon")],
+                    },
+                    Taker {
+                        key: "claude".into(),
+                        name: "Claude Code".into(),
+                        chosen: false,
+                        host: Some("ROCKYPC".into()),
+                        quota: None,
+                        quota_note: "ROCKYPC \u{00b7} 94% left".into(),
+                        model_option: "model".into(),
+                        models: models.clone(),
+                    },
+                ]
+            }
+        };
+        let options = || {
+            let efforts = vec![pick("low", "Low"), pick("medium", "Medium"), pick("high", "High")];
+            vec![
+                Choosable {
+                    key: "model".into(),
+                    name: "Model".into(),
+                    category: "model".into(),
+                    says: "Gemini Neon".into(),
+                    own: true,
+                    default_value: "neon".into(),
+                    choices: vec![pick("neon", "Gemini Neon")],
+                    chosen: "neon".into(),
+                },
+                Choosable {
+                    key: "effort".into(),
+                    name: "Effort".into(),
+                    category: "effort".into(),
+                    says: "High".into(),
+                    own: false,
+                    default_value: "high".into(),
+                    choices: efforts,
+                    chosen: "high".into(),
+                },
+            ]
+        };
+        let takers = stored(takers);
+        let content = move || {
+            view().flex_1().items_start().justify_end().p_6().bg(crate::ui::paint::BACKGROUND).child(
+                AgentMenu {
+                    takers: move || takers.with(|f| f()),
+                    on_take: |_: &SharedString| {},
+                    title: || SharedString::from("For the next session"),
+                    options,
+                    on_open: || {},
+                    on_choose: |_: &SharedString, _: &SharedString| {},
+                    on_pick_model: |_: &SharedString, _: &SharedString, _: &SharedString| {},
+                    pinned: Vec::new,
+                    on_pin: |_: &SharedString, _: &SharedString| {},
+                }
+                .build(|| SharedString::from("Antigravity")),
+            )
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<RailGeometryBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size { width: px(900.0), height: px(640.0) };
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("label:/^Agent: Antigravity/").unwrap();
+    app.press("label:/^Agent: Antigravity/").unwrap();
+    app.wait_for("id:agent-picker").unwrap();
+    app.wait_for("label:Claude Code, ROCKYPC").unwrap();
+    app.wait_for("text:/^ROCKYPC$/").unwrap();
+    assert_eq!(app.screen().count("text:/99% left|94% left/").unwrap(), 0, "quota is omitted from provider rail");
+
+    let rail_item = app.screen().layout("label:Claude Code, ROCKYPC").unwrap().unwrap().bounds;
+    let model_item = app.screen().layout("label:Gemini Neon, chosen").unwrap().unwrap().bounds;
+    assert!(
+        rail_item.origin.x.0 + rail_item.size.width.0 <= model_item.origin.x.0 + 1.0,
+        "provider rail sits to the left of the model list: rail={rail_item:?} model={model_item:?}"
+    );
+
+    let effort_readout = app.screen().layout("id:effort-readout").unwrap().unwrap().bounds;
+    assert!(effort_readout.size.height.0 <= 24.0, "slim effort readout stays single-line: {effort_readout:?}");
+    app.wait_for("id:effort-readout >> text:/^High$/").unwrap();
+    app.wait_for("id:effort-readout >> text:/^Default$/").unwrap();
 }
 
 #[test]
@@ -497,7 +610,7 @@ fn LongModelPickerBench() -> impl IntoElement {
 }
 
 #[test]
-fn hover_tooltips_reveal_full_model_names_on_chip_rows_and_effort_header() {
+fn hover_tooltips_reveal_full_model_names_on_chip_and_rows() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -526,8 +639,4 @@ fn hover_tooltips_reveal_full_model_names_on_chip_rows_and_effort_header() {
     app.hover(row_sel).unwrap();
     app.wait_for("id:model-row-tooltip >> text:/^Google \\/ Deep Research Max Preview \\(Apr-2026\\)$/").unwrap();
     app.wait_for("id:model-row-tooltip >> text:/^Long-horizon web and code research$/").unwrap();
-
-    // 4. Hovering the truncated model label in the effort header shows the full model name.
-    app.hover("id:reasoning-model-label").unwrap();
-    app.wait_for("id:reasoning-model-tooltip >> text:/^OpenCode Go \\/ DeepSeek V4\\.1 Flash 1214$/").unwrap();
 }
