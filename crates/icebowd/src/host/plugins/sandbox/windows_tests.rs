@@ -384,6 +384,130 @@ async fn concurrent_spawns_do_not_race_or_stall_with_worktrees_present() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Asks `spawn_sandboxed` to start `program` for a plugin whose folder holds `files`, with open
+/// network, and returns why it was refused (`None` when it started).
+async fn refusal(name: &str, program: &str, filesystem: &str, files: &[(&str, &str)]) -> Option<String> {
+    let tmp = std::env::temp_dir().join(format!("icebow-win-refusal-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let icebow_home = tmp.join("icebow-home");
+    let plugin_dir = icebow_home.join("plugins").join(name);
+    let data_dir = icebow_home.join("plugins").join("data").join(name);
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    for (rel, content) in files {
+        std::fs::write(plugin_dir.join(rel), content).unwrap();
+    }
+    let perms = PermissionsSpec {
+        network: NetworkPermission::Unrestricted,
+        filesystem: filesystem.into(),
+        secrets: Vec::new(),
+        auth: Vec::new(),
+    };
+    let paths =
+        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let env = BTreeMap::new();
+    let cfg = SpawnConfig {
+        plugin_id: name,
+        program,
+        args: &[],
+        current_dir: &plugin_dir,
+        env: &env,
+        extra_env: &[],
+        permissions: &perms,
+        paths: &paths,
+    };
+    let refused = match spawn_sandboxed(&cfg) {
+        Ok(mut child) => {
+            child.handle.kill_and_wait().await;
+            None
+        }
+        Err(why) => Some(why.to_string()),
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    refused
+}
+
+#[tokio::test]
+async fn batch_scripts_are_refused_unless_the_plugin_may_read_the_whole_host() {
+    let files = [("tool.cmd", "@exit /b 0\r\n")];
+    for filesystem in ["none", "worktree_read", "worktree_write"] {
+        let why = refusal("batch-sim", "tool", filesystem, &files).await.expect("batch script must be refused");
+        assert!(why.contains("batch script"), "{filesystem}: {why}");
+    }
+    assert_eq!(refusal("batch-host-sim", "tool", "host", &files).await, None);
+}
+
+#[tokio::test]
+async fn node_brought_by_the_plugin_is_refused_without_being_run() {
+    // Not a real program: running it to ask its version would fail with the "older" refusal instead.
+    let why = refusal("own-node-sim", "node", "none", &[("node.exe", "not a program")]).await;
+    let why = why.expect("the plugin's own node must be refused");
+    assert!(why.contains("brings its own Node.js"), "{why}");
+}
+
+#[test]
+fn node_that_cannot_limit_file_reads_is_refused_until_it_is_updated() {
+    let tmp = std::env::temp_dir().join(format!("icebow-win-old-node-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let plugin_dir = tmp.join("plugin");
+    let data_dir = tmp.join("data");
+    let bin = tmp.join("bin");
+    for dir in [&plugin_dir, &data_dir, &bin] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    // Stands in for a Node.js that reports no usable version.
+    let node = bin.join("node.exe");
+    std::fs::copy(r"C:\Windows\System32\where.exe", &node).unwrap();
+
+    let perms = PermissionsSpec {
+        network: NetworkPermission::Unrestricted,
+        filesystem: "none".into(),
+        secrets: Vec::new(),
+        auth: Vec::new(),
+    };
+    let paths = SandboxPaths { icebow_home: &tmp, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let env = BTreeMap::new();
+    let cfg = SpawnConfig {
+        plugin_id: "old-node-sim",
+        program: "node",
+        args: &[],
+        current_dir: &plugin_dir,
+        env: &env,
+        extra_env: &[],
+        permissions: &perms,
+        paths: &paths,
+    };
+    let why = required_node_permission_flag(&node, &cfg, FsMode::None).unwrap_err().to_string();
+    assert!(why.contains("needs Node.js 20 or later"), "{why}");
+    assert_eq!(required_node_permission_flag(&node, &cfg, FsMode::Host).unwrap(), None);
+
+    let installed = resolve_program("node", &plugin_dir, &env).unwrap();
+    std::fs::copy(&installed, &node).unwrap();
+    let flag = required_node_permission_flag(&node, &cfg, FsMode::None).unwrap();
+    assert!(flag.is_some(), "an updated Node.js must be accepted without restarting icebowd");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_bare_name_finds_the_file_windows_can_start() {
+    let tmp = std::env::temp_dir().join(format!("icebow-win-resolve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    for file in ["npx", "npx.cmd", "plain", "tool.exe"] {
+        std::fs::write(tmp.join(file), "").unwrap();
+    }
+    let mut env = BTreeMap::new();
+    env.insert("PATHEXT".to_owned(), ".EXE;.CMD".to_owned());
+    let found = |name: &str| {
+        let path = resolve_program(name, &tmp, &env).unwrap();
+        path.file_name().unwrap().to_string_lossy().to_ascii_lowercase()
+    };
+    assert_eq!(found("npx"), "npx.cmd");
+    assert_eq!(found("plain"), "plain");
+    assert_eq!(found("tool.exe"), "tool.exe");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 const LEGACY_AC_SID: &str = "S-1-15-2-1732125029-1172485447-455639235-2602297491-614206955-1411567730-2610280474";
 
 #[test]

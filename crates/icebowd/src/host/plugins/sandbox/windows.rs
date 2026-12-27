@@ -25,6 +25,10 @@
 //!   denies without mutating host ACLs), Node.js runtimes preload a read-only network/subprocess
 //!   lockdown script inside `<ICEBOW_HOME>\plugins\.icebow-no-net.cjs` (synced to ESM built-ins),
 //!   and arbitrary non-Node native binaries fail closed rather than running with open WinSock.
+//! - **Fail-Closed File Restrictions:** The Low-Integrity token does not stop reads of the user's
+//!   files, so Node.js runs under its own Permission Model flags. Unless `filesystem: "host"` is
+//!   declared, a Node.js too old for those flags, one supplied by the plugin itself, and batch
+//!   scripts such as `npx.cmd` (which start a Node.js the flags never reach) are refused.
 //! - **Hardened Job Object & Handle Hygiene:** Assigns the suspended child to a Job Object with
 //!   `KILL_ON_JOB_CLOSE`, `DIE_ON_UNHANDLED_EXCEPTION`, and all eight `JOB_OBJECT_UILIMIT_*`
 //!   restrictions, restricting inherited handles to the three stdio pipes.
@@ -373,23 +377,24 @@ fn clean_canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).map(|p| strip_verbatim_prefix(&p)).unwrap_or_else(|_| strip_verbatim_prefix(path))
 }
 
+/// Whether `target` is `base` or somewhere under it, once links and aliases are resolved.
+fn is_within(base: &Path, target: &Path) -> bool {
+    let base = clean_canonical(base).to_string_lossy().to_ascii_lowercase();
+    let target = clean_canonical(target).to_string_lossy().to_ascii_lowercase();
+    let base = base.trim_end_matches(['\\', '/']);
+    target.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with(['\\', '/']))
+}
+
 /// Hard safety invariant: Windows sandbox ACL/SACL mutations are strictly confined inside
 /// `<ICEBOW_HOME>` and must NEVER touch user git repositories or `$USERPROFILE`.
 fn ensure_inside_icebow_home(icebow_home: &Path, target: &Path) -> Result<()> {
-    let base = clean_canonical(icebow_home);
-    let cand = clean_canonical(target);
-    let base_lc = base.to_string_lossy().to_ascii_lowercase();
-    let cand_lc = cand.to_string_lossy().to_ascii_lowercase();
-    let base_trimmed = base_lc.trim_end_matches(['\\', '/']);
-    if cand_lc == base_trimmed
-        || cand_lc.strip_prefix(base_trimmed).is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
-    {
+    if is_within(icebow_home, target) {
         return Ok(());
     }
     bail!(
         "refusing to modify Windows security descriptor on {} outside ICEBOW_HOME ({})",
-        cand.display(),
-        base.display()
+        clean_canonical(target).display(),
+        clean_canonical(icebow_home).display()
     )
 }
 
@@ -967,14 +972,15 @@ fn parse_node_permission_flag(version_stdout: &str) -> Option<&'static str> {
     }
 }
 
+/// Runs `node_exe --version` outside the sandbox, so `node_exe` must not come from a plugin.
 fn detect_node_permission_flag(node_exe: &Path) -> Option<&'static str> {
     use std::{collections::HashMap, os::windows::process::CommandExt};
 
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<&'static str>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, &'static str>>> = OnceLock::new();
     let key = clean_canonical(node_exe);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(&cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return cached;
+        return Some(cached);
     }
     let flag = std::process::Command::new(node_exe)
         .arg("--version")
@@ -982,9 +988,44 @@ fn detect_node_permission_flag(node_exe: &Path) -> Option<&'static str> {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| parse_node_permission_flag(&String::from_utf8_lossy(&o.stdout)));
+        .and_then(|o| parse_node_permission_flag(&String::from_utf8_lossy(&o.stdout)))?;
+    // Only a usable answer is kept, so updating Node.js takes effect without restarting `icebowd`.
     cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, flag);
-    flag
+    Some(flag)
+}
+
+/// The Permission Model flag `resolved` must run with, or `None` when it takes none: native
+/// programs, and plugins declaring `filesystem: "host"`. Fails when `resolved` would run Node.js
+/// without the file restrictions the plugin was approved with.
+fn required_node_permission_flag(
+    resolved: &Path,
+    cfg: &SpawnConfig<'_>,
+    fs_mode: FsMode,
+) -> Result<Option<&'static str>> {
+    if fs_mode == FsMode::Host {
+        return Ok(None);
+    }
+    let id = cfg.plugin_id;
+    let shown = resolved.display();
+    if is_batch_script(resolved) {
+        bail!(
+            "Plugin `{id}` starts through the batch script `{shown}`, and Windows cannot limit which files such a script reads. For an npm package, install it and set the plugin's command to `node` followed by the full path of the package's script. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly."
+        );
+    }
+    if !is_node_exe(resolved) {
+        return Ok(None);
+    }
+    if is_within(cfg.paths.plugin_dir, resolved) || is_within(cfg.paths.data_dir, resolved) {
+        bail!(
+            "Plugin `{id}` brings its own Node.js (`{shown}`), which Icebow cannot trust to limit which files it reads. Remove it from the plugin's folder so the Node.js installed on this computer is used."
+        );
+    }
+    let Some(flag) = detect_node_permission_flag(resolved) else {
+        bail!(
+            "Plugin `{id}` needs Node.js 20 or later to limit which files it reads, and `{shown}` is older or did not report its version. Update Node.js, then try again. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly."
+        );
+    };
+    Ok(Some(flag))
 }
 
 fn is_sensitive_windows_user_entry(name: &str) -> bool {
@@ -1095,18 +1136,12 @@ fn push_unique_clean_path(out: &mut Vec<PathBuf>, candidate: &Path) {
 /// or `child_process` to escape preload restrictions.
 fn build_node_permission_args(
     node_exe: &Path,
+    perm_flag: &str,
     cfg: &SpawnConfig<'_>,
     fs_mode: FsMode,
     net_blocked: bool,
     preload: Option<&Path>,
 ) -> Vec<String> {
-    if fs_mode == FsMode::Host {
-        return Vec::new();
-    }
-    let Some(perm_flag) = detect_node_permission_flag(node_exe) else {
-        return Vec::new();
-    };
-
     let icebow_home_clean = clean_canonical(cfg.paths.icebow_home);
     let icebow_home_lower = icebow_home_clean.to_string_lossy().to_ascii_lowercase();
     let user_home_clean =
@@ -1373,18 +1408,15 @@ fn resolve_program(program: &str, current_dir: &Path, child_env: &BTreeMap<Strin
         .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
     let exts: Vec<&str> = pathext_raw.split(';').map(str::trim).filter(|e| !e.is_empty()).collect();
 
+    // A name without an extension is tried with each `PATHEXT` one first: npm puts a Unix shell
+    // script named `npx` beside `npx.cmd`, and Windows cannot start that one.
     let try_with_exts = |base: PathBuf| -> Option<PathBuf> {
-        if base.is_file() {
-            return Some(base);
+        let exact = base.is_file().then(|| base.clone());
+        if exact.is_some() && base.extension().is_some() {
+            return exact;
         }
         let base_str = base.to_string_lossy();
-        for ext in &exts {
-            let cand = PathBuf::from(format!("{base_str}{ext}"));
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-        None
+        exts.iter().map(|ext| PathBuf::from(format!("{base_str}{ext}"))).find(|cand| cand.is_file()).or(exact)
     };
 
     let raw_path = Path::new(program);
@@ -1687,6 +1719,7 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
 
     let clean_cwd = strip_verbatim_prefix(cfg.current_dir);
     let resolved = resolve_program(cfg.program, &clean_cwd, &child_env)?;
+    let node_perm_flag = required_node_permission_flag(&resolved, cfg, fs_mode)?;
     if is_node_exe(&resolved) {
         // Never allow untrusted `NODE_OPTIONS` to inject `--import`/`--require` or weaken `--permission`.
         let node_opt_keys: Vec<String> =
@@ -1749,8 +1782,9 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
                     }
                 }
                 if is_node_exe(&resolved) {
-                    let mut prefix =
-                        build_node_permission_args(&resolved, cfg, fs_mode, net_blocked, preload_path.as_deref());
+                    let mut prefix = node_perm_flag.map_or_else(Vec::new, |flag| {
+                        build_node_permission_args(&resolved, flag, cfg, fs_mode, net_blocked, preload_path.as_deref())
+                    });
                     if let Some(ref preload) = preload_path {
                         prefix.push("--require".to_owned());
                         prefix.push(preload.to_string_lossy().into_owned());
