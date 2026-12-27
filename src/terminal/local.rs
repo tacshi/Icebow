@@ -13,6 +13,10 @@ pub(crate) const fn local_fallback_supported() -> bool {
 }
 
 #[derive(Debug)]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
+    expect(dead_code, reason = "only desktop has local shells to hear from")
+)]
 pub(crate) enum LocalEvent {
     Output { id: TerminalId, data: Vec<u8> },
     Exited { id: TerminalId },

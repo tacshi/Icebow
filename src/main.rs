@@ -1,6 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-// Debug/test binaries on macOS with `panic = "unwind"` exceed ld-prime's 16 MB compact unwind `__eh_frame` cap.
-#![cfg_attr(all(target_os = "macos", debug_assertions), allow(linker_messages))]
+// Debug/test binaries on macOS and iOS with `panic = "unwind"` exceed ld-prime's 16 MB compact unwind `__eh_frame` cap.
+#![cfg_attr(all(any(target_os = "macos", target_os = "ios"), debug_assertions), allow(linker_messages))]
 
 #[cfg(target_os = "ios")]
 use nsh_platform_ios as platform;
