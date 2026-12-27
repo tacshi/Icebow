@@ -70,14 +70,19 @@
       "that_sign_in_link_is_no_longer_waited_fo": "Ese enlace de inicio de sesión ya no se espera. Empieza de nuevo en Ajustes → Conectores."
     },
     "desk_composer": {
+      "ask_on_the_side": "Pregunta algo aparte mientras trabaja",
       "attach": "Adjuntar",
       "attach_photos_and_videos": "Adjuntar fotos y vídeos",
+      "its_agent_cannot_be_asked_now": "Ahora no se puede preguntar al agente de esta sesión.",
       "name_could_not_be_kept_to_attach_it_why": "No se pudo guardar %{name} para adjuntarlo: %{why}",
       "name_is_too_large_to_paste_attach_it_as": "%{name} es demasiado grande para pegarlo. Adjúntalo como archivo desde +.",
+      "open_a_session_to_ask_on_the_side": "Abre una sesión para preguntar algo aparte.",
       "open_a_session_to_view_its_artifacts": "Abre una sesión para ver sus artefactos.",
       "photos_and_videos": "Fotos y vídeos",
+      "say_what_to_ask_on_the_side": "Escribe lo que quieres preguntar después de /btw.",
       "the_file_chooser_could_not_open_why": "No se pudo abrir el selector de archivos: %{why}",
       "the_photo_library_could_not_open_why": "No se pudo abrir la fototeca: %{why}",
+      "this_is_on_the_side_already": "Esta sesión ya es aparte. Pregunta aquí, sin /btw.",
       "what_was_added_could_not_be_kept_to_atta": "No se pudo guardar lo añadido para adjuntarlo."
     },
     "desk_hosts": {

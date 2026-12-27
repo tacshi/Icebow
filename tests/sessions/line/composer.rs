@@ -367,14 +367,97 @@ fn the_arrow_keys_choose_among_the_agents_commands_and_return_takes_the_chosen_o
     app.wait_for("text:/^Looked\\./")?;
     app.type_text(LINE, "/")?;
     app.wait_for("label:Use /review")?;
-    app.press_key("down")?;
-    app.press_key("down")?;
-    app.press_key("up")?;
+    for step in ["down", "down", "down", "down", "up"] {
+        app.press_key(step)?;
+    }
     app.press_key("return")?;
     app.wait_for_gone("label:Use /compact", GONE)?;
     app.type_text(LINE, "the notes")?;
     app.press("label:Send")?;
     app.wait_for("text:/^\\/review the notes$/")?;
+    Ok(())
+}
+
+/// A host whose one agent can also be asked beside a session.
+fn host_to_ask_beside(bench: &Bench) -> icebowd::Running {
+    icebowd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![icebowd::KnownAgent {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            command: vec![built("examples/scripted_agent").to_string_lossy().into_owned()],
+            found: true,
+            listed: None,
+        }],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_question_on_the_side_opens_the_stage_while_the_session_works_on() -> Result<(), String> {
+    let bench = Bench::new("btw");
+    let _host = host_to_ask_beside(&bench);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Tidy up slowly")?;
+    app.wait_for(STOP)?;
+
+    // With nothing to ask and no sidecar to show, it waits for the question.
+    app.type_text(LINE, "/btw")?;
+    app.wait_for("label:Use /btw")?;
+    app.press("label:Send")?;
+    app.wait_for("Say what you want to ask after /btw.")?;
+    app.type_text(LINE, "why a queue?")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/why a queue/")?;
+    app.wait_for(STOP)?;
+
+    // Once there is one, the bare command shows it again.
+    app.press("id:sidecar-shortcut-chip")?;
+    app.wait_for_gone("id:stage-session-body", GONE)?;
+    app.type_text(LINE, "/btw")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/why a queue/")?;
+    Ok(())
+}
+
+#[test]
+fn another_question_on_the_side_goes_on_in_the_same_sidecar() -> Result<(), String> {
+    let bench = Bench::new("btw-again");
+    let _host = host_to_ask_beside(&bench);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    app.type_text(LINE, "/btw why a queue?")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/^Looked\\./")?;
+
+    // Another question goes on in the same one.
+    app.type_text(LINE, "/btw and why a lock?")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/and why a lock/")?;
+    assert!(app.screen().count("id:stage-session-body >> text:/why a queue/")? > 0, "it is the same sidecar");
+    Ok(())
+}
+
+#[test]
+fn a_question_on_the_side_needs_a_session_and_is_kept_without_one() -> Result<(), String> {
+    let bench = Bench::new("btw-nowhere");
+    let _host = bench.host_with_agent();
+    let mut app = bench.app(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.type_text(LINE, "/btw why?")?;
+    app.press("label:Send")?;
+    app.wait_for("Open a session to ask something on the side.")?;
+    app.wait_for("text:/^\\/btw why\\?$/")?;
+    app.wait_for("Nothing here yet")?;
     Ok(())
 }
 

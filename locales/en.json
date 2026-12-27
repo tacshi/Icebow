@@ -70,14 +70,19 @@
       "that_sign_in_link_is_no_longer_waited_fo": "That sign-in link is no longer waited for. Start again from Settings → Connectors."
     },
     "desk_composer": {
+      "ask_on_the_side": "Ask something on the side while it works",
       "attach": "Attach",
       "attach_photos_and_videos": "Attach photos and videos",
+      "its_agent_cannot_be_asked_now": "This session’s agent cannot be asked right now.",
       "name_could_not_be_kept_to_attach_it_why": "%{name} could not be kept to attach it: %{why}",
       "name_is_too_large_to_paste_attach_it_as": "%{name} is too large to paste. Attach it as a file from +.",
+      "open_a_session_to_ask_on_the_side": "Open a session to ask something on the side.",
       "open_a_session_to_view_its_artifacts": "Open a session to view its artifacts.",
       "photos_and_videos": "Photos and videos",
+      "say_what_to_ask_on_the_side": "Say what you want to ask after /btw.",
       "the_file_chooser_could_not_open_why": "The file chooser could not open: %{why}",
       "the_photo_library_could_not_open_why": "The photo library could not open: %{why}",
+      "this_is_on_the_side_already": "This is already on the side. Ask it here, without /btw.",
       "what_was_added_could_not_be_kept_to_atta": "What was added could not be kept to attach it."
     },
     "desk_hosts": {

@@ -70,14 +70,19 @@
       "that_sign_in_link_is_no_longer_waited_fo": "已不再等待该登录链接。请从“设置 → 连接器”重新开始。"
     },
     "desk_composer": {
+      "ask_on_the_side": "在它工作时顺便问个问题",
       "attach": "添加",
       "attach_photos_and_videos": "添加照片和视频",
+      "its_agent_cannot_be_asked_now": "目前无法向此会话的智能体提问。",
       "name_could_not_be_kept_to_attach_it_why": "无法保留 %{name} 以添加附件：%{why}",
       "name_is_too_large_to_paste_attach_it_as": "%{name} 过大，无法粘贴。请通过 + 作为文件添加。",
+      "open_a_session_to_ask_on_the_side": "打开会话以顺便提问。",
       "open_a_session_to_view_its_artifacts": "打开会话以查看其产物。",
       "photos_and_videos": "照片和视频",
+      "say_what_to_ask_on_the_side": "请在 /btw 后写下你想问的内容。",
       "the_file_chooser_could_not_open_why": "无法打开文件选择器：%{why}",
       "the_photo_library_could_not_open_why": "无法打开照片图库：%{why}",
+      "this_is_on_the_side_already": "这里已经是顺便提问的会话。直接在此提问即可，无需 /btw。",
       "what_was_added_could_not_be_kept_to_atta": "无法保留添加的内容以作附件。"
     },
     "desk_hosts": {
