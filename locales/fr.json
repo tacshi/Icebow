@@ -600,9 +600,12 @@
       "on_this_iphone": "Sur cet iPhone",
       "on_this_mac": "Sur ce Mac",
       "photos_and_videos": "Photos et vidéos",
+      "pin_limit_reached": "Jusqu’à 3 commandes épinglées",
+      "pin_title": "Épingler %{title} au-dessus de la Ligne",
       "pointed_at_name": "Désigné : %{name}",
       "sent_name": "Envoyé : %{name}",
       "take_off_name": "Retirer %{name}",
+      "unpin_title": "Désépingler %{title}",
       "uploading": "Envoi…",
       "uploading_name": "Envoi : %{name}"
     },
@@ -1375,6 +1378,20 @@
       "mac_mic": "Micro du Mac",
       "main": "Principale",
       "point_at": "Désigner",
+      "quick_branch_and_pr": "Branche et PR",
+      "quick_branch_and_pr_spoken": "Créer une branche et ouvrir une pull request",
+      "quick_commit": "Valider",
+      "quick_commit_and_open_pr": "Valider et ouvrir une PR",
+      "quick_commit_and_open_pr_spoken": "Valider les modifications et ouvrir une pull request",
+      "quick_commit_and_push": "Valider et pousser",
+      "quick_commit_and_push_spoken": "Valider les modifications et pousser",
+      "quick_commit_spoken": "Valider les modifications",
+      "quick_insert_spell_spoken": "Insérer /%{name}",
+      "quick_push": "Pousser",
+      "quick_push_and_open_pr": "Pousser et ouvrir une PR",
+      "quick_push_and_open_pr_spoken": "Pousser cette branche et ouvrir une pull request",
+      "quick_push_spoken": "Pousser cette branche",
+      "quick_run_spell_spoken": "Exécuter /%{name}",
       "suggested_tap_ok_to_send": "Suggestion · Touchez OK pour envoyer",
       "use": "Utiliser"
     },
@@ -3457,6 +3474,13 @@
         "about": "Lorsqu’une session se termine ou a besoin de vous pendant qu’Icebow est en arrière-plan.",
         "title": "Afficher les notifications"
       },
+      "pinned_spells": {
+        "available": "Disponible",
+        "other_agent": "Disponible sur un autre agent",
+        "title": "Actions rapides épinglées",
+        "unavailable": "Indisponible actuellement",
+        "unpin": "Désépingler"
+      },
       "spelling": {
         "about": "Pendant que vous rédigez un message.",
         "title": "Vérifier l’orthographe et la grammaire"
@@ -3928,6 +3952,10 @@
         "mcp": "Serveur MCP · Synchronisé entre ordinateurs",
         "remote_url": "URL distante · Synchronisée entre ordinateurs",
         "url_path": "URL · %{path} · Synchronisée entre ordinateurs"
+      },
+      "spells": {
+        "pin": "Épingler l’action rapide : /%{name}",
+        "pinned": "Action rapide épinglée : /%{name}"
       },
       "starter": {
         "deploy": "Canevas Scène de déploiement",

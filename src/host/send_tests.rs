@@ -47,6 +47,7 @@ fn done_session(next: Option<&str>, offer: Option<PrOffer>) -> SessionSummary {
         recovery: None,
         stall_warning: None,
         prepare_failure: None,
+        git_work: None,
         project_paths: Vec::new(),
     }
 }

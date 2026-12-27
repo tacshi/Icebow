@@ -450,3 +450,61 @@ fn a_profile_with_its_own_environment_or_command_has_no_part_in_its_agents_quota
     drop(setup);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn pinned_spells_sync_normalizes_persists_and_clears() {
+    let home = std::env::temp_dir().join(format!("icebow-setup-pinned-spells-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let open_setup = || {
+        let shared = Shared::open(&home).unwrap();
+        Setup::new(
+            shared.clone(),
+            ForgeConnectors::open(&home).unwrap(),
+            HostConnectors::open(&home).unwrap(),
+            Pairing::new(shared),
+            None,
+            Agents::open(&home, Vec::new()),
+            Arc::new(Terminals::default()),
+        )
+    };
+
+    let setup = open_setup();
+    assert!(setup.shared_config().pinned_spells.items.is_empty());
+
+    let incoming = SharedConfig {
+        pinned_spells: SyncedStringList {
+            updated_ms: 5_000,
+            items: vec![
+                "/review".into(),
+                "REVIEW".into(),
+                "artifact".into(),
+                "linear-triage".into(),
+                "test".into(),
+                "fourth-dropped".into(),
+            ],
+        },
+        ..SharedConfig::default()
+    };
+    setup.sync_config(&incoming).unwrap();
+    let saved = setup.shared_config().pinned_spells;
+    assert_eq!(saved.updated_ms, 5_000);
+    assert_eq!(saved.items, vec!["review", "linear-triage", "test"]);
+
+    // Survives reopen from SQLite settings.
+    drop(setup);
+    let reopened = open_setup();
+    assert_eq!(reopened.shared_config().pinned_spells, saved);
+
+    // Clearing with a newer timestamp removes all stored pins.
+    let cleared = SharedConfig {
+        pinned_spells: SyncedStringList { updated_ms: 6_000, items: Vec::new() },
+        ..SharedConfig::default()
+    };
+    reopened.sync_config(&cleared).unwrap();
+    assert!(reopened.shared_config().pinned_spells.items.is_empty());
+    assert_eq!(reopened.shared_config().pinned_spells.updated_ms, 6_000);
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&home);
+}

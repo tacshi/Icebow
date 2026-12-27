@@ -13,11 +13,12 @@ mod sidecar;
 mod spell;
 
 pub use agent::{AgentMenu, Choosable, Taker, agent_tag};
-pub use along::{
-    Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, this_device_label, went_along,
-};
+pub use along::{Adding, Along, Shown, add_menu, along_row, file_size, this_device_label, went_along};
 pub use branch::{BranchChoice, BranchMenu};
-pub use composer::{Asked, LineField};
+pub use composer::{
+    Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, offer_list,
+    offer_list_pinnable,
+};
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
 pub(crate) use mention::ChipSurface;

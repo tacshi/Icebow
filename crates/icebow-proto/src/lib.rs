@@ -85,10 +85,10 @@ pub use session::team::{
 };
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
-    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, MAX_DRAFT_BYTES, ManagedProjectStatus,
-    Numeric, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, PrepareFailure, PrepareFailureKind,
-    Project, PullRequest, Question, QuestionAnswer, Recovery, Request, RequestDetail, SessionDraft, SessionSidecar,
-    SessionState, SessionSummary, StallWarning, Task, TaskState,
+    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, GitWork, Handed, Held, MAX_DRAFT_BYTES,
+    ManagedProjectStatus, Numeric, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, PrepareFailure,
+    PrepareFailureKind, Project, PullRequest, Question, QuestionAnswer, Recovery, Request, RequestDetail, SessionDraft,
+    SessionSidecar, SessionState, SessionSummary, StallWarning, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
@@ -113,9 +113,10 @@ pub use stage::{
     },
 };
 pub use sync::{
-    MAX_INSTRUCTION_CHARS, MAX_TEMPLATE_CHARS, ProviderInstructions, SharedConfig, SyncedAgentPrefs, SyncedBool,
-    SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp, SyncedPiece, SyncedPlugin, SyncedPluginSource,
-    SyncedRexHost, SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
+    MAX_INSTRUCTION_CHARS, MAX_PINNED_SPELLS, MAX_TEMPLATE_CHARS, ProviderInstructions, SharedConfig, SyncedAgentPrefs,
+    SyncedBool, SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp, SyncedPiece, SyncedPlugin,
+    SyncedPluginSource, SyncedRexHost, SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
+    normalize_pinned_spells, valid_pinned_spell,
 };
 pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};
 pub use wire::{
