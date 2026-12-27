@@ -3,6 +3,7 @@
 //! branch deletion, and action-intent sessions).
 
 mod auto_merge;
+mod carry_on;
 mod pull_actions;
 
 use crate::i18n::tr;
