@@ -131,6 +131,35 @@ pub struct RexHostStatus {
     pub is_local: bool,
 }
 
+/// Minimum normalized width/height of a Rex floating layer (`[x, y, w, h]`).
+pub const REX_FLOAT_MIN_SIZE: f32 = 0.18;
+/// Minimum normalized split ratio for a Rex tiled pane divider.
+pub const REX_SPLIT_MIN_RATIO: f32 = 0.10;
+/// Maximum normalized split ratio for a Rex tiled pane divider.
+pub const REX_SPLIT_MAX_RATIO: f32 = 0.90;
+
+/// Clamps a Rex split divider ratio to the canonical `[0.10, 0.90]` range (defaulting non-finite
+/// values to `0.5`).
+pub fn clamp_rex_split_ratio(ratio: f32) -> f32 {
+    if ratio.is_finite() { ratio.clamp(REX_SPLIT_MIN_RATIO, REX_SPLIT_MAX_RATIO) } else { 0.5 }
+}
+
+/// Clamps normalized floating-layer bounds `[x, y, w, h]` into `[0.0, 1.0]` using the canonical
+/// minimum pane size (`0.18`).
+pub fn clamp_rex_floating_bounds([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let w = if w.is_finite() { w.clamp(REX_FLOAT_MIN_SIZE, 1.0) } else { 0.70 };
+    let h = if h.is_finite() { h.clamp(REX_FLOAT_MIN_SIZE, 1.0) } else { 0.72 };
+    let x = if x.is_finite() { x.clamp(0.0, (1.0 - w).max(0.0)) } else { 0.15 };
+    let y = if y.is_finite() { y.clamp(0.0, (1.0 - h).max(0.0)) } else { 0.12 };
+    [x, y, w, h]
+}
+
+/// True when `host` is a loopback or unspecified local address (`localhost`, `*.localhost`,
+/// `127.0.0.0/8`, `::1`, `0.0.0.0`, `::`).
+pub fn is_rex_loopback_host(host: &str) -> bool {
+    is_loopback_host_name(host)
+}
+
 /// True when `raw_host` points to a machine-local Rex transport (`unix://` socket or loopback TCP).
 pub fn rex_endpoint_is_local(raw_host: &str) -> bool {
     let s = raw_host.trim();

@@ -906,7 +906,7 @@ impl Surface for CanvasSurface {
         });
         let on_published: Rc<dyn Fn(&CanvasShareResult)> = Rc::new(move |shared| {
             drop(set_clipboard_text(shared.url.clone()));
-            host.say(tr("app.screens_canvas.published_temporary_link_copied_to_clipb"));
+            host.say(tr("i18n_fixes.published_snapshot_copied"));
         });
 
         let export_scope = scope.clone();

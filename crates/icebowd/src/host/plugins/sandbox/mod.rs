@@ -63,6 +63,8 @@ const SENSITIVE_HOME_DIRS: &[&str] = &[
     ".docker",
     ".config/gh",
     ".config/gcloud",
+    ".config/systemd",
+    ".config/autostart",
     ".azure",
     ".claude",
     ".codex",
@@ -76,6 +78,7 @@ const SENSITIVE_HOME_DIRS: &[&str] = &[
     ".config/google-chrome",
     ".mozilla",
     "Library/Keychains",
+    "Library/LaunchAgents",
     "Library/Cookies",
     "Library/Application Support/Google/Chrome",
     "Library/Application Support/Firefox",
@@ -91,6 +94,12 @@ const SENSITIVE_HOME_FILES: &[&str] = &[
     ".cargo/credentials.toml",
     ".cargo/credentials",
     ".claude.json",
+    ".bashrc",
+    ".bash_profile",
+    ".profile",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
     ".zsh_history",
     ".bash_history",
     ".lesshst",
@@ -544,8 +553,16 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
 
     let mut rules = String::from("(version 1)\n(allow default)\n");
 
-    // 1. Always block Keychain CLI and SecurityServer / LocalAuthentication Mach services.
-    rules.push_str("(deny process-exec (literal \"/usr/bin/security\"))\n");
+    // 1. Always block Keychain CLI, LaunchServices / AppleEvents / launchctl sandbox escapes,
+    //    and SecurityServer / secd / LocalAuthentication / pasteboard Mach services.
+    rules.push_str("(deny appleevent-send)\n");
+    rules.push_str(
+        "(deny process-exec\n  \
+           (literal \"/usr/bin/security\")\n  \
+           (literal \"/usr/bin/open\")\n  \
+           (literal \"/usr/bin/osascript\")\n  \
+           (literal \"/bin/launchctl\"))\n",
+    );
     rules.push_str(
         "(deny mach-lookup\n  \
            (global-name \"com.apple.SecurityServer\")\n  \
@@ -553,7 +570,15 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
            (global-name \"com.apple.securityd.xpc\")\n  \
            (global-name \"com.apple.securityd.general\")\n  \
            (global-name \"com.apple.securityd.ckks\")\n  \
-           (global-name \"com.apple.CoreAuthentication.agent\"))\n",
+           (global-name \"com.apple.secd\")\n  \
+           (global-name \"com.apple.CoreAuthentication.agent\")\n  \
+           (global-name \"com.apple.coreservices.launchservicesd\")\n  \
+           (global-name \"com.apple.coreservices.appleevents\")\n  \
+           (global-name \"com.apple.lsd.open\")\n  \
+           (global-name \"com.apple.lsd.openurl\")\n  \
+           (global-name \"com.apple.lsd.modifydb\")\n  \
+           (global-name \"com.apple.dock.server\")\n  \
+           (global-name \"com.apple.pasteboard.1\"))\n",
     );
 
     // 2. Network isolation when `permissions.network` is blocked, and unconditional local AF_UNIX socket block
@@ -941,11 +966,19 @@ mod tests {
         let profile = build_macos_sbpl(&perms, &paths, Some(&fake_home));
 
         assert!(profile.contains("(deny network*)"));
+        assert!(profile.contains("(deny appleevent-send)"));
         assert!(profile.contains("icebowd.sock"));
         assert!(profile.contains("/usr/bin/security"));
+        assert!(profile.contains("/usr/bin/open"));
+        assert!(profile.contains("/usr/bin/osascript"));
+        assert!(profile.contains("/bin/launchctl"));
         assert!(profile.contains("com.apple.SecurityServer"));
+        assert!(profile.contains("com.apple.secd"));
+        assert!(profile.contains("com.apple.coreservices.launchservicesd"));
         assert!(profile.contains(".ssh"));
         assert!(profile.contains(".netrc"));
+        assert!(profile.contains(".bashrc"));
+        assert!(profile.contains("Library/LaunchAgents"));
 
         let host_fs_perms = PermissionsSpec {
             network: NetworkPermission::Blocked,

@@ -56,6 +56,9 @@ pub(crate) struct Said {
     pub mentions: Vec<Mention>,
     pub at: u64,
     pub back: Option<Back>,
+    /// True while this user message is still optimistic (uploading attachments or awaiting host
+    /// confirmation), driving its entrance and sending animations.
+    pub sending: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,30 +283,34 @@ fn parse_first_attached_moment(steps: &[Step], expected: usize) -> Option<Vec<Sh
     (names.len() == expected).then_some(names)
 }
 
+pub(crate) fn local_attachment_slots(items: &[LocalAttachment], uploading: bool) -> (Vec<SentPicture>, Vec<SentFile>) {
+    let mut pictures = Vec::new();
+    let mut files = Vec::new();
+    for item in items {
+        if item.is_picture && !item.is_dir {
+            pictures.push(SentPicture {
+                name: item.name.clone(),
+                load: PictureLoad::Uploading { local: item.local_path.clone(), uploading },
+            });
+        } else {
+            files.push(SentFile::Uploading {
+                name: item.name.clone(),
+                bytes: item.bytes,
+                is_dir: item.is_dir,
+                uploading,
+            });
+        }
+    }
+    (pictures, files)
+}
+
 fn pending_first_slots(
     pending: Option<&PendingFirstAttachments>,
     attached_count: u32,
     steps: &[Step],
 ) -> (Vec<SentPicture>, Vec<SentFile>) {
     if let Some(pending) = pending {
-        let mut pictures = Vec::new();
-        let mut files = Vec::new();
-        for item in &pending.items {
-            if item.is_picture && !item.is_dir {
-                pictures.push(SentPicture {
-                    name: item.name.clone(),
-                    load: PictureLoad::Uploading { local: item.local_path.clone(), uploading: pending.uploading },
-                });
-            } else {
-                files.push(SentFile::Uploading {
-                    name: item.name.clone(),
-                    bytes: item.bytes,
-                    is_dir: item.is_dir,
-                    uploading: pending.uploading,
-                });
-            }
-        }
-        return (pictures, files);
+        return local_attachment_slots(&pending.items, pending.uploading);
     }
     let later_files: usize = steps.iter().filter(|step| step.by == By::Person).map(|step| step.files.len()).sum();
     let remaining = (attached_count as usize).saturating_sub(later_files);
@@ -1103,14 +1110,111 @@ fn answered(text: &str) -> Vec<Block> {
     blocks
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct CachedTurnPrefix {
+    first: Option<Said>,
+    begun_ms: u64,
+    idle: bool,
+    attached_count: u32,
+    attached_ptr: Option<usize>,
+    split_at: usize,
+    split_seq: u64,
+    points_hash: u64,
+    blocks: Vec<Block>,
+    from_ms: u64,
+    last_ms: u64,
+}
+
+fn hash_person_points(steps: &[Step]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for s in steps {
+        if s.by == By::Person {
+            s.seq.hash(&mut h);
+            s.point.as_ref().map(|p| (p.fork, p.rewind)).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+std::thread_local! {
+    static TURN_PREFIX_CACHE: std::cell::RefCell<std::collections::VecDeque<CachedTurnPrefix>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
 pub(crate) fn build(steps: &[Step], now: Now, first: Option<Said>) -> Vec<Block> {
     let attached = now.attached.as_ref();
     let first =
         first.map(|first| attach_first_said(first, attached, now.pending_first.as_ref(), now.attached_count, steps));
-    let mut built =
-        Building { blocks: first.map(Block::Said).into_iter().collect(), work: Vec::new(), from_ms: 0, last_ms: 0 };
-    built.mark(now.begun_ms);
-    for step in steps {
+    let split_at = steps.iter().rposition(|s| s.by == By::Person).unwrap_or(0);
+    let can_cache_prefix = split_at >= 8 && now.pending_first.is_none();
+    let attached_ptr = attached.map(|a| a as *const Attached as usize);
+
+    let mut built = if can_cache_prefix {
+        let split_seq = steps[split_at].seq;
+        let points_hash = hash_person_points(&steps[..split_at]);
+        let cached = TURN_PREFIX_CACHE.with(|cache| {
+            let cache = cache.borrow();
+            cache
+                .iter()
+                .find(|c| {
+                    c.split_at == split_at
+                        && c.split_seq == split_seq
+                        && c.points_hash == points_hash
+                        && c.begun_ms == now.begun_ms
+                        && c.idle == now.idle
+                        && c.attached_count == now.attached_count
+                        && c.attached_ptr == attached_ptr
+                        && c.first == first
+                })
+                .cloned()
+        });
+        if let Some(hit) = cached {
+            Building { blocks: hit.blocks, work: Vec::new(), from_ms: hit.from_ms, last_ms: hit.last_ms }
+        } else {
+            let mut prefix = Building {
+                blocks: first.clone().map(Block::Said).into_iter().collect(),
+                work: Vec::new(),
+                from_ms: 0,
+                last_ms: 0,
+            };
+            prefix.mark(now.begun_ms);
+            for step in &steps[..split_at] {
+                record_step(&mut prefix, step, attached, now.idle);
+            }
+            // Close any open work stretch right before `steps[split_at]` (`By::Person`), matching `record_step`.
+            prefix.close(steps[split_at].at, Stands::Done);
+            let entry = CachedTurnPrefix {
+                first,
+                begun_ms: now.begun_ms,
+                idle: now.idle,
+                attached_count: now.attached_count,
+                attached_ptr,
+                split_at,
+                split_seq,
+                points_hash,
+                blocks: prefix.blocks.clone(),
+                from_ms: prefix.from_ms,
+                last_ms: prefix.last_ms,
+            };
+            TURN_PREFIX_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= 16 {
+                    cache.pop_front();
+                }
+                cache.push_back(entry);
+            });
+            prefix
+        }
+    } else {
+        let mut fresh =
+            Building { blocks: first.map(Block::Said).into_iter().collect(), work: Vec::new(), from_ms: 0, last_ms: 0 };
+        fresh.mark(now.begun_ms);
+        fresh
+    };
+
+    let tail = if can_cache_prefix { &steps[split_at..] } else { steps };
+    for step in tail {
         record_step(&mut built, step, attached, now.idle);
     }
     finish_building(&mut built, now);
@@ -1138,7 +1242,7 @@ fn person_said_block(step: &Step, attached: Option<&Attached>, idle: bool) -> Bl
     let (pictures, files) = sent(attached, &step.files);
     let back = step.point.as_ref().map(|point| Back { said: step.seq, fork: point.fork, rewind: point.rewind && idle });
     let text = step.text.clone().into();
-    Block::Said(Said { text, about, from, pictures, files, mentions: Vec::new(), at: step.at, back })
+    Block::Said(Said { text, about, from, pictures, files, mentions: Vec::new(), at: step.at, back, sending: false })
 }
 
 fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, idle: bool) {

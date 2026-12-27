@@ -346,7 +346,7 @@ fn is_strictly_read_only_command(command: &[String], effective_cwd: Option<&Path
     }
     let prog = base_program(raw);
     let args = &command[1..];
-    match prog {
+    match prog.as_str() {
         "git" => is_read_only_git(command),
         "gh" => is_read_only_gh(command),
         "glab" => is_read_only_glab(command),
@@ -358,7 +358,7 @@ fn is_strictly_read_only_command(command: &[String], effective_cwd: Option<&Path
                 "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fprint0" | "-fls"
             )
         }),
-        _ => READ_ONLY_PROGRAMS.contains(&prog) && !writes_or_runs(prog, args),
+        _ => READ_ONLY_PROGRAMS.contains(&prog.as_str()) && !writes_or_runs(&prog, args),
     }
 }
 
@@ -700,11 +700,25 @@ pub(super) fn is_hard_gated_or_disallowed_for(params: &Value, allowed_roots: &[P
     line_escapes_or_hard_gates(&parsed, &roots)
 }
 
+fn has_windows_cmd_metachar_hazard(line: &str) -> bool {
+    // `cmd.exe /C` treats single quotes as literal characters (not quoting `&`, `|`, `>`), expands
+    // `%VAR%` and `!VAR!`, and treats `^` as an escape character.
+    line.chars().any(|c| matches!(c, '\'' | '%' | '^' | '!'))
+}
+
 /// Checks whether a `start_dev_server` command string is a deterministic safe workspace dev-server
 /// invocation when Guardian is enabled (no subshells, redirections, `UNTOLD` wrappers, hard-gated
 /// commands, or out-of-workspace paths).
 pub(crate) fn is_safe_dev_server_command(line: &str, allowed_roots: &[PathBuf]) -> bool {
-    let Some(parsed) = always::parse_line(line) else { return false };
+    is_safe_dev_server_command_for(line, allowed_roots, cfg!(windows))
+}
+
+pub(super) fn is_safe_dev_server_command_for(line: &str, allowed_roots: &[PathBuf], windows_cmd: bool) -> bool {
+    if windows_cmd && has_windows_cmd_metachar_hazard(line) {
+        return false;
+    }
+    let shell = if windows_cmd { always::Shell::PowerShell } else { always::Shell::Posix };
+    let Some(parsed) = always::parse_line_for(line, shell) else { return false };
     if parsed.is_empty() {
         return false;
     }
@@ -735,8 +749,16 @@ pub(crate) fn is_safe_dev_server_command(line: &str, allowed_roots: &[PathBuf]) 
 /// Checks whether a background watch command string is deterministically safe within `allowed_roots`
 /// when Guardian is enabled (no hard-gated programs, subshells, redirections, or out-of-workspace paths).
 pub(crate) fn is_safe_watch_command(line: &str, allowed_roots: &[PathBuf]) -> bool {
+    is_safe_watch_command_for(line, allowed_roots, cfg!(windows))
+}
+
+pub(super) fn is_safe_watch_command_for(line: &str, allowed_roots: &[PathBuf], windows_cmd: bool) -> bool {
+    if windows_cmd && has_windows_cmd_metachar_hazard(line) {
+        return false;
+    }
+    let shell = if windows_cmd { always::Shell::PowerShell } else { always::Shell::Posix };
     let params = json!({ "toolCall": { "kind": "execute", "rawInput": { "command": line } } });
-    matches!(classify_for(&params, allowed_roots, always::Shell::Posix), Classification::Safe(_))
+    matches!(classify_for(&params, allowed_roots, shell), Classification::Safe(_))
 }
 
 fn is_safe_dev_server_entry(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
@@ -745,8 +767,12 @@ fn is_safe_dev_server_entry(command: &[String], effective_cwd: Option<&Path>, ro
         return false;
     }
     let prog = base_program(raw_prog);
+    let args = if command.len() > 1 { &command[1..] } else { &[] };
+    if !safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots) {
+        return false;
+    }
     let sub = command.get(1).map(String::as_str);
-    match prog {
+    match prog.as_str() {
         "npm" | "pnpm" | "yarn" | "bun" => match sub {
             Some("dev" | "start" | "serve" | "preview") => true,
             Some("run") => command.get(2).is_some_and(|script| is_safe_package_script_name(script)),
@@ -770,7 +796,7 @@ fn line_escapes_or_hard_gates(parsed: &[always::ParsedCommand], roots: &[PathBuf
                 return true;
             }
         }
-        if cmd.first().map(String::as_str) == Some("cd") {
+        if always::base_program_lower(cmd.first().map_or("", String::as_str)) == "cd" {
             if !always::is_cd(cmd) {
                 return true;
             }
@@ -834,12 +860,29 @@ fn touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, 
     if prog == "git" {
         return git_touches_disallowed_path_at(command, effective_cwd, roots);
     }
-    if matches!(prog, "gh" | "glab" | "tea" | "az") {
+    if matches!(prog.as_str(), "gh" | "glab" | "tea" | "az") {
         return forge_cli_touches_disallowed_path_at(command, effective_cwd, roots);
     }
+    if prog == "cargo" {
+        return flag_paths_escape_workspace(
+            &command[1..],
+            &["--manifest-path", "--target-dir", "--out-dir", "-C"],
+            effective_cwd,
+            roots,
+        );
+    }
+    if prog == "go" {
+        return flag_paths_escape_workspace(&command[1..], &["-C", "-o", "-modfile"], effective_cwd, roots);
+    }
     let inspects_paths = matches!(
-        prog,
+        prog.as_str(),
         "cat"
+            | "type"
+            | "more"
+            | "get-content"
+            | "gc"
+            | "select-string"
+            | "sls"
             | "head"
             | "tail"
             | "wc"
@@ -1169,16 +1212,46 @@ fn extract_paths(call: &Value) -> Vec<String> {
     found
 }
 
+fn flag_paths_escape_workspace(
+    args: &[String],
+    path_flags: &[&str],
+    effective_cwd: Option<&Path>,
+    roots: &[PathBuf],
+) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if path_flags.contains(&arg) {
+            let Some(val) = args.get(i + 1).map(String::as_str) else { return true };
+            if is_disallowed_candidate_at(val, effective_cwd, roots, true) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        for flag in path_flags {
+            if let Some(val) = arg.strip_prefix(flag).and_then(|rest| {
+                rest.strip_prefix('=').or_else(|| (!flag.starts_with("--") && !rest.is_empty()).then_some(rest))
+            }) && (val.is_empty() || is_disallowed_candidate_at(val, effective_cwd, roots, true))
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn is_hard_gated_command(command: &[String]) -> bool {
     let Some(raw_prog) = command.first() else { return true };
     let prog = base_program(raw_prog);
-    if HARD_GATED_PROGRAMS.contains(&prog) {
+    if HARD_GATED_PROGRAMS.contains(&prog.as_str()) {
         return true;
     }
     let sub = command.get(1).map(String::as_str);
     let action = command.get(2).map(String::as_str);
     let args = if command.len() > 2 { &command[2..] } else { &[] };
-    match prog {
+    match prog.as_str() {
         "git" => is_hard_gated_git(command),
         "gh" => {
             let (sub, action, rest) = forge_cli_subcommand(command, &["-R", "--repo", "--hostname"]);
@@ -1234,8 +1307,26 @@ fn is_hard_gated_command(command: &[String]) -> bool {
                 || command.iter().skip(1).any(|a| a == "--config" || a.starts_with("--config="))
         }
         "flutter" | "dart" => sub == Some("pub") && action == Some("publish"),
-        // `go env -w`/`-u` rewrite the person's Go settings for every project on the machine.
-        "go" => sub == Some("env") && args.iter().any(|a| matches!(a.as_str(), "-w" | "-u")),
+        // `go env -w`/`-u` rewrite the person's Go settings for every project on the machine;
+        // `-exec`/`-toolexec` invoke arbitrary external binaries.
+        "go" => {
+            (sub == Some("env") && args.iter().any(|a| matches!(a.as_str(), "-w" | "-u")))
+                || command.iter().skip(1).any(|a| {
+                    matches!(a.as_str(), "-exec" | "--exec" | "-toolexec" | "--toolexec")
+                        || a.starts_with("-exec=")
+                        || a.starts_with("--exec=")
+                        || a.starts_with("-toolexec=")
+                        || a.starts_with("--toolexec=")
+                })
+        }
+        "cmake" => {
+            (sub == Some("-E")
+                && matches!(
+                    action,
+                    Some("rm" | "remove" | "remove_directory" | "env" | "chdir" | "chroot" | "capabilities")
+                ))
+                || command.iter().skip(1).any(|a| a == "-P" || (a.starts_with("-P") && !a.starts_with("--")))
+        }
         "npm" | "pnpm" | "yarn" | "bun" => {
             matches!(sub, Some("publish" | "unpublish" | "login" | "adduser" | "token" | "deprecate"))
                 || (matches!(sub, Some("install" | "i" | "add"))
@@ -1454,6 +1545,91 @@ fn installs_only_the_lockfile(args: &[String]) -> bool {
     })
 }
 
+/// Verifies that build/test/lint tool arguments contain no inline eval/preload execution flags and
+/// no config/manifest/positional paths escaping `roots`.
+fn safe_runner_args_stay_in_workspace(
+    prog: &str,
+    args: &[String],
+    effective_cwd: Option<&Path>,
+    roots: &[PathBuf],
+) -> bool {
+    const EXEC_FLAGS: &[&str] = &[
+        "-e",
+        "--eval",
+        "-exec",
+        "--exec",
+        "-toolexec",
+        "--toolexec",
+        "-r",
+        "--require",
+        "--import",
+        "--loader",
+        "--experimental-loader",
+        "--rulesdir",
+        "--init-script",
+        "--conftest",
+    ];
+    const STRICT_PATH_FLAGS: &[&str] = &[
+        "-c",
+        "--config",
+        "--manifest-path",
+        "--target-dir",
+        "--out-dir",
+        "--rootdir",
+        "--justfile",
+        "--working-directory",
+        "--package-path",
+        "--project-dir",
+        "--build-file",
+        "--settings-file",
+        "-C",
+        "--prefix",
+    ];
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if EXEC_FLAGS.contains(&arg)
+            || EXEC_FLAGS.iter().any(|f| arg.starts_with(&format!("{f}=")))
+            || (matches!(prog, "gradle" | "gradlew") && (arg == "-I" || arg.starts_with("-I")))
+            || (prog == "pytest" && (arg == "-o" || arg == "--override-ini" || arg.starts_with("--override-ini=")))
+        {
+            return false;
+        }
+        if STRICT_PATH_FLAGS.contains(&arg) {
+            let Some(val) = args.get(i + 1).map(String::as_str) else { return false };
+            if roots.is_empty() || is_disallowed_candidate_at(val, effective_cwd, roots, true) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        let mut matched_strict_eq = false;
+        for flag in STRICT_PATH_FLAGS {
+            if let Some(val) = arg.strip_prefix(&format!("{flag}=")) {
+                if val.is_empty() || roots.is_empty() || is_disallowed_candidate_at(val, effective_cwd, roots, true) {
+                    return false;
+                }
+                matched_strict_eq = true;
+                break;
+            }
+        }
+        if matched_strict_eq {
+            i += 1;
+            continue;
+        }
+        if let Some((_, rhs)) = arg.split_once('=') {
+            if arg.starts_with('-') && is_disallowed_candidate_at(rhs, effective_cwd, roots, false) {
+                return false;
+            }
+        } else if !arg.starts_with('-') && is_disallowed_candidate_at(arg, effective_cwd, roots, false) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
     let Some(raw_prog) = command.first() else { return false };
     if !is_trusted_program_token(raw_prog, effective_cwd, roots, true) {
@@ -1466,70 +1642,97 @@ fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[Pa
     let sub = command.get(1).map(String::as_str);
     let args = if command.len() > 1 { &command[1..] } else { &[] };
 
-    if READ_ONLY_PROGRAMS.contains(&prog) && !writes_or_runs(prog, args) {
+    if READ_ONLY_PROGRAMS.contains(&prog.as_str()) && !writes_or_runs(&prog, args) {
         return true;
     }
-    match prog {
+    match prog.as_str() {
         "find" => !args.iter().any(|a| {
             matches!(
                 a.as_str(),
                 "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fprint0" | "-fls"
             )
         }),
-        "cargo" => matches!(
-            sub,
-            Some(
-                "check"
-                    | "test"
-                    | "build"
-                    | "clippy"
-                    | "fmt"
-                    | "doc"
-                    | "metadata"
-                    | "tree"
-                    | "nextest"
-                    | "bench"
-                    | "verify-project"
-                    | "pkgid"
-                    | "--version"
-                    | "-V"
-            )
-        ),
-        "rustfmt" | "gofmt" | "golangci-lint" | "pytest" | "ruff" | "mypy" | "pyright" | "black" | "flake8"
-        | "cmake" | "ninja" => true,
-        "rustc" => matches!(sub, Some("--version" | "-V" | "--print")),
-        "npm" | "pnpm" | "yarn" | "bun" => match sub {
-            Some("run") => command.get(2).is_some_and(|script| is_safe_package_script_name(script)),
-            Some("install" | "i") => installs_only_the_lockfile(&command[2..]),
-            Some(
-                "test" | "lint" | "fmt" | "format" | "check" | "typecheck" | "build" | "ci" | "ls" | "list"
-                | "--version" | "-v",
-            ) => true,
+        "cargo" => {
+            matches!(
+                sub,
+                Some(
+                    "check"
+                        | "test"
+                        | "build"
+                        | "clippy"
+                        | "fmt"
+                        | "doc"
+                        | "metadata"
+                        | "tree"
+                        | "nextest"
+                        | "bench"
+                        | "verify-project"
+                        | "pkgid"
+                        | "--version"
+                        | "-V"
+                )
+            ) && safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+        }
+        "rustfmt" | "gofmt" | "golangci-lint" | "pytest" | "ruff" | "mypy" | "pyright" | "black" | "flake8" => {
+            safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+        }
+        "cmake" | "ninja" => args.len() == 1 && sub == Some("--version"),
+        "rustc" => matches!(sub, Some("--version" | "-V" | "--print")) && args.len() <= 2,
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+                && match sub {
+                    Some("run") => command.get(2).is_some_and(|script| is_safe_package_script_name(script)),
+                    Some("install" | "i") => installs_only_the_lockfile(&command[2..]),
+                    Some(
+                        "test" | "lint" | "fmt" | "format" | "check" | "typecheck" | "build" | "ci" | "ls" | "list"
+                        | "--version" | "-v",
+                    ) => true,
+                    _ => false,
+                }
+        }
+        "npx" => {
+            sub.is_some_and(|tool| SAFE_JS_BINARIES.contains(&tool))
+                && safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+        }
+        p if SAFE_JS_BINARIES.contains(&p) => safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots),
+        "node" => match args {
+            [flag] => matches!(flag.as_str(), "--version" | "-v"),
+            [flag, target] if matches!(flag.as_str(), "--check" | "-c") => {
+                !target.starts_with('-')
+                    && !roots.is_empty()
+                    && !is_disallowed_candidate_at(target, effective_cwd, roots, true)
+            }
             _ => false,
         },
-        "npx" => sub.is_some_and(|tool| SAFE_JS_BINARIES.contains(&tool)),
-        p if SAFE_JS_BINARIES.contains(&p) => true,
-        "node" => matches!(sub, Some("--test" | "--version" | "-v" | "--check")),
-        "python" | "python3" => match sub {
-            Some("--version" | "-V") => true,
-            Some("-m") => matches!(
-                command.get(2).map(String::as_str),
-                Some("pytest" | "unittest" | "mypy" | "ruff" | "black" | "flake8" | "compileall" | "py_compile")
-            ),
-            _ => false,
-        },
-        "uv" => match sub {
-            Some("sync" | "test" | "--version") => true,
-            Some("run") => matches!(
-                command.get(2).map(String::as_str),
-                Some("pytest" | "ruff" | "mypy" | "pyright" | "black" | "flake8")
-            ),
-            _ => false,
-        },
+        "python" | "python3" => {
+            safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+                && match sub {
+                    Some("--version" | "-V") => args.len() == 1,
+                    Some("-m") => matches!(
+                        command.get(2).map(String::as_str),
+                        Some(
+                            "pytest" | "unittest" | "mypy" | "ruff" | "black" | "flake8" | "compileall" | "py_compile"
+                        )
+                    ),
+                    _ => false,
+                }
+        }
+        "uv" => {
+            safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+                && match sub {
+                    Some("sync" | "test" | "--version") => true,
+                    Some("run") => matches!(
+                        command.get(2).map(String::as_str),
+                        Some("pytest" | "ruff" | "mypy" | "pyright" | "black" | "flake8")
+                    ),
+                    _ => false,
+                }
+        }
         "go" => {
-            matches!(sub, Some("test" | "vet" | "build" | "fmt" | "list" | "version" | "env"))
-                || (sub == Some("mod")
-                    && matches!(command.get(2).map(String::as_str), Some("tidy" | "verify" | "graph")))
+            safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+                && (matches!(sub, Some("test" | "vet" | "build" | "fmt" | "list" | "version" | "env"))
+                    || (sub == Some("mod")
+                        && matches!(command.get(2).map(String::as_str), Some("tidy" | "verify" | "graph"))))
         }
         "make" => args.iter().all(|a| {
             matches!(
@@ -1552,21 +1755,33 @@ fn is_safe_command(command: &[String], effective_cwd: Option<&Path>, roots: &[Pa
                     | "pr"
             ) || a.strip_prefix("-j").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         }),
-        "just" => matches!(sub, Some("test" | "check" | "lint" | "fmt" | "format" | "build" | "--list")),
-        "swift" => matches!(sub, Some("test" | "build" | "--version")),
-        "xcodebuild" => args.iter().any(|a| matches!(a.as_str(), "test" | "build" | "-version" | "-list")),
-        "flutter" => {
-            matches!(sub, Some("test" | "analyze" | "--version"))
-                || (sub == Some("pub") && command.get(2).map(String::as_str) == Some("get"))
+        "just" => {
+            matches!(sub, Some("test" | "check" | "lint" | "fmt" | "format" | "build" | "--list"))
+                && safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
         }
-        "gradle" | "gradlew" => matches!(sub, Some("test" | "check" | "build" | "assembleDebug" | "tasks")),
+        "swift" => {
+            matches!(sub, Some("test" | "build" | "--version"))
+                && safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+        }
+        "xcodebuild" => {
+            args.iter().any(|a| matches!(a.as_str(), "test" | "build" | "-version" | "-list"))
+                && safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+        }
+        "flutter" => {
+            safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+                && (matches!(sub, Some("test" | "analyze" | "--version"))
+                    || (sub == Some("pub") && command.get(2).map(String::as_str) == Some("get")))
+        }
+        "gradle" | "gradlew" => {
+            matches!(sub, Some("test" | "check" | "build" | "assembleDebug" | "tasks"))
+                && safe_runner_args_stay_in_workspace(&prog, args, effective_cwd, roots)
+        }
         _ => false,
     }
 }
 
-fn base_program(raw: &str) -> &str {
-    let stripped = always::program_name(raw);
-    Path::new(stripped).file_name().and_then(|name| name.to_str()).unwrap_or(stripped)
+fn base_program(raw: &str) -> String {
+    always::base_program_lower(raw)
 }
 
 fn compact_summary(text: &str) -> String {

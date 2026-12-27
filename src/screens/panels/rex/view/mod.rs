@@ -4,7 +4,7 @@
 
 mod chrome;
 
-use crate::i18n::{Tr, tr};
+use crate::i18n::{Tr, tr, tr_string};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -595,11 +595,16 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 }
             }),
             on_send_reply: Rc::new(move |text: String| {
+                if !untracked(|| host.connected()) {
+                    host.say(tr_string("i18n_fixes.offline_keep_draft"));
+                    return false;
+                }
                 send_text(text);
                 dismissed_sig.set(Some(sig_reply.clone()));
                 if is_desktop() {
                     focus_active_terminal();
                 }
+                true
             }),
             on_select_choice: Rc::new(move |action: &PromptAction| {
                 let app_cursor = active_application_cursor();
@@ -1440,7 +1445,6 @@ fn mobile_single_pane_pager(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .overflow_hidden()
-        .selectable(true)
         .selection_menu(selection_menu)
         .bg(|| theme().muted.opacity(0.45))
         .test_id("rex-terminal-pager")
@@ -1474,16 +1478,6 @@ fn mobile_single_pane_pager(
             let panes = session_tabs_memo.get_untracked();
             let current = active_index.get_untracked();
             let reserve_leading_edge = current == 0;
-            // On phone, swiping right on the first pane returns cleanly to the sessions list.
-            if current == 0
-                && dx > 0.0
-                && swipe_committed(event.cancelled, dx, event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
-            {
-                drag_x.set(0.0);
-                end_map.set_dragging(false);
-                open.close();
-                return;
-            }
             let target_step = resolve_swipe_tab_step(
                 event.origin.x.0,
                 dx,

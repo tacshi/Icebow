@@ -44,16 +44,7 @@ pub(crate) enum ActionScope {
 impl ActionScope {
     /// Whether two scopes overlap enough to warn about a binding conflict.
     pub(crate) fn conflicts_with(self, other: Self) -> bool {
-        if self == other {
-            return true;
-        }
-        matches!(
-            (self, other),
-            (Self::Global, Self::Session)
-                | (Self::Session, Self::Global)
-                | (Self::Stage, Self::Terminal)
-                | (Self::Terminal, Self::Stage)
-        )
+        self == other || (!matches!(self, Self::Card) && !matches!(other, Self::Card))
     }
 }
 
@@ -609,6 +600,14 @@ impl ActionId {
             Self::SessionNew
                 | Self::SessionSearch
                 | Self::SessionNextWaiting
+                | Self::SessionNext
+                | Self::SessionPrev
+                | Self::SessionSettle
+                | Self::SessionPin
+                | Self::SessionMute
+                | Self::SessionChanges
+                | Self::SessionFiles
+                | Self::SessionPr
                 | Self::NavGlance
                 | Self::NavSidebar
                 | Self::NavBack
@@ -616,22 +615,32 @@ impl ActionId {
                 | Self::NavPaletteCommands
                 | Self::NavPaletteSessions
                 | Self::NavSettings
+                | Self::NavGitHub
+                | Self::NavRex
                 | Self::StageToggleTerminal
                 | Self::StageToggleFiles
                 | Self::StageSplitTerminal
                 | Self::StageSplitTerminalDown
                 | Self::StageZoomTerminal
+                | Self::StageToggleFull
                 | Self::StageNextSurface
                 | Self::StagePrevSurface
                 | Self::StageToggleSplit
+                | Self::StageClose
                 | Self::CloseFocused
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab
+                | Self::ComposerAcceptPrediction
+                | Self::ComposerSendPrediction
+                | Self::ComposerSend
                 | Self::ComposerStop
+                | Self::ComposerTalk
                 | Self::CardPrimary
                 | Self::CardSecondary
                 | Self::CardReject
+                | Self::CardPrevCard
+                | Self::CardNextCard
         )
     }
 

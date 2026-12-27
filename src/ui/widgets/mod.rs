@@ -38,7 +38,13 @@ impl SwipeTone {
             Self::Neutral => theme().secondary,
             Self::Success => tokens::ink(Ink::Success),
             Self::Attention => tokens::ink(Ink::Attention),
-            Self::Danger => theme().destructive,
+            Self::Danger => {
+                if os() == nsh_core::platform::Os::Ios {
+                    AdaptiveColor::new(theme().destructive.light, nsh_core::color::rgb(0xD70015))
+                } else {
+                    theme().destructive
+                }
+            }
         }
     }
 

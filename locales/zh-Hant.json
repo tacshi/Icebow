@@ -4115,5 +4115,40 @@
     "quota": {
       "title": "額度"
     }
+  },
+  "confirm": {
+    "remove_computer_title": "移除 %{name}？",
+    "remove_computer_about": "這將解除此裝置與 %{name} 的配對，重新連線需要新的配對碼。",
+    "remove_device_title": "移除 %{name}？",
+    "remove_device_about": "這將立即解除 %{name} 的配對，重新配對前該裝置無法遠端存取。",
+    "remove_plugin_title": "移除外掛「%{name}」？",
+    "remove_plugin_about": "此主機上的該外掛工具、畫布與排程都將被移除。",
+    "delete_rex_session_title": "刪除 Rex 工作階段「%{name}」？",
+    "delete_rex_session_about": "此 Rex 工作階段中的所有終端機分頁與執行中程序都將終止。",
+    "delete_branch_title": "刪除 Pull Request 分支？",
+    "delete_branch_about": "這將在遠端儲存庫中刪除 PR #%{number} 的來源分支。",
+    "revert_pr_title": "還原 PR #%{number}？",
+    "revert_pr_about": "這將建立還原 Pull Request 以撤銷 PR #%{number} 已合併的變更。",
+    "reset_shortcuts_title": "重設所有自訂快捷鍵？",
+    "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。"
+  },
+  "i18n_fixes": {
+    "on_host": "位於 %{host}",
+    "what_on_host": "%{what} · %{host}",
+    "index_of_total": "第 %{index} / %{total} 項",
+    "pct_left": "剩餘 %{pct}%",
+    "left": "剩餘",
+    "quota_unavailable": "%{name} 無法使用",
+    "quota_two_windows": "%{name} 5 小時剩餘 %{five}%，每週剩餘 %{week}%",
+    "quota_item_left": "%{name} 剩餘 %{value}",
+    "server_actions": "%{name} 動作",
+    "rex_session_spoken": "%{name}，%{count} 個分頁，%{state}",
+    "rex_session_spoken_one": "%{name}，1 個分頁，%{state}",
+    "expanded": "已展開",
+    "collapsed": "已收合",
+    "published_snapshot_copied": "已發佈快照，連結已複製到剪貼簿。",
+    "offline_keep_draft": "主機離線，訊息已保留，重新連線後即可傳送。",
+    "invalid_mcp_url": "請輸入有效的 http:// 或 https:// MCP 網址。",
+    "invalid_mcp_command": "請輸入引號成對的有效 MCP 指令。"
   }
 }

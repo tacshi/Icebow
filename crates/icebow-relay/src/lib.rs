@@ -70,7 +70,7 @@ impl Relay {
                 relay
             }
         };
-        relay.access = Arc::new(token::Asked::of(token.clone()));
+        relay.access = Arc::new(token::Asked::in_home(token.clone(), &self.home));
         config.relay = Some(relay);
         let server = Server::spawn(config).await.context("the relay could not start")?;
         let address = match &self.listens {
@@ -92,6 +92,11 @@ fn prepare_cert_cache_dir(home: &Path) -> Result<PathBuf> {
             .with_context(|| format!("could not secure {}", home.display()))?;
         std::fs::set_permissions(&certs_dir, std::fs::Permissions::from_mode(0o700))
             .with_context(|| format!("could not secure {}", certs_dir.display()))?;
+    }
+    #[cfg(windows)]
+    {
+        token::harden_windows_private(home);
+        token::harden_windows_private(&certs_dir);
     }
     Ok(certs_dir)
 }

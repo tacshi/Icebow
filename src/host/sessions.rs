@@ -109,7 +109,12 @@ impl Host {
 
     fn initial_said(session: &SessionSummary) -> timeline::Said {
         let asked = session.asked.as_ref().unwrap_or(&session.title);
-        timeline::Said { text: asked.clone().into(), at: session.created_ms, ..timeline::Said::default() }
+        timeline::Said {
+            text: asked.clone().into(),
+            at: session.created_ms,
+            sending: session.id.0 == STARTING_ID,
+            ..timeline::Said::default()
+        }
     }
 
     /// Whether `session`'s timeline steps are still on their way from the host, so the feed should
@@ -127,6 +132,33 @@ impl Host {
         let mut blocks = self
             .steps_signal(&session.id)
             .with(|steps| timeline::build(steps.as_deref().unwrap_or_default(), now, Some(first)));
+        self.pending_follow_up_messages.with(|pending| {
+            if let Some(entries) = pending.get(&session.id) {
+                for entry in entries {
+                    blocks.push(Block::Said(entry.to_said()));
+                }
+                if !live && let Some(last) = entries.last() {
+                    let busy = if last.uploading {
+                        if last.items.len() == 1 {
+                            tr("app.host_send.sending_the_file")
+                        } else {
+                            tr("app.host_send.sending_the_files")
+                        }
+                    } else {
+                        tr("app.host.sending")
+                    };
+                    blocks.push(Block::Work(timeline::Work {
+                        entries: Vec::new(),
+                        from_ms: last.at_ms,
+                        to_ms: 0,
+                        stands: timeline::Stands::Live,
+                        busy: Some(busy),
+                        keep_open: true,
+                        subagents_live: false,
+                    }));
+                }
+            }
+        });
         self.pending_roles.with(|pending| {
             if let Some(entries) = pending.get(&session.id) {
                 for entry in entries {
@@ -140,6 +172,7 @@ impl Host {
                     blocks.push(Block::Said(timeline::Said {
                         text: entry.text.clone(),
                         at: entry.at_ms,
+                        sending: true,
                         ..timeline::Said::default()
                     }));
                 }

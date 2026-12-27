@@ -17,12 +17,12 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics, KillTimer, MSG,
-            PostMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
-            SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowDisplayAffinity, ShowWindow,
-            SystemParametersInfoW, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_APP,
-            WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics, HWND_TOPMOST, KillTimer,
+            MSG, PostMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowDisplayAffinity,
+            SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
+            WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_DISPLAYCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::PCWSTR,
@@ -168,6 +168,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             apply(hwnd, mode);
             LRESULT(0)
         }
+        WM_DISPLAYCHANGE => {
+            LOCAL.with(|local| {
+                let mut local = local.borrow_mut();
+                let w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+                let h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+                local.width = w;
+                local.height = h;
+                local.cached = None;
+                unsafe {
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, w, h, SWP_NOACTIVATE);
+                }
+                if let Some(mode) = local.mode {
+                    paint_border(&mut local, hwnd, w, h, mode, 215);
+                }
+            });
+            LRESULT(0)
+        }
         WM_TIMER => {
             LOCAL.with(|local| {
                 let mut local = local.borrow_mut();
@@ -230,6 +247,9 @@ fn ensure_glow(local: &mut LocalOverlay, screen_dc: HDC, width: i32, height: i32
     local.cached = None;
     unsafe {
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            return None;
+        }
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,

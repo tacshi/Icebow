@@ -22,9 +22,9 @@ use icebow_proto::{Bytes, Cells, DevServer, DeviceId, ProgramStatus, Ran, Sessio
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{broadcast, oneshot};
 
+pub(crate) use self::job::Tree;
 use self::{
     asks::Asks,
-    job::Tree,
     printed::{printed, printed_tail},
 };
 

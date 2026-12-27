@@ -358,6 +358,69 @@ pub(crate) fn bridge_script_full(
       try {{ window[rtc] = undefined; }} catch (_) {{}}
     }}
   }}
+  (function blockRuntimePrefetchLinks() {{
+    const blockedRel = /\b(dns-prefetch|preconnect|prefetch|preload|modulepreload|prerender|pingback)\b/i;
+    function isBlockedLink(node) {{
+      if (!node || node.nodeType !== 1 || String(node.tagName || '').toUpperCase() !== 'LINK') return false;
+      const rel = typeof node.getAttribute === 'function' ? (node.getAttribute('rel') || '') : '';
+      return blockedRel.test(rel);
+    }}
+    function scrubTree(node) {{
+      if (!node || node.nodeType !== 1) return;
+      if (isBlockedLink(node)) {{
+        try {{ node.removeAttribute('href'); node.removeAttribute('rel'); }} catch (_) {{}}
+        return;
+      }}
+      if (typeof node.querySelectorAll === 'function') {{
+        const links = node.querySelectorAll('link');
+        for (let i = 0; i < links.length; i += 1) {{
+          if (isBlockedLink(links[i])) {{
+            try {{ links[i].removeAttribute('href'); links[i].removeAttribute('rel'); links[i].remove(); }} catch (_) {{}}
+          }}
+        }}
+      }}
+    }}
+    try {{
+      const origSetAttr = Element.prototype.setAttribute;
+      Element.prototype.setAttribute = function(name, value) {{
+        if (String(this.tagName || '').toUpperCase() === 'LINK') {{
+          const key = String(name || '').toLowerCase();
+          if (key === 'rel' && blockedRel.test(String(value || ''))) return;
+          if ((key === 'href' || key === 'imagesrcset') && isBlockedLink(this)) return;
+        }}
+        return origSetAttr.call(this, name, value);
+      }};
+    }} catch (_) {{}}
+    try {{
+      const linkProto = typeof HTMLLinkElement !== 'undefined' ? HTMLLinkElement.prototype : null;
+      if (linkProto) {{
+        const relDesc = Object.getOwnPropertyDescriptor(linkProto, 'rel');
+        if (relDesc && relDesc.configurable && typeof relDesc.set === 'function') {{
+          Object.defineProperty(linkProto, 'rel', {{
+            configurable: false,
+            enumerable: true,
+            get() {{ return relDesc.get ? relDesc.get.call(this) : ''; }},
+            set(v) {{
+              if (blockedRel.test(String(v || ''))) return;
+              relDesc.set.call(this, v);
+            }},
+          }});
+        }}
+      }}
+    }} catch (_) {{}}
+    for (const fnName of ['appendChild', 'insertBefore', 'replaceChild']) {{
+      try {{
+        const orig = Node.prototype[fnName];
+        if (typeof orig === 'function') {{
+          Node.prototype[fnName] = function(child) {{
+            if (isBlockedLink(child)) return child;
+            scrubTree(child);
+            return orig.apply(this, arguments);
+          }};
+        }}
+      }} catch (_) {{}}
+    }}
+  }})();
   const stateListeners = new Set();
   const themeListeners = new Set();
   let nextCallId = 0;

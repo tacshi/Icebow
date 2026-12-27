@@ -17,9 +17,9 @@ use crate::{
     timeline,
     ui::{
         BarButton, GH_READING, GitHubTone, Icon, NavFocusable, PageBar, Pick, PickStyle, SegmentedStyle, Size,
-        SwipeRule, Type, Variant, button, for_form, gh_badge, gh_item_row, gh_meta_pill, gh_search_input, glides,
-        label, note, panes, pick as pick_one, result_frame_with, result_sheet_stack, segmented, sheet_page_body,
-        small_icon_button, stacked, swipe_committed, swipe_spring,
+        SwipeRule, Type, Variant, button, focus_ring, for_form, gh_badge, gh_item_row, gh_meta_pill, gh_search_input,
+        glides, icon, label, note, panes, pick as pick_one, pressable, result_frame_with, result_sheet_stack,
+        segmented, sheet_page_body, small_icon_button, stacked, swipe_committed, swipe_spring,
     },
 };
 
@@ -625,7 +625,43 @@ fn one_at_a_time(open: Open) -> AnyElement {
     let shows_one = computed(move || open.has_picked());
     dynamic(move || {
         if shows_one.get() {
-            untracked(|| detail_pane(open)).into_element()
+            untracked(|| {
+                let back_btn = pressable()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_1()
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                    .focus_visible(focus_ring)
+                    .test_id("github-detail-back")
+                    .accessibility_label(|| Some(tr("app.line_file_browser.back")))
+                    .on_press(move || open.clear_picked())
+                    .nav_focus_in_trap(1, 5, false, move || {
+                        open.clear_picked();
+                        true
+                    })
+                    .child(icon(Icon::ChevronLeft, 14.0))
+                    .child(label(Tr("app.line_file_browser.back"), Type::Step));
+                let bar = view()
+                    .flex_shrink_0()
+                    .flex_row()
+                    .items_center()
+                    .px_3()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .child(back_btn);
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(bar)
+                    .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).overflow_hidden().child(detail_pane(open)))
+            })
+            .into_element()
         } else {
             untracked(|| list_pane(open, true)).into_element()
         }

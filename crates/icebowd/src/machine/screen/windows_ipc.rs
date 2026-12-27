@@ -108,10 +108,62 @@ pub(super) fn is_valid_sid(sid: &str) -> bool {
     count >= 1 && sid.len() <= 184
 }
 
-/// Protected DACL allowing only `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators` full control.
-/// Used to lock down the installed service binary directory and executable against local tampering.
+/// Protected security descriptor setting Owner & Group to `BUILTIN\Administrators` and allowing
+/// only `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators` full control. Used to lock down
+/// `%ProgramData%\Icebow`, `%ProgramData%\Icebow\ScreenService`, and the service executable even
+/// if an unprivileged local user pre-created `%ProgramData%\Icebow` before installation.
 pub(super) fn service_binary_sddl() -> &'static str {
-    "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)"
+    "O:BAG:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)"
+}
+
+/// Protected kernel process security descriptor applied by `IcebowScreen` (`SYSTEM`) to the active
+/// `icebowd` host process: transfers process object ownership to `BUILTIN\Administrators` (removing
+/// implicit `WRITE_DAC`) and grants `AllowedUserSid` only `SYNCHRONIZE |
+/// PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE` (`0x00101001`), blocking same-user
+/// Medium-IL `PROCESS_VM_WRITE`, `PROCESS_VM_READ`, `PROCESS_CREATE_THREAD`, and `PROCESS_DUP_HANDLE`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn host_process_protection_sddl(user_sid: Option<&str>) -> String {
+    match user_sid.filter(|sid| is_valid_sid(sid)) {
+        Some(sid) => format!("O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x101001;;;{sid})"),
+        None => "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)".to_owned(),
+    }
+}
+
+/// Returns `true` when `sid` is a trusted Windows OS/administrative principal (`SYSTEM`,
+/// `BUILTIN\Administrators`, or `NT SERVICE\TrustedInstaller`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn is_privileged_windows_sid(sid: &str) -> bool {
+    sid.eq_ignore_ascii_case("S-1-5-18")
+        || sid.eq_ignore_ascii_case("S-1-5-32-544")
+        || sid.eq_ignore_ascii_case("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+}
+
+/// Returns `true` when an `ACCESS_ALLOWED_ACE` grants a non-administrative principal rights to
+/// modify/replace the target executable or plant sibling DLLs (`!is_higher_ancestor`), or to
+/// delete/rename/re-ACL an ancestor directory (`is_higher_ancestor`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn ace_grants_unprivileged_mutation(sid: &str, ace_flags: u8, mask: u32, is_higher_ancestor: bool) -> bool {
+    const INHERIT_ONLY_ACE_FLAG: u8 = 0x08;
+    const DIRECT_MUTATION_MASK: u32 = 0x0000_0002 // FILE_WRITE_DATA / FILE_ADD_FILE
+        | 0x0000_0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+        | 0x0000_0010 // FILE_WRITE_EA
+        | 0x0000_0040 // FILE_DELETE_CHILD
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+    const ANCESTOR_TAMPER_MASK: u32 = 0x0000_0040 // FILE_DELETE_CHILD
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x1000_0000; // GENERIC_ALL
+
+    if ace_flags & INHERIT_ONLY_ACE_FLAG != 0 || is_privileged_windows_sid(sid) {
+        return false;
+    }
+    let forbidden = if is_higher_ancestor { ANCESTOR_TAMPER_MASK } else { DIRECT_MUTATION_MASK };
+    mask & forbidden != 0
 }
 
 /// Protected DACL allowing only `NT AUTHORITY\SYSTEM` full control on the internal Session 0 ->
@@ -205,6 +257,41 @@ mod tests {
         );
         assert_eq!(public_pipe_sddl(Some("S-1-5-21-1)(A;;GA;;;WD")), "D:P(A;;GA;;;SY)(A;;GA;;;BA)");
         assert_eq!(worker_pipe_sddl(), "D:P(A;;GA;;;SY)");
-        assert_eq!(service_binary_sddl(), "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)");
+        assert_eq!(service_binary_sddl(), "O:BAG:BAD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)");
+        assert_eq!(
+            host_process_protection_sddl(Some("S-1-5-21-1-2-3-1001")),
+            "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x101001;;;S-1-5-21-1-2-3-1001)"
+        );
+        assert_eq!(host_process_protection_sddl(Some("S-1-5-21-1)(A;;GA;;;WD")), "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)");
+    }
+
+    #[test]
+    fn acl_mutation_policy_allows_default_windows_roots_and_rejects_user_writable_binaries() {
+        // Privileged SIDs (SYSTEM, Administrators, TrustedInstaller) are always allowed.
+        assert!(!ace_grants_unprivileged_mutation("S-1-5-18", 0, 0x1000_0000, false));
+        assert!(!ace_grants_unprivileged_mutation("S-1-5-32-544", 0, 0x1000_0000, false));
+        assert!(!ace_grants_unprivileged_mutation(
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            0,
+            0x1000_0000,
+            false
+        ));
+        // INHERIT_ONLY_ACE (`IO` = 0x08), like `CREATOR OWNER:(OI)(CI)(IO)(F)` on `C:\Program Files`
+        // or `Authenticated Users:(OI)(CI)(IO)(M)` on `C:\`, does not grant access on the dir itself.
+        assert!(!ace_grants_unprivileged_mutation("S-1-3-0", 0x0B, 0x1000_0000, false));
+        assert!(!ace_grants_unprivileged_mutation("S-1-5-11", 0x0B, 0x0013_01BF, true));
+        // `C:\` and `C:\ProgramData` grant `Authenticated Users:(AD)` / `Users:(WD,AD)` (`0x6`) on
+        // the higher ancestor without `FILE_DELETE_CHILD`, `DELETE`, `WRITE_DAC`, or `WRITE_OWNER`.
+        assert!(!ace_grants_unprivileged_mutation("S-1-5-11", 0, 0x0000_0004, true));
+        assert!(!ace_grants_unprivileged_mutation("S-1-5-32-545", 0x02, 0x0000_0016, true));
+        // The same `AD`/`WD` mask on `exe` or `exe.parent()` WOULD allow replacing the binary or
+        // planting a sibling DLL, so it must be rejected!
+        assert!(ace_grants_unprivileged_mutation("S-1-5-11", 0, 0x0000_0004, false));
+        assert!(ace_grants_unprivileged_mutation("S-1-5-32-545", 0, 0x0000_0002, false));
+        // Read + execute (`0x0012_00A9`) for `BUILTIN\Users` on `C:\Program Files\Icebow` is safe.
+        assert!(!ace_grants_unprivileged_mutation("S-1-5-32-545", 0, 0x0012_00A9, false));
+        // User full/modify access on `%LOCALAPPDATA%` or build dirs is rejected at every depth.
+        assert!(ace_grants_unprivileged_mutation("S-1-5-21-1-2-3-1001", 0, 0x0013_01BF, false));
+        assert!(ace_grants_unprivileged_mutation("S-1-5-21-1-2-3-1001", 0, 0x0001_0000, true));
     }
 }

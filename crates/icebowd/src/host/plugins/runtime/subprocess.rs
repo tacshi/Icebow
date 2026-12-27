@@ -64,41 +64,80 @@ impl fmt::Display for RpcCallError {
 
 impl std::error::Error for RpcCallError {}
 
-pub(in crate::host::plugins) type PgidRegistry = Arc<Mutex<HashSet<u32>>>;
-
-pub(in crate::host::plugins) fn register_pgid(reg: &PgidRegistry, pid: Option<u32>) {
-    if let Some(p) = pid {
-        reg.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
-    }
+#[derive(Clone, Default)]
+pub(in crate::host::plugins) struct PgidRegistry {
+    pids: Arc<Mutex<HashSet<u32>>>,
+    tsnet: Arc<std::sync::OnceLock<Arc<icebow_link::TsnetSupervisor>>>,
 }
 
-pub(in crate::host::plugins) fn unregister_pgid(reg: &PgidRegistry, pid: Option<u32>) {
-    if let Some(p) = pid {
-        reg.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+impl PgidRegistry {
+    pub(in crate::host::plugins) fn attach_tsnet(&self, tsnet: Arc<icebow_link::TsnetSupervisor>) {
+        let _ = self.tsnet.set(tsnet);
+        self.push_to_tsnet();
     }
-}
 
-pub(in crate::host::plugins) fn is_plugin_peer(reg: &PgidRegistry, peer_pid: u32) -> bool {
-    let set = reg.lock().unwrap_or_else(|e| e.into_inner());
-    if set.is_empty() {
-        return false;
+    fn push_to_tsnet(&self) {
+        let Some(sup) = self.tsnet.get().cloned() else {
+            return;
+        };
+        let snapshot: Vec<u32> = self.pids.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+        icebow_link::spawn_on_link(async move {
+            sup.set_denied_pids(snapshot).await;
+        });
     }
-    if set.contains(&peer_pid) {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        if let Ok(raw) = libc::pid_t::try_from(peer_pid) {
-            let pgid = unsafe { libc::getpgid(raw) };
-            if pgid > 0
-                && let Ok(pgid_u32) = u32::try_from(pgid)
-                && set.contains(&pgid_u32)
-            {
-                return true;
+
+    fn register(&self, pid: Option<u32>) {
+        if let Some(p) = pid {
+            let changed = self.pids.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+            if changed {
+                self.push_to_tsnet();
             }
         }
     }
-    false
+
+    fn unregister(&self, pid: Option<u32>) {
+        if let Some(p) = pid {
+            let changed = self.pids.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+            if changed {
+                self.push_to_tsnet();
+            }
+        }
+    }
+
+    fn is_plugin_peer(&self, peer_pid: u32) -> bool {
+        let set = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+        if set.is_empty() {
+            return false;
+        }
+        if set.contains(&peer_pid) {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            if let Ok(raw) = libc::pid_t::try_from(peer_pid) {
+                let pgid = unsafe { libc::getpgid(raw) };
+                if pgid > 0
+                    && let Ok(pgid_u32) = u32::try_from(pgid)
+                    && set.contains(&pgid_u32)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+pub(in crate::host::plugins) fn register_pgid(reg: &PgidRegistry, pid: Option<u32>) {
+    reg.register(pid);
+}
+
+pub(in crate::host::plugins) fn unregister_pgid(reg: &PgidRegistry, pid: Option<u32>) {
+    reg.unregister(pid);
+}
+
+pub(in crate::host::plugins) fn is_plugin_peer(reg: &PgidRegistry, peer_pid: u32) -> bool {
+    reg.is_plugin_peer(peer_pid)
 }
 
 pub(in crate::host::plugins) fn scrub_secret_values(raw: &str, secrets: &SecretVault, plugin_id: &str) -> String {

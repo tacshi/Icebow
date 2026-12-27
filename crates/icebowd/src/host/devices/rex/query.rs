@@ -252,12 +252,8 @@ fn parse_layer_bounds(val: Option<&Value>) -> [f32; 4] {
         let h = obj.get("h").or_else(|| obj.get("height"))?.as_f64()? as f32;
         Some([x, y, w, h])
     });
-    let [x, y, w, h] = raw.unwrap_or([0.15, 0.12, 0.70, 0.72]);
-    let w = if w.is_finite() { w.clamp(0.10, 1.0) } else { 0.70 };
-    let h = if h.is_finite() { h.clamp(0.10, 1.0) } else { 0.72 };
-    let x = if x.is_finite() { x.clamp(0.0, (1.0 - w).max(0.0)) } else { 0.15 };
-    let y = if y.is_finite() { y.clamp(0.0, (1.0 - h).max(0.0)) } else { 0.12 };
-    [x, y, w, h]
+    let raw = raw.unwrap_or([0.15, 0.12, 0.70, 0.72]);
+    icebow_proto::clamp_rex_floating_bounds(raw)
 }
 
 fn parse_layout_node(node: &Value, terminal_ids: &HashSet<String>) -> Option<RexLayoutNode> {
@@ -272,7 +268,11 @@ fn parse_layout_node(node: &Value, terminal_ids: &HashSet<String>) -> Option<Rex
         Some("vertical") => RexSplitDirection::Vertical,
         _ => RexSplitDirection::Horizontal,
     };
-    let ratio = split.get("ratio").and_then(Value::as_f64).map(|r| (r as f32).clamp(0.05, 0.95)).unwrap_or(0.5);
+    let ratio = split
+        .get("ratio")
+        .and_then(Value::as_f64)
+        .map(|r| icebow_proto::clamp_rex_split_ratio(r as f32))
+        .unwrap_or(0.5);
     let split_id = split.get("split_id").and_then(Value::as_str).unwrap_or_default().to_owned();
     let before = split.get("before").and_then(|n| parse_layout_node(n, terminal_ids));
     let after = split.get("after").and_then(|n| parse_layout_node(n, terminal_ids));

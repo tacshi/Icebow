@@ -650,10 +650,12 @@ fn encode_terminal_input_wraps_multiline_in_bracketed_paste_and_preserves_single
     assert_eq!(encode_terminal_input("cargo test\n", true), ("cargo test".to_owned(), true));
     assert_eq!(encode_terminal_input("\n", true), (String::new(), true));
 
-    // Multiline prompts use bracketed paste, normalize CRLF, and strip embedded paste-end markers.
+    // Multiline prompts use bracketed paste, normalize CRLF, and strip embedded/nested paste-end markers and raw ESC.
     let (wire, enter) = encode_terminal_input("Line 1\r\nLine 2\x1b[201~!\n", true);
     assert!(enter);
     assert_eq!(wire, "\x1b[200~Line 1\nLine 2!\x1b[201~");
+    let (nested_wire, _) = encode_terminal_input("Line 1\n\x1b[20\x1b[201~1~injected\x03\n", true);
+    assert_eq!(nested_wire, "\x1b[200~Line 1\ninjected\x1b[201~");
 
     // Raw mode (`submit: false`) passes through untouched.
     assert_eq!(encode_terminal_input("a\nb\r", false), ("a\nb\r".to_owned(), false));
@@ -1045,16 +1047,22 @@ async fn rex_superpower_actions_cover_computers_consult_notify_hand_file_and_rem
             }
         }))
     }));
+    // Unsolicited ReadOnly `icebow.consult` is refused unless `unasked` or `has_recent_outbound`.
     let consult_req = RexPerformRequest {
         call_id: "s2".into(),
         action: "icebow.consult".into(),
-        args: json!({ "agent": "@codex", "request": "Review diff", "wait_seconds": 5 }),
+        args: json!({ "session": sid.0, "agent": "@codex", "request": "Review diff", "wait_seconds": 5 }),
         session_id: Some("session:1".into()),
         block_id: Some("block:1".into()),
         requester_label: Some("rex".into()),
         requester_name: None,
         requester_principal_kind: "tailscale".into(),
     };
+    assert!(matches!(
+        rex.handle_perform(&status.id, "Linux", consult_req.clone()).await,
+        RexPerformReply::Err { code, .. } if code == "refused"
+    ));
+    rex.record_outbound_send(&sid, &status.id, "session:1", "block:1");
     match rex.handle_perform(&status.id, "Linux", consult_req).await {
         RexPerformReply::Ok(val) => {
             assert_eq!(val["handle"], "codex");
@@ -1271,10 +1279,17 @@ fn discovered_hosts_from_hosts_list_sync_dedup_and_cleanup() {
     assert_eq!(bwg.host, "ssh://shibang@66.112.219.194");
     assert_eq!(bwg.icon.as_deref(), Some("cloud"));
     assert_eq!(bwg.discovered_from.as_deref(), Some("rockymac-rex"));
-    assert!(bwg.enabled);
+    assert!(!bwg.enabled, "remote parent discovered hosts must default to disabled until user opt-in");
     assert!(!icebow_proto::rex_host_requires_tailscale(&bwg.host));
 
-    // Tailscale allowlist must include both the configured parent and the discovered Tailscale host,
+    // Before opt-in, only the configured parent is on the Tailscale allowlist; enabling Studio adds it.
+    let allowed_initial = bridge.allowed_tsnet_targets();
+    assert!(allowed_initial.contains(&"rockymac-rex.taild4099.ts.net:443".to_owned()), "{allowed_initial:?}");
+    assert!(!allowed_initial.contains(&"studio.taild4099.ts.net:443".to_owned()), "{allowed_initial:?}");
+    bridge.set_enabled("Studio", true).unwrap();
+    bridge.set_enabled("BWG", true).unwrap();
+
+    // Tailscale allowlist must include both the configured parent and the enabled discovered Tailscale host,
     // while ignoring the SSH host.
     let allowed = bridge.allowed_tsnet_targets();
     assert!(allowed.contains(&"rockymac-rex.taild4099.ts.net:443".to_owned()), "{allowed:?}");

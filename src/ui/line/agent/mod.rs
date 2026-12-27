@@ -912,83 +912,59 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                         .into_element();
                 }
 
-                // Inline expandable pill when an option has >4 choices or very long labels
-                let toggle_key = stored(opt_key.clone());
-                let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
-                let current_says = move || {
-                    let key = toggle_key.get();
-                    all().into_iter().find(|o| o.key == key).map(|o| o.says).unwrap_or_default()
+                // Compact select dropdown when an option has >4 choices or very long labels
+                let select_key = stored(opt_key);
+                let opt_label = opt_name.clone();
+                let items_for_pick = {
+                    move || {
+                        let key = select_key.get();
+                        all()
+                            .into_iter()
+                            .find(|o| o.key == key)
+                            .map(|o| {
+                                o.choices
+                                    .into_iter()
+                                    .map(|c| crate::ui::settings::choices::Pick {
+                                        key: c.key,
+                                        name: c.name,
+                                        about: c.about,
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default()
+                    }
                 };
-                let spoken = {
-                    let opt_name = opt_name.clone();
-                    move || Some(SharedString::from(format!("{opt_name}: {}", current_says())))
+                let chosen_for_pick = move || {
+                    let key = select_key.get();
+                    all().into_iter().find(|o| o.key == key).map(|o| o.chosen).unwrap_or_default()
                 };
-                let toggle_pill = move || {
-                    let key = toggle_key.get();
-                    motion::glides();
-                    expanded_footer.update(|curr| {
-                        if curr.as_ref() == Some(&key) {
-                            *curr = None;
-                        } else {
-                            *curr = Some(key);
-                        }
-                    });
-                };
-                let pill = nsh_base::button()
-                    .h(px(28.0))
-                    .px_2()
-                    .min_w(px(0.0))
-                    .flex_shrink(1.0)
-                    .max_w(relative(1.0))
-                    .overflow_hidden()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .rounded(crate::ui::paint::CORNER_SM)
-                    .border_1()
-                    .border_color(crate::ui::paint::BORDER)
-                    .bg(crate::ui::paint::CARD)
-                    .text_color(crate::ui::paint::FOREGROUND)
-                    .transition_all()
-                    .duration(motion::INSTANT)
-                    .ease_out()
-                    .hover(|s| s.bg(crate::ui::paint::MUTED))
-                    .focus_visible(focus_ring)
-                    .selected(is_open)
-                    .style_when(is_open, |s| s.bg(crate::ui::paint::MUTED))
-                    .accessibility_label(spoken)
-                    .on_press(toggle_pill)
-                    .nav_focus_scoped(NavZone::Session, 4, 100, false, move || {
-                        toggle_pill();
-                        true
-                    })
-                    .child(is_mode.then(|| {
-                        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Shield, 13.0))
-                    }))
-                    .child(
-                        label(current_says, Type::Micro)
-                            .font_weight(STRONG)
-                            .number_of_lines(1)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0)),
-                    )
-                    .child(
-                        view()
-                            .flex_shrink_0()
-                            .text_color(crate::ui::paint::MUTED_FG)
-                            .child(icon_of(move || if is_open() { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0)),
-                    );
+                let opt_label_stored = stored(opt_label);
+                let select_el = crate::ui::settings::choices::pick(
+                    crate::ui::settings::choices::PickStyle::Compact,
+                    move || opt_label_stored.get(),
+                    items_for_pick,
+                    chosen_for_pick,
+                    || false,
+                    move |val: &SharedString| {
+                        let key = select_key.get();
+                        on_choose(&key, val);
+                    },
+                );
                 view()
                     .flex_row()
                     .min_w(px(0.0))
                     .max_w(relative(1.0))
                     .items_center()
                     .gap_1p5()
+                    .child(is_mode.then(|| {
+                        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Shield, 13.0))
+                    }))
                     .child(caption)
-                    .child(pill)
+                    .child(select_el)
                     .into_element()
             };
 
+            let _ = expanded_footer;
             let bar = dynamic(move || {
                 let items = footer_options.get();
                 untracked(move || {
@@ -997,92 +973,11 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 })
             });
 
-            let expanded_drawer = dynamic(move || {
-                let Some(open_key) = expanded_footer.get() else {
-                    return view().into_element();
-                };
-                let Some(option) = all().into_iter().find(|o| o.key == open_key) else {
-                    return view().into_element();
-                };
-                untracked(move || {
-                    let opt_key = option.key.clone();
-                    let rows: Vec<ButtonElement> = option
-                        .choices
-                        .into_iter()
-                        .map(|choice| {
-                            let opt_k = opt_key.clone();
-                            let val = choice.key.clone();
-                            let opt_k_remote = opt_k.clone();
-                            let val_remote = val.clone();
-                            let is_chosen = choice.key == option.chosen;
-                            let name = choice.name.clone();
-                            let about = choice.about.clone();
-                            let spoken = SharedString::from(if is_chosen {
-                                format!("{name}, chosen")
-                            } else {
-                                name.to_string()
-                            });
-                            nsh_base::button()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_1p5()
-                                .rounded(crate::ui::paint::CORNER_SM)
-                                .transition_all()
-                                .duration(motion::INSTANT)
-                                .ease_out()
-                                .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-                                .style_when(move || is_chosen, |s| s.bg(crate::ui::paint::SELECTION))
-                                .focus_visible(focus_ring)
-                                .selected(is_chosen)
-                                .accessibility_label(spoken)
-                                .on_press(move || {
-                                    on_choose(&opt_k, &val);
-                                    motion::glides();
-                                    expanded_footer.set(None);
-                                })
-                                .nav_focus_scoped(NavZone::Session, 5, 100, is_chosen, move || {
-                                    on_choose(&opt_k_remote, &val_remote);
-                                    motion::glides();
-                                    expanded_footer.set(None);
-                                    true
-                                })
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .child(label(name, Type::Step).font_weight(if is_chosen {
-                                            STRONG
-                                        } else {
-                                            FontWeight::NORMAL
-                                        }))
-                                        .child((!about.is_empty()).then(|| {
-                                            label(about, Type::Micro)
-                                                .number_of_lines(1)
-                                                .text_color(crate::ui::paint::MUTED_FG)
-                                        })),
-                                )
-                                .child(tick(15.0, move || is_chosen))
-                        })
-                        .collect();
-                    view()
-                        .px_1p5()
-                        .pb_1p5()
-                        .gap_0p5()
-                        .border_t(px(1.0))
-                        .border_color(crate::ui::paint::BORDER)
-                        .child(rows)
-                        .into_element()
-                })
-            });
-
             view()
                 .bg(|| theme().muted.opacity(0.28))
                 .border_t(px(1.0))
                 .border_color(crate::ui::paint::BORDER)
                 .child(bar)
-                .child(expanded_drawer)
         });
 
         let providers = when(move || !takers().is_empty(), move || provider_tabs(takers, shelf, query, model, on_take));
@@ -1093,7 +988,8 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             .rounded(crate::ui::paint::CORNER_LG)
             .border_1()
             .border_color(crate::ui::paint::BORDER)
-            .bg(crate::ui::paint::CARD)
+            .bg(crate::ui::paint::POPOVER)
+            .text_color(crate::ui::paint::POPOVER_FG)
             .shadow_lg()
             .test_id("agent-picker")
             .child(top_bar)

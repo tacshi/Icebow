@@ -26,6 +26,7 @@ pub(crate) struct ClientTsnet {
     network_epoch: Signal<u64>,
     client_owned: Stored<Arc<AtomicBool>>,
     op_gen: Stored<Arc<AtomicU64>>,
+    last_targets: Stored<Arc<std::sync::Mutex<Option<Vec<String>>>>>,
 }
 
 /// Brief cellular radio handoffs (e.g. 5G <-> 4G tower reselection) often emit a sub-second
@@ -140,6 +141,7 @@ impl ClientTsnet {
             network_epoch: signal(0),
             client_owned: stored(client_owned),
             op_gen: stored(op_gen),
+            last_targets: stored(Arc::new(std::sync::Mutex::new(None))),
         };
 
         // Single writer to `status`: consumes updates on `icebow_link`'s long-lived Tokio runtime.
@@ -273,11 +275,11 @@ impl ClientTsnet {
         }
         let home = self.home.get();
         let supervisor = self.supervisor.get();
+        let last_targets = self.last_targets.get();
         icebow_link::spawn_on_link(async move {
-            static LAST_TARGETS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
             let targets = collect_client_tsnet_targets(&home);
             {
-                let mut prev = LAST_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+                let mut prev = last_targets.lock().unwrap_or_else(|e| e.into_inner());
                 if prev.as_ref() == Some(&targets) {
                     return;
                 }
@@ -292,6 +294,8 @@ impl ClientTsnet {
         let home = self.home.get();
         let owned = self.client_owned.get();
         let gen_counter = self.op_gen.get();
+        let last_targets = self.last_targets.get();
+        *last_targets.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let epoch = gen_counter.fetch_add(1, Ordering::AcqRel) + 1;
 
         icebow_link::spawn_on_link(async move {
@@ -308,6 +312,7 @@ impl ClientTsnet {
                         }
                         if !cfg!(any(target_os = "ios", target_os = "android")) {
                             let targets = collect_client_tsnet_targets(&home);
+                            *last_targets.lock().unwrap_or_else(|e| e.into_inner()) = Some(targets.clone());
                             supervisor.set_allowed_targets(targets).await;
                         }
                         return;
@@ -349,6 +354,7 @@ impl ClientTsnet {
         let _ = icebow_link::clear_tsnet_config_on_logout(&home);
         let supervisor = self.supervisor.get();
         let gen_counter = self.op_gen.get();
+        *self.last_targets.get().lock().unwrap_or_else(|e| e.into_inner()) = None;
         gen_counter.fetch_add(1, Ordering::AcqRel);
         icebow_link::spawn_on_link(async move {
             let _ = supervisor.logout().await;
@@ -361,8 +367,15 @@ impl ClientTsnet {
             return;
         }
         let supervisor = self.supervisor.get();
+        let home = self.home.get();
+        let last_targets = self.last_targets.get();
+        *last_targets.lock().unwrap_or_else(|e| e.into_inner()) = None;
         icebow_link::spawn_on_link(async move {
-            let _ = supervisor.restart_for_proxy().await;
+            if supervisor.restart_for_proxy().await.is_ok() && !cfg!(any(target_os = "ios", target_os = "android")) {
+                let targets = collect_client_tsnet_targets(&home);
+                *last_targets.lock().unwrap_or_else(|e| e.into_inner()) = Some(targets.clone());
+                supervisor.set_allowed_targets(targets).await;
+            }
         });
     }
 
@@ -370,6 +383,7 @@ impl ClientTsnet {
     /// then stops any running client-owned `icebow-tsnet` off the UI thread.
     pub(crate) async fn release_for_local_host(self) {
         self.client_owned.get().store(false, Ordering::Release);
+        *self.last_targets.get().lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.op_gen.get().fetch_add(1, Ordering::AcqRel);
         let supervisor = self.supervisor.get();
         let _ = crate::host::off_thread(move || {

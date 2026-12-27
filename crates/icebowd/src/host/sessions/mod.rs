@@ -429,10 +429,6 @@ impl Sessions {
         Ok(ordered.into_iter().filter_map(chosen).collect())
     }
 
-    pub(super) fn snapshot(&self) -> Result<Event> {
-        self.store().snapshot()
-    }
-
     pub(super) fn light_snapshot(&self, session: Option<&SessionId>) -> Result<Event> {
         self.store().light_snapshot(session)
     }

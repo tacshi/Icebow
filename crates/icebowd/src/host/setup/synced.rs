@@ -204,13 +204,25 @@ impl Setup {
     }
 
     /// Merges incoming portable cross-device config (instructions + own_words) into this host via LWW.
+    #[allow(dead_code)]
     pub(in crate::host) fn sync_config(&self, incoming: &SharedConfig) -> Result<()> {
+        self.sync_config_with_policy(incoming, true)
+    }
+
+    pub(in crate::host) fn sync_config_with_policy(
+        &self,
+        incoming: &SharedConfig,
+        allow_privileged: bool,
+    ) -> Result<()> {
         let max_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
             .saturating_add(60_000);
         let mut sanitized = incoming.clone();
         clamp_timestamps(&mut sanitized, max_ms);
+        if !allow_privileged && !sanitized.agents.guardian.value {
+            sanitized.agents.guardian = SyncedBool::default();
+        }
         sanitized.instructions.retain(|_, piece| {
             piece.yours.as_ref().is_none_or(|text| text.chars().count() <= icebow_proto::MAX_TEMPLATE_CHARS)
         });
@@ -321,7 +333,7 @@ impl Setup {
         if merged.plugins != before.plugins
             && let Some(plugins) = self.plugins.get()
         {
-            any_applied |= plugins.apply_synced(&merged.plugins)?;
+            any_applied |= plugins.apply_synced_with_policy(&merged.plugins, allow_privileged)?;
         }
         if merged.rex_hosts != before.rex_hosts
             && let Some(rex) = self.rex.get()

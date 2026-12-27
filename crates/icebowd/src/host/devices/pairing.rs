@@ -30,10 +30,12 @@ const DEVICE_NAME: usize = 40;
 const UNASKED: &str = "unasked:";
 const PEER_INFO: &str = "peer-info:";
 const VOUCHED: &str = "vouched:";
+const VOUCHED_MOBILE: &str = "vouched-mobile:";
 const VOUCHED_FOR: &str = "vouched-for:";
 const PENDING_VOUCH: &str = "vouch-pending:";
 const REFUSED: &str = "refused:";
 const DISOWN: &str = "disown:";
+const JOIN_PROOF_MAX_SKEW_MS: u64 = 5 * 60_000;
 const DISOWN_AGAIN: Duration = Duration::from_secs(60);
 const VOUCH_AGAIN: Duration = Duration::from_secs(15);
 const PEER_LINK_EVERY: Duration = Duration::from_secs(15);
@@ -44,6 +46,8 @@ const REACH_SYNC_AGAIN: Duration = Duration::from_secs(15);
 struct PendingVouch {
     device: DeviceId,
     name: String,
+    #[serde(default)]
+    mobile_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -433,6 +437,7 @@ impl Pairing {
         for computer in self.computers() {
             for place in computer.reach {
                 if let Some(rest) = place.strip_prefix("tsnet:")
+                    && is_valid_peer_tsnet_target(rest)
                     && !targets.iter().any(|t| t == rest)
                 {
                     targets.push(rest.to_owned());
@@ -664,18 +669,42 @@ impl Pairing {
         Some(async move { linked.whereabouts().await })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::host) fn join(
         &self,
         asking: &DeviceId,
         host: &HostId,
         reach: &[String],
         name: &str,
+        allowed_screen: Option<&DeviceId>,
+        proof: Option<&str>,
+        proof_ts_ms: Option<u64>,
     ) -> Result<DeviceId> {
-        if self.linked_ref().is_some_and(|linked| linked.host == *host) {
+        let own_host_id = self
+            .linked_ref()
+            .map(|linked| linked.host)
+            .or_else(|| icebow_link::own_host(self.shared.home()))
+            .context("This host does not have an identity key yet.")?;
+        if own_host_id == *host {
             bail!("That is this computer itself.")
         }
         if !icebow_link::valid_host(host) {
             bail!("That is not a valid computer address.")
+        }
+        if Settings::read(&self.shared, |s| s.get(&format!("{VOUCHED_MOBILE}{}", asking.0)))?.is_some() {
+            bail!("A vouched mobile device cannot register as a computer.")
+        }
+        let now_ms =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let (Some(sig_hex), Some(ts_ms)) = (proof, proof_ts_ms) else {
+            bail!("Missing cryptographic proof of host identity for `hosts.join`.")
+        };
+        if now_ms.abs_diff(ts_ms) > JOIN_PROOF_MAX_SKEW_MS {
+            bail!("The computer pairing proof has expired; check both computers' clocks and try again.")
+        }
+        if !icebow_link::verify_host_join_proof(&own_host_id, asking, allowed_screen, host, reach, name, ts_ms, sig_hex)
+        {
+            bail!("Invalid cryptographic proof of host identity for `hosts.join`.")
         }
         let folder = icebow_link::other(self.shared.home(), host);
         let existing_screen = icebow_link::screen_of(&folder);
@@ -687,8 +716,6 @@ impl Pairing {
         if vouch::computer_screened_by(self.shared.home(), asking).is_some_and(|other| other != *host) {
             bail!("This device already belongs to another computer.")
         }
-        let now_ms =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let fresh = self
             .trusted
             .all()?
@@ -847,6 +874,7 @@ impl Pairing {
 
     fn forget_vouched(&self, device: &DeviceId) -> Result<()> {
         Settings::write(&self.shared, |s| {
+            let _ = s.unset(&format!("{VOUCHED_MOBILE}{}", device.0));
             if let Some(vouched) = s.get(&format!("{VOUCHED}{}", device.0))? {
                 let (computer, of) = vouched.split_once(' ').unwrap_or_default();
                 let key = format!("{VOUCHED_FOR}{computer}:{of}");
@@ -882,7 +910,8 @@ impl Pairing {
             bail!("That is not a valid device key.")
         }
         let cleaned_name = name.trim().to_owned();
-        let vouch = Call::Vouch { device: device.clone(), name: cleaned_name.clone(), of: of.clone() };
+        let mobile_only = vouch::computer_screened_by(self.shared.home(), of).is_none();
+        let vouch = Call::Vouch { device: device.clone(), name: cleaned_name.clone(), of: of.clone(), mobile_only };
         let host_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
         let pending_key = format!("{PENDING_VOUCH}{}:{}", computer.0, of.0);
         let delivered = vouch::deliver(self.shared.home(), computer, host_name, vouch).await?;
@@ -899,7 +928,8 @@ impl Pairing {
             }
             icebow_client::Delivered::Unreached(why) => {
                 crate::host_log!("queued pending vouch for {cleaned_name} to {} ({why})", there.name);
-                let payload = serde_json::to_string(&PendingVouch { device: device.clone(), name: cleaned_name })?;
+                let payload =
+                    serde_json::to_string(&PendingVouch { device: device.clone(), name: cleaned_name, mobile_only })?;
                 Settings::write(&self.shared, |s| s.set(&pending_key, &payload))?;
                 self.vouch_notify.notify_one();
                 self.vouch_later();
@@ -934,7 +964,9 @@ impl Pairing {
                         continue;
                     }
                     let target_name = pending.name.clone();
-                    let call = Call::Vouch { device: pending.device, name: pending.name, of: of_id };
+                    let mobile_only =
+                        pending.mobile_only || vouch::computer_screened_by(host.shared.home(), &of_id).is_none();
+                    let call = Call::Vouch { device: pending.device, name: pending.name, of: of_id, mobile_only };
                     let settled = match vouch::deliver(host.shared.home(), &computer, host_name.clone(), call).await {
                         Ok(icebow_client::Delivered::Taken(_)) => {
                             crate::host_log!("delivered queued vouch for {target_name} to {}", computer.0);
@@ -968,7 +1000,14 @@ impl Pairing {
         });
     }
 
-    pub(in crate::host) fn vouch(&self, by: &DeviceId, device: &DeviceId, name: &str, of: &DeviceId) -> Result<()> {
+    pub(in crate::host) fn vouch(
+        &self,
+        by: &DeviceId,
+        device: &DeviceId,
+        name: &str,
+        of: &DeviceId,
+        mobile_only: bool,
+    ) -> Result<()> {
         let Some(computer) = vouch::computer_screened_by(self.shared.home(), by) else {
             bail!("Only a computer this host is paired with can vouch for a device.")
         };
@@ -982,6 +1021,12 @@ impl Pairing {
         self.trusted.trust(device, name.trim())?;
         Settings::write(&self.shared, |s| {
             s.set(&format!("{VOUCHED}{}", device.0), &format!("{} {}", computer.0, of.0))?;
+            let mobile_key = format!("{VOUCHED_MOBILE}{}", device.0);
+            if mobile_only {
+                s.set(&mobile_key, "yes")?;
+            } else {
+                s.unset(&mobile_key)?;
+            }
             let key = format!("{VOUCHED_FOR}{}:{}", computer.0, of.0);
             let mut kept = Self::vouched_list(s.get(&key)?.as_deref());
             if !kept.contains(&device.0) {
@@ -1103,10 +1148,26 @@ impl Pairing {
                                 }
                                 continue;
                             };
+                            let peer_folder = icebow_link::other(host.shared.home(), &computer);
+                            let allowed_screen = icebow_link::device_of(&peer_folder)
+                                .unwrap_or_else(|_| DeviceId(linked.host.0.clone()));
+                            let Ok((proof, proof_ts_ms)) = icebow_link::sign_host_join_proof(
+                                host.shared.home(),
+                                &computer,
+                                &allowed_screen,
+                                &linked.host,
+                                &own_reach,
+                                &own_name,
+                            ) else {
+                                continue;
+                            };
                             let call = Call::Join {
                                 host: linked.host.clone(),
                                 reach: own_reach.clone(),
                                 name: own_name.clone(),
+                                screen: Some(allowed_screen),
+                                proof: Some(proof),
+                                proof_ts_ms: Some(proof_ts_ms),
                             };
                             let settled =
                                 match vouch::deliver(host.shared.home(), &computer, own_name.clone(), call).await {
@@ -1224,6 +1285,34 @@ impl Pairing {
             }
         });
     }
+}
+
+fn is_valid_peer_tsnet_target(rest: &str) -> bool {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() || trimmed != rest {
+        return false;
+    }
+    let (host_part, port_str) = if let Some(after_open) = trimmed.strip_prefix('[') {
+        let Some((v6, port_part)) = after_open.split_once("]:") else {
+            return false;
+        };
+        if v6.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        (v6, port_part)
+    } else {
+        let Some((host, port_part)) = trimmed.rsplit_once(':') else {
+            return false;
+        };
+        if host.is_empty()
+            || host.contains(':')
+            || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        {
+            return false;
+        }
+        (host, port_part)
+    };
+    !host_part.is_empty() && port_str.parse::<u16>().ok() == Some(icebow_link::ICEBOW_TSNET_PORT)
 }
 
 /// Computes the next peer-link maintenance sleep duration.
@@ -1359,5 +1448,21 @@ mod tests {
         backoff.clear();
         backoff.insert(HostId("offline-1".into()), (now + Duration::from_secs(900), PEER_LINK_MAX_BACKOFF));
         assert_eq!(next_peer_link_sleep(1, &backoff, now), PEER_LINK_MAX_BACKOFF);
+    }
+
+    #[test]
+    fn peer_tsnet_targets_only_allow_icebow_port_44330() {
+        use super::is_valid_peer_tsnet_target;
+
+        assert!(is_valid_peer_tsnet_target("100.81.118.3:44330"));
+        assert!(is_valid_peer_tsnet_target("[fd7a:115c:a1e0::9839:7604]:44330"));
+        assert!(is_valid_peer_tsnet_target("rockymac.taild4099.ts.net:44330"));
+
+        assert!(!is_valid_peer_tsnet_target("100.81.118.3:6379"));
+        assert!(!is_valid_peer_tsnet_target("100.81.118.3:22"));
+        assert!(!is_valid_peer_tsnet_target("[fd7a:115c:a1e0::1]:5432"));
+        assert!(!is_valid_peer_tsnet_target("rockymac.taild4099.ts.net:443"));
+        assert!(!is_valid_peer_tsnet_target("http://100.81.118.3:44330"));
+        assert!(!is_valid_peer_tsnet_target("100.81.118.3"));
     }
 }

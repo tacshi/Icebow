@@ -525,9 +525,11 @@ fn fcm_payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value 
     payload
 }
 
-/// What a notice says, for its phone alone.
+/// What a notice says, for its phone alone, including an authenticated Unix-second `iat`
+/// timestamp so iOS and Android reject replayed push payloads outside the 15-minute window.
 fn told(notice: &Notice) -> Value {
-    let mut told = json!({ "title": notice.title, "body": notice.body });
+    let iat = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut told = json!({ "title": notice.title, "body": notice.body, "iat": iat });
     if let Some(answers) = &notice.answers
         && answers.request.len().saturating_add(answers.allow.len()).saturating_add(answers.deny.len())
             <= MAX_ANSWERS_BYTES
@@ -712,7 +714,10 @@ pub(in crate::host::devices) mod tests {
         let done = payload(&words, &opens, Some(&KEY));
         assert_eq!(done["aps"]["alert"], json!({"title": "Icebow", "body": "A session has news."}));
         assert_eq!(done["aps"]["mutable-content"], 1);
-        assert_eq!(opened(&KEY, &done), json!({"title": "Ship the push service", "body": "Done \u{b7} Deployed it."}));
+        let opened_done = opened(&KEY, &done);
+        assert_eq!(opened_done["title"], "Ship the push service");
+        assert_eq!(opened_done["body"], "Done \u{b7} Deployed it.");
+        assert!(opened_done["iat"].as_u64().is_some_and(|ts| ts > 0), "sealed push must carry iat: {opened_done}");
         let mut spliced_host = done.clone();
         spliced_host["host"] = json!("other-host");
         assert!(try_open(&KEY, &spliced_host).is_none(), "splicing ciphertext onto another host must fail AAD");
@@ -1222,13 +1227,10 @@ pub(in crate::host::devices) mod tests {
             .unwrap();
         assert!(msg["collapse"].as_str().unwrap().starts_with("rex-blk-1@"));
         assert_eq!(Opens::read(&msg["payload"]), Some(Opens::Rex { host: icebow_link::own_host(&home).unwrap() }));
-        assert_eq!(
-            opened(&KEY, &msg["payload"]),
-            json!({
-                "title": "Rex \u{00b7} Linux Box / backend",
-                "body": "Permission needed \u{00b7} claude: Allow running cargo test?",
-            })
-        );
+        let opened_rex = opened(&KEY, &msg["payload"]);
+        assert_eq!(opened_rex["title"], "Rex \u{00b7} Linux Box / backend");
+        assert_eq!(opened_rex["body"], "Permission needed \u{00b7} claude: Allow running cargo test?");
+        assert!(opened_rex["iat"].as_u64().is_some_and(|ts| ts > 0), "sealed push must carry iat: {opened_rex}");
 
         // Linked to an Icebow session -> Opens::Session so tapping opens that session directly.
         let linked = notice::rex_blocked(
@@ -1252,13 +1254,10 @@ pub(in crate::host::devices) mod tests {
                 answers: None,
             })
         );
-        assert_eq!(
-            opened(&KEY, &msg2["payload"]),
-            json!({
-                "title": "Rex \u{00b7} Linux Box / backend",
-                "body": "Question waiting \u{00b7} codex: Pick 1 or 2",
-            })
-        );
+        let opened_linked = opened(&KEY, &msg2["payload"]);
+        assert_eq!(opened_linked["title"], "Rex \u{00b7} Linux Box / backend");
+        assert_eq!(opened_linked["body"], "Question waiting \u{00b7} codex: Pick 1 or 2");
+        assert!(opened_linked["iat"].as_u64().is_some_and(|ts| ts > 0), "sealed push must carry iat: {opened_linked}");
 
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -102,7 +102,11 @@ impl TailscaleAdvert {
     }
 }
 
-type OsTailnetMap = HashMap<IpAddr, (String, tokio::task::JoinHandle<()>)>;
+#[derive(Default)]
+struct OsTailnetListeners {
+    closed: bool,
+    map: HashMap<IpAddr, (String, tokio::task::JoinHandle<()>)>,
+}
 type PeerDialLockMap = HashMap<HostId, Arc<tokio::sync::Mutex<()>>>;
 
 struct PeerDialGuard<'a> {
@@ -133,7 +137,7 @@ pub struct Linked {
     proxy: ProxySettings,
     gate: Arc<dyn Gate>,
     tailscale: Arc<Mutex<TailscaleAdvert>>,
-    os_tailnet_listeners: Arc<tokio::sync::Mutex<OsTailnetMap>>,
+    os_tailnet_listeners: Arc<tokio::sync::Mutex<OsTailnetListeners>>,
     tsnet_handshake_limit: Arc<tokio::sync::Semaphore>,
     reach_tx: tokio::sync::watch::Sender<Vec<String>>,
     offers: Arc<Offers>,
@@ -501,7 +505,11 @@ impl Linked {
             }
         }
 
-        let mut map = self.os_tailnet_listeners.lock().await;
+        let mut state = self.os_tailnet_listeners.lock().await;
+        if state.closed {
+            return;
+        }
+        let map = &mut state.map;
         // Abort and remove any listener whose OS tailnet IP is no longer active.
         map.retain(|ip, (_, handle)| {
             if desired.contains(ip) {
@@ -563,7 +571,7 @@ impl Linked {
 
         let mut os_entries: Vec<String> = map.values().map(|(e, _)| e.clone()).collect();
         os_entries.sort();
-        drop(map);
+        drop(state);
 
         let (ips, dns, all_tsnet) = {
             let mut slot = self.tailscale.lock().unwrap_or_else(|e| e.into_inner());
@@ -716,8 +724,12 @@ impl Listening {
         if let Some(tsnet) = tsnet {
             tsnet.detach_inbound();
         }
-        for (_, (_, task)) in linked.os_tailnet_listeners.lock().await.drain() {
-            task.abort();
+        {
+            let mut os = linked.os_tailnet_listeners.lock().await;
+            os.closed = true;
+            for (_, (_, task)) in os.map.drain() {
+                task.abort();
+            }
         }
         linked.offers.end();
         for (_, conn) in linked.outbound_peers.lock().unwrap_or_else(|e| e.into_inner()).drain() {
@@ -920,7 +932,11 @@ impl Door {
             Open::Pair { name, far } => {
                 let name: String = name.trim().chars().take(128).collect();
                 let admit = async || {
-                    if self.gate.trust(&device, &name) { Some(self.linked.reach().await) } else { None }
+                    if self.gate.trust(&device, &name) {
+                        Some(relays::device_reach(&self.linked.reach().await, &device))
+                    } else {
+                        None
+                    }
                 };
                 let sides = (&self.linked.host, &device);
                 self.linked.offers.answer(sides, far, connection, (send, recv), admit).await
@@ -1053,7 +1069,7 @@ async fn listen_with_options(
         proxy: active_proxy,
         gate: gate.clone(),
         tailscale: tailscale.clone(),
-        os_tailnet_listeners: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        os_tailnet_listeners: Arc::new(tokio::sync::Mutex::new(OsTailnetListeners::default())),
         tsnet_handshake_limit: Arc::new(tokio::sync::Semaphore::new(TSNET_HANDSHAKE_SLOTS)),
         reach_tx: reach_tx.clone(),
         offers: Arc::default(),

@@ -386,14 +386,14 @@ fn classify_network_error(core_lower: &str, full_lower: &str) -> Option<(&'stati
     {
         return Some(("Network unreachable", "Offline", VPN_GUIDANCE));
     }
-    if core_lower.contains("gateway timeout") || core_lower.contains("504") {
+    if core_lower.contains("gateway timeout") || contains_http_status(core_lower, "504") {
         return Some(("Connection timed out", "Gateway Timeout", VPN_GUIDANCE));
     }
-    if core_lower.contains("bad gateway") || core_lower.contains("502") {
+    if core_lower.contains("bad gateway") || contains_http_status(core_lower, "502") {
         return Some(("Couldn\u{2019}t reach the agent service", "Bad Gateway", VPN_GUIDANCE));
     }
     if core_lower.contains("service unavailable")
-        || core_lower.contains("503")
+        || contains_http_status(core_lower, "503")
         || full_lower.contains("service unavailable")
     {
         return Some(("Couldn\u{2019}t reach the agent service", "Service Unavailable", VPN_GUIDANCE));
@@ -718,8 +718,64 @@ fn leading_duration_ms(text: &str) -> Option<u64> {
     total
 }
 
+fn contains_http_status(lower: &str, code: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let code_len = code.len();
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(code) {
+        let pos = start + rel;
+        let end = pos + code_len;
+        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let next_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if prev_ok && next_ok {
+            let before = lower[..pos].trim_end();
+            let after = lower[end..].trim_start();
+            let prefix_http = before.is_empty()
+                || before.ends_with("http")
+                || before.ends_with("http/")
+                || before.ends_with("status")
+                || before.ends_with("status:")
+                || before.ends_with("status=")
+                || before.ends_with("code")
+                || before.ends_with("code:")
+                || before.ends_with("code=")
+                || before.ends_with("error")
+                || before.ends_with("error:")
+                || before.ends_with("response")
+                || before.ends_with("returned")
+                || before.ends_with('(')
+                || before.ends_with('[');
+            let suffix_http = after.starts_with("too many requests")
+                || after.starts_with("rate limit")
+                || after.starts_with("resource_exhausted")
+                || after.starts_with("bad gateway")
+                || after.starts_with("service unavailable")
+                || after.starts_with("gateway timeout")
+                || after.starts_with("overloaded")
+                || (before.is_empty() && (after.is_empty() || after.starts_with(':')));
+            // Explicitly reject non-HTTP numeric contexts like "line 502" or "port 503".
+            let non_http_prefix = before.ends_with("line")
+                || before.ends_with("line:")
+                || before.ends_with("col")
+                || before.ends_with("column")
+                || before.ends_with("port")
+                || before.ends_with("pid")
+                || before.ends_with("exit")
+                || before.ends_with("byte")
+                || before.ends_with("bytes")
+                || before.ends_with("step")
+                || before.ends_with('#');
+            if !non_http_prefix && (prefix_http || suffix_http) {
+                return true;
+            }
+        }
+        start = end;
+    }
+    false
+}
+
 fn is_rate_limit_error(lower: &str) -> bool {
-    lower.contains("429")
+    contains_http_status(lower, "429")
         || lower.contains("too many requests")
         || lower.contains("resource_exhausted")
         || lower.contains("rate limit")
@@ -910,6 +966,30 @@ mod tests {
             split_executor_error(standalone).expect("standalone executor error should split");
         assert!(empty_prefix.is_empty());
         assert_eq!(rate_err.kind, AgentErrorKind::RateLimit);
+    }
+
+    #[test]
+    fn bare_numbers_like_line_502_or_session_429_are_not_misclassified_as_http_errors() {
+        let line_err = parse_stopped_error("Build failed at line 502 of src/main.rs").unwrap();
+        assert_eq!(line_err.kind, AgentErrorKind::Other);
+        assert_eq!(line_err.badge, None);
+
+        let sid_err = parse_stopped_error("Could not find session w-429abc").unwrap();
+        assert_eq!(sid_err.kind, AgentErrorKind::Other);
+
+        let port_err = parse_stopped_error("Listener failed on port 5030").unwrap();
+        assert_eq!(port_err.kind, AgentErrorKind::Other);
+
+        let http_502 = parse_stopped_error("Upstream returned HTTP 502").unwrap();
+        assert_eq!(http_502.kind, AgentErrorKind::Network);
+        assert_eq!(http_502.badge.as_deref(), Some("Bad Gateway"));
+
+        let http_429 = parse_stopped_error("API error: status 429").unwrap();
+        assert_eq!(http_429.kind, AgentErrorKind::RateLimit);
+
+        let http_504 = parse_stopped_error("Request failed (504)").unwrap();
+        assert_eq!(http_504.kind, AgentErrorKind::Network);
+        assert_eq!(http_504.badge.as_deref(), Some("Gateway Timeout"));
     }
 
     #[test]

@@ -178,9 +178,11 @@ pub(super) fn where_to_work(desk: Desk, gh: github::Open) -> impl IntoElement {
     let machines = move || build_computers(false);
     let host_of = move |key: &SharedString| desk.hosts().into_iter().find(|host| host.key() == *key);
     let project = |place: &SharedString| ProjectId(place.to_string());
+    let where_listed = use_context::<WhereListed>();
     let picker = WherePicker {
         computers,
-        listed: use_context::<WhereListed>().map_or_else(|| signal(false), WhereListed::signal),
+        listed: where_listed.map_or_else(|| signal(false), WhereListed::signal),
+        all_devices: where_listed.map(WhereListed::all_devices),
         on_choose: move |computer: &SharedString| {
             if let Some(host) = host_of(computer) {
                 desk.work_on(&host);

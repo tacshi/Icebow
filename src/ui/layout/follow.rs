@@ -18,6 +18,9 @@ pub(super) struct Follow {
     /// Programmatically scrolling back to the end (after tapping Latest or sending): ignore stale
     /// throttled upward offsets until it arrives or the person intervenes.
     seeking: bool,
+    /// Quoting is open or quote chips are staged in the composer: never auto-scroll underneath
+    /// the person until they send or tap Latest.
+    paused: bool,
     away: bool,
 }
 
@@ -28,7 +31,15 @@ impl Follow {
 
     /// Whether to go to the end now that the conversation has grown.
     pub fn keeps_up(&self) -> bool {
-        !self.away && !self.held
+        !self.away && !self.held && !self.paused
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused && !self.paused {
+            self.behind = false;
+            self.seeking = false;
+        }
+        self.paused = paused;
     }
 
     pub fn resume_following(&mut self) {
@@ -58,7 +69,14 @@ impl Follow {
 
     /// Called when the conversation's layout changed. Returns `true` if the caller should scroll to
     /// the end now; while held and following, remembers to catch up once the scroll settles.
+    /// While paused (quoting), suppresses auto-scrolling and unpins so dismissing a quote never
+    /// yanks the viewport away from the quoted passage.
     pub fn layout_changed(&mut self) -> bool {
+        if self.paused {
+            self.behind = false;
+            self.away = true;
+            return false;
+        }
         if self.keeps_up() {
             self.behind = false;
             true
@@ -75,6 +93,10 @@ impl Follow {
     pub fn settled(&mut self) -> bool {
         self.held = false;
         self.seeking = false;
+        if self.paused {
+            self.behind = false;
+            return false;
+        }
         std::mem::take(&mut self.behind) && self.keeps_up()
     }
 
@@ -108,7 +130,7 @@ impl Follow {
         if up && !shorter && !at_end && !self.seeking {
             self.away = true;
             self.behind = false;
-        } else if (down && end - at <= NEAR) || (shorter && at_end) {
+        } else if !self.paused && ((down && end - at <= NEAR) || (shorter && at_end)) {
             self.away = false;
         }
     }
@@ -270,5 +292,27 @@ mod tests {
         assert!(!follow.follows());
         follow.drag_ended();
         assert!(!follow.settled(), "must not jump to end after person dragged up");
+    }
+
+    #[test]
+    fn quoting_pause_suppresses_auto_scroll_and_cancelling_does_not_yank_to_end() {
+        let mut follow = at_end();
+        follow.set_paused(true);
+        assert!(!follow.keeps_up(), "paused quoting never auto-scrolls");
+        assert!(!follow.layout_changed(), "streaming growth while quoting must not scroll");
+        // Even a downward viewport clamp (e.g. keyboard opening) while quoting does not re-pin.
+        follow.moved(1000.0, 1020.0);
+        assert!(!follow.keeps_up());
+        assert!(!follow.settled());
+
+        // Cancelling quoting leaves `away` set so the next streaming token does not yank away.
+        follow.set_paused(false);
+        assert!(!follow.follows());
+        assert!(!follow.layout_changed());
+
+        // Sending the quote reply calls `resume_following()` and resumes following the end.
+        follow.resume_following();
+        assert!(follow.follows());
+        assert!(follow.layout_changed());
     }
 }

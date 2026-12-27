@@ -59,8 +59,13 @@ function configuredSiteUrl() {
     throw new Error('Atlassian Site URL must not include embedded credentials.');
   }
   const isHttps = parsed.protocol === 'https:';
+  const allowLocalHttp =
+    process.env.ICEBOW_ALLOW_LOCAL_ATLASSIAN === '1' ||
+    (typeof process.env.ATLASSIAN_API_URL === 'string' && process.env.ATLASSIAN_API_URL.startsWith('http://'));
   const isLocalHttp =
-    parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+    allowLocalHttp &&
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
   if (!isHttps && !isLocalHttp) {
     throw new Error('Atlassian Site URL must start with https://.');
   }
@@ -136,13 +141,18 @@ async function resolveBases(auth) {
 }
 
 async function atlassianRequest(base, auth, method, path, body) {
+  const baseUrl = new URL(base);
+  const targetUrl = new URL(String(path || ''), base.endsWith('/') ? base : `${base}/`);
+  if (targetUrl.origin !== baseUrl.origin) {
+    throw new Error('Refusing to send Atlassian credentials to a different origin.');
+  }
   const headers = { authorization: auth, accept: 'application/json' };
-  const init = { method, headers, signal: AbortSignal.timeout(10000) };
+  const init = { method, headers, redirect: 'error', signal: AbortSignal.timeout(10000) };
   if (body !== undefined) {
     headers['content-type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
-  const resp = await fetch(`${base}${path}`, init);
+  const resp = await fetch(targetUrl.toString(), init);
   let data = null;
   try {
     data = await resp.json();

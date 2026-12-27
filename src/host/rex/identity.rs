@@ -79,38 +79,13 @@ enum RemoteEndpointKey {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
-    trimmed.eq_ignore_ascii_case("localhost")
-        || trimmed == "::1"
-        || trimmed == "::"
-        || trimmed == "0.0.0.0"
-        || trimmed.starts_with("127.")
+    icebow_proto::is_rex_loopback_host(host)
 }
 
 /// True when `raw_host` points to a machine-local transport (`unix://` socket or loopback TCP)
 /// whose meaning depends on which Icebow computer is dialing it.
 pub(crate) fn is_local_rex_endpoint(raw_host: &str) -> bool {
-    let s = raw_host.trim();
-    if s.is_empty() {
-        return false;
-    }
-    if s.starts_with('/') || s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("unix://")) {
-        return true;
-    }
-    if let Some(rest) = strip_scheme(s, "http://").or_else(|| strip_scheme(s, "https://")) {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let host_part = split_host_port(authority).0;
-        return is_loopback_host(host_part);
-    }
-    if let Some(rest) = strip_scheme(s, "ssh://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        let host_part = split_host_port(host_port).0;
-        return is_loopback_host(host_part);
-    }
-    let authority = s.split(['/', '?', '#']).next().unwrap_or("");
-    let host_part = split_host_port(authority).0;
-    is_loopback_host(host_part)
+    icebow_proto::rex_endpoint_is_local(raw_host)
 }
 
 fn strip_scheme<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {

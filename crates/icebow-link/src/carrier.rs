@@ -109,6 +109,86 @@ pub fn valid_host(host: &HostId) -> bool {
     EndpointId::from_str(&host.0).is_ok()
 }
 
+#[cfg(windows)]
+fn harden_windows_private(path: &Path) {
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE, LocalFree},
+        Security::{
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT,
+                SetNamedSecurityInfoW,
+            },
+            DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+            PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let mut token: HANDLE = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return;
+    }
+    let mut needed: u32 = 0;
+    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        unsafe { CloseHandle(token) };
+        return;
+    }
+    let mut buf = vec![0u8; needed as usize];
+    let ok = unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) };
+    unsafe { CloseHandle(token) };
+    if ok == 0 {
+        return;
+    }
+    let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+    let mut wide_sid: *mut u16 = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut wide_sid) } == 0 || wide_sid.is_null() {
+        return;
+    }
+    let mut len = 0usize;
+    while len < 256 && unsafe { *wide_sid.add(len) } != 0 {
+        len += 1;
+    }
+    let user_sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(wide_sid, len) });
+    unsafe { LocalFree(wide_sid.cast()) };
+
+    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})");
+    let wide_sddl = wide(OsStr::new(&sddl));
+    let mut sd: *mut std::ffi::c_void = ptr::null_mut();
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide_sddl.as_ptr(), 1, &mut sd, ptr::null_mut()) }
+        == 0
+        || sd.is_null()
+    {
+        return;
+    }
+    let mut dacl = ptr::null_mut();
+    let mut dacl_present: i32 = 0;
+    let mut dacl_defaulted: i32 = 0;
+    if unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) } != 0
+        && dacl_present != 0
+        && !dacl.is_null()
+    {
+        let mut wide_path = wide(path.as_os_str());
+        unsafe {
+            SetNamedSecurityInfoW(
+                wide_path.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dacl,
+                ptr::null_mut(),
+            );
+        }
+    }
+    unsafe { LocalFree(sd) };
+}
+
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
@@ -125,6 +205,8 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
                 let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(tightened));
             }
         }
+        #[cfg(windows)]
+        harden_windows_private(folder);
     }
     let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -155,10 +237,16 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
             let _ = std::fs::remove_file(&tmp);
             return Err(why).with_context(|| format!("could not write {}", path.display()));
         }
+        #[cfg(windows)]
+        harden_windows_private(&tmp);
     }
     for attempt in 0..10 {
         match std::fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                #[cfg(windows)]
+                harden_windows_private(path);
+                return Ok(());
+            }
             Err(why) if attempt < 9 && why.kind() == std::io::ErrorKind::PermissionDenied => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -190,6 +278,13 @@ pub(crate) fn identity(path: &Path) -> Result<SecretKey> {
                     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(tightened));
                 }
             }
+        }
+        #[cfg(windows)]
+        {
+            if let Some(folder) = path.parent() {
+                harden_windows_private(folder);
+            }
+            harden_windows_private(path);
         }
         return SecretKey::from_str(kept.trim()).ok().with_context(|| format!("{} is not a key", path.display()));
     }

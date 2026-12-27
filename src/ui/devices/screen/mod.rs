@@ -351,8 +351,11 @@ struct ScreenGesture {
     mode: ScreenGestureMode,
     hold_round: Option<u64>,
     last_send_ms: f64,
+    last_move_ms: f64,
     scroll_acc_x: f64,
     scroll_acc_y: f64,
+    scroll_vel_x: f64,
+    scroll_vel_y: f64,
     /// Two-finger pinch/pan anchor state.
     pinch_start_dist: f32,
     pinch_start_mid: Point<Points>,
@@ -467,9 +470,35 @@ pub fn screen_picture(
     on_action: impl Fn(ScreenAction) + Copy + 'static,
     take_keys: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    screen_picture_with(pictures_of(source), geometry, zoom, mode, cursor, drag_locked, on_action, take_keys)
+    screen_picture_with_scroll(source, geometry, zoom, mode, cursor, drag_locked, || false, on_action, take_keys)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn screen_picture_with_scroll(
+    source: impl Fn() -> SharedString + Copy + 'static,
+    geometry: impl Fn() -> Option<FrameGeometry> + Copy + 'static,
+    zoom: Signal<ZoomView>,
+    mode: impl Fn() -> ScreenInputMode + Copy + 'static,
+    cursor: Signal<(f64, f64)>,
+    drag_locked: Signal<bool>,
+    natural_trackpad_scroll: impl Fn() -> bool + Copy + 'static,
+    on_action: impl Fn(ScreenAction) + Copy + 'static,
+    take_keys: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    screen_picture_with_options(
+        pictures_of(source),
+        geometry,
+        zoom,
+        mode,
+        cursor,
+        drag_locked,
+        natural_trackpad_scroll,
+        on_action,
+        take_keys,
+    )
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn screen_picture_with(
     pictures: Signal<Pictures>,
@@ -481,11 +510,27 @@ fn screen_picture_with(
     on_action: impl Fn(ScreenAction) + Copy + 'static,
     take_keys: impl Fn() -> bool + Copy + 'static,
 ) -> View {
+    screen_picture_with_options(pictures, geometry, zoom, mode, cursor, drag_locked, || false, on_action, take_keys)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn screen_picture_with_options(
+    pictures: Signal<Pictures>,
+    geometry: impl Fn() -> Option<FrameGeometry> + Copy + 'static,
+    zoom: Signal<ZoomView>,
+    mode: impl Fn() -> ScreenInputMode + Copy + 'static,
+    cursor: Signal<(f64, f64)>,
+    drag_locked: Signal<bool>,
+    natural_trackpad_scroll: impl Fn() -> bool + Copy + 'static,
+    on_action: impl Fn(ScreenAction) + Copy + 'static,
+    take_keys: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let room = signal(Size::<Points>::default());
     let surface = element_ref();
     let taking = computed(take_keys);
     let gesture = signal(None::<ScreenGesture>);
     let round = signal(0_u64);
+    let momentum_gen = stored(0_u64);
     let last_click = stored(None::<LastClick>);
     let wheel_state = stored(WheelAccum::default());
     let last_zoom_commit = stored(0.0_f64);
@@ -565,6 +610,8 @@ fn screen_picture_with(
 
         match event.phase {
             TouchPhase::Start => {
+                // Cancel any active inertial scroll decay immediately on touch-down.
+                momentum_gen.with(|g| *g = g.wrapping_add(1));
                 if taking.get_untracked() {
                     surface.focus();
                 }
@@ -594,8 +641,11 @@ fn screen_picture_with(
                             mode: ScreenGestureMode::TwoFingerPending,
                             hold_round: None,
                             last_send_ms: now,
+                            last_move_ms: now,
                             scroll_acc_x: 0.0,
                             scroll_acc_y: 0.0,
+                            scroll_vel_x: 0.0,
+                            scroll_vel_y: 0.0,
                             pinch_start_dist: dist,
                             pinch_start_mid: mid,
                             pinch_start_zoom: zoom.get_untracked(),
@@ -624,8 +674,11 @@ fn screen_picture_with(
                     mode: ScreenGestureMode::Pending,
                     hold_round: touch_hold.then_some(this),
                     last_send_ms: now,
+                    last_move_ms: now,
                     scroll_acc_x: 0.0,
                     scroll_acc_y: 0.0,
+                    scroll_vel_x: 0.0,
+                    scroll_vel_y: 0.0,
                     pinch_start_dist: 1.0,
                     pinch_start_mid: at,
                     pinch_start_zoom: zoom.get_untracked(),
@@ -686,8 +739,10 @@ fn screen_picture_with(
                     if current.mode == ScreenGestureMode::TwoFingerScroll || mid_moved >= 10.0 {
                         let step_dx = f64::from(mid.x.0 - current.last_point.x.0);
                         let step_dy = f64::from(mid.y.0 - current.last_point.y.0);
+                        let dt_ms = (now - current.last_move_ms).clamp(4.0, 120.0);
                         current.mode = ScreenGestureMode::TwoFingerScroll;
                         current.last_point = mid;
+                        current.last_move_ms = now;
                         let z = zoom.get_untracked();
                         if !trackpad && z.is_zoomed() {
                             // Two-finger pan across the zoomed display in Direct Touch mode.
@@ -700,8 +755,17 @@ fn screen_picture_with(
                                 commit_zoom(next, false);
                             }
                         } else {
-                            current.scroll_acc_x += -step_dx * TOUCH_SCROLL_GAIN;
-                            current.scroll_acc_y += -step_dy * TOUCH_SCROLL_GAIN;
+                            // In Trackpad mode, 1-finger movement drives the pointer/viewport directly
+                            // (drag down -> cursor moves down), so 2-finger drag down scrolls down (`+1.0`)
+                            // by default unless `natural_trackpad_scroll` is toggled on. Direct Touch mode
+                            // touches content directly (`-1.0`).
+                            let sign = if trackpad && !untracked(natural_trackpad_scroll) { 1.0 } else { -1.0 };
+                            let delta_x = sign * step_dx * TOUCH_SCROLL_GAIN;
+                            let delta_y = sign * step_dy * TOUCH_SCROLL_GAIN;
+                            current.scroll_vel_x = current.scroll_vel_x * 0.45 + (delta_x / dt_ms) * 0.55;
+                            current.scroll_vel_y = current.scroll_vel_y * 0.45 + (delta_y / dt_ms) * 0.55;
+                            current.scroll_acc_x += delta_x;
+                            current.scroll_acc_y += delta_y;
                             let ready = now - current.last_send_ms >= WHEEL_INTERVAL_MS
                                 || current.scroll_acc_x.abs() >= 24.0
                                 || current.scroll_acc_y.abs() >= 24.0;
@@ -894,18 +958,43 @@ fn screen_picture_with(
                     ScreenGestureMode::TwoFingerScroll => {
                         if !trackpad && zoom.get_untracked().is_zoomed() {
                             commit_zoom(zoom.get_untracked(), true);
-                        } else if current.scroll_acc_x.abs() >= 1.0 || current.scroll_acc_y.abs() >= 1.0 {
+                        } else {
                             let (sx, sy) = if trackpad {
                                 cursor.get_untracked()
                             } else {
                                 share_point(current.last_point, true).unwrap_or((0.5, 0.5))
                             };
-                            on_action(ScreenAction::Scroll {
-                                x: sx,
-                                y: sy,
-                                dx: current.scroll_acc_x,
-                                dy: current.scroll_acc_y,
-                            });
+                            if current.scroll_acc_x.abs() >= 1.0 || current.scroll_acc_y.abs() >= 1.0 {
+                                on_action(ScreenAction::Scroll {
+                                    x: sx,
+                                    y: sy,
+                                    dx: current.scroll_acc_x,
+                                    dy: current.scroll_acc_y,
+                                });
+                            }
+                            let speed = current.scroll_vel_x.hypot(current.scroll_vel_y);
+                            if !reduce_motion() && (now - current.last_move_ms) <= 90.0 && speed >= 0.35 {
+                                let epoch = momentum_gen.with(|g| {
+                                    *g = g.wrapping_add(1);
+                                    *g
+                                });
+                                let mut vx = (current.scroll_vel_x * 16.0).clamp(-160.0, 160.0);
+                                let mut vy = (current.scroll_vel_y * 16.0).clamp(-160.0, 160.0);
+                                spawn(async move {
+                                    for _ in 0..24 {
+                                        timer(std::time::Duration::from_millis(16)).await;
+                                        if momentum_gen.try_with(|g| *g == epoch) != Some(true) {
+                                            break;
+                                        }
+                                        vx *= 0.85;
+                                        vy *= 0.85;
+                                        if vx.abs() < 1.2 && vy.abs() < 1.2 {
+                                            break;
+                                        }
+                                        on_action(ScreenAction::Scroll { x: sx, y: sy, dx: vx, dy: vy });
+                                    }
+                                });
+                            }
                         }
                     }
                     ScreenGestureMode::TrackpadMove => {

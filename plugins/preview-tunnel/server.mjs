@@ -55,8 +55,6 @@ function detectProviders({ force = false } = {}) {
   return cachedProviders;
 }
 
-detectProviders({ force: true });
-
 function hostCall(method, params, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     if (stdinClosed) {
@@ -180,10 +178,18 @@ function closeAfter(entry, minutes) {
   }, minutes * 60 * 1000);
 }
 
+// Admin, debug, database, and Icebow daemon ports that must never be exposed through a preview tunnel.
+const DENIED_TUNNEL_PORTS = new Set([
+  2375, 2376, 3306, 3389, 5037, 5432, 5900, 6379, 9200, 9222, 9229, 11211, 27017, 44330,
+]);
+
 async function openTunnel({ port, provider = 'auto', label = '', session = null, minutes = null }) {
   const numPort = Number(port);
   if (!Number.isInteger(numPort) || numPort < 1024 || numPort > 65535) {
     throw new Error('Port must be an integer between 1024 and 65535.');
+  }
+  if (DENIED_TUNNEL_PORTS.has(numPort)) {
+    throw new Error(`Port ${numPort} is a sensitive debug, database, or daemon port and cannot be tunneled.`);
   }
   const openFor = tunnelMinutes(minutes);
   stopTunnel(numPort);
@@ -191,9 +197,15 @@ async function openTunnel({ port, provider = 'auto', label = '', session = null,
 
   let chosen = provider;
   if (chosen === 'auto') {
-    if (prov.tailscale) chosen = 'tailscale-private';
-    else if (prov.cloudflared) chosen = 'cloudflared';
-    else throw new Error('Neither `cloudflared` nor `tailscale` was found or active.');
+    if (prov.tailscale) {
+      chosen = 'tailscale-private';
+    } else if (prov.cloudflared) {
+      throw new Error(
+        'Tailscale is not active for a private tailnet preview. Pass provider="cloudflared" explicitly to open a public Cloudflare tunnel.',
+      );
+    } else {
+      throw new Error('Neither `cloudflared` nor `tailscale` was found or active.');
+    }
   }
 
   if (chosen === 'loopback') {
@@ -611,9 +623,9 @@ rl.on('line', async (line) => {
 
   try {
     if (frame.method === 'plugin.initialize') {
-      const prov = detectProviders({ force: true });
-      reply({ protocol: 'icebow-plugin/1', providers: { cloudflared: prov.cloudflared, tailscale: prov.tailscale } });
+      reply({ protocol: 'icebow-plugin/1' });
       setImmediate(() => {
+        detectProviders({ force: true });
         pushCanvasState();
       });
     } else if (frame.method === 'plugin.call') {

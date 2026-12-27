@@ -15,11 +15,11 @@ mod widgets;
 
 pub(crate) use button::{
     NavFocusable, Size, TILE, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph,
-    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, forge_tile, frosted_interactive,
-    glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button, picked_tile_row,
-    picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button, small_icon_button,
-    small_icon_button_of, small_icon_button_sized, system_menu, tile_row, tool_button, update_button,
-    waiting_foot_icon_button, waiting_icon_button, way_button,
+    bindable, button, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
+    frosted_interactive, glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button,
+    picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
+    small_icon_button, small_icon_button_of, small_icon_button_sized, system_menu, tile_row, tool_button,
+    update_button, waiting_foot_icon_button, waiting_icon_button, way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
@@ -30,7 +30,7 @@ pub(crate) use chip::{
 };
 pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,
-    screen_picture, secret_field, secret_field_with_focus,
+    screen_picture, screen_picture_with_scroll, secret_field, secret_field_with_focus,
 };
 pub(crate) use icons::{Icon, ProviderLogo, ToolIcon, icon, icon_of, is_shell_command, looks_like_shell_prompt_title};
 #[cfg(test)]
@@ -59,7 +59,7 @@ pub(crate) use motion::{
     swipe_spring, words_rise,
 };
 pub(crate) use room::{
-    BarRoom, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, small, touch_target,
+    BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, small, touch_target,
     wide_stage,
 };
 pub(crate) use session::turn::{
@@ -80,6 +80,7 @@ pub(crate) use session::{
 pub(crate) use settings::{
     HostStatus, Part,
     choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways},
+    confirm_destructive,
     fields::{
         SecretDrawerCopy, TextDrawerCopy, draft_differs, kept_field, kept_words_with, quiet_kept_field,
         secret_edit_drawer, settings_input, text_edit_drawer,

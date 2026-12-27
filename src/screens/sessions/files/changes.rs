@@ -16,8 +16,8 @@ use crate::{
     keybindings::NavZone,
     stage::{Presentation, SurfaceContext},
     ui::{
-        Icon, Ink, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, SwipeRule, Type, Variant, button, icon,
-        icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed, waiting,
+        Icon, Ink, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, Type, Variant, button, icon, icon_of, ink,
+        label, note, open_in, panes, pick, segmented, small_icon_button, waiting,
     },
 };
 
@@ -196,7 +196,7 @@ fn viewed_key(project_at: u32, path: &str) -> String {
 
 fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> impl IntoElement {
     let patched = computed(move || host.patched());
-    let (side_pref, wrap_pref, _) = host.diff_prefs();
+    let (side_pref, wrap_pref) = host.diff_prefs();
     let wide_view = move || panes() && ctx.presentation.get() == Presentation::Full;
     // Reset mode-local Split/Inline override when switching between Docked and Full so shrinking
     // back to Docked returns cleanly to Unified instead of squeezing a Split diff into 460px.
@@ -554,12 +554,17 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .border_r_1()
                 .border_color(|| theme().border.opacity(0.6))
                 .bg(crate::ui::paint::BACKGROUND)
-                .p_2p5()
+                .pt_2p5()
                 .gap_2()
-                .child(search)
-                .child(label(stats_line, Type::Meta).px_1().text_color(crate::ui::paint::MUTED_FG))
-                .child(all_row)
-                .child(scroll().flex_1().min_h(px(0.0)).child(list))
+                .child(
+                    view()
+                        .px_2p5()
+                        .gap_2()
+                        .child(search)
+                        .child(label(stats_line, Type::Meta).px_1().text_color(crate::ui::paint::MUTED_FG))
+                        .child(all_row),
+                )
+                .child(scroll().flex_1().min_h(px(0.0)).child(view().px_2p5().pb_2p5().child(list)))
         },
     );
 
@@ -677,28 +682,6 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .border_b_1()
                 .border_color(|| theme().border.opacity(0.6))
                 .test_id("changes-file-stepper")
-                .pan_activation(PanActivation::default().active_offset_x(px(14.0)).fail_offset_y(px(10.0)))
-                .pan_enabled(|| !is_desktop())
-                .on_pan_end(move |event: &PanEvent| {
-                    let dx = event.translation.x.0;
-                    let dir = if dx < 0.0
-                        && swipe_committed(event.cancelled, -dx, -event.velocity_x, 320.0, SwipeRule::HORIZONTAL_TAB)
-                    {
-                        Some(1_isize)
-                    } else if dx > 0.0
-                        && swipe_committed(event.cancelled, dx, event.velocity_x, 320.0, SwipeRule::HORIZONTAL_TAB)
-                    {
-                        Some(-1_isize)
-                    } else {
-                        None
-                    };
-                    if let Some(step) = dir
-                        && let Some(p) = place()
-                        && let Some(target) = step_file(&p.files, selected_file.get_untracked().as_deref(), step)
-                    {
-                        choose_file(Some(target));
-                    }
-                })
                 .child(prev)
                 .child(view().flex_shrink(1.0).min_w(px(0.0)).child(picker))
                 .child(next)
@@ -955,11 +938,9 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
 
     if let Some(kb) = crate::keybindings::current_keybindings() {
         kb.set_stage_scroll(move |delta: f32| {
-            let dir = if delta >= 0.0 { 1 } else { -1 };
-            if let Some(p) = untracked(place)
-                && let Some(target) = step_file(&p.files, selected_file.get_untracked().as_deref(), dir)
-            {
-                choose_file(Some(target));
+            if let Some(api) = diff_ref.api::<DiffViewApi>() {
+                let cur = api.scroll_offset();
+                api.set_scroll_offset(Point::new(cur.x, px((cur.y.0 + delta).max(0.0))));
             }
         });
     }

@@ -10,7 +10,7 @@ use super::{
     words,
 };
 use crate::{
-    i18n::{tr, tr_args, tr_args_string, tr_string},
+    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     timeline::{PictureLoad, Said, SentFile, SentPicture, is_video},
     ui::{
         button::{NavFocusable, focus_ring},
@@ -25,6 +25,7 @@ use crate::{
 
 pub(super) fn said(
     of: impl Fn() -> Said + Copy + 'static,
+    animate_enter: bool,
     on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
     acts: View,
@@ -33,6 +34,7 @@ pub(super) fn said(
     let words = move || of().text;
     let about = move || of().about;
     let from = move || of().from;
+    let is_sending = move || of().sending;
     let along = move || {
         let said = of();
         said.files
@@ -52,6 +54,10 @@ pub(super) fn said(
             .gap_2()
             .rounded(crate::ui::paint::CORNER_LG)
             .bg(|| tokens::ink(Ink::Message))
+            .transition_opacity()
+            .duration(if motion::is_reduced() { 0.0 } else { motion::INSTANT })
+            .ease_out()
+            .style_when(is_sending, |s| s.opacity(0.88))
             .child(each(
                 about_keyed,
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
@@ -78,6 +84,20 @@ pub(super) fn said(
                 },
             ))
     });
+    let sending_status = when(is_sending, || {
+        let arrives = motion().entering(motion::line_arrives());
+        view()
+            .test_id("said-sending")
+            .bind_motion(&arrives)
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .pr_1()
+            .child(muted_ring(11.0))
+            .child(label(Tr("app.host.sending"), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
+    });
+    let ready_acts = view().style_when(is_sending, |s| s.hidden()).child(acts);
+    let should_enter = animate_enter || untracked(is_sending);
     let turn = view()
         .group()
         .items_end()
@@ -100,7 +120,14 @@ pub(super) fn said(
         .child(sent_pictures(move || of().pictures, on_look))
         .child(went_along(along))
         .child(bubble)
-        .child(acts);
+        .child(sending_status)
+        .child(ready_acts);
+    let turn = if should_enter {
+        let arrives = motion().entering(motion::message_arrives());
+        turn.bind_motion(&arrives)
+    } else {
+        turn
+    };
     swipe_to_quote(turn, words, on_ask, "swipe-quote-said")
 }
 
@@ -145,7 +172,7 @@ pub(super) fn swipe_to_quote(
                 .text_color(crate::ui::paint::FOREGROUND)
                 .bind_opacity(&badge_opacity)
                 .child(icon(Icon::Quote, 13.0));
-            let icon_pill = if reduce_motion() { icon_pill } else { icon_pill.bind_scale(&badge_scale) };
+            let icon_pill = if motion::is_reduced() { icon_pill } else { icon_pill.bind_scale(&badge_scale) };
             view()
                 .absolute()
                 .left_0()
@@ -173,7 +200,7 @@ pub(super) fn swipe_to_quote(
         .on_pan_end(move |event: &PanEvent| {
             dragging.set(false);
             let dx = event.value_x.unwrap_or(event.translation.x.0);
-            if dx <= 0.0 || reduce_motion() {
+            if dx <= 0.0 || motion::is_reduced() {
                 drag_x.set(0.0);
             } else {
                 let _ = drag_x.spring(0.0, motion::swipe_spring(event.velocity_x));
@@ -352,7 +379,7 @@ fn sent_picture_placeholder(failed: bool) -> View {
         .text_color(crate::ui::paint::MUTED_FG)
         .style_when(move || failed, |s| s.opacity(0.55))
         .child(icon(Icon::Photo, 20.0));
-    if failed || reduce_motion() {
+    if failed || motion::is_reduced() {
         glyph
     } else {
         let pulse = motion();
@@ -369,8 +396,8 @@ fn sent_pictures(
     let one = move |picture: ReadSignal<(usize, SentPicture)>, _| {
         let at = picture.with_untracked(|(at, _)| *at);
         let initial_local = picture.with_untracked(|(_, picture)| match &picture.load {
-            PictureLoad::Uploading { local, .. } => Some(local.clone()),
-            PictureLoad::Pending | PictureLoad::Ready(_) => None,
+            PictureLoad::Uploading { local, .. } if !local.is_empty() => Some(local.clone()),
+            PictureLoad::Uploading { .. } | PictureLoad::Pending | PictureLoad::Ready(_) => None,
         });
         let last_local = stored(initial_local);
         let ready_loaded = signal(false);
@@ -380,7 +407,9 @@ fn sent_pictures(
             picture.with(|(_, picture)| match &picture.load {
                 PictureLoad::Ready(address) => Some(address.clone()),
                 PictureLoad::Uploading { local, .. } => {
-                    last_local.replace(Some(local.clone()));
+                    if !local.is_empty() {
+                        last_local.replace(Some(local.clone()));
+                    }
                     None
                 }
                 PictureLoad::Pending => None,
@@ -413,11 +442,11 @@ fn sent_pictures(
             }
             picture
                 .with(|(_, picture)| match &picture.load {
-                    PictureLoad::Uploading { local, .. } => {
+                    PictureLoad::Uploading { local, .. } if !local.is_empty() => {
                         last_local.replace(Some(local.clone()));
                         Some(local.clone())
                     }
-                    PictureLoad::Pending | PictureLoad::Ready(_) => None,
+                    PictureLoad::Uploading { .. } | PictureLoad::Pending | PictureLoad::Ready(_) => None,
                 })
                 .or_else(|| last_local.get())
         });
@@ -460,7 +489,7 @@ fn sent_pictures(
                         image(ImageSrc::from(url))
                             .size_full()
                             .object_fit(ResizeMode::Cover)
-                            .fade_duration(if reduce_motion() { 0.0 } else { 180.0 })
+                            .fade_duration(if motion::is_reduced() { 0.0 } else { 180.0 })
                             .on_load(move |_: &Size<DevicePixels>| ready_loaded.set(true))
                             .on_error(move |_: &str| ready_failed.set(true)),
                     )
@@ -475,7 +504,7 @@ fn sent_pictures(
             .bg(|| theme().background.opacity(0.52))
             .pointer_events(PointerEvents::None)
             .transition_opacity()
-            .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+            .duration(if motion::is_reduced() { 0.0 } else { motion::INSTANT })
             .ease_out()
             .style_when(move || !is_uploading(), |s| s.opacity(0.0))
             .child(when(is_uploading, || muted_ring(18.0)));

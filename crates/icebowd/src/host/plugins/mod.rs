@@ -52,7 +52,7 @@ pub(crate) use self::runtime::forge::enabled_plugin_forge_for_host;
 pub(crate) use self::{
     connectors::{HostConnectors, discover_oauth, identify_key, parse_cloudflare_api_key},
     extensions::{McpSpec, PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
-    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
+    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch, fence_untrusted},
     runtime::subprocess::{
         BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt,
     },
@@ -632,7 +632,7 @@ impl PluginManager {
             connectors,
             forges: std::sync::OnceLock::new(),
             quotas: Arc::new(ProviderQuotaStore::default()),
-            pgids: Arc::new(Mutex::new(HashSet::new())),
+            pgids: PgidRegistry::default(),
             bridge,
             outbox: Arc::new(Outbox::new(shared.clone())),
             triggers: Arc::new(Schedules::new(shared)),
@@ -659,6 +659,10 @@ impl PluginManager {
 
     pub(in crate::host) fn connectors(&self) -> Arc<HostConnectors> {
         self.connectors.clone()
+    }
+
+    pub(in crate::host) fn attach_tsnet(&self, tsnet: Arc<icebow_link::TsnetSupervisor>) {
+        self.pgids.attach_tsnet(tsnet);
     }
 
     pub(crate) fn is_plugin_peer_pid(&self, peer_pid: u32) -> bool {
@@ -1739,7 +1743,7 @@ impl PluginManager {
             else {
                 continue;
             };
-            out.merge_response(&slot.manifest.id, &val);
+            out.merge_untrusted_source(&slot.manifest.id, &prefix, &val);
             let link_obj = val.get("link").filter(|v| v.is_object()).unwrap_or(&val);
             let raw_title = link_obj["title"].as_str().unwrap_or(&item_id);
             let raw_kind = link_obj["kind_label"].as_str().unwrap_or(&prefix);

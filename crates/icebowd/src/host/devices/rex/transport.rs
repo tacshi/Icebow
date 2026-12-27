@@ -110,7 +110,16 @@ impl RexEndpoint {
         }
         match self {
             Self::Unix { .. } => parent_is_local,
-            Self::Http { host, .. } | Self::Https { host, .. } => {
+            Self::Http { host, .. } => {
+                if is_link_local_or_unspecified_host(host) {
+                    return false;
+                }
+                if is_loopback_host(host) || is_private_lan_host(host) {
+                    return parent_is_local;
+                }
+                true
+            }
+            Self::Https { host, .. } => {
                 if is_link_local_or_unspecified_host(host) {
                     return false;
                 }
@@ -184,6 +193,8 @@ impl SshTunnelGuard {
             "-T",
             "-o",
             "BatchMode=yes",
+            "-o",
+            "ProxyCommand=none",
             "-o",
             "ForwardAgent=no",
             "-o",
@@ -367,6 +378,8 @@ async fn discover_remote_rex_socket(target: &str) -> Result<String> {
         "-T",
         "-o",
         "BatchMode=yes",
+        "-o",
+        "ProxyCommand=none",
         "-o",
         "ForwardAgent=no",
         "-o",
@@ -619,6 +632,7 @@ pub(super) async fn dial_control(
     preferred_label: &str,
     fallback_label: &str,
     reconnect_token: Option<&str>,
+    register_actions: bool,
     on_perform: PerformHandler,
     on_sessions: Option<SessionCountCallback>,
     on_block_event: Option<BlockEventCallback>,
@@ -632,13 +646,14 @@ pub(super) async fn dial_control(
                 .dial_raw(&dial_host, *port)
                 .await
                 .with_context(|| format!("dial {dial_host}:{port} over built-in Tailscale"))?;
-            let (client, task) = RexClient::connect_tls(
+            let (client, task) = RexClient::connect_tls_with_options(
                 stream,
                 &dial_host,
                 *port,
                 preferred_label,
                 fallback_label,
                 reconnect_token,
+                register_actions,
                 on_perform,
                 on_sessions,
                 on_block_event,
@@ -652,13 +667,14 @@ pub(super) async fn dial_control(
             let stream = TcpStream::connect((host.as_str(), *port))
                 .await
                 .with_context(|| format!("dial {host}:{port} over TCP"))?;
-            let (client, task) = RexClient::connect_tls(
+            let (client, task) = RexClient::connect_tls_with_options(
                 stream,
                 host,
                 *port,
                 preferred_label,
                 fallback_label,
                 reconnect_token,
+                register_actions,
                 on_perform,
                 on_sessions,
                 on_block_event,
@@ -672,13 +688,14 @@ pub(super) async fn dial_control(
             let stream = TcpStream::connect((host.as_str(), *port))
                 .await
                 .with_context(|| format!("dial {host}:{port} over TCP"))?;
-            let (client, task) = RexClient::connect_plain(
+            let (client, task) = RexClient::connect_plain_with_options(
                 stream,
                 host,
                 *port,
                 preferred_label,
                 fallback_label,
                 reconnect_token,
+                register_actions,
                 on_perform,
                 on_sessions,
                 on_block_event,
@@ -694,13 +711,14 @@ pub(super) async fn dial_control(
                 let stream = tokio::net::UnixStream::connect(path)
                     .await
                     .with_context(|| format!("connect Rex unix socket {}", path.display()))?;
-                let (client, task) = RexClient::connect_plain(
+                let (client, task) = RexClient::connect_plain_with_options(
                     stream,
                     "rex",
                     80,
                     preferred_label,
                     fallback_label,
                     reconnect_token,
+                    register_actions,
                     on_perform,
                     on_sessions,
                     on_block_event,
@@ -712,7 +730,7 @@ pub(super) async fn dial_control(
             }
             #[cfg(not(unix))]
             {
-                let _ = path;
+                let _ = (path, register_actions);
                 bail!("Unix socket Rex endpoints are not supported on this platform.");
             }
         }
@@ -724,13 +742,14 @@ pub(super) async fn dial_control(
                 let stream = connect_unix_with_retry(&sock_path)
                     .await
                     .with_context(|| format!("connect forwarded Rex SSH socket for {target}"))?;
-                let (client, task) = RexClient::connect_plain(
+                let (client, task) = RexClient::connect_plain_with_options(
                     stream,
                     "rex",
                     80,
                     preferred_label,
                     fallback_label,
                     reconnect_token,
+                    register_actions,
                     on_perform,
                     on_sessions,
                     on_block_event,
@@ -742,7 +761,7 @@ pub(super) async fn dial_control(
             }
             #[cfg(not(unix))]
             {
-                let _ = (target, remote_socket);
+                let _ = (target, remote_socket, register_actions);
                 bail!("SSH Rex tunnels are only supported on macOS and Linux.");
             }
         }
@@ -841,17 +860,25 @@ fn is_non_tailscale_local_domain(host: &str) -> bool {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") {
-        return true;
-    }
-    host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    icebow_proto::is_rex_loopback_host(host)
 }
 
 fn is_link_local_or_unspecified_host(host: &str) -> bool {
     match host.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(v4)) => v4.is_unspecified() || v4.is_link_local() || v4.is_broadcast(),
         Ok(std::net::IpAddr::V6(v6)) => v6.is_unspecified() || v6.is_unicast_link_local(),
+        Err(_) => false,
+    }
+}
+
+fn is_private_lan_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower.ends_with(".local") || lower.ends_with(".lan") || lower.ends_with(".home.arpa") {
+        return true;
+    }
+    match lower.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_private(),
+        Ok(std::net::IpAddr::V6(v6)) => (v6.segments()[0] & 0xfe00) == 0xfc00,
         Err(_) => false,
     }
 }
@@ -1080,6 +1107,13 @@ mod tests {
         let metadata_http = parse_rex_endpoint("http://169.254.169.254:80", 443, None).unwrap();
         assert!(!metadata_http.is_allowed_for_discovered_child(true, &icebow_home));
         assert!(!metadata_http.is_allowed_for_discovered_child(false, &icebow_home));
+
+        let lan_http = parse_rex_endpoint("http://192.168.1.1:80", 443, None).unwrap();
+        assert!(lan_http.is_allowed_for_discovered_child(true, &icebow_home));
+        assert!(!lan_http.is_allowed_for_discovered_child(false, &icebow_home));
+
+        let mdns_http = parse_rex_endpoint("http://printer.local:7297", 443, None).unwrap();
+        assert!(!mdns_http.is_allowed_for_discovered_child(false, &icebow_home));
 
         let ssh_ep = parse_rex_endpoint("ssh://shibang@66.112.219.194", 443, None).unwrap();
         assert!(ssh_ep.is_allowed_for_discovered_child(false, &icebow_home));

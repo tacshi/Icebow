@@ -300,6 +300,7 @@ fn blocked_attention_banner_renders_mode_driven_controls_without_blind_yes_no() 
             }),
             on_send_reply: std::rc::Rc::new(|text: String| {
                 REPLIES.get().unwrap().lock().unwrap().push(text);
+                true
             }),
             on_select_choice: std::rc::Rc::new(|act: &PromptAction| {
                 CHOICES.get().unwrap().lock().unwrap().push(act.clone());

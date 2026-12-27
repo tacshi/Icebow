@@ -84,7 +84,7 @@ fn main() -> impl std::process::Termination {
         #[cfg(target_os = "windows")]
         icon: nsh_dir.as_ref().map(|dir| dir.join("icon.ico")).filter(|file| file.is_file()),
         #[cfg(any(target_os = "windows", target_os = "linux"))]
-        schemes: vec!["icebow1".to_owned()],
+        schemes: vec!["icebow1".to_owned(), "rex".to_owned()],
         ..Default::default()
     };
     platform::run_app(

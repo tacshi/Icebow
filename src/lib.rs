@@ -201,6 +201,7 @@ fn app_body(options: StartOptions) -> impl IntoElement {
     bar.height = Some(Points(ui::BAR));
     let mut window = WindowAttributes::default();
     window.title_bar = Some(bar);
+    window.min_size = Some(Some(size(px(380.0), px(500.0))));
     app_window()
         .id("main")
         .title("Icebow")

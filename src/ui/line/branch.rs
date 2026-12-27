@@ -1,5 +1,4 @@
-use crate::i18n::l;
-use crate::i18n::tr;
+use crate::i18n::{l, tr};
 use crate::ui::room;
 use std::rc::Rc;
 
@@ -13,6 +12,7 @@ use crate::{
         button::{NavFocusable, system_menu},
         chip::branch_chip,
         icons::{Icon, icon},
+        motion,
         text::{STRONG, Type, label},
     },
 };
@@ -33,9 +33,9 @@ pub struct BranchChoice {
     pub enabled: bool,
 }
 
-/// The branch chip beside the folder chip, and the menu it opens: on a computer a card over the
-/// Line, the branches and pull requests to carry on on a card of their own; on a phone the system's
-/// menu, those in a submenu.
+/// The branch chip beside the folder chip, and the menu it opens: on a computer an anchored
+/// menu over the Line with full keyboard and remote-navigation trap support; on a phone the
+/// system's menu, with secondary branches in a submenu.
 pub struct BranchMenu<Ways, Others, Take, Open> {
     pub ways: Ways,
     pub others: Others,
@@ -63,15 +63,16 @@ where
             return system_menu(spoken, items, take, chip).flex_shrink(2.0).min_w(px(0.0)).into_element();
         }
         let listed = signal(false);
-        let within = signal(false);
-        let choice = move |choice: ReadSignal<BranchChoice>, idx: ReadSignal<usize>| {
-            let key = choice.with_untracked(|choice| choice.key.clone());
-            let key_remote = key.clone();
-            let chosen = move || choice.with(|choice| choice.chosen);
-            let enabled = move || choice.with(|choice| choice.enabled);
-            let title = move || choice.with(|choice| choice.title.clone());
-            let row_num = idx.get_untracked().saturating_add(1).min(u8::MAX as usize) as u8;
+        let carrying = signal(false);
+        let choice_row = move |entry: ReadSignal<(usize, BranchChoice)>, _| {
+            let (idx, key, initial_chosen) = entry.with_untracked(|(idx, c)| (*idx, c.key.clone(), c.chosen));
+            let chosen = move || entry.with(|(_, c)| c.chosen);
+            let enabled = move || entry.with(|(_, c)| c.enabled);
+            let title = move || entry.with(|(_, c)| c.title.clone());
+            let key_nav = key.clone();
             row()
+                .role(AccessibilityRole::Menuitem)
+                .selected(chosen)
                 .disabled(move || !enabled())
                 .disabled_style(|s| s.opacity(0.5))
                 .accessibility_label(move || {
@@ -82,125 +83,136 @@ where
                     }))
                 })
                 .on_press(move || {
-                    on_take(&key);
-                    listed.set(false);
+                    if enabled() {
+                        on_take(&key);
+                        carrying.set(false);
+                        listed.set(false);
+                    }
                 })
-                .nav_focus_scoped_when(
-                    NavZone::Session,
-                    row_num,
-                    0,
-                    choice.with_untracked(|c| c.chosen) || row_num == 1,
+                .nav_focus_in_trap_when(
+                    (idx.min(240) as u8).saturating_add(1),
+                    10,
+                    initial_chosen,
                     enabled,
                     move || {
-                        on_take(&key_remote);
+                        on_take(&key_nav);
+                        carrying.set(false);
                         listed.set(false);
                         true
                     },
                 )
-                .child(words(title, move || choice.with(|choice| choice.about.clone())))
+                .child(words(title, move || entry.with(|(_, c)| c.about.clone())))
                 .child(tick(16.0, chosen))
         };
-        let key = |choice: &BranchChoice| choice.key.clone();
-        let top = move || {
-            let carry = move || {
-                row()
-                    .accessibility_label(l(CARRY_ON))
-                    .on_press(move || within.set(true))
-                    .nav_focus_scoped(NavZone::Session, 250, 0, false, move || {
-                        within.set(true);
-                        true
-                    })
-                    .child(words(
-                        || SharedString::from(format!("{}\u{2026}", tr(CARRY_ON))),
-                        || tr("app.line_branch.in_a_folder_of_its_own"),
-                    ))
-                    .child(
-                        view()
-                            .flex_shrink_0()
-                            .text_color(crate::ui::paint::MUTED_FG)
-                            .child(icon(Icon::ChevronRight, 14.0)),
-                    )
-            };
+        let keyed_ways = move || ways().into_iter().enumerate().collect::<Vec<_>>();
+        let keyed_others = move || others().into_iter().enumerate().collect::<Vec<_>>();
+        let key = |(_, choice): &(usize, BranchChoice)| choice.key.clone();
+        let carry_entry = move || {
+            when(
+                move || !others().is_empty(),
+                move || {
+                    row()
+                        .role(AccessibilityRole::Menuitem)
+                        .accessibility_label(l(CARRY_ON))
+                        .on_press(move || carrying.set(true))
+                        .nav_focus_in_trap(250, 10, false, move || {
+                            carrying.set(true);
+                            true
+                        })
+                        .child(words(
+                            || SharedString::from(format!("{}\u{2026}", tr(CARRY_ON))),
+                            || tr("app.line_branch.in_a_folder_of_its_own"),
+                        ))
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG)
+                                .child(icon(Icon::ChevronRight, 14.0)),
+                        )
+                },
+            )
+        };
+        let top_level = move || {
             view()
+                .role(AccessibilityRole::Menu)
                 .gap_0p5()
                 .child(heading(l(HEADING)))
-                .child(each(ways, key, choice))
-                .child(when(move || !others().is_empty(), carry))
+                .child(each(keyed_ways, key, choice_row))
+                .child(carry_entry())
         };
-        let carried = move || {
-            let back = row()
+        let sub_level = move || {
+            let back_btn = row()
+                .role(AccessibilityRole::Menuitem)
                 .accessibility_label(tr("app.line_branch.back_to_where_the_work_goes"))
-                .on_press(move || within.set(false))
-                .nav_focus_scoped(NavZone::Session, 0, 0, false, move || {
-                    within.set(false);
+                .on_press(move || carrying.set(false))
+                .nav_focus_in_trap(0, 10, false, move || {
+                    carrying.set(false);
                     true
                 })
                 .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Back, 14.0)))
                 .child(label(l(CARRY_ON), Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG));
-            let all = scroll()
-                .max_h(px(CARRIED_MOST))
-                .label(tr(CARRY_ON))
-                .child(view().gap_0p5().child(each(others, key, choice)));
-            view().gap_0p5().child(back).child(all)
+            view().role(AccessibilityRole::Menu).gap_0p5().child(back_btn).child(
+                scroll().max_h(px(CARRIED_MOST)).label(tr(CARRY_ON)).child(view().gap_0p5().child(each(
+                    keyed_others,
+                    key,
+                    choice_row,
+                ))),
+            )
         };
-        let list = move || {
+        let popup_body = move || {
             focus_scope(
                 NavZone::Session,
                 move || listed.get(),
                 true,
                 Some(Rc::new(move || {
-                    if within.get_untracked() {
-                        within.set(false);
+                    if carrying.get_untracked() {
+                        carrying.set(false);
                     } else {
                         listed.set(false);
                     }
                     true
                 })),
                 move || {
-                    let panel = dynamic(move || {
-                        if within.get() {
-                            untracked(|| carried().into_element())
-                        } else {
-                            untracked(|| top().into_element())
-                        }
-                    });
-                    card(300.0).child(panel)
+                    card(300.0)
+                        .gap_0p5()
+                        .child(when(move || !carrying.get(), top_level))
+                        .child(when(move || carrying.get(), sub_level))
                 },
             )
         };
-        super::motion::animate_popover(
-            popover()
-                .open(move || Some(listed.get()))
-                .on_open_change(move |event: &PopoverEvent| {
-                    if let PopoverEvent::OpenChange(open, _) = event {
-                        if *open {
-                            within.set(false);
-                            on_open();
-                        }
-                        listed.set(*open);
-                    }
-                })
-                .placement(Placement::Top)
-                .align(Align::Start)
-                .offset(px(8.0))
-                .margin(px(room::MARGIN))
-                .trigger(chip.nav_focus_scoped(crate::keybindings::NavZone::Session, 2, 30, false, move || {
-                    let next = !listed.get_untracked();
-                    if next {
-                        within.set(false);
+        let trigger = chip.nav_focus_scoped(NavZone::Session, 2, 30, false, move || {
+            let next = !listed.get_untracked();
+            if next {
+                carrying.set(false);
+                on_open();
+            }
+            listed.set(next);
+            true
+        });
+        let pop = popover()
+            .open(move || Some(listed.get()))
+            .on_open_change(move |event: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(open, _) = event {
+                    if *open {
+                        carrying.set(false);
                         on_open();
+                    } else {
+                        carrying.set(false);
                     }
-                    listed.set(next);
-                    true
-                }))
-                .child(dynamic(list)),
-            Placement::Top,
-            Align::Start,
-        )
-        .flex_row()
-        .flex_shrink(2.0)
-        .min_w(px(0.0))
-        .into_element()
+                    listed.set(*open);
+                }
+            })
+            .placement(Placement::Top)
+            .align(Align::Start)
+            .offset(px(8.0))
+            .margin(px(room::MARGIN))
+            .trigger(trigger)
+            .child(popup_body());
+        motion::animate_popover(pop, Placement::Top, Align::Start)
+            .flex_row()
+            .flex_shrink(2.0)
+            .min_w(px(0.0))
+            .into_element()
     }
 }
 

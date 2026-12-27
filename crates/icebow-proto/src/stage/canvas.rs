@@ -821,6 +821,7 @@ pub fn prepare_canvas_html(raw_html: &str, extra_head: &str) -> String {
 /// Like [`prepare_canvas_html`], optionally extending the CSP with validated MCP App domain
 /// allowlists (`_meta.ui.csp`).
 pub fn prepare_canvas_html_with_csp(raw_html: &str, extra_head: &str, csp: Option<&CanvasCsp>) -> String {
+    let raw_html = raw_html.strip_prefix('\u{feff}').unwrap_or(raw_html);
     let sanitized_csp = csp.and_then(sanitize_canvas_csp);
     let allowed_resources = sanitized_csp.as_ref().map(|c| c.resource_domains.as_slice()).unwrap_or(&[]);
     let csp_header = build_canvas_csp(sanitized_csp.as_ref());
@@ -1227,5 +1228,13 @@ mod tests {
         assert_eq!(parsed.display, CanvasDisplay::Stage);
         assert_eq!(parsed.height, None);
         assert_eq!(parsed.mcp_app, None);
+    }
+
+    #[test]
+    fn prepare_canvas_html_strips_leading_utf8_bom() {
+        let bom_html = "\u{feff}<!doctype html><html><head><title>BOM</title></head><body>ok</body></html>";
+        let prepared = prepare_canvas_html_with_csp(bom_html, "", None);
+        assert!(!prepared.starts_with('\u{feff}'));
+        assert!(prepared.starts_with("<!doctype html><html><head><meta charset=\"utf-8\">"));
     }
 }

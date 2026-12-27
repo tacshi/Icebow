@@ -37,7 +37,6 @@ pub const PANE_DROP_EDGE_SHARE: f32 = 0.28;
 pub const PANE_Z_TILED: i32 = 0;
 pub const PANE_Z_DIVIDER: i32 = 1;
 pub const PANE_Z_FLOATING_BASE: i32 = 10;
-pub const PANE_Z_MINIMIZED_BAR: i32 = 10_000;
 pub const PANE_Z_DROP_PREVIEW: i32 = 10_001;
 pub const PANE_Z_DRAG_GHOST: i32 = 10_002;
 
@@ -667,7 +666,8 @@ pub struct MinimizedPaneChip {
     pub close_test_id: SharedString,
 }
 
-/// Centered bottom pill dock for minimized floating panes.
+/// Layout-participating bottom dock strip for minimized floating panes so PTY grids resize cleanly
+/// above it and bottom terminal prompts or status lines are never occluded.
 pub fn pane_minimized_floating_bar(
     nav_zone: NavZone,
     bar_test_id: &'static str,
@@ -684,29 +684,23 @@ pub fn pane_minimized_floating_bar(
         let close = on_close.clone();
         Some(
             view()
-                .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .bottom(px(10.0))
-                .z_index(PANE_Z_MINIMIZED_BAR)
+                .flex_shrink_0()
+                .w_full()
+                .px_2()
+                .py_1()
                 .items_center()
-                .pointer_events(PointerEvents::BoxNone)
+                .border_t_1()
+                .border_color(|| theme().border.opacity(0.65))
+                .bg(|| theme().card.opacity(0.96))
                 .test_id(bar_test_id)
                 .child(
                     view()
-                        .max_w(relative(0.94))
+                        .max_w(relative(0.98))
                         .flex_row()
                         .flex_wrap()
                         .justify_center()
                         .items_center()
                         .gap_1p5()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(18.0))
-                        .border_1()
-                        .border_color(|| theme().border.opacity(0.8))
-                        .bg(|| theme().card.opacity(0.95))
-                        .shadow_md()
                         .children(items.into_iter().map(move |chip| {
                             let id_restore = chip.id.clone();
                             let id_close = chip.id;

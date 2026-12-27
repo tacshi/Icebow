@@ -31,6 +31,7 @@ import javax.crypto.spec.SecretKeySpec;
 public final class PushCrypto {
     public static final String ANSWERED_HERE = "dev.icebow.app.asks";
     public static final String KEY_FILE = "notices.key";
+    public static final long MAX_REPLAY_WINDOW_SECONDS = 15L * 60L;
 
     private static final BigInteger P1305 = BigInteger.ONE.shiftLeft(130).subtract(BigInteger.valueOf(5));
     private static final BigInteger CLAMP_MASK = new BigInteger("0ffffffc0ffffffc0ffffffc0fffffff", 16);
@@ -115,6 +116,11 @@ public final class PushCrypto {
     }
 
     public static Map<String, String> openSealed(String sealedBase64, byte[] masterKey, String host, byte[] aad) {
+        return openSealed(sealedBase64, masterKey, host, aad, System.currentTimeMillis() / 1000L);
+    }
+
+    public static Map<String, String> openSealed(
+            String sealedBase64, byte[] masterKey, String host, byte[] aad, long nowEpochSeconds) {
         if (sealedBase64 == null || sealedBase64.isEmpty() || masterKey == null || host == null || aad == null) {
             return null;
         }
@@ -137,7 +143,24 @@ public final class PushCrypto {
         if (plaintext == null) {
             return null;
         }
-        return parseFlatStringJsonObject(new String(plaintext, StandardCharsets.UTF_8));
+        Map<String, String> parsed = parseFlatStringJsonObject(new String(plaintext, StandardCharsets.UTF_8));
+        if (parsed == null) {
+            return null;
+        }
+        String rawIat = parsed.get("iat");
+        if (rawIat == null || rawIat.isEmpty()) {
+            return null;
+        }
+        long iat;
+        try {
+            iat = Long.parseLong(rawIat);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (Math.abs(nowEpochSeconds - iat) > MAX_REPLAY_WINDOW_SECONDS) {
+            return null;
+        }
+        return parsed;
     }
 
     /**
@@ -364,6 +387,12 @@ public final class PushCrypto {
                     return null;
                 }
                 out.put(key, value);
+            } else if ("iat".equals(key)) {
+                String num = c.readIntegerString();
+                if (num == null) {
+                    return null;
+                }
+                out.put(key, num);
             } else if (!c.skipValue(0)) {
                 return null;
             }
@@ -471,6 +500,27 @@ public final class PushCrypto {
                 }
             }
             return null;
+        }
+
+        String readIntegerString() {
+            skipWs();
+            int start = pos;
+            if (!eof() && peek() == '-') {
+                pos++;
+            }
+            int digitsStart = pos;
+            while (!eof()) {
+                char c = s.charAt(pos);
+                if (c >= '0' && c <= '9') {
+                    pos++;
+                } else {
+                    break;
+                }
+            }
+            if (pos == digitsStart) {
+                return null;
+            }
+            return s.substring(start, pos);
         }
 
         boolean skipValue(int depth) {

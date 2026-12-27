@@ -278,18 +278,18 @@ fn filling(desk: Desk) -> Showing {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn column(
     desk: Desk,
     field: LineField,
     finder: ElementRef,
     bars: Option<Bars>,
-    gh: github::Open,
-    rex_open: rex::Open,
-    palette_open: palette::Open,
-    composing: Signal<bool>,
-    settings_open: Open,
+    ways: super::Ways,
 ) -> impl IntoElement {
+    let gh = ways.gh;
+    let rex_open = ways.rex;
+    let palette_open = ways.palette;
+    let composing = ways.composing;
+    let settings_open = ways.open;
     let host = computed(move || desk.current());
     let open = computed(move || desk.current().shown_page());
     let active_rex = computed(move || rex_open.active());
@@ -352,48 +352,9 @@ pub(super) fn column(
             None => None,
         }
     });
-    let stage = desk.stage();
-    let has_overlay = move || {
-        let cur = host.get();
-        palette_open.with(Option::is_some)
-            || settings_open.with(Option::is_some)
-            || super::pictures_host_of(desk, cur).is_some()
-            || stage.is_open()
-            || desk.glancing()
-            || gh.is_open()
-            || cur.tray().is_some()
-            || cur.background().is_some()
-    };
+    let has_overlay = move || ways.has_back_overlay(true);
     let dismiss_overlay = move || {
-        let cur = untracked(|| host.get());
-        if palette_open.with_untracked(Option::is_some) {
-            palette_open.set(None);
-            return;
-        }
-        if settings_open.with_untracked(Option::is_some) {
-            settings::back(settings_open);
-            return;
-        }
-        if let Some(pictures_host) = untracked(|| super::pictures_host_of(desk, cur)) {
-            pictures_host.close_pictures();
-            return;
-        }
-        if untracked(|| stage.is_open()) {
-            stage.close();
-            if !is_desktop() {
-                dismiss_keyboard();
-            }
-            return;
-        }
-        if untracked(|| desk.glancing()) {
-            desk.set_glancing(false);
-            return;
-        }
-        batch(|| {
-            cur.close_tray();
-            gh.close();
-            cur.close_background();
-        });
+        let _ = ways.dismiss_top_overlay(true);
     };
     let session = dynamic(move || {
         let target = page.get();
@@ -546,11 +507,18 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     });
     let desktop = is_desktop();
     if desktop {
+        let shortcuts_blocked = move || desk.keybindings().overlay_blocks_cards() || desk.pending_rex_pair().is_some();
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
-        on_key_with("mod+0", first, move |_| choose_chat());
+        on_key_with("mod+0", first, move |_| {
+            if !untracked(shortcuts_blocked) {
+                choose_chat();
+            }
+        });
         for at in 0..RECENT {
             on_key_with(&format!("mod+{}", at + 1), first, move |_| {
-                if let Some(entry) = recent.get_untracked().get(at) {
+                if !untracked(shortcuts_blocked)
+                    && let Some(entry) = recent.get_untracked().get(at)
+                {
                     pick(entry.host, &entry.project.id);
                 }
             });
@@ -636,7 +604,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     let where_listed = use_context::<WhereListed>();
     let open_all = move || {
         if let Some(listed) = where_listed {
-            listed.open();
+            listed.open_all();
         }
     };
     let folderless = move || desk.current().chose_none();

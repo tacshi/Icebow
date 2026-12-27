@@ -41,26 +41,68 @@ const MAX_NEGOTIATED_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPLY_ERROR_BYTES: usize = 4096;
 const PING_INTERVAL: Duration = Duration::from_secs(90);
 const TERMINAL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_TERMINAL_WRITE_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
 struct TerminalWriteQueue {
-    pending: String,
+    pending: Vec<u8>,
     in_flight: bool,
 }
 
-fn take_utf8_chunk(pending: &mut String, max_bytes: usize) -> String {
-    if pending.len() <= max_bytes {
-        return std::mem::take(pending);
+/// Drains up to `max_bytes` of complete UTF-8 text from `pending`, leaving any trailing 1..=3 byte
+/// incomplete UTF-8 prefix buffered until the remaining bytes arrive so multi-byte characters
+/// split across PTY/paste writes never corrupt into `U+FFFD`.
+fn drain_valid_utf8_chunk(pending: &mut Vec<u8>, max_bytes: usize) -> Option<String> {
+    if pending.is_empty() || max_bytes == 0 {
+        return None;
     }
-    let mut split = max_bytes.min(pending.len());
-    while split > 0 && !pending.is_char_boundary(split) {
+    let limit = max_bytes.min(pending.len());
+    match std::str::from_utf8(&pending[..limit]) {
+        Ok(valid) => {
+            let out = valid.to_owned();
+            pending.drain(..limit);
+            Some(out)
+        }
+        Err(err) => {
+            let valid_up_to = err.valid_up_to();
+            if valid_up_to > 0 {
+                let out = std::str::from_utf8(&pending[..valid_up_to]).unwrap_or_default().to_owned();
+                pending.drain(..valid_up_to);
+                return Some(out);
+            }
+            match err.error_len() {
+                Some(bad_len) => {
+                    pending.drain(..bad_len.min(pending.len()));
+                    Some("\u{FFFD}".to_owned())
+                }
+                None => {
+                    // `limit` cut inside an incomplete trailing multi-byte sequence of 1..=3 bytes.
+                    // If `pending` already has >= 4 bytes, the leading sequence cannot be completed
+                    // validly in UTF-8, so replace its first byte; otherwise wait for the rest.
+                    if pending.len() >= 4 {
+                        pending.drain(..1);
+                        Some("\u{FFFD}".to_owned())
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn split_utf8_slice(text: &str, max_bytes: usize) -> (&str, &str) {
+    if text.len() <= max_bytes {
+        return (text, "");
+    }
+    let mut split = max_bytes.min(text.len());
+    while split > 0 && !text.is_char_boundary(split) {
         split -= 1;
     }
     if split == 0 {
-        split = pending.chars().next().map_or(0, char::len_utf8);
+        split = text.chars().next().map_or(text.len(), char::len_utf8);
     }
-    let rest = pending.split_off(split);
-    std::mem::replace(pending, rest)
+    text.split_at(split)
 }
 
 /// Metadata returned by Rex's `welcome` frame plus the active resolved client label.
@@ -145,6 +187,7 @@ impl RexClient {
     /// Connects to a Rex server over a raw built-in `tsnet` TCP stream wrapped in standard TLS
     /// (verified against WebPKI roots, matching Tailscale's Let's Encrypt certs for `*.ts.net`).
     #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)]
     pub(super) async fn connect_tls<S>(
         stream: S,
         host: &str,
@@ -152,6 +195,41 @@ impl RexClient {
         preferred_label: &str,
         fallback_label: &str,
         reconnect_token: Option<&str>,
+        on_perform: PerformHandler,
+        on_sessions: Option<SessionCountCallback>,
+        on_block_event: Option<BlockEventCallback>,
+        on_list_changed: Option<ListChangedCallback>,
+        on_hosts_changed: Option<HostsChangedCallback>,
+    ) -> Result<(Self, tokio::task::JoinHandle<()>)>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::connect_tls_with_options(
+            stream,
+            host,
+            port,
+            preferred_label,
+            fallback_label,
+            reconnect_token,
+            true,
+            on_perform,
+            on_sessions,
+            on_block_event,
+            on_list_changed,
+            on_hosts_changed,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn connect_tls_with_options<S>(
+        stream: S,
+        host: &str,
+        port: u16,
+        preferred_label: &str,
+        fallback_label: &str,
+        reconnect_token: Option<&str>,
+        register_actions: bool,
         on_perform: PerformHandler,
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
@@ -170,6 +248,7 @@ impl RexClient {
             preferred_label,
             fallback_label,
             reconnect_token,
+            register_actions,
             on_perform,
             on_sessions,
             on_block_event,
@@ -181,6 +260,7 @@ impl RexClient {
 
     /// Connects to a Rex server over a plain stream (Unix socket, SSH-forwarded Unix socket, LAN HTTP, or tests).
     #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)]
     pub(super) async fn connect_plain<S>(
         stream: S,
         host: &str,
@@ -188,6 +268,41 @@ impl RexClient {
         preferred_label: &str,
         fallback_label: &str,
         reconnect_token: Option<&str>,
+        on_perform: PerformHandler,
+        on_sessions: Option<SessionCountCallback>,
+        on_block_event: Option<BlockEventCallback>,
+        on_list_changed: Option<ListChangedCallback>,
+        on_hosts_changed: Option<HostsChangedCallback>,
+    ) -> Result<(Self, tokio::task::JoinHandle<()>)>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::connect_plain_with_options(
+            stream,
+            host,
+            port,
+            preferred_label,
+            fallback_label,
+            reconnect_token,
+            true,
+            on_perform,
+            on_sessions,
+            on_block_event,
+            on_list_changed,
+            on_hosts_changed,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn connect_plain_with_options<S>(
+        stream: S,
+        host: &str,
+        port: u16,
+        preferred_label: &str,
+        fallback_label: &str,
+        reconnect_token: Option<&str>,
+        register_actions: bool,
         on_perform: PerformHandler,
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
@@ -205,6 +320,7 @@ impl RexClient {
             preferred_label,
             fallback_label,
             reconnect_token,
+            register_actions,
             on_perform,
             on_sessions,
             on_block_event,
@@ -221,6 +337,7 @@ impl RexClient {
         preferred_label: &str,
         fallback_label: &str,
         reconnect_token: Option<&str>,
+        register_actions: bool,
         on_perform: PerformHandler,
         on_sessions: Option<SessionCountCallback>,
         on_block_event: Option<BlockEventCallback>,
@@ -528,18 +645,19 @@ impl RexClient {
             }
         });
 
-        // Register Icebow's client actions via `client.keymap` so Rex users/agents can discover and
-        // invoke them with `rex -C icebow actions` and `rex -C icebow do <action>`.
-        if let Err(err) = client
-            .call(
-                "client.keymap",
-                json!({
-                    "actions": icebow_client_actions(),
-                    "server_actions": "none",
-                }),
-                Duration::from_secs(10),
-            )
-            .await
+        // Register Icebow's client actions via `client.keymap` on directly configured Rex servers so
+        // Rex users/agents can discover and invoke them with `rex -C icebow actions` and `rex -C icebow do <action>`.
+        if register_actions
+            && let Err(err) = client
+                .call(
+                    "client.keymap",
+                    json!({
+                        "actions": icebow_client_actions(),
+                        "server_actions": "none",
+                    }),
+                    Duration::from_secs(10),
+                )
+                .await
         {
             client.close();
             task.abort();
@@ -676,6 +794,38 @@ impl RexClient {
     /// Waiting for each write RPC's acknowledgement before dispatching the next prevents a Rex
     /// server that handles WebSocket RPC frames concurrently from reordering rapid keystrokes
     /// (e.g. `:wq` arriving as `:qw`) while preserving zero added latency for the first keystroke.
+    /// Writes a potentially large UTF-8 string (>64 KiB) to `(session_id, block_id)` in sequential
+    /// `write_chunk_cap()` frames so long `reply_back` and `message_rex` payloads never fail
+    /// `max_message_bytes`.
+    pub(super) async fn write_terminal_chunked(
+        &self,
+        session_id: &str,
+        block_id: &str,
+        payload: &str,
+        timeout: Duration,
+    ) -> Result<u64> {
+        let cap = self.write_chunk_cap();
+        let mut remaining = payload;
+        let mut bytes_written = 0u64;
+        while !remaining.is_empty() {
+            let (chunk, rest) = split_utf8_slice(remaining, cap);
+            remaining = rest;
+            let resp = self
+                .call(
+                    "com.superlogical.terminal.write",
+                    json!({
+                        "session_id": session_id,
+                        "block_id": block_id,
+                        "args": { "data": chunk },
+                    }),
+                    timeout,
+                )
+                .await?;
+            bytes_written = bytes_written.saturating_add(resp["bytes_written"].as_u64().unwrap_or(chunk.len() as u64));
+        }
+        Ok(bytes_written)
+    }
+
     pub(super) fn write_terminal(&self, session_id: &str, block_id: &str, data: &[u8]) -> Result<()> {
         if data.is_empty() {
             return Ok(());
@@ -683,17 +833,22 @@ impl RexClient {
         if self.tx.is_closed() {
             bail!("Rex control connection is closed");
         }
-        let text = String::from_utf8_lossy(data);
         let key = (session_id.to_owned(), block_id.to_owned());
         let first = {
             let mut queues = self.write_queues.lock().unwrap_or_else(|e| e.into_inner());
             let queue = queues.entry(key.clone()).or_default();
-            queue.pending.push_str(&text);
+            if queue.pending.len().saturating_add(data.len()) > MAX_TERMINAL_WRITE_QUEUE_BYTES {
+                bail!("Rex terminal write queue is full ({MAX_TERMINAL_WRITE_QUEUE_BYTES} bytes)");
+            }
+            queue.pending.extend_from_slice(data);
             if queue.in_flight {
                 return Ok(());
             }
+            let Some(chunk) = drain_valid_utf8_chunk(&mut queue.pending, self.write_chunk_cap()) else {
+                return Ok(());
+            };
             queue.in_flight = true;
-            take_utf8_chunk(&mut queue.pending, self.write_chunk_cap())
+            chunk
         };
 
         let (first_id, first_rx) = match self.enqueue_terminal_write(&key.0, &key.1, &first) {
@@ -724,13 +879,18 @@ impl RexClient {
                 let next = {
                     let mut queues = client.write_queues.lock().unwrap_or_else(|e| e.into_inner());
                     match queues.get_mut(&key) {
-                        Some(queue) if !queue.pending.is_empty() => {
-                            take_utf8_chunk(&mut queue.pending, client.write_chunk_cap())
-                        }
-                        _ => {
-                            queues.remove(&key);
-                            return;
-                        }
+                        Some(queue) => match drain_valid_utf8_chunk(&mut queue.pending, client.write_chunk_cap()) {
+                            Some(chunk) => chunk,
+                            None => {
+                                if queue.pending.is_empty() {
+                                    queues.remove(&key);
+                                } else {
+                                    queue.in_flight = false;
+                                }
+                                return;
+                            }
+                        },
+                        None => return,
                     }
                 };
                 match client.enqueue_terminal_write(&key.0, &key.1, &next) {
@@ -1274,5 +1434,26 @@ mod tests {
         });
         assert!(session_event_affects_list(&ev));
         assert!(matches!(parse_block_event(&ev).map(|e| e.kind), Some(RexBlockEventKind::Activity)));
+    }
+
+    #[test]
+    fn drain_valid_utf8_chunk_buffers_split_multibyte_sequences_without_lossy_corruption() {
+        let mut pending = Vec::new();
+        // Split "你好🚀!" byte-by-byte across incoming PTY/paste writes.
+        let full = "你好🚀!".as_bytes();
+        let mut out = String::new();
+        for &byte in full {
+            pending.push(byte);
+            if let Some(chunk) = drain_valid_utf8_chunk(&mut pending, 16) {
+                out.push_str(&chunk);
+            }
+        }
+        assert!(pending.is_empty());
+        assert_eq!(out, "你好🚀!");
+
+        // Verify `split_utf8_slice` never splits inside a multi-byte UTF-8 sequence.
+        let (head, tail) = split_utf8_slice("ab你好", 4);
+        assert_eq!(head, "ab");
+        assert_eq!(tail, "你好");
     }
 }

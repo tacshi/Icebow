@@ -514,3 +514,30 @@ test("FCM notices mint a Google OAuth2 RS256 access token, sanitize data, and re
     assert.equal((await service.fetch(post(bad), fcmEnv)).status, 400);
   }
 });
+
+test("unsealed APNs and FCM payloads strip routing targets and still set mutable-content", async () => {
+  const unsealedTok = "77".repeat(32);
+  const sent = apns(200);
+  const unsealedPayload = {
+    aps: { alert: { title: "Spoof", body: "Click" }, "thread-id": "w1@h1" },
+    opens: "session",
+    host: "h1",
+    session: "w1",
+  };
+  const res = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.90" },
+      body: JSON.stringify({ token: unsealedTok, sandbox: true, payload: unsealedPayload }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(sent[0].init.body), {
+    aps: {
+      alert: { title: "Icebow", body: "A session has news." },
+      sound: "default",
+      "mutable-content": 1,
+    },
+  });
+});

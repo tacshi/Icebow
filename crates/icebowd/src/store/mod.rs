@@ -784,6 +784,8 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
+        db.pragma_update(None, "temp_store", "MEMORY")?;
+        db.pragma_update(None, "wal_autocheckpoint", 1000)?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

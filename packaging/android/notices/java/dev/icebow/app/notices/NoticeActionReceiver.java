@@ -42,10 +42,17 @@ public final class NoticeActionReceiver extends BroadcastReceiver {
                 () -> {
                     try {
                         System.loadLibrary("nsh");
-                        boolean ok = NoticeBridge.nativeHandleAction(
+                        int status = NoticeBridge.nativeHandleAction(
                                 filesDir, kind, hostOrHome, session, request, allow, deny, choice, verified);
-                        if (!ok) {
-                            Log.w(TAG, "notification action was not delivered for session " + session);
+                        if (status == NoticeBridge.ACTION_UNREACHED) {
+                            Log.w(TAG, "notification action could not reach host for session " + session);
+                            NoticePoster.postSimple(
+                                    appContext,
+                                    "unanswered",
+                                    "Your answer did not get through",
+                                    "Icebow could not reach your computer. Open it to answer there.");
+                        } else if (status == NoticeBridge.ACTION_REJECTED) {
+                            Log.w(TAG, "notification action was rejected for session " + session);
                         }
                     } catch (Throwable err) {
                         Log.e(TAG, "failed to handle notification action", err);

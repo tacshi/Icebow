@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use icebow_proto::{Call, Key};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover};
-use nsh_core::{Haptic, desktop::WindowMode, element::desktop::current_window, prelude::*};
+use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
 
 use crate::{
     desk::Desk,
@@ -535,7 +535,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .child(picture)
                 .child(zoom_reset_pill(host, remote_controls))
                 .child(clipboard_status_pill(host))
-                .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field))
+                .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field, None))
                 .child(mobile_guide_overlay(looking, remote_controls))
                 .child(screen_status(host, looking));
             let face_bar = when(
@@ -867,13 +867,14 @@ fn full_screen(
             true
         })),
         move || {
-            let picture = screen_picture(
+            let picture = crate::ui::screen_picture_with_scroll(
                 move || looking().source(),
                 move || looking().frame_geometry(),
                 remote_controls.zoom(),
                 move || remote_controls.mode(),
                 remote_controls.cursor(),
                 remote_controls.drag_locked(),
+                move || remote_controls.is_natural_scroll(),
                 move |action| {
                     if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
                         input_focused.set(false);
@@ -941,12 +942,29 @@ fn full_screen(
                 .child(picture)
                 .child(zoom_reset_pill(host, remote_controls))
                 .child(clipboard_status_pill(host))
-                .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field))
+                .child(mobile_thumb_hud(
+                    host,
+                    looking,
+                    remote_controls,
+                    input_focused,
+                    live_field,
+                    Some(std::rc::Rc::new(leave)),
+                ))
                 .child(mobile_guide_overlay(looking, remote_controls))
                 .child(under);
+            let show_corner_shrink = move || {
+                is_desktop() || looking().locked() || looking().refused().is_some() || looking().size().is_none()
+            };
+            let pin_desktop_corner = move || !is_desktop() || full_controls.get() || looking().locked();
             let corner_tools = view()
                 .flex_row()
                 .gap_2()
+                .opacity(move || if pin_desktop_corner() { 1.0_f32 } else { 0.0 })
+                .transition_opacity()
+                .duration(crate::ui::INSTANT)
+                .ease_out()
+                .hover(|s| s.opacity(1.0))
+                .focus_within(|s| s.opacity(1.0))
                 .child(when(
                     move || is_desktop() && !looking().locked(),
                     move || {
@@ -986,19 +1004,7 @@ fn full_screen(
                             })
                     },
                 ))
-                .child(when(
-                    move || !is_desktop() && !looking().locked(),
-                    move || {
-                        icon_button(Icon::About, l("app.looking.how_to_control"))
-                            .bg(|| nsh_base::theme().card)
-                            .shadow_lg()
-                            .on_press(move || {
-                                remote_controls.toggle_guide();
-                                haptic(Haptic::Selection);
-                            })
-                    },
-                ))
-                .child(
+                .child(when(show_corner_shrink, move || {
                     icon_button(Icon::Shrink, l("app.looking.leave_full_screen"))
                         .bg(|| nsh_base::theme().card)
                         .shadow_lg()
@@ -1006,8 +1012,8 @@ fn full_screen(
                         .nav_focus_in_trap(0, 40, true, move || {
                             leave();
                             true
-                        }),
-                );
+                        })
+                }));
             filling("app.screens_looking.the_computers_screen", corner_tools, body, leave)
         },
     )

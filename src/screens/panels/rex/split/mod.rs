@@ -233,20 +233,22 @@ pub(super) fn rex_split_stage(
             .unwrap_or_else(|| layout_state.with(|(_, divs)| divs.clone()))
     });
 
+    let drag_escape_active = computed(move || {
+        pane_drag.session.with(Option::is_some) || pane_drag.target.with(Option::is_some) || tab_drag.dragging()
+    });
     effect(move || {
-        if pane_drag.session.with(Option::is_some) || pane_drag.target.with(Option::is_some) || tab_drag.dragging() {
-            untracked(|| {
-                let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
-                on_key_with("escape", opts, move |_| {
-                    batch(|| {
-                        pane_drag.session.set(None);
-                        pane_drag.target.set(None);
-                        tab_drag.pane_let_go();
-                        super::tab_drag::cancel(desk, open);
-                    });
-                });
-            });
+        if !drag_escape_active.get() {
+            return;
         }
+        let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+        on_key_with("escape", opts, move |_| {
+            batch(|| {
+                pane_drag.session.set(None);
+                pane_drag.target.set(None);
+                tab_drag.pane_let_go();
+                super::tab_drag::cancel(desk, open);
+            });
+        });
     });
     let (tab_label, tab_ghost_x, tab_ghost_y) = tab_drag.ghost();
 
@@ -309,7 +311,7 @@ pub(super) fn rex_split_stage(
         }
     });
 
-    view()
+    let split_stage = view()
         .element_ref(&stage_ref)
         .relative()
         .flex_1()
@@ -355,13 +357,6 @@ pub(super) fn rex_split_stage(
             |div: &SplitDivider| div.key.clone(),
             move |div, _| rex_split_divider(host_for_div, session_for_div, div, room, split_draft, stage_drag),
         ))
-        .child(pane_minimized_floating_bar(
-            NavZone::Session,
-            "rex-minimized-floating-bar",
-            minimized_chips,
-            on_restore_chip,
-            on_close_chip,
-        ))
         .child(pane_drop_preview_overlay(
             move || pane_drag.target.get().or_else(|| tab_drag.target()).map(|t| t.preview()),
             room,
@@ -373,7 +368,15 @@ pub(super) fn rex_split_stage(
             pane_drag.ghost_y,
             "rex-drag-ghost",
         ))
-        .child(pane_drag_ghost_pill(tab_label, tab_ghost_x, tab_ghost_y, "rex-drag-ghost"))
+        .child(pane_drag_ghost_pill(tab_label, tab_ghost_x, tab_ghost_y, "rex-drag-ghost"));
+
+    view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(split_stage).child(pane_minimized_floating_bar(
+        NavZone::Session,
+        "rex-minimized-floating-bar",
+        minimized_chips,
+        on_restore_chip,
+        on_close_chip,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]

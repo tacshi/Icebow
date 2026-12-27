@@ -225,7 +225,13 @@ fn toggle_inner(name: Reactive<SharedString>, checked: BoolFn, on_change: Stored
         .rounded_full()
         .focus_visible(focus_ring)
         .track_style(move |s| {
-            s.w(px(thumb + travel + 4.0)).h(px(thumb + 4.0)).p(px(2.0)).rounded_full().bg(track).transition_colors()
+            s.w(px(thumb + travel + 4.0))
+                .h(px(thumb + 4.0))
+                .p(px(2.0))
+                .rounded_full()
+                .bg(track)
+                .transition_colors()
+                .duration(crate::ui::motion::duration_ms(crate::ui::motion::INSTANT))
         })
         .thumb_style(move |s| {
             s.w(px(thumb))
@@ -235,6 +241,7 @@ fn toggle_inner(name: Reactive<SharedString>, checked: BoolFn, on_change: Stored
                 .shadow_sm()
                 .translate_x(move || if checked() { px(travel) } else { px(0.0) })
                 .transition_transform()
+                .duration(crate::ui::motion::duration_ms(crate::ui::motion::INSTANT))
         })
         .into_element()
 }

@@ -146,13 +146,27 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
             let log_path = move || std::path::PathBuf::from(folder()).join("host.log");
             let paused = signal(false);
             let copied_log = signal(false);
-            let log_text = signal(read_log_tail(&untracked(log_path), LOG_TAIL_LINES));
+            let log_text = signal(None::<String>);
+            let in_flight = stored(false);
             let refresh = move || {
-                if !paused.get_untracked() && untracked(lifecycle) != nsh_core::platform::Lifecycle::Background {
+                if !paused.get_untracked()
+                    && untracked(lifecycle) != nsh_core::platform::Lifecycle::Background
+                    && !in_flight.get()
+                {
+                    in_flight.replace(true);
                     let path = untracked(log_path);
-                    log_text.set(read_log_tail(&path, LOG_TAIL_LINES));
+                    drop(spawn(async move {
+                        let next = crate::host::off_thread(move || read_log_tail(&path, LOG_TAIL_LINES)).await;
+                        let _ = in_flight.try_with(|v| *v = false);
+                        if let Some(next) = next
+                            && log_text.get_untracked() != next
+                        {
+                            let _ = log_text.try_set(next);
+                        }
+                    }));
                 }
             };
+            refresh();
             set_interval(LOG_POLL, refresh);
             let controls = view()
                 .flex_row()
@@ -221,14 +235,17 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
                 .max_h(px(260.0))
                 .rounded(crate::ui::paint::CORNER_MD)
                 .bg(|| if crate::ui::grouped() { theme().background } else { theme().muted })
-                .p_2p5()
                 .child(
-                    mono(
-                        move || log_text.get().map(SharedString::from).unwrap_or_else(|| tr("settings.about.no_log")),
-                        Type::Micro,
-                    )
-                    .selectable(true)
-                    .text_color(crate::ui::paint::FOREGROUND),
+                    view().p_2p5().child(
+                        mono(
+                            move || {
+                                log_text.get().map(SharedString::from).unwrap_or_else(|| tr("settings.about.no_log"))
+                            },
+                            Type::Meta,
+                        )
+                        .selectable(true)
+                        .text_color(crate::ui::paint::FOREGROUND),
+                    ),
                 );
             group_of(
                 Tr("settings.about.diagnostics"),

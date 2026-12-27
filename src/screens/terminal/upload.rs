@@ -22,33 +22,115 @@ pub(crate) enum TerminalUploadSource {
     Files,
 }
 
-/// Quotes `path` safely for POSIX shells (`sh`, `zsh`, `bash`), leaving plain safe paths
-/// unquoted for readability and wrapping paths containing spaces or shell metacharacters in
-/// single quotes (`'` escaped as `'\''`).
-pub(crate) fn shell_quote_path(path: &str) -> String {
+/// Target shell quoting dialect for pasting uploaded file paths into a terminal pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalShellDialect {
+    Posix,
+    PowerShell,
+    #[allow(dead_code)]
+    Cmd,
+}
+
+fn looks_like_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+        || path.starts_with(r"\\")
+}
+
+fn dialect_for_host(host: Host, paths: &[String]) -> TerminalShellDialect {
+    let windows_host = if !host.elsewhere() {
+        cfg!(windows)
+    } else {
+        host.settings().is_some_and(|s| s.system.to_ascii_lowercase().contains("windows"))
+            || paths.iter().any(|p| looks_like_windows_path(p))
+    };
+    if windows_host { TerminalShellDialect::PowerShell } else { TerminalShellDialect::Posix }
+}
+
+/// Quotes `path` safely for `dialect`, leaving plain safe paths unquoted for readability and
+/// escaping shell metacharacters, spaces, apostrophes, and leading `@`/`~` prefixes.
+pub(crate) fn shell_quote_path_for(path: &str, dialect: TerminalShellDialect) -> String {
     if path.is_empty() {
-        return "''".to_owned();
+        return match dialect {
+            TerminalShellDialect::Cmd => "\"\"".to_owned(),
+            TerminalShellDialect::Posix | TerminalShellDialect::PowerShell => "''".to_owned(),
+        };
     }
-    let plain =
-        path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | ':' | '@' | ','));
+    let bad_leading = path.starts_with('@') || path.starts_with('~') || path.starts_with('-');
+    let plain = !bad_leading
+        && match dialect {
+            TerminalShellDialect::Posix => path
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | ':' | '@' | ',')),
+            TerminalShellDialect::PowerShell | TerminalShellDialect::Cmd => path.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | '+' | ':' | '@' | ',')
+            }),
+        };
     if plain {
         return path.to_owned();
     }
-    let mut out = String::with_capacity(path.len() + 2);
-    out.push('\'');
-    for ch in path.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
+    match dialect {
+        TerminalShellDialect::Posix => {
+            let mut out = String::with_capacity(path.len() + 2);
+            out.push('\'');
+            for ch in path.chars() {
+                if ch == '\'' {
+                    out.push_str("'\\''");
+                } else {
+                    out.push(ch);
+                }
+            }
+            out.push('\'');
+            out
+        }
+        TerminalShellDialect::PowerShell => {
+            let mut out = String::with_capacity(path.len() + 2);
+            out.push('\'');
+            for ch in path.chars() {
+                if ch == '\'' {
+                    out.push_str("''");
+                } else {
+                    out.push(ch);
+                }
+            }
+            out.push('\'');
+            out
+        }
+        TerminalShellDialect::Cmd => {
+            let mut out = String::with_capacity(path.len() + 2);
+            out.push('"');
+            for ch in path.chars() {
+                match ch {
+                    '"' => out.push_str("\"\""),
+                    '%' => out.push_str("%%"),
+                    _ => out.push(ch),
+                }
+            }
+            out.push('"');
+            out
         }
     }
-    out.push('\'');
-    out
+}
+
+/// Quotes `path` safely, auto-detecting Windows drive/UNC paths vs POSIX paths.
+pub(crate) fn shell_quote_path(path: &str) -> String {
+    let dialect =
+        if looks_like_windows_path(path) { TerminalShellDialect::PowerShell } else { TerminalShellDialect::Posix };
+    shell_quote_path_for(path, dialect)
 }
 
 /// Formats one or more uploaded file paths for insertion at a terminal prompt, separated by
 /// spaces with a trailing space so the user can keep typing immediately.
+pub(crate) fn shell_quote_paths_for(paths: &[String], dialect: TerminalShellDialect) -> String {
+    if paths.is_empty() {
+        return String::new();
+    }
+    let mut out = paths.iter().map(|p| shell_quote_path_for(p, dialect)).collect::<Vec<_>>().join(" ");
+    out.push(' ');
+    out
+}
+
+#[allow(dead_code)]
 pub(crate) fn shell_quote_paths(paths: &[String]) -> String {
     if paths.is_empty() {
         return String::new();
@@ -122,7 +204,8 @@ pub(crate) fn upload_and_insert(
             }
         };
 
-        let inserted = shell_quote_paths(&paths);
+        let dialect = dialect_for_host(host, &paths);
+        let inserted = shell_quote_paths_for(&paths, dialect);
         if !inserted.is_empty() {
             on_insert(&inserted);
         }
@@ -177,6 +260,20 @@ mod tests {
         );
         assert_eq!(shell_quote_path("/Users/rocky/My Folder/a b.txt"), "'/Users/rocky/My Folder/a b.txt'");
         assert_eq!(shell_quote_path("/tmp/it's $(bad).png"), "'/tmp/it'\\''s $(bad).png'");
+        assert_eq!(shell_quote_path("@splat/file.png"), "'@splat/file.png'");
+        assert_eq!(
+            shell_quote_path(r"C:\Users\rocky\.icebow\attached\ab12\img.png"),
+            r"C:\Users\rocky\.icebow\attached\ab12\img.png"
+        );
+        assert_eq!(
+            shell_quote_path(r"C:\Users\rocky\My Folder\it's $(bad) & more.png"),
+            r"'C:\Users\rocky\My Folder\it''s $(bad) & more.png'"
+        );
+        assert_eq!(shell_quote_path_for("@splat.txt", TerminalShellDialect::PowerShell), "'@splat.txt'");
+        assert_eq!(
+            shell_quote_path_for(r"C:\My Files\100% done.png", TerminalShellDialect::Cmd),
+            r#""C:\My Files\100%% done.png""#
+        );
         assert_eq!(shell_quote_path(""), "''");
     }
 

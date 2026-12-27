@@ -1049,15 +1049,19 @@ impl Surface for PreviewSurface {
         );
 
         let bar_ref = element_ref();
+        let desktop = is_desktop();
+        let url_h = if desktop { 24.0 } else { 36.0 };
+        let url_slop = if desktop { 0.0 } else { ((crate::ui::touch_target() - url_h) * 0.5).max(0.0) };
         let url_field = input()
             .element_ref(&bar_ref)
             .flex_1()
             .min_w(px(0.0))
-            .h(px(24.0))
+            .h(px(url_h))
+            .hit_slop(EdgeInsets { top: px(url_slop), right: px(0.0), bottom: px(url_slop), left: px(0.0) })
             .px_2()
             .rounded(crate::ui::paint::CORNER_SM)
             .bg(|| theme().muted.opacity(0.55))
-            .text_size(px(12.0))
+            .text_size(px(if desktop { 12.0 } else { 16.0 }))
             .text_color(crate::ui::paint::FOREGROUND)
             .placeholder("localhost:5173")
             .placeholder_color(|| color(theme().muted_foreground))

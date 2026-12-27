@@ -24,6 +24,11 @@ pub fn is_reduced() -> bool {
     reduced()
 }
 
+/// Returns `0.0` when Reduce Motion is active, otherwise `ms`.
+pub fn duration_ms(ms: f32) -> f32 {
+    if reduced() { 0.0 } else { ms }
+}
+
 pub fn press_scale(icon: bool) -> f32 {
     if reduced() {
         1.0
@@ -214,6 +219,17 @@ pub fn line_arrives() -> MotionSpec {
         return instant_enter();
     }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
+}
+
+/// Newly sent user message bubble and attachment placeholders rising smoothly into the timeline.
+pub fn message_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
+    MotionSpec::new(KeyframeTiming::new(220.0).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [10.0, 0.0])
+        .values(MotionChannel::Scale, [0.985, 1.0])
 }
 
 /// Optimistic `@provider` role card rising calmly into the timeline the instant Send is pressed.
