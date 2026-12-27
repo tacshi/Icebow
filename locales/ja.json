@@ -564,6 +564,7 @@
       "no_matching_models": "一致するモデルはありません。",
       "pin": "ピン留め",
       "pin_model": "モデルをピン留め",
+      "pinned": "ピン留め",
       "pinned_models": "ピン留めしたモデル",
       "search_models": "モデルを検索…",
       "search_models_2": "モデルを検索",

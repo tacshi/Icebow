@@ -57,6 +57,7 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
                 key: agent.id.into(),
                 name: agent.name.into(),
                 chosen,
+                host: None,
                 quota: agent.quota,
                 quota_note,
                 model_option,
@@ -97,11 +98,12 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
                 let agent = entry.offer;
                 let chosen = (auto_routing || entry.best_home == current_home) && is_chosen(&agent);
                 let base_quota = note_for(&agent, chosen);
-                let quota_note = if entry.best_home != current_home {
+                let host = (entry.best_home != current_home).then(|| entry.best_name.clone());
+                let quota_note = if let Some(host_name) = host.as_ref() {
                     if base_quota.is_empty() {
-                        entry.best_name
+                        host_name.clone()
                     } else {
-                        SharedString::from(format!("{} \u{00b7} {base_quota}", entry.best_name))
+                        SharedString::from(format!("{host_name} \u{00b7} {base_quota}"))
                     }
                 } else {
                     base_quota.into()
@@ -111,6 +113,7 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
                     key: agent.id.into(),
                     name: agent.name.into(),
                     chosen,
+                    host,
                     quota: agent.quota,
                     quota_note,
                     model_option,
@@ -127,6 +130,7 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
             key: agent.id.into(),
             name: agent.name.into(),
             chosen,
+            host: None,
             quota: agent.quota,
             quota_note,
             model_option,

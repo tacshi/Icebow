@@ -564,6 +564,7 @@
       "no_matching_models": "일치하는 모델이 없습니다.",
       "pin": "고정",
       "pin_model": "모델 고정",
+      "pinned": "고정됨",
       "pinned_models": "고정한 모델",
       "search_models": "모델 검색…",
       "search_models_2": "모델 검색",
