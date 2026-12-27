@@ -509,7 +509,7 @@ impl RexBridge {
         ratio: f32,
     ) -> Result<Value> {
         let (_cfg, client) = self.connected_client(host)?;
-        let ratio = ratio.clamp(0.05, 0.95);
+        let ratio = icebow_proto::clamp_rex_split_ratio(ratio);
         client
             .call(
                 "session.resize_pane",
@@ -1101,12 +1101,8 @@ impl RexBridge {
     }
 }
 
-fn clamp_floating_bounds([x, y, w, h]: [f32; 4]) -> [f32; 4] {
-    let w = if w.is_finite() { w.clamp(0.15, 1.0) } else { 0.70 };
-    let h = if h.is_finite() { h.clamp(0.15, 1.0) } else { 0.72 };
-    let x = if x.is_finite() { x.clamp(0.0, (1.0 - w).max(0.0)) } else { 0.15 };
-    let y = if y.is_finite() { y.clamp(0.0, (1.0 - h).max(0.0)) } else { 0.12 };
-    [x, y, w, h]
+fn clamp_floating_bounds(bounds: [f32; 4]) -> [f32; 4] {
+    icebow_proto::clamp_rex_floating_bounds(bounds)
 }
 
 async fn write_terminal_message(
@@ -1119,19 +1115,10 @@ async fn write_terminal_message(
     let (payload, send_enter) = encode_terminal_input(text, submit);
     let mut bytes_written = 0u64;
     if !payload.is_empty() {
-        let write_resp = client
-            .call(
-                "com.superlogical.terminal.write",
-                json!({
-                    "session_id": session_id,
-                    "block_id": block_id,
-                    "args": { "data": payload },
-                }),
-                REX_RPC_TIMEOUT,
-            )
+        bytes_written += client
+            .write_terminal_chunked(session_id, block_id, &payload, REX_RPC_TIMEOUT)
             .await
             .context("write message to Rex terminal")?;
-        bytes_written += write_resp["bytes_written"].as_u64().unwrap_or(payload.len() as u64);
     }
     if send_enter {
         if !payload.is_empty() {

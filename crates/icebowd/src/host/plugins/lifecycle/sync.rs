@@ -565,28 +565,54 @@ impl PluginManager {
 
     /// Synchronously merges incoming `SharedConfig.plugins` metadata and deletion tombstones,
     /// immediately clearing any remotely-unset secrets and waking the async reconciler.
+    #[allow(dead_code)]
     pub(crate) fn apply_synced(&self, incoming: &BTreeMap<String, SyncedPlugin>) -> Result<bool> {
+        self.apply_synced_with_policy(incoming, true)
+    }
+
+    pub(crate) fn apply_synced_with_policy(
+        &self,
+        incoming: &BTreeMap<String, SyncedPlugin>,
+        allow_privileged: bool,
+    ) -> Result<bool> {
         let mut changed = false;
         let mut secrets_to_clear: Vec<(String, String)> = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            for (id, value) in incoming {
-                if !valid_plugin_id(id) || value.updated_ms == 0 {
+            for (id, raw_value) in incoming {
+                if !valid_plugin_id(id) || raw_value.updated_ms == 0 {
                     continue;
                 }
-                if let Some(SyncedPluginSource::Mcp { ref manifest_json }) = value.source
+                if let Some(SyncedPluginSource::Mcp { ref manifest_json }) = raw_value.source
                     && manifest_json.len() > MAX_SYNCED_MCP_MANIFEST_BYTES
                 {
                     continue;
                 }
+                let mut value = raw_value.clone();
+                if !allow_privileged
+                    && !value.deleted
+                    && value.source.as_ref().is_some_and(|src| !matches!(src, SyncedPluginSource::BuiltIn))
+                {
+                    match st.desired(id) {
+                        None => continue,
+                        Some(existing) => {
+                            if existing.source != value.source
+                                || !existing.installed_hash.eq_ignore_ascii_case(&value.installed_hash)
+                            {
+                                value.source = existing.source.clone();
+                                value.installed_hash = existing.installed_hash.clone();
+                            }
+                        }
+                    }
+                }
                 let entry_changed = match st.desired_mut(id) {
                     None => {
-                        let mut entry = value.clone();
+                        let mut entry = value;
                         entry.normalize();
                         *st.desired_or_default(id) = entry;
                         true
                     }
-                    Some(current) => current.merge(value),
+                    Some(current) => current.merge(&value),
                 };
                 if entry_changed {
                     changed = true;

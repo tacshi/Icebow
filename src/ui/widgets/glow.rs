@@ -69,7 +69,7 @@ pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<
             _ => tr_string("app.widgets_glow.using_screen"),
         };
         if many_hosts && host.elsewhere && !host.computer_name.is_empty() {
-            text.push_str(&format!(" on {}", host.computer_name));
+            text = tr_args_string("i18n_fixes.what_on_host", &[("what", &text), ("host", &host.computer_name)]);
         }
         let target = host.activity.computer_session.clone().map(|id| (host.home.clone(), id));
         return Some(ActiveGlow { kind: GlowKind::Computer, text: text.into(), target });
@@ -85,7 +85,7 @@ pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<
             tr_args_string("app.widgets_glow.using_browser_count_sessions", &[("count", &count)])
         };
         if many_hosts && host.elsewhere && !host.computer_name.is_empty() {
-            text.push_str(&format!(" on {}", host.computer_name));
+            text = tr_args_string("i18n_fixes.what_on_host", &[("what", &text), ("host", &host.computer_name)]);
         }
         let target = host.activity.browser_sessions.first().cloned().map(|id| (host.home.clone(), id));
         return Some(ActiveGlow { kind: GlowKind::Browser, text: text.into(), target });
@@ -189,11 +189,20 @@ pub(crate) fn border_glow(
                 })
             });
 
-            let top_inset = if is_desktop() { BAR + 6.0 } else { 8.0 };
+            let above = crate::ui::room_above();
+            let fallback_bar = if os() == nsh_core::platform::Os::Android { 56.0 } else { 48.0 };
+            let pill_top = move || {
+                if is_desktop() {
+                    px(BAR + 6.0)
+                } else {
+                    let bar_h = above();
+                    px((if bar_h > 0.0 { bar_h } else { fallback_bar }) + 6.0)
+                }
+            };
             view().bind_motion(&frame_motion).absolute().inset_0().pointer_events(PointerEvents::BoxNone).child(
                 view()
                     .absolute()
-                    .top(px(top_inset))
+                    .style_with(move |s| s.top(pill_top()))
                     .left_0()
                     .right_0()
                     .px_3()

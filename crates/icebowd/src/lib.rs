@@ -71,6 +71,8 @@ pub struct HostOverrides {
     pub plugin_sandbox_off: bool,
     /// Skips mutating process-wide `icebow_link::set_proxy` when this host loads or saves proxy settings.
     pub isolate_process_proxy: bool,
+    /// Allows loopback `http://127.0.0.1` / `localhost` OAuth endpoints for local integration tests.
+    pub allow_local_oauth: bool,
 }
 
 impl HostOverrides {

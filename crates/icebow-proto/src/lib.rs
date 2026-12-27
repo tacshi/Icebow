@@ -64,15 +64,17 @@ pub use plugin::{
     valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use rex::{
-    DEFAULT_REX_PORT, RexAddMode, RexBlockInfo, RexFloatingLayerInfo, RexHostConfig, RexHostDetail, RexHostState,
-    RexHostStatus, RexLayoutNode, RexListSnapshot, RexPairInfo, RexPaneSnapshot, RexSendOutcome, RexSessionInfo,
-    RexSplitDirection, RexSplitSide, RexStartOutcome, RexWindowInfo, canonical_rex_sync_key, clean_rex_pwd,
-    extract_https_urls, is_rex_agent_pane, is_rex_safe_reply_back_pane, parse_rex_pair_url, rex_endpoint_is_local,
-    rex_endpoint_matches_machine, rex_host_requires_tailscale, rex_label_is_default_for_local_machine,
-    suggest_rex_host_icon,
+    DEFAULT_REX_PORT, REX_FLOAT_MIN_SIZE, REX_SPLIT_MAX_RATIO, REX_SPLIT_MIN_RATIO, RexAddMode, RexBlockInfo,
+    RexFloatingLayerInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot,
+    RexPairInfo, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome,
+    RexWindowInfo, canonical_rex_sync_key, clamp_rex_floating_bounds, clamp_rex_split_ratio, clean_rex_pwd,
+    extract_https_urls, is_rex_agent_pane, is_rex_loopback_host, is_rex_safe_reply_back_pane, parse_rex_pair_url,
+    rex_endpoint_is_local, rex_endpoint_matches_machine, rex_host_requires_tailscale,
+    rex_label_is_default_for_local_machine, suggest_rex_host_icon,
 };
 pub use session::error as session_error;
 pub use session::notice;
+pub use session::routing;
 pub use session::sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
     valid_sidecar_handle,

@@ -429,7 +429,7 @@ fn team_member_branch(
         let m = member.get();
         if let Some(outcome) = member_outcome_line(&m) {
             let is_failed = matches!(m.state, TeamMemberState::Failed | TeamMemberState::Unknown);
-            return label(outcome, Type::Micro)
+            return label(outcome, Type::Meta)
                 .number_of_lines(1)
                 .min_w(px(0.0))
                 .style_with(move |s| {
@@ -511,7 +511,7 @@ fn team_member_branch(
         )
         .child(
             view()
-                .h(px(20.0))
+                .min_h(px(20.0))
                 .flex_row()
                 .items_center()
                 .gap_1p5()
@@ -528,15 +528,20 @@ fn team_member_branch(
         );
 
     let stop_btn = when(
-        move || member.with(|m| m.host.is_none() && member_is_active(m.state)),
         move || {
-            let stop_sid = member.with_untracked(|m| m.session.clone());
+            member
+                .with(|m| member_is_active(m.state) && resolve_member_host(desk, root_host, m.host.as_ref()).is_some())
+        },
+        move || {
+            let (stop_sid, stop_host) = member.with_untracked(|m| (m.session.clone(), m.host.clone()));
             let stop_label = move || {
                 let title = member.with(member_display_name);
                 SharedString::from(tr_args_string("app.sessions_team.stop_m_title", &[("m_title", &title)]))
             };
             view().pr_2().child(small_icon_button(Icon::Stop, stop_label).test_id(&stop_test_id).on_press(move || {
-                root_host.stop(&stop_sid);
+                if let Some(mh) = untracked(|| resolve_member_host(desk, root_host, stop_host.as_ref())) {
+                    mh.stop(&stop_sid);
+                }
             }))
         },
     );
@@ -845,6 +850,10 @@ fn render_board(
     let send_post = move || {
         let body = draft.get_untracked().trim().to_owned();
         if body.is_empty() {
+            return;
+        }
+        if !untracked(|| root_host.connected()) {
+            root_host.say(tr_string("i18n_fixes.offline_keep_draft"));
             return;
         }
         draft.set(String::new());

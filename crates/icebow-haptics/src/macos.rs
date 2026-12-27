@@ -315,28 +315,36 @@ impl HidRegistry {
         if !self.ensure_started() {
             return false;
         }
-        let Ok(list) = self.devices.lock() else { return false };
-        if list.is_empty() {
-            return false;
-        }
+        // Snapshot retained device handles under the mutex and release the lock before calling
+        // blocking `IOHIDDeviceSetReport` so hot-unplug callbacks never block or UAF.
+        let targets: Vec<(*mut c_void, bool)> = {
+            let Ok(list) = self.devices.lock() else { return false };
+            if list.is_empty() {
+                return false;
+            }
+            list.iter()
+                .map(|d| {
+                    unsafe { CFRetain(d.device) };
+                    (d.device, d.is_bluetooth)
+                })
+                .collect()
+        };
         let mut any = false;
-        for d in list.iter() {
+        for (device, is_bluetooth) in targets {
             let seq = self.sequence.fetch_add(1, Ordering::Relaxed) & 0x0f;
-            let report = build_output_report(spec, d.is_bluetooth, seq);
-            let report_id = if d.is_bluetooth {
-                isize::from(OUTPUT_REPORT_ID_BLUETOOTH)
-            } else {
-                isize::from(OUTPUT_REPORT_ID_USB)
-            };
+            let report = build_output_report(spec, is_bluetooth, seq);
+            let report_id =
+                if is_bluetooth { isize::from(OUTPUT_REPORT_ID_BLUETOOTH) } else { isize::from(OUTPUT_REPORT_ID_USB) };
             let rc = unsafe {
                 IOHIDDeviceSetReport(
-                    d.device,
+                    device,
                     K_IOHID_REPORT_TYPE_OUTPUT,
                     report_id,
                     report.as_ptr(),
                     report.len() as isize,
                 )
             };
+            unsafe { CFRelease(device) };
             if rc == K_IORETURN_SUCCESS {
                 any = true;
             }
@@ -367,8 +375,10 @@ fn hid_registry() -> &'static HidRegistry {
 static RUMBLE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// One cached `CHHapticEngine` and its currently playing `CHHapticPatternPlayer` for a
-/// `GCController` instance, preventing per-play engine creation overhead and overlapping stacks.
+/// `GCController` instance, retaining the controller so its address key cannot be recycled while
+/// cached.
 struct CachedEngine {
+    _controller: Retained<AnyObject>,
     engine: Retained<AnyObject>,
     active_player: Option<Retained<AnyObject>>,
 }
@@ -707,7 +717,7 @@ fn play_via_core_haptics(events: &[HapticEventSpec]) -> bool {
                 continue;
             }
             if let Some(player) = start_pattern_on_engine(&engine, &pattern) {
-                cache.0.insert(pad_key, CachedEngine { engine, active_player: Some(player) });
+                cache.0.insert(pad_key, CachedEngine { _controller: pad, engine, active_player: Some(player) });
                 any = true;
             }
         }

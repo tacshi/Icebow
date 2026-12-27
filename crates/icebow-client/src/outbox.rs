@@ -57,44 +57,44 @@ impl Outbox {
 
     /// Gives the message `id`, or every message when none, that was not given on the current
     /// connection yet, with `give`; one `give` could not give waits for the next connection.
-    pub(crate) fn give(&self, id: Option<u64>, takes_once: bool, give: impl Fn(u64, Call) -> bool) {
-        let claimed = match id {
-            Some(id) => self.claim(id, takes_once).map(|call| (id, call)).into_iter().collect(),
-            None => self.claim_all(takes_once),
-        };
-        for (id, call) in claimed {
-            if !give(id, call) {
-                self.unclaim(id);
+    ///
+    /// Holds the outbox mutex across `give` (`outbox -> asked -> out` lock order) so `written`
+    /// only transitions away from `Written::Not` once the frame is genuinely queued onto a live
+    /// connection, preventing `dropped()` from discarding unsent messages during initial dial or
+    /// sending duplicate wire IDs across reconnects.
+    pub(crate) fn give(&self, id: Option<u64>, takes_once: bool, mut give: impl FnMut(u64, Call) -> bool) {
+        let mut unheard = self.lock();
+        for kept in unheard.iter_mut() {
+            if kept.written != Written::Not {
+                continue;
+            }
+            if id.is_some_and(|want| kept.id != want) {
+                continue;
+            }
+            if give(kept.id, kept.call.clone()) {
+                kept.written = written(&kept.call, takes_once);
             }
         }
     }
 
-    /// The message `id` to give on the current connection, if it was not given on it yet.
+    #[cfg(test)]
     fn claim(&self, id: u64, takes_once: bool) -> Option<Call> {
-        let mut unheard = self.lock();
-        let kept = unheard.iter_mut().find(|kept| kept.id == id && kept.written == Written::Not)?;
-        kept.written = written(&kept.call, takes_once);
-        Some(kept.call.clone())
+        let mut out = None;
+        self.give(Some(id), takes_once, |_, call| {
+            out = Some(call);
+            true
+        });
+        out
     }
 
-    /// Every message not given on the current connection yet, oldest first.
+    #[cfg(test)]
     fn claim_all(&self, takes_once: bool) -> Vec<(u64, Call)> {
-        let mut unheard = self.lock();
-        unheard
-            .iter_mut()
-            .filter(|kept| kept.written == Written::Not)
-            .map(|kept| {
-                kept.written = written(&kept.call, takes_once);
-                (kept.id, kept.call.clone())
-            })
-            .collect()
-    }
-
-    /// The message `id` could not be given after all: it waits for the next connection.
-    fn unclaim(&self, id: u64) {
-        if let Some(kept) = self.lock().iter_mut().find(|kept| kept.id == id) {
-            kept.written = Written::Not;
-        }
+        let collected = Mutex::new(Vec::new());
+        self.give(None, takes_once, |id, call| {
+            collected.lock().unwrap().push((id, call));
+            true
+        });
+        collected.into_inner().unwrap()
     }
 
     /// The host answered the message `id`.
@@ -220,13 +220,16 @@ mod tests {
     }
 
     #[test]
-    fn an_answered_message_is_forgotten_and_an_unclaimed_one_waits() {
+    fn an_answered_message_is_forgotten_and_an_unsent_one_waits_across_failed_initial_dial() {
         let outbox = Outbox::default();
         outbox.keep(1, send("a"));
         outbox.keep(2, send("b"));
-        outbox.claim_all(true);
+        // Message 1 sends, message 2 fails (`give` returns false before any connection exists, `takes_once = false`).
+        outbox.give(Some(1), true, |_, _| true);
+        outbox.give(Some(2), false, |_, _| false);
         outbox.answered(1);
-        outbox.unclaim(2);
+        // A failed initial dial calling `dropped()` must NOT discard message 2!
+        assert!(outbox.dropped().is_empty());
         assert_eq!(outbox.claim_all(true).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), vec![2]);
     }
 

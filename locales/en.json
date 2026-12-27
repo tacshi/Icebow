@@ -4128,5 +4128,40 @@
     "quota": {
       "title": "Quota"
     }
+  },
+  "confirm": {
+    "remove_computer_title": "Remove %{name}?",
+    "remove_computer_about": "This unpairs %{name} from this device. You will need a new pairing code to reconnect.",
+    "remove_device_title": "Remove %{name}?",
+    "remove_device_about": "This unpairs %{name} immediately. It will lose remote access until paired again.",
+    "remove_plugin_title": "Remove plugin “%{name}”?",
+    "remove_plugin_about": "Its tools, canvases, and schedules will be removed from this host.",
+    "delete_rex_session_title": "Delete Rex session “%{name}”?",
+    "delete_rex_session_about": "All open terminal tabs and running processes in this Rex session will be terminated.",
+    "delete_branch_title": "Delete pull request branch?",
+    "delete_branch_about": "This deletes the head branch for PR #%{number} on the remote repository.",
+    "revert_pr_title": "Revert PR #%{number}?",
+    "revert_pr_about": "This opens a revert pull request undoing the merged changes from PR #%{number}.",
+    "reset_shortcuts_title": "Reset all custom shortcuts?",
+    "reset_shortcuts_about": "All custom keyboard and remote bindings will return to the active preset defaults."
+  },
+  "i18n_fixes": {
+    "on_host": "on %{host}",
+    "what_on_host": "%{what} on %{host}",
+    "index_of_total": "%{index} of %{total}",
+    "pct_left": "%{pct}% left",
+    "left": "left",
+    "quota_unavailable": "%{name} unavailable",
+    "quota_two_windows": "%{name} 5-hour %{five}% left, weekly %{week}% left",
+    "quota_item_left": "%{name} %{value} left",
+    "server_actions": "%{name} actions",
+    "rex_session_spoken": "%{name}, %{count} tabs, %{state}",
+    "rex_session_spoken_one": "%{name}, 1 tab, %{state}",
+    "expanded": "expanded",
+    "collapsed": "collapsed",
+    "published_snapshot_copied": "Published snapshot — link copied to clipboard.",
+    "offline_keep_draft": "Host is offline. Your message was kept so you can send it once reconnected.",
+    "invalid_mcp_url": "Enter a valid http:// or https:// MCP endpoint URL.",
+    "invalid_mcp_command": "Enter a valid MCP command with balanced quotes."
   }
 }

@@ -291,7 +291,8 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     app.press_key("escape").unwrap();
     assert_eq!(app.screen().count("id:key-recorder").unwrap(), 0);
 
-    // Reset all restores preset defaults.
+    // Reset all restores preset defaults after confirmation.
+    app.on_dialog(|_| nsh_testing::DialogAnswer::Press("Reset all".to_owned()));
     app.press("id:shortcuts-reset-all").unwrap();
     app.wait_for("text:Primary card action").unwrap();
 }

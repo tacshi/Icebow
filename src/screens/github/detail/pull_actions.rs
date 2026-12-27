@@ -10,8 +10,7 @@ use super::{
     auto_merge::{agreed_status, auto_merging, cancel_button, checks_running, method_into, stopped_status},
     pr_link, send_session, start_session,
 };
-use crate::i18n::tr;
-use crate::i18n::{Tr, tr_args_string};
+use crate::i18n::{Tr, tr, tr_args_string};
 use crate::{
     host::{GitHubAct, Host},
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
@@ -601,7 +600,13 @@ pub(super) fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail)
     let asked = asked(host);
     let deleting = project.clone();
     let delete = (detail.branch == BranchLeft::Deletable).then(|| {
-        let deleting_nav = deleting.clone();
+        let do_delete = {
+            let deleting = deleting.clone();
+            move || {
+                act(host, GitHubAct::DeleteBranch, Call::GitHubDeleteBranch { project: deleting.clone(), number });
+            }
+        };
+        let do_delete_nav = do_delete.clone();
         let says = move || {
             if asked() == Some(GitHubAct::DeleteBranch) {
                 tr("app.github_detail.deleting_branch")
@@ -609,28 +614,28 @@ pub(super) fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail)
                 tr("app.github_detail.delete_branch")
             }
         };
-        button(Variant::Default, Size::Sm, says)
+        button(Variant::Danger, Size::Sm, says)
             .disabled(move || asked().is_some())
-            .on_press(move || {
-                act(host, GitHubAct::DeleteBranch, Call::GitHubDeleteBranch { project: deleting.clone(), number })
-            })
+            .on_press(do_delete)
             .nav_focus_in_scope_when(
                 3,
                 10,
                 false,
                 move || asked().is_none(),
                 move || {
-                    act(
-                        host,
-                        GitHubAct::DeleteBranch,
-                        Call::GitHubDeleteBranch { project: deleting_nav.clone(), number },
-                    );
+                    do_delete_nav();
                     true
                 },
             )
     });
     let revert = forge_can(detail, |can| can.revert_pr).then(|| {
-        let revert_proj = project.clone();
+        let do_revert = {
+            let revert_proj = project.clone();
+            move || {
+                act(host, GitHubAct::Revert, Call::GitHubRevert { project: revert_proj.clone(), number });
+            }
+        };
+        let do_revert_nav = do_revert.clone();
         let says = move || {
             if asked() == Some(GitHubAct::Revert) {
                 tr("app.github_detail.reverting")
@@ -640,14 +645,14 @@ pub(super) fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail)
         };
         button(Variant::Default, Size::Sm, says)
             .disabled(move || asked().is_some())
-            .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }))
+            .on_press(do_revert)
             .nav_focus_in_scope_when(
                 3,
                 20,
                 false,
                 move || asked().is_none(),
                 move || {
-                    act(host, GitHubAct::Revert, Call::GitHubRevert { project: revert_proj.clone(), number });
+                    do_revert_nav();
                     true
                 },
             )

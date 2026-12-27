@@ -180,9 +180,12 @@ final class NotificationService: UNNotificationServiceExtension {
         return mac.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Maximum acceptable clock skew / delivery age for sealed push payloads (15 minutes).
+    static let maxReplayWindowSeconds: TimeInterval = 15 * 60
+
     /// What `sealed` says, opened with the host-specific key derived from `notices.key` and `host`,
-    /// authenticating `aad`.
-    static func opened(_ sealed: Any?, masterKey: Data, host: String, aad: Data) -> [String: Any]? {
+    /// authenticating `aad` and rejecting payloads outside the 15-minute replay window.
+    static func opened(_ sealed: Any?, masterKey: Data, host: String, aad: Data, now: Date = Date()) -> [String: Any]? {
         guard let sealed = sealed as? String,
               let combined = Data(base64Encoded: sealed),
               let box = try? ChaChaPoly.SealedBox(combined: combined)
@@ -190,9 +193,24 @@ final class NotificationService: UNNotificationServiceExtension {
             return nil
         }
         let hostKey = derivedHostKey(masterKey: masterKey, host: host)
-        guard let said = try? ChaChaPoly.open(box, using: hostKey, authenticating: aad) else {
+        guard let said = try? ChaChaPoly.open(box, using: hostKey, authenticating: aad),
+              let parsed = (try? JSONSerialization.jsonObject(with: said)) as? [String: Any]
+        else {
             return nil
         }
-        return (try? JSONSerialization.jsonObject(with: said)) as? [String: Any]
+        let issuedAt: TimeInterval?
+        if let num = parsed["iat"] as? NSNumber {
+            issuedAt = num.doubleValue
+        } else if let str = parsed["iat"] as? String {
+            issuedAt = Double(str)
+        } else {
+            issuedAt = nil
+        }
+        guard let iat = issuedAt,
+              abs(now.timeIntervalSince1970 - iat) <= maxReplayWindowSeconds
+        else {
+            return nil
+        }
+        return parsed
     }
 }

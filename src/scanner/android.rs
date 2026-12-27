@@ -101,16 +101,19 @@ impl Shared {
     /// Opens the back camera onto `surface`: whether there is one.
     fn open(self: &Arc<Self>, env: &mut JNIEnv<'_>, surface: &GlobalRef, state: &mut State) -> JniResult<bool> {
         let Some((id, facing)) = back_camera(env)? else { return Ok(false) };
-        let camera = env.call_static_method(
-            "android/hardware/Camera",
-            "open",
-            "(I)Landroid/hardware/Camera;",
-            &[JValue::Int(id)],
-        )?;
-        let camera = env.new_global_ref(camera.l()?)?;
+        let camera_obj = env
+            .call_static_method("android/hardware/Camera", "open", "(I)Landroid/hardware/Camera;", &[JValue::Int(id)])?
+            .l()?;
+        if camera_obj.is_null() {
+            return Ok(false);
+        }
+        let camera = env.new_global_ref(camera_obj)?;
         state.camera = Some(camera.clone());
         let camera = camera.as_obj();
         let params = env.call_method(camera, "getParameters", "()Landroid/hardware/Camera$Parameters;", &[])?.l()?;
+        if params.is_null() {
+            return Ok(false);
+        }
         let (width, height) = preview_size(env, &params)?;
         env.call_method(&params, "setPreviewSize", "(II)V", &[JValue::Int(width), JValue::Int(height)])?;
         let modes = env.call_method(&params, "getSupportedFocusModes", "()Ljava/util/List;", &[])?.l()?;
@@ -325,12 +328,18 @@ fn upright(env: &mut JNIEnv<'_>, view: &GlobalRef, sensor: i32) -> JniResult<i32
 /// The preview size nearest [`WANTED`] the camera offers.
 fn preview_size(env: &mut JNIEnv<'_>, params: &JObject<'_>) -> JniResult<(i32, i32)> {
     let sizes = env.call_method(params, "getSupportedPreviewSizes", "()Ljava/util/List;", &[])?.l()?;
+    if sizes.is_null() {
+        return Ok(WANTED);
+    }
     let count = env.call_method(&sizes, "size", "()I", &[])?.i()?;
     let wanted = WANTED.0 * WANTED.1;
     let mut best = WANTED;
     let mut off = i32::MAX;
     for i in 0..count {
         let size = env.call_method(&sizes, "get", "(I)Ljava/lang/Object;", &[JValue::Int(i)])?.l()?;
+        if size.is_null() {
+            continue;
+        }
         let width = env.get_field(&size, "width", "I")?.i()?;
         let height = env.get_field(&size, "height", "I")?.i()?;
         let gap = (width * height - wanted).abs();
@@ -419,7 +428,7 @@ impl Scanner {
     /// Asks for the camera if the person has not answered yet, then starts.
     fn look(&self) {
         match permissions::state(CAMERA) {
-            Ok(Permission::Granted) => self.allowed(),
+            Ok(Permission::Granted) => Self::grant_on_main(&self.shared),
             Ok(Permission::Default) => {
                 let shared = Arc::downgrade(&self.shared);
                 let asked = permissions::request(&[CAMERA]);
@@ -435,18 +444,6 @@ impl Scanner {
             }
             _ => self.shared.tell("refused"),
         }
-    }
-
-    fn allowed(&self) {
-        Self::grant(&self.shared);
-    }
-
-    fn grant(shared: &Arc<Shared>) {
-        shared.state().granted = true;
-        let _ = nsh::with_env(|env| {
-            shared.start(env);
-            Ok(())
-        });
     }
 
     /// Runs `grant` on Android's main Looper so `TextureView.setTransform()` is invoked on the UI thread.
@@ -554,10 +551,18 @@ impl Blank {
                 "(Landroid/content/Context;)V",
                 &[JValue::Object(context.android_context().as_obj())],
             ) {
-                Ok(view) => env.new_global_ref(view),
-                Err(_) => {
+                Ok(view) if !view.is_null() => env.new_global_ref(view),
+                _ => {
                     let _ = env.exception_clear();
-                    env.new_global_ref(JObject::null())
+                    let space = env.new_object(
+                        "android/widget/Space",
+                        "(Landroid/content/Context;)V",
+                        &[JValue::Object(context.android_context().as_obj())],
+                    )?;
+                    if space.is_null() {
+                        return Err(nsh::jni::errors::Error::NullPtr("Blank fallback Space was null"));
+                    }
+                    env.new_global_ref(space)
                 }
             }
         });

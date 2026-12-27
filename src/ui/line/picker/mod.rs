@@ -86,6 +86,9 @@ pub struct WherePicker<Computers, Choose, Pick, Toggle, Chat, Add, Said, Open, T
     pub browser: FolderBrowser<Said, Open, Take>,
     /// Whether the list is open: its chip opens it, and so may what else offers it.
     pub listed: Signal<bool>,
+    /// When set to `true` (e.g. opened from "All projects (N)"), displays projects from other
+    /// paired computers below the active computer even before a search query is entered.
+    pub all_devices: Option<Signal<bool>>,
     /// Optional connected code-host repository browser pinned alongside "Add a folder…".
     pub cloud: Option<CloudReposPicker>,
 }
@@ -115,9 +118,10 @@ fn active_computer(computers: &[Computer]) -> Option<&Computer> {
 }
 
 /// Splits visible folder entries into `(active_device, other_devices)`.
-/// When `query` is empty, only the active device's folders are returned;
-/// when searching, matching folders from other devices are returned second.
-fn visible_entries(computers: &[Computer], query: &str) -> (Vec<Entry>, Vec<Entry>) {
+/// When `query` is empty and `include_other_devices` is `false`, only the active device's folders
+/// are returned; when searching or showing all projects across computers, matching folders from
+/// other devices are returned second.
+fn visible_entries(computers: &[Computer], query: &str, include_other_devices: bool) -> (Vec<Entry>, Vec<Entry>) {
     let Some(active) = active_computer(computers) else {
         return (Vec::new(), Vec::new());
     };
@@ -132,7 +136,7 @@ fn visible_entries(computers: &[Computer], query: &str) -> (Vec<Entry>, Vec<Entr
             place: place.clone(),
         })
         .collect();
-    if !searching {
+    if !searching && !include_other_devices {
         return (active_entries, Vec::new());
     }
     let other_entries = computers
@@ -494,6 +498,7 @@ struct WherePickerInner {
     on_add: Stored<Rc<dyn Fn()>>,
     browser: crate::ui::settings::projects::ErasedFolderBrowser,
     listed: Signal<bool>,
+    all_devices: Option<Signal<bool>>,
     cloud: Option<CloudReposPicker>,
 }
 
@@ -511,7 +516,8 @@ where
     Take: Fn(SharedString) + Copy + 'static,
 {
     pub fn build(self, button: ButtonElement) -> AnyElement {
-        let Self { computers, on_choose, on_pick, on_toggle, on_chat, on_add, browser, listed, cloud } = self;
+        let Self { computers, on_choose, on_pick, on_toggle, on_chat, on_add, browser, listed, all_devices, cloud } =
+            self;
         build_where_picker(
             WherePickerInner {
                 computers: stored(Rc::new(computers)),
@@ -522,6 +528,7 @@ where
                 on_add: stored(Rc::new(on_add)),
                 browser: browser.erase(),
                 listed,
+                all_devices,
                 cloud,
             },
             button,
@@ -530,7 +537,18 @@ where
 }
 
 fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyElement {
-    let WherePickerInner { computers, on_choose, on_pick, on_toggle, on_chat, on_add, browser, listed, cloud } = picker;
+    let WherePickerInner {
+        computers,
+        on_choose,
+        on_pick,
+        on_toggle,
+        on_chat,
+        on_add,
+        browser,
+        listed,
+        all_devices,
+        cloud,
+    } = picker;
     let computers = move || computers.get()();
     let on_choose = move |key: &SharedString| on_choose.get()(key);
     let on_pick = move |device: &SharedString, place: &SharedString| on_pick.get()(device, place);
@@ -575,10 +593,12 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             })
             .unwrap_or_default()
     });
+    let show_all_devices = all_devices.unwrap_or_else(|| signal(false));
     let has_active_chosen = move || chosen_places.with(|list| !list.is_empty());
     let filtered = computed(move || {
         let list = computers();
-        query.with(|query| visible_entries(&list, query))
+        let include_other = show_all_devices.get();
+        query.with(|query| visible_entries(&list, query, include_other))
     });
     let has_cloud_chosen = move || {
         cloud_view.with(|v| v.ready() && (v.chosen_name.is_some() || v.repos.iter().any(|r| r.chosen && !r.local)))
@@ -637,6 +657,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
     };
     let reset = move || {
         mode.set(Mode::Folders);
+        show_all_devices.set(false);
         clear_search();
         clear_cloud_search();
     };
@@ -824,6 +845,64 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
                 .child(rule())
         });
 
+        let other_unfiltered_len = move || {
+            let list = computers();
+            let Some(active) = active_computer(&list) else {
+                return 0;
+            };
+            let active_key = active.key.clone();
+            list.into_iter().filter(|c| c.key != active_key).map(|c| c.places.len()).sum::<usize>()
+        };
+        let active_section_header = when(
+            move || active_len() > 0,
+            move || {
+                let heading = move || {
+                    let count = active_len();
+                    if several() {
+                        let name = active_name();
+                        SharedString::from(format!("{name} \u{00B7} {count}"))
+                    } else {
+                        let title = tr("app.line_files.projects");
+                        SharedString::from(format!("{title} \u{00B7} {count}"))
+                    }
+                };
+                let expand_others = when(
+                    move || !searching() && !show_all_devices.get() && other_unfiltered_len() > 0,
+                    move || {
+                        let more_label = move || {
+                            let label_txt = tr("app.line_picker.other_devices");
+                            let count = other_unfiltered_len();
+                            SharedString::from(format!("{label_txt} ({count})"))
+                        };
+                        nsh_base::button()
+                            .test_id("where-show-other-devices")
+                            .flex_row()
+                            .items_center()
+                            .gap_0p5()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(crate::ui::paint::CORNER_SM)
+                            .text_color(crate::ui::paint::MUTED_FG)
+                            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                            .active(|s| s.bg(crate::ui::paint::BORDER))
+                            .focus_visible(focus_ring)
+                            .accessibility_label(move || Some(more_label()))
+                            .on_press(move || show_all_devices.set(true))
+                            .child(label(more_label, Type::Micro))
+                            .child(icon(Icon::ChevronRight, 11.0))
+                    },
+                );
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_1p5()
+                    .py_0p5()
+                    .child(muted(heading, Type::Micro).font_weight(STRONG))
+                    .child(expand_others)
+            },
+        );
         let active_list = each(
             active_entries,
             |entry: &Entry| entry.id(),
@@ -841,12 +920,15 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
         let other_section = when(
             move || filtered.with(|(_, other)| !other.is_empty()),
             move || {
+                let other_heading = move || {
+                    let count = filtered.with(|(_, other)| other.len());
+                    let title = tr("app.line_picker.other_devices");
+                    SharedString::from(format!("{title} \u{00B7} {count}"))
+                };
                 view()
                     .gap_0p5()
-                    .child(when(move || active_len() > 0, rule))
-                    .child(
-                        muted(tr("app.line_picker.other_devices"), Type::Micro).font_weight(STRONG).px_1p5().py_0p5(),
-                    )
+                    .child(when(move || active_len() > 0 || !searching(), rule))
+                    .child(muted(other_heading, Type::Micro).font_weight(STRONG).px_1p5().py_0p5())
                     .child(each(
                         other_entries,
                         |entry: &Entry| entry.id(),
@@ -912,10 +994,15 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             .child(search_bar)
             .child(selected_strip)
             .child(
-                scroll()
-                    .max_h(px(SECTIONS))
-                    .label(Tr("app.line_picker.where_to_work"))
-                    .child(view().gap_0p5().child(just_chat).child(empty).child(active_list).child(other_section)),
+                scroll().max_h(px(SECTIONS)).label(Tr("app.line_picker.where_to_work")).child(
+                    view()
+                        .gap_0p5()
+                        .child(just_chat)
+                        .child(empty)
+                        .child(active_section_header)
+                        .child(active_list)
+                        .child(other_section),
+                ),
             )
             .child(footer_actions)
     };
@@ -1307,21 +1394,26 @@ mod tests {
     fn visible_entries_scopes_to_active_device_and_searches_across_devices() {
         let computers = sample_computers();
 
-        // Empty query shows only the active device's folders.
-        let (active, other) = visible_entries(&computers, "");
+        // Empty query shows only the active device's folders unless `include_other_devices` is set.
+        let (active, other) = visible_entries(&computers, "", false);
         assert_eq!(active.len(), 2);
         assert!(active.iter().all(|e| e.computer_key == "pc"));
         assert!(other.is_empty());
 
+        let (active_all, other_all) = visible_entries(&computers, "", true);
+        assert_eq!(active_all.len(), 2);
+        assert_eq!(other_all.len(), 2);
+        assert!(other_all.iter().all(|e| e.computer_key == "mac"));
+
         // Query matching both devices splits into active first, then other devices.
-        let (active, other) = visible_entries(&computers, "ice");
+        let (active, other) = visible_entries(&computers, "ice", false);
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].computer_name, "ROCKYPC");
         assert_eq!(other.len(), 1);
         assert_eq!(other[0].computer_name, "This Mac");
 
         // Query matching path on another device finds it under other devices.
-        let (active, other) = visible_entries(&computers, "swift mirror");
+        let (active, other) = visible_entries(&computers, "swift mirror", false);
         assert!(active.is_empty());
         assert_eq!(other.len(), 1);
         assert_eq!(other[0].place.name, "MirrorPhone");
@@ -1402,6 +1494,7 @@ mod tests {
                 on_add: || {},
                 browser: FolderBrowser { listing: || None, on_open: |_| {}, on_take: |_| {} },
                 listed,
+                all_devices: None,
                 cloud: None,
             };
 
@@ -1413,11 +1506,19 @@ mod tests {
     #[test]
     fn where_picker_swaps_devices_and_searches_across_devices() {
         let mut app = bench();
-        // Default view shows only ROCKYPC's folders, not This Mac's.
+        // Default view shows ROCKYPC's section header and folders, with an inline button to expand
+        // other computers' projects without needing to type a search query.
+        app.wait_for("text:ROCKYPC \u{00B7} 2").unwrap();
+        app.wait_for("id:where-show-other-devices").unwrap();
         app.wait_for("label:Leaflet").unwrap();
         assert_eq!(app.screen().count("label:MirrorPhone").unwrap(), 0);
 
-        // Tap the device pill to swap in the Devices view, then switch to This Mac.
+        // Expanding other computers reveals This Mac's folders directly below ROCKYPC's.
+        app.press("id:where-show-other-devices").unwrap();
+        app.wait_for("label:MirrorPhone, This Mac").unwrap();
+
+        // Tap the device pill to swap in the Devices view, then switch to This Mac (which resets
+        // back to single-computer scope).
         app.press("id:where-device").unwrap();
         app.wait_for("label:ROCKYPC, chosen").unwrap();
         app.wait_for("label:This Mac").unwrap();
@@ -1430,7 +1531,7 @@ mod tests {
         // Cross-device search finds Leaflet on ROCKYPC while viewing This Mac; other-device rows
         // have no `+` button since a session runs on one computer.
         app.type_text("label:Search folders", "leaf").unwrap();
-        app.wait_for("text:Other devices").unwrap();
+        app.wait_for("text:/^Other devices/").unwrap();
         app.wait_for("label:Leaflet, ROCKYPC").unwrap();
         assert_eq!(app.screen().count("label:Also work in Leaflet").unwrap(), 0);
 
@@ -1722,6 +1823,7 @@ mod tests {
             let picker = WherePicker {
                 computers,
                 listed: signal(false),
+                all_devices: None,
                 on_choose: |_: &SharedString| {},
                 on_pick: |_: &SharedString, _: &SharedString| {},
                 on_toggle: |_: &SharedString, _: &SharedString| {},

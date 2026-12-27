@@ -13,10 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use icebow_link::{Code, DialCancel, DialError, Doors, Given, Invitation, Line, PortProbe};
+use icebow_link::{DialCancel, DialError, Doors, Invitation, Line, PortProbe};
+#[cfg(test)]
+use icebow_proto::Answer;
 use icebow_proto::{
-    Answer, Call, CanvasScope, CompactMode, Event, Feature, Frame, Hello, HostId, Item, ProjectId, Reader, Seq,
-    SessionId, Shell, TerminalId, agree, try_encode_wire,
+    Call, CanvasScope, CompactMode, Event, Feature, Frame, Hello, HostId, Item, ProjectId, Reader, Seq, SessionId,
+    TerminalId, agree, try_encode_wire,
 };
 
 pub(crate) use self::frames::next;
@@ -191,8 +193,10 @@ enum Asking {
     /// Initial shell subscription; an error must tear down and reconnect instead of leaving the
     /// client marked connected with zero sessions.
     Subscribe,
-    /// It carries what the person said.
-    Said,
+    /// It carries what the person said (`follow_up` is true when targeting an existing session).
+    Said {
+        follow_up: bool,
+    },
     /// It gives (or takes back) the push token of this device, which a host that does not push
     /// refuses.
     Push,
@@ -211,7 +215,10 @@ enum Asking {
     RexRead,
     RexSend,
     RexStart,
-    RexAddPane,
+    RexAddPane {
+        host: String,
+        session: String,
+    },
     RexClosePane,
     RexRenameSession,
     RexDeleteSession,
@@ -250,7 +257,8 @@ impl Shared {
         let Some(send) = &out.send else { return false };
         match send.try_send(bytes) {
             Ok(()) => true,
-            Err(_) => {
+            Err(std::sync::mpsc::TrySendError::Full(_)) => false,
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
                 (out.hang_up)();
                 false
             }
@@ -300,7 +308,9 @@ impl Shared {
             Call::RexRead { .. } => Asking::RexRead,
             Call::RexSend { .. } => Asking::RexSend,
             Call::RexStart { .. } => Asking::RexStart,
-            Call::RexAddPane { .. } => Asking::RexAddPane,
+            Call::RexAddPane { host, session, .. } => {
+                Asking::RexAddPane { host: host.clone(), session: session.clone() }
+            }
             Call::RexClosePane { .. } => Asking::RexClosePane,
             Call::RexRenameSession { .. } => Asking::RexRenameSession,
             Call::RexDeleteSession { .. } => Asking::RexDeleteSession,
@@ -346,7 +356,10 @@ impl Shared {
     /// the current connection yet; what cannot be given waits for the next connection.
     fn give_said(&self, id: Option<u64>) {
         let takes_once = self.said_once.load(Ordering::Relaxed);
-        self.outbox.give(id, takes_once, |id, call| self.awaited_as(id, call, Asking::Said));
+        self.outbox.give(id, takes_once, |id, call| {
+            let follow_up = matches!(&call, Call::Send(saying) if saying.session.is_some());
+            self.awaited_as(id, call, Asking::Said { follow_up })
+        });
     }
 
     fn asked(&self) -> MutexGuard<'_, Vec<Asked>> {
@@ -386,18 +399,26 @@ impl Shared {
         }
     }
 
+    fn is_watched(&self, session: &SessionId) -> bool {
+        self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|s| s == session)
+    }
+
     fn watch(&self, session: &SessionId) -> bool {
+        let mut evicted = Vec::new();
         let mut watched = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(pos) = watched.iter().position(|s| s == session) {
             let kept = watched.remove(pos);
             watched.push(kept);
             return true;
         }
-        if watched.len() >= MAX_WATCHED {
-            watched.remove(0);
+        while watched.len() >= MAX_WATCHED {
+            evicted.push(watched.remove(0));
         }
         watched.push(session.clone());
         drop(watched);
+        for old in evicted {
+            let _ = self.ask(Call::Unwatch { session: old });
+        }
         let cursor = self.cursors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(session).copied();
         match self.awaited_best_effort(Call::Watch { session: session.clone(), cursor }, Asking::Watch(session.clone()))
         {
@@ -653,13 +674,22 @@ impl Client {
     /// gives back, or it is none when this client is closed. Said while there is no connection, it
     /// is given on the next one; said again after a drop to a host that takes it only once.
     pub fn say(&self, call: Call) -> Option<Said> {
+        self.say_with(call, |_| {})
+    }
+
+    /// Like [`Client::say`], running `before_send` with the allocated [`Said`] token before the
+    /// message is placed in the outbox or transmitted so callers can register tracking state
+    /// without racing fast responses or connection drops.
+    pub fn say_with(&self, call: Call, before_send: impl FnOnce(Said)) -> Option<Said> {
         if self.shared.closed.load(Ordering::Relaxed) {
             return None;
         }
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        let token = Said(id);
+        before_send(token);
         self.shared.outbox.keep(id, call);
         self.shared.give_said(Some(id));
-        Some(Said(id))
+        Some(token)
     }
 
     pub fn compact(&self, session: SessionId, instructions: Option<String>, mode: CompactMode) -> bool {
@@ -1082,7 +1112,7 @@ impl Keeper {
                     if !synced.load(Ordering::Acquire) {
                         if idle >= cfg.subscribe_idle_timeout {
                             stalled.store(true, Ordering::Release);
-                            shared.hang_up_gen(conn_gen, !is_local);
+                            shared.hang_up_gen(conn_gen, true);
                             return;
                         }
                         let wait = cfg.subscribe_idle_timeout.saturating_sub(idle);
@@ -1283,8 +1313,11 @@ impl Keeper {
             let frame = match next(&mut stream, &mut reader) {
                 Ok(frame) => frame,
                 Err(why) => {
-                    if is_local && subscribe_stalled.load(Ordering::Acquire) {
-                        return Ok(Link::NoHost);
+                    if subscribe_stalled.load(Ordering::Acquire) {
+                        // `Hello` already succeeded, so the host is alive; report a transient
+                        // drop (`Link::Lost` + reconnect) rather than `Link::NoHost` so the app
+                        // does not spawn a duplicate `icebowd start`.
+                        return Err("Timed out waiting for the host's initial state.".to_owned());
                     }
                     return Err(why);
                 }
@@ -1315,15 +1348,21 @@ impl Keeper {
                             }
                             self.shared.subscribe_synced.store(true, Ordering::Release);
                             self.shared.notify_watchdog();
-                            let known: std::collections::HashSet<&SessionId> =
-                                self.sessions.list().iter().map(|s| &s.id).collect();
-                            self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| known.contains(s));
-                            self.timelines.retain(|s, _| known.contains(s));
-                            self.shared
-                                .cursors
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .retain(|s, _| known.contains(s));
+                            if matches!(self.subscribe, SubscribeMode::Full) {
+                                let known: std::collections::HashSet<&SessionId> =
+                                    self.sessions.list().iter().map(|s| &s.id).collect();
+                                self.shared
+                                    .watched
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .retain(|s| known.contains(s));
+                                self.timelines.retain(|s, _| known.contains(s));
+                                self.shared
+                                    .cursors
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .retain(|s, _| known.contains(s));
+                            }
                             emit(&self.hear, Update::Projects(self.sessions.projects().to_vec()));
                             emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
                         }
@@ -1345,6 +1384,10 @@ impl Keeper {
                     return Err("Incomplete event from the host.".into());
                 }
                 Frame::Replay { session, finished } => {
+                    if !self.shared.is_watched(&session) {
+                        self.timelines.remove(&session);
+                        continue;
+                    }
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     timeline.replaying = !finished;
                     if finished {
@@ -1353,6 +1396,10 @@ impl Keeper {
                     }
                 }
                 Frame::Item { session, seq, at, item } => {
+                    if !self.shared.is_watched(&session) {
+                        self.timelines.remove(&session);
+                        continue;
+                    }
                     let timeline = self.timelines.entry(session.clone()).or_default();
                     if timeline.cursor.is_none_or(|heard| seq > heard) {
                         timeline.cursor = Some(seq);
@@ -1577,402 +1624,9 @@ impl Keeper {
         }
         reached
     }
-
-    fn answered(&mut self, id: u64, answer: Answer) {
-        let Some(asked) = self.shared.answered(id) else { return };
-        if matches!(asked.asking, Asking::Said) {
-            self.shared.outbox.answered(id);
-        }
-        if let Asking::Reply(reply) = asked.asking {
-            let outcome = match answer {
-                Answer::Ok(value) => Ok(value),
-                Answer::Error(why) => Err(why),
-            };
-            let _ = reply.send(outcome);
-            return;
-        }
-        match answer {
-            Answer::Ok(value) => {
-                if matches!(asked.asking, Asking::Subscribe) {
-                    if let Some(synced) = &self.subscribe_synced {
-                        synced.store(true, Ordering::Release);
-                    }
-                    self.shared.subscribe_synced.store(true, Ordering::Release);
-                    self.shared.notify_watchdog();
-                    return;
-                }
-                if let Asking::Watch(session) = asked.asking {
-                    let timeline = self.timelines.entry(session.clone()).or_default();
-                    if !timeline.synced {
-                        timeline.synced = true;
-                        emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
-                    }
-                    return;
-                }
-                if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
-                    let result = value.get("result").cloned().unwrap_or(serde_json::Value::Null);
-                    emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Ok(result) });
-                    return;
-                }
-                if matches!(asked.asking, Asking::Said) {
-                    emit(&self.hear, Update::Taken(Said(id)));
-                }
-                if let Some(session) = value.get("session").and_then(|session| session.as_str()) {
-                    let session = SessionId(session.to_owned());
-                    self.shared.watch(&session);
-                    emit(&self.hear, Update::Started(session.clone()));
-                    let (turn, held) = (value["turn"].as_u64(), value["held"].as_str().map(str::to_owned));
-                    if turn.is_some() || held.is_some() {
-                        emit(
-                            &self.hear,
-                            Update::Sent { session, turn, held, tracks_delivery: value["tracks_delivery"] == true },
-                        );
-                    }
-                }
-                if let Some(of) = value["of"].as_str()
-                    && value.get("openers").is_some()
-                {
-                    let openers = serde_json::from_value(value["openers"].clone()).unwrap_or_default();
-                    let opener = value["opener"].as_str().map(str::to_owned);
-                    emit(&self.hear, Update::Opened { session: SessionId(of.to_owned()), openers, opener });
-                }
-                if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
-                    self.shared.follow(&shell.id, true);
-                    let tag = value["tag"].as_str().map(str::to_owned);
-                    emit(&self.hear, Update::TerminalOpened { shell, tag });
-                }
-                if let Ok(terminals) = serde_json::from_value(value["terminals"].clone()) {
-                    emit(&self.hear, Update::Terminals(terminals));
-                }
-                if let Ok(devices) = serde_json::from_value(value["devices"].clone()) {
-                    emit(&self.hear, Update::Devices(devices));
-                }
-                let code = value["code"].as_str().and_then(Code::parse);
-                let long = value["long"].as_str().and_then(|long| Given::parse(long).ok());
-                if let (Some(code), Some(Given::Far(long))) = (code, long) {
-                    emit(&self.hear, Update::Invited(Invitation { code, long }));
-                }
-                if let Some(pushes) = value["pushes"].as_bool() {
-                    emit(&self.hear, Update::Pushes(pushes));
-                }
-                if let Some(relays) = value["relays"].as_str() {
-                    emit(&self.hear, Update::Relays(relays.to_owned()));
-                }
-                if let Ok(settings) = serde_json::from_value(value["settings"].clone()) {
-                    emit(&self.hear, Update::Settings(Box::new(settings)));
-                }
-                if let Some(plugins) = value.get("plugins")
-                    && let Ok(plugins) = serde_json::from_value(plugins.clone())
-                {
-                    emit(&self.hear, Update::Plugins(plugins));
-                }
-                if let Some(preview) = value.get("preview")
-                    && let Ok(preview) = serde_json::from_value(preview.clone())
-                {
-                    emit(&self.hear, Update::PluginUpdatePreview(Box::new(preview)));
-                }
-                if let Some(source_items) = value.get("source_items")
-                    && let (Some(prefix), Some(query), Ok(items)) = (
-                        value["prefix"].as_str(),
-                        value["query"].as_str(),
-                        serde_json::from_value(source_items.clone()),
-                    )
-                {
-                    emit(
-                        &self.hear,
-                        Update::PluginSourceItems { prefix: prefix.to_owned(), query: query.to_owned(), items },
-                    );
-                }
-                if let Ok(permissions) = serde_json::from_value(value["permissions"].clone()) {
-                    emit(&self.hear, Update::Permissions(permissions));
-                }
-                if let (Ok(host), Ok(reach)) =
-                    (serde_json::from_value(value["host"].clone()), serde_json::from_value(value["reach"].clone()))
-                {
-                    emit(&self.hear, Update::Reach { host, reach, name: value["name"].as_str().map(str::to_owned) });
-                }
-                if let Ok(screen) = serde_json::from_value(value["screen"].clone()) {
-                    emit(&self.hear, Update::Joined { screen, name: value["name"].as_str().map(str::to_owned) });
-                }
-                if let (Some(by), Some(from), Ok(files)) =
-                    (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["attached"].clone()))
-                    && let Some(from) = self.result_address(from)
-                {
-                    emit(&self.hear, Update::Attached { session: SessionId(by.to_owned()), from, files });
-                }
-                if let Some(team) = value.get("team")
-                    && let Ok(team) = serde_json::from_value(team.clone())
-                {
-                    emit(&self.hear, Update::Team(Box::new(team)));
-                }
-                if let Some(patched) = value.get("patched")
-                    && let Ok(patched) = serde_json::from_value(patched.clone())
-                {
-                    emit(&self.hear, Update::Patched(Box::new(patched)));
-                }
-                if let Some(found) = value.get("found")
-                    && let Ok(found) = serde_json::from_value(found.clone())
-                {
-                    emit(&self.hear, Update::Found(found));
-                }
-                if let Some(listing) = value.get("listing")
-                    && let Ok(listing) = serde_json::from_value(listing.clone())
-                {
-                    emit(&self.hear, Update::Folders(listing));
-                }
-                if let Some(listing) = value.get("files_listing")
-                    && let Ok(listing) = serde_json::from_value(listing.clone())
-                {
-                    emit(&self.hear, Update::BrowsedFiles(listing));
-                }
-                if matches!(asked.asking, Asking::RexList)
-                    && let Ok(list) = serde_json::from_value(value.clone())
-                {
-                    emit(&self.hear, Update::RexList(Box::new(list)));
-                }
-                if matches!(asked.asking, Asking::RexRead)
-                    && let Ok(pane) = serde_json::from_value(value.clone())
-                {
-                    emit(&self.hear, Update::RexRead(Box::new(pane)));
-                }
-                if matches!(asked.asking, Asking::RexSend)
-                    && let Ok(sent) = serde_json::from_value(value.clone())
-                {
-                    emit(&self.hear, Update::RexSent(Box::new(sent)));
-                }
-                if matches!(asked.asking, Asking::RexStart)
-                    && let Ok(started) = serde_json::from_value(value.clone())
-                {
-                    emit(&self.hear, Update::RexStarted(Box::new(started)));
-                }
-                if matches!(asked.asking, Asking::RexAddPane)
-                    && let Ok(added) = serde_json::from_value(value.clone())
-                {
-                    emit(&self.hear, Update::RexPaneAdded(Box::new(added)));
-                }
-                if matches!(asked.asking, Asking::RexClosePane) {
-                    let host_id = value["host_id"].as_str().unwrap_or_default().to_owned();
-                    let session_id = value["session_id"].as_str().unwrap_or_default().to_owned();
-                    let block_id = value["block_id"].as_str().unwrap_or_default().to_owned();
-                    if !session_id.is_empty() && !block_id.is_empty() {
-                        emit(&self.hear, Update::RexPaneClosed { host_id, session_id, block_id });
-                    }
-                }
-                if matches!(asked.asking, Asking::RexRenameSession) {
-                    let host_id = value["host_id"].as_str().unwrap_or_default().to_owned();
-                    let session_id = value["session_id"].as_str().unwrap_or_default().to_owned();
-                    let label = value["label"].as_str().unwrap_or_default().to_owned();
-                    if !session_id.is_empty() {
-                        emit(&self.hear, Update::RexSessionRenamed { host_id, session_id, label });
-                    }
-                }
-                if matches!(asked.asking, Asking::RexDeleteSession) {
-                    let host_id = value["host_id"].as_str().unwrap_or_default().to_owned();
-                    let session_id = value["session_id"].as_str().unwrap_or_default().to_owned();
-                    if !session_id.is_empty() {
-                        emit(&self.hear, Update::RexSessionDeleted { host_id, session_id });
-                    }
-                }
-                if let Some(peers) = value.get("peers")
-                    && let Ok(peers) = serde_json::from_value(peers.clone())
-                {
-                    emit(&self.hear, Update::RexTailnetPeers(peers));
-                }
-                if let Some(kept) = value.get("kept")
-                    && let Ok(kept) = serde_json::from_value(kept.clone())
-                {
-                    emit(&self.hear, Update::Kept(kept));
-                }
-                if let Some(branches) = value.get("branches")
-                    && let Ok(branches) = serde_json::from_value(branches.clone())
-                {
-                    emit(&self.hear, Update::Branches(branches));
-                }
-                if let Some(list) = value.get("list")
-                    && let Ok(list) = serde_json::from_value(list.clone())
-                {
-                    emit(&self.hear, Update::GitHubList(Box::new(list)));
-                }
-                if let Some(detail) = value.get("detail")
-                    && let Ok(mut detail) = serde_json::from_value(detail.clone())
-                {
-                    self.reach_pictures(&mut detail);
-                    emit(&self.hear, Update::GitHubDetail(Box::new(detail)));
-                }
-                if let Some(acted) = value.get("acted")
-                    && let Ok(mut acted) = serde_json::from_value(acted.clone())
-                {
-                    self.reach_pictures(&mut acted);
-                    emit(&self.hear, Update::GitHubActed(Box::new(acted)));
-                }
-                let check_log = &value["check_log"];
-                if let (Some(commit), Some(check), Some(log)) =
-                    (check_log["commit"].as_str(), check_log["check"].as_str(), check_log["log"].as_str())
-                {
-                    if check_log["url"].is_null() {
-                        emit(&self.hear, Update::Refused("Update the host to load logs for this check.".into()));
-                        return;
-                    }
-                    emit(
-                        &self.hear,
-                        Update::GitHubCheckLog {
-                            commit: commit.to_owned(),
-                            check: check.to_owned(),
-                            url: check_log["url"].as_str().unwrap_or_default().to_owned(),
-                            log: log.to_owned(),
-                        },
-                    );
-                }
-                let pull_files = &value["pull_files"];
-                if let (Some(repo), Some(number), Ok(files)) = (
-                    pull_files["repo"].as_str(),
-                    pull_files["number"].as_u64(),
-                    serde_json::from_value(pull_files["files"].clone()),
-                ) {
-                    if pull_files["head"].is_null() {
-                        emit(&self.hear, Update::Refused("Update the host to load files for this revision.".into()));
-                        return;
-                    }
-                    emit(
-                        &self.hear,
-                        Update::GitHubPullFiles {
-                            repo: repo.to_owned(),
-                            number,
-                            head: pull_files["head"].as_str().unwrap_or_default().to_owned(),
-                            files,
-                        },
-                    );
-                }
-                if let Some(invoked) = value.get("sidecar_invoked")
-                    && let (Some(parent), Some(child), Some(agent), Some(handle)) = (
-                        invoked["parent"].as_str(),
-                        invoked["child"].as_str(),
-                        invoked["agent"].as_str(),
-                        invoked["handle"].as_str(),
-                    )
-                {
-                    let host =
-                        invoked["host"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| HostId(s.to_owned()));
-                    emit(
-                        &self.hear,
-                        Update::SidecarInvoked {
-                            parent: SessionId(parent.to_owned()),
-                            child: SessionId(child.to_owned()),
-                            host,
-                            agent: agent.to_owned(),
-                            handle: handle.to_owned(),
-                        },
-                    );
-                }
-                if let Ok(computers) = serde_json::from_value(value["computers"].clone()) {
-                    emit(&self.hear, Update::Computers(computers));
-                }
-                if let Ok(picture) = serde_json::from_value(value["picture"].clone()) {
-                    emit(&self.hear, Update::Picture(Box::new(picture)));
-                } else if matches!(asked.asking, Asking::Look) && value["unchanged"] == true {
-                    emit(&self.hear, Update::PictureUnchanged { clipboard_seq: value["clipboard_seq"].as_u64() });
-                }
-                if let Some(clipboard) = value.get("clipboard")
-                    && let Ok(content) = serde_json::from_value::<icebow_proto::ClipboardContent>(clipboard.clone())
-                {
-                    emit(&self.hear, Update::RemoteClipboard(content));
-                }
-                if let Ok(picture) = serde_json::from_value(value["simulator_picture"].clone()) {
-                    emit(&self.hear, Update::SimulatorPicture(Box::new(picture)));
-                }
-                let printed = &value["printed"];
-                if let (Some(session), Some(task), Some(text)) =
-                    (printed["session"].as_str(), printed["task"].as_str(), printed["text"].as_str())
-                {
-                    let (session, task, text) = (SessionId(session.to_owned()), task.to_owned(), text.to_owned());
-                    let (cut, unseen) = (printed["cut"] == true, printed["unseen"] == true);
-                    emit(&self.hear, Update::Printed(Printed { session, task, text, cut, unseen }));
-                }
-                if let (Some(by), Some(from), Ok(files)) =
-                    (value["by"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
-                    && let Some(from) = self.result_address(from)
-                {
-                    emit(&self.hear, Update::Files { session: SessionId(by.to_owned()), from, files });
-                }
-                if matches!(asked.asking, Asking::JobFiles) {
-                    if let (Some(job), Some(from), Ok(files)) =
-                        (value["job"].as_str(), value["from"].as_str(), serde_json::from_value(value["handed"].clone()))
-                        && let Some(from) = self.result_address(from)
-                    {
-                        emit(&self.hear, Update::JobFiles { job: icebow_proto::JobId(job.to_owned()), from, files });
-                    }
-                } else if (matches!(asked.asking, Asking::StartJob) || value.get("handed").is_none())
-                    && let Some(job) = value["job"].as_str()
-                {
-                    emit(&self.hear, Update::JobStarted(icebow_proto::JobId(job.to_owned())));
-                }
-                if let Asking::ForgeRepos { search_remote } = asked.asking
-                    && let Some(repos) = value.get("repos")
-                    && let Ok(response) = serde_json::from_value::<icebow_proto::ForgeReposResponse>(repos.clone())
-                {
-                    emit(&self.hear, Update::ForgeRepos { search_remote, response: Box::new(response) });
-                    return;
-                }
-                if let Asking::ManagedProjectStatus(project) = asked.asking
-                    && let Some(status) = value.get("status")
-                    && let Ok(status) = serde_json::from_value::<icebow_proto::ManagedProjectStatus>(status.clone())
-                {
-                    emit(&self.hear, Update::ManagedProjectStatus { project, status });
-                    return;
-                }
-                if let Some(status) = value.get("status")
-                    && let Ok(status) = serde_json::from_value::<icebow_proto::JobStatus>(status.clone())
-                {
-                    emit(&self.hear, Update::JobStatus(Box::new(status)));
-                }
-                if let (Some(of), Some(file)) = (value["of"].as_str(), value.get("file"))
-                    && let Ok(file) = serde_json::from_value(file.clone())
-                {
-                    let from = value["from"].as_str().and_then(|from| self.result_address(from));
-                    emit(
-                        &self.hear,
-                        Update::FileRead { session: SessionId(of.to_owned()), file: Box::new(file), from },
-                    );
-                }
-                if let (Some(of), Some(artifacts)) = (value["of"].as_str(), value.get("artifacts"))
-                    && let Ok(artifacts) = serde_json::from_value(artifacts.clone())
-                {
-                    emit(&self.hear, Update::Artifacts { session: SessionId(of.to_owned()), artifacts });
-                }
-            }
-            Answer::Error(_) if matches!(asked.asking, Asking::Subscribe) => {
-                self.shared.hang_up(true);
-            }
-            Answer::Error(why) if matches!(asked.asking, Asking::Said) => {
-                emit(&self.hear, Update::Unsent { said: Said(id), why })
-            }
-            Answer::Error(_) if matches!(asked.asking, Asking::Push) => emit(&self.hear, Update::Pushes(false)),
-            Answer::Error(_) if matches!(asked.asking, Asking::Watch(_)) => {
-                if let Asking::Watch(session) = asked.asking {
-                    self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != session);
-                }
-            }
-            Answer::Error(why) if matches!(asked.asking, Asking::Look) => emit(&self.hear, Update::PictureRefused(why)),
-            Answer::Error(why) if matches!(asked.asking, Asking::OpenTerminal { .. }) => {
-                if let Asking::OpenTerminal { tag } = asked.asking {
-                    emit(&self.hear, Update::TerminalFailed { tag, why });
-                }
-            }
-            Answer::Error(why) => match asked.asking {
-                Asking::PluginCall { scope, plugin, canvas, call_id } => {
-                    emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Err(why) });
-                }
-                Asking::ForgeRepos { search_remote } => {
-                    emit(&self.hear, Update::ForgeReposFailed { search_remote, why });
-                }
-                Asking::ManagedProjectStatus(project) | Asking::RemoveManagedProject(project) => {
-                    emit(&self.hear, Update::ManagedProjectFailed { project, why });
-                }
-                _ => emit(&self.hear, Update::Refused(why)),
-            },
-        }
-    }
 }
+
+mod answered;
 
 #[cfg(test)]
 mod step_tests;

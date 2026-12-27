@@ -120,7 +120,9 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
     match open {
         Some(open) => {
             let open_key = open.clone();
+            let v_slop = if is_desktop() { 0.0 } else { ((crate::ui::room::touch_target() - CHIP) * 0.5).max(0.0) };
             shaped
+                .hit_slop(EdgeInsets { top: px(v_slop), right: px(0.0), bottom: px(v_slop), left: px(0.0) })
                 .focusable(true)
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0)))
                 .hover(|s| s.bg(crate::ui::paint::BORDER))
@@ -187,8 +189,8 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
     let chip_on = {
         let explicit = on_trimmed.clone();
         computed(move || match &explicit {
-            Some(host) => (!pressed).then(|| SharedString::from(format!("on {host}"))),
-            None => resolved_on().map(|host| SharedString::from(format!("on {host}"))),
+            Some(host) => (!pressed).then(|| tr_args("i18n_fixes.on_host", &[("host", host)])),
+            None => resolved_on().map(|host| tr_args("i18n_fixes.on_host", &[("host", &host)])),
         })
     };
     let on_label = when(

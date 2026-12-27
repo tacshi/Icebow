@@ -64,8 +64,8 @@ impl Host {
         }
     }
 
-    pub(crate) fn diff_prefs(&self) -> (Signal<Option<bool>>, Signal<Option<bool>>, Signal<bool>) {
-        (self.side_by_side, self.wrap_lines, self.changes_full_screen)
+    pub(crate) fn diff_prefs(&self) -> (Signal<Option<bool>>, Signal<Option<bool>>) {
+        (self.side_by_side, self.wrap_lines)
     }
 
     pub(crate) fn shown(&self) -> Option<Shown> {
@@ -268,13 +268,13 @@ impl Host {
 
     pub(crate) fn look_at_screen(&self) {
         self.looking.set(Some(Looking::default()));
-        self.screen_clipboard_status.set(None);
+        self.clipboard_sync.status.set(None);
         self.look();
     }
 
     pub(crate) fn stop_looking(&self) {
         self.looking.set(None);
-        self.screen_clipboard_status.set(None);
+        self.clipboard_sync.status.set(None);
     }
 
     pub(crate) fn looking(&self) -> Option<Looking> {
@@ -302,31 +302,31 @@ impl Host {
     }
 
     pub(crate) fn screen_clipboard_sync(&self) -> bool {
-        self.screen_clipboard_sync.get()
+        self.clipboard_sync.enabled.get()
     }
 
     pub(crate) fn set_screen_clipboard_sync(&self, enabled: bool) {
-        self.screen_clipboard_sync.set(enabled);
+        self.clipboard_sync.enabled.set(enabled);
         let msg = if enabled { tr("app.host_send.clipboard_sync_on") } else { tr("app.host_send.clipboard_sync_off") };
         self.flash_clipboard_status(msg);
     }
 
     pub(crate) fn screen_clipboard_status(&self) -> Option<SharedString> {
-        self.screen_clipboard_status.get()
+        self.clipboard_sync.status.get()
     }
 
     pub(super) fn flash_clipboard_status(&self, words: impl Into<SharedString>) {
         let words = words.into();
-        let seq = self.screen_clipboard_status_seq.with(|n| {
+        let seq = self.clipboard_sync.status_seq.with(|n| {
             *n = n.wrapping_add(1);
             *n
         });
-        self.screen_clipboard_status.set(Some(words));
+        self.clipboard_sync.status.set(Some(words));
         let host = *self;
         self.task(async move {
             timer(CLIPBOARD_STATUS_SHOWS).await;
-            if host.screen_clipboard_status_seq.try_with(|n| *n == seq) == Some(true) {
-                let _ = host.screen_clipboard_status.try_set(None);
+            if host.clipboard_sync.status_seq.try_with(|n| *n == seq) == Some(true) {
+                let _ = host.clipboard_sync.status.try_set(None);
             }
         });
     }
@@ -394,7 +394,7 @@ impl Host {
             return;
         }
         if notify {
-            self.pending_clipboard_notify.replace(true);
+            self.clipboard_sync.pending_notify.replace(true);
         }
         self.ask(Call::ClipboardGet {});
     }
@@ -409,7 +409,7 @@ impl Host {
             }
             return;
         }
-        self.last_pushed_clipboard.replace(Some(text.clone()));
+        self.clipboard_sync.last_pushed.replace(Some(text.clone()));
         self.send_screen_input([Call::ClipboardSet { text, paste }]);
         self.flash_clipboard_status(if paste {
             tr("app.host_send.pasted_clipboard")
@@ -917,6 +917,7 @@ impl Host {
 
     pub(crate) fn is_sending_to(&self, session: &SessionId) -> bool {
         self.pending_sends.with(|all| all.contains_key(session))
+            || self.pending_follow_up_messages.with(|all| all.contains_key(session))
     }
 
     pub(crate) fn prediction(&self) -> Option<SharedString> {
@@ -1024,7 +1025,7 @@ impl Host {
         }
     }
 
-    fn local_attachments(files: &[crate::drafts::DraftAttachment]) -> Vec<timeline::LocalAttachment> {
+    pub(super) fn local_attachments(files: &[crate::drafts::DraftAttachment]) -> Vec<timeline::LocalAttachment> {
         files
             .iter()
             .map(|item| match item {
@@ -1073,13 +1074,18 @@ impl Host {
         open: Option<&SessionId>,
         chosen_names: Vec<SharedString>,
         branching: &Option<Branching>,
-    ) -> (Unsent, bool) {
+    ) -> (Unsent, bool, Option<u64>) {
         batch(|| {
             let taken = self.drafts.take(text);
             self.branching.set(None);
             let mut optimistic_follow_up = false;
+            let mut pending_follow_up_message = None;
             if let Some(session_id) = open {
                 optimistic_follow_up = self.expect_follow_up(session_id);
+                let has_local =
+                    taken.attached.iter().any(|item| matches!(item, crate::drafts::DraftAttachment::Local(_)));
+                pending_follow_up_message =
+                    self.add_pending_follow_up_message(session_id, &taken, self.elsewhere && has_local);
             } else {
                 let title = Self::starting_title(&taken);
                 if !title.is_empty() {
@@ -1112,7 +1118,7 @@ impl Host {
                     self.starting.set(Some(PendingStart { seq, session: None, summary, shown: true }));
                 }
             }
-            (taken, optimistic_follow_up)
+            (taken, optimistic_follow_up, pending_follow_up_message)
         })
     }
 
@@ -1154,13 +1160,15 @@ impl Host {
         let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
-        let (taken, optimistic_follow_up) = self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
+        let (taken, optimistic_follow_up, pending_follow_up_message) =
+            self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
         let outgoing = Outgoing {
             line: (home.clone(), open.clone()),
             reply: None,
             said: taken.clone(),
             branching: chose,
             optimistic_follow_up,
+            pending_follow_up_message,
             pending_role: None,
             pending_sidecar_message: None,
         };
@@ -1238,6 +1246,9 @@ impl Host {
                                 }
                             });
                         }
+                    } else if let (Some(session_id), Some(seq)) = (&outgoing.line.1, outgoing.pending_follow_up_message)
+                    {
+                        host.finish_pending_follow_up_upload(session_id, seq);
                     }
                     host.give(said(files, brought), outgoing);
                 }
@@ -1262,7 +1273,13 @@ impl Host {
     /// without opening it or touching the Line. What the host does not take goes back in `reply`.
     pub(crate) fn send_reply(&self, session: &SessionId, text: String, reply: Reply) {
         let home = self.place().home().clone();
-        let (said, optimistic_follow_up) = batch(|| (reply.take(text), self.expect_follow_up(session)));
+        let (said, optimistic_follow_up, pending_follow_up_message) = batch(|| {
+            let taken = reply.take(text);
+            let optimistic = self.expect_follow_up(session);
+            let has_local = taken.attached.iter().any(|item| matches!(item, crate::drafts::DraftAttachment::Local(_)));
+            let pending_msg = self.add_pending_follow_up_message(session, &taken, self.elsewhere && has_local);
+            (taken, optimistic, pending_msg)
+        });
         let Unsent { draft: text, attached, .. } = said.clone();
         let outgoing = Outgoing {
             line: (home.clone(), Some(session.clone())),
@@ -1270,6 +1287,7 @@ impl Host {
             said,
             branching: None,
             optimistic_follow_up,
+            pending_follow_up_message,
             pending_role: None,
             pending_sidecar_message: None,
         };
@@ -1288,9 +1306,18 @@ impl Host {
 
     /// Gives the host `call`, which carries what was said, kept until the host takes it.
     pub(super) fn give(&self, call: Call, outgoing: Outgoing) {
-        match self.client.with(|client| client.say(call)) {
-            Some(said) => self.outgoing.with(|all| drop(all.insert(said, outgoing))),
-            None => self.put_back(outgoing, tr("common.host_did_not_hear")),
+        let mut unqueued = Some(outgoing);
+        let sent = self.client.with(|client| {
+            client.say_with(call, |said| {
+                if let Some(item) = unqueued.take() {
+                    self.outgoing.with(|all| drop(all.insert(said, item)));
+                }
+            })
+        });
+        if sent.is_none()
+            && let Some(item) = unqueued
+        {
+            self.put_back(item, tr("common.host_did_not_hear"));
         }
     }
 
@@ -1310,8 +1337,16 @@ impl Host {
     /// Puts what was said and not sent back in the Line it was said in, with where its new session
     /// was to work, and says why and where it is.
     pub(super) fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
-        let Outgoing { line, reply, said, branching, optimistic_follow_up, pending_role, pending_sidecar_message } =
-            outgoing;
+        let Outgoing {
+            line,
+            reply,
+            said,
+            branching,
+            optimistic_follow_up,
+            pending_follow_up_message,
+            pending_role,
+            pending_sidecar_message,
+        } = outgoing;
         let shown = batch(|| {
             if let Some((sidecar_host, sidecar_id, seq)) = pending_sidecar_message {
                 sidecar_host.remove_pending_sidecar_message(&sidecar_id, seq);
@@ -1319,6 +1354,9 @@ impl Host {
             if let Some(session) = &line.1 {
                 if optimistic_follow_up {
                     self.pending_sends.update(|pending| rollback_pending_send(pending, session));
+                }
+                if let Some(seq) = pending_follow_up_message {
+                    self.remove_pending_follow_up_message(session, seq);
                 }
                 if let Some(seq) = pending_role {
                     self.remove_pending_role(session, seq);
@@ -1845,147 +1883,5 @@ pub(super) fn filter_valid_preferred(preferred: Vec<Chosen>, options: &[AgentOpt
 }
 
 #[cfg(test)]
-mod tests {
-    use icebow_proto::{PrOffer, PrWatchState, SessionId, SessionState, SessionSummary};
-
-    use super::prediction_for;
-
-    fn done_session(next: Option<&str>, offer: Option<PrOffer>) -> SessionSummary {
-        SessionSummary {
-            id: SessionId("w1".into()),
-            title: String::new(),
-            asked: None,
-            projects: Vec::new(),
-            state: SessionState::Done,
-            says: String::new(),
-            updated_ms: 0,
-            settled: false,
-            next: next.map(str::to_owned),
-            request: None,
-            changes: None,
-            handed: None,
-            attached: None,
-            chosen: Vec::new(),
-            held: Vec::new(),
-            agent: String::new(),
-            agents: Vec::new(),
-            since_ms: 0,
-            turns: 0,
-            archived: false,
-            created_ms: 0,
-            tasks: Vec::new(),
-            ci: None,
-            forks: false,
-            worktree_branch: None,
-            claims: Vec::new(),
-            links: Vec::new(),
-            plugin_links: Vec::new(),
-            pr_watch: offer.map(|pending_offer| PrWatchState {
-                number: 146,
-                pending_offer: Some(pending_offer),
-                ..PrWatchState::default()
-            }),
-            paused: None,
-            from: None,
-            role: None,
-            team: None,
-            pinned: false,
-            context_usage: None,
-            draft: None,
-            recovery: None,
-            stall_warning: None,
-            prepare_failure: None,
-            project_paths: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn hides_composer_prediction_while_pr_watch_offer_card_is_visible() {
-        let with_fix_ci =
-            done_session(Some("Fix CI"), Some(PrOffer::FixCi { failed: vec!["Check".into()], url: String::new() }));
-        assert_eq!(prediction_for(&with_fix_ci), None);
-
-        let without_offer = done_session(Some("Fix CI"), None);
-        assert_eq!(prediction_for(&without_offer).as_deref(), Some("Fix CI"));
-
-        let resolve_conflicts = done_session(Some("Fix CI"), Some(PrOffer::ResolveConflicts { base: "main".into() }));
-        assert_eq!(prediction_for(&resolve_conflicts).as_deref(), Some("Fix CI"));
-    }
-
-    #[test]
-    fn only_plan_mode_choices_stay_ephemeral_for_new_sessions() {
-        let opt = |id: &str, name: &str, category: &str| icebow_proto::AgentOption {
-            id: id.into(),
-            name: name.into(),
-            about: String::new(),
-            category: category.into(),
-            choices: Vec::new(),
-            current: String::new(),
-            chosen: String::new(),
-        };
-        let mode = opt("mode", "Mode", "mode");
-        assert!(super::is_plan_mode_choice(&mode, "plan"));
-        assert!(super::is_plan_mode_choice(&mode, "Plan"));
-        assert!(!super::is_plan_mode_choice(&mode, "auto"));
-        assert!(!super::is_plan_mode_choice(&mode, "accept-edits"));
-        assert!(!super::is_plan_mode_choice(&mode, "default"));
-
-        let approval = opt("approval_mode", "Approval", "");
-        assert!(super::is_plan_mode_choice(&approval, "plan-only"));
-        assert!(!super::is_plan_mode_choice(&approval, "auto"));
-
-        let model = opt("model", "Model", "model");
-        assert!(!super::is_plan_mode_choice(&model, "plan-model"));
-    }
-
-    #[test]
-    fn options_for_agent_never_fall_back_to_another_providers_options() {
-        let model_opt = |value: &str, name: &str| icebow_proto::AgentOption {
-            id: "model".into(),
-            name: "Model".into(),
-            about: String::new(),
-            category: "model".into(),
-            choices: vec![icebow_proto::OptionChoice { value: value.into(), name: name.into(), about: String::new() }],
-            current: value.into(),
-            chosen: String::new(),
-        };
-        let claude_opts = vec![model_opt("sonnet", "Sonnet")];
-        let agy_opts = vec![model_opt("gemini-pro", "Gemini Pro")];
-        let settings = icebow_proto::HostSettings {
-            taking: Some("Claude Code".into()),
-            options: claude_opts.clone(),
-            agents: vec![
-                icebow_proto::AgentOffer {
-                    id: "claude-agent-acp".into(),
-                    name: "Claude Code".into(),
-                    found: true,
-                    disabled: false,
-                    options: claude_opts.clone(),
-                    ..Default::default()
-                },
-                icebow_proto::AgentOffer {
-                    id: "agy".into(),
-                    name: "Antigravity".into(),
-                    found: true,
-                    disabled: true,
-                    options: agy_opts.clone(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-
-        // Open session for an agent missing from `settings.agents` must not show Claude's options.
-        assert!(super::options_for_agent(&settings, Some("Codex"), None).is_empty());
-        // Open session for an agent present in `settings.agents` gets its own options.
-        assert_eq!(super::options_for_agent(&settings, Some("Antigravity"), None), agy_opts);
-        // New session pointing at a disabled agent falls back to the host's active `taking` options.
-        assert_eq!(super::options_for_agent(&settings, None, Some("agy")), claude_opts);
-        // Stale foreign preferred model is filtered out before sending a new session.
-        let filtered = super::filter_valid_preferred(
-            vec![icebow_proto::Chosen { id: "model".into(), value: "sonnet".into() }],
-            &agy_opts,
-        );
-        assert!(filtered.is_empty());
-    }
-}
+#[path = "send_tests.rs"]
+mod tests;

@@ -35,6 +35,33 @@ pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client> {
     client_for(&icebow_link::proxy(), timeout)
 }
 
+/// Returns true if `ip` is a loopback, private, link-local, carrier-grade NAT, or otherwise
+/// non-public address that outbound SSRF guards must reject.
+pub(crate) fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(std::net::IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
 /// Builds a `reqwest::Client` with automatic HTTP redirects disabled and optional pre-validated
 /// DNS addresses pinned (`resolve_to_addrs`) so SSRF checks cannot be bypassed by DNS rebinding.
 pub(crate) fn client_no_redirect_pinned(

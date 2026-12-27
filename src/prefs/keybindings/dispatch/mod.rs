@@ -968,6 +968,10 @@ impl Keybindings {
         }
     }
 
+    pub(crate) fn overlay_blocks_cards(self) -> bool {
+        self.overlay_blocks_cards.get()
+    }
+
     pub(crate) fn set_composer_confirm_active(self, active: bool) {
         if self.composer_confirm_active.get_untracked() != active {
             self.composer_confirm_active.set(active);

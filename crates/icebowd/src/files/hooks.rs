@@ -540,7 +540,7 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
     let mut command = {
         use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.arg("/C").raw_arg(format!("\"{script}\"")).creation_flags(0x0800_0000);
+        c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\"")).creation_flags(0x0800_0000);
         c
     };
 
@@ -557,6 +557,7 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
         .stderr(Stdio::piped());
 
     let mut child = command.spawn().with_context(|| format!("could not start worktree {phase} hook `{script}`"))?;
+    let tree = crate::machine::terminals::Tree::of(Some(child.id()));
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -566,9 +567,17 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => {
+                if let Some(tree) = &tree {
+                    tree.end_after_reap();
+                }
+                break status;
+            }
             Ok(None) => {
                 if started.elapsed() >= timeout {
+                    if let Some(tree) = &tree {
+                        tree.end();
+                    }
                     kill_hook_process(&mut child);
                     let _ = child.wait();
                     let _ = stdout_reader.join();
@@ -578,6 +587,9 @@ fn run_one(phase: &str, script: &str, origin: &Path, at: &Path, branch: &str, ti
                 std::thread::sleep(POLL);
             }
             Err(why) => {
+                if let Some(tree) = &tree {
+                    tree.end();
+                }
                 kill_hook_process(&mut child);
                 let _ = child.wait();
                 let _ = stdout_reader.join();

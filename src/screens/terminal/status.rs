@@ -457,17 +457,18 @@ pub(super) fn shell_status_strip(
                 )
                 .into_element()
             } else if !host.elsewhere() && shells.can_fallback_local() {
+                let btn_size = if is_desktop() { ButtonSize::Xs } else { ButtonSize::Sm };
                 view()
                     .flex_row()
                     .items_center()
-                    .gap_1()
+                    .gap(px(if is_desktop() { 4.0 } else { 8.0 }))
                     .child(
-                        ui_button(Variant::Soft, ButtonSize::Xs, tr("app.terminal_status.new_local_shell"))
+                        ui_button(Variant::Soft, btn_size, tr("app.terminal_status.new_local_shell"))
                             .test_id("terminal-new-local-shell")
                             .on_press(move || shells.new_local_tab(start())),
                     )
                     .child(
-                        ui_button(Variant::Ghost, ButtonSize::Xs, tr("app.terminal_status.restart_host"))
+                        ui_button(Variant::Ghost, btn_size, tr("app.terminal_status.restart_host"))
                             .test_id("terminal-restart-host")
                             .on_press(move || {
                                 desk.start_host();
@@ -476,7 +477,8 @@ pub(super) fn shell_status_strip(
                     )
                     .into_element()
             } else {
-                ui_button(Variant::Ghost, ButtonSize::Xs, tr("common.reconnect"))
+                let btn_size = if is_desktop() { ButtonSize::Xs } else { ButtonSize::Sm };
+                ui_button(Variant::Ghost, btn_size, tr("common.reconnect"))
                     .test_id("terminal-strip-reconnect")
                     .on_press(move || host.reconnect())
                     .into_element()

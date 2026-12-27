@@ -10,7 +10,7 @@ use std::{
 };
 
 use icebow_proto::{HapticControllerInfo, HapticPlayRequest, HapticStatus};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 
 use crate::resolve_rumble_timeline;
 
@@ -41,7 +41,7 @@ struct XInputApi {
 fn load_proc(sym: &[u8]) -> Option<*const c_void> {
     for dll in ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"] {
         let wide: Vec<u16> = dll.encode_utf16().chain(std::iter::once(0)).collect();
-        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+        let handle = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if handle.is_null() {
             continue;
         }

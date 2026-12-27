@@ -1180,23 +1180,24 @@ pub(super) fn body(
         });
     }
     let esc_host = host_key.clone();
-    effect(move || {
-        if pane_drag.session.with(Option::is_some)
+    let drag_escape_active = computed(move || {
+        pane_drag.session.with(Option::is_some)
             || pane_drag.target.with(Option::is_some)
             || tab_drag.is_active_for_host(esc_host.as_ref())
-        {
-            untracked(|| {
-                let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
-                on_key_with("escape", opts, move |_| {
-                    batch(|| {
-                        pane_drag.session.set(None);
-                        pane_drag.target.set(None);
-                        tab_drag.pane_let_go();
-                        tab_drag.cancel();
-                    });
-                });
-            });
+    });
+    effect(move || {
+        if !drag_escape_active.get() {
+            return;
         }
+        let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
+        on_key_with("escape", opts, move |_| {
+            batch(|| {
+                pane_drag.session.set(None);
+                pane_drag.target.set(None);
+                tab_drag.pane_let_go();
+                tab_drag.cancel();
+            });
+        });
     });
 
     let shared_keys = keys::TerminalKeys::current();
@@ -1364,13 +1365,6 @@ pub(super) fn body(
             dividers,
             |divider: &Divider| divider.path.clone(),
             move |divider, _| grip(shells, divider, split_draft, draft_geometry, room, stage_drag),
-        ))
-        .child(pane_minimized_floating_bar(
-            NavZone::Stage,
-            "terminal-minimized-floating-bar",
-            minimized_chips,
-            on_restore_float,
-            on_close_float,
         ))
         .child(pane_drop_preview_overlay(
             move || pane_drag.target.with(|t| t.as_ref().map(DropTarget::preview)).or_else(|| tab_preview_target.get()),
@@ -1614,8 +1608,15 @@ pub(super) fn body(
             }
         })
     });
+    let minimized_bar = pane_minimized_floating_bar(
+        NavZone::Stage,
+        "terminal-minimized-floating-bar",
+        minimized_chips,
+        on_restore_float,
+        on_close_float,
+    );
     let mobile_keys = (!is_desktop() && shared_keys.is_none()).then(|| {
         when(move || !shells.focused_is_agent() && shells.focused_has_shell(), move || keys::bar(shells, modifiers))
     });
-    view().flex_1().min_h(px(0.0)).child(panes_area).child(mobile_dock).child(mobile_keys)
+    view().flex_1().min_h(px(0.0)).child(panes_area).child(minimized_bar).child(mobile_dock).child(mobile_keys)
 }

@@ -19,16 +19,18 @@ use windows_sys::Win32::{
     Security::{
         ACE_HEADER, ACL, ACL_REVISION,
         Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_FILE_OBJECT,
-            SetNamedSecurityInfoW, SetSecurityInfo,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+            SE_FILE_OBJECT, SetNamedSecurityInfoW, SetSecurityInfo,
         },
         DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-        GetSecurityDescriptorSacl, INHERITED_ACE, InitializeAcl, LABEL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED, UNPROTECTED_DACL_SECURITY_INFORMATION,
+        GetSecurityDescriptorSacl, GetTokenInformation, INHERITED_ACE, InitializeAcl, LABEL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
     Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFinalPathNameByHandleW, READ_CONTROL, WRITE_DAC,
     },
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 const SDDL_REVISION_1: u32 = 1;
@@ -47,10 +49,53 @@ fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Keeps programs which run at low integrity, as sandboxed plugins do, from reading or writing
-/// anything in `dir`.
+fn current_user_sid_string() -> Result<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    let mut token: HANDLE = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        bail!("OpenProcessToken failed: {}", io::Error::last_os_error());
+    }
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let _guard = HandleGuard(token);
+
+    let mut needed: u32 = 0;
+    unsafe {
+        GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        bail!("GetTokenInformation(TokenUser) size failed: {}", io::Error::last_os_error());
+    }
+    let mut buf = vec![0u8; needed as usize];
+    if unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
+        bail!("GetTokenInformation(TokenUser) failed: {}", io::Error::last_os_error());
+    }
+    let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+    let mut wide_sid: *mut u16 = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut wide_sid) } == 0 || wide_sid.is_null() {
+        bail!("ConvertSidToStringSidW failed: {}", io::Error::last_os_error());
+    }
+    let _sid_guard = LocalAlloc(wide_sid.cast());
+    let mut len = 0usize;
+    while len < 256 && unsafe { *wide_sid.add(len) } != 0 {
+        len += 1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(wide_sid, len) };
+    Ok(String::from_utf16_lossy(slice))
+}
+
+/// Keeps both other local Windows users and low-integrity sandboxed plugins from reading or
+/// writing anything in `dir`, even when `ICEBOW_HOME` lives outside `%USERPROFILE%`.
 pub(crate) fn seal_private_dir(dir: &Path) -> Result<()> {
-    apply_sddl_security(dir, "S:(ML;OICI;NRNW;;;ME)", false)
+    let user_sid = current_user_sid_string()?;
+    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})S:(ML;OICI;NRNW;;;ME)");
+    apply_sddl_security(dir, &sddl, true)
 }
 
 pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {

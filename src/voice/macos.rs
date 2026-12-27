@@ -409,33 +409,35 @@ fn begin_external_pcm(
             if chunk.is_empty() {
                 continue;
             }
-            let frames = chunk.len().min(u32::MAX as usize) as u32;
-            let buffer: Option<Retained<AnyObject>> = unsafe {
-                let alloc: Allocated<AnyObject> = msg_send![buf_cls, alloc];
-                msg_send![alloc, initWithPCMFormat: &*format, frameCapacity: frames]
-            };
-            let Some(buffer) = buffer else { continue };
-            unsafe {
-                let _: () = msg_send![&*buffer, setFrameLength: frames];
-                let channel_data: *const *mut f32 = msg_send![&*buffer, floatChannelData];
-                if !channel_data.is_null() {
-                    let dst = *channel_data;
-                    if !dst.is_null() {
-                        std::ptr::copy_nonoverlapping(chunk.as_ptr(), dst, frames as usize);
+            objc2::rc::autoreleasepool(|_| {
+                let frames = chunk.len().min(u32::MAX as usize) as u32;
+                let buffer: Option<Retained<AnyObject>> = unsafe {
+                    let alloc: Allocated<AnyObject> = msg_send![buf_cls, alloc];
+                    msg_send![alloc, initWithPCMFormat: &*format, frameCapacity: frames]
+                };
+                let Some(buffer) = buffer else { return };
+                unsafe {
+                    let _: () = msg_send![&*buffer, setFrameLength: frames];
+                    let channel_data: *const *mut f32 = msg_send![&*buffer, floatChannelData];
+                    if !channel_data.is_null() {
+                        let dst = *channel_data;
+                        if !dst.is_null() {
+                            std::ptr::copy_nonoverlapping(chunk.as_ptr(), dst, frames as usize);
+                        }
                     }
+                    send_req.append_buffer(&buffer);
                 }
-                send_req.append_buffer(&buffer);
-            }
-            let now_ms = monotonic_millis();
-            if now_ms.saturating_sub(last_level_ms) >= LEVEL_INTERVAL_MS {
-                last_level_ms = now_ms;
-                let _ = tx_level.send(Event::Level(samples_level(&chunk)));
-            }
+                let now_ms = monotonic_millis();
+                if now_ms.saturating_sub(last_level_ms) >= LEVEL_INTERVAL_MS {
+                    last_level_ms = now_ms;
+                    let _ = tx_level.send(Event::Level(samples_level(&chunk)));
+                }
+            });
         }
         finishing_thread.store(true, Ordering::Release);
-        unsafe {
+        objc2::rc::autoreleasepool(|_| unsafe {
             send_req.end_audio();
-        }
+        });
     });
 
     let _ = tx.send(Event::Started);

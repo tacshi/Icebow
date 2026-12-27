@@ -646,7 +646,7 @@ pub fn pictures(
         if saved.get() { tr("common.saved") } else { tr("app.layout_pictures.save_picture") }
     };
     let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
-    let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
+    let of = move || tr_args("i18n_fixes.index_of_total", &[("index", &(at.get() + 1)), ("total", &count())]);
     if !over {
         let chevrons = picture_chevrons(over, chrome, at, count, go);
         let close = scrim_icon_button(|| Icon::Close, || tr("common.close")).test_id("close-picture").on_press(on_back);

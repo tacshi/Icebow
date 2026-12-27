@@ -206,6 +206,8 @@ pub enum Call {
     },
     #[serde(rename = "sessions.watch")]
     Watch { session: SessionId, cursor: Option<Seq> },
+    #[serde(rename = "sessions.unwatch")]
+    Unwatch { session: SessionId },
     #[serde(rename = "sessions.send")]
     Send(Saying),
     /// Invokes a `@provider` sidecar bound to an existing session, or starts a new draft session
@@ -1109,7 +1111,17 @@ pub enum Call {
     #[serde(rename = "host.reach")]
     Reach {},
     #[serde(rename = "hosts.join")]
-    Join { host: HostId, reach: Vec<String>, name: String },
+    Join {
+        host: HostId,
+        reach: Vec<String>,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<DeviceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof_ts_ms: Option<u64>,
+    },
     #[serde(rename = "results.files")]
     Files { session: SessionId },
     #[serde(rename = "hosts.list")]
@@ -1117,7 +1129,13 @@ pub enum Call {
     #[serde(rename = "hosts.introduce")]
     Introduce { host: HostId, device: DeviceId, name: String },
     #[serde(rename = "devices.vouch")]
-    Vouch { device: DeviceId, name: String, of: DeviceId },
+    Vouch {
+        device: DeviceId,
+        name: String,
+        of: DeviceId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mobile_only: bool,
+    },
     #[serde(rename = "devices.disown")]
     Disown { of: DeviceId },
     #[serde(rename = "hosts.unasked")]

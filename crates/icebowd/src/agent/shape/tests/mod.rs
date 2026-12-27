@@ -771,6 +771,21 @@ fn a_prediction_is_the_first_suggestion_and_an_empty_list_withdraws_it() {
 }
 
 #[test]
+fn codex_prediction_changes_only_when_session_info_includes_suggestions() {
+    let info = |suggestions: Value| {
+        json!({
+            "sessionUpdate": "session_info_update",
+            "_meta": { "promptSuggestions": { "suggestions": suggestions } }
+        })
+    };
+    let says = info(json!([{ "text": " Run the tests " }, { "text": "Commit" }]));
+    assert_eq!(predicted(&says), Some(Some("Run the tests".into())));
+    assert_eq!(predicted(&info(json!([]))), Some(None));
+    assert_eq!(predicted(&info(Value::Null)), None);
+    assert_eq!(predicted(&json!({ "sessionUpdate": "session_info_update", "title": "Tests" })), None);
+}
+
+#[test]
 fn summing_up_a_long_agent_session_emits_structured_compaction_updates() {
     let mut turn = Turn::default();
     turn.shown(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Before." } }));

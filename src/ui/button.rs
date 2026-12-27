@@ -74,7 +74,7 @@ impl Size {
     }
 }
 
-pub(super) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
+pub(crate) fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0))
 }
 
@@ -772,9 +772,11 @@ fn hint_on_inner(name: Reactive<SharedString>, on: Placement) -> nsh_base::Toolt
         .px_2()
         .py_1()
         .rounded(crate::ui::paint::CORNER_SM)
-        .bg(crate::ui::paint::FOREGROUND)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::POPOVER)
         .shadow_lg()
-        .child(label(name, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::BACKGROUND));
+        .child(label(name, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::POPOVER_FG));
     nsh_base::tooltip().placement(on).offset(px(6.0)).child(says)
 }
 
@@ -805,7 +807,9 @@ fn hint_with_detail_inner(
         .py_1()
         .style_when(has_detail, |s| s.gap_0p5())
         .rounded(crate::ui::paint::CORNER_SM)
-        .bg(crate::ui::paint::FOREGROUND)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::POPOVER)
         .shadow_lg()
         .when_some(test_id, |v, id| v.test_id(id))
         .child(
@@ -814,10 +818,10 @@ fn hint_with_detail_inner(
                 .style_with(move |s| {
                     if has_detail() { s.font_weight(FontWeight::MEDIUM) } else { s.font_weight(FontWeight::NORMAL) }
                 })
-                .text_color(crate::ui::paint::BACKGROUND),
+                .text_color(crate::ui::paint::POPOVER_FG),
         )
         .child(when(has_detail, move || {
-            label(detail, Type::Meta).text_pretty().text_color(|| theme().background.opacity(0.68))
+            label(detail, Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG)
         }));
     nsh_base::tooltip().placement(on).offset(px(6.0)).disabled(move || name().is_empty()).child(says)
 }
@@ -968,7 +972,13 @@ pub(crate) fn dock_badge_bg(tone: icebow_proto::PluginDockBadgeTone) -> Adaptive
     match tone {
         icebow_proto::PluginDockBadgeTone::Live => tokens::ink(Ink::Live),
         icebow_proto::PluginDockBadgeTone::Attention => tokens::ink(Ink::Attention),
-        icebow_proto::PluginDockBadgeTone::Danger => theme().destructive,
+        icebow_proto::PluginDockBadgeTone::Danger => {
+            if os() == nsh_core::platform::Os::Ios {
+                AdaptiveColor::new(theme().destructive.light, nsh_core::color::rgb(0xD70015))
+            } else {
+                theme().destructive
+            }
+        }
         icebow_proto::PluginDockBadgeTone::Neutral | icebow_proto::PluginDockBadgeTone::Unknown => theme().primary,
     }
 }

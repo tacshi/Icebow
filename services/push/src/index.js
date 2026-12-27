@@ -265,23 +265,24 @@ function fault(notice) {
 }
 
 function sanitizeFcmData(payload, collapse) {
+  const hasSealed = typeof payload.sealed === "string" && payload.sealed.length > 0;
   const data = {};
-  if (
-    typeof payload.opens === "string" &&
-    (payload.opens === "session" || payload.opens === "screen" || payload.opens === "rex")
-  ) {
-    data.opens = payload.opens;
-  }
-  if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {
-    data.host = payload.host;
-  }
-  if (typeof payload.session === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.session)) {
-    data.session = payload.session;
-  }
-  if (typeof payload.thread === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.thread)) {
-    data.thread = payload.thread;
-  }
-  if (typeof payload.sealed === "string" && payload.sealed.length > 0) {
+  if (hasSealed) {
+    if (
+      typeof payload.opens === "string" &&
+      (payload.opens === "session" || payload.opens === "screen" || payload.opens === "rex")
+    ) {
+      data.opens = payload.opens;
+    }
+    if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {
+      data.host = payload.host;
+    }
+    if (typeof payload.session === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.session)) {
+      data.session = payload.session;
+    }
+    if (typeof payload.thread === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.thread)) {
+      data.thread = payload.thread;
+    }
     data.sealed = payload.sealed;
   }
   if (typeof collapse === "string" && collapse.length > 0) {
@@ -299,23 +300,23 @@ function sanitizeOutgoingPayload(payload) {
   const aps = {
     alert: { title: "Icebow", body: "A session has news." },
     sound: "default",
-    ...(threadId ? { "thread-id": threadId } : {}),
-    ...(hasSealed ? { "mutable-content": 1 } : {}),
+    "mutable-content": 1,
+    ...(hasSealed && threadId ? { "thread-id": threadId } : {}),
   };
   const out = { aps };
-  if (
-    typeof payload.opens === "string" &&
-    (payload.opens === "session" || payload.opens === "screen" || payload.opens === "rex")
-  ) {
-    out.opens = payload.opens;
-  }
-  if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {
-    out.host = payload.host;
-  }
-  if (typeof payload.session === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.session)) {
-    out.session = payload.session;
-  }
   if (hasSealed) {
+    if (
+      typeof payload.opens === "string" &&
+      (payload.opens === "session" || payload.opens === "screen" || payload.opens === "rex")
+    ) {
+      out.opens = payload.opens;
+    }
+    if (typeof payload.host === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.host)) {
+      out.host = payload.host;
+    }
+    if (typeof payload.session === "string" && /^[\x20-\x7e]{1,128}$/.test(payload.session)) {
+      out.session = payload.session;
+    }
     out.sealed = payload.sealed;
   }
   return out;

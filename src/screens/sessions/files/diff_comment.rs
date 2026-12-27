@@ -156,6 +156,29 @@ impl PatchIndex {
         excerpt_lines.join("\n")
     }
 
+    fn excerpt_for(&self, resolved: &ResolvedRange, fallback_start: u32, fallback_end: u32) -> String {
+        let lines = self.side(resolved.side);
+        if lines.is_empty() {
+            return String::new();
+        }
+        let matched: Vec<&str> = lines
+            .iter()
+            .filter(|l| {
+                (resolved.file.is_empty() || l.file == resolved.file)
+                    && (resolved.start_line..=resolved.end_line).contains(&(l.number as u64))
+            })
+            .map(|l| l.text.as_str())
+            .collect();
+        if !matched.is_empty() {
+            let mut excerpt_lines: Vec<&str> = matched.iter().take(MAX_EXCERPT_LINES).copied().collect();
+            if matched.len() > MAX_EXCERPT_LINES {
+                excerpt_lines.push("...");
+            }
+            return excerpt_lines.join("\n");
+        }
+        self.excerpt(resolved.side, fallback_start, fallback_end)
+    }
+
     pub(super) fn describe(&self, range: DiffLineRange, api: Option<&DiffViewApi>) -> Option<Selection> {
         let resolved = api.and_then(|a| resolve_with_api(a, range)).or_else(|| self.resolve(range))?;
         let side_tag = if resolved.side == DiffSide::Old { " (before)" } else { "" };
@@ -169,7 +192,7 @@ impl PatchIndex {
         } else {
             format!("{}:{line_ref}{side_tag}", resolved.file)
         };
-        let excerpt = self.excerpt(range.side, range.start.min(range.end), resolved.clamped_end);
+        let excerpt = self.excerpt_for(&resolved, range.start.min(range.end), resolved.clamped_end);
         Some(Selection { label, excerpt })
     }
 

@@ -696,70 +696,33 @@ fn pick_popover(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
 ) -> AnyElement {
-    let (placement, align, width) = if style == PickStyle::Compact {
-        (Placement::Top, Align::Start, 240.0)
+    let (placement, align, min_width) = if style == PickStyle::Compact {
+        (Placement::Top, Align::Start, 220.0)
     } else {
-        (Placement::Bottom, Align::End, 280.0)
+        (Placement::Bottom, Align::End, 240.0)
     };
-    let parent_zone = current_focus_scope().map_or(NavZone::Session, |s| s.zone);
-    let list = move || {
-        let row = move |one: ReadSignal<Pick>, idx: ReadSignal<usize>| {
-            let key = one.with_untracked(|one| one.key.clone());
-            let key_remote = key.clone();
-            let is_chosen = {
-                let key = key.clone();
-                move || chosen() == key
-            };
-            let initial_chosen = untracked(&is_chosen);
-            let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
-            let words = view()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(label(move || one.with(|one| one.name.clone()), Type::Step).font_weight(FontWeight::MEDIUM))
-                .child(when(
-                    move || one.with(|one| !one.about.is_empty()),
-                    move || {
-                        label(move || one.with(|one| one.about.clone()), Type::Micro)
-                            .text_pretty()
-                            .text_color(crate::ui::paint::MUTED_FG)
-                    },
-                ));
-            nsh_base::button()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1p5()
-                .rounded(crate::ui::paint::CORNER_SM)
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(crate::ui::paint::MUTED))
-                .focus_visible(focus_ring)
-                .accessibility_label(move || {
-                    Some(SharedString::from(format!("{}: {}", name(), one.with(|one| one.name.clone()))))
-                })
-                .on_press(move || {
-                    listed.set(false);
-                    on_pick(&key);
-                })
-                .nav_focus_scoped(parent_zone, row_num, 0, initial_chosen || row_num == 0, move || {
-                    listed.set(false);
-                    on_pick(&key_remote);
-                    true
-                })
-                .child(words)
-                .child(
-                    view()
-                        .size(px(16.0))
-                        .flex_shrink_0()
-                        .text_color(crate::ui::paint::LIVE)
-                        .style_when(move || !is_chosen(), |s| s.opacity(0.0))
-                        .child(icon(Icon::Check, 16.0)),
-                )
-        };
+    let trigger_w = signal(0.0_f32);
+    let zone = current_focus_scope().map_or(NavZone::Session, |scope| scope.zone);
+    let trigger = trigger
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let w = bounds.size.width.0;
+            if (trigger_w.get_untracked() - w).abs() > 0.5 {
+                trigger_w.set(w);
+            }
+        })
+        .nav_focus_in_scope_when(
+            2,
+            100,
+            false,
+            move || !disabled(),
+            move || {
+                listed.update(|now| *now = !*now && !disabled());
+                true
+            },
+        );
+    let rows = move || {
         focus_scope(
-            parent_zone,
+            zone,
             move || listed.get(),
             true,
             Some(Rc::new(move || {
@@ -767,48 +730,106 @@ fn pick_popover(
                 true
             })),
             move || {
-                // Many choices scroll, rather than run off the window.
-                let choices = view().p_1p5().gap_0p5().child(each(all, |one: &Pick| one.key.clone(), row));
-                view()
-                    .w(px(room::floating(width)))
-                    .rounded(crate::ui::paint::CORNER_LG)
-                    .border_1()
-                    .border_color(crate::ui::paint::BORDER)
-                    .bg(crate::ui::paint::CARD)
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .child(scroll().max_h(px(PICK_LIST)).child(choices))
+                let keyed = move || all().into_iter().enumerate().collect::<Vec<_>>();
+                let row = move |entry: ReadSignal<(usize, Pick)>, _| {
+                    let (idx, key) = entry.with_untracked(|(idx, one)| (*idx, one.key.clone()));
+                    let item_name = move || entry.with(|(_, one)| one.name.clone());
+                    let about = computed(move || entry.with(|(_, one)| one.about.clone()));
+                    let is_chosen = computed({
+                        let key = key.clone();
+                        move || chosen() == key
+                    });
+                    let spoken_item = move || SharedString::from(format!("{}: {}", name(), item_name()));
+                    let select_it = {
+                        let key = key.clone();
+                        move || {
+                            if !disabled() {
+                                on_pick(&key);
+                            }
+                            listed.set(false);
+                        }
+                    };
+                    let select_nav = select_it.clone();
+                    let words = view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(label(item_name, Type::Step).font_weight(FontWeight::MEDIUM))
+                        .child(when(
+                            move || !about.get().is_empty(),
+                            move || {
+                                label(move || about.get(), Type::Micro)
+                                    .text_pretty()
+                                    .text_color(crate::ui::paint::MUTED_FG)
+                            },
+                        ));
+                    nsh_base::button()
+                        .role(AccessibilityRole::Option)
+                        .selected(move || is_chosen.get())
+                        .accessibility_label(move || Some(spoken_item()))
+                        .on_press(select_it)
+                        .nav_focus_in_trap(idx.min(250) as u8, 10, is_chosen.get_untracked(), move || {
+                            select_nav();
+                            true
+                        })
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .transition_all()
+                        .duration(motion::INSTANT)
+                        .ease_out()
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
+                        .active(|s| s.bg(crate::ui::paint::BORDER))
+                        .focus_visible(focus_ring)
+                        .style_when(move || is_chosen.get(), |s| s.bg(|| theme().accent.opacity(0.6)))
+                        .child(words)
+                        .child(
+                            view()
+                                .size(px(16.0))
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::LIVE)
+                                .style_when(move || !is_chosen.get(), |s| s.opacity(0.0))
+                                .child(icon(Icon::Check, 16.0)),
+                        )
+                };
+                scroll().max_h(px(PICK_LIST - 12.0)).child(
+                    view().role(AccessibilityRole::Listbox).label(name).gap_0p5().child(each(
+                        keyed,
+                        |(_, one): &(usize, Pick)| one.key.clone(),
+                        row,
+                    )),
+                )
             },
         )
     };
-    let trigger = trigger.nav_focus_in_scope_when(
-        2,
-        100,
-        false,
-        move || !disabled(),
-        move || {
-            listed.update(|now| *now = !*now && !disabled());
-            true
-        },
-    );
-    motion::animate_popover(
-        popover()
-            .open(move || Some(listed.get()))
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(open, _) = event {
-                    listed.set(*open && !disabled());
-                }
-            })
-            .placement(placement)
-            .align(align)
-            .offset(px(6.0))
-            .margin(px(room::MARGIN))
-            .trigger(trigger)
-            .child(dynamic(list)),
-        placement,
-        align,
-    )
-    .into_element()
+    let pop = popover()
+        .open(move || Some(listed.get()))
+        .on_open_change(move |event: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(open, _) = event {
+                listed.set(*open && !disabled());
+            }
+        })
+        .placement(placement)
+        .align(align)
+        .offset(px(6.0))
+        .margin(px(room::MARGIN))
+        .trigger(trigger)
+        .child(
+            view()
+                .style_with(move |s| s.min_w(px(room::floating(min_width).max(trigger_w.get()))))
+                .max_h(px(PICK_LIST))
+                .p_1p5()
+                .rounded(crate::ui::paint::CORNER_LG)
+                .border_1()
+                .border_color(crate::ui::paint::BORDER)
+                .bg(crate::ui::paint::POPOVER)
+                .text_color(crate::ui::paint::POPOVER_FG)
+                .shadow_lg()
+                .child(rows()),
+        );
+    motion::animate_popover(pop, placement, align).into_element()
 }
 
 /// The choices as the system's menu shows them, one of them checked.

@@ -4128,5 +4128,40 @@
     "quota": {
       "title": "Cuota"
     }
+  },
+  "confirm": {
+    "remove_computer_title": "¿Quitar %{name}?",
+    "remove_computer_about": "Esto desvinculará %{name} de este dispositivo. Necesitarás un nuevo código de vinculación para reconectar.",
+    "remove_device_title": "¿Quitar %{name}?",
+    "remove_device_about": "Esto desvinculará %{name} de inmediato y perderá el acceso remoto hasta que vuelva a vincularse.",
+    "remove_plugin_title": "¿Quitar el complemento «%{name}»?",
+    "remove_plugin_about": "Sus herramientas, lienzos y tareas programadas se eliminarán de este host.",
+    "delete_rex_session_title": "¿Eliminar la sesión de Rex «%{name}»?",
+    "delete_rex_session_about": "Se cerrarán todas las pestañas de terminal abiertas y los procesos activos en esta sesión de Rex.",
+    "delete_branch_title": "¿Eliminar la rama del pull request?",
+    "delete_branch_about": "Esto eliminará la rama de origen del PR #%{number} en el repositorio remoto.",
+    "revert_pr_title": "¿Revertir el PR #%{number}?",
+    "revert_pr_about": "Esto abrirá un pull request de reversión que deshace los cambios fusionados del PR #%{number}.",
+    "reset_shortcuts_title": "¿Restablecer todos los atajos personalizados?",
+    "reset_shortcuts_about": "Todos los atajos personalizados de teclado y control remoto volverán a los valores predeterminados del perfil activo."
+  },
+  "i18n_fixes": {
+    "on_host": "en %{host}",
+    "what_on_host": "%{what} en %{host}",
+    "index_of_total": "%{index} de %{total}",
+    "pct_left": "%{pct}% restante",
+    "left": "restante",
+    "quota_unavailable": "%{name} no disponible",
+    "quota_two_windows": "%{name} 5 h %{five}% restante, semanal %{week}% restante",
+    "quota_item_left": "%{name} %{value} restante",
+    "server_actions": "Acciones de %{name}",
+    "rex_session_spoken": "%{name}, %{count} pestañas, %{state}",
+    "rex_session_spoken_one": "%{name}, 1 pestaña, %{state}",
+    "expanded": "expandido",
+    "collapsed": "contraído",
+    "published_snapshot_copied": "Instantánea publicada — enlace copiado al portapapeles.",
+    "offline_keep_draft": "El host está sin conexión. Se conservó tu mensaje para enviarlo al reconectar.",
+    "invalid_mcp_url": "Introduce una URL MCP http:// o https:// válida.",
+    "invalid_mcp_command": "Introduce un comando MCP válido con comillas balanceadas."
   }
 }

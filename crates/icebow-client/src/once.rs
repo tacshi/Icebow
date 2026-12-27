@@ -2,7 +2,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use icebow_link::DialError;
@@ -18,38 +18,88 @@ const PART: usize = 256 * 1024;
 const ONCE_HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const ONCE_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-struct ReadDeadlineGuard {
-    state: Arc<(Mutex<bool>, Condvar)>,
+struct TimerState {
+    deadline: Option<Instant>,
+    closed: bool,
 }
 
-impl ReadDeadlineGuard {
-    fn arm(hang_up: Arc<dyn Fn() + Send + Sync>, timeout: Duration) -> Self {
-        let state = Arc::new((Mutex::new(false), Condvar::new()));
+/// Reusable single-thread deadline watchdog for one `Asking` connection, avoiding per-chunk OS
+/// thread spawning during multi-megabyte `files.put` uploads.
+struct DeadlineTimer {
+    state: Arc<(Mutex<TimerState>, Condvar)>,
+}
+
+impl DeadlineTimer {
+    fn new(hang_up: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let state = Arc::new((Mutex::new(TimerState { deadline: None, closed: false }), Condvar::new()));
         let bg = Arc::clone(&state);
         std::thread::spawn(move || {
             let (lock, cv) = &*bg;
-            let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-            let (guard, _) = cv.wait_timeout_while(guard, timeout, |done| !*done).unwrap_or_else(|p| p.into_inner());
-            if !*guard {
-                drop(guard);
-                hang_up();
+            let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                if guard.closed {
+                    return;
+                }
+                match guard.deadline {
+                    None => {
+                        guard = cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+                    }
+                    Some(deadline) => {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            guard.deadline = None;
+                            drop(guard);
+                            hang_up();
+                            return;
+                        }
+                        let wait = deadline.saturating_duration_since(now);
+                        let (next_guard, _) = cv.wait_timeout(guard, wait).unwrap_or_else(|p| p.into_inner());
+                        guard = next_guard;
+                    }
+                }
             }
         });
         Self { state }
     }
+
+    fn arm(&self, timeout: Duration) -> DeadlineScope<'_> {
+        let (lock, cv) = &*self.state;
+        lock.lock().unwrap_or_else(|p| p.into_inner()).deadline = Some(Instant::now() + timeout);
+        cv.notify_all();
+        DeadlineScope { timer: self }
+    }
+
+    fn disarm(&self) {
+        let (lock, cv) = &*self.state;
+        lock.lock().unwrap_or_else(|p| p.into_inner()).deadline = None;
+        cv.notify_all();
+    }
 }
 
-impl Drop for ReadDeadlineGuard {
+impl Drop for DeadlineTimer {
     fn drop(&mut self) {
         let (lock, cv) = &*self.state;
-        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        guard.closed = true;
+        guard.deadline = None;
         cv.notify_all();
+    }
+}
+
+struct DeadlineScope<'a> {
+    timer: &'a DeadlineTimer,
+}
+
+impl Drop for DeadlineScope<'_> {
+    fn drop(&mut self) {
+        self.timer.disarm();
     }
 }
 
 struct Asking {
     line: icebow_link::Line,
     hang_up: Arc<dyn Fn() + Send + Sync>,
+    timer: DeadlineTimer,
     reader: Reader,
     asked: u64,
     linked_home: Option<(PathBuf, HostId)>,
@@ -92,9 +142,11 @@ impl Asking {
         };
         let raw_hang_up = std::mem::replace(&mut line.hang_up, Box::new(|| {}));
         let hang_up: Arc<dyn Fn() + Send + Sync> = raw_hang_up.into();
+        let timer = DeadlineTimer::new(hang_up.clone());
         let mut asking = Self {
             line,
-            hang_up: hang_up.clone(),
+            hang_up,
+            timer,
             reader: Reader::default(),
             asked: 0,
             linked_home,
@@ -106,12 +158,13 @@ impl Asking {
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
         let hello_bytes = try_encode_wire(&hello, false).map_err(|why| why.to_string())?;
         asking.line.write.write_all(&hello_bytes).map_err(gone)?;
-        let _guard = ReadDeadlineGuard::arm(hang_up, hello_timeout);
+        let _guard = asking.timer.arm(hello_timeout);
         match next(&mut *asking.line.read, &mut asking.reader)? {
             Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
                 asking.compress = theirs.has(Feature::Deflate);
                 asking.light_errand = theirs.has(Feature::LightErrand);
                 asking.supports_board = theirs.has(Feature::Board);
+                drop(_guard);
                 Ok(asking)
             }
             Frame::Bye { reason } => Err(reason),
@@ -147,7 +200,7 @@ impl Asking {
         if self.line.write.write_all(&bytes).is_err() {
             return Delivered::Unreached("The connection to the host was lost.".to_owned());
         }
-        let _guard = ReadDeadlineGuard::arm(self.hang_up.clone(), timeout);
+        let _guard = self.timer.arm(timeout);
         loop {
             match next(&mut *self.line.read, &mut self.reader) {
                 Ok(Frame::Res { id, answer: Answer::Ok(value) }) if id == self.asked => return Delivered::Taken(value),

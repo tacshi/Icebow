@@ -942,3 +942,126 @@ fn screen_and_device_pictures_disable_image_fade_for_android_frame_swaps() {
         "live screen/device pictures must set fade_duration(0.0) so Android does not apply its 300ms default fade: {recorded:?}"
     );
 }
+
+#[test]
+fn trackpad_two_finger_downward_drag_scrolls_down_and_respects_natural_toggle() {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{Headless, TouchAction, TouchPointer};
+
+    #[component]
+    fn TrackpadScrollBench() -> impl IntoElement {
+        let log = signal(String::new());
+        let natural = signal(false);
+        let zoom = signal(ZoomView::default());
+        let cursor = signal((0.5, 0.5));
+        let drag_locked = signal(false);
+        let pictures = signal(Pictures::default());
+        pictures.update(|p| {
+            p.arrived("frame".into());
+            p.loaded(0, Size::new(Points(400.0), Points(800.0)));
+        });
+        let geom =
+            FrameGeometry { display_w: 1920.0, display_h: 1080.0, pic_x0: 0.0, pic_y0: 0.0, pic_w: 1.0, pic_h: 1.0 };
+        crate::app_window().id("tp-scroll").open(true).content(move || {
+            let surface = screen_picture_with_options(
+                pictures,
+                move || Some(geom),
+                zoom,
+                || ScreenInputMode::Trackpad,
+                cursor,
+                drag_locked,
+                move || natural.get(),
+                move |action| {
+                    if let ScreenAction::Scroll { dy, .. } = action {
+                        let tag = if dy > 0.0 { "down" } else { "up" };
+                        log.update(|s| {
+                            if !s.ends_with(tag) {
+                                if !s.is_empty() {
+                                    s.push(',');
+                                }
+                                s.push_str(tag);
+                            }
+                        });
+                    }
+                },
+                || true,
+            )
+            .h(px(720.0))
+            .test_id("tp-surface");
+            view()
+                .w(px(400.0))
+                .h(px(840.0))
+                .child(surface)
+                .child(
+                    nsh_base::button()
+                        .test_id("flip-scroll")
+                        .h(px(44.0))
+                        .accessibility_label("FlipScroll")
+                        .on_press(move || natural.update(|v| *v = !*v))
+                        .child(text("FlipScroll")),
+                )
+                .child(text(move || format!("dir:{}", log.get())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TrackpadScrollBench>());
+    config.environment.os = Os::Ios;
+    config.environment.idiom = Idiom::Phone;
+    config.viewport = Size::new(Points(400.0), Points(840.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:tp-surface").unwrap();
+
+    // 1. Default Trackpad mode: dragging two fingers downward (320 -> 460) scrolls down (`dy > 0`).
+    app.touch(&[
+        TouchPointer::new(
+            1,
+            vec![
+                TouchAction::Down { target: "id:tp-surface".into(), position: Some(Point::new(px(160.0), px(320.0))) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(30)) },
+                TouchAction::Move { position: Point::new(px(160.0), px(460.0)) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(100)) },
+                TouchAction::Up,
+            ],
+        ),
+        TouchPointer::new(
+            2,
+            vec![
+                TouchAction::Down { target: "id:tp-surface".into(), position: Some(Point::new(px(240.0), px(320.0))) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(30)) },
+                TouchAction::Move { position: Point::new(px(240.0), px(460.0)) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(100)) },
+                TouchAction::Up,
+            ],
+        ),
+    ])
+    .unwrap();
+    app.wait_for("text:dir:down").unwrap();
+
+    // 2. Flipping natural trackpad scroll inverts downward drag to `up` (`dy < 0`).
+    app.press("id:flip-scroll").unwrap();
+    app.touch(&[
+        TouchPointer::new(
+            3,
+            vec![
+                TouchAction::Down { target: "id:tp-surface".into(), position: Some(Point::new(px(160.0), px(320.0))) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(30)) },
+                TouchAction::Move { position: Point::new(px(160.0), px(460.0)) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(100)) },
+                TouchAction::Up,
+            ],
+        ),
+        TouchPointer::new(
+            4,
+            vec![
+                TouchAction::Down { target: "id:tp-surface".into(), position: Some(Point::new(px(240.0), px(320.0))) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(30)) },
+                TouchAction::Move { position: Point::new(px(240.0), px(460.0)) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(100)) },
+                TouchAction::Up,
+            ],
+        ),
+    ])
+    .unwrap();
+    app.wait_for("text:dir:down,up").unwrap();
+}

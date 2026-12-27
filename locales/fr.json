@@ -4128,5 +4128,40 @@
     "quota": {
       "title": "Quota"
     }
+  },
+  "confirm": {
+    "remove_computer_title": "Retirer %{name} ?",
+    "remove_computer_about": "Cela dissocie %{name} de cet appareil. Un nouveau code d’association sera nécessaire pour vous reconnecter.",
+    "remove_device_title": "Retirer %{name} ?",
+    "remove_device_about": "Cela dissocie immédiatement %{name}, qui perdra l’accès à distance jusqu’à une nouvelle association.",
+    "remove_plugin_title": "Retirer l’extension « %{name} » ?",
+    "remove_plugin_about": "Ses outils, canevas et planifications seront supprimés de cet hôte.",
+    "delete_rex_session_title": "Supprimer la session Rex « %{name} » ?",
+    "delete_rex_session_about": "Tous les onglets de terminal ouverts et les processus en cours dans cette session Rex seront arrêtés.",
+    "delete_branch_title": "Supprimer la branche de la PR ?",
+    "delete_branch_about": "Cela supprime la branche source de la PR #%{number} sur le dépôt distant.",
+    "revert_pr_title": "Annuler la PR #%{number} ?",
+    "revert_pr_about": "Cela ouvre une PR d’annulation qui défait les modifications fusionnées de la PR #%{number}.",
+    "reset_shortcuts_title": "Réinitialiser tous les raccourcis personnalisés ?",
+    "reset_shortcuts_about": "Tous les raccourcis clavier et télécommande personnalisés reviendront aux valeurs par défaut du profil actif."
+  },
+  "i18n_fixes": {
+    "on_host": "sur %{host}",
+    "what_on_host": "%{what} sur %{host}",
+    "index_of_total": "%{index} sur %{total}",
+    "pct_left": "%{pct}% restant",
+    "left": "restant",
+    "quota_unavailable": "%{name} indisponible",
+    "quota_two_windows": "%{name} 5 h %{five}% restant, hebdo %{week}% restant",
+    "quota_item_left": "%{name} %{value} restant",
+    "server_actions": "Actions pour %{name}",
+    "rex_session_spoken": "%{name}, %{count} onglets, %{state}",
+    "rex_session_spoken_one": "%{name}, 1 onglet, %{state}",
+    "expanded": "développé",
+    "collapsed": "réduit",
+    "published_snapshot_copied": "Instantané publié — lien copié dans le presse-papiers.",
+    "offline_keep_draft": "L’hôte est hors ligne. Votre message a été conservé pour l’envoyer une fois reconnecté.",
+    "invalid_mcp_url": "Saisissez une URL MCP http:// ou https:// valide.",
+    "invalid_mcp_command": "Saisissez une commande MCP valide avec des guillemets équilibrés."
   }
 }

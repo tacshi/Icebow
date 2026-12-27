@@ -71,8 +71,30 @@ struct Outgoing {
     said: Unsent,
     branching: Option<Branching>,
     optimistic_follow_up: bool,
+    pending_follow_up_message: Option<u64>,
     pending_role: Option<u64>,
     pending_sidecar_message: Option<(Host, SessionId, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct HostClipboardSync {
+    enabled: Signal<bool>,
+    status: Signal<Option<SharedString>>,
+    status_seq: Stored<u64>,
+    last_pushed: Stored<Option<String>>,
+    pending_notify: Stored<bool>,
+}
+
+impl HostClipboardSync {
+    fn new() -> Self {
+        Self {
+            enabled: signal(is_desktop()),
+            status: signal(None),
+            status_seq: stored(0),
+            last_pushed: stored(None),
+            pending_notify: stored(false),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +105,6 @@ pub(crate) struct Shared {
     trouble: Signal<Option<(u64, SharedString)>>,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
-    changes_full_screen: Signal<bool>,
 }
 
 impl Shared {
@@ -95,7 +116,6 @@ impl Shared {
             trouble: signal(None),
             side_by_side: signal(None),
             wrap_lines: signal(None),
-            changes_full_screen: signal(false),
         }
     }
 
@@ -399,6 +419,9 @@ pub(crate) struct Host {
     /// Resting existing sessions with a follow-up send in flight, so the composer immediately
     /// drops stale prompt predictions and shows the working placeholder before `Update::Sessions`.
     pending_sends: Signal<HashMap<SessionId, PendingFollowUp>>,
+    /// Optimistic follow-up user messages (including image/file placeholders) shown in an existing
+    /// session's timeline while file uploads or `Call::Send` round-trips are in flight.
+    pending_follow_up_messages: Signal<HashMap<SessionId, Vec<PendingFollowUpMessage>>>,
     /// Optimistic `@provider` role cards awaiting host acknowledgement of `Call::Consult`.
     pending_roles: Signal<HashMap<SessionId, Vec<PendingRole>>>,
     /// Optimistic follow-up prompts shown inside an already-bound sidecar while `Call::Consult` is
@@ -412,7 +435,6 @@ pub(crate) struct Host {
     quiet_sends: Stored<Vec<SessionId>>,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
-    changes_full_screen: Signal<bool>,
     shown: Signal<Option<Shown>>,
     /// The plan open to read whole.
     reviewing: Signal<Option<Reviewing>>,
@@ -451,11 +473,7 @@ pub(crate) struct Host {
     home: Signal<Option<String>>,
     shows_screen: Signal<bool>,
     screen_control: Signal<bool>,
-    screen_clipboard_sync: Signal<bool>,
-    screen_clipboard_status: Signal<Option<SharedString>>,
-    screen_clipboard_status_seq: Stored<u64>,
-    last_pushed_clipboard: Stored<Option<String>>,
-    pending_clipboard_notify: Stored<bool>,
+    clipboard_sync: HostClipboardSync,
     devices: Signal<Vec<Device>>,
     computers: Signal<Vec<Computer>>,
     invited: Signal<Option<Invitation>>,
@@ -636,6 +654,7 @@ impl Host {
                 sending_count: signal(0),
                 outgoing: stored(HashMap::new()),
                 pending_sends: signal(HashMap::new()),
+                pending_follow_up_messages: signal(HashMap::new()),
                 pending_roles: signal(HashMap::new()),
                 pending_sidecar_messages: signal(HashMap::new()),
                 pending_role_seq: stored(0),
@@ -645,7 +664,6 @@ impl Host {
                 started_view: signal(None),
                 side_by_side: shared.side_by_side,
                 wrap_lines: shared.wrap_lines,
-                changes_full_screen: shared.changes_full_screen,
                 shown: signal(None),
                 reviewing: signal(None),
                 opened_file: signal(None),
@@ -674,11 +692,7 @@ impl Host {
                 home: signal(None),
                 shows_screen: signal(false),
                 screen_control: signal(false),
-                screen_clipboard_sync: signal(is_desktop()),
-                screen_clipboard_status: signal(None),
-                screen_clipboard_status_seq: stored(0),
-                last_pushed_clipboard: stored(None),
-                pending_clipboard_notify: stored(false),
+                clipboard_sync: HostClipboardSync::new(),
                 devices: signal(Vec::new()),
                 computers: signal(Vec::new()),
                 invited: signal(None),
@@ -905,6 +919,10 @@ impl Host {
         });
         self.sent_along.set(HashMap::new());
         self.pending_first_attachments.set(HashMap::new());
+        self.pending_sends.set(HashMap::new());
+        self.pending_follow_up_messages.set(HashMap::new());
+        self.pending_roles.set(HashMap::new());
+        self.pending_sidecar_messages.set(HashMap::new());
         self.unfolded.with(HashMap::clear);
         self.cards.forget(self.place().home());
         self.open_as(None);
@@ -1418,6 +1436,106 @@ impl Host {
         });
     }
 
+    pub(super) fn add_pending_follow_up_message(
+        &self,
+        session: &SessionId,
+        taken: &Unsent,
+        uploading: bool,
+    ) -> Option<u64> {
+        if taken.editing.is_some()
+            || (taken.draft.trim().is_empty() && taken.quotes.is_empty() && taken.attached.is_empty())
+        {
+            return None;
+        }
+        let seq = self.pending_role_seq.with(|s| {
+            *s += 1;
+            *s
+        });
+        let (person_steps_before, compacted_steps_before) =
+            self.steps_signal(session).with_untracked(|steps| match steps.as_ref() {
+                Some(all) => (
+                    Some(all.iter().filter(|s| s.by == icebow_client::By::Person).count()),
+                    Some(all.iter().filter(|s| s.by == icebow_client::By::Compacted).count()),
+                ),
+                None => (None, None),
+            });
+        let held_ids_before = self.sessions.with_untracked(|all| {
+            all.iter()
+                .find(|s| s.id == *session)
+                .map(|s| s.held.iter().map(|h| h.id.clone()).collect())
+                .unwrap_or_default()
+        });
+        let items = Self::local_attachments(&taken.attached);
+        let entry = PendingFollowUpMessage {
+            seq,
+            text: SharedString::from(taken.draft.clone()),
+            about: taken.quotes.clone(),
+            items,
+            uploading,
+            at_ms: unix_ms() as u64,
+            person_steps_before,
+            compacted_steps_before,
+            held_ids_before,
+        };
+        batch(|| {
+            self.pending_follow_up_messages.update(|all| {
+                all.entry(session.clone()).or_default().push(entry);
+            });
+            self.bump_timeline_rev(session);
+        });
+        Some(seq)
+    }
+
+    pub(super) fn finish_pending_follow_up_upload(&self, session: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_follow_up_messages.update(|all| {
+            if let Some(entries) = all.get_mut(session)
+                && let Some(entry) = entries.iter_mut().find(|entry| entry.seq == seq && entry.uploading)
+            {
+                entry.uploading = false;
+                changed = true;
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(session);
+        }
+    }
+
+    pub(super) fn remove_pending_follow_up_message(&self, session: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_follow_up_messages.update(|all| {
+            if let Some(entries) = all.get_mut(session) {
+                let before = entries.len();
+                entries.retain(|entry| entry.seq != seq);
+                if entries.len() != before {
+                    changed = true;
+                }
+                if entries.is_empty() {
+                    all.remove(session);
+                }
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(session);
+        }
+    }
+
+    pub(super) fn mark_pending_follow_up_message_taken(&self, session: SessionId, seq: u64) {
+        let exists = self.pending_follow_up_messages.with_untracked(|all| {
+            all.get(&session).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq))
+        });
+        if !exists {
+            return;
+        }
+        // Keep the optimistic message until `hear_steps` or `hear_sessions` reconciles it, with a
+        // safety-net timeout so an unrecognized slash command never leaves a stale bubble behind.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(8_000)).await;
+            host.remove_pending_follow_up_message(&session, seq);
+        });
+    }
+
     /// Invokes a `@provider` sidecar bound to the open session, or creates a new draft session
     /// with the sidecar when called from the blank New Session composer.
     #[allow(clippy::too_many_arguments)]
@@ -1501,6 +1619,7 @@ impl Host {
             said: taken.clone(),
             branching: chose,
             optimistic_follow_up: false,
+            pending_follow_up_message: None,
             pending_role,
             pending_sidecar_message,
         };
@@ -1559,7 +1678,12 @@ impl Host {
             let uploaded = off_thread(move || icebow_client::attach(&address, &files)).await;
             drop(sending);
             match uploaded {
-                Some(Ok(files)) => host.give(make_call(files), outgoing),
+                Some(Ok(files)) => {
+                    if let (Some(session_id), Some(seq)) = (&outgoing.line.1, outgoing.pending_follow_up_message) {
+                        host.finish_pending_follow_up_upload(session_id, seq);
+                    }
+                    host.give(make_call(files), outgoing);
+                }
                 Some(Err(why)) => host.put_back(outgoing, why),
                 None => host.put_back(outgoing, tr("app.host.that_could_not_be_sent")),
             }
@@ -1834,7 +1958,7 @@ mod tree;
 pub(crate) use tree::FileTree;
 mod tunnels;
 mod types;
-use self::pending::{PendingFollowUp, PendingRole, PendingSidecarMessage, PendingStart};
+use self::pending::{PendingFollowUp, PendingFollowUpMessage, PendingRole, PendingSidecarMessage, PendingStart};
 #[cfg(test)]
 use pictures::linked_file_name;
 #[cfg(test)]

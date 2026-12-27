@@ -517,6 +517,16 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
     let pane_active = crate::keybindings::PaneActive::current();
     let hydrating = Rc::new(std::cell::Cell::new(false));
     let total_blocks = computed(move || blocks().len());
+    let initial_total = Rc::new(std::cell::Cell::new(untracked(|| total_blocks.get())));
+    effect({
+        let initial_total = Rc::clone(&initial_total);
+        move || {
+            let len = total_blocks.get();
+            if len < initial_total.get() {
+                initial_total.set(len);
+            }
+        }
+    });
     effect(move || {
         let total = total_blocks.get();
         let target = target_limit.get();
@@ -577,10 +587,11 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
             move || block.with(|(_, block)| if let Block::Said(said) = block { Some(said.clone()) } else { None });
         match block.with_untracked(|((_, shape), _)| *shape) {
             Shape::Said => {
+                let animate_enter = block.with_untracked(|((at, _), _)| *at >= initial_total.get());
                 let of = move || said_of().unwrap_or_default();
                 let shown = signal(false);
                 let acts = said_acts(move || of().text, move || of().at, move || of().back, now, shown, on_go);
-                said(of, on_ask, on_look, acts, shown).into_element()
+                said(of, animate_enter, on_ask, on_look, acts, shown).into_element()
             }
             Shape::Automated => {
                 let of = move || said_of().unwrap_or_default();
@@ -1306,6 +1317,87 @@ mod tests {
         // Pressing it again collapses only the bottom drawer, leaving the earlier step drawer open.
         app.press("text:Waiting on Run settings UI headless tests")?;
         assert_eq!(app.screen().count("text:$ cargo test --lib ui::settings::tests")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn optimistic_sending_said_renders_placeholders_immediately_and_settles_in_place() -> Result<(), String> {
+        use crate::timeline::{PictureLoad, SentFile, SentPicture};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        fn optimistic_blocks() -> Rc<Vec<Block>> {
+            Rc::new(vec![
+                Block::Said(Said { text: "Initial turn".into(), ..Said::default() }),
+                Block::Said(Said {
+                    text: "Here is the screenshot".into(),
+                    pictures: vec![SentPicture {
+                        name: "Pasted image.png".into(),
+                        load: PictureLoad::Uploading { local: SharedString::default(), uploading: true },
+                    }],
+                    files: vec![SentFile::Uploading {
+                        name: "report.pdf".into(),
+                        bytes: Some(4096),
+                        is_dir: false,
+                        uploading: true,
+                    }],
+                    sending: true,
+                    ..Said::default()
+                }),
+            ])
+        }
+
+        fn confirmed_blocks() -> Rc<Vec<Block>> {
+            Rc::new(vec![
+                Block::Said(Said { text: "Initial turn".into(), ..Said::default() }),
+                Block::Said(Said {
+                    text: "Here is the screenshot".into(),
+                    pictures: vec![SentPicture {
+                        name: "Pasted image.png".into(),
+                        load: PictureLoad::Ready("http://localhost/shot.png".into()),
+                    }],
+                    files: vec![SentFile::Ready(icebow_proto::HandedFile {
+                        name: "report.pdf".into(),
+                        bytes: 4096,
+                        at: "a1".into(),
+                        place: String::new(),
+                    })],
+                    sending: false,
+                    ..Said::default()
+                }),
+            ])
+        }
+
+        #[component]
+        fn OptimisticSaidBench() -> impl IntoElement {
+            let blocks = signal(optimistic_blocks());
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .w(px(720.0))
+                    .p_4()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("confirm-send")
+                            .on_press(move || blocks.set(confirmed_blocks()))
+                            .child(label(|| SharedString::from("Confirm"), Type::Meta)),
+                    )
+                    .child(history(move || blocks.get(), None, |_| {}, |_, _| {}, |_| {}, |_| {}, |_| {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<OptimisticSaidBench>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(900.0), Points(600.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:Here is the screenshot")?;
+        app.wait_for("id:said-sending")?;
+        app.wait_for("label:Uploading Pasted image.png")?;
+        app.wait_for("text:report.pdf")?;
+
+        app.press("id:confirm-send")?;
+        app.wait_for("label:Look at Pasted image.png")?;
+        assert_eq!(app.screen().count("id:said-sending")?, 0);
         Ok(())
     }
 }

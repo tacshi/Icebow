@@ -60,36 +60,6 @@ pub fn result_frame<T, B>(
     result_frame_with(glyph, name, of, None::<View>, on_back, tools, Vec::new(), body)
 }
 
-/// A result over the sessions that can expand to full screen on touch devices (e.g. an iPad sheet
-/// expanding edge-to-edge for wide diffs). On desktop it already fills the window.
-#[allow(dead_code, clippy::too_many_arguments)]
-pub fn result_frame_expandable<T, B>(
-    glyph: impl IntoReactive<Icon>,
-    name: impl IntoReactive<SharedString>,
-    of: impl IntoReactive<SharedString>,
-    on_back: impl Fn() + Copy + 'static,
-    full_screen: bool,
-    on_toggle_full_screen: impl Fn() + Copy + 'static,
-    tools: impl IntoChild<T>,
-    body: impl IntoChild<B>,
-) -> AnyElement {
-    if !is_desktop() {
-        return result_sheet_in(
-            name,
-            of,
-            None::<View>,
-            on_back,
-            tools,
-            Vec::new(),
-            Some((full_screen, on_toggle_full_screen)),
-            body,
-            Vec::new(),
-        )
-        .into_element();
-    }
-    result_frame_with(glyph, name, of, None::<View>, on_back, tools, Vec::new(), body)
-}
-
 /// A result over the sessions, as `result_frame`, with `middle` in its bar between its name and
 /// its tools on a computer, or in the leading slot beside `tools` under the sheet's title bar on
 /// a touch device (or below the title bar when `bar_tools` occupy the navigation bar); `bar_tools`,

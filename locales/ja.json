@@ -4128,5 +4128,40 @@
     "quota": {
       "title": "クォータ"
     }
+  },
+  "confirm": {
+    "remove_computer_title": "%{name} を削除しますか？",
+    "remove_computer_about": "このデバイスと %{name} のペアリングを解除します。再接続には新しいペアリングコードが必要です。",
+    "remove_device_title": "%{name} を削除しますか？",
+    "remove_device_about": "%{name} のペアリングをただちに解除します。再度ペアリングするまでリモートアクセスできなくなります。",
+    "remove_plugin_title": "プラグイン「%{name}」を削除しますか？",
+    "remove_plugin_about": "このホストからツール、キャンバス、スケジュールが削除されます。",
+    "delete_rex_session_title": "Rex セッション「%{name}」を削除しますか？",
+    "delete_rex_session_about": "この Rex セッション内のすべてのターミナルタブと実行中のプロセスが終了します。",
+    "delete_branch_title": "PR ブランチを削除しますか？",
+    "delete_branch_about": "リモートリポジトリから PR #%{number} のヘッドブランチを削除します。",
+    "revert_pr_title": "PR #%{number} をリバートしますか？",
+    "revert_pr_about": "PR #%{number} のマージ済み変更を取り消すリバート PR を作成します。",
+    "reset_shortcuts_title": "すべてのカスタムショートカットをリセットしますか？",
+    "reset_shortcuts_about": "カスタムのキーボードおよびリモコン割り当てが現在のプリセットの初期値に戻ります。"
+  },
+  "i18n_fixes": {
+    "on_host": "%{host}",
+    "what_on_host": "%{what}（%{host}）",
+    "index_of_total": "%{index} / %{total}",
+    "pct_left": "残り %{pct}%",
+    "left": "残り",
+    "quota_unavailable": "%{name} 利用不可",
+    "quota_two_windows": "%{name} 5時間残り %{five}%、週間残り %{week}%",
+    "quota_item_left": "%{name} 残り %{value}",
+    "server_actions": "%{name} の操作",
+    "rex_session_spoken": "%{name}、%{count} タブ、%{state}",
+    "rex_session_spoken_one": "%{name}、1 タブ、%{state}",
+    "expanded": "展開済み",
+    "collapsed": "折りたたみ済み",
+    "published_snapshot_copied": "スナップショットを公開し、リンクをコピーしました。",
+    "offline_keep_draft": "ホストがオフラインです。再接続後に送信できるよう下書きを保持しました。",
+    "invalid_mcp_url": "有効な http:// または https:// の MCP URL を入力してください。",
+    "invalid_mcp_command": "引用符が正しく閉じられた有効な MCP コマンドを入力してください。"
   }
 }

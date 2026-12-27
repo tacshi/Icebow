@@ -309,7 +309,7 @@ pub(super) fn ring_when(
     active: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let slot = ring_slot(color, size);
-    if reduce_motion() {
+    if motion::is_reduced() {
         return slot.child(view().size(px(size)).text_color(color).child(icon(Icon::Arc, size)));
     }
     let spin = motion();

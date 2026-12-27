@@ -21,6 +21,31 @@ use super::{
 
 use crate::i18n::{Tr, tr, tr_or_literal};
 
+/// Prompts with the platform's native destructive alert dialog before running an irreversible action.
+pub fn confirm_destructive(
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    on_confirm: impl FnOnce() + 'static,
+) {
+    let title = title.into();
+    let description = description.into();
+    let confirm_label = confirm_label.into();
+    let cancel_label = tr("common.cancel");
+    spawn(async move {
+        let answer = nsh_base::alert_dialog()
+            .title(title)
+            .description(description)
+            .cancel("cancel", cancel_label)
+            .destructive("confirm", confirm_label)
+            .show()
+            .await;
+        if matches!(answer, Ok(res) if res.action.as_deref() == Some("confirm")) {
+            on_confirm();
+        }
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Part {
     pub key: &'static str,
@@ -260,6 +285,8 @@ pub fn settings_frame<B>(
     view()
         .absolute()
         .inset_0()
+        .role(AccessibilityRole::Dialog)
+        .label(l("settings.title"))
         .style_when(move || !interactive(), |s| s.pointer_events(PointerEvents::None))
         .child(backdrop)
         .child(room)

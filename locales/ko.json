@@ -4128,5 +4128,40 @@
     "quota": {
       "title": "할당량"
     }
+  },
+  "confirm": {
+    "remove_computer_title": "%{name}을(를) 제거하시겠습니까?",
+    "remove_computer_about": "이 기기와 %{name}의 연결이 해제됩니다. 다시 연결하려면 새 페어링 코드가 필요합니다.",
+    "remove_device_title": "%{name}을(를) 제거하시겠습니까?",
+    "remove_device_about": "%{name}의 페어링이 즉시 해제되며 다시 연결할 때까지 원격으로 접근할 수 없습니다.",
+    "remove_plugin_title": "‘%{name}’ 플러그인을 제거하시겠습니까?",
+    "remove_plugin_about": "이 호스트에서 도구, 캔버스 및 예약 작업이 제거됩니다.",
+    "delete_rex_session_title": "Rex 세션 ‘%{name}’을(를) 삭제하시겠습니까?",
+    "delete_rex_session_about": "이 Rex 세션의 모든 터미널 탭과 실행 중인 프로세스가 종료됩니다.",
+    "delete_branch_title": "PR 브랜치를 삭제하시겠습니까?",
+    "delete_branch_about": "원격 저장소에서 PR #%{number}의 헤드 브랜치를 삭제합니다.",
+    "revert_pr_title": "PR #%{number}을(를) 되돌리시겠습니까?",
+    "revert_pr_about": "PR #%{number}의 병합된 변경 사항을 취소하는 되돌리기 PR을 생성합니다.",
+    "reset_shortcuts_title": "모든 사용자 지정 단축키를 초기화하시겠습니까?",
+    "reset_shortcuts_about": "사용자 지정 키보드 및 리모컨 바인딩이 현재 프리셋 기본값으로 복원됩니다."
+  },
+  "i18n_fixes": {
+    "on_host": "%{host}",
+    "what_on_host": "%{what} (%{host})",
+    "index_of_total": "%{index} / %{total}",
+    "pct_left": "%{pct}% 남음",
+    "left": "남음",
+    "quota_unavailable": "%{name} 사용 불가",
+    "quota_two_windows": "%{name} 5시간 %{five}% 남음, 주간 %{week}% 남음",
+    "quota_item_left": "%{name} %{value} 남음",
+    "server_actions": "%{name} 작업",
+    "rex_session_spoken": "%{name}, 탭 %{count}개, %{state}",
+    "rex_session_spoken_one": "%{name}, 탭 1개, %{state}",
+    "expanded": "펼쳐짐",
+    "collapsed": "접힘",
+    "published_snapshot_copied": "스냅샷이 게시되었으며 링크가 클립보드에 복사되었습니다.",
+    "offline_keep_draft": "호스트가 오프라인입니다. 다시 연결된 후 보낼 수 있도록 메시지를 유지했습니다.",
+    "invalid_mcp_url": "유효한 http:// 또는 https:// MCP URL을 입력하세요.",
+    "invalid_mcp_command": "따옴표가 올바르게 닫힌 유효한 MCP 명령을 입력하세요."
   }
 }

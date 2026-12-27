@@ -674,19 +674,23 @@ fn build_sidecar_access_picker(picker: SidecarAccessPickerInner) -> AnyElement {
     let spoken = move || {
         let who = handle();
         let who = who.trim_start_matches('@');
-        tr_args("app.line_sidecar.permissions_for_who_access", &[("who", &who), ("access", &access().label())])
+        tr_args("app.line_sidecar.permissions_for_who_access", &[("who", &who), ("access", &said(access().label()))])
     };
     let scale = press_scale(false);
     let trigger_id = test_id.clone();
     let trigger = move |open: Signal<bool>| {
         let tid = trigger_id.clone();
+        let desktop = is_desktop();
+        let chip_h = if desktop { 22.0 } else { 30.0 };
+        let v_slop = if desktop { 0.0 } else { ((room::touch_target() - chip_h) * 0.5).max(0.0) };
         let mut chip = pressable()
             .flex_row()
             .items_center()
             .gap_1()
-            .h(px(22.0))
+            .h(px(chip_h))
             .px_1p5()
             .flex_shrink_0()
+            .hit_slop(EdgeInsets { top: px(v_slop), right: px(0.0), bottom: px(v_slop), left: px(0.0) })
             .rounded(crate::ui::paint::CORNER_SM)
             .transition_all()
             .duration(INSTANT)
@@ -700,9 +704,7 @@ fn build_sidecar_access_picker(picker: SidecarAccessPickerInner) -> AnyElement {
             .accessibility_label(move || Some(spoken()))
             .child(icon_of(move || if access() == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit }, 11.0))
             .child(
-                label(move || SharedString::from(access().label()), Type::Micro)
-                    .font_weight(FontWeight::MEDIUM)
-                    .number_of_lines(1),
+                label(move || said(access().label()), Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1),
             )
             .child(icon(Icon::ChevronDown, 10.0));
         if !tid.is_empty() {

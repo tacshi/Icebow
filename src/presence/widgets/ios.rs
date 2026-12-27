@@ -44,21 +44,23 @@ fn set_accessible_until_first_unlock(path: &std::path::Path) {
 }
 
 pub(super) fn write_snapshot(snapshot: &QuotaSnapshot) {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let Some(folder) = shared_folder() else { return };
-    let Ok(bytes) = serde_json::to_vec(snapshot) else { return };
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = folder.join(format!("quota.json.{}.{seq}.tmp", std::process::id()));
-    let dest = folder.join(FILE);
-    if std::fs::write(&tmp, &bytes).is_ok() {
-        set_accessible_until_first_unlock(&tmp);
-        if std::fs::rename(&tmp, &dest).is_ok() {
-            set_accessible_until_first_unlock(&dest);
-            reload_widgets();
-        } else {
-            let _ = std::fs::remove_file(&tmp);
+    objc2::rc::autoreleasepool(|_| {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let Some(folder) = shared_folder() else { return };
+        let Ok(bytes) = serde_json::to_vec(snapshot) else { return };
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = folder.join(format!("quota.json.{}.{seq}.tmp", std::process::id()));
+        let dest = folder.join(FILE);
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            set_accessible_until_first_unlock(&tmp);
+            if std::fs::rename(&tmp, &dest).is_ok() {
+                set_accessible_until_first_unlock(&dest);
+                reload_widgets();
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
-    }
+    });
 }
 
 unsafe extern "C" {

@@ -952,7 +952,7 @@ pub(in crate::screens) fn sidebar_server_block(
         .child(icon(Icon::More, 16.0));
 
     let server_menu = system_menu(
-        move || SharedString::from(format!("{} actions", name.get())),
+        move || tr_args("i18n_fixes.server_actions", &[("name", &name.get())]),
         || {
             vec![MenuButtonItem::section(
                 tr("app.rex_create.server"),
@@ -960,7 +960,7 @@ pub(in crate::screens) fn sidebar_server_block(
                     MenuButtonItem::new("new", tr("app.sessions_inbox.new_session"))
                         .icon("plus")
                         .svg(Icon::Plus.bar_symbol()),
-                    MenuButtonItem::new("refresh", "common.refresh")
+                    MenuButtonItem::new("refresh", tr("common.refresh"))
                         .icon("arrow.clockwise")
                         .svg(Icon::Refresh.bar_symbol()),
                     MenuButtonItem::new("settings", tr("app.rex_sidebar.network_settings"))
@@ -1118,10 +1118,20 @@ fn sidebar_session_block(
                 editing.set(true);
             }
             "delete" => {
-                if untracked(|| open.is_session_picked(host, &session.host_id, &session.session_id)) {
-                    open.close();
-                }
-                host.rex_delete_session(session.host_id, session.session_id);
+                let sess_title = sidebar_session_title(&session);
+                let del_host_id = session.host_id;
+                let del_session_id = session.session_id;
+                crate::ui::confirm_destructive(
+                    tr_args("confirm.delete_rex_session_title", &[("name", &sess_title)]),
+                    tr("confirm.delete_rex_session_about"),
+                    tr("common.delete"),
+                    move || {
+                        if untracked(|| open.is_session_picked(host, &del_host_id, &del_session_id)) {
+                            open.close();
+                        }
+                        host.rex_delete_session(del_host_id, del_session_id);
+                    },
+                );
             }
             "continue" => {
                 if let Some(primary) = session.primary_pane() {
@@ -1188,7 +1198,7 @@ fn sidebar_session_block(
                             view()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .h(px(28.0))
+                                .min_h(px(if is_desktop() { 28.0 } else { crate::ui::touch_target() }))
                                 .px_2()
                                 .justify_center()
                                 .rounded(crate::ui::paint::CORNER_SM)
@@ -1211,7 +1221,7 @@ fn sidebar_session_block(
                                             }
                                         })
                                         .auto_focus(true)
-                                        .text_size(px(13.0))
+                                        .text_size(px(if is_desktop() { 13.0 } else { 16.0 }))
                                         .text_color(crate::ui::paint::FOREGROUND),
                                 ),
                         )

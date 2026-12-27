@@ -737,6 +737,7 @@ mod tests {
                     on_take: |_: SharedString| {},
                 },
                 listed,
+                all_devices: None,
                 cloud: Some(CloudReposPicker {
                     state: Rc::new(move || cloud_state.get()),
                     on_open: Rc::new(move |force| {

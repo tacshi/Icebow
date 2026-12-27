@@ -48,19 +48,33 @@ pub(super) fn showing(host: Host) -> Showing {
 
 /// Whether the list of where to work is open, from its chip or from All projects.
 #[derive(Clone, Copy)]
-pub(super) struct WhereListed(Signal<bool>);
+pub(super) struct WhereListed {
+    listed: Signal<bool>,
+    all_devices: Signal<bool>,
+}
 
 impl WhereListed {
     pub(super) fn new() -> Self {
-        Self(signal(false))
+        Self { listed: signal(false), all_devices: signal(false) }
     }
 
+    #[allow(dead_code)]
     pub(super) fn open(self) {
-        self.0.set(true);
+        self.all_devices.set(false);
+        self.listed.set(true);
+    }
+
+    pub(super) fn open_all(self) {
+        self.all_devices.set(true);
+        self.listed.set(true);
     }
 
     pub(super) fn signal(self) -> Signal<bool> {
-        self.0
+        self.listed
+    }
+
+    pub(super) fn all_devices(self) -> Signal<bool> {
+        self.all_devices
     }
 }
 

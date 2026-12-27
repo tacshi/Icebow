@@ -163,6 +163,11 @@ pub(in crate::agent) fn is_sensitive_path(path: &Path) -> bool {
         {
             return true;
         }
+        if window[0] == ".icebow"
+            && matches!(window[1].as_str(), "hosts" | "connectors" | "forges" | "tsnet" | "plugins")
+        {
+            return true;
+        }
         if SENSITIVE_HOME_DIRS.iter().any(|dir| {
             let mut segs = dir.split('/');
             let first = segs.next().unwrap_or("");
@@ -174,7 +179,20 @@ pub(in crate::agent) fn is_sensitive_path(path: &Path) -> bool {
             return true;
         }
     }
-    parts.last().is_some_and(|name| matches!(name.as_str(), ".netrc" | ".npmrc" | ".pypirc" | ".git-credentials"))
+    parts.last().is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".git-credentials"
+                | "icebowd.local"
+                | "icebowd.peer"
+                | "icebowd.sock"
+                | "icebowd.peer.sock"
+                | "host.key"
+        )
+    })
 }
 
 #[cfg(test)]

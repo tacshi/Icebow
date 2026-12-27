@@ -6,7 +6,7 @@
 //!   aligned inset hairline dividers, `"No tabs"` empty capsule, dark `>_` terminal / agent icon
 //!   squircle, single-line inline primary + path metadata, OSC 7501 status, and touch swipe actions.
 
-use crate::i18n::{Tr, tr, tr_args_string, tr_string};
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use crate::ui::room;
 use std::rc::Rc;
 
@@ -453,7 +453,8 @@ pub fn rex_session_add_button(
         .child(icon(Icon::Plus, glyph_size));
 
     if touch {
-        btn = btn.hit_slop(mobile_hit_slop(visual, room::touch_target()));
+        let slop = mobile_hit_slop(visual, room::touch_target());
+        btn = btn.hit_slop(EdgeInsets { top: slop.top, right: px(5.0), bottom: slop.bottom, left: slop.left });
     } else {
         btn = btn.child(hint_on(spoken, Placement::Bottom));
     }
@@ -493,10 +494,15 @@ pub fn rex_session_header<A>(
     );
 
     let spoken = move || {
-        let state = if expanded() { "expanded" } else { "collapsed" };
+        let state = if expanded() { tr("i18n_fixes.expanded") } else { tr("i18n_fixes.collapsed") };
         let n = tab_count();
-        let noun = if n == 1 { "tab" } else { "tabs" };
-        SharedString::from(format!("{}, {n} {noun}, {state}", name()))
+        let cur_name = name();
+        if n == 1 {
+            tr_args("i18n_fixes.rex_session_spoken_one", &[("name", &cur_name), ("state", &state)])
+        } else {
+            let count_str = SharedString::from(n.to_string());
+            tr_args("i18n_fixes.rex_session_spoken", &[("name", &cur_name), ("count", &count_str), ("state", &state)])
+        }
     };
 
     let title_btn = nsh_base::button()
@@ -545,10 +551,19 @@ pub fn rex_session_header<A>(
         .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, chevron_glyph));
 
     if touch {
-        chevron_btn = chevron_btn.hit_slop(mobile_hit_slop(chevron_visual, room::touch_target()));
+        let slop = mobile_hit_slop(chevron_visual, room::touch_target());
+        chevron_btn =
+            chevron_btn.hit_slop(EdgeInsets { top: slop.top, right: slop.right, bottom: slop.bottom, left: px(5.0) });
     }
 
-    let trailing = view().flex_row().flex_shrink_0().items_center().gap_2().pr_1().child(add_action).child(chevron_btn);
+    let trailing = view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(if touch { 12.0 } else { 8.0 }))
+        .pr_1()
+        .child(add_action)
+        .child(chevron_btn);
 
     view().flex_row().min_h(px(head_h)).items_center().justify_between().gap_1().child(title_btn).child(trailing)
 }

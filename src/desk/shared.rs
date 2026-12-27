@@ -27,11 +27,19 @@ pub(super) fn load_shared_config(home: &Path) -> SharedConfig {
 }
 
 fn save_shared_config(home: &Path, config: &SharedConfig) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
     let _ = std::fs::create_dir_all(home);
     if let Ok(body) = serde_json::to_string_pretty(config) {
-        let tmp = home.join(format!("{SHARED_CONFIG_FILE}.tmp"));
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let tmp = home.join(format!("{SHARED_CONFIG_FILE}.tmp.{}.{seq}", std::process::id()));
         if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
-            let _ = std::fs::rename(&tmp, home.join(SHARED_CONFIG_FILE));
+            if std::fs::rename(&tmp, home.join(SHARED_CONFIG_FILE)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }

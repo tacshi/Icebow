@@ -348,11 +348,18 @@ impl LocalDoor {
                         if !matches!(heard, Ok(Ok(_))) || !same(&said, secret.as_bytes()) {
                             return;
                         }
+                        #[cfg(windows)]
+                        let peer_pid = match crate::conn::loopback_peer_pid(&stream) {
+                            Some(pid) => Some(pid),
+                            None => return,
+                        };
+                        #[cfg(not(windows))]
+                        let peer_pid = None;
                         if stream.write_all(&[1]).await.is_err() {
                             return;
                         }
                         let (read, write) = stream.into_split();
-                        speak(Box::new(read), Box::new(write), None);
+                        speak(Box::new(read), Box::new(write), peer_pid);
                     });
                 }
             }
@@ -646,6 +653,24 @@ mod tests {
         drop(lock);
         assert!(!LocalLock::is_held(&home));
         assert_eq!(probe_local_host(&home, Duration::from_millis(150)), LocalHostState::Absent);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loopback_door_identifies_connecting_peer_pid_on_windows() {
+        let home = folder("peer-pid-win");
+        let door = open_locally(&home, Local::Loopback).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        runtime.spawn(door.answer(move |_hears, _says, pid| {
+            let _ = tx.send(pid);
+        }));
+        let line = reach_locally(&home).expect("reach loopback door");
+        let observed = rx.recv_timeout(Duration::from_secs(2)).expect("peer_pid delivered");
+        assert_eq!(observed, Some(std::process::id()), "LocalDoor must identify connecting client PID on Windows");
+        drop(line);
+        drop(runtime);
         let _ = std::fs::remove_dir_all(&home);
     }
 

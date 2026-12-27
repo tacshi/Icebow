@@ -1333,6 +1333,7 @@ fn pull_detail_view(
             }
         })
         .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(10.0)))
+        .pan_scroll_handoff(|| !is_desktop())
         .pan_enabled(move || !is_desktop() && active_tab.get() != "files")
         .on_pan_end(move |event: &PanEvent| {
             // Leave the leading edge to native back-swipe or iPad list-reveal.

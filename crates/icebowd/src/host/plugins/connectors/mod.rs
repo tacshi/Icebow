@@ -31,7 +31,12 @@ use tokio::{
 
 use crate::{http, machine::vault::SecretVault};
 
+mod discovery;
 mod keys;
+pub(crate) use discovery::discover_oauth;
+use discovery::validate_oauth_endpoint;
+#[cfg(test)]
+use discovery::validate_oauth_endpoint_with_loopback;
 pub(super) use keys::auth_header_for;
 #[cfg(test)]
 pub(super) use keys::identify_key_at;
@@ -1503,52 +1508,6 @@ impl crate::files::forge::ForgeOAuthSource for HostConnectors {
     }
 }
 
-/// Discovers OAuth 2.0 `authorization_endpoint` and `token_endpoint` from an issuer URL or domain
-/// via `/.well-known/openid-configuration`.
-pub(crate) async fn discover_oauth(issuer: &str) -> Result<(String, String)> {
-    let trimmed = issuer.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        bail!("Enter a server address or issuer domain first.");
-    }
-    let base = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        trimmed.to_owned()
-    } else {
-        format!("https://{trimmed}")
-    };
-    validate_oauth_endpoint(&base, "issuer")?;
-    let url = if base.ends_with("/.well-known/openid-configuration") {
-        base
-    } else {
-        format!("{base}/.well-known/openid-configuration")
-    };
-    let resp = http::client(OAUTH_HTTP_TIMEOUT)?
-        .get(&url)
-        .header("Accept", "application/json")
-        .header("User-Agent", "Icebow")
-        .send()
-        .await
-        .with_context(|| format!("Could not reach {url}."))?;
-    if !resp.status().is_success() {
-        bail!("Could not auto-detect sign-in URLs (HTTP {}). You can enter them manually.", resp.status());
-    }
-    let body: serde_json::Value = resp.json().await.context("Discovery response was not valid JSON.")?;
-    let auth_url = body["authorization_endpoint"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .context("Discovery document is missing `authorization_endpoint`.")?
-        .to_owned();
-    let token_url = body["token_endpoint"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .context("Discovery document is missing `token_endpoint`.")?
-        .to_owned();
-    validate_oauth_endpoint(&auth_url, "authorize_url")?;
-    validate_oauth_endpoint(&token_url, "token_url")?;
-    Ok((auth_url, token_url))
-}
-
 fn auth_broker_token() -> Option<String> {
     std::env::var("ICEBOW_AUTH_TOKEN").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
@@ -1845,31 +1804,6 @@ fn make_vault_slug(account_id: &str) -> String {
         hex.push_str(&format!("{b:02X}"));
     }
     hex
-}
-
-fn validate_oauth_endpoint(url: &str, field: &str) -> Result<()> {
-    let trimmed = url.trim();
-    let authority_has_userinfo = trimmed
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
-        .is_some_and(|auth| auth.contains('@'));
-    if !authority_has_userinfo
-        && let Ok(parsed) = reqwest::Url::parse(trimmed)
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-    {
-        let allowed = match parsed.scheme() {
-            "https" => parsed.host_str().is_some(),
-            "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
-            _ => false,
-        };
-        if allowed {
-            return Ok(());
-        }
-    }
-    bail!(
-        "OAuth `{field}` must use `https://` (or `http://127.0.0.1` for local testing) without embedded credentials."
-    );
 }
 
 fn now_ms() -> u64 {

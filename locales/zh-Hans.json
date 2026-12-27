@@ -4128,5 +4128,40 @@
     "quota": {
       "title": "额度"
     }
+  },
+  "confirm": {
+    "remove_computer_title": "移除 %{name}？",
+    "remove_computer_about": "这将解除此设备与 %{name} 的配对，重新连接需要新的配对码。",
+    "remove_device_title": "移除 %{name}？",
+    "remove_device_about": "这将立即解除 %{name} 的配对，重新配对前该设备无法远程访问。",
+    "remove_plugin_title": "移除插件“%{name}”？",
+    "remove_plugin_about": "此主机上的该插件工具、画布和计划任务都将被移除。",
+    "delete_rex_session_title": "删除 Rex 会话“%{name}”？",
+    "delete_rex_session_about": "该 Rex 会话中的所有终端标签页及正在运行的进程都将被终止。",
+    "delete_branch_title": "删除拉取请求分支？",
+    "delete_branch_about": "这将在远程仓库中删除 PR #%{number} 的源分支。",
+    "revert_pr_title": "回滚 PR #%{number}？",
+    "revert_pr_about": "这将创建一个回滚拉取请求以撤销 PR #%{number} 已合并的更改。",
+    "reset_shortcuts_title": "重置所有自定义快捷键？",
+    "reset_shortcuts_about": "所有自定义键盘与遥控器绑定都将恢复为当前预设的默认值。"
+  },
+  "i18n_fixes": {
+    "on_host": "位于 %{host}",
+    "what_on_host": "%{what} · %{host}",
+    "index_of_total": "第 %{index} / %{total} 项",
+    "pct_left": "剩余 %{pct}%",
+    "left": "剩余",
+    "quota_unavailable": "%{name} 不可用",
+    "quota_two_windows": "%{name} 5 小时剩余 %{five}%，每周剩余 %{week}%",
+    "quota_item_left": "%{name} 剩余 %{value}",
+    "server_actions": "%{name} 操作",
+    "rex_session_spoken": "%{name}，%{count} 个标签页，%{state}",
+    "rex_session_spoken_one": "%{name}，1 个标签页，%{state}",
+    "expanded": "已展开",
+    "collapsed": "已折叠",
+    "published_snapshot_copied": "已发布快照，链接已复制到剪贴板。",
+    "offline_keep_draft": "主机离线，消息已保留，重连后即可发送。",
+    "invalid_mcp_url": "请输入有效的 http:// 或 https:// MCP 地址。",
+    "invalid_mcp_command": "请输入引号匹配的合法 MCP 命令。"
   }
 }

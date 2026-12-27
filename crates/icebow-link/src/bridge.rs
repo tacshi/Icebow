@@ -77,9 +77,8 @@ where
 {
     let home = home.to_path_buf();
     let open_peer = std::sync::Arc::new(open_peer);
+    let allows_pid = std::sync::Arc::new(allows_pid);
     let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
-    #[cfg(not(unix))]
-    let _ = allows_pid;
     #[cfg(unix)]
     if Local::of_this_machine() == Local::Socket {
         use std::os::unix::fs::PermissionsExt;
@@ -169,7 +168,7 @@ where
                     let Ok(permit) = limit.clone().try_acquire_owned() else {
                         continue;
                     };
-                    let (open_peer, secret) = (open_peer.clone(), secret.clone());
+                    let (open_peer, secret, allows_pid) = (open_peer.clone(), secret.clone(), allows_pid.clone());
                     tokio::spawn(async move {
                         let _permit = permit;
                         let mut said = vec![0; secret.len()];
@@ -177,6 +176,17 @@ where
                         if !matches!(heard, Ok(Ok(_))) || !same(&said, secret.as_bytes()) {
                             return;
                         }
+                        #[cfg(windows)]
+                        {
+                            let Some(pid) = crate::conn::loopback_peer_pid(&stream) else {
+                                return;
+                            };
+                            if !allows_pid(pid) {
+                                return;
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        let _ = &allows_pid;
                         if stream.write_all(&[1]).await.is_err() {
                             return;
                         }
@@ -350,4 +360,47 @@ pub(crate) fn open_control(peer_home: &Path, target: &HostId) -> Option<Control>
         write: Box::new(write),
         hang_up: Box::new(move || drop(end.shutdown(std::net::Shutdown::Both))),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn peer_bridge_enforces_allows_pid_and_allows_authorized_caller() {
+        let base = std::env::temp_dir().join(format!("icebow-peer-bridge-pid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let peer_home = base.join("hosts").join("peer-a");
+        std::fs::create_dir_all(&peer_home).unwrap();
+        let target = HostId("peer-a".into());
+
+        // 1. Denied caller PID must be rejected before reaching `open_peer`.
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let my_pid = std::process::id();
+        let handle = spawn_peer_bridge(
+            &base,
+            stop_rx,
+            move |pid| pid != my_pid,
+            |_req| async { Some(PeerBridgeOpened::Probe(7)) },
+        )
+        .expect("spawn peer bridge");
+        assert_eq!(probe_bridged_port(&peer_home, &target, 8080).await, None, "denied PID must be rejected");
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+
+        // 2. Authorized caller PID succeeds.
+        let (stop_tx2, stop_rx2) = tokio::sync::watch::channel(false);
+        let handle2 = spawn_peer_bridge(
+            &base,
+            stop_rx2,
+            move |pid| pid == my_pid,
+            |_req| async { Some(PeerBridgeOpened::Probe(9)) },
+        )
+        .expect("spawn peer bridge");
+        assert_eq!(probe_bridged_port(&peer_home, &target, 8080).await, Some(9), "allowed PID must pass");
+        let _ = stop_tx2.send(true);
+        let _ = handle2.await;
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

@@ -1355,31 +1355,6 @@ pub(super) fn valid_github_repo(raw: &str) -> bool {
     valid_part(owner) && valid_part(repo)
 }
 
-pub(super) fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(v4));
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-        }
-    }
-}
-
 pub(super) fn validate_url_syntax(raw: &str, policy: FetchPolicy) -> Result<reqwest::Url> {
     let url = reqwest::Url::parse(raw.trim()).with_context(|| format!("invalid URL `{raw}`"))?;
     if !url.username().is_empty() || url.password().is_some() {
@@ -1398,7 +1373,7 @@ pub(super) fn validate_url_syntax(raw: &str, policy: FetchPolicy) -> Result<reqw
             }
             let bare_host = host.trim_start_matches('[').trim_end_matches(']');
             if let Ok(ip) = bare_host.parse::<IpAddr>()
-                && is_blocked_ip(ip)
+                && crate::http::is_blocked_ip(ip)
             {
                 bail!("Plugin update URL host `{host}` is a private or local address.");
             }

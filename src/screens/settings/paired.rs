@@ -102,11 +102,20 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             SharedString::from(summary)
         };
         let end = if host.elsewhere() {
+            let remove_computer = move || {
+                let target_name = untracked(name);
+                crate::ui::confirm_destructive(
+                    tr_args("confirm.remove_computer_title", &[("name", &target_name)]),
+                    tr_args("confirm.remove_computer_about", &[("name", &target_name)]),
+                    tr("common.remove"),
+                    move || desk.forget(&host),
+                );
+            };
             let remove = row_button(Tr("common.remove"), true)
                 .accessibility_label(move || Some(tr_args("app.settings_paired.remove_name", &[("name", &name())])))
-                .on_press(move || desk.forget(&host))
+                .on_press(remove_computer)
                 .nav_focus_in_trap(2, 10, false, move || {
-                    desk.forget(&host);
+                    remove_computer();
                     true
                 });
             if can_edit_row {
@@ -470,7 +479,15 @@ pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement
         code: move || own.invited(),
         on_invite: move || own.command(Call::Invite {}),
         on_remove: move |device: &SharedString| {
-            own.command(Call::RemoveDevice { device: DeviceId(device.to_string()) })
+            let device_id = device.to_string();
+            let device_name =
+                desk.devices().into_iter().find(|d| d.id.0 == device_id).map_or_else(|| device_id.clone(), |d| d.name);
+            crate::ui::confirm_destructive(
+                tr_args("confirm.remove_device_title", &[("name", &device_name)]),
+                tr_args("confirm.remove_device_about", &[("name", &device_name)]),
+                tr("common.remove"),
+                move || own.command(Call::RemoveDevice { device: DeviceId(device_id) }),
+            );
         },
         on_name: move |device: &SharedString, name: String| {
             own.command(Call::NameDevice { device: DeviceId(device.to_string()), name })
