@@ -870,13 +870,22 @@ impl Keybindings {
     }
 
     pub(crate) fn set_stage_scroll(self, handler: impl Fn(f32) + 'static) {
+        self.set_stage_scroll_when(PaneActive::current(), handler);
+    }
+
+    pub(crate) fn set_stage_scroll_when(self, visible: Option<Memo<bool>>, handler: impl Fn(f32) + 'static) {
         let id = next_id();
-        let visible = PaneActive::current();
         let cb: FeedScroll = Rc::new(handler);
         self.stage_scrolls.with(|list| list.push((id, visible, cb)));
         cleanup(move || {
             let _ = self.stage_scrolls.try_with(|list| list.retain(|(entry_id, _, _)| *entry_id != id));
         });
+    }
+
+    pub(crate) fn has_stage_scroll(self) -> bool {
+        self.stage_scrolls
+            .try_with(|list| list.iter().rev().any(|(_, visible, _)| visible.is_none_or(|gate| gate.get_untracked())))
+            .unwrap_or(false)
     }
 
     pub(crate) fn scroll_stage(self, delta: f32) -> bool {

@@ -168,9 +168,33 @@ pub(crate) fn remote_mode_pill(
                         .items_center()
                         .gap_0p5()
                         .child(mode_segment(plugin, NavMode::Session, session_label))
-                        .child(mode_segment(plugin, NavMode::Navigate, || SharedString::from("Navigate")))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .child(mode_segment(plugin, NavMode::Navigate, || SharedString::from("Navigate")))
+                                .child(when(
+                                    move || !expanded(),
+                                    move || {
+                                        label("Hold \u{2302}", Type::Micro)
+                                            .pr_1()
+                                            .text_color(|| theme().muted_foreground.opacity(0.75))
+                                    },
+                                )),
+                        )
                         .child(when(show_stage_seg, move || {
-                            mode_segment(plugin, NavMode::Stage, || SharedString::from("Stage"))
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .child(mode_segment(plugin, NavMode::Stage, || SharedString::from("Stage")))
+                                .child(when(
+                                    move || !expanded(),
+                                    move || {
+                                        label("Hold TV", Type::Micro)
+                                            .pr_0p5()
+                                            .text_color(|| theme().muted_foreground.opacity(0.75))
+                                    },
+                                ))
                         }))
                 },
             );
@@ -214,11 +238,7 @@ pub(crate) fn remote_mode_pill(
                             .child(icon(Icon::Remote, 13.0)),
                     )
                     .child(segments)
-                    .child(paused_chip)
-                    .child(when(
-                        move || !expanded(),
-                        move || label("Hold \u{2302}", Type::Micro).px_0p5().text_color(crate::ui::paint::MUTED_FG),
-                    )),
+                    .child(paused_chip),
             )
         },
     )
@@ -347,7 +367,7 @@ pub(crate) fn remote_mode_hint_strip(
                                             }
                                         }
                                         NavZone::Stage => SharedString::from(
-                                            "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
+                                            "\u{25c0} Pane \u{00b7} \u{25b2}\u{25bc} Scroll/Sections \u{00b7} \u{25c0}\u{25b6} Pick \u{00b7} OK Act",
                                         ),
                                     }
                                 }
@@ -465,15 +485,15 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
         };
         let dpad_desc = move || -> SharedString {
             match nav.mode() {
-                NavMode::Session => {
-                    SharedString::from("Scroll feed \u{00b7} \u{25b6} Accept / 2\u{00d7}\u{25b6} Send suggestion")
-                }
+                NavMode::Session => SharedString::from(
+                    "\u{25b2}\u{25bc} Feed \u{00b7} \u{25b6}/2\u{00d7}\u{25b6} Suggestion \u{00b7} Hold \u{25b6} Stage",
+                ),
                 NavMode::Navigate => SharedString::from(
                     "\u{25b2}\u{25bc} Pick \u{00b7} \u{25c0}\u{25b6} Move across Sidebar / PR tray / Stage",
                 ),
-                NavMode::Stage => {
-                    SharedString::from("\u{25b2}\u{25bc} Scroll Stage \u{00b7} \u{25c0}\u{25b6} Switch Stage tabs")
-                }
+                NavMode::Stage => SharedString::from(
+                    "\u{25b2}\u{25bc} Scroll Stage \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} Hold \u{25c0} Session",
+                ),
             }
         };
         let ok_desc = move || -> SharedString {

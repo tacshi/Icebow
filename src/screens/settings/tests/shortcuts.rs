@@ -453,6 +453,7 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
     app.wait_for("id:remote-mode-indicator").unwrap();
     app.wait_for("text:Session").unwrap();
     app.wait_for("text:Hold ⌂").unwrap();
+    app.wait_for("text:Hold TV").unwrap();
     assert!(app.screen().layout("id:remote-mode-hint-strip").unwrap().is_none());
     let pill_bounds = app.screen().layout("id:remote-mode-indicator").unwrap().unwrap().bounds;
     let stage_bounds = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
@@ -493,6 +494,7 @@ fn remote_mode_indicator_and_hud_reflect_active_mode_changes() {
 
     app.press("id:sim-hold-tv").unwrap();
     app.wait_for("text:Hold ⌂").unwrap();
+    app.wait_for("text:Hold TV").unwrap();
     let stage_collapsed = app.screen().layout("id:mock-stage").unwrap().unwrap().bounds;
     assert!(
         (stage_collapsed.origin.y.0 - BAR).abs() <= 0.5,

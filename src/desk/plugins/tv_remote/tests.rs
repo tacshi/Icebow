@@ -440,3 +440,135 @@ fn tv_remote_plus_moves_up_and_minus_moves_down_without_jumping_to_waiting() {
     config.viewport = Size::new(Points(400.0), Points(300.0));
     let _app = Headless::start(config).unwrap();
 }
+
+#[test]
+fn stage_scroll_gates_keep_alive_canvases_and_supports_hold_right_and_navigate_handoff() {
+    use std::sync::atomic::AtomicI32;
+
+    use crate::{keybindings::NavZone, ui::NavFocusable};
+
+    static CANVAS_A_SCROLL: AtomicI32 = AtomicI32::new(0);
+    static CANVAS_B_SCROLL: AtomicI32 = AtomicI32::new(0);
+    static FEED_SCROLL: AtomicI32 = AtomicI32::new(0);
+    CANVAS_A_SCROLL.store(0, Ordering::SeqCst);
+    CANVAS_B_SCROLL.store(0, Ordering::SeqCst);
+    FEED_SCROLL.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn StageScrollHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+            let plugin = TvRemotePlugin::new(kb);
+            plugin.set_active(true, TvRemoteConfig::default());
+            kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
+            provide_context(kb);
+
+            let active_tab = signal("a");
+            let active_a = computed(move || active_tab.get() == "a");
+            let active_b = computed(move || active_tab.get() == "b");
+
+            kb.set_stage_scroll_when(Some(active_a), |delta| {
+                CANVAS_A_SCROLL.fetch_add(delta as i32, Ordering::SeqCst);
+            });
+            kb.set_stage_scroll_when(Some(active_b), |delta| {
+                CANVAS_B_SCROLL.fetch_add(delta as i32, Ordering::SeqCst);
+            });
+            kb.register_action(ActionId::FeedScrollDown, || {
+                FEED_SCROLL.fetch_add(240, Ordering::SeqCst);
+                true
+            });
+
+            // Mirror `sessions/mod.rs` remote Stage entry/exit and Navigate · Stage scroll handoff.
+            kb.nav().register_nav(
+                NavPriority::Surface,
+                move || kb.nav().mode() == NavMode::Session,
+                NavHandlers {
+                    hold_right: Some(Rc::new(move || {
+                        kb.nav().set_mode(NavMode::Stage);
+                        true
+                    })),
+                    ..NavHandlers::default()
+                },
+            );
+            kb.nav().register_nav(
+                NavPriority::Surface,
+                move || kb.nav().mode() == NavMode::Navigate && kb.nav().zone() == NavZone::Stage,
+                NavHandlers {
+                    down: Some(Rc::new(move || {
+                        if kb.has_stage_scroll() {
+                            kb.nav().set_mode(NavMode::Stage);
+                            let _ = kb.scroll_stage(240.0);
+                        }
+                        true
+                    })),
+                    ..NavHandlers::default()
+                },
+            );
+            kb.nav().register_nav(
+                NavPriority::Surface,
+                move || kb.nav().mode() == NavMode::Stage,
+                NavHandlers {
+                    up: Some(Rc::new(move || {
+                        let _ = kb.scroll_stage(-240.0);
+                        true
+                    })),
+                    down: Some(Rc::new(move || {
+                        let _ = kb.scroll_stage(240.0);
+                        true
+                    })),
+                    hold_left: Some(Rc::new(move || {
+                        kb.nav().set_mode(NavMode::Session);
+                        true
+                    })),
+                    ..NavHandlers::default()
+                },
+            );
+
+            // 1. Hold Right from Session enters Stage mode; Down (tap + repeat) scrolls active Canvas A.
+            assert_eq!(kb.nav().mode(), NavMode::Session);
+            assert!(plugin.handle_trigger(RemoteTrigger::hold(RemoteButton::Right), false));
+            assert_eq!(kb.nav().mode(), NavMode::Stage);
+            assert!(plugin.handle_trigger(RemoteTrigger::tap(RemoteButton::Down), false));
+            assert!(plugin.handle_trigger(RemoteTrigger::tap(RemoteButton::Down), true));
+            assert_eq!(CANVAS_A_SCROLL.load(Ordering::SeqCst), 480);
+            assert_eq!(CANVAS_B_SCROLL.load(Ordering::SeqCst), 0);
+
+            // 2. Switching keep-alive tabs routes Stage scrolling exclusively to Canvas B.
+            active_tab.set("b");
+            assert!(plugin.handle_trigger(RemoteTrigger::tap(RemoteButton::Up), false));
+            assert_eq!(CANVAS_A_SCROLL.load(Ordering::SeqCst), 480);
+            assert_eq!(CANVAS_B_SCROLL.load(Ordering::SeqCst), -240);
+
+            // 3. Hold Left returns cleanly to Session mode.
+            assert!(plugin.handle_trigger(RemoteTrigger::hold(RemoteButton::Left), false));
+            assert_eq!(kb.nav().mode(), NavMode::Session);
+
+            // 4. In Navigate · Stage (with only header row 0), pressing Down drops into Stage scroll
+            //    mode and scrolls the active canvas; when no Stage surface is scrollable, Down still
+            //    never leaks into Session FeedScrollDown.
+            let header =
+                nsh_base::button().nav_focus_scoped(NavZone::Stage, 0, 10, true, || true).child(text("CanvasReload"));
+            kb.nav().set_mode(NavMode::Navigate);
+            kb.nav().focus_zone(NavZone::Stage);
+            assert!(plugin.handle_trigger(RemoteTrigger::tap(RemoteButton::Down), false));
+            assert_eq!(kb.nav().mode(), NavMode::Stage);
+            assert_eq!(CANVAS_B_SCROLL.load(Ordering::SeqCst), 0);
+            assert_eq!(FEED_SCROLL.load(Ordering::SeqCst), 0);
+
+            active_tab.set("none");
+            assert!(!kb.has_stage_scroll());
+            kb.nav().set_mode(NavMode::Navigate);
+            kb.nav().focus_zone(NavZone::Stage);
+            assert!(plugin.handle_trigger(RemoteTrigger::tap(RemoteButton::Down), false));
+            assert_eq!(kb.nav().mode(), NavMode::Navigate);
+            assert_eq!(FEED_SCROLL.load(Ordering::SeqCst), 0);
+
+            view().child(header)
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<StageScrollHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(400.0), Points(300.0));
+    let _app = Headless::start(config).unwrap();
+}
