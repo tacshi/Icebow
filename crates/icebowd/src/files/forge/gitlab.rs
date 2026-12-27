@@ -695,6 +695,7 @@ impl ForgeProvider for GitLabProvider {
                 mergeable: parse_mr_mergeability(&mr),
                 review_decision,
                 viewer,
+                author: mr["author"]["username"].as_str().unwrap_or_default().to_owned(),
                 checks,
                 checks_unread: false,
                 remarks,

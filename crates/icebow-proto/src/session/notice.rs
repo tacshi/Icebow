@@ -192,8 +192,8 @@ struct Stands {
 
 impl Stands {
     fn of(session: &SessionSummary) -> Self {
-        let pr_auto_wake = session.pr_watch.as_ref().is_some_and(|watch| watch.auto_wake);
-        let ci_failed = !pr_auto_wake && session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
+        let pr_watched = session.pr_watch.is_some();
+        let ci_failed = !pr_watched && session.ci.as_ref().is_some_and(|ci| ci.state == CiState::Failed);
         let offered = session.pr_watch.as_ref().is_some_and(|watch| watch.pending_offer.is_some());
         let pr_conflicts = session.pr_watch.as_ref().is_some_and(|watch| watch.conflicts);
         let auto_merging = session.pr_watch.as_ref().filter(|watch| watch.auto_merge.is_some()).map(|w| w.number);
@@ -732,15 +732,31 @@ mod tests {
         assert_eq!(seen.heard("w1", &done_conflicting), None, "PR Watch will auto-wake for conflicts");
 
         let mut seen = Seen::default();
-        let auto_watch = session(json!({"state": "done", "pr_watch": {"number": 161, "auto_wake": true}}));
-        let auto_ci_failed = session(json!({
+        let watched = session(json!({"state": "done", "pr_watch": {"number": 161}}));
+        let watched_ci_failed = session(json!({
             "state": "done",
-            "pr_watch": {"number": 161, "auto_wake": true},
+            "pr_watch": {"number": 161},
             "ci": {"state": "failed", "branch": "w1", "commit": "abc", "failed": ["test"]}
         }));
-        assert_eq!(seen.heard("w2", &auto_watch), None);
-        assert_eq!(seen.heard("w2", &auto_ci_failed), None, "auto_wake handles CI failure without a false alert");
+        assert_eq!(seen.heard("w2", &watched), None);
+        assert_eq!(
+            seen.heard("w2", &watched_ci_failed),
+            None,
+            "PR Watch auto-handles CI failure without a premature CiFailed alert"
+        );
 
+        let with_fix_ci_offer = session(json!({
+            "state": "done",
+            "pr_watch": {"number": 161, "pending_offer": {"kind": "fix_ci", "failed": ["test"]}}
+        }));
+        assert_eq!(
+            seen.heard("w2", &with_fix_ci_offer).map(|v| v.0),
+            Some(News::Offered),
+            "hitting the CI-fix cap notifies via the Fix CI offer card"
+        );
+
+        let cleared = session(json!({"state": "done", "pr_watch": {"number": 161, "auto_wake": true}}));
+        assert_eq!(seen.heard("w2", &cleared), None);
         let with_offer = session(json!({
             "state": "done",
             "pr_watch": {"number": 161, "auto_wake": true, "pending_offer": {"kind": "ready_to_merge", "pr": 161}}

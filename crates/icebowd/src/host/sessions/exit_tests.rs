@@ -698,3 +698,77 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
     drop(host);
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[tokio::test]
+async fn automated_and_plugin_wakes_preserve_draft_and_ci_fix_cap() {
+    let home = std::env::temp_dir().join(format!("icebow-automated-origin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let sessions = &host.sessions;
+    let session = sessions.begin("PR watch cap", "", &[], AGENT_AUTO, 0, &Saying::default()).unwrap();
+    sessions.store().settle(&session, SessionState::Done, "Opened PR #42.").unwrap();
+    sessions.set_draft(&session, "unsent user draft", "here").unwrap();
+
+    let mut rec = crate::store::PrWatchRecord::default();
+    rec.state.number = 42;
+    rec.ci_fix_wakes = 2;
+    rec.state.pending_offer =
+        Some(icebow_proto::PrOffer::FixCi { failed: vec!["clippy".into()], url: "https://gh/r/1".into() });
+    sessions.store().save_pr_watch(&session, Some(&rec), None).unwrap();
+
+    // 1. Automated wake (PR Watch / watch_background) preserves unsent draft, Fix CI offer, and CI-fix cap.
+    let auto_said =
+        Saying { session: Some(session.clone()), text: "Background watch finished.".into(), ..Saying::default() };
+    sessions.send_automated(&auto_said).unwrap();
+    assert_eq!(
+        sessions.store().summary(&session).unwrap().unwrap().draft.as_ref().map(|d| d.text.as_str()),
+        Some("unsent user draft"),
+        "automated wake must not erase the user's unsent draft"
+    );
+    let after_auto = sessions.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(after_auto.ci_fix_wakes, 2, "automated wake must not reset ci_fix_wakes");
+    assert!(!after_auto.fix_ci_dismissed, "automated wake must not mark Fix CI dismissed");
+    assert!(matches!(after_auto.state.pending_offer, Some(icebow_proto::PrOffer::FixCi { .. })));
+
+    // 2. Plugin wake preserves unsent draft, Fix CI offer, and CI-fix cap too.
+    sessions.store().settle(&session, SessionState::Done, "Handled background wake.").unwrap();
+    let plugin_said =
+        Saying { session: Some(session.clone()), text: "[Plugin `linear`]\n\nCheck issue".into(), ..Saying::default() };
+    sessions.send_from_plugin(&plugin_said, "linear").unwrap();
+    assert_eq!(
+        sessions.store().summary(&session).unwrap().unwrap().draft.as_ref().map(|d| d.text.as_str()),
+        Some("unsent user draft"),
+        "plugin wake must not erase the user's unsent draft"
+    );
+    let after_plugin = sessions.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(after_plugin.ci_fix_wakes, 2, "plugin wake must not reset ci_fix_wakes");
+    assert!(!after_plugin.fix_ci_dismissed, "plugin wake must not mark Fix CI dismissed");
+    assert!(matches!(after_plugin.state.pending_offer, Some(icebow_proto::PrOffer::FixCi { .. })));
+
+    // 3. A direct user message clears the draft, dismisses the offer for this head, and resets the CI-fix cap.
+    sessions.store().settle(&session, SessionState::Done, "Handled plugin wake.").unwrap();
+    let user_said = Saying { session: Some(session.clone()), text: "Try approach B".into(), ..Saying::default() };
+    sessions.send(&user_said, crate::host::Screen::Own).unwrap();
+    assert_eq!(
+        sessions
+            .store()
+            .summary(&session)
+            .unwrap()
+            .unwrap()
+            .draft
+            .as_ref()
+            .map(|d| d.text.as_str())
+            .unwrap_or_default(),
+        ""
+    );
+    let after_user = sessions.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(after_user.ci_fix_wakes, 0);
+    assert!(after_user.fix_ci_dismissed);
+    assert_eq!(after_user.state.pending_offer, None);
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}

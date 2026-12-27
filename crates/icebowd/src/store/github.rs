@@ -30,7 +30,15 @@ pub(crate) struct PrWatchRecord {
     #[serde(default)]
     pub green_announced: bool,
     #[serde(default)]
+    pub green_streak: u8,
+    #[serde(default)]
+    pub created_by_session: bool,
+    #[serde(default)]
     pub conflict_woken: bool,
+    #[serde(default)]
+    pub ci_fix_woken: bool,
+    #[serde(default)]
+    pub ci_fix_wakes: u32,
     #[serde(default)]
     pub fix_ci_dismissed: bool,
     #[serde(default)]

@@ -114,7 +114,7 @@ impl Sessions {
         }
     }
 
-    /// Whether the latest turn in `session` was an internal PR Watch conflict-merge wake.
+    /// Whether the latest turn in `session` was an internal PR Watch auto-wake.
     pub(in crate::host::sessions) fn woken_by_icebow(&self, session: &SessionId) -> Result<bool> {
         let store = self.store();
         let conversation = store.conversation(session)?;
@@ -130,11 +130,11 @@ impl Sessions {
             Some(text) => text,
             None => store.opening(session).map(|(text, _)| text).unwrap_or_default(),
         };
-        Ok(text.starts_with("(Icebow PR Watch)\nPR #"))
+        Ok(text.starts_with(crate::host::git::ci_watch::PR_WATCH_PROMPT_PREFIX))
     }
 
     /// Applies `/spell`, `@prefix:id`, and `session.turn.before` context blocks to `text` under a
-    /// bounded deadline (skipping `@provider` sidecars and internal conflict wakes).
+    /// bounded deadline (skipping `@provider` sidecars and internal PR Watch wakes).
     pub(in crate::host::sessions) async fn plugin_before_turn(
         &self,
         session: &SessionId,

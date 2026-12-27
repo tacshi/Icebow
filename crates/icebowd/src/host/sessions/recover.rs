@@ -605,7 +605,7 @@ impl Sessions {
         };
         // The retry begins before it is kept as running: a session stopped with no retry waiting
         // reads as one Icebow gave up on.
-        if let Err(why) = self.again(session, said, hops, None) {
+        if let Err(why) = self.again(session, said, hops, None, false) {
             recovery.why = brief(&why.to_string());
             recovery.given_up = true;
             self.keep_recovery(session, Some(&recovery));
@@ -719,7 +719,7 @@ impl Sessions {
             bail!("That session is not running.");
         }
         let said = Item::Step { text: "Restarted stuck turn".to_owned(), moment: true, detail: None };
-        self.again(session, said, hops, None)?;
+        self.again(session, said, hops, None, false)?;
         self.ask(session, &retry_prompt(&why), Vec::new(), None, None).inspect_err(|err| {
             let _ = self.asking.end(session, SessionState::Stopped, &err.to_string());
         })
@@ -1032,7 +1032,7 @@ impl Sessions {
         let prompt = if summary.says == "Stopped by you." { RESUME_STOPPED } else { RESUME_INTERRUPTED };
         self.forget_recovery(session);
         let said = Item::Step { text: "Resumed where it stopped".to_owned(), moment: true, detail: None };
-        self.again(session, said, hops, None)?;
+        self.again(session, said, hops, None, false)?;
         self.ask(session, prompt, Vec::new(), None, None).inspect_err(|why| {
             let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
         })
