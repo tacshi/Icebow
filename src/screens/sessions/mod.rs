@@ -873,6 +873,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 return false;
             }
             right_stage.toggle_full();
+            if untracked(|| right_stage.is_full()) && matches!(untracked(|| kb.last_input()), LastInput::Plugin(_)) {
+                kb.nav().set_mode(NavMode::Stage);
+            }
             true
         });
         effect(move || {
@@ -903,6 +906,39 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 ..NavHandlers::default()
             },
         );
+        // Session mode while Stage is open: Hold Right pushes straight into Stage scroll mode.
+        kb.nav().register_nav(
+            NavPriority::Surface,
+            move || kb.nav().mode() == NavMode::Session && right_stage.is_open() && !ways.over() && !desk.glancing(),
+            NavHandlers {
+                hold_right: Some(Rc::new(move || {
+                    kb.nav().set_mode(NavMode::Stage);
+                    true
+                })),
+                ..NavHandlers::default()
+            },
+        );
+        // Navigate · Stage: stepping Down past the last focusable row drops into Stage scroll mode.
+        kb.nav().register_nav(
+            NavPriority::Surface,
+            move || {
+                kb.nav().mode() == NavMode::Navigate
+                    && kb.nav().zone() == NavZone::Stage
+                    && right_stage.is_open()
+                    && !ways.over()
+                    && !desk.glancing()
+            },
+            NavHandlers {
+                down: Some(Rc::new(move || {
+                    if kb.has_stage_scroll() {
+                        kb.nav().set_mode(NavMode::Stage);
+                        let _ = kb.scroll_stage(240.0);
+                    }
+                    true
+                })),
+                ..NavHandlers::default()
+            },
+        );
         // Right Stage mode: Up/Down scroll active Stage surface, Left/Right switch tabs, OK acts/zooms.
         kb.nav().register_nav(
             NavPriority::Surface,
@@ -922,6 +958,10 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 })),
                 right: Some(Rc::new(move || {
                     right_stage.cycle(1, panes());
+                    true
+                })),
+                hold_left: Some(Rc::new(move || {
+                    kb.nav().set_mode(NavMode::Session);
                     true
                 })),
                 ok: Some(Rc::new(move || {

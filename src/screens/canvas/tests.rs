@@ -488,3 +488,20 @@ fn sent_strip_shows_preview_repeat_count_back_to_chat_in_fullscreen_and_failure_
     app.press("id:canvas-sent-dismiss").unwrap();
     assert!(app.screen().layout("id:canvas-sent-strip").unwrap().is_none());
 }
+
+#[test]
+fn bridge_script_and_webview_scroll_helper_support_remote_stage_scrolling() {
+    let script = bridge_script(&json!({}), &json!({ "dark": true }));
+    assert!(script.contains("window.__icebowScrollBy = function(delta)"));
+    assert!(script.contains("prefers-reduced-motion: reduce"));
+    assert!(script.contains("pickScrollContainer(delta)"));
+    assert!(script.contains("window.scrollBy({ top: delta, left: 0, behavior })"));
+
+    let down = crate::screens::preview::scroll_webview_js(240.0).expect("positive delta builds script");
+    assert!(down.contains("window.__icebowScrollBy(240)"));
+    let up = crate::screens::preview::scroll_webview_js(-240.0).expect("negative delta builds script");
+    assert!(up.contains("window.__icebowScrollBy(-240)"));
+    assert!(crate::screens::preview::scroll_webview_js(0.0).is_none());
+    assert!(crate::screens::preview::scroll_webview_js(f32::NAN).is_none());
+    assert!(crate::screens::preview::scroll_webview_js(f32::INFINITY).is_none());
+}

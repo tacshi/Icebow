@@ -297,6 +297,18 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
         }
     });
 
+    // Allow TV remote / Stage mode scrolling of the active Right Stage Canvas WebView (never
+    // inline timeline cards, and gated on `stage_active` so keep-alive tabs never collide).
+    if let Some(active_sig) = stage_active
+        && let Some(kb) = crate::keybindings::current_keybindings()
+    {
+        kb.set_stage_scroll_when(Some(active_sig), move |delta: f32| {
+            if delta.is_finite() && delta != 0.0 {
+                web_ref.inject_java_script(format!("window.__icebowScrollBy && window.__icebowScrollBy({delta});"));
+            }
+        });
+    }
+
     // Re-fit responsive mobile scaling whenever a keep-alive Stage Canvas becomes active again.
     if !is_desktop()
         && let Some(active_sig) = stage_active

@@ -22,8 +22,12 @@ use crate::{
 };
 
 mod localhost;
+mod scroll;
 
 pub(in crate::screens) use localhost::{handle_localhost_link, open_host_localhost_url};
+pub(in crate::screens) use scroll::WEBVIEW_SCROLL_HELPER_JS;
+#[cfg(test)]
+pub(in crate::screens) use scroll::scroll_webview_js;
 
 const EVAL_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -1454,6 +1458,14 @@ impl Surface for PreviewSurface {
         });
 
         let has_preview = computed(move || stage.opened_preview().is_some());
+        if let Some(kb) = crate::keybindings::current_keybindings() {
+            let preview_scroll_active = computed(move || ctx.active.get() && has_preview.get());
+            kb.set_stage_scroll_when(Some(preview_scroll_active), move |delta: f32| {
+                if let Some(js) = scroll::scroll_webview_js(delta) {
+                    web_ref.inject_java_script(js);
+                }
+            });
+        }
 
         view()
             .flex_1()

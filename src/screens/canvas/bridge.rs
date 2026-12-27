@@ -1,4 +1,5 @@
 use super::*;
+use crate::screens::preview::WEBVIEW_SCROLL_HELPER_JS;
 
 /// Builds the pre-content JS shim exposing `window.icebow` and applying Icebow's theme tokens.
 #[cfg(test)]
@@ -313,6 +314,7 @@ pub(crate) fn bridge_script_full(
     } else {
         "  function notifyMcpHostContext() {}".to_owned()
     };
+    let scroll_js = WEBVIEW_SCROLL_HELPER_JS;
     let print_js = if intercept_print {
         r#"
   let nextPrintId = 0;
@@ -708,7 +710,7 @@ pub(crate) fn bridge_script_full(
         activeSentTimer = 0;
       }}, 1400);
     }}
-  }};{print_js}{resize_js}{mcp_js}
+  }};{scroll_js}{print_js}{resize_js}{mcp_js}
   applyThemeVars(icebow.theme);
   document.addEventListener('DOMContentLoaded', () => applyThemeVars(icebow.theme), {{ once: true }});
 }})();{fit_js}"#

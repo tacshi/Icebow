@@ -1236,7 +1236,7 @@ impl SpatialNav {
                 return true;
             }
             if bounded.len() == half_sorted.len() {
-                return true;
+                return !(zone == NavZone::Stage && trap_scope_id.is_none() && dir_y > 0);
             }
         }
 
@@ -1275,8 +1275,9 @@ impl SpatialNav {
                 let target = next_row_items[col.min(next_row_items.len().saturating_sub(1))];
                 self.focus_auto.set(false);
                 self.set_focused_id(Some(target), true);
+                return true;
             }
-            return true;
+            return !(zone == NavZone::Stage && trap_scope_id.is_none() && dir_y > 0);
         }
         true
     }
@@ -1405,7 +1406,12 @@ impl SpatialNav {
                 return true;
             }
         }
-        false
+        // Pressing Down past the last focusable row in Navigate · Stage falls through to surface
+        // handlers (to drop into Stage scroll mode) without ever leaking into Session feed scroll.
+        self.mode.get_untracked() == NavMode::Navigate
+            && self.active_trapping_scope().is_none()
+            && self.zone.get_untracked() == NavZone::Stage
+            && matches!(action, NavAction::Move(NavDirection::Down))
     }
 
     /// Dispatches a mic press/release edge to the highest-priority active nav surface that
