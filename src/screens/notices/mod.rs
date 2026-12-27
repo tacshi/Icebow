@@ -334,7 +334,7 @@ fn push_here(desk: Desk) {
                     }
                     // On Android, `environment.notifications` is set once `nativeSetEnvironment`
                     // arrives; leave `permission_settled` false so we retry once ready.
-                    NotificationPermission::Unavailable | _ => {}
+                    NotificationPermission::Unavailable => {}
                 }
             }
             #[cfg(not(target_os = "android"))]
@@ -385,7 +385,7 @@ fn push_here(desk: Desk) {
         let have_token = token.get().is_some();
         if lifecycle() == Lifecycle::Active {
             if !permission_settled.get() && !asking_permission.replace(true) {
-                drop(ask_tx.send(()));
+                let _ = ask_tx.send(());
             } else if !have_token {
                 // Retry token registration on foreground if an earlier attempt failed (e.g. offline).
                 push_token::ask();
