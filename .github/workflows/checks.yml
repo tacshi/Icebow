@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: checks-${{ github.ref }}
@@ -16,8 +17,47 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Match [profile.test] debug = false so cargo build and cargo test share compiled artifacts.
+  CARGO_PROFILE_DEV_DEBUG: "false"
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      windows_tests: ${{ steps.filter.outputs.windows_tests }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "windows_tests=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! FILES=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" --jq '.[].filename'); then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "windows_tests=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          RUST_RE='^(src|crates|tests|patches|locales|assets|plugins|release-notes|\.cargo)/|^packaging/macos/host-Info\.plist$|^(Cargo\.toml|Cargo\.lock|rustfmt\.toml|theme\.json|nsh\.json)$|^\.github/workflows/checks\.yml$'
+          WIN_RE='^(src|crates|patches)/.*[/_-]windows([/._-]|$)'
+          if grep -Eq "$RUST_RE" <<< "$FILES"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eiq "$WIN_RE" <<< "$FILES"; then
+            echo "windows_tests=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "windows_tests=false" >> "$GITHUB_OUTPUT"
+          fi
+
   scripts:
     name: Scripts and services
     runs-on: ubuntu-latest
@@ -32,6 +72,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          cache-targets: false
+          cache-on-failure: true
       - name: ShellCheck
         run: shellcheck -x -S warning scripts/*.sh
       - name: Parse the PowerShell scripts
@@ -53,45 +100,108 @@ jobs:
       - name: Test the Tailscale helper
         working-directory: tailscale-bridge
         run: go test -race ./...
-
-  mac:
-    name: Mac
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: tailscale-bridge/go.mod
-          cache-dependency-path: tailscale-bridge/go.sum
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-on-failure: true
       - name: Formatting
         run: cargo fmt --all --check
       - name: Structure
         run: |
           cargo install --locked deslop-please@0.2.0
           deslop-please
+      - name: Third-party notices
+        run: python3 scripts/notices.py --check
+
+  mac-host:
+    name: Mac · Clippy & host
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          cache-on-failure: true
+          env-vars: CARGO_PROFILE_DEV_DEBUG
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test the host
+        run: cargo test --workspace --exclude icebow --no-fail-fast
+
+  mac-app-unit:
+    name: Mac · App unit
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          shared-key: mac-app
+          cache-on-failure: true
+          env-vars: CARGO_PROFILE_DEV_DEBUG
+      # They run the app's screens in real time: side by side on a small machine they miss their moments.
+      - name: Test the app (unit)
+        run: cargo test -p icebow --lib --no-fail-fast -- --test-threads=1
+
+  mac-app-sessions:
+    name: Mac · App flows (${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          shared-key: mac-app
+          cache-on-failure: true
+          env-vars: CARGO_PROFILE_DEV_DEBUG
       # The app's tests start the host and stand-ins for an agent, GitHub's CLI and Android's adb.
       - name: Build what the app's tests start
         run: cargo build -p icebowd --bins --examples
       # They run the app's screens in real time: side by side on a small machine they miss their moments.
-      - name: Test the app
-        run: cargo test -p icebow --no-fail-fast -- --test-threads=1
-      - name: Test the rest
-        if: ${{ !cancelled() }}
-        run: cargo test --workspace --exclude icebow --no-fail-fast
-      - name: Third-party notices
-        run: python3 scripts/notices.py --check
+      - name: Test the app (flows)
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          cargo test -p icebow --test sessions --no-run
+          TESTS=()
+          while IFS= read -r name; do
+            TESTS+=("$name")
+          done < <(
+            cargo test -q -p icebow --test sessions -- --list --format=terse \
+              | sed -n 's/: test$//p' \
+              | awk -v shard="$SHARD_INDEX" -v total="$SHARD_COUNT" '((NR - 1) % total) + 1 == shard'
+          )
+          if [ "${#TESTS[@]}" -eq 0 ]; then
+            echo "::error::No session tests selected for shard ${SHARD_INDEX}/${SHARD_COUNT}"
+            exit 1
+          fi
+          echo "Running ${#TESTS[@]} tests in shard ${SHARD_INDEX}/${SHARD_COUNT}"
+          cargo test -p icebow --test sessions --no-fail-fast -- --exact --test-threads=1 "${TESTS[@]}"
 
   windows:
     name: Windows
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,8 +211,11 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component clippy; rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           cache-on-failure: true
+          env-vars: CARGO_PROFILE_DEV_DEBUG
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test the host
+        if: needs.changes.outputs.windows_tests == 'true'
         run: cargo test --no-fail-fast -p icebow-proto -p icebow-link -p icebow-client -p icebowd
