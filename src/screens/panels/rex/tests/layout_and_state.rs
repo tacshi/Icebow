@@ -217,8 +217,8 @@ fn host_icon_knows_every_symbol_rex_offers_for_a_host() {
         ("server.rack", Icon::Server),
         ("cloud", Icon::Cloud),
         ("macbook", Icon::Laptop),
-        ("macmini", Icon::Computer),
-        ("macstudio", Icon::Computer),
+        ("macmini", Icon::MacMini),
+        ("macstudio", Icon::MacStudio),
         ("desktopcomputer", Icon::Computer),
     ] {
         assert_eq!(host_icon(Some(symbol)), glyph, "{symbol}");

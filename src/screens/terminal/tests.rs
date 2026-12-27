@@ -488,21 +488,12 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     let stage_b = app.screen().layout("id:terminal-split-stage")?.ok_or("missing stage")?.bounds;
     let pane1_b = app.screen().layout("id:terminal-split-pane-1")?.ok_or("missing pane 1")?.bounds;
     let head1_b = app.screen().layout("id:terminal-pane-header-1")?.ok_or("missing header 1")?.bounds;
-    let expected_inset = SPLIT_GUTTER / 2.0;
     assert!(
-        (pane1_b.origin.x.0 - (stage_b.origin.x.0 + expected_inset)).abs() < 0.75
-            && (pane1_b.origin.y.0 - (stage_b.origin.y.0 + expected_inset)).abs() < 0.75
-            && ((stage_b.origin.x.0 + stage_b.size.width.0)
-                - (pane1_b.origin.x.0 + pane1_b.size.width.0)
-                - expected_inset)
-                .abs()
-                < 0.75
-            && ((stage_b.origin.y.0 + stage_b.size.height.0)
-                - (pane1_b.origin.y.0 + pane1_b.size.height.0)
-                - expected_inset)
-                .abs()
-                < 0.75,
-        "single pane must keep Rex's 3pt outer border gap on all 4 sides: stage={stage_b:?} pane={pane1_b:?}"
+        (pane1_b.origin.x.0 - stage_b.origin.x.0).abs() < 0.75
+            && (pane1_b.origin.y.0 - stage_b.origin.y.0).abs() < 0.75
+            && (pane1_b.size.width.0 - stage_b.size.width.0).abs() < 0.75
+            && (pane1_b.size.height.0 - stage_b.size.height.0).abs() < 0.75,
+        "single unsplit pane sits flush inside stage without redundant card border: stage={stage_b:?} pane={pane1_b:?}"
     );
     assert!(
         (head1_b.size.height.0 - 30.0).abs() < 0.75,
@@ -545,15 +536,15 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     assert!(sr2_b.origin.x.0 + sr2_b.size.width.0 <= sd2_b.origin.x.0 + 0.5, "Split right precedes Split down");
     assert!(sd2_b.origin.x.0 + sd2_b.size.width.0 <= cl2_b.origin.x.0 + 0.5, "Split down precedes Close");
 
-    // 3. Zooming pane 2 fills the stage while preserving the 3pt outer gap, then restores.
+    // 3. Zooming pane 2 fills the stage flush without a redundant outer border, then restores.
     app.press("id:terminal-pane-zoom-2")?;
     app.wait_for("id:terminal-pane-zoom-restore")?;
     assert_eq!(app.screen().count("id:terminal-split-divider")?, 0, "zoomed view hides split dividers");
     let zoomed_b = app.screen().layout("id:terminal-split-pane-2")?.ok_or("missing zoomed pane 2")?.bounds;
     assert!(
-        (zoomed_b.origin.x.0 - (stage_b.origin.x.0 + expected_inset)).abs() < 0.75
-            && (zoomed_b.size.width.0 - (stage_b.size.width.0 - SPLIT_GUTTER)).abs() < 1.0,
-        "zoomed pane keeps Rex's 3pt outer border gap: stage={stage_b:?} zoomed={zoomed_b:?}"
+        (zoomed_b.origin.x.0 - stage_b.origin.x.0).abs() < 0.75
+            && (zoomed_b.size.width.0 - stage_b.size.width.0).abs() < 1.0,
+        "zoomed pane fills stage flush without redundant outer border: stage={stage_b:?} zoomed={zoomed_b:?}"
     );
     app.press("id:terminal-pane-zoom-restore")?;
     app.wait_for("id:terminal-split-divider")?;

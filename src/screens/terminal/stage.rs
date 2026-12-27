@@ -602,7 +602,8 @@ fn pane(
     let is_zoomed = move || is_zoomed_memo.get();
     let focused = move || is_focused_memo.get();
     let is_floating = move || is_floating_memo.get();
-    let framed = move || use_split_stage() || is_split() || is_floating();
+    let show_header = move || use_split_stage() || is_split() || is_floating();
+    let card_framed = move || (is_split() && !is_zoomed()) || is_floating();
 
     let move_tx = animated_value(0.0_f32);
     let move_ty = animated_value(0.0_f32);
@@ -678,7 +679,7 @@ fn pane(
         }
     });
 
-    let pane_header = when(framed, {
+    let pane_header = when(show_header, {
         let focus_cb = focus_this_pane.clone();
         let floating_last_bounds = floating_last_bounds.clone();
         move || {
@@ -1018,7 +1019,7 @@ fn pane(
         rect,
         tab_delta,
         z_index,
-        framed,
+        card_framed,
         is_floating,
         focused,
         is_blocked,

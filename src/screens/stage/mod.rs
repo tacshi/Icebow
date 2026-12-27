@@ -40,7 +40,7 @@ fn stage_head_height() -> f32 {
 }
 
 fn stage_action_btn_size() -> f32 {
-    if is_desktop() { small() } else { 36.0 }
+    if is_desktop() { small() } else { 32.0 }
 }
 
 fn stage_action_btn_slop() -> f32 {
@@ -685,7 +685,7 @@ fn switcher_bar(
     let primary = move || shown.primary();
     let desktop = is_desktop();
     let pill_h = if desktop { HEAD - 8.0 } else { 36.0 };
-    let pill_max_w = if desktop { 180.0 } else { 220.0 };
+    let pill_max_w = 180.0;
     let tab_icon_size = if desktop { 12.0 } else { 15.0 };
     let tab_text_type = if desktop { Type::Meta } else { Type::Step };
     let close_size = if desktop { 20.0 } else { 32.0 };
@@ -818,7 +818,23 @@ fn switcher_bar(
                 untracked(&standard_tab)
             });
 
+            let pill_ref = element_ref();
+            let pill_laid_out = signal(false);
+            effect(move || {
+                if pill_laid_out.get() && selected.get() {
+                    pill_ref.reveal(
+                        RevealOptions::default().horizontal(ScrollAlignment::Nearest).animated(!reduce_motion()),
+                    );
+                }
+            });
+
             view()
+                .element_ref(&pill_ref)
+                .on_layout(move |_: &Bounds<Points>| {
+                    if !pill_laid_out.get_untracked() {
+                        pill_laid_out.set(true);
+                    }
+                })
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
@@ -1458,6 +1474,7 @@ fn docked_with(
         .flex_1()
         .min_h(px(0.0))
         .relative()
+        .style_when(move || !is_desktop() && !full(), |s| s.border_l(px(1.0)).border_color(crate::ui::paint::BORDER))
         .style_when(move || !on_screen.get(), |s| s.hidden())
         .bind_translate_x(&right_slide)
         .child(stage_inner(glancing, stage, shown, true, field))
@@ -1482,7 +1499,7 @@ fn docked_with(
         .overflow_hidden()
         .pt(tablet_top)
         .style_when(full, |s| s.right(px(0.0)))
-        .style_when(move || !full(), |s| s.border_l(px(1.0)).border_color(crate::ui::paint::BORDER))
+        .style_when(move || is_desktop() && !full(), |s| s.border_l(px(1.0)).border_color(crate::ui::paint::BORDER))
         .style_when(
             move || !full() && stage_remote_focused(),
             |s| s.border_l(px(2.0)).border_color(crate::ui::paint::ATTENTION),

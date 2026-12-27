@@ -114,7 +114,7 @@ fn ipad_swipe_reveals_next_pane_side_by_side_without_clipping() -> Result<(), Bo
     assert!(!stage.clips, "sliding rex-split-stage must NOT clip adjacent panes (overflow_hidden regression)");
     assert!(!next_before.hidden, "immediate next pane must be pre-laid-out offscreen, not display:none");
 
-    let expected_gap = SPLIT_GUTTER + PAGER_PAGE_GAP;
+    let expected_gap = PAGER_PAGE_GAP;
     let actual_gap =
         next_before.bounds.origin.x.0 - (first_before.bounds.origin.x.0 + first_before.bounds.size.width.0);
     assert!(

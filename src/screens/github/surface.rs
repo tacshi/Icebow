@@ -2,14 +2,17 @@
 
 use crate::i18n::{tr, tr_args};
 use icebow_proto::{GitHubDetail, GitHubKind};
-use nsh_base::theme;
+use nsh_base::{MenuButtonItem, theme};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
     keybindings::NavZone,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Icon, NavFocusable, STRONG, Type, icon_of, is_safe_http_url, label, small_icon_button},
+    ui::{
+        Icon, NavFocusable, STRONG, Type, icon_of, is_safe_http_url, label, sized_icon_button, small, system_menu,
+        touch_target,
+    },
 };
 
 use super::{
@@ -172,7 +175,7 @@ impl Surface for GitHubSurface {
         )
     }
 
-    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+    fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let stage = self.desk.stage();
         let open = self.open;
         let url = computed(move || {
@@ -198,51 +201,106 @@ impl Surface for GitHubSurface {
                 fetch_detail(item.host, item.project, item.kind, item.number);
             }
         };
-        let refresh_btn = small_icon_button(Icon::Refresh, || tr("app.screens_github.refresh_github"))
-            .on_press(do_refresh)
-            .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                do_refresh();
-                true
-            });
-        let external_btn = when(
-            move || url.with(Option::is_some),
-            move || {
-                let do_external = move || {
-                    if let Some(u) = url.get_untracked()
-                        && is_safe_http_url(&u)
-                    {
-                        drop(open_url(u));
-                    }
-                };
-                small_icon_button(Icon::External, || tr("app.ui_github.open_on_github"))
-                    .on_press(do_external)
-                    .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
-                        do_external();
-                        true
-                    })
-            },
-        );
+        let do_external = move || {
+            if let Some(u) = url.get_untracked()
+                && is_safe_http_url(&u)
+            {
+                drop(open_url(u));
+            }
+        };
         let do_browse = move || {
             if let Some(item) = untracked(|| stage.opened_github_item()) {
                 stage.close_opened_github_item();
                 open.open_item(item.host, item.project, item.kind, item.number);
             }
         };
-        let browse_btn = small_icon_button(Icon::Sidebar, || tr("app.github_surface.browse_all_prs_and_issues"))
-            .on_press(do_browse)
-            .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
-                do_browse();
-                true
-            });
+        let btn_size = if is_desktop() { small() } else { 32.0 };
+        let btn_icon = if is_desktop() { 16.0 } else { 18.0 };
+        let btn_slop = if is_desktop() { 0.0 } else { ((touch_target() - btn_size) / 2.0).max(0.0) };
+        let tool_btn =
+            move |glyph: Icon, name: fn() -> SharedString| sized_icon_button(glyph, btn_icon, btn_size, btn_slop, name);
         Some(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(refresh_btn)
-                .child(external_btn)
-                .child(browse_btn)
-                .into_element(),
+            dynamic(move || {
+                // When sharing the top row with multiple Stage tabs, fold the 3 GitHub tools into
+                // one compact `⋯` menu so the active tab never gets squeezed out of the switcher.
+                if ctx.in_switcher.get() {
+                    let trigger = view()
+                        .size(px(btn_size))
+                        .when(!is_desktop(), |v| v.hit_slop(EdgeInsets::all(px(btn_slop))))
+                        .items_center()
+                        .justify_center()
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .text_color(crate::ui::paint::MUTED_FG)
+                        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+                        .child(icon_of(|| Icon::More, btn_icon));
+                    let items = move || {
+                        let mut out = vec![
+                            MenuButtonItem::new("refresh", tr("app.screens_github.refresh_github"))
+                                .icon("arrow.clockwise")
+                                .svg(Icon::Refresh.bar_symbol()),
+                        ];
+                        if url.with(Option::is_some) {
+                            out.push(
+                                MenuButtonItem::new("external", tr("app.ui_github.open_on_github"))
+                                    .icon("arrow.up.right.square")
+                                    .svg(Icon::External.bar_symbol()),
+                            );
+                        }
+                        out.push(
+                            MenuButtonItem::new("browse", tr("app.github_surface.browse_all_prs_and_issues"))
+                                .icon("sidebar.left")
+                                .svg(Icon::Sidebar.bar_symbol()),
+                        );
+                        vec![MenuButtonItem::section(tr("app.sessions_bars.more"), out)]
+                    };
+                    return system_menu(
+                        || tr("app.sessions_bars.more"),
+                        items,
+                        move |picked| match picked {
+                            "refresh" => do_refresh(),
+                            "external" => do_external(),
+                            "browse" => do_browse(),
+                            _ => {}
+                        },
+                        trigger,
+                    )
+                    .test_id("gh-stage-more")
+                    .into_element();
+                }
+
+                let refresh_btn = tool_btn(Icon::Refresh, || tr("app.screens_github.refresh_github"))
+                    .on_press(do_refresh)
+                    .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
+                        do_refresh();
+                        true
+                    });
+                let external_btn = when(
+                    move || url.with(Option::is_some),
+                    move || {
+                        tool_btn(Icon::External, || tr("app.ui_github.open_on_github"))
+                            .on_press(do_external)
+                            .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
+                                do_external();
+                                true
+                            })
+                    },
+                );
+                let browse_btn = tool_btn(Icon::Sidebar, || tr("app.github_surface.browse_all_prs_and_issues"))
+                    .on_press(do_browse)
+                    .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
+                        do_browse();
+                        true
+                    });
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(refresh_btn)
+                    .child(external_btn)
+                    .child(browse_btn)
+                    .into_element()
+            })
+            .into_element(),
         )
     }
 

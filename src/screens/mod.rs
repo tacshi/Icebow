@@ -33,19 +33,35 @@ pub(crate) fn start_with(show: impl Fn() + Copy + 'static, options: crate::Start
 
 /// Maps a Rex host's icon name to an Icebow vector icon. The name is either one of Icebow's own
 /// (`"computer"`, `"cloud"`, `"rex"`) or the SF Symbol Rex keeps for the host in `hosts.list`
-/// (`"server.rack"`, `"macbook"`, ...).
+/// (`"globe"`, `"server.rack"`, `"cloud"`, `"macbook"`, `"macmini"`, `"macstudio"`,
+/// `"desktopcomputer"`).
 pub(in crate::screens) fn rex_host_icon(name: Option<&str>) -> crate::ui::Icon {
     use crate::ui::Icon;
     let name = name.unwrap_or_default().trim().to_ascii_lowercase();
-    match name.strip_suffix(".fill").unwrap_or(&name) {
-        "cloud" => Icon::Cloud,
-        "globe" => Icon::Globe,
-        "server" | "server.rack" | "xserve" => Icon::Server,
-        "laptop" | "laptopcomputer" | "macbook" => Icon::Laptop,
-        "computer" | "desktop" | "desktopcomputer" | "display" | "mac" | "macmini" | "macstudio" | "pc" => {
-            Icon::Computer
-        }
-        _ => Icon::Rex,
+    let base = name.strip_suffix(".fill").unwrap_or(&name);
+    if base == "cloud" || base.starts_with("cloud.") {
+        Icon::Cloud
+    } else if base == "globe" || base.starts_with("globe.") {
+        Icon::Globe
+    } else if base == "server" || base.starts_with("server.") || base == "xserve" {
+        Icon::Server
+    } else if base == "laptop"
+        || base == "laptopcomputer"
+        || base.starts_with("laptopcomputer.")
+        || base == "macbook"
+        || base.starts_with("macbook.")
+    {
+        Icon::Laptop
+    } else if base == "macmini" || base.starts_with("macmini.") || base == "mac.mini" || base == "mac-mini" {
+        Icon::MacMini
+    } else if base == "macstudio" || base.starts_with("macstudio.") || base == "mac.studio" || base == "mac-studio" {
+        Icon::MacStudio
+    } else if matches!(base, "computer" | "desktop" | "desktopcomputer" | "display" | "mac" | "pc")
+        || base.starts_with("desktopcomputer.")
+    {
+        Icon::Computer
+    } else {
+        Icon::Rex
     }
 }
 
@@ -88,7 +104,7 @@ pub(in crate::screens) fn resolve_rex_host_presentation(
     };
     let effective_icon = raw_icon
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("rex"))
         .map(ToOwned::to_owned)
         .or_else(|| Some("computer".to_owned()));
     (display_label, effective_icon, true)

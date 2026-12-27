@@ -129,11 +129,47 @@ pub(in crate::screens) fn waits_to_merge(session: &SessionSummary, pr: &GitHubLi
     watch.is_some_and(|w| w.auto_merge.is_some())
 }
 
+pub(in crate::screens) fn cached_pr_ci_state(host: crate::host::Host, pr: &GitHubLink) -> Option<CiState> {
+    let repo = if !pr.repo.is_empty() {
+        pr.repo.clone()
+    } else {
+        super::state::parse_github_repo_slug(&pr.url).unwrap_or_default()
+    };
+    let detail = host.github().with(|g| super::state::lookup_detail(g, &repo, GitHubKind::PullRequest, pr.number))?;
+    let icebow_proto::GitHubDetail::Pull(pull) = detail else {
+        return None;
+    };
+    if pull.summary.state.eq_ignore_ascii_case("merged") {
+        return Some(CiState::Merged);
+    }
+    if pull.summary.state.eq_ignore_ascii_case("closed") || pull.checks.is_empty() {
+        return None;
+    }
+    if pull.checks.iter().any(|c| super::state::check_sort_rank(c) == 0) {
+        return Some(CiState::Failed);
+    }
+    if pull.checks.iter().any(|c| matches!(super::state::check_sort_rank(c), 1 | 2)) {
+        return Some(CiState::Running);
+    }
+    if pull.checks.iter().any(|c| super::state::check_sort_rank(c) == 3) {
+        return Some(CiState::Passed);
+    }
+    None
+}
+
 pub(in crate::screens) fn pull_request_chip_state(
     session: &SessionSummary,
     pr: &GitHubLink,
 ) -> (PullRequestChipStatus, String) {
-    chip_state_among(session, pr, &pull_requests(session))
+    chip_state_among_with_ci(session, pr, &pull_requests(session), None)
+}
+
+pub(in crate::screens) fn pull_request_chip_state_with_ci(
+    session: &SessionSummary,
+    pr: &GitHubLink,
+    detail_ci: Option<CiState>,
+) -> (PullRequestChipStatus, String) {
+    chip_state_among_with_ci(session, pr, &pull_requests(session), detail_ci)
 }
 
 /// How `session`'s pull request `pr` stands, named so as to tell it from the others in `all`.
@@ -142,6 +178,15 @@ pub(super) fn chip_state_among(
     pr: &GitHubLink,
     all: &[GitHubLink],
 ) -> (PullRequestChipStatus, String) {
+    chip_state_among_with_ci(session, pr, all, None)
+}
+
+fn chip_state_among_with_ci(
+    session: &SessionSummary,
+    pr: &GitHubLink,
+    all: &[GitHubLink],
+    detail_ci: Option<CiState>,
+) -> (PullRequestChipStatus, String) {
     let prefix = pr_label_prefix(all, pr);
     let watch = session.pr_watch.as_ref().filter(|w| pr_matches_link(pr, w.number, &w.url));
     let watch_offer = watch.and_then(|w| w.pending_offer.as_ref());
@@ -149,7 +194,8 @@ pub(super) fn chip_state_among(
         .ci
         .as_ref()
         .filter(|ci| ci.pr.as_ref().is_some_and(|p| pr_matches_link(pr, p.number, &p.url)))
-        .map(|ci| ci.state);
+        .map(|ci| ci.state)
+        .or(detail_ci);
     if pr.state.eq_ignore_ascii_case("merged") || ci_state == Some(CiState::Merged) {
         (PullRequestChipStatus::Merged, tr_args_string("app.github_pulls.prefix_merged", &[("prefix", &prefix)]))
     } else if pr.state.eq_ignore_ascii_case("closed") {
@@ -174,13 +220,35 @@ pub(super) fn chip_state_among(
         (PullRequestChipStatus::Clear, tr_args_string("app.github_pulls.prefix_ready", &[("prefix", &prefix)]))
     } else if ci_state == Some(CiState::Passed) {
         (PullRequestChipStatus::Clear, tr_args_string("app.github_pulls.prefix_passed", &[("prefix", &prefix)]))
-    } else if watch.is_some_and(|w| w.mergeable == Mergeability::Mergeable) {
-        (PullRequestChipStatus::Clear, prefix)
     } else if pr.draft {
         (PullRequestChipStatus::Draft, format!("{prefix} \u{b7} Draft"))
     } else {
         (PullRequestChipStatus::Open, prefix)
     }
+}
+
+/// Whether `pr` is in a state where live running checks should be surfaced instead of suppressed
+/// by a higher-priority terminal or blocking state (merged, closed, conflicts, awaiting approval,
+/// failed, or already ready to merge).
+pub(in crate::screens) fn pr_can_show_running_checks(session: &SessionSummary, pr: &GitHubLink) -> bool {
+    let watch = session.pr_watch.as_ref().filter(|w| pr_matches_link(pr, w.number, &w.url));
+    let settled_offer = watch.and_then(|w| w.pending_offer.as_ref()).is_some_and(|offer| {
+        matches!(
+            offer,
+            icebow_proto::PrOffer::FixCi { .. }
+                | icebow_proto::PrOffer::ChecksAwaitingApproval { .. }
+                | icebow_proto::PrOffer::ReadyToMerge { .. }
+        )
+    });
+    !(pr.state.eq_ignore_ascii_case("merged")
+        || pr.state.eq_ignore_ascii_case("closed")
+        || settled_offer
+        || watch.is_some_and(|w| {
+            w.conflicts
+                || w.mergeable == Mergeability::Conflicting
+                || w.ready_to_merge
+                || !w.awaiting_approval.is_empty()
+        }))
 }
 
 pub(in crate::screens) fn running_checks(session: &SessionSummary) -> Option<Ci> {
@@ -329,8 +397,16 @@ pub(in crate::screens) mod tests {
         );
         pr.draft = false;
 
+        // Mergeable alone (no git conflicts) must not show a green checkmark before checks pass.
         session.pr_watch = Some(PrWatchState { number: 153, mergeable: Mergeability::Mergeable, ..Default::default() });
-        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Clear, "PR #153".into()));
+        assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Open, "PR #153".into()));
+
+        pr.draft = true;
+        assert_eq!(
+            pull_request_chip_state(&session, &pr),
+            (PullRequestChipStatus::Draft, "PR #153 \u{b7} Draft".into())
+        );
+        pr.draft = false;
 
         session.ci = Some(ci(CiState::Passed, Some(153)));
         assert_eq!(
@@ -536,7 +612,7 @@ pub(in crate::screens) mod tests {
 
         assert_eq!(pull_requests(&session).len(), 2);
         assert_eq!(pull_request_chip_state(&session, &lab), (PullRequestChipStatus::Open, "115Lab #150".into()));
-        assert_eq!(pull_request_chip_state(&session, &portkey), (PullRequestChipStatus::Clear, "Portkey #3".into()));
+        assert_eq!(pull_request_chip_state(&session, &portkey), (PullRequestChipStatus::Open, "Portkey #3".into()));
 
         // Same PR number across two different repos must stay distinct and never leak CI/watch state.
         let lab_same_num =

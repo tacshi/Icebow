@@ -1011,3 +1011,84 @@ fn unregistering_active_canvas_surface_defers_owner_disposal_without_panic() -> 
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[test]
+fn tablet_narrow_stage_keeps_active_pr_tab_readable_beside_terminal() -> Result<(), String> {
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    ACTIVE.store(false, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("icebow-stage-narrow-pr-test-{}", std::process::id()));
+
+    struct CompactToolsPrSurface;
+    impl Surface for CompactToolsPrSurface {
+        fn spec(&self) -> SurfaceSpec {
+            SurfaceSpec {
+                id: SurfaceId::github(),
+                scope: SurfaceScope::Host,
+                title: computed(|| SharedString::from("PR #725")),
+                close_label: computed(|| SharedString::from("Close pull request")),
+                icon: Icon::PullRequest,
+                symbol: "arrow.triangle.pull",
+                min_width: 400.0,
+                can_split_bottom: false,
+                keep_alive: false,
+                available: computed(|| true),
+                badge: computed(|| None),
+            }
+        }
+
+        fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+            Some(
+                stage_header_icon_button(Icon::More, || SharedString::from("More"))
+                    .test_id("gh-stage-more")
+                    .into_element(),
+            )
+        }
+
+        fn body(&self, _ctx: SurfaceContext) -> AnyElement {
+            view().flex_1().test_id("pr-surface-body").child(label("PR #725", Type::Body)).into_element()
+        }
+    }
+
+    #[component]
+    fn NarrowPrBench() -> impl IntoElement {
+        let dir = std::env::temp_dir().join(format!("icebow-stage-narrow-pr-test-{}", std::process::id()));
+        let prefs = Prefs::start(dir);
+        let glancing = signal(false);
+        let stage = Stage::new(prefs, glancing);
+        stage.register(TestSurface(&ACTIVE));
+        stage.register(CompactToolsPrSurface);
+        stage.open(SurfaceId::terminal());
+        stage.open(SurfaceId::github());
+        let field = LineField::default();
+
+        let beside = view().flex_1().min_w(px(0.0)).test_id("beside").child(label("Session", Type::Body));
+        view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked_with(
+            stage,
+            move || glancing.get(),
+            || true,
+            field,
+        ))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<NarrowPrBench>());
+    config.environment.os = Os::Ios;
+    config.environment.safe_area = EdgeInsets { top: px(24.0), right: px(0.0), bottom: px(20.0), left: px(0.0) };
+    config.viewport = Size::new(Points(840.0), Points(900.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:stage-switcher")?;
+    app.wait_for("id:pr-surface-body")?;
+
+    let gh_tab = app.screen().layout("id:stage-tab-github")?.ok_or("missing PR tab")?.bounds;
+    let gh_more = app.screen().layout("id:gh-stage-more")?.ok_or("missing compact PR tools")?.bounds;
+    assert!(
+        gh_tab.size.width.0 >= 72.0,
+        "active PR tab must stay readable instead of being crushed to a sliver: {gh_tab:?}"
+    );
+    assert!(
+        gh_tab.origin.x.0 + gh_tab.size.width.0 <= gh_more.origin.x.0 + 0.5,
+        "active PR tab must stay visible to the left of trailing tools: tab={gh_tab:?}, more={gh_more:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}

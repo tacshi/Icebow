@@ -823,12 +823,13 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         let on_add = move || add_fn.with(|f| f());
         dynamic(move || {
             let typing = keys::soft_keyboard_visible();
-            if typing {
+            let multiple = windows_dock_tabs.with(Vec::len) > 1;
+            if typing || !multiple {
                 return None;
             }
-            // Always keep the unified bottom dock (`[ >_  >_ ] (+)` for 2+ tabs, `(+)` for 1 tab)
-            // across single, split, and zoomed tabs so `+` never teleports and the tab pill never
-            // shifts horizontally when swiping between tabs.
+            // Show the unified bottom tab dock (`[ >_  >_ ] (+)`) when 2+ tabs exist so single-tab
+            // Rex panes stay flush to the bottom alongside the Stage terminal (matching built-in
+            // terminal's tablet switcher behavior; `+` remains in the sidebar and pane `⋯` menu).
             Some(terminal_tab_dock(
                 move || windows_dock_tabs.get(),
                 move || active_win_idx.get(),

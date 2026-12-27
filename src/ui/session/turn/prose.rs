@@ -155,11 +155,26 @@ fn code_block_view(code: &CodeBlock, on_run: Option<impl Fn(SharedString) + Copy
         ),
         ..TextViewStyles::default()
     });
-    let body = view().flex_row().items_start().child(gutter).child(view().flex_1().min_w(px(0.0)).child(inner));
+    let right_fade = view()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(16.0))
+        .pointer_events(PointerEvents::None)
+        .bg_linear_to_r()
+        .gradient_from(|| theme().muted.opacity(0.0))
+        .gradient_to(|| theme().muted);
+    let body = view()
+        .flex_row()
+        .items_start()
+        .child(gutter)
+        .child(view().relative().flex_1().min_w(px(0.0)).overflow_hidden().child(inner).child(right_fade));
 
     view()
         .relative()
         .flex_col()
+        .overflow_hidden()
         .when(hover, |b| b.group())
         .rounded(crate::ui::paint::CORNER_MD)
         .border_1()
