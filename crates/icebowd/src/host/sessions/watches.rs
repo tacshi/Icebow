@@ -26,7 +26,11 @@ use tokio::{
 };
 
 use super::{Sessions, first_repository};
-use crate::{files::Logos, host::shared::Change};
+use crate::{
+    agent::{self, Ask},
+    files::Logos,
+    host::shared::Change,
+};
 
 const WORKFLOW_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 7_200;
@@ -829,6 +833,62 @@ impl Sessions {
             "status": "running",
             "told": format!("Running `{name}` in the background as `{id}`.{wake_note}"),
         }))
+    }
+
+    pub(super) fn sync_tasks(&self, session: &SessionId) -> Result<()> {
+        let mut merged = self.live().get(session).map(|live| live.agent_tasks.clone()).unwrap_or_default();
+        for task in self.watches.tasks_for(session) {
+            merged.retain(|existing| existing.id != task.id);
+            merged.push(task);
+        }
+        merged.sort_by_key(|task| (!agent::live(task.state), std::cmp::Reverse(task.since_ms)));
+        self.keep_tasks(session, &merged)
+    }
+
+    pub(super) fn keep_tasks(&self, session: &SessionId, tasks: &[Task]) -> Result<()> {
+        if let Some(event) = self.store().keep_tasks(session, tasks)? {
+            self.tell(Change::Shell(event));
+        }
+        Ok(())
+    }
+
+    pub(in crate::host) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {
+        if let Some(path) = self.watches.output_path(session, task) {
+            let (text, cut) = agent::printed(&path)?;
+            return Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }));
+        }
+        let kept = self.live().get(session).map(|live| live.outputs.get(task).cloned());
+        let kept = kept.context("What that task printed is no longer kept: its agent has stopped.")?;
+        let Some(kept) = kept.context("That task is no longer listed.")? else {
+            return Ok(json!({ "printed": { "session": session, "task": task, "text": "", "unseen": true } }));
+        };
+        let (text, cut) = agent::printed(&kept)?;
+        Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }))
+    }
+
+    pub(in crate::host) fn stop_task(self: &Arc<Self>, session: &SessionId, task: &str) -> Result<()> {
+        if let Some(stopped) = self.watches.stop_one(session, task) {
+            let _ = self.sync_tasks(session);
+            return self.notify_task_stop(session, &stopped);
+        }
+        let mut agents = self.live();
+        let live = agents.get_mut(session).context("That task's agent is no longer running.")?;
+        if !live.agent_tasks.iter().any(|t| t.id == task && t.can_stop && agent::live(t.state)) {
+            bail!("That task is no longer running or cannot be stopped.")
+        }
+        live.asks
+            .send(Ask::StopTask(task.to_owned()))
+            .map_err(|_| anyhow::anyhow!("That task's agent is no longer running."))?;
+        live.user_stops.insert(task.to_owned());
+        Ok(())
+    }
+
+    pub(super) fn notify_task_stop(self: &Arc<Self>, session: &SessionId, task: &Task) -> Result<()> {
+        let text =
+            format!("The user stopped background task {:?} ({}). Do not restart it unless asked.", task.name, task.id);
+        let said = Saying { text, session: Some(session.clone()), ..Saying::default() };
+        // A task notification must leave the user's draft intact and not count as a user turn.
+        self.send_automated(&said).map(drop)
     }
 
     /// Watches project folders for added, changed, or removed logos and keeps them in the store.
