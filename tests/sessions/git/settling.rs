@@ -2,14 +2,21 @@ use crate::*;
 
 const TIDY: &str = "id:inbox >> text:/^Tidy the notes$/";
 
+/// Has "Tidy the notes" done and listed so. Its last words are heard before its row moves from Working
+/// to Done, and a menu opened on the row in between goes away with it.
+fn tidied(app: &mut Headless) -> Result<(), String> {
+    say(app, "Tidy the notes")?;
+    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
+    app.wait_for("id:inbox >> text:/^Done$/")
+}
+
 #[test]
 fn a_done_session_is_settled_or_put_away_from_its_menu_and_brought_back_to_done() -> Result<(), String> {
     let bench = Bench::new("menu");
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    say(&mut app, "Tidy the notes")?;
-    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
+    tidied(&mut app)?;
     app.right_click(TIDY)?;
     app.wait_for("text:/^Archive$/")?;
     app.press("text:/^Settle$/")?;
@@ -69,8 +76,7 @@ fn a_settled_session_fades_until_pointed_at_or_opened() -> Result<(), String> {
     let _host = bench.host(5);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    say(&mut app, "Tidy the notes")?;
-    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
+    tidied(&mut app)?;
     app.press(TIDY)?;
     app.wait_for(LINE)?;
     app.hover(LINE)?;
@@ -145,8 +151,7 @@ fn a_pinned_session_sits_above_working_and_does_not_fade_when_settled() -> Resul
     let _host = bench.host(600);
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    say(&mut app, "Tidy the notes")?;
-    app.wait_for("text:/^Nothing was done/ >> nth=0")?;
+    tidied(&mut app)?;
     app.right_click(TIDY)?;
     app.wait_for("text:/^Pin$/")?;
     app.press("text:/^Pin$/")?;
