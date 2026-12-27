@@ -175,6 +175,47 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
 }
 
 #[test]
+fn a_question_for_a_sidecar_still_at_an_earlier_one_goes_into_its_turn() {
+    let home = home("sidecars-busy");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+    assert!(client.send("Implement feature X", &[], None, None));
+    let parent = until(&updates, |u| match u {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+    let ask = |text: &str, wait_seconds| {
+        let asked = ConsultSidecar {
+            session: Some(parent.clone()),
+            agent: "second".into(),
+            text: text.into(),
+            wait_seconds,
+            ..ConsultSidecar::default()
+        };
+        icebow_client::ask_once(&home, Call::Consult(asked))
+            .map(|value| value["sidecar_invoked"]["child"].as_str().unwrap().to_owned())
+    };
+    let child = ask("Look into it slowly", None).unwrap();
+    sessions_once(&home, |list| list.iter().any(|s| s.id.0 == child && s.state == SessionState::Running));
+
+    assert!(ask("And the lock?", Some(5)).is_err(), "who waits for the reply would hear the earlier question's");
+    assert_eq!(ask("And why a queue?", None).unwrap(), child, "it is the same sidecar");
+    let list = sessions_once(&home, |list| {
+        list.iter().any(|s| s.id.0 == child && s.state == SessionState::Done && s.held.is_empty())
+    });
+    assert_eq!(list.iter().find(|s| s.id.0 == child).unwrap().turns, 1, "it hears it in the turn it is at");
+    let read = icebow_client::ask_once(
+        &home,
+        Call::ReadSidecar { session: parent, agent: "second".into(), include_history: true, child: None },
+    )
+    .unwrap();
+    assert!(read.to_string().contains("Heard while working: And why a queue?"), "{read}");
+}
+
+#[test]
 fn blank_new_session_consult_creates_draft_parent_and_injects_or_hints_main() {
     let home = home("sidecars-blank");
     let _host = sidecar_host(&home);

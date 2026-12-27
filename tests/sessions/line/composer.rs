@@ -418,6 +418,11 @@ fn a_question_on_the_side_opens_the_stage_while_the_session_works_on() -> Result
     app.wait_for("id:stage-session-body >> text:/why a queue/")?;
     app.wait_for(STOP)?;
 
+    // The sidecar is still at that one, and hears another as it works.
+    app.type_text(LINE, "/btw and why a lock?")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/Heard while working: and why a lock/")?;
+
     // Once there is one, the bare command shows it again.
     app.press("id:sidecar-shortcut-chip")?;
     app.wait_for_gone("id:stage-session-body", GONE)?;

@@ -1,5 +1,8 @@
 use super::*;
 
+/// Maximum history entries returned by MCP `read_main(include_history: true)`.
+const MAX_READ_MAIN_HISTORY_ENTRIES: usize = 24;
+
 pub(super) fn diff_hash(diff: &str) -> String {
     if diff.is_empty() {
         return String::new();
