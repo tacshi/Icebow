@@ -220,7 +220,7 @@ globset 0.4.22 — Unlicense OR MIT — https://github.com/BurntSushi/ripgrep/tr
 globwalk 0.8.1 — MIT — https://github.com/gilnaa/globwalk
 glow 0.17.0 — MIT OR Apache-2.0 OR Zlib — https://github.com/grovesNL/glow
 glutin_wgl_sys 0.6.1 — Apache-2.0 — https://github.com/rust-windowing/glutin
-Go 1.27.5 — BSD-3-Clause — https://go.dev
+Go 1.27.4 — BSD-3-Clause — https://go.dev
 go4.org/mem v0.0.0-20240501181205-ae6ca9944745 — see the text — https://go4.org/mem
 go4.org/netipx v0.0.0-20260823151212-3075585bcbeb — see the text — https://go4.org/netipx
 gobject-sys 0.22.9 — MIT — https://github.com/gtk-rs/gtk-rs-core
@@ -12171,7 +12171,7 @@ Apache License
 
 
 ================================================================================
-Go 1.27.5
+Go 1.27.4
 golang.org/x/crypto v0.59.0
 golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba
 golang.org/x/net v0.62.0
