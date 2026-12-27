@@ -1,7 +1,9 @@
 //! What every part of the host shares: its folder, the store, its key-value settings, and the
 //! changes it tells the devices connected to it.
 
+mod one_each;
 mod recent_shell;
+mod returns;
 mod settings;
 
 use std::{
@@ -16,7 +18,10 @@ use icebow_proto::{
 };
 use tokio::sync::broadcast;
 
+pub(super) use one_each::OneEach;
 use recent_shell::RecentShell;
+pub(crate) use returns::Awaited;
+pub(super) use returns::Returns;
 pub(super) use settings::{NAME, Settings};
 
 use crate::{

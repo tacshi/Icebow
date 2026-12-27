@@ -58,7 +58,7 @@ pub(crate) use self::{
     asking::CallerAnswer,
     bridge::wrap_untrusted_plugin_output,
     sessions::MOST_HOPS,
-    shared::{Change, Screen},
+    shared::{Awaited, Change, Screen},
 };
 use crate::{
     agent::{Agents, KnownAgent},
@@ -542,11 +542,10 @@ impl Host {
         &self,
         call: Call,
         from: Option<&DeviceId>,
-        screen: Screen,
         agent_peer: bool,
         ui_client: bool,
     ) -> Result<Value> {
-        self.sessions.answer_team_call(call, self.home(), from, screen, agent_peer, ui_client).await
+        self.sessions.answer_team_call(call, self.home(), from, agent_peer, ui_client).await
     }
 
     pub(crate) async fn consult_on(&self, req: ConsultSidecar, screen: Screen, agent_peer: bool) -> Result<Value> {
@@ -1454,9 +1453,8 @@ impl Host {
             | Call::TeamDeliverRemote { .. }
             | Call::TeamRemoteSync { .. }
             | Call::TeamRegisterRemote { .. }) => {
-                sessions
-                    .answer_team_call(call, self.home(), from, screen, false, from.is_none() && screen == Screen::Own)
-                    .await
+                let own_client = from.is_none() && screen == Screen::Own;
+                sessions.answer_team_call(call, self.home(), from, false, own_client).await
             }
             Call::Open { session } => {
                 results.ensure_changes(&session)?;

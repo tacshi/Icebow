@@ -3,3 +3,5 @@
 mod local;
 mod remote;
 mod team;
+
+pub(super) use team::Wakes;

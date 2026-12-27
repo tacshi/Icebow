@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::Taken;
+use crate::{host::shared::Screen, store::Taken};
 
 #[tokio::test]
 async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attribution() {
@@ -158,7 +158,6 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 author_session: None
             },
             None,
-            Screen::Own,
             true,
             false,
         )
@@ -175,7 +174,6 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 author_session: None,
             },
             Some(&peer_a_dev),
-            Screen::Elsewhere,
             false,
             true,
         )
@@ -217,8 +215,9 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 effort: None,
                 tasks: Vec::new(),
                 request_title: None,
-                turn_since_ms: None,
+                completed: None,
                 completed_summary: None,
+                told: false,
                 report: true,
                 reset_wakes: false,
             },
@@ -246,8 +245,9 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 effort: None,
                 tasks: Vec::new(),
                 request_title: None,
-                turn_since_ms: None,
+                completed: None,
                 completed_summary: None,
+                told: false,
                 report: true,
                 reset_wakes: false,
             },
@@ -275,8 +275,9 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 effort: None,
                 tasks: Vec::new(),
                 request_title: None,
-                turn_since_ms: None,
+                completed: None,
                 completed_summary: None,
+                told: false,
                 report: true,
                 reset_wakes: false,
             },
@@ -291,21 +292,13 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     assert_eq!(rem.state, TeamMemberState::Waiting);
 
     // 4. Configurable `team_max_wakes` cap + `ResetAutoWakes` + `Item::Said.from` attribution!
+    //    Notes that wake nobody take nothing from the wakes.
     host.answer_on(Call::Set { key: "team_max_wakes".into(), value: "2".into() }, None, Screen::Own).await.unwrap();
+    for _ in 0..5 {
+        host.answer_on(post_by(&root_id, "progress"), None, Screen::Elsewhere).await.unwrap();
+    }
     for _ in 0..2 {
-        let _ = host
-            .answer_on(
-                Call::BoardPost {
-                    session: root_id.clone(),
-                    body: "progress".into(),
-                    from_user: false,
-                    author_session: None,
-                },
-                None,
-                Screen::Elsewhere,
-            )
-            .await
-            .unwrap();
+        host.shared.store().team_mutate(TeamOp::CountWake(&root_id)).unwrap();
     }
     let capped = host
         .answer_on(
@@ -341,8 +334,9 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 effort: None,
                 tasks: Vec::new(),
                 request_title: None,
-                turn_since_ms: None,
+                completed: None,
                 completed_summary: None,
+                told: false,
                 report: true,
                 reset_wakes: true,
             },
@@ -445,8 +439,9 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 effort: None,
                 tasks: Vec::new(),
                 request_title: None,
-                turn_since_ms: None,
+                completed: None,
                 completed_summary: None,
+                told: false,
                 report: true,
                 reset_wakes: false,
             },
@@ -536,4 +531,206 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_wake_that_woke_nobody_is_not_counted() {
+    let (home, host, parent, child) = parent_and_child("uncounted");
+    host.answer_on(Call::Set { key: "team_max_wakes".into(), value: "2".into() }, None, Screen::Own).await.unwrap();
+    // The child has a turn going that takes no messages.
+    for _ in 0..4 {
+        let wake = post_by(&parent, &format!("@{} are you there?", child.0));
+        let failed = host.answer_on(wake, None, Screen::Own).await.unwrap();
+        assert_eq!((&failed["woken"], &failed["wake_capped"]), (&json!([]), &json!(false)));
+    }
+    assert!(!host.sessions.team_snapshot_for(&parent).unwrap().unwrap().wakes_paused);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_note_that_comes_while_the_parent_is_given_the_result_stays_unread() {
+    let (home, host, parent, child) = parent_and_child("meanwhile");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    let errand = host.sessions.awaits(&parent, None);
+    errand.answers_in(&child, 1);
+    answers(&host, &child, "It works.");
+    ends(&host, &child, SessionState::Done, "It works.");
+    // The report is logged, and waits for the errand to give the parent its answer.
+    board_told(&host, &parent, 0).await;
+    assert_eq!(logged(&host, &parent), ["Finished:\nIt works."]);
+    // Another wake brings the report meanwhile, and then somebody leaves a note.
+    host.answer_on(post_by(&child, "@parent have a look"), None, Screen::Own).await.unwrap();
+    assert_eq!(board_told(&host, &parent, 1).await.len(), 1);
+    let note = host.sessions.post_to_board(&parent, "w-far2", "Far", "The tests are slow.").unwrap();
+    errand.ended(Some("It works."));
+    errand.given();
+    assert_eq!(board_told(&host, &parent, 1).await.len(), 1, "a note wakes nobody");
+    let unread = TeamOp::TakeUnread { root: &parent, member_session: &parent };
+    let TeamMut::Unread(unread) = host.shared.store().team_mutate(unread).unwrap() else { panic!("expected Unread") };
+    assert_eq!(unread.iter().map(|post| post.seq).collect::<Vec<_>>(), [note.seq]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_turn_reported_twice_by_another_computer_is_logged_once() {
+    let (home, host, parent, _) = parent_and_child("twice");
+    let peer = HostId("a".repeat(64));
+    let folder = icebow_link::other(&home, &peer);
+    let device = icebow_link::pair_with(&folder, &peer, &["127.0.0.1:4443".into()], "ROCKYPC").unwrap();
+    icebow_link::keep_screen(&folder, &device);
+    let member = SessionId("w-far1".into());
+    host.register_team_child(&parent, &peer, &member, "ROCKYPC", "Far", "codex", "Codex", None, None, None);
+    for sync_seq in 1..=2 {
+        let sync = Call::TeamRemoteSync {
+            root: parent.clone(),
+            member_session: member.clone(),
+            parent_session: Some(parent.clone()),
+            sync_seq,
+            title: "Far".into(),
+            state: TeamMemberState::Waiting,
+            activity: "Done".into(),
+            branch: None,
+            agent_id: None,
+            agent_name: None,
+            model: None,
+            effort: None,
+            tasks: Vec::new(),
+            request_title: None,
+            completed: Some(TurnReport { session: member.clone(), turn: 1, failed: false }),
+            completed_summary: Some("Measured.".into()),
+            told: false,
+            report: true,
+            reset_wakes: false,
+        };
+        let answer = host.answer_on(sync, Some(&device), Screen::Elsewhere).await.unwrap();
+        assert_eq!(answer["ok"], true);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(logged(&host, &parent), ["Finished:\nMeasured."]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+fn post_by(session: &SessionId, body: &str) -> Call {
+    Call::BoardPost { session: session.clone(), body: body.into(), from_user: false, author_session: None }
+}
+
+/// A host with a session that rests and one it started that works, by its name for them.
+fn parent_and_child(name: &str) -> (std::path::PathBuf, Arc<crate::host::Host>, SessionId, SessionId) {
+    crate::host::plugins::allow_unsandboxed_plugins_on_unsupported_os();
+    let home = std::env::temp_dir().join(format!("icebow-team-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let terminals = Arc::new(crate::machine::terminals::Terminals::default());
+    let host = crate::host::Host::open(&home, Duration::ZERO, None, Vec::new(), Vec::new(), None, terminals).unwrap();
+    let start = |title: &str| {
+        let taken = Taken { agent: "Codex", choice: "codex", hops: 0 };
+        let started = host.shared.store().start(title, "Working", &[], taken, None).unwrap();
+        let Event::Session { session, .. } = started else { panic!("expected a session") };
+        session.id
+    };
+    let (parent, child) = (start("Parent"), start("Child"));
+    let here = HostId(THIS_COMPUTER.into());
+    host.register_team_child(&parent, &here, &child, "here", "Child", "codex", "Codex", None, None, None);
+    (home, host, parent, child)
+}
+
+fn ends(host: &crate::host::Host, session: &SessionId, state: SessionState, says: &str) {
+    let event = host.shared.store().settle(session, state, says).unwrap().expect("it was going");
+    host.sessions.tell(Change::Shell(event));
+}
+
+/// What the board told `session`, once it was told `at_least` times.
+async fn board_told(host: &crate::host::Host, session: &SessionId, at_least: usize) -> Vec<String> {
+    let told = || -> Vec<String> {
+        let timeline = host.shared.store().conversation(session).unwrap();
+        let said = timeline.into_iter().filter_map(|timed| match timed.item {
+            Item::Said { text, from: Some(from), .. } if from.starts_with("Team Board") => Some(text),
+            _ => None,
+        });
+        said.collect()
+    };
+    for _ in 0..100 {
+        if told().len() >= at_least {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Whatever else would tell it has had the time to.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    told()
+}
+
+fn answers(host: &crate::host::Host, session: &SessionId, text: &str) {
+    let item = Item::Message { text: text.into(), turn: 1 };
+    host.shared.store().append_any(session, &item).unwrap();
+}
+
+fn logged(host: &crate::host::Host, session: &SessionId) -> Vec<String> {
+    host.sessions.team_snapshot_for(session).unwrap().unwrap().posts.into_iter().map(|post| post.body).collect()
+}
+
+#[tokio::test]
+async fn a_note_on_the_board_does_not_take_the_place_of_the_result() {
+    let (home, host, parent, child) = parent_and_child("note");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    let noted = host.answer_on(post_by(&child, "Halfway there"), None, Screen::Own).await.unwrap();
+    assert_eq!(noted["woken"], json!([]), "a note wakes nobody");
+    answers(&host, &child, "All of it works.");
+    ends(&host, &child, SessionState::Done, "All of it works.");
+    let told = board_told(&host, &parent, 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Halfway there") && told[0].contains("Finished:\nAll of it works."), "{told:?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_result_the_child_told_its_parent_itself_is_logged_and_not_told_again() {
+    let (home, host, parent, child) = parent_and_child("told");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    let sent = host.answer_on(post_by(&child, "@parent It all works"), None, Screen::Own).await.unwrap();
+    assert_eq!(sent["woken"], json!([parent.0]));
+    answers(&host, &child, "It all works.");
+    ends(&host, &child, SessionState::Done, "It all works.");
+    let told = board_told(&host, &parent, 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(logged(&host, &parent), ["@parent It all works", "Finished:\nIt all works."]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_turn_that_failed_is_told_as_failed_and_one_the_person_stopped_is_not_told() {
+    let (home, host, parent, child) = parent_and_child("failed");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    ends(&host, &child, SessionState::Stopped, "Antigravity isn\u{2019}t available in your region.");
+    let told = board_told(&host, &parent, 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Failed:\nAntigravity isn\u{2019}t available"), "{told:?}");
+    let shown = |host: &crate::host::Host, of: &SessionId| {
+        host.sessions.team_snapshot_for(of).unwrap().unwrap().members[0].state
+    };
+    assert_eq!(shown(&host, &parent), TeamMemberState::Failed);
+    let _ = std::fs::remove_dir_all(&home);
+
+    let (home, host, parent, child) = parent_and_child("stopped");
+    ends(&host, &parent, SessionState::Done, "Waiting for the child");
+    ends(&host, &child, SessionState::Stopped, "Stopped by you.");
+    assert!(board_told(&host, &parent, 0).await.is_empty());
+    assert!(logged(&host, &parent).is_empty());
+    assert_eq!(shown(&host, &parent), TeamMemberState::Stopped);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn what_could_not_be_delivered_stays_unread_and_comes_once_the_parent_can_take_it() {
+    let (home, host, parent, child) = parent_and_child("owed");
+    // The parent has a turn going that takes no messages, as while it waits on the person.
+    answers(&host, &child, "Ready to merge.");
+    ends(&host, &child, SessionState::Done, "Ready to merge.");
+    assert!(board_told(&host, &parent, 0).await.is_empty());
+    assert_eq!(logged(&host, &parent), ["Finished:\nReady to merge."]);
+    ends(&host, &parent, SessionState::Done, "Answered");
+    let told = board_told(&host, &parent, 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Ready to merge."), "{told:?}");
+    let _ = std::fs::remove_dir_all(&home);
 }

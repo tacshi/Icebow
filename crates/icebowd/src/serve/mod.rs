@@ -1489,7 +1489,7 @@ impl Connection {
             | Call::TeamDeliverRemote { .. }
             | Call::TeamRemoteSync { .. }
             | Call::TeamRegisterRemote { .. }) => {
-                host.answer_team_on(call, device.as_ref(), screen, agent_peer, ui_client).await
+                host.answer_team_on(call, device.as_ref(), agent_peer, ui_client).await
             }
             call => host.answer_on_with_origin(call, device.as_ref(), screen, agent_peer).await,
         }?;
