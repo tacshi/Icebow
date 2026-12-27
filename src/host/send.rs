@@ -779,11 +779,11 @@ impl Host {
         self.command(Call::SessionProject { session: session.clone(), project: project.clone(), include });
     }
 
-    async fn pick_and_add_folders(self) {
+    async fn pick_and_add_folders(self, intent: AddProjectIntent) {
         let dialog =
             file_dialog().title(tr_string("app.host_send.add_folder_title")).button_label(tr_string("common.add"));
         match dialog.open_folder().await {
-            Ok(Some(folder)) => self.add_folder(folder.to_string_lossy().into_owned()),
+            Ok(Some(folder)) => self.add_folder_with_intent(folder.to_string_lossy().into_owned(), intent),
             Ok(None) => {}
             Err(why) => {
                 self.say(tr_args_string("app.host_send.the_folder_picker_could_not_open_why", &[("why", &why)]))
@@ -792,7 +792,11 @@ impl Host {
     }
 
     pub(crate) fn add_project(&self) {
-        self.task((*self).pick_and_add_folders());
+        self.task((*self).pick_and_add_folders(AddProjectIntent::SelectOnly));
+    }
+
+    pub(crate) fn add_project_without_selecting(&self) {
+        self.task((*self).pick_and_add_folders(AddProjectIntent::RegisterOnly));
     }
 
     pub(crate) fn find(&self, query: &str) {
@@ -853,7 +857,15 @@ impl Host {
     }
 
     pub(crate) fn add_folder(&self, path: String) {
-        self.adding.set(true);
+        self.add_folder_with_intent(path, AddProjectIntent::SelectOnly);
+    }
+
+    pub(crate) fn add_folder_without_selecting(&self, path: String) {
+        self.add_folder_with_intent(path, AddProjectIntent::RegisterOnly);
+    }
+
+    fn add_folder_with_intent(&self, path: String, intent: AddProjectIntent) {
+        self.adding.set(Some(intent));
         self.command(Call::AddProject { path });
     }
 

@@ -333,6 +333,14 @@ const RECONNECT_QUIET: Duration = Duration::from_secs(4);
 
 pub(crate) type RoleInvocation = (SessionId, SessionId, Option<HostId>, String, u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddProjectIntent {
+    /// Replace the next session's chosen folders with only the newly added folder.
+    SelectOnly,
+    /// Register the folder without changing the next session's chosen folders.
+    RegisterOnly,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
@@ -366,7 +374,7 @@ pub(crate) struct Host {
     managed_errors: Signal<HashMap<ProjectId, SharedString>>,
     teams: Signal<HashMap<SessionId, TeamSnapshot>>,
     github: Signal<GitHubCache>,
-    adding: Signal<bool>,
+    adding: Signal<Option<AddProjectIntent>>,
     listing: Signal<Option<FolderListing>>,
     file_listing: Signal<Option<FileListing>>,
     tree: Signal<FileTree>,
@@ -619,7 +627,7 @@ impl Host {
                 managed_errors: signal(HashMap::new()),
                 teams: signal(HashMap::new()),
                 github: signal(GitHubCache::default()),
-                adding: signal(false),
+                adding: signal(None),
                 listing: signal(None),
                 file_listing: signal(None),
                 tree: signal(FileTree::default()),
@@ -941,7 +949,7 @@ impl Host {
 
     fn forget_views_and_files(&self) {
         self.github.set(GitHubCache::default());
-        self.adding.set(false);
+        self.adding.set(None);
         self.listing.set(None);
         self.file_listing.set(None);
         self.tree.set(FileTree::default());
@@ -1017,15 +1025,17 @@ impl Host {
 
     fn heard_projects(&self, projects: Vec<Project>) {
         let prev_repo = self.first_repository_id_untracked();
-        if self.adding.get_untracked() {
+        if let Some(intent) = self.adding.get_untracked() {
             let known = self.projects.get_untracked();
             let new = projects.iter().find(|project| !known.iter().any(|known| known.id == project.id));
             if let Some(new) = new {
                 batch(|| {
-                    self.chosen_cloud_repo.set(None);
-                    self.chosen.update(|chosen| chosen.push(new.id.clone()));
-                    self.chose_none_explicit.set(false);
-                    self.adding.set(false);
+                    if intent == AddProjectIntent::SelectOnly {
+                        self.chosen_cloud_repo.set(None);
+                        self.chosen.set(vec![new.id.clone()]);
+                        self.chose_none_explicit.set(false);
+                    }
+                    self.adding.set(None);
                 });
             }
         }
