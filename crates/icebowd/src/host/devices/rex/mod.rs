@@ -1475,9 +1475,15 @@ impl RexBridge {
             .ok()
             .is_some_and(|ep| ep.is_local_machine_endpoint());
         let saved_overrides = self.discovered_overrides.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let configured_server_ids: HashSet<String> = {
+        let mut synced_config_icons: Vec<(String, String)> = Vec::new();
+        let configured_server_id_map: HashMap<String, String> = {
             let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
-            configured.iter().filter_map(|c| runtimes.get(&c.id).and_then(|r| r.server_host_id.clone())).collect()
+            configured
+                .iter()
+                .filter_map(|c| {
+                    runtimes.get(&c.id).and_then(|r| r.server_host_id.clone()).map(|sid| (sid, c.id.clone()))
+                })
+                .collect()
         };
         let icebow_home = self.shared.home();
         let (to_stop, to_restart, changed) = {
@@ -1505,35 +1511,47 @@ impl RexBridge {
                             .is_ok_and(|ep| ep.is_allowed_for_discovered_child(parent_is_local, icebow_home))
                     })
                     .collect();
-                if label.is_empty() || endpoints.is_empty() {
-                    continue;
-                }
                 let rex_entry_id = item["id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
                 let remote_host_id = item["host_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
                 let icon = item["icon"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
 
-                // Skip entries referring to the parent Rex server itself.
+                // Sync host icons reported by Rex's `hosts.list` back onto matching configured
+                // hosts (including the parent server itself) before skipping them as children.
                 if let (Some(self_id), Some(rem_id)) = (parent_server_host_id, remote_host_id.as_deref())
                     && self_id == rem_id
                 {
+                    if let Some(synced_icon) = icon {
+                        synced_config_icons.push((parent_id.to_owned(), synced_icon));
+                    }
                     continue;
                 }
-                // Skip entries already configured manually in rex.json.
-                let already_configured = remote_host_id
+                if label.is_empty() || endpoints.is_empty() {
+                    continue;
+                }
+                let matched_configured_id = remote_host_id
                     .as_deref()
-                    .is_some_and(|rid| configured_server_ids.contains(rid))
-                    || configured.iter().any(|c| {
-                        c.label.eq_ignore_ascii_case(label)
-                            || endpoints.iter().any(|ep| {
-                                ep.eq_ignore_ascii_case(&c.host)
-                                    || parse_rex_endpoint(ep, DEFAULT_REX_PORT, suffix.as_deref()).ok().is_some_and(
-                                        |parsed| {
-                                            parse_rex_endpoint(&c.host, c.port, suffix.as_deref()).ok() == Some(parsed)
-                                        },
-                                    )
+                    .and_then(|rid| configured_server_id_map.get(rid).cloned())
+                    .or_else(|| {
+                        configured
+                            .iter()
+                            .find(|c| {
+                                c.label.eq_ignore_ascii_case(label)
+                                    || endpoints.iter().any(|ep| {
+                                        ep.eq_ignore_ascii_case(&c.host)
+                                            || parse_rex_endpoint(ep, DEFAULT_REX_PORT, suffix.as_deref())
+                                                .ok()
+                                                .is_some_and(|parsed| {
+                                                    parse_rex_endpoint(&c.host, c.port, suffix.as_deref()).ok()
+                                                        == Some(parsed)
+                                                })
+                                    })
                             })
+                            .map(|c| c.id.clone())
                     });
-                if already_configured {
+                if let Some(cfg_id) = matched_configured_id {
+                    if let Some(synced_icon) = icon {
+                        synced_config_icons.push((cfg_id, synced_icon));
+                    }
                     continue;
                 }
                 // Skip duplicates already discovered from another configured Rex home server.
@@ -1592,11 +1610,27 @@ impl RexBridge {
             (to_stop, to_restart, changed)
         };
 
+        let mut config_icons_changed = false;
+        if !synced_config_icons.is_empty() {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            for (cfg_id, synced_icon) in synced_config_icons {
+                if let Some(cfg) = configs.iter_mut().find(|c| c.id == cfg_id)
+                    && cfg.icon.as_deref() != Some(synced_icon.as_str())
+                {
+                    cfg.icon = Some(synced_icon);
+                    config_icons_changed = true;
+                }
+            }
+            if config_icons_changed {
+                let _ = save_configs(self.shared.home(), &configs);
+            }
+        }
+
         for id in to_stop {
             self.stop_host_task(&id);
             self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         }
-        if changed || !to_restart.is_empty() {
+        if changed || config_icons_changed || !to_restart.is_empty() {
             {
                 let mut runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
                 for entry in self.discovered.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -1852,19 +1886,16 @@ impl RexBridge {
                         dirty = true;
                     }
                 }
-                if cfg.icon.is_none() {
-                    if let Some(icon) = server_icon.filter(|s| !s.trim().is_empty()) {
+                if let Some(icon) = server_icon.filter(|s| !s.trim().is_empty()) {
+                    if cfg.icon.as_deref() != Some(icon.as_str()) {
                         cfg.icon = Some(icon);
                         dirty = true;
-                    } else {
-                        let suggested = icebow_proto::suggest_rex_host_icon(
-                            &cfg.host,
-                            &cfg.label,
-                            rex_endpoint_is_local(&cfg.host),
-                        );
-                        cfg.icon = Some(suggested.to_owned());
-                        dirty = true;
                     }
+                } else if cfg.icon.is_none() {
+                    let suggested =
+                        icebow_proto::suggest_rex_host_icon(&cfg.host, &cfg.label, rex_endpoint_is_local(&cfg.host));
+                    cfg.icon = Some(suggested.to_owned());
+                    dirty = true;
                 }
                 if dirty {
                     let _ = save_configs(self.shared.home(), &configs);

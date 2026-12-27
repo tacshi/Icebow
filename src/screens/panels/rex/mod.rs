@@ -204,6 +204,27 @@ pub(super) fn rex_detail_display_label(host: Host, detail: &RexHostDetail, untra
     }
 }
 
+/// Resolves the live display name and synced host icon for a Rex top-bar title from the latest
+/// `rex_list` snapshot (or falls back to the target's cached label and `Icon::Rex`).
+fn rex_target_bar_host(host: Host, target: &RexTarget) -> (String, Icon) {
+    let resolved = host.rex_list().with(|list| {
+        let detail = list.as_ref()?.hosts.iter().find(|h| {
+            h.id == target.host_id
+                || (!target.host_label.is_empty() && h.label.eq_ignore_ascii_case(&target.host_label))
+        })?;
+        let (label, icon, _) = rex_host_presentation(
+            host,
+            &detail.host,
+            &detail.label,
+            detail.icon.as_deref(),
+            detail.discovered_from.as_deref(),
+            detail.is_local,
+        );
+        Some((label, host_icon(icon.as_deref())))
+    });
+    resolved.unwrap_or_else(|| (target.host_display().to_owned(), Icon::Rex))
+}
+
 /// Which collection is currently shown in the sidebar when a Rex server is configured.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::screens) enum SidebarTab {
@@ -524,7 +545,10 @@ impl ActiveRex {
 
     pub(in crate::screens) fn bar_title(&self) -> BarTitle {
         match self {
-            Self::Pane { target, .. } => BarTitle::rex(target.host_display().to_owned(), target.bar_pane_name()),
+            Self::Pane { host, target } => {
+                let (label, glyph) = rex_target_bar_host(*host, target);
+                BarTitle::rex_with_icon(label, target.bar_pane_name(), glyph)
+            }
             Self::Creating { .. } => BarTitle::rex("Rex", tr("app.panels_rex.new_pane")),
         }
     }
@@ -890,8 +914,9 @@ impl Open {
                         session_windows(list, &target.host_id, &target.host_label, &target.session_id).len() > 1
                     })
                 });
+                let (label, glyph) = rex_target_bar_host(host, &target);
                 let text = if multi_windows { target.session_display().to_owned() } else { target.bar_pane_name() };
-                Some(BarTitle::rex(target.host_display().to_owned(), text))
+                Some(BarTitle::rex_with_icon(label, text, glyph))
             }
             ActiveRex::Creating { .. } => Some(BarTitle::rex("Rex", tr("app.panels_rex.new_pane"))),
         }

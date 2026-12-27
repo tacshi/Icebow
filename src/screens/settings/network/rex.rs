@@ -386,10 +386,20 @@ fn rex_icon_picker_row(
     selected_icon: impl Fn() -> String + Copy + 'static,
     on_pick: impl Fn(&'static str) + Copy + 'static,
 ) -> View {
-    const CHOICES: &[(&str, &str, Icon)] =
-        &[("computer", "Computer", Icon::Computer), ("cloud", "Cloud", Icon::Cloud), ("rex", "Rex", Icon::Rex)];
+    const CHOICES: &[(&str, &str, Icon)] = &[
+        ("globe", "Globe", Icon::Globe),
+        ("server.rack", "Server", Icon::Server),
+        ("cloud", "Cloud", Icon::Cloud),
+        ("macbook", "MacBook", Icon::Laptop),
+        ("macmini", "Mac mini", Icon::MacMini),
+        ("macstudio", "Mac Studio", Icon::MacStudio),
+        ("desktopcomputer", "Desktop", Icon::Computer),
+    ];
     view().flex_row().flex_wrap().items_center().gap_1p5().children(CHOICES.iter().map(|&(key, caption, glyph)| {
-        let active = move || selected_icon().eq_ignore_ascii_case(key);
+        let active = move || {
+            let cur = selected_icon();
+            cur.eq_ignore_ascii_case(key) || crate::screens::rex_host_icon(Some(&cur)) == glyph
+        };
         pressable()
             .flex_row()
             .items_center()

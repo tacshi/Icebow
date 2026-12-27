@@ -762,26 +762,31 @@ pub struct BarTitle {
     pub project: Option<SharedString>,
     pub text: SharedString,
     pub rex: bool,
+    pub rex_icon: Option<Icon>,
     pub loading: bool,
 }
 
 impl BarTitle {
     pub fn plain(text: impl Into<SharedString>) -> Self {
-        Self { project: None, text: text.into(), rex: false, loading: false }
+        Self { project: None, text: text.into(), rex: false, rex_icon: None, loading: false }
     }
 
     pub fn loading(text: impl Into<SharedString>) -> Self {
-        Self { project: None, text: text.into(), rex: false, loading: true }
+        Self { project: None, text: text.into(), rex: false, rex_icon: None, loading: true }
     }
 
     pub fn in_project(project: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { project: Some(project.into()), text: text.into(), rex: false, loading: false }
+        Self { project: Some(project.into()), text: text.into(), rex: false, rex_icon: None, loading: false }
     }
 
     pub fn rex(host: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self::rex_with_icon(host, text, Icon::Rex)
+    }
+
+    pub fn rex_with_icon(host: impl Into<SharedString>, text: impl Into<SharedString>, glyph: Icon) -> Self {
         let host: SharedString = host.into();
         let project = (!host.is_empty()).then_some(host);
-        Self { project, text: text.into(), rex: true, loading: false }
+        Self { project, text: text.into(), rex: true, rex_icon: Some(glyph), loading: false }
     }
 
     pub fn full(&self) -> SharedString {
@@ -801,6 +806,7 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
     let paint = status::project_ink();
     let project = computed(move || title.with(|title| title.project.clone()));
     let is_rex = computed(move || title.with(|title| title.rex));
+    let rex_glyph = computed(move || title.with(|title| title.rex_icon.unwrap_or(Icon::Rex)));
     let is_loading = computed(move || title.with(|title| title.loading));
     let prefix =
         text(move || project.get().unwrap_or_default()).style_with(move |s| match (is_rex.get(), project.get()) {
@@ -834,14 +840,15 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
         }
         if is_rex.get() {
             let side = bar_tile(step);
-            return Some(untracked(|| {
+            let glyph = rex_glyph.get();
+            return Some(untracked(move || {
                 view()
                     .size(px(side))
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
                     .text_color(crate::ui::paint::MUTED_FG)
-                    .child(icon(Icon::Rex, (side - 4.0).max(13.0)))
+                    .child(icon(glyph, (side - 4.0).max(13.0)))
                     .into_element()
             }));
         }
@@ -1477,13 +1484,24 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
         }
         top => {
             let body = if room::panes() {
+                let list_divider = (!is_desktop()).then(|| {
+                    view()
+                        .absolute()
+                        .right_0()
+                        .top(move || px(safe_area().top.0))
+                        .bottom_0()
+                        .w(px(1.0))
+                        .bg(crate::ui::paint::BORDER)
+                        .pointer_events(PointerEvents::None)
+                });
                 let list = view()
                     .w(px(INBOX))
                     .flex_shrink_0()
-                    .border_r(px(1.0))
-                    .border_color(crate::ui::paint::BORDER)
+                    .when(is_desktop(), |v| v.border_r(px(1.0)).border_color(crate::ui::paint::BORDER))
+                    .when(!is_desktop(), |v| v.relative())
                     .style_when(move || !side() || stage_full(), |s| s.hidden())
-                    .child(inbox);
+                    .child(inbox)
+                    .child(list_divider);
                 let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
                 let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
                 let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);

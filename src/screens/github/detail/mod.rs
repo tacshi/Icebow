@@ -1366,6 +1366,7 @@ fn pull_detail_view(
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
+                .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(16.0) })
                 .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "conversation", |s| s.hidden())
                 .child(conversation_body),
@@ -1374,6 +1375,7 @@ fn pull_detail_view(
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
+                .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(16.0) })
                 .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "checks", |s| s.hidden())
                 .child(checks_body),
@@ -1382,6 +1384,7 @@ fn pull_detail_view(
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
+                .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(16.0) })
                 .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "files", |s| s.hidden())
                 .child(files_body),

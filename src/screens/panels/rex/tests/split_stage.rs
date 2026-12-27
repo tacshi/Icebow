@@ -1245,10 +1245,6 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
     let split_pane = ipad.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing split pane")?.bounds;
     let split_hdr = ipad.screen().layout("id:rex-pane-header-block:working")?.ok_or("missing split header")?.bounds;
     let split_more = ipad.screen().layout("id:rex-pane-more-block:working")?.ok_or("missing split more")?.bounds;
-    let split_sr =
-        ipad.screen().layout("id:rex-pane-split-right-block:working")?.ok_or("missing split split-right")?.bounds;
-    let split_sd =
-        ipad.screen().layout("id:rex-pane-split-down-block:working")?.ok_or("missing split split-down")?.bounds;
     let split_close = ipad.screen().layout("id:rex-split-close-block:working")?.ok_or("missing split close")?.bounds;
     let split_pill = ipad.screen().layout("id:terminal-tab-pill")?.ok_or("missing split pill")?.bounds;
     let split_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing split add")?.bounds;
@@ -1281,39 +1277,34 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
     let single_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing single add")?.bounds;
     let single_hud = ipad.screen().layout("id:terminal-minimap-hud")?.ok_or("missing single hud")?.bounds;
 
-    // Exact same pane top gap, pane height, and header height across split and single tabs.
+    // Split tab keeps its 3pt card inset while single-pane tab sits flush (no triple vertical
+    // border beside Stage); header height stays identical across both.
+    let split_inset = SPLIT_GUTTER / 2.0;
     assert!(
-        (split_pane.origin.y.0 - single_pane.origin.y.0).abs() < 0.5,
-        "top gap jumped between split and single tab: split={split_pane:?}, single={single_pane:?}"
+        ((split_pane.origin.y.0 - single_pane.origin.y.0) - split_inset).abs() < 0.5,
+        "split tab should inset by SPLIT_GUTTER/2 relative to flush single tab: split={split_pane:?}, single={single_pane:?}"
     );
     assert!(
-        (split_pane.size.height.0 - single_pane.size.height.0).abs() < 0.5,
-        "pane height jumped between split and single tab: split={split_pane:?}, single={single_pane:?}"
+        ((single_pane.size.height.0 - split_pane.size.height.0) - SPLIT_GUTTER).abs() < 0.5,
+        "flush single tab reclaims SPLIT_GUTTER vertical height: split={split_pane:?}, single={single_pane:?}"
     );
     assert!(
-        (split_hdr.origin.y.0 - single_hdr.origin.y.0).abs() < 0.5
-            && (split_hdr.size.height.0 - single_hdr.size.height.0).abs() < 0.5,
-        "pane titlebar geometry jumped: split={split_hdr:?}, single={single_hdr:?}"
+        (split_hdr.size.height.0 - single_hdr.size.height.0).abs() < 0.5,
+        "pane titlebar height changed: split={split_hdr:?}, single={single_hdr:?}"
     );
-    // Exact same trailing tools vertical alignment and right edge; single-pane hides Float & Zoom.
+    // Single-pane hides Float & Zoom while keeping Split right / Split down / Close cleanly aligned.
     assert!(
-        (split_close.origin.y.0 - single_close.origin.y.0).abs() < 0.5
-            && ((split_close.origin.x.0 + split_close.size.width.0)
-                - (single_close.origin.x.0 + single_close.size.width.0))
-                .abs()
-                < 0.5,
-        "trailing pane tools moved between split and single tab: split={split_close:?}, single={single_close:?}"
+        single_close.origin.x.0 + single_close.size.width.0 >= split_close.origin.x.0 + split_close.size.width.0,
+        "single-pane close sits cleanly at flush right edge: split={split_close:?}, single={single_close:?}"
     );
     assert!(
-        (split_sr.origin.x.0 - single_sr.origin.x.0).abs() < 0.5
-            && (split_sr.origin.y.0 - single_sr.origin.y.0).abs() < 0.5
-            && (split_sd.origin.x.0 - single_sd.origin.x.0).abs() < 0.5
-            && (split_sd.origin.y.0 - single_sd.origin.y.0).abs() < 0.5,
-        "Split right / Split down must stay anchored when Float & Zoom show/hide: split=({split_sr:?}, {split_sd:?}), single=({single_sr:?}, {single_sd:?})"
+        single_sr.origin.x.0 + single_sr.size.width.0 <= single_sd.origin.x.0 + 0.5
+            && single_sd.origin.x.0 + single_sd.size.width.0 <= single_close.origin.x.0 + 0.5,
+        "Split right / Split down / Close keep order on single pane: sr={single_sr:?}, sd={single_sd:?}, close={single_close:?}"
     );
     assert!(
-        (split_more.origin.y.0 - single_more.origin.y.0).abs() < 0.5 && single_more.origin.x.0 > split_more.origin.x.0,
-        "single-pane more menu stays aligned vertically and shifts right when Float/Zoom hide: split={split_more:?}, single={single_more:?}"
+        single_more.origin.x.0 > split_more.origin.x.0,
+        "single-pane more menu shifts right when Float/Zoom hide: split={split_more:?}, single={single_more:?}"
     );
     assert!(ipad.screen().layout("id:rex-pane-float-block:blocked")?.is_none(), "single pane hides Float");
     assert!(ipad.screen().layout("id:rex-pane-zoom-block:blocked")?.is_none(), "single pane hides Zoom");
@@ -1366,26 +1357,22 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
         desk_app.screen().layout("id:rex-split-close-block:blocked")?.ok_or("missing desktop single close")?.bounds;
 
     assert!(
-        (d_split_pane.origin.y.0 - d_single_pane.origin.y.0).abs() < 0.5,
-        "desktop top gap differed between split and single pane: split={d_split_pane:?}, single={d_single_pane:?}"
+        ((d_split_pane.origin.y.0 - d_single_pane.origin.y.0) - split_inset).abs() < 0.5,
+        "desktop split tab should inset by SPLIT_GUTTER/2 relative to flush single pane: split={d_split_pane:?}, single={d_single_pane:?}"
     );
     assert!(
-        (d_split_pane.size.height.0 - d_single_pane.size.height.0).abs() < 0.5,
-        "desktop pane height differed: split={d_split_pane:?}, single={d_single_pane:?}"
+        ((d_single_pane.size.height.0 - d_split_pane.size.height.0) - SPLIT_GUTTER).abs() < 0.5,
+        "desktop flush single pane reclaims SPLIT_GUTTER vertical height: split={d_split_pane:?}, single={d_single_pane:?}"
     );
     assert!(
-        (d_split_hdr.origin.y.0 - d_single_hdr.origin.y.0).abs() < 0.5
-            && (d_split_hdr.size.height.0 - d_single_hdr.size.height.0).abs() < 0.5
+        (d_split_hdr.size.height.0 - d_single_hdr.size.height.0).abs() < 0.5
             && (d_single_hdr.size.height.0 - 30.0).abs() < 0.5,
-        "desktop titlebar height/top differed: split={d_split_hdr:?}, single={d_single_hdr:?}"
+        "desktop titlebar height differed: split={d_split_hdr:?}, single={d_single_hdr:?}"
     );
     assert!(
-        (d_split_close.origin.y.0 - d_single_close.origin.y.0).abs() < 0.5
-            && ((d_split_close.origin.x.0 + d_split_close.size.width.0)
-                - (d_single_close.origin.x.0 + d_single_close.size.width.0))
-                .abs()
-                < 0.5,
-        "desktop trailing tools shifted: split={d_split_close:?}, single={d_single_close:?}"
+        d_single_close.origin.x.0 + d_single_close.size.width.0
+            >= d_split_close.origin.x.0 + d_split_close.size.width.0,
+        "desktop flush single pane trailing close aligns to right edge: split={d_split_close:?}, single={d_single_close:?}"
     );
     Ok(())
 }

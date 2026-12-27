@@ -1359,6 +1359,61 @@ fn discovered_hosts_from_hosts_list_sync_dedup_and_cleanup() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+#[test]
+fn hosts_list_syncs_updated_icons_onto_configured_parent_and_peer_hosts() {
+    let home = std::env::temp_dir().join(format!("icebow-rex-icon-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let bridge = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+
+    let parent = bridge
+        .add_host_with_options(
+            Some("rockymac-rex".into()),
+            "rockymac-rex.taild4099.ts.net".into(),
+            None,
+            Vec::new(),
+            Some("rex".into()),
+        )
+        .unwrap();
+    let bwg = bridge
+        .add_host_with_options(
+            Some("BWG".into()),
+            "ssh://shibang@66.112.219.194".into(),
+            None,
+            Vec::new(),
+            Some("cloud".into()),
+        )
+        .unwrap();
+
+    let raw = vec![
+        json!({
+            "id": "host:self",
+            "label": "This Mac",
+            "host_id": "self-server-uuid",
+            "icon": "macbook",
+            "endpoints": ["rockymac-rex.taild4099.ts.net"]
+        }),
+        json!({
+            "id": "host:bwg",
+            "label": "BWG",
+            "icon": "server.rack",
+            "endpoints": ["ssh://shibang@66.112.219.194"]
+        }),
+    ];
+
+    bridge.apply_discovered_hosts(&parent.id, &parent.label, Some("self-server-uuid"), &raw);
+
+    let statuses = bridge.statuses();
+    let parent_after = statuses.iter().find(|h| h.id == parent.id).unwrap();
+    let bwg_after = statuses.iter().find(|h| h.id == bwg.id).unwrap();
+    assert_eq!(parent_after.icon.as_deref(), Some("macbook"));
+    assert_eq!(bwg_after.icon.as_deref(), Some("server.rack"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn end_to_end_hosts_list_discovery_and_unix_transport_against_real_rex_servers() {

@@ -136,6 +136,8 @@ pub enum Icon {
     Cloud,
     Server,
     Laptop,
+    MacMini,
+    MacStudio,
     WifiOff,
     More,
     Move,
@@ -539,6 +541,12 @@ impl Icon {
                 r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>"#
             }
             Icon::Laptop => r#"<rect width="18" height="12" x="3" y="4" rx="2" ry="2"/><path d="M2 20h20"/>"#,
+            Icon::MacMini => {
+                r#"<rect width="20" height="7" x="2" y="8.5" rx="2"/><circle cx="6.5" cy="12" r="0.85" fill="currentColor" stroke="none"/><circle cx="10" cy="12" r="0.85" fill="currentColor" stroke="none"/><path d="M14.5 12h3"/>"#
+            }
+            Icon::MacStudio => {
+                r#"<rect width="18" height="11" x="3" y="6.5" rx="2.5"/><path d="M7 13.5h3.5"/><circle cx="14" cy="13.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="17" cy="13.5" r="0.85" fill="currentColor" stroke="none"/>"#
+            }
             Icon::WifiOff => {
                 r#"<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>"#
             }

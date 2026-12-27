@@ -15,8 +15,9 @@ use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{
     github::{
-        self, disambiguated_repo_name, distinct_repo_slugs, pr_dedup_key, pr_label_prefix, pr_matches_link,
-        primary_pull_request, pull_request_chip_state, pull_requests, running_checks,
+        self, cached_pr_ci_state, disambiguated_repo_name, distinct_repo_slugs, pr_can_show_running_checks,
+        pr_dedup_key, pr_label_prefix, pr_matches_link, primary_pull_request, pull_request_chip_state,
+        pull_request_chip_state_with_ci, pull_requests, running_checks,
     },
     panels::background,
     preview,
@@ -1213,12 +1214,28 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
             let pr_key = stored(entry.with_untracked(pr_dedup_key));
             let is_primary =
                 move || is_desktop() && pane_focusable() && primary_pr.with(|p| pr_key.with(|k| p.as_ref() == Some(k)));
+            let detail_ci = computed(move || cached_pr_ci_state(host, &entry.get()));
             let is_running = computed(move || {
                 let link = entry.get();
-                ci.with(|ci| {
+                let from_session_ci = ci.with(|ci| {
                     ci.as_ref().and_then(|c| c.pr.as_ref()).is_some_and(|p| pr_matches_link(&link, p.number, &p.url))
-                })
+                });
+                if from_session_ci {
+                    return true;
+                }
+                detail_ci.get() == Some(CiState::Running)
+                    && of().is_some_and(|session| pr_can_show_running_checks(&session, &link))
             });
+            let is_viewing = move || {
+                stage.is_some_and(|st| {
+                    st.is_surface_visible(&SurfaceId::github())
+                        && st.opened_github_item().is_some_and(|item| {
+                            item.host == host
+                                && item.kind == GitHubKind::PullRequest
+                                && item.number == entry.with(|l| l.number)
+                        })
+                })
+            };
             let open_this = move || {
                 if let Some(session) = untracked(of) {
                     let link = entry.get_untracked();
@@ -1246,6 +1263,10 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                     bindable(
                         ActionId::SessionPr,
                         running_chip(Running::Checks, "app.screens_tray.checks", says, || None)
+                            .selected(is_viewing)
+                            .style_when(is_viewing, |s| {
+                                s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND)
+                            })
                             .test_id("open-pull-request")
                             .on_press(open_this)
                             .child(action_badge(ActionId::SessionPr, false, is_primary))
@@ -1254,14 +1275,28 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 } else {
                     let chip = computed(move || {
                         let link = entry.get();
-                        of().map(|session| pull_request_chip_state(&session, &link))
+                        let live_ci = detail_ci.get();
+                        of().map(|session| pull_request_chip_state_with_ci(&session, &link, live_ci))
                             .unwrap_or_else(|| (PullRequestChipStatus::Open, format!("PR #{}", link.number)))
                     });
                     let status = move || chip.with(|(status, _)| *status);
                     let says = move || SharedString::from(chip.with(|(_, says)| says.clone()));
+                    let quiet_viewing = move || {
+                        is_viewing()
+                            && !matches!(
+                                status(),
+                                PullRequestChipStatus::Failed
+                                    | PullRequestChipStatus::Conflicts
+                                    | PullRequestChipStatus::AwaitingApproval
+                            )
+                    };
                     bindable(
                         ActionId::SessionPr,
                         pull_request_chip(status, says)
+                            .selected(is_viewing)
+                            .style_when(quiet_viewing, |s| {
+                                s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND)
+                            })
                             .test_id("open-pull-request")
                             .on_press(open_this)
                             .child(action_badge(ActionId::SessionPr, false, is_primary))

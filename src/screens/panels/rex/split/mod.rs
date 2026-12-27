@@ -1354,6 +1354,7 @@ fn rex_split_pane(
         )
     };
 
+    let card_framed = move || (is_split() && !is_zoomed()) || is_floating();
     pane_card_shell(
         format!("rex-split-pane-{block_id}"),
         format!("rex-floating-pane-{block_id}"),
@@ -1361,7 +1362,7 @@ fn rex_split_pane(
         rect,
         move || is_shown().then(page_delta),
         z_index,
-        || true,
+        card_framed,
         is_floating,
         is_focused,
         is_blocked,
