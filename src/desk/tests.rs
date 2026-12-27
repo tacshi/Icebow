@@ -5,9 +5,9 @@ use icebow_proto::{AgentCommand, Project, ProjectId};
 use super::{
     about,
     composer::{
-        ProviderOffer, artifact_asked, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers,
-        named_offer_rank, parse_artifact_slash, pasted_name, pick_bare_session, pick_empty_at_offers,
-        pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier,
+        OwnCommand, ProviderOffer, artifact_asked, asked_for, finish_staged, found_by, fresh_slot,
+        merge_non_empty_offers, named_offer_rank, pasted_name, pick_bare_session, pick_empty_at_offers,
+        pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier, with_own,
         without_active_query, written_in,
     },
     found_in,
@@ -34,6 +34,82 @@ fn project(name: &str, added_ms: u64) -> Project {
         logo: None,
         managed: false,
     }
+}
+
+fn make_session(
+    id: &str,
+    title: &str,
+    state: icebow_proto::SessionState,
+    turns: u64,
+    updated_ms: u64,
+) -> icebow_proto::SessionSummary {
+    icebow_proto::SessionSummary {
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        prepare_failure: None,
+        git_work: None,
+        stall_warning: None,
+        project_paths: Vec::new(),
+        id: icebow_proto::SessionId(id.into()),
+        title: title.into(),
+        asked: None,
+        projects: vec!["Icebow".into()],
+        state,
+        says: String::new(),
+        updated_ms,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: "Antigravity".into(),
+        agents: vec!["Antigravity".into()],
+        since_ms: updated_ms,
+        turns,
+        archived: false,
+        created_ms: updated_ms,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+        team: None,
+    }
+}
+
+fn make_sidecar(
+    id: &str,
+    parent: &str,
+    handle: &str,
+    label: &str,
+    state: icebow_proto::SessionState,
+    updated_ms: u64,
+) -> icebow_proto::SessionSummary {
+    let mut s = make_session(id, label, state, 1, updated_ms);
+    s.agent = label.into();
+    s.agents = vec![label.into()];
+    s.role = Some(icebow_proto::SessionSidecar {
+        parent: icebow_proto::SessionId(parent.into()),
+        parent_host: None,
+        agent_id: handle.into(),
+        handle: handle.into(),
+        label: label.into(),
+        access: icebow_proto::SidecarAccess::ReadOnly,
+        model: None,
+        effort: None,
+    });
+    s
 }
 
 #[test]
@@ -144,20 +220,37 @@ fn a_command_is_found_by_how_its_name_begins_then_by_its_name_then_by_what_it_do
 }
 
 #[test]
-fn artifact_slash_command_parses_bare_and_filtered_forms_without_false_matches() {
-    assert_eq!(parse_artifact_slash("/artifact"), Some(None));
-    assert_eq!(parse_artifact_slash("  /ARTIFACT  "), Some(None));
-    assert_eq!(parse_artifact_slash("/artifact plan"), Some(Some("plan".into())));
-    assert_eq!(parse_artifact_slash("/artifact\timplementation_plan.md "), Some(Some("implementation_plan.md".into())));
-    assert_eq!(parse_artifact_slash("/artifacts"), None);
-    assert_eq!(parse_artifact_slash("/artifact-list"), None);
-    assert_eq!(parse_artifact_slash("open /artifact"), None);
+fn icebows_own_commands_are_told_from_the_agents_by_their_whole_name() {
+    assert_eq!(OwnCommand::parse("/artifact"), Some((OwnCommand::Artifact, "")));
+    assert_eq!(OwnCommand::parse("  /ARTIFACT\tplan.md "), Some((OwnCommand::Artifact, "\tplan.md ")));
+    assert_eq!(OwnCommand::parse("/btw why a queue?"), Some((OwnCommand::Btw, " why a queue?")));
+    assert_eq!(OwnCommand::parse("/btw\nwhy?"), Some((OwnCommand::Btw, "\nwhy?")));
+    for agents in ["/artifacts", "/artifact-list", "/btws", "/review btw", "/", "btw", "see /btw", "/\u{e9}t\u{e9}"] {
+        assert_eq!(OwnCommand::parse(agents), None, "{agents}");
+    }
+}
 
+#[test]
+fn artifacts_are_looked_for_once_a_space_follows_the_command() {
     assert_eq!(artifact_asked("/artifact"), None);
     assert_eq!(artifact_asked("/artifact "), Some(""));
     assert_eq!(artifact_asked("/ARTIFACT   plan "), Some("plan"));
     assert_eq!(artifact_asked("/artifacts plan"), None);
+    assert_eq!(artifact_asked("/btw plan"), None);
     assert_eq!(artifact_asked("hello /artifact plan"), None);
+}
+
+#[test]
+fn icebows_own_commands_come_before_the_agents_and_take_the_place_of_their_namesakes() {
+    let agents = || ["review", "BTW"].map(|name| AgentCommand { name: name.into(), ..Default::default() }).to_vec();
+    let names = |session: Option<&icebow_proto::SessionSummary>| {
+        with_own(agents(), session).into_iter().map(|command| command.name).collect::<Vec<_>>()
+    };
+    let main = make_session("w-main", "Main", icebow_proto::SessionState::Done, 1, 1);
+    let sidecar = make_sidecar("w-side", "w-main", "codex", "Codex", icebow_proto::SessionState::Done, 1);
+    assert_eq!(names(Some(&main)), ["artifact", "btw", "review"]);
+    assert_eq!(names(Some(&sidecar)), ["artifact", "review"], "a sidecar has no side of its own");
+    assert_eq!(names(None), ["review"]);
 }
 
 #[test]
@@ -1376,7 +1469,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
     };
 
     use icebow_client::Update;
-    use icebow_proto::{SessionId, SessionSidecar, SessionState, SessionSummary, SidecarAccess, SidecarContextMode};
+    use icebow_proto::{SessionId, SessionState, SidecarContextMode};
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Points, Root};
     use nsh_testing::Headless;
@@ -1385,76 +1478,6 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
     static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
     let result = RESULT.get_or_init(|| Mutex::new(None));
     *result.lock().unwrap() = None;
-
-    fn make_session(id: &str, title: &str, state: SessionState, turns: u64, updated_ms: u64) -> SessionSummary {
-        SessionSummary {
-            pinned: false,
-            context_usage: None,
-            draft: None,
-            recovery: None,
-            prepare_failure: None,
-            git_work: None,
-            stall_warning: None,
-            project_paths: Vec::new(),
-            id: SessionId(id.into()),
-            title: title.into(),
-            asked: None,
-            projects: vec!["Icebow".into()],
-            state,
-            says: String::new(),
-            updated_ms,
-            settled: false,
-            next: None,
-            request: None,
-            changes: None,
-            handed: None,
-            attached: None,
-            chosen: Vec::new(),
-            held: Vec::new(),
-            agent: "Antigravity".into(),
-            agents: vec!["Antigravity".into()],
-            since_ms: updated_ms,
-            turns,
-            archived: false,
-            created_ms: updated_ms,
-            tasks: Vec::new(),
-            ci: None,
-            forks: false,
-            worktree_branch: None,
-            claims: Vec::new(),
-            links: Vec::new(),
-            plugin_links: Vec::new(),
-            pr_watch: None,
-            paused: None,
-            from: None,
-            role: None,
-            team: None,
-        }
-    }
-
-    fn make_sidecar(
-        id: &str,
-        parent: &str,
-        handle: &str,
-        label: &str,
-        state: SessionState,
-        updated_ms: u64,
-    ) -> SessionSummary {
-        let mut s = make_session(id, label, state, 1, updated_ms);
-        s.agent = label.into();
-        s.agents = vec![label.into()];
-        s.role = Some(SessionSidecar {
-            parent: SessionId(parent.into()),
-            parent_host: None,
-            agent_id: handle.into(),
-            handle: handle.into(),
-            label: label.into(),
-            access: SidecarAccess::ReadOnly,
-            model: None,
-            effort: None,
-        });
-        s
-    }
 
     #[component]
     fn PerSessionSidecarBench() -> impl IntoElement {

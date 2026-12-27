@@ -1,5 +1,8 @@
 use super::*;
 
+/// Maximum history entries returned by MCP `read_main(include_history: true)`.
+const MAX_READ_MAIN_HISTORY_ENTRIES: usize = 24;
+
 pub(super) fn diff_hash(diff: &str) -> String {
     if diff.is_empty() {
         return String::new();
@@ -202,11 +205,7 @@ pub(super) fn pack_initial_context(
             (sections.join("\n\n"), seen_seq, hash)
         }
         SidecarContextMode::RecentSummary => {
-            let text = if has_main_history {
-                recap::told(home, opening, conversation, None).map(|before| before.text).unwrap_or_default()
-            } else {
-                String::new()
-            };
+            let text = if has_main_history { recap::beside(home, opening, conversation) } else { String::new() };
             (text, seen_seq, String::new())
         }
     }

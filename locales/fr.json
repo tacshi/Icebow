@@ -70,14 +70,19 @@
       "that_sign_in_link_is_no_longer_waited_fo": "Ce lien de connexion n’est plus attendu. Recommencez depuis Réglages → Connecteurs."
     },
     "desk_composer": {
+      "ask_on_the_side": "Poser une question en aparté pendant qu’il travaille",
       "attach": "Joindre",
       "attach_photos_and_videos": "Joindre des photos et des vidéos",
+      "its_agent_cannot_be_asked_now": "L’agent de cette session ne peut pas être interrogé pour le moment.",
       "name_could_not_be_kept_to_attach_it_why": "Impossible de conserver %{name} pour le joindre : %{why}",
       "name_is_too_large_to_paste_attach_it_as": "%{name} est trop volumineux pour être collé. Joignez-le comme fichier depuis +.",
+      "open_a_session_to_ask_on_the_side": "Ouvrez une session pour poser une question en aparté.",
       "open_a_session_to_view_its_artifacts": "Ouvrez une session pour voir ses artefacts.",
       "photos_and_videos": "Photos et vidéos",
+      "say_what_to_ask_on_the_side": "Écrivez votre question après /btw.",
       "the_file_chooser_could_not_open_why": "Impossible d’ouvrir le sélecteur de fichiers : %{why}",
       "the_photo_library_could_not_open_why": "Impossible d’ouvrir la photothèque : %{why}",
+      "this_is_on_the_side_already": "Cette session est déjà en aparté. Posez votre question ici, sans /btw.",
       "what_was_added_could_not_be_kept_to_atta": "Impossible de conserver ce qui a été ajouté pour le joindre."
     },
     "desk_hosts": {

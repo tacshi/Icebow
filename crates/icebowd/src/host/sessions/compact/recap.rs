@@ -62,6 +62,30 @@ pub(in crate::host::sessions) fn told(
     conversation: Vec<Timed>,
     now: Option<u64>,
 ) -> Option<Before> {
+    let mut before = gathered(home, opening, conversation, now)?;
+    before.text = format!(
+        "This is Icebow: you are taking over a session the person began with another agent, or in an earlier \
+         session of yours that you cannot see. Its work so far is in the folders you are in. What came before, \
+         oldest first:\n\n{}\n\nGo on from there with what the person says now:",
+        before.text
+    );
+    Some(before)
+}
+
+/// What was said so far in the main session, for a sidecar beside it: the same as an agent taking it
+/// over is told, but the session stays its own agent's. Empty when nothing was said.
+pub(in crate::host::sessions) fn beside(home: &Path, opening: Option<Opening>, conversation: Vec<Timed>) -> String {
+    gathered(home, opening, conversation, None).map_or_else(String::new, |before| {
+        format!(
+            "What was said so far in the main session, oldest first. Its own agent carries on with that work; you \
+             are beside it for the request that follows:\n\n{}",
+            before.text
+        )
+    })
+}
+
+/// The latest of what was said in a session, oldest first, with the files that came with it.
+fn gathered(home: &Path, opening: Option<Opening>, conversation: Vec<Timed>, now: Option<u64>) -> Option<Before> {
     let entries: Vec<Timed> = conversation.into_iter().filter(|timed| Some(timed.seq.0) != now).collect();
     let compacted_at = entries.iter().rposition(|timed| {
         matches!(
@@ -118,15 +142,10 @@ pub(in crate::host::sessions) fn told(
     if latest.is_empty() {
         return None;
     }
-    let mut told = String::from(
-        "This is Icebow: you are taking over a session the person began with another agent, or in an earlier \
-         session of yours that you cannot see. Its work so far is in the folders you are in. What came before, \
-         oldest first:",
-    );
+    let mut said: Vec<String> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
     for (one, attached) in latest.into_iter().rev() {
-        told.push_str("\n\n");
-        told.push_str(&one);
+        said.push(one);
         for path in attached {
             if !files.contains(&path) {
                 files.push(path);
@@ -137,8 +156,7 @@ pub(in crate::host::sessions) fn told(
         let drop_count = files.len() - MOST_FILES;
         files.drain(..drop_count);
     }
-    told.push_str("\n\nGo on from there with what the person says now:");
-    Some(Before { text: told, files })
+    Some(Before { text: said.join("\n\n"), files })
 }
 
 #[cfg(test)]
@@ -185,6 +203,18 @@ mod tests {
             None,
             "nothing came before a first request"
         );
+    }
+
+    #[test]
+    fn a_sidecar_is_told_what_was_said_without_being_handed_the_session() {
+        let home = Path::new("/nonexistent");
+        let opening = || Some(Opening { text: "Build the queue".into(), files: Vec::new() });
+        let answered = vec![timed(1, Item::Note { text: "Reading the worker first".into() })];
+        let told = beside(home, opening(), answered);
+        assert!(told.contains("The person said:\nBuild the queue"), "{told}");
+        assert!(told.contains("Its agent noted:\nReading the worker first"), "{told}");
+        assert!(!told.contains("taking over") && !told.contains("Go on from there"), "{told}");
+        assert_eq!(beside(home, None, Vec::new()), "");
     }
 
     #[test]

@@ -70,14 +70,19 @@
       "that_sign_in_link_is_no_longer_waited_fo": "해당 로그인 링크는 더 이상 대기 중이 아닙니다. 설정 → 커넥터에서 다시 시작하세요."
     },
     "desk_composer": {
+      "ask_on_the_side": "작업 중에 잠깐 따로 질문하기",
       "attach": "첨부",
       "attach_photos_and_videos": "사진 및 비디오 첨부",
+      "its_agent_cannot_be_asked_now": "지금은 이 세션의 에이전트에게 질문할 수 없습니다.",
       "name_could_not_be_kept_to_attach_it_why": "첨부하기 위해 %{name}을(를) 보관할 수 없습니다: %{why}",
       "name_is_too_large_to_paste_attach_it_as": "%{name}은(는) 너무 커서 붙여넣을 수 없습니다. +에서 파일로 첨부하세요.",
+      "open_a_session_to_ask_on_the_side": "따로 질문하려면 세션을 여세요.",
       "open_a_session_to_view_its_artifacts": "산출물을 보려면 세션을 여세요.",
       "photos_and_videos": "사진 및 비디오",
+      "say_what_to_ask_on_the_side": "/btw 뒤에 질문할 내용을 입력하세요.",
       "the_file_chooser_could_not_open_why": "파일 선택기를 열 수 없습니다: %{why}",
       "the_photo_library_could_not_open_why": "사진 보관함을 열 수 없습니다: %{why}",
+      "this_is_on_the_side_already": "여기는 이미 따로 질문하는 세션입니다. /btw 없이 바로 질문하세요.",
       "what_was_added_could_not_be_kept_to_atta": "추가한 항목을 첨부용으로 보관할 수 없습니다."
     },
     "desk_hosts": {

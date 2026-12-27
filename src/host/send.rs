@@ -1561,14 +1561,6 @@ impl Host {
                 }
             }
         }
-        if self.open_session().is_some() && !base.iter().any(|existing| existing.name.eq_ignore_ascii_case("artifact"))
-        {
-            base.push(AgentCommand {
-                name: "artifact".to_owned(),
-                about: tr_string("app.host_send.review_session_artifacts"),
-                hint: "[name]".to_owned(),
-            });
-        }
         base
     }
 

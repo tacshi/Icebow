@@ -531,7 +531,7 @@ fn pinned_quick_actions_group(desk: Desk) -> impl IntoElement {
                 let key_spoken = key.clone();
                 let title = SharedString::from(format!("/{key}"));
                 let about = move || -> SharedString {
-                    let current_cmds = desk.current().agent_commands();
+                    let current_cmds = desk.usable_commands();
                     if let Some(cmd) = current_cmds.iter().find(|c| c.name.eq_ignore_ascii_case(&key_status)) {
                         if !cmd.about.trim().is_empty() {
                             return SharedString::from(cmd.about.clone());

@@ -70,14 +70,19 @@
       "that_sign_in_link_is_no_longer_waited_fo": "已不再等待該登入連結。請從「設定 → 連接器」重新開始。"
     },
     "desk_composer": {
+      "ask_on_the_side": "在它工作時順便問個問題",
       "attach": "加入",
       "attach_photos_and_videos": "加入照片和影片",
+      "its_agent_cannot_be_asked_now": "目前無法向此工作階段的代理提問。",
       "name_could_not_be_kept_to_attach_it_why": "無法保留 %{name} 以加入附件：%{why}",
       "name_is_too_large_to_paste_attach_it_as": "%{name} 過大，無法貼上。請透過 + 以檔案加入。",
+      "open_a_session_to_ask_on_the_side": "打開工作階段以順便提問。",
       "open_a_session_to_view_its_artifacts": "打開工作階段以檢視其產出物。",
       "photos_and_videos": "照片和影片",
+      "say_what_to_ask_on_the_side": "請在 /btw 後寫下你想問的內容。",
       "the_file_chooser_could_not_open_why": "無法打開檔案選擇器：%{why}",
       "the_photo_library_could_not_open_why": "無法打開照片圖庫：%{why}",
+      "this_is_on_the_side_already": "這裡已經是順便提問的工作階段。直接在此提問即可，無需 /btw。",
       "what_was_added_could_not_be_kept_to_atta": "無法保留加入的內容以作附件。"
     },
     "desk_hosts": {

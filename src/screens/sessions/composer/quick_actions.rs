@@ -242,7 +242,7 @@ pub(super) fn bar(
         }
         let has_open_pr = github::has_open_pull_request(&session);
         let pinned = desk.pinned_spells();
-        let commands = if pinned.is_empty() { Vec::new() } else { host.agent_commands() };
+        let commands = if pinned.is_empty() { Vec::new() } else { desk.usable_commands() };
         session_quick_actions(&session, has_open_pr, &pinned, &commands)
     };
     QuickActionsBar {

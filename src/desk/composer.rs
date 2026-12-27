@@ -190,37 +190,68 @@ fn command_asked(draft: &str) -> Option<&str> {
     draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
 }
 
-/// Parses a bare or filtered `/artifact [query]` slash command submitted from the composer.
-/// Matches `/artifact` (case-insensitive) followed by end-of-string or whitespace, never `/artifacts`.
-pub(super) fn parse_artifact_slash(text: &str) -> Option<Option<String>> {
-    let trimmed = text.trim();
-    let rest = trimmed.strip_prefix('/')?;
-    let head = rest.get(..8)?;
-    if !head.eq_ignore_ascii_case("artifact") {
-        return None;
-    }
-    let tail = &rest[8..];
-    if tail.is_empty() {
-        return Some(None);
-    }
-    if !tail.chars().next().is_some_and(char::is_whitespace) {
-        return None;
-    }
-    let query = tail.trim();
-    Some((!query.is_empty()).then(|| query.to_owned()))
+/// Icebow's own `/` commands. They are offered beside the ones the session's agent and the plugins
+/// bring, and Icebow runs them itself: every other `/` command goes to the agent as it was typed.
+///
+/// A new one is a variant here, listed in [`OwnCommand::ALL`], and what it does in `Desk::run_own`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnCommand {
+    /// Opens one of the session's artifacts in the Stage.
+    Artifact,
+    /// Asks the session's agent something on the side, in the Stage, while the session goes on.
+    Btw,
 }
 
-/// Returns the active filter query when the composer draft is in `/artifact <query>` argument mode
-/// (requiring at least one whitespace character after `/artifact`).
-pub(crate) fn artifact_asked(draft: &str) -> Option<&str> {
-    let rest = draft.strip_prefix('/')?;
-    let head = rest.get(..8)?;
-    if !head.eq_ignore_ascii_case("artifact") {
-        return None;
+impl OwnCommand {
+    const ALL: [Self; 2] = [Self::Artifact, Self::Btw];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Artifact => "artifact",
+            Self::Btw => "btw",
+        }
     }
-    let tail = &rest[8..];
-    let first = tail.chars().next()?;
-    first.is_whitespace().then(|| tail.trim())
+
+    fn offer(self) -> AgentCommand {
+        let (about, hint) = match self {
+            Self::Artifact => (tr_string("app.host_send.review_session_artifacts"), "[name]"),
+            Self::Btw => (tr_string("app.desk_composer.ask_on_the_side"), "[question]"),
+        };
+        AgentCommand { name: self.name().to_owned(), about, hint: hint.to_owned() }
+    }
+
+    /// Whether `session` is one to use this in. A sidecar is already on the side of its session, and
+    /// has none of its own.
+    fn fits(self, session: &SessionSummary) -> bool {
+        match self {
+            Self::Artifact => true,
+            Self::Btw => session.role.is_none(),
+        }
+    }
+
+    /// The command `text` begins with, and all that follows its name.
+    pub(super) fn parse(text: &str) -> Option<(Self, &str)> {
+        let typed = text.trim_start().strip_prefix('/')?;
+        let (name, rest) = typed.split_at(typed.find(char::is_whitespace).unwrap_or(typed.len()));
+        Self::ALL.into_iter().find(|own| own.name().eq_ignore_ascii_case(name)).map(|own| (own, rest))
+    }
+}
+
+/// Puts Icebow's own commands that fit the open `session` ahead of those `offered`, where a long
+/// list of the agent's cannot hide them. They take the place of others of the same name, as they do
+/// when sent.
+pub(super) fn with_own(offered: Vec<AgentCommand>, session: Option<&SessionSummary>) -> Vec<AgentCommand> {
+    let own = |name: &str| OwnCommand::ALL.iter().any(|own| own.name().eq_ignore_ascii_case(name));
+    let fitting = OwnCommand::ALL.into_iter().filter(|own| session.is_some_and(|session| own.fits(session)));
+    fitting.map(OwnCommand::offer).chain(offered.into_iter().filter(|command| !own(&command.name))).collect()
+}
+
+/// What the draft looks for among the session's artifacts, once a space follows `/artifact`.
+pub(crate) fn artifact_asked(draft: &str) -> Option<&str> {
+    match OwnCommand::parse(draft)? {
+        (OwnCommand::Artifact, rest) if !rest.is_empty() => Some(rest.trim()),
+        _ => None,
+    }
 }
 
 pub(super) fn found_by(command: &AgentCommand, asked: &str) -> Option<u8> {
@@ -494,6 +525,13 @@ pub(crate) struct ProviderOffer {
     pub remote_computer: Option<String>,
 }
 
+impl ProviderOffer {
+    /// Whether this is `agent`, named by its id or its display name.
+    fn runs(&self, agent: &str) -> bool {
+        !agent.is_empty() && (self.agent.name.eq_ignore_ascii_case(agent) || self.agent.id.eq_ignore_ascii_case(agent))
+    }
+}
+
 /// Per-draft sidecar routing overrides selected via the inline route bar above the Line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SidecarDraft {
@@ -672,32 +710,25 @@ impl Desk {
         if combined.is_empty() {
             return Vec::new();
         }
-        let main_agent = host
-            .open_session()
-            .map(|s| s.agent)
-            .filter(|a| !a.is_empty())
-            .or_else(|| host.next_agent().filter(|a| !a.is_empty()))
-            .or_else(|| host.settings().and_then(|s| s.taking))
-            .unwrap_or_default();
+        let main_agent = Self::main_agent(host);
         let only_provider = combined.len() == 1;
         let handles = provider_handles(combined.iter().map(|(a, ..)| (a.id.as_str(), a.name.as_str())));
         let mut offers: Vec<ProviderOffer> = combined
             .into_iter()
             .zip(handles)
             .map(|((agent, remote_host, remote_computer), h)| {
-                let is_main = remote_host.is_none()
-                    && !main_agent.is_empty()
-                    && (agent.name.eq_ignore_ascii_case(&main_agent) || agent.id.eq_ignore_ascii_case(&main_agent));
-                ProviderOffer {
+                let mut offer = ProviderOffer {
                     agent,
                     handle: h.handle,
                     aliases: h.aliases,
-                    is_main,
+                    is_main: false,
                     only_provider,
                     preset_model: None,
                     remote_host,
                     remote_computer,
-                }
+                };
+                offer.is_main = offer.remote_host.is_none() && offer.runs(&main_agent);
+                offer
             })
             .collect();
         if !only_provider {
@@ -709,6 +740,16 @@ impl Desk {
             });
         }
         offers
+    }
+
+    /// The agent the open session on `host` runs, or the one its next session would.
+    fn main_agent(host: Host) -> String {
+        host.open_session()
+            .map(|s| s.agent)
+            .filter(|a| !a.is_empty())
+            .or_else(|| host.next_agent().filter(|a| !a.is_empty()))
+            .or_else(|| host.settings().and_then(|s| s.taking))
+            .unwrap_or_default()
     }
 
     /// Resolves a `@token` (canonical handle or alias) against `providers`.
@@ -736,6 +777,9 @@ impl Desk {
     /// to its Right Stage sidecar and forwarding mid-sentence `@provider` mentions to Main.
     pub(crate) fn send(&self, text: String) {
         let mut host = self.current();
+        if let Some((own, rest)) = OwnCommand::parse(&text) {
+            return self.run_own(host, own, rest.trim(), &text);
+        }
         if untracked(|| self.is_auto_routing()) {
             let requested = untracked(|| host.next_agent().or_else(|| self.synced_default_agent()));
             if let Some(target) = untracked(|| self.routed_host_for(requested.as_deref()))
@@ -753,14 +797,6 @@ impl Desk {
                 host = target;
             }
         }
-        if let Some(query) = parse_artifact_slash(&text) {
-            if let Some(session) = untracked(|| host.open_session()) {
-                host.open_artifact(&session.id, query);
-            } else {
-                host.say(tr("app.desk_composer.open_a_session_to_view_its_artifacts"));
-            }
-            return;
-        }
         let providers = untracked(|| self.providers());
         let tokens = Self::provider_tokens(&providers);
         if let Some((matched_token, body)) = naming::leading_role(&text, &tokens)
@@ -772,106 +808,7 @@ impl Desk {
             self.sidecar_drafts.update(|map| {
                 map.remove(&draft_key);
             });
-            if let Some(target_host_id) = offer.remote_host.clone() {
-                // On a blank New Session, route directly onto the peer when it can host this
-                // session natively (`No project` or a matching checkout of every chosen project,
-                // without host-local attachments pinned to another computer).
-                if untracked(|| host.open_session().is_none())
-                    && let Some(target) = untracked(|| self.host_by_id(&target_host_id))
-                {
-                    let can_host_natively = untracked(|| {
-                        if self.remote_attachment_host().is_some_and(|h| h != *target.place().home()) {
-                            return false;
-                        }
-                        if host.chose_none() {
-                            return true;
-                        }
-                        let chosen = host.chosen_projects();
-                        let target_projects: Vec<_> = target.projects().into_iter().map(|(p, _)| p).collect();
-                        !chosen.is_empty()
-                            && super::projects::matching_projects(&chosen, &target_projects).len() == chosen.len()
-                    });
-                    if can_host_natively {
-                        let branching_choice = untracked(|| host.can_branch().then(|| host.branching()));
-                        if untracked(|| host.chose_none()) {
-                            self.chat_on(&target);
-                        } else {
-                            self.work_on(&target);
-                            if let Some(b) = branching_choice
-                                && untracked(|| target.can_branch())
-                            {
-                                target.choose_branching(b);
-                            }
-                        }
-                        if let Some((prev_home, prev_session)) = untracked(|| self.drafts.speak_to(target.line_of())) {
-                            self.flush_draft_for(&prev_home, &prev_session);
-                        }
-                        target.consult_sidecar(
-                            text,
-                            &offer.agent.id,
-                            &offer.handle,
-                            &offer.agent.name,
-                            body,
-                            draft.model,
-                            draft.effort,
-                            SidecarAccess::Workspace,
-                            draft.context_mode,
-                            None,
-                            None,
-                            None,
-                        );
-                        return;
-                    }
-                }
-                let existing_bound = untracked(|| {
-                    let open = host.open_session()?;
-                    self.active_sidecar_for(host, &open.id, &offer.agent.id, &offer.handle, Some(&target_host_id))
-                        .map(|bound| (open.id, bound.host, bound.session.id))
-                });
-                if let Some((ref parent_id, bound_host, ref bound_id)) = existing_bound {
-                    self.open_sidecar_for_parent(host, parent_id, &bound_host, bound_id);
-                }
-                let existing_bound = existing_bound.map(|(_, h, id)| (h, id));
-                host.consult_sidecar(
-                    text,
-                    &offer.agent.id,
-                    &offer.handle,
-                    &offer.agent.name,
-                    body,
-                    draft.model,
-                    draft.effort,
-                    SidecarAccess::Workspace,
-                    draft.context_mode,
-                    Some(target_host_id),
-                    offer.remote_computer.clone().map(SharedString::from),
-                    existing_bound,
-                );
-                return;
-            }
-            let existing_bound = untracked(|| {
-                let open = host.open_session()?;
-                self.active_sidecar_for(host, &open.id, &offer.agent.id, &offer.handle, None)
-                    .map(|bound| (open.id, bound.host, bound.session.id))
-            });
-            if let Some((ref parent_id, bound_host, ref bound_id)) = existing_bound {
-                self.open_sidecar_for_parent(host, parent_id, &bound_host, bound_id);
-            }
-            let existing_bound = existing_bound.map(|(_, h, id)| (h, id));
-            host.consult_sidecar(
-                text,
-                &offer.agent.id,
-                &offer.handle,
-                &offer.agent.name,
-                body,
-                draft.model,
-                draft.effort,
-                SidecarAccess::Workspace,
-                draft.context_mode,
-                None,
-                None,
-                existing_bound,
-            );
-            return;
+            return self.ask_beside(host, text, offer, body, draft);
         }
         let mut mentioned_ids: Vec<String> = Vec::new();
         for token in naming::inline_roles(&text, &tokens) {
@@ -903,6 +840,138 @@ impl Desk {
             (qualified, pointed)
         });
         host.send(text, pointed, mentioned_ids);
+    }
+
+    /// Runs one of Icebow's own commands, `asked` being what follows its name in `text`.
+    fn run_own(&self, host: Host, own: OwnCommand, asked: &str, text: &str) {
+        let Some(session) = untracked(|| host.open_session()) else {
+            self.drafts.draft().set(text.to_owned());
+            return host.say(match own {
+                OwnCommand::Artifact => tr("app.desk_composer.open_a_session_to_view_its_artifacts"),
+                OwnCommand::Btw => tr("app.desk_composer.open_a_session_to_ask_on_the_side"),
+            });
+        };
+        if !own.fits(&session) {
+            self.drafts.draft().set(text.to_owned());
+            return host.say(tr("app.desk_composer.this_is_on_the_side_already"));
+        }
+        match own {
+            OwnCommand::Artifact => {
+                host.open_artifact(&session.id, (!asked.is_empty()).then(|| asked.to_owned()));
+            }
+            OwnCommand::Btw => self.ask_on_the_side(host, asked, text),
+        }
+    }
+
+    /// Asks the open session's own agent `asked` in its sidecar, or with nothing to ask, shows the
+    /// sidecar it has.
+    fn ask_on_the_side(&self, host: Host, asked: &str, text: &str) {
+        let main_agent = untracked(|| Self::main_agent(host));
+        let providers = untracked(|| self.providers());
+        let Some(offer) = providers.iter().find(|p| p.runs(&main_agent)) else {
+            self.drafts.draft().set(text.to_owned());
+            return host.say(tr("app.desk_composer.its_agent_cannot_be_asked_now"));
+        };
+        let bound = untracked(|| self.bound_to(host, offer));
+        let brings = untracked(|| self.drafts.has_attached() || self.drafts.quotes().with(|quotes| !quotes.is_empty()));
+        if asked.is_empty() && !brings {
+            match bound {
+                Some((parent, on, sidecar)) => self.open_sidecar_for_parent(host, &parent, &on, &sidecar),
+                None => {
+                    self.use_command(OwnCommand::Btw.name());
+                    host.say(tr("app.desk_composer.say_what_to_ask_on_the_side"));
+                }
+            }
+            return;
+        }
+        let mut draft = SidecarDraft::for_agent(&offer.agent.id);
+        // A question on the side is about the conversation. A sidecar already open keeps its own way.
+        if bound.is_none() {
+            draft.context_mode = SidecarContextMode::RecentSummary;
+        }
+        self.ask_beside(host, text.to_owned(), offer, asked.to_owned(), draft);
+    }
+
+    /// The open session on `host`, and the sidecar `offer` already has there with the computer it
+    /// runs on.
+    fn bound_to(&self, host: Host, offer: &ProviderOffer) -> Option<(SessionId, Host, SessionId)> {
+        let open = host.open_session()?;
+        self.active_sidecar_for(host, &open.id, &offer.agent.id, &offer.handle, offer.remote_host.as_ref())
+            .map(|bound| (open.id, bound.host, bound.session.id))
+    }
+
+    /// Asks `offer` for `body` in its Right Stage sidecar. `text` is all that was typed, which goes
+    /// back to the Line if it cannot be sent.
+    fn ask_beside(&self, host: Host, text: String, offer: &ProviderOffer, body: String, draft: SidecarDraft) {
+        // On a blank New Session, route directly onto the peer when it can host this session
+        // natively (`No project` or a matching checkout of every chosen project, without
+        // host-local attachments pinned to another computer).
+        if let Some(target_host_id) = &offer.remote_host
+            && untracked(|| host.open_session().is_none())
+            && let Some(target) = untracked(|| self.host_by_id(target_host_id))
+        {
+            let can_host_natively = untracked(|| {
+                if self.remote_attachment_host().is_some_and(|h| h != *target.place().home()) {
+                    return false;
+                }
+                if host.chose_none() {
+                    return true;
+                }
+                let chosen = host.chosen_projects();
+                let target_projects: Vec<_> = target.projects().into_iter().map(|(p, _)| p).collect();
+                !chosen.is_empty()
+                    && super::projects::matching_projects(&chosen, &target_projects).len() == chosen.len()
+            });
+            if can_host_natively {
+                let branching_choice = untracked(|| host.can_branch().then(|| host.branching()));
+                if untracked(|| host.chose_none()) {
+                    self.chat_on(&target);
+                } else {
+                    self.work_on(&target);
+                    if let Some(b) = branching_choice
+                        && untracked(|| target.can_branch())
+                    {
+                        target.choose_branching(b);
+                    }
+                }
+                if let Some((prev_home, prev_session)) = untracked(|| self.drafts.speak_to(target.line_of())) {
+                    self.flush_draft_for(&prev_home, &prev_session);
+                }
+                target.consult_sidecar(
+                    text,
+                    &offer.agent.id,
+                    &offer.handle,
+                    &offer.agent.name,
+                    body,
+                    draft.model,
+                    draft.effort,
+                    SidecarAccess::Workspace,
+                    draft.context_mode,
+                    None,
+                    None,
+                    None,
+                );
+                return;
+            }
+        }
+        let bound = untracked(|| self.bound_to(host, offer));
+        if let Some((parent, on, sidecar)) = &bound {
+            self.open_sidecar_for_parent(host, parent, on, sidecar);
+        }
+        host.consult_sidecar(
+            text,
+            &offer.agent.id,
+            &offer.handle,
+            &offer.agent.name,
+            body,
+            draft.model,
+            draft.effort,
+            SidecarAccess::Workspace,
+            draft.context_mode,
+            offer.remote_host.clone(),
+            offer.remote_computer.clone().map(SharedString::from),
+            bound.map(|(_, on, sidecar)| (on, sidecar)),
+        );
     }
 
     /// Current inline sidecar overrides for `agent_id` scoped to the active composer target.
@@ -1223,12 +1292,19 @@ impl Desk {
         self.drafts.draft().set(written_in(&draft, named));
     }
 
+    /// Every `/` command there is to use where the Line speaks: Icebow's own, the agent's and the
+    /// plugins'.
+    pub(crate) fn usable_commands(&self) -> Vec<AgentCommand> {
+        let host = self.current();
+        with_own(host.agent_commands(), host.open_session().as_ref())
+    }
+
+    /// The commands offered for what is typed after a `/`.
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
         let asked = self.drafts.draft().with(|draft| command_asked(draft).map(str::to_lowercase));
         let Some(asked) = asked else { return Vec::new() };
         let mut found: Vec<(u8, AgentCommand)> = self
-            .current()
-            .agent_commands()
+            .usable_commands()
             .into_iter()
             .filter_map(|command| Some((found_by(&command, &asked)?, command)))
             .collect();
