@@ -48,7 +48,7 @@ use super::{
     plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
-    shared::{Change, Screen, Shared},
+    shared::{Awaited, Change, OneEach, Returns, Screen, Shared},
 };
 use crate::{
     agent::{self, Ask, Start},
@@ -232,7 +232,6 @@ struct PendingRewind {
 }
 
 pub(super) struct Sessions {
-    me: std::sync::Weak<Self>,
     shared: Arc<Shared>,
     forge: Arc<ForgeRegistry>,
     setup: Arc<Setup>,
@@ -262,8 +261,13 @@ pub(super) struct Sessions {
     quota_doubted: Mutex<HashSet<SessionId>>,
     /// Per-session `preview_act(eval)` approvals already granted through ACP `request_permission`.
     approved_preview_evals: Mutex<HashMap<SessionId, usize>>,
-    /// Highest completed turn number per team child session that has already emitted an auto-report.
-    team_auto_posted_turn: Mutex<HashMap<SessionId, u64>>,
+    /// The results that sessions which asked for them already have.
+    returns: Returns,
+    /// Members of teams being given what they have not read. It is one delivery at a time for each:
+    /// what a second one finds read, the first one brought.
+    board_deliveries: OneEach,
+    /// Team members being woken with what is new on their board.
+    wakes: sidecars::Wakes,
     /// Monotonic per-host sequence counter for ordered `Call::TeamRemoteSync` peer updates.
     team_remote_sync_seq: AtomicU64,
     /// Host-managed background watches (GitHub Actions runs or workspace commands) per session.
@@ -292,8 +296,7 @@ impl Sessions {
         let sync_seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| (d.as_millis() as u64).saturating_mul(1024).max(1));
-        let sessions = Arc::new_cyclic(|me| Self {
-            me: me.clone(),
+        let sessions = Arc::new(Self {
             asking: Asking::new(shared.clone()),
             landings: Landings::new(shared.clone(), forge.clone()),
             stage: Stage::new(shared.clone()),
@@ -316,7 +319,9 @@ impl Sessions {
             failover_tried: Mutex::new(HashMap::new()),
             quota_doubted: Mutex::new(HashSet::new()),
             approved_preview_evals: Mutex::new(HashMap::new()),
-            team_auto_posted_turn: Mutex::new(HashMap::new()),
+            returns: Returns::default(),
+            board_deliveries: OneEach::default(),
+            wakes: sidecars::Wakes::default(),
             team_remote_sync_seq: AtomicU64::new(sync_seed),
             watches: watches::SessionWatches::default(),
             managed_locks: files::ManagedRepoLocks::default(),
@@ -324,9 +329,10 @@ impl Sessions {
         });
         sessions.sweep_empty_session_dirs();
         sessions.refresh_managed_configs();
+        let going: Vec<SessionId> = interrupted.iter().map(|one| one.session.clone()).collect();
+        sessions.start_team_listener(&going);
         sessions.recover_interrupted(interrupted);
         sessions.start_health_monitor();
-        sessions.start_team_listener();
         Ok(sessions)
     }
 
@@ -1800,6 +1806,10 @@ impl Sessions {
 
     fn speaking(&self, session: &SessionId) -> Option<String> {
         self.live().get(session).map(|live| live.name.clone()).filter(|name| !name.is_empty())
+    }
+
+    pub(super) fn awaits(&self, asker: &SessionId, to: Option<&SessionId>) -> Arc<Awaited> {
+        self.returns.awaits(asker, to)
     }
 
     pub(super) fn was_stopped(&self, session: &SessionId) -> bool {

@@ -125,6 +125,7 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             session: SessionId("w2".into()),
             prompt: "drive arbitrary session".into(),
             from: None,
+            report: None,
         },
     ] {
         assert!(!is_allowed_agent_local_call(&forbidden), "must block {forbidden:?}");

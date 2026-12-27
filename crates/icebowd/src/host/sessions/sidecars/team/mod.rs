@@ -2,9 +2,14 @@
 //!
 //! Any session that starts other sessions via `start_session` (locally or across paired computers)
 //! automatically forms a Team rooted at the initiating session. Every member can read and post on
-//! the team's shared `board` (with `@mention` wake-ups across machines), the host automatically
-//! posts concise turn summaries when child sessions finish (unless `report: false`), and all team
+//! the team's shared `board` (with `@mention` wake-ups across machines), the host logs how each
+//! child turn ended there (unless `report: false`) and tells the parent if it does not know yet
+//! (`returns`), and all team
 //! updates run asynchronously off `Shared::listen()` so `tell()` never re-locks `Store`.
+
+mod board;
+
+pub(in crate::host::sessions) use board::Wakes;
 
 use std::{
     collections::HashMap,
@@ -15,64 +20,34 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Asker, BoardPost, Call, DeviceId, Event, HostId, Item, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
-    Task, TeamMemberState, TeamSnapshot,
+    Asker, Call, DeviceId, Event, HostId, Item, SessionId, SessionState, SessionSummary, THIS_COMPUTER, Task,
+    TeamMemberState, TeamSnapshot, TurnReport, session_error::parse_stopped_error,
 };
 use serde_json::{Value, json};
 
+use self::board::{Sleeper, TRIES_AGAIN};
 use super::super::Sessions;
 use crate::{
-    host::shared::{Change, Screen, Settings},
+    host::shared::{Change, Settings},
     store::{RemoteMemberRegistration, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery},
 };
 
 const PEER_TEAM_TIMEOUT: Duration = Duration::from_secs(30);
 const PEER_SYNC_TIMEOUT: Duration = Duration::from_secs(15);
+/// How much of a turn's answer its report keeps, in characters.
+const REPORT_CHARS: usize = 900;
+
+/// A member's turn that ended, as its own computer reports it.
+#[derive(Clone)]
+struct EndedTurn {
+    report: TurnReport,
+    /// Its answer, or why it failed.
+    text: String,
+    /// The member told its parent the result itself.
+    told: bool,
+}
 
 impl Sessions {
-    fn format_board_sender(posts: &[BoardPost]) -> String {
-        let mut authors = Vec::new();
-        for post in posts {
-            let label = match post.author.as_str() {
-                "user" => "You".to_owned(),
-                "system" => "System".to_owned(),
-                other => {
-                    let title = post.author_title.trim();
-                    if !title.is_empty() && title != other {
-                        format!("@{other} ({title})")
-                    } else {
-                        format!("@{other}")
-                    }
-                }
-            };
-            if !authors.contains(&label) {
-                authors.push(label);
-            }
-        }
-        if authors.is_empty() { "Team Board".to_owned() } else { format!("Team Board ({})", authors.join(", ")) }
-    }
-
-    fn format_board_delta(posts: &[BoardPost]) -> String {
-        let mut lines = Vec::with_capacity(posts.len() + 1);
-        lines.push("[Team Board Update]".to_owned());
-        for post in posts {
-            let sender = match post.author.as_str() {
-                "user" => "You (user)".to_owned(),
-                "system" => "System".to_owned(),
-                other => {
-                    let title = post.author_title.trim();
-                    if !title.is_empty() && title != other {
-                        format!("@{other} ({title})")
-                    } else {
-                        format!("@{other}")
-                    }
-                }
-            };
-            lines.push(format!("#{} {sender}:\n{}", post.seq, post.body.trim()));
-        }
-        lines.join("\n\n")
-    }
-
     fn truncate_summary(text: &str, max_chars: usize) -> String {
         let trimmed = text.trim();
         let kept: String = trimmed.chars().take(max_chars).collect();
@@ -101,38 +76,6 @@ impl Sessions {
         }
     }
 
-    fn query_team_has_post_since(&self, root: &SessionId, author: &str, since_ms: u64) -> Result<bool> {
-        match self.store().team_query(TeamQuery::HasPostSince { root, author, since_ms })? {
-            TeamInfo::Flag(b) => Ok(b),
-            _ => Ok(false),
-        }
-    }
-
-    fn mutate_team_take_unread(
-        &self,
-        root: &SessionId,
-        member_session: &SessionId,
-        is_root: bool,
-    ) -> Result<Vec<BoardPost>> {
-        match self.store().team_mutate(TeamOp::TakeUnread { root, member_session, is_root })? {
-            TeamMut::Unread(posts) => Ok(posts),
-            _ => Ok(Vec::new()),
-        }
-    }
-
-    fn mutate_team_append_post(
-        &self,
-        root: &SessionId,
-        author: &str,
-        author_title: &str,
-        body: &str,
-    ) -> Result<(BoardPost, u32)> {
-        match self.store().team_mutate(TeamOp::AppendPost { root, author, author_title, body })? {
-            TeamMut::Posted { post, auto_wakes } => Ok((post, auto_wakes)),
-            _ => bail!("unexpected board post outcome"),
-        }
-    }
-
     /// Checks the host's configured maximum live sessions per team before `start_session` spawns
     /// a new child session (local fast path).
     pub(in crate::host) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
@@ -155,10 +98,7 @@ impl Sessions {
         let count = if let Some(n) = val["live_count"].as_u64() {
             n as usize
         } else if let Some(members) = val["team"]["members"].as_array() {
-            members
-                .iter()
-                .filter(|m| matches!(m["state"].as_str(), Some("starting" | "working" | "needs_you" | "waiting")))
-                .count()
+            members.iter().filter(|m| matches!(m["state"].as_str(), Some("starting" | "working" | "needs_you"))).count()
         } else {
             0
         };
@@ -205,20 +145,33 @@ impl Sessions {
             self.shared.tell(Change::Team(Box::new(snap)));
             return;
         }
-        let Some(member) = self.query_team_membership(session).ok().flatten() else {
-            return;
-        };
-        let Some(root_host) = member.root_host else {
-            return;
-        };
-        let Some(summary) = self.store().summary(session).ok().flatten() else {
-            return;
-        };
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        if let Some(sync) = self.remote_sync(session, None, true) {
+            handle.spawn(sync);
+        }
+    }
+
+    /// Tells the computer the team of `session` is rooted on how that member stands, and of the turn
+    /// that `ended`. It says whether that computer took it; there is nothing to do for a member of a
+    /// team rooted here.
+    fn remote_sync(
+        &self,
+        session: &SessionId,
+        ended: Option<EndedTurn>,
+        reset_wakes: bool,
+    ) -> Option<impl Future<Output = bool> + Send + 'static> {
+        let member = self.query_team_membership(session).ok().flatten()?;
+        let root_host = member.root_host?;
+        // Numbered before it is read, so that a later number never tells of an earlier state.
         let sync_seq = self.team_remote_sync_seq.fetch_add(1, Ordering::Relaxed);
-        let state = TeamMemberState::from_session(summary.state, summary.settled, summary.turns);
+        let summary = self.store().summary(session).ok().flatten()?;
+        let state = TeamMemberState::from_session(summary.state, summary.settled, summary.turns, &summary.says);
+        let (completed, completed_summary, told) = match ended {
+            Some(EndedTurn { report, text, told }) => (Some(report), Some(text), told),
+            None => (None, None, false),
+        };
         let call = Call::TeamRemoteSync {
             root: member.root,
             member_session: summary.id,
@@ -234,16 +187,18 @@ impl Sessions {
             effort: None,
             tasks: summary.tasks,
             request_title: summary.request.map(|r| r.title),
-            turn_since_ms: None,
-            completed_summary: None,
+            completed,
+            completed_summary,
+            told,
             report: member.report,
-            reset_wakes: true,
+            reset_wakes,
         };
         let home = self.shared.home().to_path_buf();
         let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
-        handle.spawn(async move {
-            let _ = crate::vouch::ask_timeout(&home, &root_host, own_name, call, PEER_SYNC_TIMEOUT).await;
-        });
+        Some(async move {
+            let answer = crate::vouch::ask_timeout(&home, &root_host, own_name, call, PEER_SYNC_TIMEOUT).await;
+            answer.is_ok_and(|answer| answer["ok"] == true)
+        })
     }
 
     /// Computes `(team_root, team_host, team_computer)` metadata to attach to `Asker` when
@@ -393,7 +348,6 @@ impl Sessions {
         call: Call,
         home: &Path,
         from: Option<&DeviceId>,
-        screen: Screen,
         agent_peer: bool,
         ui_client: bool,
     ) -> Result<Value> {
@@ -409,15 +363,14 @@ impl Sessions {
                     author_session.as_ref(),
                     caller_peer.as_ref(),
                     is_user_client,
-                    screen,
                 )
                 .await
             }
-            Call::TeamDeliverRemote { session, prompt, from } => {
+            Call::TeamDeliverRemote { session, prompt, from, report } => {
                 let peer = caller_peer.ok_or_else(|| {
                     anyhow::anyhow!("Remote team delivery requires an authenticated paired computer.")
                 })?;
-                self.team_deliver_remote(&peer, &session, &prompt, from, screen)
+                self.team_deliver_remote(&peer, &session, &prompt, from, report.as_ref()).await
             }
             Call::TeamRemoteSync {
                 root,
@@ -434,18 +387,18 @@ impl Sessions {
                 effort,
                 tasks,
                 request_title,
-                turn_since_ms,
+                completed,
                 completed_summary,
+                told,
                 report,
                 reset_wakes,
             } => {
                 let peer = caller_peer
                     .ok_or_else(|| anyhow::anyhow!("Remote team sync requires an authenticated paired computer."))?;
-                self.team_remote_sync_async(
+                let taken = self.team_remote_sync(
                     &peer,
                     &root,
                     &member_session,
-                    parent_session.as_ref(),
                     sync_seq,
                     &title,
                     state,
@@ -457,12 +410,22 @@ impl Sessions {
                     effort.as_deref(),
                     &tasks,
                     request_title.as_deref(),
-                    turn_since_ms,
-                    completed_summary.as_deref(),
-                    report,
                     reset_wakes,
-                )
-                .await
+                )?;
+                if !taken {
+                    return Ok(json!({ "ok": false, "ignored": true }));
+                }
+                if report && let Some(text) = completed_summary {
+                    // An older Icebow does not say which turn it was.
+                    let unnamed = TurnReport { session: member_session.clone(), turn: 0, failed: false };
+                    let report = completed.filter(|of| of.session == member_session).unwrap_or(unnamed);
+                    // It is reported again if our answer to the first time got lost.
+                    if report.turn > 0 && !self.returns.claim(&member_session, report.turn) {
+                        return Ok(json!({ "ok": true }));
+                    }
+                    self.report_turn(root, parent_session, EndedTurn { report, text, told });
+                }
+                Ok(json!({ "ok": true }))
             }
             Call::TeamRegisterRemote {
                 root,
@@ -594,7 +557,6 @@ impl Sessions {
         author_session: Option<&SessionId>,
         caller_peer: Option<&HostId>,
         is_user_client: bool,
-        screen: Screen,
     ) -> Result<Value> {
         let body = body.trim();
         if body.is_empty() {
@@ -610,7 +572,7 @@ impl Sessions {
             }
             let home = self.shared.home().to_path_buf();
             let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
-            return crate::vouch::ask_timeout(
+            let answer = crate::vouch::ask_timeout(
                 &home,
                 root_host,
                 own_name,
@@ -623,7 +585,12 @@ impl Sessions {
                 PEER_TEAM_TIMEOUT,
             )
             .await
-            .context("Could not reach the team's root computer to post on the board.");
+            .context("Could not reach the team's root computer to post on the board.")?;
+            let parent = member.parent.as_ref().unwrap_or(&member.root);
+            if answer["woken"].as_array().is_some_and(|woken| woken.iter().any(|id| *id == parent.0)) {
+                self.returns.told(session, parent);
+            }
+            return Ok(answer);
         }
 
         let root = match membership.as_ref() {
@@ -669,114 +636,80 @@ impl Sessions {
             (session.0.clone(), title, parent)
         };
 
-        let (post, auto_wakes) = self.mutate_team_append_post(&root, &author, &author_title, body)?;
-        self.shared.tell(Change::BoardPost { root: root.clone(), post: post.clone() });
+        let post = self.post_to_board(&root, &author, &author_title, body)?;
 
         let wants_all = post.mentions.iter().any(|m| m == "all");
         let wants_root = post.mentions.iter().any(|m| m == "root" || m == &root.0.to_ascii_lowercase());
-        let parent_target = if post.mentions.iter().any(|m| m == "parent") {
-            Some(author_parent.unwrap_or_else(|| root.clone()))
-        } else {
-            None
-        };
+        let parent = author_parent.unwrap_or_else(|| root.clone());
+        let wants_parent = |id: &SessionId| parent == *id && post.mentions.iter().any(|m| m == "parent");
 
-        let mut local_wakes: Vec<(SessionId, bool)> = Vec::new();
-        let mut remote_wakes: Vec<(HostId, SessionId)> = Vec::new();
-
-        let root_mentioned = wants_all || wants_root || parent_target.as_ref() == Some(&root);
-        if root_mentioned && author != root.0 {
-            local_wakes.push((root.clone(), true));
+        let mut sleepers = Vec::new();
+        if (wants_all || wants_root || wants_parent(&root)) && author != root.0 {
+            sleepers.push(Sleeper { root: root.clone(), session: root.clone(), host: None });
         }
-        for m in &members {
-            if m.session.0 == author {
-                continue;
-            }
-            let mentioned = wants_all
-                || parent_target.as_ref() == Some(&m.session)
-                || post.mentions.iter().any(|tag| tag == &m.session.0.to_ascii_lowercase());
-            if mentioned {
-                match &m.remote_host {
-                    Some(peer_host) => remote_wakes.push((peer_host.clone(), m.session.clone())),
-                    None => local_wakes.push((m.session.clone(), false)),
-                }
+        for m in members {
+            let named =
+                wants_parent(&m.session) || post.mentions.iter().any(|tag| tag == &m.session.0.to_ascii_lowercase());
+            if m.session.0 != author && (wants_all || named) {
+                sleepers.push(Sleeper { root: root.clone(), session: m.session, host: m.remote_host });
             }
         }
-
-        let max_wakes = self.setup.team_max_wakes();
-        let mut woken = Vec::new();
-        let mut wake_capped = false;
-        if (!local_wakes.is_empty() || !remote_wakes.is_empty()) && auto_wakes > max_wakes && author != "user" {
-            wake_capped = true;
-            if auto_wakes == max_wakes + 1 {
-                let notice = format!(
-                    "Automatic board wakes paused after {max_wakes} wakes without your input (adjustable in Settings). \
-                     Post on the board or reply to any team session to resume."
-                );
-                if let Ok((sys_post, _)) = self.mutate_team_append_post(&root, "system", "System", &notice) {
-                    self.shared.tell(Change::BoardPost { root: root.clone(), post: sys_post });
-                }
-            }
-        } else {
-            for (target_session, is_root) in local_wakes {
-                let unread = self.mutate_team_take_unread(&root, &target_session, is_root)?;
-                if unread.is_empty() {
-                    continue;
-                }
-                let sender = Self::format_board_sender(&unread);
-                let delta = Self::format_board_delta(&unread);
-                if let Err(why) = self.deliver_team_prompt(&target_session, &delta, Some(sender), screen) {
-                    crate::host_log!("team board wake for {} failed: {why:#}", target_session.0);
-                } else {
-                    woken.push(target_session.0);
-                }
-            }
-            if !remote_wakes.is_empty() {
-                let home = self.shared.home().to_path_buf();
-                let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
-                for (peer_host, remote_session) in remote_wakes {
-                    let unread = self.mutate_team_take_unread(&root, &remote_session, false)?;
-                    if unread.is_empty() {
-                        continue;
-                    }
-                    let sender = Self::format_board_sender(&unread);
-                    let delta = Self::format_board_delta(&unread);
-                    let delivered = crate::vouch::ask_timeout(
-                        &home,
-                        &peer_host,
-                        own_name.clone(),
-                        Call::TeamDeliverRemote { session: remote_session.clone(), prompt: delta, from: Some(sender) },
-                        PEER_TEAM_TIMEOUT,
-                    )
-                    .await;
-                    match delivered {
-                        Ok(_) => woken.push(remote_session.0),
-                        Err(why) => {
-                            crate::host_log!(
-                                "team remote wake for {} on {} failed: {why:#}",
-                                remote_session.0,
-                                peer_host.0
-                            );
-                        }
-                    }
-                }
-            }
+        let woken = self.wake_members(&root, sleepers, author == "user").await?;
+        if author == session.0 && *session != root && woken.as_ref().is_some_and(|woken| woken.contains(&parent.0)) {
+            self.returns.told(session, &parent);
         }
 
         if let Some(snap) = self.query_team_snapshot(&root, None)? {
             self.shared.tell(Change::Team(Box::new(snap)));
         }
-        Ok(json!({ "post": post, "woken": woken, "wake_capped": wake_capped }))
+        Ok(json!({ "post": post, "woken": woken.as_deref().unwrap_or_default(), "wake_capped": woken.is_none() }))
+    }
+
+    /// Logs a member's turn that ended on the board of `root`, and tells its parent if it does not
+    /// know of it yet.
+    fn report_turn(self: &Arc<Self>, root: SessionId, parent: Option<SessionId>, ended: EndedTurn) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let of = ended.report.session.clone();
+            if let Err(why) = this.log_and_tell(&root, parent, ended).await {
+                crate::host_log!("the report of a turn of {} failed: {why:#}", of.0);
+            }
+        });
+    }
+
+    async fn log_and_tell(
+        self: &Arc<Self>,
+        root: &SessionId,
+        parent: Option<SessionId>,
+        ended: EndedTurn,
+    ) -> Result<()> {
+        let EndedTurn { report, text, told } = ended;
+        let members = self.query_team_members(root)?;
+        let Some(member) = members.iter().find(|m| m.session == report.session) else { return Ok(()) };
+        let how = if report.failed { "Failed" } else { "Finished" };
+        let body = format!("{how}:\n{}", Self::truncate_summary(&text, REPORT_CHARS));
+        let parent = parent.and_then(|parent| members.iter().find(|m| m.session == parent));
+        let parent = Sleeper {
+            root: root.clone(),
+            session: parent.map_or(root, |m| &m.session).clone(),
+            host: parent.and_then(|m| m.remote_host.clone()),
+        };
+        self.post_report(parent, &member.title, &body, report, told).await?;
+        if let Some(snap) = self.query_team_snapshot(root, None)? {
+            self.shared.tell(Change::Team(Box::new(snap)));
+        }
+        Ok(())
     }
 
     /// Peer RPC handler: wakes/steers a remote team member session on this computer after verifying
     /// `caller_peer` is that session's owning `root_host`.
-    fn team_deliver_remote(
+    async fn team_deliver_remote(
         self: &Arc<Self>,
         caller_peer: &HostId,
         session: &SessionId,
         prompt: &str,
         from: Option<String>,
-        screen: Screen,
+        report: Option<&TurnReport>,
     ) -> Result<Value> {
         let Some(member) = self.query_team_membership(session)? else {
             bail!("Session `{}` is not part of a team.", session.0);
@@ -784,24 +717,22 @@ impl Sessions {
         if member.is_root || member.root_host.as_ref() != Some(caller_peer) {
             bail!("Paired computer is not authorized to deliver board updates to session `{}`.", session.0);
         }
-        let text = prompt.trim();
-        if text.is_empty() {
+        let update = prompt.trim();
+        if update.is_empty() {
             bail!("Board delivery prompt cannot be empty.");
         }
-        let sender = from.or_else(|| Some("Team Board".to_owned()));
-        self.deliver_team_prompt(session, text, sender, screen)?;
-        Ok(json!({ "ok": true }))
+        let woken = self.wake_for_peer(session, update, from, report).await?;
+        Ok(json!({ "ok": true, "told": !woken }))
     }
 
-    /// Peer RPC handler on the team's root computer: receives ordered live member updates and
-    /// optional automatic host turn reports from `caller_peer`.
+    /// Peer RPC handler on the team's root computer: receives ordered live member updates
+    /// from `caller_peer`.
     #[allow(clippy::too_many_arguments)]
-    async fn team_remote_sync_async(
+    fn team_remote_sync(
         self: &Arc<Self>,
         caller_peer: &HostId,
         root: &SessionId,
         member_session: &SessionId,
-        parent_session: Option<&SessionId>,
         sync_seq: u64,
         title: &str,
         state: TeamMemberState,
@@ -813,11 +744,8 @@ impl Sessions {
         effort: Option<&str>,
         tasks: &[Task],
         request_title: Option<&str>,
-        turn_since_ms: Option<u64>,
-        completed_summary: Option<&str>,
-        report: bool,
         reset_wakes: bool,
-    ) -> Result<Value> {
+    ) -> Result<bool> {
         let max_wakes = self.setup.team_max_wakes();
         let TeamMut::MaybeUpdated(Some((snap, ev))) = self.store().team_mutate(TeamOp::UpdateRemote {
             root,
@@ -838,7 +766,7 @@ impl Sessions {
             max_wakes,
         })?
         else {
-            return Ok(json!({ "ok": false, "ignored": true }));
+            return Ok(false);
         };
 
         if let Some(ev) = ev {
@@ -846,41 +774,42 @@ impl Sessions {
         }
         self.shared.tell(Change::Team(Box::new(snap)));
 
-        if report && let Some(summary_text) = completed_summary.map(str::trim).filter(|s| !s.is_empty()) {
-            let already_posted = turn_since_ms
-                .and_then(|since| self.query_team_has_post_since(root, &member_session.0, since).ok())
-                .unwrap_or(false);
-            if !already_posted {
-                let target_parent = parent_session.unwrap_or(root);
-                let auto_body =
-                    format!("@{} Completed turn:\n{}", target_parent.0, Self::truncate_summary(summary_text, 900));
-                let _ = self
-                    .board_post_async(
-                        root,
-                        &auto_body,
-                        false,
-                        Some(member_session),
-                        Some(caller_peer),
-                        false,
-                        Screen::Elsewhere,
-                    )
-                    .await;
-            }
-        }
-        Ok(json!({ "ok": true }))
+        Ok(true)
     }
 
-    fn claim_member_turn_completion(&self, member_id: &SessionId, turn: u64) -> bool {
-        if turn == 0 {
-            return false;
+    /// How the turn that `summary` shows ended, the first time it is seen to have. A turn the
+    /// person stopped, or that Icebow still retries, is none.
+    fn ended_turn(&self, member: &TeamMembership, summary: &SessionSummary) -> Option<EndedTurn> {
+        let failed = match summary.state {
+            SessionState::Done => false,
+            SessionState::Stopped if !summary.recovering() && !summary.settled => {
+                parse_stopped_error(&summary.says).map(|_| true)?
+            }
+            _ => return None,
+        };
+        if !self.returns.claim(&summary.id, summary.turns) || !member.report {
+            return None;
         }
-        let mut map = self.team_auto_posted_turn.lock().unwrap_or_else(|p| p.into_inner());
-        let prev = map.get(member_id).copied().unwrap_or(0);
-        if turn <= prev {
-            return false;
+        let text = if failed { summary.says.clone() } else { self.latest_answer_for_turn(&summary.id, summary.turns)? };
+        let parent = member.parent.as_ref().unwrap_or(&member.root);
+        let timeline = self.store().conversation(&summary.id).unwrap_or_default();
+        Some(EndedTurn {
+            report: TurnReport { session: summary.id.clone(), turn: summary.turns, failed },
+            text,
+            told: !failed && self.returns.told_last(&summary.id, parent, &timeline),
+        })
+    }
+
+    /// Takes the turns that ended before this host started as reported: only those it sees end are
+    /// news. The `interrupted` ones end once Icebow is done retrying them.
+    fn pass_over_ended_turns(&self, interrupted: &[SessionId]) {
+        let Ok(Event::Snapshot { sessions, .. }) = self.store().snapshot() else { return };
+        for summary in sessions {
+            let over = matches!(summary.state, SessionState::Done | SessionState::Stopped);
+            if over && !interrupted.contains(&summary.id) {
+                self.returns.claim(&summary.id, summary.turns);
+            }
         }
-        map.insert(member_id.clone(), turn);
-        true
     }
 
     fn latest_answer_for_turn(&self, member_id: &SessionId, completed_turn: u64) -> Option<String> {
@@ -955,7 +884,10 @@ impl Sessions {
     /// Spawns the background Team state listener subscribed to `Shared::listen()` so `tell()` never
     /// re-locks `Store` (preventing re-entrant mutex deadlocks), automatic host turn reports fire
     /// reliably on `Asking::end`, and remote syncs are dispatched strictly in order per member.
-    pub(in crate::host::sessions) fn start_team_listener(self: &Arc<Self>) {
+    ///
+    /// The turns of the `interrupted` sessions are still to end.
+    pub(in crate::host::sessions) fn start_team_listener(self: &Arc<Self>, interrupted: &[SessionId]) {
+        self.pass_over_ended_turns(interrupted);
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -966,12 +898,14 @@ impl Sessions {
                 HashMap::new();
             loop {
                 match rx.recv().await {
-                    Ok(Change::Shell(Event::Session { session, .. }))
-                        if session.team.as_ref().is_some_and(|t| !t.is_root)
-                            || session.from.as_ref().is_some_and(|a| a.team_host.is_some()) =>
-                    {
+                    Ok(Change::Shell(Event::Session { session, .. })) => {
                         let Some(this) = weak.upgrade() else { break };
-                        this.route_team_member_change(*session, &weak, &mut remote_queues);
+                        this.wake_if_owed(&session);
+                        if session.team.as_ref().is_some_and(|t| !t.is_root)
+                            || session.from.as_ref().is_some_and(|a| a.team_host.is_some())
+                        {
+                            this.route_team_member_change(*session, &weak, &mut remote_queues);
+                        }
                     }
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -988,40 +922,32 @@ impl Sessions {
         let Ok(Some(member)) = self.query_team_membership(&summary.id) else {
             return;
         };
-        let Some(root_host) = member.root_host else {
-            return;
-        };
-        let member_id = summary.id.clone();
-        let turn_just_completed =
-            summary.state == SessionState::Done && self.claim_member_turn_completion(&member_id, summary.turns);
-        let latest_answer = (turn_just_completed && member.report)
-            .then(|| self.latest_answer_for_turn(&member_id, summary.turns))
-            .flatten();
-        let sync_seq = self.team_remote_sync_seq.fetch_add(1, Ordering::Relaxed);
-        let state = TeamMemberState::from_session(summary.state, summary.settled, summary.turns);
-        let call = Call::TeamRemoteSync {
-            root: member.root,
-            member_session: member_id,
-            parent_session: member.parent,
-            sync_seq,
-            title: summary.title,
-            state,
-            activity: summary.says,
-            branch: summary.worktree_branch,
-            agent_id: None,
-            agent_name: (!summary.agent.is_empty()).then_some(summary.agent),
-            model: None,
-            effort: None,
-            tasks: summary.tasks,
-            request_title: summary.request.map(|r| r.title),
-            turn_since_ms: turn_just_completed.then_some(summary.since_ms),
-            completed_summary: latest_answer,
-            report: member.report,
-            reset_wakes: false,
-        };
-        let home = self.shared.home().to_path_buf();
-        let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
-        let _ = crate::vouch::ask_timeout(&home, &root_host, own_name, call, PEER_SYNC_TIMEOUT).await;
+        let ended = self.ended_turn(&member, &summary);
+        let Some(sync) = self.remote_sync(&summary.id, ended.clone(), false) else { return };
+        if !sync.await
+            && let Some(ended) = ended
+        {
+            self.report_again(ended);
+        }
+    }
+
+    /// Reports a turn to the computer its team is rooted on again, which did not take it. Should it
+    /// have, and only its answer got lost, it knows of the turn and takes it once.
+    fn report_again(self: &Arc<Self>, ended: EndedTurn) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let of = ended.report.session.clone();
+            for wait in TRIES_AGAIN {
+                tokio::time::sleep(wait).await;
+                let Some(this) = weak.upgrade() else { return };
+                let Some(sync) = this.remote_sync(&of, Some(ended.clone()), false) else { return };
+                drop(this);
+                if sync.await {
+                    return;
+                }
+            }
+            crate::host_log!("the report of a turn of {} did not reach its team's computer", of.0);
+        });
     }
 
     fn refresh_local_team_member(self: &Arc<Self>, summary: &SessionSummary) {
@@ -1031,9 +957,8 @@ impl Sessions {
         if member.is_root || member.root_host.is_some() {
             return;
         }
-        let member_id = summary.id.clone();
         let max_wakes = self.setup.team_max_wakes();
-        let refreshed = self.store().team_mutate(TeamOp::RefreshForSession { session: &member_id, max_wakes });
+        let refreshed = self.store().team_mutate(TeamOp::RefreshForSession { session: &summary.id, max_wakes });
         if let Ok(TeamMut::MaybeUpdated(Some((snap, root_event)))) = refreshed {
             if let Some(ev) = root_event {
                 self.shared.tell(Change::Shell(ev));
@@ -1041,24 +966,8 @@ impl Sessions {
             self.shared.tell(Change::Team(Box::new(snap)));
         }
 
-        let turn_just_completed =
-            summary.state == SessionState::Done && self.claim_member_turn_completion(&member_id, summary.turns);
-        if turn_just_completed
-            && member.report
-            && let Some(answer) = self.latest_answer_for_turn(&member_id, summary.turns)
-        {
-            let posted_this_turn =
-                self.query_team_has_post_since(&member.root, &member_id.0, summary.since_ms).unwrap_or(true);
-            if !posted_this_turn
-                && let Some(this) = self.me.upgrade()
-                && let Ok(handle) = tokio::runtime::Handle::try_current()
-            {
-                let target_parent = member.parent.unwrap_or(member.root);
-                let body = format!("@{} Completed turn:\n{}", target_parent.0, Self::truncate_summary(&answer, 900));
-                handle.spawn(async move {
-                    let _ = this.board_post_async(&member_id, &body, false, None, None, false, Screen::Own).await;
-                });
-            }
+        if let Some(ended) = self.ended_turn(&member, summary) {
+            self.report_turn(member.root, member.parent, ended);
         }
     }
 
@@ -1073,37 +982,7 @@ impl Sessions {
     pub(in crate::host) fn team_snapshot_for(&self, session: &SessionId) -> Result<Option<TeamSnapshot>> {
         self.query_team_snapshot(session, None)
     }
-
-    fn deliver_team_prompt(
-        self: &Arc<Self>,
-        target: &SessionId,
-        prompt: &str,
-        from: Option<String>,
-        _screen: Screen,
-    ) -> Result<()> {
-        if let Some(turn) = self.steering(target) {
-            let steered = self.live().get(target).is_some_and(|live| {
-                live.asks.send(crate::agent::Ask::Steer { turn, text: prompt.to_owned(), files: Vec::new() }).is_ok()
-            });
-            if steered {
-                let item =
-                    Item::Said { delivery: None, text: prompt.to_owned(), about: Vec::new(), from, files: Vec::new() };
-                if let Some((timed, ev)) = self.store().append_any(target, &item)? {
-                    self.tell(Change::Item { session: target.clone(), timed });
-                    self.tell(Change::Shell(ev));
-                }
-                return Ok(());
-            }
-        }
-
-        let said = Item::Said { delivery: None, text: prompt.to_owned(), about: Vec::new(), from, files: Vec::new() };
-        let of = self.again(target, said, 0, None)?;
-        let (turn, ask) = self.turn_ask(target, prompt, Vec::new(), Some(of), None)?;
-        self.hand(target, turn, ask, None)?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
-#[path = "team_tests.rs"]
 mod tests;

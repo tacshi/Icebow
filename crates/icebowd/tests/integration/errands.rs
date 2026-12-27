@@ -431,6 +431,85 @@ fn a_message_to_a_session_finishing_its_turn_is_taken_in_that_turn_and_brings_ba
     assert!(said.contains("Its agent said:\n\n**Looked.** This is turn 3"), "{said}");
 }
 
+/// Starts a session that asks another to do `request`, and gives both once the other rests: the one
+/// that asked, the one it started, and what the team's board told the first.
+fn delegated(
+    name: &str,
+    request: &str,
+    after: &str,
+    nudge: Option<&str>,
+    turns: u64,
+) -> (SessionSummary, SessionSummary, Vec<String>) {
+    let (home, _host, own, updates) = on_its_own(name);
+    assert!(own.does(Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true }));
+    until(&updates, |update| matches!(update, Update::Computers(_)).then_some(()));
+    // The scripted agent goes by the words it finds: the parent's own prompt must not hold the child's.
+    let given = serde_json::json!({ "request": request }).to_string().replace("steadily", "\\u0073teadily");
+    assert!(own.send(&format!("use icebow.start_session {given}{after}"), &[], None, None));
+    let rests = |state: SessionState| matches!(state, SessionState::Done | SessionState::Stopped);
+    let split = |sessions: &[SessionSummary]| {
+        let child = sessions.iter().find(|session| session.title == request)?.clone();
+        let parent = sessions.iter().find(|session| session.title != request)?.clone();
+        Some((parent, child))
+    };
+    let ended = |sessions: &[SessionSummary]| {
+        split(sessions).is_some_and(|(parent, child)| {
+            // The scripted agent works on what the board tells it, so a parent it woke may still go.
+            rests(child.state) && !child.recovering() && parent.turns >= turns && (turns > 1 || rests(parent.state))
+        })
+    };
+    if let Some(nudge) = nudge {
+        // The parent rests while the child still works, which goes on until it hears something.
+        let working = sessions_when(&updates, |sessions| {
+            split(sessions).is_some_and(|(parent, child)| {
+                rests(parent.state) && child.state == SessionState::Running && child.says.starts_with("Run")
+            })
+        });
+        assert!(own.send(nudge, &[], Some(&split(&working).unwrap().1.id), None));
+    }
+    let mut last = sessions_when(&updates, ended);
+    // Whatever would tell the parent once more has had the time to.
+    while let Ok(update) = updates.recv_timeout(Duration::from_millis(1500)) {
+        if let Update::Sessions(sessions) = update {
+            last = sessions;
+        }
+    }
+    let (parent, child) = split(&last).unwrap();
+    let (reader, heard) = device(&home);
+    connected(&heard);
+    assert!(reader.watch(&parent.id));
+    let told = until(&heard, |update| match update {
+        Update::Steps { session, steps } if *session == parent.id && steps.iter().any(|step| step.by == By::Answer) => {
+            let board = |from: &Option<String>| from.as_deref().is_some_and(|from| from.starts_with("Team Board"));
+            Some(steps.iter().filter(|step| board(&step.from)).map(|step| step.text.clone()).collect())
+        }
+        _ => None,
+    });
+    (parent, child, told)
+}
+
+#[test]
+fn a_session_that_waits_for_the_one_it_started_hears_its_result_once() {
+    let (parent, child, told) = delegated("errand-once-waited", "Look around", "", None, 1);
+    assert_eq!((parent.turns, parent.state, child.state), (1, SessionState::Done, SessionState::Done));
+    assert_eq!(told, Vec::<String>::new(), "it had the result from waiting for it");
+}
+
+#[test]
+fn a_session_that_does_not_wait_for_the_one_it_started_is_told_its_result_once() {
+    let (parent, _, told) = delegated("errand-once-woken", "Work steadily", "\n\nwithout waiting", Some("Go on"), 2);
+    assert_eq!((parent.turns, told.len()), (2, 1), "{told:?}");
+    assert!(told[0].contains("Finished:"), "{told:?}");
+}
+
+#[test]
+fn a_session_hears_once_that_the_one_it_started_failed() {
+    let (parent, child, told) = delegated("errand-once-failed", "Go where it is region blocked", "", None, 1);
+    assert_eq!((parent.turns, child.state), (1, SessionState::Stopped), "{child:?}");
+    assert!(parent.says.contains("stopped: Unavailable in this region"), "{parent:?}");
+    assert_eq!(told, Vec::<String>::new(), "it had that from waiting for it");
+}
+
 fn find(sessions: &[SessionSummary], id: &SessionId) -> SessionSummary {
     sessions.iter().find(|session| session.id == *id).cloned().expect("the session is listed")
 }
