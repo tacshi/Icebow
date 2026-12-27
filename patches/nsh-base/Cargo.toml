@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-base"
-version = "0.11.0"
+version = "0.11.1"
 build = false
 autolib = false
 autobins = false
@@ -85,7 +85,7 @@ version = "1.0.0"
 version = "0.3.0"
 
 [dependencies.nsh-core]
-version = "=0.11.0"
+version = "=0.11.1"
 
 [dependencies.ratex-font]
 version = "0.1.15"
@@ -129,7 +129,7 @@ features = ["derive"]
 version = "1"
 
 [dependencies.skrifa]
-version = "0.44"
+version = "0.50"
 features = ["std"]
 optional = true
 default-features = false
@@ -165,7 +165,7 @@ optional = true
 default-features = false
 
 [dev-dependencies.nsh-core]
-version = "=0.11.0"
+version = "=0.11.1"
 features = [
     "declarations",
     "terminal-layout",

@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     io,
     ptr::NonNull,
-    sync::Arc,
+    sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
 use block2::RcBlock;
@@ -65,6 +65,7 @@ struct MainThreadSink {
     on_error: SharedErrorHandler,
     on_hot_failed: SharedHandler,
     standalone: bool,
+    header: HeaderHeights,
     #[cfg(feature = "dev")]
     test_model: TestModel,
 }
@@ -124,6 +125,11 @@ impl MountSink for MainThreadSink {
         });
     }
 
+    fn header_heights_source(&self) -> Option<nsh_core::HeaderHeightsSource> {
+        let header = self.header.clone();
+        Some(Box::new(move || header.measured()))
+    }
+
     fn hot_update_failed(&self) {
         let handler = self.on_hot_failed.clone();
         DispatchQueue::main().exec_async(move || {
@@ -151,6 +157,8 @@ impl MountSink for MainThreadSink {
 }
 
 struct Running {
+    // Before the engine: its thread may wait for the header's heights.
+    header: ReleaseHeader,
     // Field order: the engine (and its thread) stops before the mounter goes.
     engine: Engine,
     mounter: SharedMounter,
@@ -202,8 +210,13 @@ pub(crate) struct RootViewIvars {
     keyboard_deferred: Cell<Option<(Keyboard, crate::mount::KeyboardMotion)>>,
     /// The keyboard's end frame, in screen coordinates, as the last frame
     /// notification said (`None` once it hides): what stands in for the
-    /// keyboard layout guide before iOS 26 ([`RootView::keyboard_guide`]).
+    /// keyboard layout guide before iOS 26, and until a keyboard first shows
+    /// ([`RootView::keyboard_guide`]).
     keyboard_frame: Cell<Option<CGRect>>,
+    /// Whether [`RootView::keyboard_guide`] reads UIKit's keyboard layout
+    /// guide: from iOS 26 on, once a keyboard has shown
+    /// ([`RootView::track_keyboard_guide`]).
+    keyboard_guide_tracked: Cell<bool>,
     /// Whether the app is in use where the surface shows, as the
     /// notifications of its window's scene said last (the application's
     /// while it has none: [`RootView::observe_lifecycle`]).
@@ -478,6 +491,7 @@ impl RootView {
             keyboard: Cell::new((Keyboard::Hidden, 250.0)),
             keyboard_deferred: Cell::new(None),
             keyboard_frame: Cell::new(None),
+            keyboard_guide_tracked: Cell::new(false),
             lifecycle: Cell::new(lifecycle(mtm)),
             environment: Cell::new(None),
             host: Cell::default(),
@@ -987,13 +1001,6 @@ impl RootView {
     /// Tracks the software keyboard: JS sees its height, and the mounter
     /// keeps the focused input clear of it.
     fn observe_keyboard(this: &Retained<Self>) {
-        // Start tracking the docked keyboard before the first frame
-        // notification. Before iOS 26, the guide on a view above a
-        // navigation controller breaks its interactive pop from a collapsed
-        // large title (#6855): the frame notifications stand in for it.
-        if uses_keyboard_layout_guide(this.mtm()) {
-            let _ = this.keyboardLayoutGuide();
-        }
         let center = NSNotificationCenter::defaultCenter();
         let weak = Weak::from_retained(this);
         let block = RcBlock::new(move |note: NonNull<NSNotification>| {
@@ -1104,6 +1111,9 @@ impl RootView {
                 )
             })
         };
+        if target.is_some() {
+            self.track_keyboard_guide();
+        }
         if completed {
             if frame.is_none() || target.is_some() {
                 self.layoutIfNeeded();
@@ -1137,6 +1147,24 @@ impl RootView {
                 start,
             },
         );
+    }
+
+    /// Reads the docked keyboard from UIKit's layout guide from now on.
+    ///
+    /// Not before a keyboard shows: a view with the guide has UIKit load its
+    /// whole keyboard as the view enters a window, which would hold back the
+    /// app's first frame. Until then no keyboard is docked, and the first
+    /// one's notified frame says where it is.
+    ///
+    /// Before iOS 26, the guide on a view above a navigation controller
+    /// breaks its interactive pop from a collapsed large title (#6855): the
+    /// frame notifications stand in for it throughout.
+    fn track_keyboard_guide(&self) {
+        if uses_keyboard_layout_guide(self.mtm())
+            && !self.ivars().keyboard_guide_tracked.replace(true)
+        {
+            let _ = self.keyboardLayoutGuide();
+        }
     }
 
     fn reconcile_keyboard(&self, completed: bool) -> bool {
@@ -1174,11 +1202,12 @@ impl RootView {
     /// the panned bounds as it is, the guide would cover the pan's height
     /// more, and each pan would ask for a larger one.
     ///
-    /// Before iOS 26 this is the docked keyboard's last notified frame
-    /// instead ([`notified_guide`]).
+    /// Before iOS 26, and until a keyboard first shows
+    /// ([`RootView::track_keyboard_guide`]), this is the docked keyboard's
+    /// last notified frame instead ([`notified_guide`]).
     fn keyboard_guide(&self) -> CGRect {
         let bounds = self.bounds();
-        if uses_keyboard_layout_guide(self.mtm()) {
+        if self.ivars().keyboard_guide_tracked.get() {
             let guide = guide_in_bounds(self.keyboardLayoutGuide().layoutFrame(), bounds);
             return match self.window() {
                 Some(window) => guide_across_window(
@@ -1305,7 +1334,8 @@ impl RootView {
                 self.ivars().options.asset_base.clone(),
             ))),
             environment: self.environment(),
-            header_heights: header_heights(mtm),
+            // Whether there is a header; [`HeaderHeights`] measures it.
+            header_heights: HeaderHeights::FALLBACK,
             limits: self.ivars().options.limits,
             ui_sets: crate::ui_sets(),
             runtime: self.ivars().options.runtime.clone(),
@@ -1335,8 +1365,10 @@ impl RootView {
         {
             model.set_up_engine(&mut config);
         }
+        let header = HeaderHeights::default();
         let sink = MainThreadSink {
             mounter: mounter.clone(),
+            header: header.clone(),
             on_error: self.ivars().on_error.clone(),
             on_hot_failed: self.ivars().on_hot_failed.clone(),
             standalone: crate::app::RootController::for_surface(self).is_some(),
@@ -1400,7 +1432,11 @@ impl RootView {
             installed.measure();
         }
         *mounter.get(mtm).borrow_mut() = Some(installed);
-        *self.ivars().running.borrow_mut() = Some(Running { engine, mounter });
+        *self.ivars().running.borrow_mut() = Some(Running {
+            header: ReleaseHeader(header),
+            engine,
+            mounter,
+        });
         self.ivars().environment.set(Some(self.environment()));
         // Take hardware keys only if the host has no focused responder.
         // Defer so an autoFocus input mounted this turn keeps its focus.
@@ -1415,7 +1451,13 @@ impl RootView {
     fn stop(&self) {
         self.ivars().images.borrow_mut().take();
         let running = self.ivars().running.borrow_mut().take();
-        if let Some(Running { engine, mounter }) = running {
+        if let Some(Running {
+            header,
+            engine,
+            mounter,
+        }) = running
+        {
+            drop(header);
             drop(engine);
             // Queued batches become no-ops.
             mounter.get(self.mtm()).borrow_mut().take();
@@ -1423,6 +1465,63 @@ impl RootView {
         for view in self.subviews() {
             view.removeFromSuperview();
         }
+    }
+}
+
+/// The navigation bar's heights, measured on the main thread when the engine
+/// first lays out content below a native header. The first bar a process
+/// makes loads UIKit's bar styles, which took most of the time NSH itself
+/// adds before the first frame; an app that opens without a header does not
+/// need them.
+#[derive(Clone, Default)]
+struct HeaderHeights(Arc<HeaderAnswer>);
+
+#[derive(Default)]
+struct HeaderAnswer {
+    heights: Mutex<Option<(Points, Points)>>,
+    answered: Condvar,
+}
+
+impl HeaderHeights {
+    /// What the engine has until it asks, and what a surface that stops
+    /// meanwhile answers.
+    const FALLBACK: (Points, Points) = (Points(44.0), Points(96.0));
+
+    /// Has the main thread measure, and waits for it (engine thread).
+    fn measured(&self) -> (Points, Points) {
+        let this = self.clone();
+        DispatchQueue::main().exec_async(move || {
+            // The surface stopped: nothing waits any more.
+            if this.known().is_none() {
+                let mtm = MainThreadMarker::new().expect("main queue runs on the main thread");
+                this.answer(header_heights(mtm));
+            }
+        });
+        self.0
+            .answered
+            .wait_while(self.known(), |heights| heights.is_none())
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(Self::FALLBACK)
+    }
+
+    fn known(&self) -> MutexGuard<'_, Option<(Points, Points)>> {
+        self.0.heights.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The first answer stays.
+    fn answer(&self, heights: (Points, Points)) {
+        self.known().get_or_insert(heights);
+        self.0.answered.notify_all();
+    }
+}
+
+/// Answers a waiting engine thread as its surface stops on the main thread,
+/// which joins that thread and so could not measure for it.
+struct ReleaseHeader(HeaderHeights);
+
+impl Drop for ReleaseHeader {
+    fn drop(&mut self) {
+        self.0.answer(HeaderHeights::FALLBACK);
     }
 }
 
@@ -1835,8 +1934,9 @@ pub(crate) fn os_version(mtm: MainThreadMarker) -> (u16, u16) {
     })
 }
 
-/// Whether the surface reads the docked keyboard from `UIKeyboardLayoutGuide`
-/// (iOS 26 and later) rather than from the keyboard's frame notifications.
+/// Whether the surface reads the docked keyboard, once one has shown, from
+/// `UIKeyboardLayoutGuide` (iOS 26 and later) rather than from the
+/// keyboard's frame notifications.
 fn uses_keyboard_layout_guide(mtm: MainThreadMarker) -> bool {
     os_version(mtm).0 >= 26
 }
