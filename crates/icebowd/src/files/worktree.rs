@@ -9,10 +9,12 @@ use icebow_proto::Base;
 
 use super::{
     branch::{
-        Branch, can_force_remove_landed_worktree, checked_out, fetch_trunk, in_a_worktree, in_its_trunk, on_branch,
-        succeeds, trunk, trunk_base,
+        Branch, checked_out, fast_forward_trunk, fetch_trunk, in_a_worktree, in_its_trunk, is_busy, on_branch,
+        succeeds, trunk, trunk_base, worktree_of,
     },
-    git, hooks, out, word,
+    git, hooks, out,
+    unsaved::{lost_unseen, only_disposable_changed},
+    word,
 };
 use crate::files::forge::ForgeProvider;
 
@@ -274,7 +276,8 @@ impl Worktree {
         }
     }
 
-    /// Removes this worktree from git and disk. When `landed` is true and no tracked files have
+    /// Removes this worktree from git and disk, unless that would lose work git does not look for.
+    /// When `landed`, the commit checked out having landed, and no tracked files have
     /// uncommitted edits, retries with `--force` so untracked build leftovers (e.g. Cargo.lock)
     /// do not block cleanup. What git lets go of without deleting it all is cleared here, now or
     /// when this is next called; a folder git never knew stays unless it is empty.
@@ -291,6 +294,9 @@ impl Worktree {
             }
             return cleared;
         };
+        if keeps_work(&self.at, landed) {
+            return false;
+        }
         if !self.holds_a_fork()
             && let Err(why) = hooks::run_teardown(&self.origin, &self.at, &self.branch)
         {
@@ -299,12 +305,7 @@ impl Worktree {
         }
         // Git lets go of a worktree only once it has agreed that nothing in it would be lost.
         let let_go = || matches!(git_folder.try_exists(), Ok(false));
-        let at = self.at.to_string_lossy();
-        let mut removed = out(git(&self.origin).args(["worktree", "remove", "--", &at]));
-        if removed.is_err() && !let_go() && landed && can_force_remove_landed_worktree(&self.at) {
-            removed = out(git(&self.origin).args(["worktree", "remove", "--force", "--", &at]));
-        }
-        let Err(why) = removed else {
+        let Err(why) = remove_from_git(&self.origin, &self.at, landed) else {
             self.folder_gone();
             return true;
         };
@@ -450,6 +451,80 @@ impl Worktree {
         let head = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).ok()?;
         Some(Branch { name: self.branch.clone(), head })
     }
+}
+
+/// Whether the worktree at `at` must stay for work git would let go, saying so the first time.
+fn keeps_work(at: &Path, landed: bool) -> bool {
+    let Some(why) = lost_unseen(at, landed) else { return false };
+    if first_kept(at) {
+        crate::host_log!("kept {}: {why}", at.display());
+    }
+    true
+}
+
+/// Has git remove the worktree at `at`, even with new lock and setup files in it when its work
+/// `landed`.
+fn remove_from_git(origin: &Path, at: &Path, landed: bool) -> Result<()> {
+    let git_folder = super::git_dir(at);
+    let known = || git_folder.as_ref().is_some_and(|folder| !matches!(folder.try_exists(), Ok(false)));
+    let path = at.to_string_lossy();
+    let mut removed = out(git(origin).args(["worktree", "remove", "--", &path]));
+    if removed.is_err() && known() && landed && only_disposable_changed(at) {
+        removed = out(git(origin).args(["worktree", "remove", "--force", "--", &path]));
+    }
+    removed.map(drop)
+}
+
+/// Tidies a session-made branch `name` once its work landed (in trunk or at `landed_head`):
+/// removes any clean linked worktree checked out on it, returns `folder` to trunk if cleanly
+/// stranded on it, fast-forwards trunk, and deletes the local branch (plus stale `origin/<name>`
+/// when `remote_gone`). Returns whether `refs/heads/<name>` is now gone.
+pub(crate) fn tidy_landed_branch(
+    folder: &Path,
+    name: &str,
+    landed_head: Option<&str>,
+    remote_gone: bool,
+    busy: &[PathBuf],
+) -> bool {
+    if name.is_empty() || trunk(folder).as_deref() == Some(name) {
+        return false;
+    }
+    let kept = format!("refs/heads/{name}");
+    let _ = out(git(folder).args(["worktree", "prune"]));
+    if let Ok(head) = word(git(folder).args(["rev-parse", "--verify", "--quiet", &kept])) {
+        let in_merged = landed_head.is_some_and(|merged| {
+            !merged.is_empty()
+                && (head == merged || succeeds(git(folder).args(["merge-base", "--is-ancestor", &head, merged])))
+        });
+        if !in_merged && !in_its_trunk(folder, &head) {
+            return false;
+        }
+        if let Some(wt) = worktree_of(folder, &kept)
+            && wt.join(".git").is_file()
+            && !is_busy(&wt, busy)
+            && !keeps_work(&wt, true)
+            && remove_from_git(folder, &wt, true).is_ok()
+            && let Some(parent) = wt.parent()
+        {
+            let _ = std::fs::remove_dir(parent);
+        }
+        fast_forward_trunk(folder, Some(name), busy);
+        if !in_a_worktree(folder, &kept) {
+            let _ = out(git(folder).args(["branch", "--delete", "--force", "--", name]));
+        }
+    } else {
+        fast_forward_trunk(folder, None, busy);
+    }
+    let remembered = format!("refs/remotes/origin/{name}");
+    if remote_gone && succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &remembered])) {
+        let _ = out(git(folder).args(["update-ref", "-d", &remembered]));
+    }
+    git(folder)
+        .args(["show-ref", "--verify", "--quiet", &kept])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.code() == Some(1))
 }
 
 /// Whether `folder` is kept for the first time since the host started, so that a sweep that finds
@@ -823,6 +898,17 @@ mod tests {
         let mut wt = Worktree::of(&home, "w66", "repo", repo.clone());
         wt.make_from(Base::Trunk).unwrap();
 
+        // One moved off its branch has not landed because the branch has.
+        run(&wt.at, &["commit", "--quiet", "--allow-empty", "-m", "squashed when merged"]);
+        let landed = [word(git(&wt.at).args(["rev-parse", "HEAD"])).unwrap()];
+        assert!(wt.head_landed(&landed, None).await);
+        run(&wt.at, &["checkout", "--quiet", "--detach"]);
+        assert!(wt.head_landed(&landed, None).await, "it is where the branch is");
+        run(&wt.at, &["commit", "--quiet", "--allow-empty", "-m", "made since"]);
+        assert!(!wt.head_landed(&landed, None).await);
+        assert!(!wt.remove_settled(false) && wt.at.is_dir());
+        run(&repo, &["update-ref", "refs/heads/w66", "main"]);
+
         // Simulate detaching on trunk with a disposable lockfile and `made = false`.
         run(&wt.at, &["checkout", "--quiet", "--detach", "main"]);
         std::fs::write(wt.at.join("Cargo.lock"), "disposable\n").unwrap();
@@ -1125,6 +1211,48 @@ mod tests {
         assert!(stale.remove_settled(false), "empty leftover non-worktree directory is cleaned up");
         assert!(!stale.at.exists());
         assert!(!stale.at.parent().unwrap().exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn tidying_a_landed_session_branch_removes_clean_extra_worktrees_and_keeps_dirty_ones() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-tidy-extra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        let extra = home.join("tmp-w57").join("repo");
+        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
+        run(&repo, &["worktree", "add", "--quiet", "-b", "fix-offer", &extra.to_string_lossy(), "main"]);
+        run(&extra, &["commit", "--quiet", "--allow-empty", "-m", "fix offer"]);
+        let head = word(git(&extra).args(["rev-parse", "HEAD"])).unwrap();
+
+        std::fs::write(extra.join("scratch.txt"), "uncommitted\n").unwrap();
+        assert!(!tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "dirty extra worktree is preserved");
+        assert!(extra.is_dir());
+
+        std::fs::remove_file(extra.join("scratch.txt")).unwrap();
+        run(&extra, &["bisect", "start"]);
+        assert!(!tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]), "one with a paused bisect is too");
+        assert!(extra.is_dir());
+        run(&extra, &["bisect", "reset"]);
+
+        std::fs::write(extra.join("Cargo.lock"), "disposable\n").unwrap();
+        assert!(
+            tidy_landed_branch(&repo, "fix-offer", Some(&head), true, &[]),
+            "landed extra worktree with disposable lockfile and branch go"
+        );
+        assert!(!extra.exists(), "extra worktree directory is removed");
+        assert!(!succeeds(git(&repo).args(["rev-parse", "--verify", "--quiet", "refs/heads/fix-offer"])));
         let _ = std::fs::remove_dir_all(home);
     }
 

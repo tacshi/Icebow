@@ -390,7 +390,7 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
             replay = shape::Replay::default();
             early = EarlyUpdates::default();
             match wire
-                .call_hearing(method, again.clone(), OPEN, |update| {
+                .call_replaying(method, again.clone(), OPEN, |update| {
                     replay.hear(update);
                     early.hear(update);
                 })

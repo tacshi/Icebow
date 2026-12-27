@@ -631,7 +631,7 @@ pub(crate) async fn ensure_cloned(
 }
 
 /// Parses linked worktree paths from `git worktree list --porcelain`, excluding `origin` itself.
-fn linked_worktrees(origin: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn linked_worktrees(origin: &Path) -> Result<Vec<PathBuf>> {
     let raw = out(git(origin).args(["worktree", "list", "--porcelain"]))
         .with_context(|| format!("could not list worktrees in {}", origin.display()))?;
     let canon_origin = std::fs::canonicalize(origin).unwrap_or_else(|_| origin.to_path_buf());

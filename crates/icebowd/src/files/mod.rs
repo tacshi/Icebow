@@ -17,11 +17,12 @@ mod logo;
 pub(crate) mod managed;
 mod pr_detect;
 mod remote;
+mod unsaved;
 mod worktree;
 
 pub(crate) use branch::{
     Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_work,
-    has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
+    has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk,
 };
 pub(crate) use find::{changed_within, find};
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
@@ -31,7 +32,7 @@ pub(crate) use managed::{
 };
 pub(crate) use pr_detect::is_pr_create_command;
 pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
-pub(crate) use worktree::Worktree;
+pub(crate) use worktree::{Worktree, tidy_landed_branch};
 
 const MOST: usize = 400_000;
 

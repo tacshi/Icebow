@@ -706,27 +706,56 @@ impl Wire {
         method: &str,
         params: Value,
         limit: Duration,
+        told: impl FnMut(&Value),
+    ) -> Result<Value> {
+        let asked = self.request(method, params).await?;
+        match tokio::time::timeout(limit, self.answer_to(asked, told)).await {
+            Ok(result) => result,
+            Err(_) => Err(self.took_too_long(method)),
+        }
+    }
+
+    /// Calls `method`, which tells a session over again before it answers. The agent may take as long
+    /// as that needs, so long as it is never quiet for `quiet`.
+    pub(super) async fn call_replaying(
+        &mut self,
+        method: &str,
+        params: Value,
+        quiet: Duration,
         mut told: impl FnMut(&Value),
     ) -> Result<Value> {
         let asked = self.request(method, params).await?;
-        let answer = async {
-            loop {
-                match self.read().await? {
-                    Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::new),
-                    Heard::Answer { id, result } => self.strays.push_back((id, result)),
-                    Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
-                    Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
-                    Heard::Told { .. } => {}
-                }
-            }
+        let heard = tokio::sync::Notify::new();
+        let answer = self.answer_to(asked, |update| {
+            told(update);
+            heard.notify_one();
+        });
+        let went_quiet = async { while tokio::time::timeout(quiet, heard.notified()).await.is_ok() {} };
+        let answered = tokio::select! {
+            biased;
+            result = answer => Some(result),
+            () = went_quiet => None,
         };
-        let out = tokio::time::timeout(limit, answer).await;
-        match out {
-            Ok(result) => result,
-            Err(_) => match self.stderr_hint() {
-                Some(detail) => bail!("The agent took too long to answer {method}: {detail}"),
-                None => bail!("The agent took too long to answer {method}."),
-            },
+        answered.unwrap_or_else(|| Err(self.took_too_long(method)))
+    }
+
+    /// Hears the agent until it answers the request `asked`, saying each update of a session to `told`.
+    async fn answer_to(&mut self, asked: u64, mut told: impl FnMut(&Value)) -> Result<Value> {
+        loop {
+            match self.read().await? {
+                Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::new),
+                Heard::Answer { id, result } => self.strays.push_back((id, result)),
+                Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
+                Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
+                Heard::Told { .. } => {}
+            }
+        }
+    }
+
+    fn took_too_long(&self, method: &str) -> anyhow::Error {
+        match self.stderr_hint() {
+            Some(detail) => anyhow::anyhow!("The agent took too long to answer {method}: {detail}"),
+            None => anyhow::anyhow!("The agent took too long to answer {method}."),
         }
     }
 }
@@ -841,6 +870,27 @@ W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight 
             unregister_agent_pid(Some(parent_pid));
             assert!(!is_agent_peer_pid(parent_pid));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_telling_a_long_session_over_is_waited_for_until_it_goes_quiet() {
+        let quiet = Duration::from_millis(1500);
+        let agent = |script: &str| {
+            let update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{}}}"#;
+            let script = format!("read asked; u() {{ sleep 0.5; echo '{update}'; }}; {script}");
+            Wire::start(&["/bin/sh".into(), "-c".into(), script], None, &[]).unwrap()
+        };
+        let answers = r#"u; u; u; u; u; echo '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'; sleep 5"#;
+        let mut heard = 0;
+        let answer = agent(answers).call_replaying("session/load", json!({}), quiet, |_| heard += 1).await.unwrap();
+        assert_eq!((answer["ok"].as_bool(), heard), (Some(true), 5), "it told of the session for longer than `quiet`");
+
+        let why = agent("u; sleep 10").call_replaying("session/load", json!({}), quiet, |_| {}).await.unwrap_err();
+        assert!(why.to_string().contains("too long to answer session/load"), "{why:#}");
+
+        let why = agent(answers).call_hearing("session/new", json!({}), quiet, |_| {}).await.unwrap_err();
+        assert!(why.to_string().contains("too long to answer session/new"), "any other call has only so long: {why:#}");
     }
 
     #[test]
