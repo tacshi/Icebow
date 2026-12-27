@@ -105,6 +105,45 @@ impl Store {
         update_session_column_if_changed(&mut self.db, id, "changes", Some(&kept))
     }
 
+    pub(crate) fn set_git_work(
+        &mut self,
+        session: &SessionId,
+        git_work: Option<&icebow_proto::GitWork>,
+    ) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        let encoded = git_work.map(serde_json::to_string).transpose()?;
+        update_session_column_if_changed(&mut self.db, id, "git_work", encoded.as_deref())
+    }
+
+    /// Repository paths where `session` either owns a dedicated worktree (`origin IS NOT NULL`) or
+    /// itself changed files in a turn since it was last settled. Shared checkouts that the session
+    /// never touched are excluded so unrelated dirty edits never surface quick-commit buttons.
+    pub(crate) fn git_work_eligible_paths(&self, session: &SessionId) -> Result<std::collections::HashSet<PathBuf>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(std::collections::HashSet::new()) };
+        let mut stmt = self.db.prepare(
+            "SELECT path FROM session_projects WHERE session_id = ?1 AND origin IS NOT NULL
+             UNION
+             SELECT DISTINCT path FROM turns
+             WHERE session_id = ?1 AND files > 0
+               AND turn > COALESCE((SELECT settled_turns FROM sessions WHERE id = ?1), 0)",
+        )?;
+        let rows = stmt.query_map([id], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Distinct `head_sha` values from merged pull requests linked to `session`, used to avoid
+    /// re-offering squash-merged branches as unpushed after their remote ref is pruned.
+    pub(crate) fn merged_pr_heads(&self, session: &SessionId) -> Result<Vec<String>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        let mut stmt = self.db.prepare(
+            "SELECT DISTINCT head_sha FROM session_github_links
+             WHERE session_id = ?1 AND kind = 'pull_request' AND lower(state) = 'merged'
+               AND head_sha IS NOT NULL AND head_sha != ''",
+        )?;
+        let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn handed(&mut self, session: &SessionId, files: &[HandedFile]) -> Result<Option<Event>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let mut totals = summed(files);

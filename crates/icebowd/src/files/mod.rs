@@ -20,8 +20,8 @@ mod remote;
 mod worktree;
 
 pub(crate) use branch::{
-    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, has_commits,
-    is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
+    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_work,
+    has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
 };
 pub(crate) use find::{changed_within, find};
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};

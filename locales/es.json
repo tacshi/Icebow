@@ -600,9 +600,12 @@
       "on_this_iphone": "En este iPhone",
       "on_this_mac": "En este Mac",
       "photos_and_videos": "Fotos y vídeos",
+      "pin_limit_reached": "Hasta 3 comandos fijados",
+      "pin_title": "Fijar %{title} sobre la Línea",
       "pointed_at_name": "Señalado: %{name}",
       "sent_name": "Enviado: %{name}",
       "take_off_name": "Quitar %{name}",
+      "unpin_title": "Desfijar %{title}",
       "uploading": "Subiendo…",
       "uploading_name": "Subiendo: %{name}"
     },
@@ -1375,6 +1378,20 @@
       "mac_mic": "Micrófono del Mac",
       "main": "Principal",
       "point_at": "Señalar",
+      "quick_branch_and_pr": "Rama y PR",
+      "quick_branch_and_pr_spoken": "Crear una rama y abrir una pull request",
+      "quick_commit": "Confirmar",
+      "quick_commit_and_open_pr": "Confirmar y abrir PR",
+      "quick_commit_and_open_pr_spoken": "Confirmar los cambios y abrir una pull request",
+      "quick_commit_and_push": "Confirmar y subir",
+      "quick_commit_and_push_spoken": "Confirmar los cambios y subir",
+      "quick_commit_spoken": "Confirmar los cambios",
+      "quick_insert_spell_spoken": "Insertar /%{name}",
+      "quick_push": "Subir",
+      "quick_push_and_open_pr": "Subir y abrir PR",
+      "quick_push_and_open_pr_spoken": "Subir esta rama y abrir una pull request",
+      "quick_push_spoken": "Subir esta rama",
+      "quick_run_spell_spoken": "Ejecutar /%{name}",
       "suggested_tap_ok_to_send": "Sugerencia · Toca OK para enviar",
       "use": "Usar"
     },
@@ -3457,6 +3474,13 @@
         "about": "Cuando una sesión termina o te necesita mientras Icebow está en segundo plano.",
         "title": "Mostrar notificaciones"
       },
+      "pinned_spells": {
+        "available": "Disponible",
+        "other_agent": "Disponible en otro agente",
+        "title": "Acciones rápidas fijadas",
+        "unavailable": "No disponible actualmente",
+        "unpin": "Desfijar"
+      },
       "spelling": {
         "about": "Mientras escribes un mensaje.",
         "title": "Revisar ortografía y gramática"
@@ -3928,6 +3952,10 @@
         "mcp": "Servidor MCP · Se sincroniza entre equipos",
         "remote_url": "URL remota · Se sincroniza entre equipos",
         "url_path": "URL · %{path} · Se sincroniza entre equipos"
+      },
+      "spells": {
+        "pin": "Fijar acción rápida: /%{name}",
+        "pinned": "Acción rápida fijada: /%{name}"
       },
       "starter": {
         "deploy": "Lienzo de despliegue en Escenario",

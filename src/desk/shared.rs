@@ -9,8 +9,9 @@ use std::{
 };
 
 use icebow_proto::{
-    Call, ConnectorSecretBundle, HostSettings, Instruction, PluginBundle, PluginSecretRef, SharedConfig,
-    SyncedAgentPrefs, SyncedPiece, SyncedPluginSource, SyncedText,
+    Call, ConnectorSecretBundle, HostSettings, Instruction, MAX_PINNED_SPELLS, PluginBundle, PluginSecretRef,
+    SharedConfig, SyncedAgentPrefs, SyncedPiece, SyncedPluginSource, SyncedStringList, SyncedText,
+    normalize_pinned_spells, valid_pinned_spell,
 };
 use nsh_core::prelude::*;
 
@@ -604,5 +605,79 @@ impl Desk {
             entry.updated_ms = bump_ms(entry.updated_ms);
             entry.text = words;
         });
+    }
+
+    /// Ordered slash-command / `/spell` names pinned above the Line, synced across paired devices.
+    pub(crate) fn pinned_spells(&self) -> Vec<String> {
+        let cfg = self.shared_config();
+        normalize_pinned_spells(cfg.pinned_spells.items.iter().map(String::as_str))
+    }
+
+    /// Whether `name` is currently pinned above the Line.
+    pub(crate) fn is_spell_pinned(&self, name: &str) -> bool {
+        let clean = name.trim().strip_prefix('/').unwrap_or(name.trim());
+        self.pinned_spells().iter().any(|existing| existing.eq_ignore_ascii_case(clean))
+    }
+
+    /// Whether pinning `name` is currently blocked by the `MAX_PINNED_SPELLS` cap.
+    pub(crate) fn pinned_spell_at_limit(&self, name: &str) -> bool {
+        let clean = name.trim().strip_prefix('/').unwrap_or(name.trim());
+        let current = self.pinned_spells();
+        current.len() >= MAX_PINNED_SPELLS && !current.iter().any(|existing| existing.eq_ignore_ascii_case(clean))
+    }
+
+    /// Toggles `name` in the synced list of pinned `/spells` above the Line.
+    /// Returns `true` when the list changed, or `false` if invalid or blocked by the pin cap.
+    pub(crate) fn toggle_pinned_spell(&self, name: &str) -> bool {
+        let current = untracked(|| self.pinned_spells());
+        let Some(next) = toggle_pinned_spell_list(&current, name) else {
+            return false;
+        };
+        self.update_shared_config(|cfg| {
+            let prev = cfg.pinned_spells.updated_ms;
+            cfg.pinned_spells = SyncedStringList { updated_ms: bump_ms(prev), items: next.clone() };
+        });
+        true
+    }
+}
+
+/// Computes the next `pinned_spells` list after toggling `name`. Returns `None` when `name` is
+/// invalid or already at `MAX_PINNED_SPELLS` and not currently pinned.
+pub(crate) fn toggle_pinned_spell_list(current: &[String], name: &str) -> Option<Vec<String>> {
+    let clean = name.trim().strip_prefix('/').unwrap_or(name.trim());
+    if !valid_pinned_spell(clean) {
+        return None;
+    }
+    let mut next = normalize_pinned_spells(current.iter().map(String::as_str));
+    if let Some(pos) = next.iter().position(|existing| existing.eq_ignore_ascii_case(clean)) {
+        next.remove(pos);
+        return Some(next);
+    }
+    if next.len() >= MAX_PINNED_SPELLS {
+        return None;
+    }
+    next.push(clean.to_owned());
+    Some(next)
+}
+
+#[cfg(test)]
+mod pinned_spells_tests {
+    use super::*;
+
+    #[test]
+    fn toggle_pinned_spell_list_enforces_cap_validation_and_case_insensitive_unpin() {
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(toggle_pinned_spell_list(&empty, "artifact"), None);
+        assert_eq!(toggle_pinned_spell_list(&empty, "bad name"), None);
+
+        let one = toggle_pinned_spell_list(&empty, "/review").unwrap();
+        assert_eq!(one, vec!["review"]);
+        let two = toggle_pinned_spell_list(&one, "test").unwrap();
+        let three = toggle_pinned_spell_list(&two, "linear-triage").unwrap();
+        assert_eq!(three, vec!["review", "test", "linear-triage"]);
+        assert_eq!(toggle_pinned_spell_list(&three, "extra"), None, "4th pin is refused");
+
+        let unpinned = toggle_pinned_spell_list(&three, "TEST").unwrap();
+        assert_eq!(unpinned, vec!["review", "linear-triage"]);
     }
 }

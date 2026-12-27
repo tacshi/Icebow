@@ -30,6 +30,12 @@ impl Remotes {
         Remotes { refs, head, head_log_len }
     }
 
+    /// Whether `HEAD` points to a different commit than when `self` was captured before the turn.
+    pub(crate) fn head_moved(&self, folder: &Path) -> bool {
+        let now = head_commit(folder);
+        now.is_some() && now != self.head
+    }
+
     /// What was pushed since these remotes were seen: a remote branch that a push, not a fetch or a
     /// pull, has moved since `self` was captured, preferring the one matching `HEAD`.
     #[cfg_attr(not(test), allow(dead_code))]

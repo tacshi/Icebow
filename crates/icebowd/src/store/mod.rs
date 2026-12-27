@@ -447,7 +447,7 @@ pub(super) const SUMMARY: &str = "SELECT COALESCE(public_id, 'w' || id), title, 
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
     context_usage, draft, recovery,
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
-    stall_warning, team_meta, prepare_failure
+    stall_warning, team_meta, prepare_failure, git_work
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -537,6 +537,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         stall_warning: row.get::<_, Option<String>>(37)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         team: row.get::<_, Option<String>>(38)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         prepare_failure: row.get::<_, Option<String>>(39)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        git_work: row.get::<_, Option<String>>(40)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -663,7 +664,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -768,6 +769,13 @@ fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
                 prompt_json TEXT NOT NULL
             );",
         )?;
+    }
+
+    if version < 3 && !table_has_column(tx, "sessions", "git_work")? {
+        tx.execute("ALTER TABLE sessions ADD COLUMN git_work TEXT", [])?;
+    }
+
+    if version < CURRENT_SCHEMA_VERSION {
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",

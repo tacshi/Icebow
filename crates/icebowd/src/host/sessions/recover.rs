@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Changes, Item, Recovery, SessionId, SessionState, SessionSummary, StallWarning, StepKind, StepStatus,
+    Changes, GitWork, Item, Recovery, SessionId, SessionState, SessionSummary, StallWarning, StepKind, StepStatus,
     THIS_COMPUTER, notice,
 };
 
@@ -957,23 +957,50 @@ impl Sessions {
         ended: bool,
     ) -> Vec<(PathBuf, files::Pushed)> {
         let kept = self.store().kept(session, Some(turn)).unwrap_or_default();
+        let (eligible_paths, merged_heads, had_git_work) = if ended {
+            let store = self.store();
+            let eligible = store.git_work_eligible_paths(session).unwrap_or_default();
+            let merged = store.merged_pr_heads(session).unwrap_or_default();
+            let had = store.summary(session).ok().flatten().is_some_and(|s| s.git_work.is_some());
+            (eligible, merged, had)
+        } else {
+            (std::collections::HashSet::new(), Vec::new(), false)
+        };
+        let single_repo = kept.len() == 1;
         let (mut files, mut projects, mut pushes) = (0, Vec::new(), Vec::new());
+        let mut work_states = Vec::new();
         for (_, repository) in kept {
             let (scratch, folder, before) =
                 (self.shared.home().join("tmp"), repository.path.clone(), repository.before.clone());
             let name = format!("refs/icebow/turns/{}/{turn}/after", session.0);
             let remotes = if ended { self.ci.remembered(session, &folder) } else { None };
+            let forge = ended.then(|| self.forge.clone());
+            let eligible_before = eligible_paths.contains(&repository.path);
+            let merged_heads = if ended { merged_heads.clone() } else { Vec::new() };
             let compared = tokio::task::spawn_blocking(move || {
                 let after = files::record(&scratch, &folder, &name)?;
                 let files = files::changed(&folder, &before, &after)?.len() as u32;
                 let own = files::Branch::of_its_own(&folder);
                 let (branch, head) = own.map(|own| (own.name, own.head)).unzip();
+                let head_moved = remotes.as_ref().is_some_and(|remotes| remotes.head_moved(&folder));
                 let pushed = remotes.map(|remotes| remotes.pushed_all_since(&folder)).unwrap_or_default();
-                anyhow::Ok((Left { after, files, branch, head }, pushed))
+                let session_touched = eligible_before || files > 0 || head_moved || (single_repo && had_git_work);
+                let work = if session_touched {
+                    forge.and_then(|forge| {
+                        let has_forge = forge.detect_remote(&folder).is_some();
+                        files::git_work(&folder, has_forge, &merged_heads)
+                    })
+                } else {
+                    None
+                };
+                anyhow::Ok((Left { after, files, branch, head }, pushed, work))
             });
             match compared.await {
-                Ok(Ok((left, pushed))) => {
+                Ok(Ok((left, pushed, work))) => {
                     pushes.extend(pushed.into_iter().map(|pushed| (repository.path.clone(), pushed)));
+                    if let Some(work) = work {
+                        work_states.push(work);
+                    }
                     let differ = left.files;
                     let _ = self.store().keep_after(session, turn, repository.position, &left);
                     if differ > 0 {
@@ -1000,6 +1027,10 @@ impl Sessions {
                 .await
                 .unwrap_or_default();
                 pushes.extend(extra_pushes);
+            }
+            let combined = combine_git_work(&work_states);
+            if let Ok(Some(event)) = self.store().set_git_work(session, combined.as_ref()) {
+                self.tell(super::Change::Shell(event));
             }
         }
         if files > 0
@@ -1039,6 +1070,22 @@ impl Sessions {
     }
 }
 
+/// Combines per-repository unshipped git states for a session. Returns `None` when no repository
+/// has uncommitted or unpushed work.
+fn combine_git_work(states: &[GitWork]) -> Option<GitWork> {
+    let active: Vec<&GitWork> = states.iter().filter(|w| w.has_unshipped()).collect();
+    if active.is_empty() {
+        return None;
+    }
+    Some(GitWork {
+        dirty: active.iter().any(|w| w.dirty),
+        unpushed: active.iter().any(|w| w.unpushed),
+        on_trunk: active.iter().any(|w| w.on_trunk),
+        has_remote: active.iter().all(|w| w.has_remote),
+        has_forge: active.iter().all(|w| w.has_forge),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use icebow_proto::StepDetail;
@@ -1053,6 +1100,30 @@ mod tests {
         assert_eq!(cut.chars().count(), WHY_CHARS + 1);
         assert!(cut.ends_with('\u{2026}'));
         assert_eq!(brief("  Overloaded. "), "Overloaded.");
+    }
+
+    #[test]
+    fn combine_git_work_aggregates_multiple_repositories_conservatively() {
+        assert_eq!(combine_git_work(&[]), None);
+        assert_eq!(combine_git_work(&[GitWork::default()]), None);
+
+        let dirty_feature =
+            GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: true, has_forge: true };
+        let unpushed_trunk =
+            GitWork { dirty: false, unpushed: true, on_trunk: true, has_remote: true, has_forge: false };
+        let clean = GitWork { dirty: false, unpushed: false, on_trunk: false, has_remote: false, has_forge: false };
+
+        // Clean repos are ignored; active repos union dirty/unpushed/on_trunk and intersect remote/forge.
+        assert_eq!(
+            combine_git_work(&[dirty_feature, clean, unpushed_trunk]),
+            Some(GitWork { dirty: true, unpushed: true, on_trunk: true, has_remote: true, has_forge: false })
+        );
+
+        let local_only = GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: false, has_forge: false };
+        assert_eq!(
+            combine_git_work(&[dirty_feature, local_only]),
+            Some(GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: false, has_forge: false })
+        );
     }
 
     #[test]

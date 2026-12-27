@@ -112,6 +112,11 @@ pub(in crate::screens) fn primary_pull_request(session: &SessionSummary) -> Opti
     prs.iter().rev().find(|pr| !is_finished(session, pr)).or_else(|| prs.last()).cloned()
 }
 
+/// Whether `session` has at least one pull request that is still open (not merged or closed).
+pub(in crate::screens) fn has_open_pull_request(session: &SessionSummary) -> bool {
+    pull_requests(session).iter().any(|pr| !is_finished(session, pr))
+}
+
 /// Whether `session`'s pull request `pr` is merged or closed.
 pub(super) fn is_finished(session: &SessionSummary, pr: &GitHubLink) -> bool {
     pr.state.eq_ignore_ascii_case("merged")
@@ -295,6 +300,7 @@ pub(in crate::screens) mod tests {
             recovery: None,
             stall_warning: None,
             prepare_failure: None,
+            git_work: None,
             project_paths: Vec::new(),
             id: SessionId("w1".into()),
             title: "Tide parser".into(),

@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use icebow_proto::{
-    Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginAuthSpec, PluginConfigField, PluginConfigKind, PluginDockItem,
-    PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier, SyncedPlugin,
+    Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigField, PluginConfigKind,
+    PluginDockItem, PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier,
+    SyncedPlugin, valid_pinned_spell,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -440,6 +441,56 @@ pub(super) fn plugin_details(
                     dock_items,
                     PluginDockItem::key,
                     one_dock,
+                ))
+            },
+        )
+    };
+
+    let spells_row = {
+        let spell_items = move || {
+            item.with(|m| {
+                m.canonical
+                    .commands
+                    .iter()
+                    .filter(|cmd| valid_pinned_spell(&cmd.name))
+                    .cloned()
+                    .collect::<Vec<PluginCommandSpec>>()
+            })
+        };
+        when(
+            move || !spell_items().is_empty(),
+            move || {
+                let one_spell = move |cmd: ReadSignal<PluginCommandSpec>, _| {
+                    let name = cmd.with_untracked(|c| c.name.clone());
+                    let name_a = name.clone();
+                    let name_b = name.clone();
+                    let name_c = name.clone();
+                    let name_d = name.clone();
+                    let name_caption = name.clone();
+                    let is_pinned = move || desk.is_spell_pinned(&name_a);
+                    let at_limit = move || desk.pinned_spell_at_limit(&name_b);
+                    let caption = move || {
+                        if is_pinned() {
+                            tr_args("settings.plugins.spells.pinned", &[("name", &name_caption)])
+                        } else {
+                            tr_args("settings.plugins.spells.pin", &[("name", &name_caption)])
+                        }
+                    };
+                    button(Variant::Soft, Size::Xs, caption)
+                        .test_id(&format!("settings-plugin-pin-spell-{name}"))
+                        .disabled(at_limit)
+                        .on_press(move || {
+                            desk.toggle_pinned_spell(&name_c);
+                        })
+                        .nav_focus_in_trap(2, 146, false, move || {
+                            desk.toggle_pinned_spell(&name_d);
+                            true
+                        })
+                };
+                view().flex_row().flex_wrap().items_center().gap_2().child(each(
+                    spell_items,
+                    |cmd: &PluginCommandSpec| cmd.name.clone(),
+                    one_spell,
                 ))
             },
         )
@@ -936,6 +987,7 @@ pub(super) fn plugin_details(
         .child(schedule_owner_row)
         .child(canvases_row)
         .child(dock_row)
+        .child(spells_row)
         .child(config_fields)
         .child(connectors_row)
         .child(secret_fields)

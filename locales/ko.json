@@ -600,9 +600,12 @@
       "on_this_iphone": "이 iPhone에서",
       "on_this_mac": "이 Mac에서",
       "photos_and_videos": "사진 및 동영상",
+      "pin_limit_reached": "명령은 최대 3개까지 고정할 수 있습니다",
+      "pin_title": "%{title}을(를) 입력창 위에 고정",
       "pointed_at_name": "가리킨 항목: %{name}",
       "sent_name": "보냄: %{name}",
       "take_off_name": "%{name} 제거",
+      "unpin_title": "%{title} 고정 해제",
       "uploading": "업로드 중…",
       "uploading_name": "업로드 중: %{name}"
     },
@@ -1375,6 +1378,20 @@
       "mac_mic": "Mac 마이크",
       "main": "메인",
       "point_at": "가리키기",
+      "quick_branch_and_pr": "브랜치 및 PR",
+      "quick_branch_and_pr_spoken": "브랜치를 만들고 풀 리퀘스트 열기",
+      "quick_commit": "커밋",
+      "quick_commit_and_open_pr": "커밋 및 PR 열기",
+      "quick_commit_and_open_pr_spoken": "변경 사항을 커밋하고 풀 리퀘스트 열기",
+      "quick_commit_and_push": "커밋 및 푸시",
+      "quick_commit_and_push_spoken": "변경 사항을 커밋하고 푸시",
+      "quick_commit_spoken": "변경 사항 커밋",
+      "quick_insert_spell_spoken": "/%{name} 입력",
+      "quick_push": "푸시",
+      "quick_push_and_open_pr": "푸시 및 PR 열기",
+      "quick_push_and_open_pr_spoken": "이 브랜치를 푸시하고 풀 리퀘스트 열기",
+      "quick_push_spoken": "이 브랜치 푸시",
+      "quick_run_spell_spoken": "/%{name} 실행",
       "suggested_tap_ok_to_send": "제안 · OK를 눌러 보내기",
       "use": "사용"
     },
@@ -3457,6 +3474,13 @@
         "about": "Icebow가 백그라운드에 있을 때 세션이 완료되거나 확인이 필요하면 알립니다.",
         "title": "알림 표시"
       },
+      "pinned_spells": {
+        "available": "사용 가능",
+        "other_agent": "다른 에이전트에서 사용 가능",
+        "title": "고정된 빠른 작업",
+        "unavailable": "현재 사용할 수 없음",
+        "unpin": "고정 해제"
+      },
       "spelling": {
         "about": "메시지를 입력하는 동안 검사합니다.",
         "title": "맞춤법 및 문법 검사"
@@ -3928,6 +3952,10 @@
         "mcp": "MCP 서버 · 컴퓨터 간 동기화",
         "remote_url": "원격 URL · 컴퓨터 간 동기화",
         "url_path": "URL · %{path} · 컴퓨터 간 동기화"
+      },
+      "spells": {
+        "pin": "빠른 작업에 고정: /%{name}",
+        "pinned": "빠른 작업에 고정됨: /%{name}"
       },
       "starter": {
         "deploy": "배포 스테이지 캔버스",

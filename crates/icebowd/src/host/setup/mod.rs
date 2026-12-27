@@ -16,7 +16,8 @@ use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Event, HostId, HostSettings,
     KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, ProxyMode, ProxySettings, SessionId, SessionState, SharedConfig,
     SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64, THIS_COMPUTER,
-    TailscaleLoginRequest, TaskState, provider_handles, valid_plugin_id, valid_plugin_tool_name,
+    TailscaleLoginRequest, TaskState, normalize_pinned_spells, provider_handles, valid_plugin_id,
+    valid_plugin_tool_name,
 };
 
 mod agents;
@@ -66,6 +67,8 @@ const COMPACT_AT: &str = "compact_at";
 const COMPACT_AT_TS: &str = "compact-at-ts";
 const PINNED_DOCK: &str = "pinned_dock";
 const PINNED_DOCK_AT: &str = "pinned-dock-at";
+const PINNED_SPELLS: &str = "pinned_spells";
+const PINNED_SPELLS_AT: &str = "pinned-spells-at";
 const OPTION_AT: &str = "option-at:";
 const MAX_SYNCED_OPTION_BYTES: usize = 256;
 const BRING_IN_NEW: &str = "bring_in_new";

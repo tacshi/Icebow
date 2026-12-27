@@ -600,9 +600,12 @@
       "on_this_iphone": "この iPhone 内",
       "on_this_mac": "この Mac 内",
       "photos_and_videos": "写真とビデオ",
+      "pin_limit_reached": "ピン留めできるコマンドは最大 3 件です",
+      "pin_title": "%{title} を入力欄の上にピン留め",
       "pointed_at_name": "指定: %{name}",
       "sent_name": "送信済み: %{name}",
       "take_off_name": "%{name} を外す",
+      "unpin_title": "%{title} のピン留めを解除",
       "uploading": "アップロード中…",
       "uploading_name": "アップロード中: %{name}"
     },
@@ -1375,6 +1378,20 @@
       "mac_mic": "Mac のマイク",
       "main": "メイン",
       "point_at": "指し示す",
+      "quick_branch_and_pr": "ブランチ作成と PR",
+      "quick_branch_and_pr_spoken": "ブランチを作成してプルリクエストを開く",
+      "quick_commit": "コミット",
+      "quick_commit_and_open_pr": "コミットして PR を開く",
+      "quick_commit_and_open_pr_spoken": "変更をコミットしてプルリクエストを開く",
+      "quick_commit_and_push": "コミットしてプッシュ",
+      "quick_commit_and_push_spoken": "変更をコミットしてプッシュ",
+      "quick_commit_spoken": "変更をコミット",
+      "quick_insert_spell_spoken": "/%{name} を入力",
+      "quick_push": "プッシュ",
+      "quick_push_and_open_pr": "プッシュして PR を開く",
+      "quick_push_and_open_pr_spoken": "このブランチをプッシュしてプルリクエストを開く",
+      "quick_push_spoken": "このブランチをプッシュ",
+      "quick_run_spell_spoken": "/%{name} を実行",
       "suggested_tap_ok_to_send": "提案 · OK をタップして送信",
       "use": "使う"
     },
@@ -3457,6 +3474,13 @@
         "about": "Icebow がバックグラウンドのときにセッションが完了または対応を必要とする場合に通知します。",
         "title": "通知を表示"
       },
+      "pinned_spells": {
+        "available": "利用可能",
+        "other_agent": "別のエージェントで利用可能",
+        "title": "ピン留めされたクイックアクション",
+        "unavailable": "現在は利用できません",
+        "unpin": "ピン留め解除"
+      },
       "spelling": {
         "about": "メッセージの入力中にチェックします。",
         "title": "スペルと文法をチェック"
@@ -3928,6 +3952,10 @@
         "mcp": "MCP サーバー · コンピュータ間で同期",
         "remote_url": "リモート URL · コンピュータ間で同期",
         "url_path": "URL · %{path} · コンピュータ間で同期"
+      },
+      "spells": {
+        "pin": "クイックアクションにピン留め: /%{name}",
+        "pinned": "クイックアクションにピン留め済み: /%{name}"
       },
       "starter": {
         "deploy": "デプロイ用ステージキャンバス",
