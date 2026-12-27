@@ -8,7 +8,8 @@ use super::super::{
 use super::{
     act, asked,
     auto_merge::{agreed_status, auto_merging, cancel_button, checks_running, method_into, stopped_status},
-    pr_link, send_session, start_session,
+    carry_on::CarryOn,
+    pr_link, send_session,
 };
 use crate::i18n::{Tr, tr, tr_args_string};
 use crate::{
@@ -366,20 +367,19 @@ pub(super) fn pull_offers(
 
     let is_open = s.state.eq_ignore_ascii_case("open");
     let summary_for_rest = stored(s.clone());
-    let link_for_review = stored(pr_link(s));
-    let link_for_carry = stored(pr_link(s));
-    let link_for_conflict = stored(pr_link(s));
+    let link = stored(pr_link(s));
     let branching_pr = Branching::PullRequest { number: s.number, branch: s.head_branch.clone(), fork: s.fork };
     let review_prompt = stored(pr_review_prompt(detail));
     let carry_prompt = stored(pr_carry_on_prompt(detail));
     let conflict_prompt = stored(pr_conflict_prompt(detail));
 
-    let proj_rev = stored(project.clone());
-    let proj_carry = stored(project.clone());
-    let proj_conf = stored(project);
-    let b_rev = stored(branching_pr.clone());
-    let b_carry = stored(branching_pr.clone());
-    let b_conf = stored(branching_pr);
+    let pr_project = stored(project);
+    let branching = stored(branching_pr);
+    let carry_on = move |prompt: String| {
+        let (pr, project) = (summary_for_rest.get(), pr_project.get());
+        CarryOn { pr, project, link: link.get(), branching: branching.get(), prompt }.go(host, mode);
+        true
+    };
 
     let show_merge = is_open && s.mergeable != Mergeability::Conflicting && !s.head_sha.is_empty();
     let can_merge = show_merge && !is_draft;
@@ -396,11 +396,11 @@ pub(super) fn pull_offers(
                     mode,
                     Saying {
                         text: review_prompt.get(),
-                        projects: vec![proj_rev.get()],
+                        projects: vec![pr_project.get()],
                         chosen,
                         agent: Some(agent),
-                        branching: Some(b_rev.get()),
-                        links: vec![link_for_review.get()],
+                        branching: Some(branching.get()),
+                        links: vec![link.get()],
                         ..Saying::default()
                     },
                 );
@@ -413,10 +413,7 @@ pub(super) fn pull_offers(
         reviewing.set(true);
         true
     };
-    let do_carry = move || {
-        start_session(host, mode, proj_carry.get(), link_for_carry.get(), b_carry.get(), carry_prompt.get());
-        true
-    };
+    let do_carry = move || carry_on(carry_prompt.get());
     let review_btn = move || {
         let btn = button(review_variant, Size::Sm, Tr("app.github_detail.review_pr")).on_press(move || {
             let _ = do_review();
@@ -445,17 +442,7 @@ pub(super) fn pull_offers(
                 merging.set(true);
                 true
             };
-            let resolve_conflicts = move || {
-                start_session(
-                    host,
-                    mode,
-                    proj_conf.get(),
-                    link_for_conflict.get(),
-                    b_conf.get(),
-                    conflict_prompt.get(),
-                );
-                true
-            };
+            let resolve_conflicts = move || carry_on(conflict_prompt.get());
             let card_id = (can_merge || has_conflicts)
                 .then(|| {
                     current_keybindings().map(|kb| {
