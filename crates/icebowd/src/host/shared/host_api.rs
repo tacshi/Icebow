@@ -6,7 +6,7 @@ use icebow_proto::{
 };
 use tokio::sync::oneshot;
 
-use super::{CallerAnswer, Host, Screen, Setup, devices};
+use super::{Awaited, CallerAnswer, Host, Screen, Setup, devices};
 
 impl Host {
     pub(crate) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
@@ -51,6 +51,11 @@ impl Host {
             effort,
             branch,
         );
+    }
+
+    /// Follows an errand of `asker`, so that what comes of it reaches each session once.
+    pub(crate) fn awaits(&self, asker: &SessionId, to: Option<&SessionId>) -> Arc<Awaited> {
+        self.sessions.awaits(asker, to)
     }
 
     pub(crate) fn active_teams(&self) -> Result<Vec<icebow_proto::TeamSnapshot>> {

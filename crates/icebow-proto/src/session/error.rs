@@ -89,10 +89,24 @@ pub fn parse_executor_error(text: &str) -> Option<AgentError> {
         return None;
     }
     let lower = body.to_ascii_lowercase();
-    if !lower.starts_with("agent executor error:") && !lower.starts_with("failed to construct executor:") {
+    if !lower.starts_with("agent executor error:")
+        && !lower.starts_with("failed to construct executor:")
+        && !starts_with_rpc_status(body)
+    {
         return None;
     }
     Some(classify_raw_error(body))
+}
+
+/// Whether `body` opens as a bare RPC status, which Antigravity also prints without its usual
+/// `agent executor error:` prefix: `FAILED_PRECONDITION (code 400): ...`.
+fn starts_with_rpc_status(body: &str) -> bool {
+    let Some((status, rest)) = body.split_once(" (code ") else { return false };
+    let named = status.len() > 2 && status.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+    let coded = rest
+        .split_once("):")
+        .is_some_and(|(code, _)| !code.is_empty() && code.len() <= 3 && code.bytes().all(|b| b.is_ascii_digit()));
+    named && coded
 }
 
 /// Splits an assistant message that either is an ACP executor error or ends with a trailing
@@ -857,6 +871,12 @@ mod tests {
                 false,
             ),
             (
+                "\u{26a0} FAILED_PRECONDITION (code 400): User location is not supported for the API use.",
+                AgentErrorKind::Region,
+                Some("Region blocked"),
+                false,
+            ),
+            (
                 "\u{26a0} agent executor error: generating and executing: code 401: Unauthenticated",
                 AgentErrorKind::Auth,
                 Some("Unauthenticated"),
@@ -933,6 +953,8 @@ mod tests {
                 .is_none()
         );
         assert!(parse_executor_error("\u{26a0} Watch out for stale caches.").is_none());
+        assert!(parse_executor_error("\u{26a0} FAILED_PRECONDITION (code 400) is what the API answers.").is_none());
+        assert!(parse_executor_error("\u{26a0} NOTE (code path): the cache is stale.").is_none());
 
         assert!(split_executor_error("Fixed the bug in `agent executor error:` handling.").is_none());
         assert!(

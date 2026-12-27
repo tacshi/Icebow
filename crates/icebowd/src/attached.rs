@@ -485,8 +485,8 @@ pub(crate) fn asked_by(asker: &Asker) -> String {
     let (title, on) = (title.trim(), on.trim());
     format!(
         "This comes from the agent of another piece of the person's work in Icebow, not from the person: \
-         \u{201c}{title}\u{201d}, session {} on {on}. Your last message of this turn is passed back to it. To tell it \
-         something later, call message_session with session \"{}\" and computer \"{on}\". If it reaches you in the \
+         \u{201c}{title}\u{201d}, session {} on {on}. Your last message of this turn is passed back to it by \
+         itself, so do not send it your result as well. To tell it something later, call message_session with session \"{}\" and computer \"{on}\". If it reaches you in the \
          middle of your own work, answer what it asks, then carry on with that work: it does not end it unless it \
          says so.",
         session.0, session.0

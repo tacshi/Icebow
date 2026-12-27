@@ -73,3 +73,4 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 icebow-relay = { path = "../icebow-relay" }
+tokio = { workspace = true, features = ["test-util"] }

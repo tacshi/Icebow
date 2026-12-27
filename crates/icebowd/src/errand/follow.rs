@@ -179,6 +179,7 @@ impl Following<'_> {
                             if mine == Mine::Unknown {
                                 mine = Mine::Turn(1);
                                 origin_turn = Some(1);
+                                self.entry.awaited.answers_in(&session, 1);
                             }
                         }
                         self.entry.now.send_modify(|errand| errand.session = Some(session.clone()));
@@ -186,6 +187,10 @@ impl Following<'_> {
                     }
                     Update::Sent { turn: Some(turn), .. } => {
                         route_guard.take();
+                        self.entry.awaited.taken();
+                        if let Some(to) = &self.aim.to {
+                            self.entry.awaited.answers_in(to, turn);
+                        }
                         mine = Mine::Turn(turn);
                         origin_turn = Some(turn);
                     }
@@ -194,6 +199,7 @@ impl Following<'_> {
                         if !tracks_delivery {
                             bail!("The request was queued. Update the target host to track its result.")
                         }
+                        self.entry.awaited.taken();
                         mine = Mine::Held { id: held, turn: None };
                         origin_turn = None;
                     }
@@ -244,6 +250,7 @@ impl Following<'_> {
                 mine = Mine::Turn(turn);
             }
             let target_turn = if self.aim.to.is_none() { session.turns.max(turn) } else { turn };
+            self.entry.awaited.answers_in(&session.id, target_turn);
             let current_answer = messages.get(&target_turn).cloned();
             let state = if session.turns > turn { SessionState::Done } else { session.state };
             if session.turns < turn {

@@ -2,13 +2,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     id::{HostId, SessionId},
-    session::{SessionState, Task},
+    session::{SessionState, Task, error::parse_stopped_error},
 };
 
 /// Maximum UTF-8 byte length of a single board post body.
 pub const MAX_BOARD_POST_BYTES: usize = 16 * 1024;
 /// Maximum number of recent board posts embedded in a full `TeamSnapshot` (`Frame::Team`).
 pub const MAX_BOARD_SNAPSHOT_POSTS: usize = 100;
+
+/// A team member's turn that ended, and whether it failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnReport {
+    pub session: SessionId,
+    pub turn: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+}
 
 /// Live lifecycle state of a member session in a team.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -26,7 +35,8 @@ pub enum TeamMemberState {
 }
 
 impl TeamMemberState {
-    pub fn from_session(state: SessionState, settled: bool, turns: u64) -> Self {
+    /// `says` is the session's own word on how it stands: why it stopped, once it did.
+    pub fn from_session(state: SessionState, settled: bool, turns: u64, says: &str) -> Self {
         if settled {
             return Self::Stopped;
         }
@@ -40,6 +50,7 @@ impl TeamMemberState {
             }
             SessionState::Waiting => Self::NeedsYou,
             SessionState::Done => Self::Waiting,
+            SessionState::Stopped if parse_stopped_error(says).is_some() => Self::Failed,
             SessionState::Stopped => Self::Stopped,
         }
     }

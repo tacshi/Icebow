@@ -25,7 +25,7 @@ pub(crate) use survey::{here as here_described, list_agents, survey};
 
 use crate::{
     agent::routing,
-    host::{Host, MOST_HOPS},
+    host::{Awaited, Host, MOST_HOPS},
 };
 
 const REACH: Duration = Duration::from_secs(20);
@@ -178,6 +178,7 @@ struct Entry {
     session: SessionId,
     here: AtomicBool,
     now: watch::Sender<Errand>,
+    awaited: Arc<Awaited>,
 }
 
 impl Entry {
@@ -187,6 +188,10 @@ impl Entry {
             errand.state = state;
             errand.says = says;
         });
+        if over(state) {
+            let answer = self.now.borrow().answer.clone().unwrap_or_default();
+            self.awaited.ended((state == ErrandState::Done).then_some(answer.as_str()));
+        }
     }
 }
 
@@ -1014,8 +1019,12 @@ impl Errands {
             files: Vec::new(),
         };
         let here = !auto_computer && !auto_locate_session && matches!(place, Place::Here);
-        let entry =
-            Arc::new(Entry { session: session.clone(), here: AtomicBool::new(here), now: watch::channel(first).0 });
+        let entry = Arc::new(Entry {
+            session: session.clone(),
+            here: AtomicBool::new(here),
+            now: watch::channel(first).0,
+            awaited: host.awaits(session, asked.to.as_ref()),
+        });
         {
             let mut all = self.lock();
             evict_oldest_over(&mut all, 128, |existing| over(existing.now.borrow().state));
@@ -1080,7 +1089,11 @@ impl Errands {
         let mut now = entry.now.subscribe();
         let over = now.wait_for(|errand| over(errand.state));
         drop(tokio::time::timeout(wait, over).await);
-        Ok(entry.now.borrow().clone())
+        let errand = entry.now.borrow().clone();
+        if self::over(errand.state) {
+            entry.awaited.given();
+        }
+        Ok(errand)
     }
 
     pub(crate) fn ask_job(&self, host: &Arc<Host>, session: &SessionId, asked: AskedJob) -> Result<String> {

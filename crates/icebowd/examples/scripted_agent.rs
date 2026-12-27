@@ -471,6 +471,11 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
+        if asked.ends_with("region blocked") {
+            self.says("\u{26a0} FAILED_PRECONDITION (code 400): User location is not supported for the API use.");
+            answer(id, json!({ "stopReason": "end_turn" }));
+            return;
+        }
         if asked.contains("what were you told") {
             self.says(&format!("Told: {}", self.prompted));
             answer(id, json!({ "stopReason": "end_turn" }));

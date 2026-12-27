@@ -1660,6 +1660,10 @@ pub enum Call {
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
+        /// The finished turn this delivers, so a computer whose session already has its result
+        /// (it was waiting for it) does not tell it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<crate::TurnReport>,
     },
     /// Peer RPC: pushes live status/activity/tasks (and optional automatic turn report) from a
     /// remote team member's computer back to `root`'s computer.
@@ -1691,10 +1695,14 @@ pub enum Call {
         tasks: Vec<crate::Task>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_title: Option<String>,
+        /// The turn `completed_summary` reports, with how it ended.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn_since_ms: Option<u64>,
+        completed: Option<crate::TurnReport>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         completed_summary: Option<String>,
+        /// The member told its parent the result itself, so the report is only logged.
+        #[serde(default, skip_serializing_if = "is_false")]
+        told: bool,
         #[serde(default = "default_rex_submit", skip_serializing_if = "is_true_flag")]
         report: bool,
         /// When true, the user directly messaged this remote team member, resetting `auto_wakes` on `root`.

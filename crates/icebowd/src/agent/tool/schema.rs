@@ -102,7 +102,7 @@ pub(super) fn tools() -> Value {
                     },
                     "report": {
                         "type": "boolean",
-                        "description": "When true (default), Icebow automatically posts a short turn summary to the team board mentioning you when this session finishes a turn."
+                        "description": "When true (default), Icebow logs how each of its turns ended on the team board, and wakes you with it unless you already have the result (from waiting for it, or from a message it sent you)."
                     },
                     "agent": {
                         "type": "string",
@@ -755,9 +755,10 @@ fn board_schema() -> Value {
         "name": BOARD,
         "description": "Shared team board for this session and any sessions started from it across computers. \
                         Use `action: \"read\"` to inspect board posts plus the full team roster (provider, model, \
-                        computer, branch, status, and tasks of each member). Use `action: \"post\"` to post an \
-                        update; `@<session_id>`, `@parent`, `@root`, or `@all` wakes mentioned team members \
-                        automatically across computers.",
+                        computer, branch, status, and tasks of each member). Use `action: \"post\"` to share \
+                        what teammates need, as a decision, a finding, or a blocker; `@<session_id>`, `@parent`, \
+                        `@root`, or `@all` wakes mentioned team members across computers, and a post without one \
+                        wakes nobody. Icebow logs how each member's turn ended by itself.",
         "inputSchema": {
             "type": "object",
             "properties": {

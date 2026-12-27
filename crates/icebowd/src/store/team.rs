@@ -61,7 +61,6 @@ pub(crate) enum TeamQuery<'a> {
     Active { max_wakes: u32 },
     Members(&'a SessionId),
     LiveCount(&'a SessionId),
-    HasPostSince { root: &'a SessionId, author: &'a str, since_ms: u64 },
 }
 
 /// Read-only Team query result returned by [`Store::team_query`].
@@ -71,7 +70,6 @@ pub(crate) enum TeamInfo {
     Active(Vec<TeamSnapshot>),
     Members(Vec<TeamMemberRow>),
     Count(usize),
-    Flag(bool),
 }
 
 /// State-mutating Team operations executed atomically through [`Store::team_mutate`].
@@ -117,11 +115,22 @@ pub(crate) enum TeamOp<'a> {
         author_title: &'a str,
         body: &'a str,
     },
+    /// Gives the posts others wrote that `member_session` was not given yet, oldest first, and
+    /// takes them as given.
     TakeUnread {
         root: &'a SessionId,
         member_session: &'a SessionId,
-        is_root: bool,
     },
+    /// The posts from `seq` on did not reach `member_session`: they are unread again.
+    GiveBack {
+        root: &'a SessionId,
+        member_session: &'a SessionId,
+        seq: u64,
+    },
+    /// Members are about to be woken without the person having asked for it.
+    CountWake(&'a SessionId),
+    /// The wake that was counted woke nobody.
+    UncountWake(&'a SessionId),
     ResetAutoWakes {
         session: &'a SessionId,
         max_wakes: u32,
@@ -136,11 +145,17 @@ pub(crate) enum TeamOp<'a> {
 pub(crate) enum TeamMut {
     Ensured(Option<Event>),
     RegisteredLocal(Vec<Event>),
-    Updated { snap: TeamSnapshot, event: Option<Event> },
+    Updated {
+        snap: TeamSnapshot,
+        event: Option<Event>,
+    },
     MaybeUpdated(Option<(TeamSnapshot, Option<Event>)>),
     BoundMeta(Event),
-    Posted { post: BoardPost, auto_wakes: u32 },
+    Posted(BoardPost),
     Unread(Vec<BoardPost>),
+    GivenBack,
+    /// Automatic wakes since the person last said something, with this one.
+    Wakes(u32),
 }
 
 fn state_as_str(state: TeamMemberState) -> &'static str {
@@ -167,11 +182,10 @@ fn parse_member_state(raw: &str) -> TeamMemberState {
     }
 }
 
+/// Whether a member has a turn going. One that finished its turn rests, and takes no place in the
+/// team's limit.
 fn is_live_state(state: TeamMemberState) -> bool {
-    matches!(
-        state,
-        TeamMemberState::Starting | TeamMemberState::Working | TeamMemberState::NeedsYou | TeamMemberState::Waiting
-    )
+    matches!(state, TeamMemberState::Starting | TeamMemberState::Working | TeamMemberState::NeedsYou)
 }
 
 fn chosen_value(chosen_json: Option<&str>, key: &str) -> Option<String> {
@@ -205,7 +219,8 @@ fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<
     };
 
     let mut stmt = tx.prepare(
-        "SELECT m.remote_host, m.remote_state, s.state, COALESCE(s.settled, 0), COALESCE(s.turns, 0)
+        "SELECT m.remote_host, m.remote_state, s.state, COALESCE(s.settled, 0), COALESCE(s.turns, 0),
+                COALESCE(s.says, '')
          FROM team_members m
          LEFT JOIN sessions s ON s.id = m.member_session_id AND m.remote_host = ''
          WHERE m.root_session_id = ?1",
@@ -218,6 +233,7 @@ fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, i64>(3)? != 0,
                 row.get::<_, i64>(4)?.max(0) as u64,
+                row.get::<_, String>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -227,12 +243,12 @@ fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<
     let mut waiting = 0u16;
     let mut needs_you = 0u16;
     let mut total_members = 0u16;
-    for (remote_host, remote_state, local_state, settled, turns) in rows {
+    for (remote_host, remote_state, local_state, settled, turns, says) in rows {
         total_members = total_members.saturating_add(1);
         let st = if !remote_host.is_empty() {
             parse_member_state(&remote_state)
         } else if let Some(s_str) = local_state {
-            TeamMemberState::from_session(state_named(&s_str), settled, turns)
+            TeamMemberState::from_session(state_named(&s_str), settled, turns, &says)
         } else {
             TeamMemberState::Stopped
         };
@@ -374,7 +390,7 @@ fn load_snapshot_in(
                 let req_json: Option<String> = row.get(28)?;
                 let s_updated: i64 = row.get(29)?;
                 let state = match state_raw {
-                    Some(ref st) => TeamMemberState::from_session(state_named(st), settled, turns),
+                    Some(ref st) => TeamMemberState::from_session(state_named(st), settled, turns, &says),
                     None => TeamMemberState::Stopped,
                 };
                 Ok(TeamMember {
@@ -584,7 +600,7 @@ fn members_in(db: &Connection, root: &SessionId) -> Result<Vec<TeamMemberRow>> {
                 m.remote_host, m.remote_session_id, m.remote_computer, m.remote_title,
                 m.remote_state, m.last_seen_seq,
                 COALESCE(s.public_id, 'w' || s.id), COALESCE(s.title, ''),
-                s.state, COALESCE(s.settled, 0), COALESCE(s.turns, 0)
+                s.state, COALESCE(s.settled, 0), COALESCE(s.turns, 0), COALESCE(s.says, '')
          FROM team_members m
          LEFT JOIN sessions s ON s.id = m.member_session_id AND m.remote_host = ''
          WHERE m.root_session_id = ?1
@@ -606,6 +622,7 @@ fn members_in(db: &Connection, root: &SessionId) -> Result<Vec<TeamMemberRow>> {
             let local_state: Option<String> = row.get(11)?;
             let local_settled = row.get::<_, i64>(12)? != 0;
             let local_turns = row.get::<_, i64>(13)?.max(0) as u64;
+            let local_says: String = row.get(14)?;
 
             let (session, session_row, host, title, state) = if !remote_host.is_empty() {
                 (
@@ -618,7 +635,7 @@ fn members_in(db: &Connection, root: &SessionId) -> Result<Vec<TeamMemberRow>> {
             } else {
                 let st = local_state
                     .as_deref()
-                    .map(|s| TeamMemberState::from_session(state_named(s), local_settled, local_turns))
+                    .map(|s| TeamMemberState::from_session(state_named(s), local_settled, local_turns, &local_says))
                     .unwrap_or(TeamMemberState::Stopped);
                 (SessionId(local_sid.unwrap_or(key)), local_row, None, local_title, st)
             };
@@ -646,20 +663,6 @@ fn live_count_in(db: &Connection, session: &SessionId) -> Result<usize> {
     }
     let rows = members_in(db, &member.root)?;
     Ok(rows.into_iter().filter(|m| is_live_state(m.state)).count())
-}
-
-fn has_post_since_in(db: &Connection, root: &SessionId, author: &str, since_ms: u64) -> Result<bool> {
-    let Some(root_row) = lookup_row(db, root)? else {
-        return Ok(false);
-    };
-    let exists: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM team_posts WHERE root_session_id = ?1 AND author = ?2 AND at_ms >= ?3)",
-            params![root_row, author, since_ms as i64],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
-    Ok(exists)
 }
 
 fn ensure_team_row_in(tx: &Transaction<'_>, root_row: i64, now: i64) -> Result<()> {
@@ -957,58 +960,41 @@ fn append_post_in(
         params![root_row, next_seq, author, author_title, mentions_json, bounded_body, now],
     )?;
 
-    let auto_wakes: u32 = if author == "user" {
-        tx.execute(
-            "UPDATE teams SET auto_wakes = 0, updated_ms = ?2 WHERE root_session_id = ?1",
-            params![root_row, now],
-        )?;
-        0
-    } else if author == "system" {
-        tx.execute("UPDATE teams SET updated_ms = ?2 WHERE root_session_id = ?1", params![root_row, now])?;
-        let count: i64 =
-            tx.query_row("SELECT auto_wakes FROM teams WHERE root_session_id = ?1", [root_row], |r| r.get(0))?;
-        count.max(0) as u32
-    } else {
-        tx.execute(
-            "UPDATE teams SET auto_wakes = auto_wakes + 1, updated_ms = ?2 WHERE root_session_id = ?1",
-            params![root_row, now],
-        )?;
-        if author == root.0 {
-            tx.execute(
-                "UPDATE teams SET root_seen_seq = MAX(root_seen_seq, ?2) WHERE root_session_id = ?1",
-                params![root_row, next_seq],
-            )?;
-        } else {
-            tx.execute(
-                "UPDATE team_members SET last_seen_seq = MAX(last_seen_seq, ?3), updated_ms = ?4
-                 WHERE root_session_id = ?1 AND member_key = ?2",
-                params![root_row, author, next_seq, now],
-            )?;
-        }
-        let count: i64 =
-            tx.query_row("SELECT auto_wakes FROM teams WHERE root_session_id = ?1", [root_row], |r| r.get(0))?;
-        count.max(0) as u32
-    };
+    if author == "user" {
+        tx.execute("UPDATE teams SET auto_wakes = 0 WHERE root_session_id = ?1", [root_row])?;
+    }
+    tx.execute("UPDATE teams SET updated_ms = ?2 WHERE root_session_id = ?1", params![root_row, now])?;
     tx.commit()?;
-    Ok(TeamMut::Posted {
-        post: BoardPost {
-            seq: next_seq as u64,
-            author: author.to_owned(),
-            author_title: author_title.to_owned(),
-            mentions,
-            body: bounded_body,
-            at_ms: now.max(0) as u64,
-        },
-        auto_wakes,
-    })
+    Ok(TeamMut::Posted(BoardPost {
+        seq: next_seq as u64,
+        author: author.to_owned(),
+        author_title: author_title.to_owned(),
+        mentions,
+        body: bounded_body,
+        at_ms: now.max(0) as u64,
+    }))
 }
 
-fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &SessionId, is_root: bool) -> Result<TeamMut> {
+fn count_wake_in(db: &Connection, root: &SessionId, by: i64) -> Result<TeamMut> {
+    let count: Option<i64> = match lookup_row(db, root)? {
+        Some(root_row) => db
+            .query_row(
+                "UPDATE teams SET auto_wakes = MAX(auto_wakes + ?2, 0) WHERE root_session_id = ?1 RETURNING auto_wakes",
+                [root_row, by],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+    Ok(TeamMut::Wakes(count.unwrap_or(0).max(0) as u32))
+}
+
+fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &SessionId) -> Result<TeamMut> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let Some(root_row) = lookup_row(&tx, root)? else {
         return Ok(TeamMut::Unread(Vec::new()));
     };
-    let last_seen: i64 = if is_root {
+    let last_seen: i64 = if member_session == root {
         tx.query_row("SELECT root_seen_seq FROM teams WHERE root_session_id = ?1", [root_row], |r| r.get(0))
             .optional()?
             .unwrap_or(0)
@@ -1044,7 +1030,7 @@ fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &Sessio
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
     if let Some(max_seq) = posts.last().map(|p| p.seq as i64) {
-        if is_root {
+        if member_session == root {
             tx.execute(
                 "UPDATE teams SET root_seen_seq = MAX(root_seen_seq, ?2) WHERE root_session_id = ?1",
                 params![root_row, max_seq],
@@ -1059,6 +1045,25 @@ fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &Sessio
     }
     tx.commit()?;
     Ok(TeamMut::Unread(posts))
+}
+
+fn give_back_in(db: &Connection, root: &SessionId, member_session: &SessionId, seq: u64) -> Result<TeamMut> {
+    let before = seq.saturating_sub(1) as i64;
+    if let Some(root_row) = lookup_row(db, root)? {
+        if member_session == root {
+            db.execute(
+                "UPDATE teams SET root_seen_seq = MIN(root_seen_seq, ?2) WHERE root_session_id = ?1",
+                params![root_row, before],
+            )?;
+        } else {
+            db.execute(
+                "UPDATE team_members SET last_seen_seq = MIN(last_seen_seq, ?3)
+                 WHERE root_session_id = ?1 AND member_key = ?2",
+                params![root_row, member_session.0, before],
+            )?;
+        }
+    }
+    Ok(TeamMut::GivenBack)
 }
 
 fn reset_auto_wakes_in(db: &mut Connection, session: &SessionId, max_wakes: u32) -> Result<TeamMut> {
@@ -1104,9 +1109,6 @@ impl Store {
             TeamQuery::Active { max_wakes } => Ok(TeamInfo::Active(active_teams_in(&self.db, max_wakes)?)),
             TeamQuery::Members(root) => Ok(TeamInfo::Members(members_in(&self.db, root)?)),
             TeamQuery::LiveCount(session) => Ok(TeamInfo::Count(live_count_in(&self.db, session)?)),
-            TeamQuery::HasPostSince { root, author, since_ms } => {
-                Ok(TeamInfo::Flag(has_post_since_in(&self.db, root, author, since_ms)?))
-            }
         }
     }
 
@@ -1158,9 +1160,10 @@ impl Store {
             TeamOp::AppendPost { root, author, author_title, body } => {
                 append_post_in(&mut self.db, root, author, author_title, body)
             }
-            TeamOp::TakeUnread { root, member_session, is_root } => {
-                take_unread_in(&mut self.db, root, member_session, is_root)
-            }
+            TeamOp::TakeUnread { root, member_session } => take_unread_in(&mut self.db, root, member_session),
+            TeamOp::GiveBack { root, member_session, seq } => give_back_in(&self.db, root, member_session, seq),
+            TeamOp::CountWake(root) => count_wake_in(&self.db, root, 1),
+            TeamOp::UncountWake(root) => count_wake_in(&self.db, root, -1),
             TeamOp::ResetAutoWakes { session, max_wakes } => reset_auto_wakes_in(&mut self.db, session, max_wakes),
             TeamOp::RefreshForSession { session, max_wakes } => {
                 refresh_for_session_in(&mut self.db, session, max_wakes)
@@ -1308,40 +1311,49 @@ mod tests {
             TeamMut::MaybeUpdated(None)
         ));
 
-        let TeamMut::Posted { post: p1, auto_wakes: w1 } = store
-            .team_mutate(TeamOp::AppendPost {
-                root: &root,
-                author: &root.0,
-                author_title: "Refactor auth",
-                body: &format!("@{} @{} start", child.0, remote_sid.0),
-            })
-            .unwrap()
-        else {
-            panic!("expected Posted");
+        let post = |store: &mut Store, author: &SessionId, body: &str| {
+            let op = TeamOp::AppendPost { root: &root, author: &author.0, author_title: "", body };
+            let TeamMut::Posted(post) = store.team_mutate(op).unwrap() else { panic!("expected Posted") };
+            post
         };
-        assert_eq!(p1.seq, 1);
-        assert_eq!(w1, 1);
+        let count = |store: &mut Store| {
+            let TeamMut::Wakes(wakes) = store.team_mutate(TeamOp::CountWake(&root)).unwrap() else {
+                panic!("expected Wakes")
+            };
+            wakes
+        };
+        let take = |store: &mut Store, member: &SessionId| {
+            let op = TeamOp::TakeUnread { root: &root, member_session: member };
+            let TeamMut::Unread(posts) = store.team_mutate(op).unwrap() else { panic!("expected Unread") };
+            posts.iter().map(|post| post.seq).collect::<Vec<_>>()
+        };
+        assert_eq!(post(&mut store, &root, &format!("@{} @{} start", child.0, remote_sid.0)).seq, 1);
+        post(&mut store, &child, "a note for nobody");
+        assert_eq!(count(&mut store), 1, "posts take nothing from the wakes: only a wake does");
 
         // ResetAutoWakes works when messaging a child member as well as the root!
         store.team_mutate(TeamOp::ResetAutoWakes { session: &child, max_wakes: 24 }).unwrap();
-        let TeamMut::Posted { auto_wakes: w2, .. } = store
-            .team_mutate(TeamOp::AppendPost {
-                root: &root,
-                author: &child.0,
-                author_title: "Audit tokens",
-                body: "done",
-            })
-            .unwrap()
-        else {
-            panic!("expected Posted");
-        };
-        assert_eq!(w2, 1, "ResetAutoWakes must reset counter to 0 before next agent post");
+        assert_eq!(count(&mut store), 1, "ResetAutoWakes must reset the counter to 0 before the next wake");
 
-        let TeamMut::Unread(unread) =
-            store.team_mutate(TeamOp::TakeUnread { root: &root, member_session: &remote_sid, is_root: false }).unwrap()
-        else {
-            panic!("expected Unread");
+        // What a member was given is read, unless it did not reach it.
+        assert_eq!(take(&mut store, &remote_sid), [1, 2]);
+        assert_eq!(take(&mut store, &remote_sid), [0_u64; 0]);
+        store.team_mutate(TeamOp::GiveBack { root: &root, member_session: &remote_sid, seq: 2 }).unwrap();
+        assert_eq!(take(&mut store, &remote_sid), [2]);
+
+        // What a member writes does not mark what others wrote before it.
+        assert_eq!(take(&mut store, &child), [1]);
+        assert_eq!(take(&mut store, &root), [2]);
+        store.team_mutate(TeamOp::GiveBack { root: &root, member_session: &root, seq: 2 }).unwrap();
+        assert_eq!(take(&mut store, &root), [2]);
+
+        // A member that finished its turn rests, and takes no place in the team's limit.
+        let live = |store: &Store| match store.team_query(TeamQuery::LiveCount(&root)).unwrap() {
+            TeamInfo::Count(live) => live,
+            _ => panic!("expected Count"),
         };
-        assert_eq!(unread.len(), 2);
+        assert_eq!(live(&store), 2);
+        store.settle(&child, icebow_proto::SessionState::Done, "Done").unwrap();
+        assert_eq!(live(&store), 1);
     }
 }
