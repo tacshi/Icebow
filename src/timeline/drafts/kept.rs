@@ -3,6 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -89,19 +90,51 @@ fn write(folder: &Path, unsent: Unsent) {
     }
 }
 
+/// The draft's file, written from more than one thread: what is kept is always the newest draft, in
+/// whatever order the writes come.
+struct Shelf {
+    folder: PathBuf,
+    newest: Mutex<u64>,
+}
+
+impl Shelf {
+    fn new(folder: PathBuf) -> Self {
+        Self { folder, newest: Mutex::new(0) }
+    }
+
+    /// Keeps `unsent`, the draft as it was at `turn`, unless a later one is kept already.
+    fn put(&self, turn: u64, unsent: Unsent) {
+        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+        if turn >= *newest {
+            *newest = turn;
+            write(&self.folder, unsent);
+        }
+    }
+}
+
 /// Puts back the new-session draft kept in `folder`, then keeps it there as it changes. Called
 /// before any Line is shown.
+///
+/// Words are kept once the typing rests. A draft sent or emptied is taken off the disk at once:
+/// closing the app right after sending would bring back what was sent.
 pub(crate) fn keep(drafts: Drafts, folder: PathBuf, owner: Owner) {
     drafts.restore_new_session(read(&folder));
+    let shelf = Arc::new(Shelf::new(folder));
     let written = stored(untracked(|| drafts.new_session()));
     let latest = stored(0_u64);
     effect(move || {
-        drafts.new_session();
+        let now = drafts.new_session();
         let turn = latest.with(|turn| {
             *turn += 1;
             *turn
         });
-        let folder = folder.clone();
+        if now == Unsent::default() {
+            if written.replace(now.clone()) != now {
+                shelf.put(turn, now);
+            }
+            return;
+        }
+        let shelf = shelf.clone();
         owner.run(move || {
             drop(spawn(async move {
                 timer(DEBOUNCE).await;
@@ -112,7 +145,7 @@ pub(crate) fn keep(drafts: Drafts, folder: PathBuf, owner: Owner) {
                 if written.replace(now.clone()) != now {
                     let _ = std::thread::Builder::new()
                         .name("icebow-draft-write".into())
-                        .spawn(move || write(&folder, now));
+                        .spawn(move || shelf.put(turn, now));
                 }
             }));
         });
@@ -153,6 +186,20 @@ mod tests {
         write(&folder, Unsent::default());
         assert!(!folder.join(FILE).exists());
         assert_eq!(read(&folder), Unsent::default());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_draft_sent_stays_gone_when_an_earlier_write_of_it_comes_late() {
+        let folder = std::env::temp_dir().join(format!("icebow-sent-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let typed = Unsent { draft: "Fix the tide".into(), ..Unsent::default() };
+        let shelf = Shelf::new(folder.clone());
+        shelf.put(2, Unsent::default());
+        shelf.put(1, typed.clone());
+        assert_eq!(read(&folder), Unsent::default());
+        shelf.put(3, typed.clone());
+        assert_eq!(read(&folder), typed);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
