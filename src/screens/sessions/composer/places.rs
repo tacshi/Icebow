@@ -74,11 +74,11 @@ pub(super) fn session_folders_picker(
                 host.set_session_project(&session.id, &ProjectId(place.to_string()), include);
             }
         },
-        on_add: move || desk.current().add_project(),
+        on_add: move || desk.current().add_project_without_selecting(),
         browser: FolderBrowser {
             listing: move || desk.current().listing().map(Listing::from),
             on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
-            on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
+            on_take: move |path: SharedString| desk.current().add_folder_without_selecting(path.to_string()),
         },
         listed,
     };

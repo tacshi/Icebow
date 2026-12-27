@@ -1670,7 +1670,7 @@ impl Host {
 
     fn hear_refused(&self, why: String) {
         let was_trying = self.trying.get_untracked();
-        let was_adding = self.adding.get_untracked();
+        let was_adding = self.adding.get_untracked().is_some();
         let was_gh_loading = self.github.with_untracked(|g| {
             g.list_loading
                 || g.detail_loading
@@ -1679,7 +1679,7 @@ impl Host {
                 || g.pull_files_loading.is_some()
         });
         self.trying.set(false);
-        self.adding.set(false);
+        self.adding.set(None);
         if was_gh_loading {
             self.fail_github_loading(&why);
         }

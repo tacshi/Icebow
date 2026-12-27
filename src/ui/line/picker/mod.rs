@@ -709,7 +709,10 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             browser.open(None);
             mode.set(Mode::Browsing);
         }
-        Some(_) => on_add(),
+        Some(_) => {
+            close();
+            on_add();
+        }
         None => {}
     };
     if is_desktop() {
@@ -1049,7 +1052,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
         dynamic(move || match mode.get() {
             Mode::Folders => folders_view().into_element(),
             Mode::Devices => devices_view().into_element(),
-            Mode::Browsing => browser.build(move || mode.set(Mode::Folders)).into_element(),
+            Mode::Browsing => browser.build_with_after_take(move || mode.set(Mode::Folders), close).into_element(),
             Mode::CloudRepos => cloud_repos_view(
                 cloud,
                 cloud_view,
@@ -1666,6 +1669,144 @@ mod tests {
         app.press("id:where-just-chat").unwrap();
         app.wait_for("text:Where: ROCKYPC []").unwrap();
         app.wait_for_gone("label:Search folders", std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[component]
+    fn AddFolderBench() -> impl IntoElement {
+        use crate::ui::settings::projects::Folder;
+
+        let computers = signal(sample_computers());
+        let listed = signal(false);
+        let listing = signal(None::<Listing>);
+        let added_local = signal(0usize);
+
+        let on_choose = move |computer_key: &SharedString| {
+            let target = computer_key.clone();
+            computers.update(|list| {
+                for c in list.iter_mut() {
+                    c.chosen = c.key == target;
+                }
+            });
+        };
+        let on_open_folder = move |path: Option<SharedString>| {
+            let next = match path {
+                None => Listing {
+                    at: None,
+                    up: None,
+                    folders: vec![Folder {
+                        name: "FreshApp".into(),
+                        path: "~/Code/FreshApp".into(),
+                        repository: true,
+                        project: false,
+                    }],
+                    unreadable: None,
+                    not_project: false,
+                },
+                Some(dir) => {
+                    Listing { at: Some(dir), up: None, folders: Vec::new(), unreadable: None, not_project: false }
+                }
+            };
+            listing.set(Some(next));
+        };
+        let on_take_folder = move |path: SharedString| {
+            computers.update(|list| {
+                for c in list.iter_mut() {
+                    if c.chosen {
+                        for p in c.places.iter_mut() {
+                            p.chosen = false;
+                        }
+                        c.places.push(Place {
+                            key: "fresh".into(),
+                            name: "FreshApp".into(),
+                            path: path.clone(),
+                            repository: true,
+                            chosen: true,
+                        });
+                    }
+                }
+            });
+        };
+
+        let content = move || {
+            let trigger = nsh_base::button().test_id("open-where").child(text(move || {
+                computers.with(|list| {
+                    let active = active_computer(list);
+                    let device = active.map(|c| c.name.as_str()).unwrap_or("");
+                    let picked = active
+                        .map(|c| {
+                            c.places.iter().filter(|p| p.chosen).map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+                        })
+                        .unwrap_or_default();
+                    SharedString::from(format!("Where: {device} [{picked}] local-adds={}", added_local.get()))
+                })
+            }));
+            let picker = WherePicker {
+                computers: move || computers.get(),
+                on_choose,
+                on_pick: |_: &SharedString, _: &SharedString| {},
+                on_toggle: |_: &SharedString, _: &SharedString| {},
+                on_chat: || {},
+                on_add: move || added_local.update(|n| *n += 1),
+                browser: FolderBrowser {
+                    listing: move || listing.get(),
+                    on_open: on_open_folder,
+                    on_take: on_take_folder,
+                },
+                listed,
+                all_devices: None,
+                cloud: None,
+            };
+            view().size_full().p_6().items_start().justify_end().child(picker.build(trigger))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn where_picker_add_folder_closes_after_taking_and_back_returns_to_folders() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        // Mobile sheet browsing a remote computer (`This Mac`, `browsed: true`):
+        // - Back at browser root returns to the folder list without closing the sheet.
+        // - Adding a folder replaces selection with that folder and dismisses the sheet.
+        let mut mobile_cfg = EngineConfig::new(Root::of::<AddFolderBench>());
+        mobile_cfg.environment.os = Os::Ios;
+        mobile_cfg.viewport = Size { width: px(390.0), height: px(844.0) };
+        let mut mobile = nsh_testing::Headless::start(mobile_cfg).unwrap();
+
+        mobile.wait_for("id:open-where").unwrap();
+        mobile.press("id:open-where").unwrap();
+        mobile.press("id:where-device").unwrap();
+        mobile.press("label:This Mac").unwrap();
+        mobile.wait_for("id:where-add-folder").unwrap();
+
+        mobile.press("id:where-add-folder").unwrap();
+        mobile.wait_for("text:FreshApp").unwrap();
+        mobile.press("label:Back").unwrap();
+        mobile.wait_for("id:where-add-folder").unwrap();
+        mobile.wait_for("id:done-choosing").unwrap();
+
+        mobile.press("id:where-add-folder").unwrap();
+        mobile.wait_for("text:FreshApp").unwrap();
+        mobile.press("text:FreshApp").unwrap();
+        mobile.wait_for("text:Add FreshApp").unwrap();
+        mobile.press("text:Add FreshApp").unwrap();
+        mobile.wait_for("text:Where: This Mac [FreshApp] local-adds=0").unwrap();
+        mobile.wait_for_gone("id:done-choosing", std::time::Duration::from_secs(2)).unwrap();
+
+        // Desktop popover on a local computer (`ROCKYPC`, `browsed: false`):
+        // clicking Add a folder closes the popover and invokes `on_add`.
+        let mut desktop_cfg = EngineConfig::new(Root::of::<AddFolderBench>());
+        desktop_cfg.environment.os = Os::MacOs;
+        desktop_cfg.viewport = Size { width: px(800.0), height: px(600.0) };
+        let mut desktop = nsh_testing::Headless::start(desktop_cfg).unwrap();
+
+        desktop.wait_for("id:open-where").unwrap();
+        desktop.press("id:open-where").unwrap();
+        desktop.wait_for("id:where-add-folder").unwrap();
+        desktop.press("id:where-add-folder").unwrap();
+        desktop.wait_for("text:Where: ROCKYPC [Icebow] local-adds=1").unwrap();
+        desktop.wait_for_gone("label:Search folders", std::time::Duration::from_secs(2)).unwrap();
     }
 
     #[component]
