@@ -95,8 +95,8 @@ fn prepare_cert_cache_dir(home: &Path) -> Result<PathBuf> {
     }
     #[cfg(windows)]
     {
-        token::harden_windows_private(home);
-        token::harden_windows_private(&certs_dir);
+        token::harden_windows_private(home, true);
+        token::harden_windows_private(&certs_dir, true);
     }
     Ok(certs_dir)
 }

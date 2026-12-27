@@ -110,55 +110,84 @@ pub fn valid_host(host: &HostId) -> bool {
 }
 
 #[cfg(windows)]
-fn harden_windows_private(path: &Path) {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE, LocalFree},
-        Security::{
-            Authorization::{
-                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT,
-                SetNamedSecurityInfoW,
+fn current_user_sid() -> Option<&'static str> {
+    static SID: OnceLock<Option<String>> = OnceLock::new();
+    SID.get_or_init(|| {
+        use std::ptr;
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, HANDLE, LocalFree},
+            Security::{
+                Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
             },
-            DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-            PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, TokenUser,
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        };
+
+        let mut token: HANDLE = ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let mut needed: u32 = 0;
+        unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed) };
+        if needed == 0 {
+            unsafe { CloseHandle(token) };
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) };
+        unsafe { CloseHandle(token) };
+        if ok == 0 {
+            return None;
+        }
+        let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+        let mut wide_sid: *mut u16 = ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut wide_sid) } == 0 || wide_sid.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while len < 256 && unsafe { *wide_sid.add(len) } != 0 {
+            len += 1;
+        }
+        let user_sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(wide_sid, len) });
+        unsafe { LocalFree(wide_sid.cast()) };
+        Some(user_sid)
+    })
+    .as_deref()
+}
+
+/// Applies a protected user-only DACL directly to `path` via `SetKernelObjectSecurity` in O(1).
+///
+/// Unlike `SetNamedSecurityInfoW`, this updates only `path`'s own security descriptor and never
+/// recursively traverses child trees (such as `<ICEBOW_HOME>\worktrees`). Directories keep `OICI`
+/// ACEs so newly created children still inherit the protected DACL.
+#[cfg(windows)]
+fn harden_windows_private(path: &Path, is_dir: bool) {
+    use std::{
+        ffi::OsStr,
+        fs::OpenOptions,
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+        ptr,
+    };
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, DACL_SECURITY_INFORMATION,
+            SetKernelObjectSecurity,
         },
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, WRITE_DAC,
+        },
     };
 
-    fn wide(s: &OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    let mut token: HANDLE = ptr::null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    let Some(user_sid) = current_user_sid() else {
         return;
-    }
-    let mut needed: u32 = 0;
-    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed) };
-    if needed == 0 {
-        unsafe { CloseHandle(token) };
-        return;
-    }
-    let mut buf = vec![0u8; needed as usize];
-    let ok = unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) };
-    unsafe { CloseHandle(token) };
-    if ok == 0 {
-        return;
-    }
-    let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
-    let mut wide_sid: *mut u16 = ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut wide_sid) } == 0 || wide_sid.is_null() {
-        return;
-    }
-    let mut len = 0usize;
-    while len < 256 && unsafe { *wide_sid.add(len) } != 0 {
-        len += 1;
-    }
-    let user_sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(wide_sid, len) });
-    unsafe { LocalFree(wide_sid.cast()) };
-
-    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})");
-    let wide_sddl = wide(OsStr::new(&sddl));
+    };
+    let sddl = if is_dir {
+        format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user_sid})")
+    } else {
+        format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{user_sid})")
+    };
+    let wide_sddl: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(std::iter::once(0)).collect();
     let mut sd: *mut std::ffi::c_void = ptr::null_mut();
     if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide_sddl.as_ptr(), 1, &mut sd, ptr::null_mut()) }
         == 0
@@ -166,27 +195,42 @@ fn harden_windows_private(path: &Path) {
     {
         return;
     }
-    let mut dacl = ptr::null_mut();
-    let mut dacl_present: i32 = 0;
-    let mut dacl_defaulted: i32 = 0;
-    if unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) } != 0
-        && dacl_present != 0
-        && !dacl.is_null()
+    let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+    if is_dir {
+        flags |= FILE_FLAG_BACKUP_SEMANTICS;
+    }
+    if let Ok(file) = OpenOptions::new()
+        .access_mode(WRITE_DAC)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(flags)
+        .open(path)
     {
-        let mut wide_path = wide(path.as_os_str());
         unsafe {
-            SetNamedSecurityInfoW(
-                wide_path.as_mut_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                dacl,
-                ptr::null_mut(),
-            );
+            SetKernelObjectSecurity(file.as_raw_handle(), DACL_SECURITY_INFORMATION, sd);
         }
     }
     unsafe { LocalFree(sd) };
+}
+
+#[cfg(windows)]
+fn harden_windows_private_once(path: &Path, is_dir: bool) {
+    use std::{collections::HashSet, path::PathBuf, sync::Mutex};
+
+    static HARDENED: OnceLock<Mutex<HashSet<(PathBuf, bool)>>> = OnceLock::new();
+    let seen = HARDENED.get_or_init(|| Mutex::new(HashSet::new()));
+    let key = (path.to_path_buf(), is_dir);
+    if let Ok(guard) = seen.lock()
+        && guard.contains(&key)
+    {
+        return;
+    }
+    harden_windows_private(path, is_dir);
+    if let Ok(mut guard) = seen.lock() {
+        if guard.len() >= 512 {
+            guard.clear();
+        }
+        guard.insert(key);
+    }
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -206,7 +250,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
             }
         }
         #[cfg(windows)]
-        harden_windows_private(folder);
+        harden_windows_private(folder, true);
     }
     let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
@@ -238,13 +282,13 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
             return Err(why).with_context(|| format!("could not write {}", path.display()));
         }
         #[cfg(windows)]
-        harden_windows_private(&tmp);
+        harden_windows_private(&tmp, false);
     }
     for attempt in 0..10 {
         match std::fs::rename(&tmp, path) {
             Ok(()) => {
                 #[cfg(windows)]
-                harden_windows_private(path);
+                harden_windows_private(path, false);
                 return Ok(());
             }
             Err(why) if attempt < 9 && why.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -282,9 +326,9 @@ pub(crate) fn identity(path: &Path) -> Result<SecretKey> {
         #[cfg(windows)]
         {
             if let Some(folder) = path.parent() {
-                harden_windows_private(folder);
+                harden_windows_private_once(folder, true);
             }
-            harden_windows_private(path);
+            harden_windows_private_once(path, false);
         }
         return SecretKey::from_str(kept.trim()).ok().with_context(|| format!("{} is not a key", path.display()));
     }
@@ -1104,5 +1148,86 @@ mod tests {
         let local_only = vec!["127.0.0.1:61880".to_owned()];
         let local_addr = address(&host, &local_only).unwrap();
         assert_eq!(local_addr.ip_addrs().map(ToString::to_string).collect::<Vec<_>>(), vec!["127.0.0.1:61880"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_acl_hardening_protects_dir_and_files_without_recursing_into_subtrees() {
+        use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
+        use windows_sys::Win32::{
+            Foundation::{ERROR_SUCCESS, LocalFree},
+            Security::{
+                Authorization::{
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+                },
+                DACL_SECURITY_INFORMATION,
+            },
+        };
+
+        fn dacl_sddl(path: &Path) -> String {
+            let wide: Vec<u16> = OsStr::new(path.as_os_str()).encode_wide().chain(std::iter::once(0)).collect();
+            let mut sd: *mut std::ffi::c_void = ptr::null_mut();
+            let rc = unsafe {
+                GetNamedSecurityInfoW(
+                    wide.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut sd,
+                )
+            };
+            assert_eq!(rc, ERROR_SUCCESS, "GetNamedSecurityInfoW failed on {}", path.display());
+            let mut sddl_ptr: *mut u16 = ptr::null_mut();
+            let ok = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    sd,
+                    1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut sddl_ptr,
+                    ptr::null_mut(),
+                )
+            };
+            unsafe { LocalFree(sd) };
+            assert_ne!(ok, 0);
+            assert!(!sddl_ptr.is_null());
+            let mut len = 0usize;
+            while unsafe { *sddl_ptr.add(len) } != 0 {
+                len += 1;
+            }
+            let sddl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sddl_ptr, len) });
+            unsafe { LocalFree(sddl_ptr.cast()) };
+            sddl
+        }
+
+        let dir = std::env::temp_dir().join(format!("icebow-link-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let nested = dir.join("worktrees").join("repo");
+        std::fs::create_dir_all(&nested).unwrap();
+        let existing_child = nested.join("existing.txt");
+        std::fs::write(&existing_child, b"keep").unwrap();
+        let before_child_sddl = dacl_sddl(&existing_child);
+
+        let key_path = dir.join("host.key");
+        let _ = identity(&key_path).unwrap();
+        let _ = id_of(&key_path).unwrap();
+        let data_path = dir.join("host.json");
+        write_private(&data_path, b"{}").unwrap();
+
+        let dir_sddl = dacl_sddl(&dir);
+        let key_sddl = dacl_sddl(&key_path);
+        let data_sddl = dacl_sddl(&data_path);
+        assert!(dir_sddl.starts_with("D:P("), "dir DACL should be protected: {dir_sddl}");
+        assert!(key_sddl.starts_with("D:P("), "key DACL should be protected: {key_sddl}");
+        assert!(data_sddl.starts_with("D:P("), "private file DACL should be protected: {data_sddl}");
+        assert_eq!(
+            dacl_sddl(&existing_child),
+            before_child_sddl,
+            "hardening the parent folder must not recursively rewrite pre-existing subtree ACLs"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

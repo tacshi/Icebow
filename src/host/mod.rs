@@ -452,6 +452,7 @@ pub(crate) struct Host {
     saved: Signal<HashMap<(SessionId, bool, String), Saved>>,
     place: Stored<Place>,
     elsewhere: bool,
+    own_host_id: Stored<Option<HostId>>,
     settings: Signal<Option<HostSettings>>,
     /// Latest forge CLI (`gh`, `glab`) sign-in probe for this host; `None` until the first probe
     /// answers. Kept across Settings tab switches so Connectors opens already populated.
@@ -676,6 +677,7 @@ impl Host {
                 saved: signal(HashMap::new()),
                 place: stored(place),
                 elsewhere,
+                own_host_id: stored(None),
                 settings: signal(None),
                 forge_clis: signal(None),
                 forge_clis_probe: stored(None),
