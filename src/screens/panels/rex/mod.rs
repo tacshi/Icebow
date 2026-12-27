@@ -26,7 +26,7 @@ use icebow_proto::{
     ProjectId, RexAddMode, RexBlockInfo, RexHostDetail, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd,
 };
 use nsh_base::theme;
-use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
+use nsh_core::{platform::Lifecycle, prelude::*};
 
 use self::layout::hit_test_tab_drop_target;
 pub use self::layout::{
@@ -1047,7 +1047,7 @@ impl Open {
         }
     }
 
-    /// Moves keyboard focus to the nearest split pane in `dir` (`Ctrl+Shift+Arrow`).
+    /// Moves keyboard focus to the nearest split pane in `dir` (`Cmd+Option+Arrow` / `Ctrl+Shift+Arrow`).
     pub(super) fn focus_direction(self, desk: Desk, dir: FocusDir) -> bool {
         let Some((host, target)) = untracked(|| self.picked()) else {
             return false;
@@ -1071,7 +1071,7 @@ impl Open {
     }
 
     /// Returns whether Rex currently owns terminal shortcuts (`Cmd+T`, `Cmd+D`, `Cmd+Shift+D`,
-    /// `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, `Ctrl+Shift+Arrows`).
+    /// `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`).
     pub(in crate::screens) fn owns_terminal_shortcuts(self, desk: Desk) -> bool {
         untracked(|| {
             if self.picked().is_none()
@@ -1090,7 +1090,8 @@ impl Open {
     }
 
     /// Returns whether a live Rex pane currently holds keyboard focus and should capture `Cmd+W`
-    /// to close that pane rather than letting `Cmd+W` close the focused OS window.
+    /// to close that pane rather than letting `Cmd+W` close the focused OS window, and
+    /// `Cmd+Option+Arrows` to move to the pane beside it.
     pub(in crate::screens) fn owns_close_shortcut(self, desk: Desk) -> bool {
         self.picked().is_some()
             && !desk.glancing()
@@ -1568,23 +1569,9 @@ pub(in crate::screens) fn close(open: Open) {
 }
 
 /// Registers hardware keyboard shortcuts (`Cmd+T`, `Cmd+W`, `Cmd+D`, `Cmd+Shift+D`,
-/// `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, and `Ctrl+Shift+Arrows`) for Rex on desktop and
+/// `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, and `Cmd+Option+Arrows`) for Rex on desktop and
 /// iPad/touch hardware keyboards when a Rex pane owns terminal focus.
 pub(in crate::screens) fn bind_keys(desk: Desk, open: Open) {
-    let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
-    let dirs = [
-        ("ctrl+shift+left", FocusDir::Left),
-        ("ctrl+shift+right", FocusDir::Right),
-        ("ctrl+shift+up", FocusDir::Up),
-        ("ctrl+shift+down", FocusDir::Down),
-    ];
-    for (key, dir) in dirs {
-        on_key_with(key, first, move |_| {
-            if open.owns_terminal_shortcuts(desk) {
-                open.focus_direction(desk, dir);
-            }
-        });
-    }
     if let Some(kb) = crate::keybindings::current_keybindings() {
         use crate::keybindings::ActionId;
         kb.register_action(ActionId::TerminalNewTab, move || {
@@ -1605,6 +1592,21 @@ pub(in crate::screens) fn bind_keys(desk: Desk, open: Open) {
         kb.register_action(ActionId::TerminalPrevTab, move || {
             open.owns_terminal_shortcuts(desk) && open.step_window(desk, -1)
         });
+        for (action, dir) in [
+            (ActionId::TerminalFocusLeft, FocusDir::Left),
+            (ActionId::TerminalFocusRight, FocusDir::Right),
+            (ActionId::TerminalFocusUp, FocusDir::Up),
+            (ActionId::TerminalFocusDown, FocusDir::Down),
+        ] {
+            kb.register_action_when(
+                action,
+                move || open.owns_close_shortcut(desk),
+                move || {
+                    open.focus_direction(desk, dir);
+                    true
+                },
+            );
+        }
         kb.register_action_when(
             ActionId::CloseFocused,
             move || open.owns_close_shortcut(desk),

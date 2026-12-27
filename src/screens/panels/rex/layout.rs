@@ -47,7 +47,7 @@ impl Rect {
     }
 }
 
-/// Direction for spatial focus navigation (`Ctrl+Shift+Arrow`) across Rex split panes.
+/// Direction for spatial focus navigation (`Cmd+Option+Arrow` / `Ctrl+Shift+Arrow`) across Rex split panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusDir {
     Left,
@@ -590,8 +590,11 @@ pub fn neighbor_in_direction(slots: &[PaneSlot], from_block_id: &str, dir: Focus
                 (gap + (cy - oy) * 0.25, (cx - ox).abs(), ov)
             }
         };
-        // Strongly prefer panes that share a perpendicular edge overlap with the origin pane.
-        let score = if overlap > 0.001 { primary + cross * 0.15 } else { 10.0 + primary + cross };
+        // A pane that shares no edge span with the origin is diagonal to it, not in `dir`.
+        if overlap <= 0.001 {
+            continue;
+        }
+        let score = primary + cross * 0.15;
         if best.is_none_or(|(best_score, _)| score < best_score) {
             best = Some((score, cand));
         }

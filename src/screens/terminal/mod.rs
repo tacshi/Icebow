@@ -4,7 +4,7 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use icebow_proto::{Quote, SessionId, Shell};
 use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, tab as base_tab, tabs as base_tabs, theme};
-use nsh_core::{geometry::Axis, keymap::When, prelude::*, time::unix_ms};
+use nsh_core::{geometry::Axis, prelude::*, time::unix_ms};
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 mod ghostty;
@@ -52,17 +52,7 @@ pub(crate) fn toggle_keys(
     start: impl Fn() -> Start + Copy + 'static,
     field: LineField,
 ) {
-    let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
     let visible = move || untracked(|| stage.is_surface_visible(&SurfaceId::terminal()));
-    let keys = [("ctrl+shift+left", Way::Left), ("ctrl+shift+right", Way::Right)];
-    let more = [("ctrl+shift+up", Way::Up), ("ctrl+shift+down", Way::Down)];
-    for (key, way) in keys.into_iter().chain(more) {
-        on_key_with(key, first, move |_| {
-            if visible() {
-                shells().go(way);
-            }
-        });
-    }
     if let Some(kb) = crate::keybindings::current_keybindings() {
         use crate::keybindings::ActionId;
         kb.register_action(ActionId::StageToggleTerminal, move || {
@@ -128,6 +118,21 @@ pub(crate) fn toggle_keys(
                 false
             }
         });
+        for (action, way) in [
+            (ActionId::TerminalFocusLeft, Way::Left),
+            (ActionId::TerminalFocusRight, Way::Right),
+            (ActionId::TerminalFocusUp, Way::Up),
+            (ActionId::TerminalFocusDown, Way::Down),
+        ] {
+            kb.register_action_when(
+                action,
+                move || stage.close_target().as_ref() == Some(&SurfaceId::terminal()),
+                move || {
+                    shells().go(way);
+                    true
+                },
+            );
+        }
         kb.register_action_when(
             ActionId::CloseFocused,
             move || stage.close_target().as_ref() == Some(&SurfaceId::terminal()),

@@ -411,7 +411,7 @@ fn ipad_floating_and_docking_rex_pane_keeps_terminal_mounted_in_place() -> Resul
 }
 
 #[test]
-fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Result<(), Box<dyn std::error::Error>> {
+fn ipad_tapping_or_option_cmd_arrows_focus_split_pane_and_move_toolbar() -> Result<(), Box<dyn std::error::Error>> {
     use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
     use nsh_core::{
         geometry::Points,
@@ -430,6 +430,9 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
         let desk = Desk::test_with_homes(std::slice::from_ref(&home));
         let host = untracked(|| desk.hosts())[0];
         let rex_open = super::super::Open::new();
+        let kb = desk.keybindings();
+        provide_context(kb);
+        super::super::bind_keys(desk, rex_open);
 
         let mut snap = sample_snapshot();
         snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
@@ -471,6 +474,8 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
+            .child(kb.keyboard_host())
+            .child(nsh_base::input().test_id("elsewhere"))
             .child(
                 text(move || {
                     let active = rex_open.picked().map(|(_, t)| t.block_id).unwrap_or_default();
@@ -510,6 +515,21 @@ fn ipad_tapping_split_pane_body_or_header_focuses_pane_and_moves_toolbar() -> Re
 
     // 3. Tapping back inside the left terminal body focuses the left pane again.
     app.press("id:rex-terminal-block:idle")?;
+    app.wait_for("text:active:block:idle")?;
+
+    // 4. Option+Cmd+Arrow on a hardware keyboard moves to the pane that way, and stays at the edge.
+    app.press_key("cmd+alt+right")?;
+    app.wait_for("text:active:block:working")?;
+    app.press_key("cmd+alt+right")?;
+    app.press_key("cmd+alt+up")?;
+    app.wait_for("text:active:block:working")?;
+    app.press_key("cmd+alt+left")?;
+    app.wait_for("text:active:block:idle")?;
+
+    // 5. With the keyboard in another input, the same keys leave Rex's panes alone.
+    app.type_text("id:elsewhere", "hi")?;
+    app.press_key("cmd+alt+right")?;
+    app.wait(std::time::Duration::from_millis(200))?;
     app.wait_for("text:active:block:idle")?;
     Ok(())
 }
