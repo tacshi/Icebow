@@ -1822,3 +1822,75 @@ fn image_file_reads_open_preview_layer_without_disturbing_stage_and_fallback_whe
     app.wait_for("text:image-preview-routing-ok")?;
     Ok(())
 }
+
+#[test]
+fn adding_folder_replaces_existing_selection_unless_register_only() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    fn project(id: &str, name: &str, path: &str) -> Project {
+        Project {
+            id: ProjectId(id.into()),
+            name: name.into(),
+            path: path.into(),
+            repository: true,
+            branch: Some("main".into()),
+            github: false,
+            github_repo: None,
+            forge: None,
+            forge_host: None,
+            forge_repo: None,
+            added_ms: 0,
+            logo: None,
+            managed: false,
+        }
+    }
+
+    #[component]
+    fn AddFolderSelectionHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-add-folder-selection-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host_id = HostId("e".repeat(64));
+        icebow_link::pair_with(&home, &host_id, &["127.0.0.1:4433".into()], "RockyMac").unwrap();
+
+        let shown = signal(home.clone());
+        let shared = Shared::new(shown);
+        let host = Host::start_test_with_cache(Place::Elsewhere { home: home.clone(), code: None }, shared);
+        host.hear_for_test(Update::Link(Link::Connected));
+
+        let device_online = project("p1", "DeviceOnline", "/code/DeviceOnline");
+        let icebow = project("p2", "Icebow", "/code/Icebow");
+        let new_folder = project("p3", "NewFolder", "/code/NewFolder");
+        let session_extra = project("p4", "SessionExtra", "/code/SessionExtra");
+
+        host.hear_for_test(Update::Projects(vec![device_online.clone(), icebow.clone()]));
+        host.work_in_projects(vec![device_online.id.clone(), icebow.id.clone()]);
+        assert_eq!(host.chosen_ids(), vec![device_online.id.clone(), icebow.id.clone()]);
+
+        // Default add (`SelectOnly`) replaces the existing selection with only the newly added folder.
+        host.adding.set(Some(AddProjectIntent::SelectOnly));
+        host.hear_for_test(Update::Projects(vec![device_online.clone(), icebow.clone(), new_folder.clone()]));
+        assert_eq!(host.chosen_ids(), vec![new_folder.id.clone()]);
+        assert!(!host.chose_none_explicit());
+        assert_eq!(host.adding.get_untracked(), None);
+
+        // Register-only add (e.g. from the in-session folder picker) does not disturb next-session selection.
+        host.adding.set(Some(AddProjectIntent::RegisterOnly));
+        host.hear_for_test(Update::Projects(vec![device_online, icebow, new_folder.clone(), session_extra]));
+        assert_eq!(host.chosen_ids(), vec![new_folder.id]);
+        assert_eq!(host.adding.get_untracked(), None);
+
+        host.end();
+        let _ = std::fs::remove_dir_all(&home);
+        view().child(text("add-folder-selection-ok"))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<AddFolderSelectionHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:add-folder-selection-ok")?;
+    Ok(())
+}

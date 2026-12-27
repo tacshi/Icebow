@@ -305,6 +305,14 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     app.wait_for_gone("id:gh-detail", GONE)?;
     app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
+
+    // The session linked to it carries it on, rather than a new one.
+    app.press(&format!("{VIEW} >> text:Carry on / Fix"))?;
+    app.wait_for_gone(VIEW, GONE)?;
+    app.wait_for("text:/Carry on GitHub PR #12/")?;
+    let sessions = icebow_client::list_sessions(&icebow_client::Host::Here(bench.home.clone()), true)
+        .map_err(|why| why.to_string())?;
+    assert_eq!(sessions.len(), 1, "no other session is started");
     Ok(())
 }
 

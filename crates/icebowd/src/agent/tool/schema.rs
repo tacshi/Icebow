@@ -411,13 +411,14 @@ pub(super) fn tools() -> Value {
         {
             "name": WATCH_PR,
             "description": "Starts or stops PR Watch for CI failures, conflicts, review comments, and \
-                            merge-readiness. Auto-wakes on merge conflicts; surfaces offer cards for CI/comments \
-                            unless `auto_wake: true`.",
+                            merge-readiness. On your PRs, auto-wakes on merge conflicts and CI failures \
+                            (up to 3 attempts before surfacing a Fix CI offer card); surfaces offer cards \
+                            for others' PRs and review comments unless `auto_wake: true`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "number": { "type": "integer", "description": "PR number (defaults to linked PR)." },
-                    "auto_wake": { "type": "boolean", "description": "Wake session automatically on CI failures and comments." },
+                    "auto_wake": { "type": "boolean", "description": "Wake session automatically on trusted review comments and extend CI-fix auto-wake retries." },
                     "stop": { "type": "boolean", "description": "Set true to stop watching (PR stays linked)." }
                 }
             }

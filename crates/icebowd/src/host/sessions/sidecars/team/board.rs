@@ -335,7 +335,7 @@ impl Sessions {
                 return Ok(());
             }
         }
-        let of = self.again(target, said, 0, None)?;
+        let of = self.again(target, said, 0, None, false)?;
         let handed = self
             .turn_ask(target, prompt, Vec::new(), Some(of), None)
             .and_then(|(turn, ask)| self.hand(target, turn, ask, None));

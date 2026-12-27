@@ -21,11 +21,6 @@ use std::{
     time::Instant,
 };
 
-use objc2::{
-    msg_send,
-    rc::autoreleasepool,
-    runtime::{AnyClass, AnyObject},
-};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
@@ -185,6 +180,10 @@ const K_CG_EVENT_SYS_DEFINED: u32 = 14;
 const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+/// `NX_SYSDEFINED` payload fields. `CGEventTypes.h` doesn't name them; the unit test below checks
+/// them against `NSEvent`'s `subtype` and `data1`.
+const K_CG_SYS_DEFINED_EVENT_SUBTYPE: u32 = 99;
+const K_CG_SYS_DEFINED_EVENT_DATA1: u32 = 149;
 
 const NX_SUBTYPE_POWER_KEY: i16 = 1;
 const NX_SUBTYPE_AUX_CONTROL_BUTTONS: i16 = 8;
@@ -583,16 +582,6 @@ unsafe extern "C" fn on_input_value(context: *mut c_void, _result: i32, _sender:
     ctx.arm_next_timer(now);
 }
 
-#[repr(C)]
-struct OpaqueCGEvent {
-    _priv: [u8; 0],
-}
-
-unsafe impl objc2::encode::RefEncode for OpaqueCGEvent {
-    const ENCODING_REF: objc2::encode::Encoding =
-        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
-}
-
 unsafe extern "C" fn on_cgevent_tap(
     _proxy: *mut c_void,
     event_type: u32,
@@ -621,11 +610,11 @@ unsafe extern "C" fn on_cgevent_tap(
                 ctx.control.should_suppress_event(SuppressedEvent::KeyCode(keycode), now)
             }
             K_CG_EVENT_SYS_DEFINED => match decode_sys_defined(event) {
-                Some((NX_SUBTYPE_AUX_CONTROL_BUTTONS, data1)) => {
+                (NX_SUBTYPE_AUX_CONTROL_BUTTONS, data1) => {
                     let key_type = ((data1 as usize) >> 16) & 0xFFFF;
                     ctx.control.should_suppress_event(SuppressedEvent::AuxKey(key_type as u32), now)
                 }
-                Some((NX_SUBTYPE_POWER_KEY | NX_SUBTYPE_SLEEP_EVENT, _)) => {
+                (NX_SUBTYPE_POWER_KEY | NX_SUBTYPE_SLEEP_EVENT, _) => {
                     ctx.control.should_suppress_event(SuppressedEvent::PowerSleep, now)
                 }
                 _ => false,
@@ -640,18 +629,13 @@ unsafe extern "C" fn on_cgevent_tap(
     })
 }
 
-fn decode_sys_defined(cg_event: *mut c_void) -> Option<(i16, isize)> {
-    autoreleasepool(|_| {
-        let cls = AnyClass::get(c"NSEvent")?;
-        let typed_event: *const OpaqueCGEvent = cg_event.cast();
-        let ns_event: *mut AnyObject = unsafe { msg_send![cls, eventWithCGEvent: typed_event] };
-        if ns_event.is_null() {
-            return None;
-        }
-        let subtype: i16 = unsafe { msg_send![ns_event, subtype] };
-        let data1: isize = unsafe { msg_send![ns_event, data1] };
-        Some((subtype, data1))
-    })
+/// Reads an `NX_SYSDEFINED` event's `(subtype, data1)` straight from the `CGEvent`.
+///
+/// Don't go through `+[NSEvent eventWithCGEvent:]` here: for Caps Lock it calls Text Services, which
+/// asserts it is on the main queue and kills the app when called from the HID thread.
+fn decode_sys_defined(cg_event: *mut c_void) -> (i16, isize) {
+    let field = |field| unsafe { CGEventGetIntegerValueField(cg_event, field) };
+    (field(K_CG_SYS_DEFINED_EVENT_SUBTYPE) as i16, field(K_CG_SYS_DEFINED_EVENT_DATA1) as isize)
 }
 
 unsafe extern "C" fn on_reconfigure_signal(info: *mut c_void) {
@@ -752,10 +736,22 @@ unsafe fn device_string_prop(device: *mut c_void, key: &CStr) -> Option<String> 
 
 #[cfg(test)]
 mod tests {
+    use objc2::{msg_send, rc::autoreleasepool};
+
     use super::*;
 
+    #[repr(C)]
+    struct OpaqueCGEvent {
+        _priv: [u8; 0],
+    }
+
+    unsafe impl objc2::encode::RefEncode for OpaqueCGEvent {
+        const ENCODING_REF: objc2::encode::Encoding =
+            objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
+    }
+
     #[test]
-    fn decode_sys_defined_reads_volume_aux_events_off_main_thread() {
+    fn decode_sys_defined_matches_nsevent_payload_off_main_thread() {
         let handle = std::thread::spawn(|| {
             autoreleasepool(|_| {
                 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
@@ -766,6 +762,9 @@ mod tests {
                     (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 0_isize, 0x0B_isize),
                     (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 1_isize, 0x0A_isize),
                     (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 1_isize, 0x0B_isize),
+                    // Caps Lock (`NX_KEYTYPE_CAPS_LOCK`)
+                    (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 4_isize, 0x0A_isize),
+                    (NX_SUBTYPE_AUX_CONTROL_BUTTONS, 4_isize, 0x0B_isize),
                     (NX_SUBTYPE_POWER_KEY, 0_isize, 0_isize),
                     (NX_SUBTYPE_SLEEP_EVENT, 0_isize, 0_isize),
                 ] {
@@ -785,7 +784,7 @@ mod tests {
                     let cg: *const OpaqueCGEvent = unsafe { msg_send![&*ev, CGEvent] };
                     assert!(!cg.is_null(), "NSEvent should yield a CGEvent");
                     let decoded = decode_sys_defined(cg.cast_mut().cast());
-                    assert_eq!(decoded, Some((subtype, data1)));
+                    assert_eq!(decoded, (subtype, data1));
                 }
             });
         });

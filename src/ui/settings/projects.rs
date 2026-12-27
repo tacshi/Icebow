@@ -76,11 +76,19 @@ impl ErasedFolderBrowser {
     }
 
     pub(crate) fn build(self, on_leave: impl Fn() + Copy + 'static) -> View {
-        build_folder_browser(self, stored(Rc::new(on_leave)), true)
+        build_folder_browser(self, stored(Rc::new(on_leave)), None, true)
+    }
+
+    pub(crate) fn build_with_after_take(
+        self,
+        on_leave: impl Fn() + Copy + 'static,
+        on_after_take: impl Fn() + Copy + 'static,
+    ) -> View {
+        build_folder_browser(self, stored(Rc::new(on_leave)), Some(stored(Rc::new(on_after_take))), true)
     }
 
     pub(crate) fn build_any(self, on_leave: impl Fn() + Copy + 'static) -> View {
-        build_folder_browser(self, stored(Rc::new(on_leave)), false)
+        build_folder_browser(self, stored(Rc::new(on_leave)), None, false)
     }
 }
 
@@ -104,18 +112,22 @@ where
     }
 }
 
-fn build_folder_browser(browser: ErasedFolderBrowser, on_leave: Stored<Rc<dyn Fn()>>, projects_only: bool) -> View {
+fn build_folder_browser(
+    browser: ErasedFolderBrowser,
+    on_leave: Stored<Rc<dyn Fn()>>,
+    on_after_take: Option<Stored<Rc<dyn Fn()>>>,
+    projects_only: bool,
+) -> View {
     let ErasedFolderBrowser { listing, on_open, on_take } = browser;
     let listing = move || listing.get()();
     let on_open = move |path| on_open.get()(path);
-    let on_take = move |path| on_take.get()(path);
-    let on_leave = move || on_leave.get()();
+    let on_leave_fn = move || on_leave.get()();
     let at = move || listing().and_then(|listing| listing.at);
     let can_take =
         move || listing().is_some_and(|listing| listing.at.is_some() && (!projects_only || !listing.not_project));
     let back = move || match listing() {
         Some(Listing { at: Some(_), up, .. }) => on_open(up),
-        Some(Listing { at: None, .. }) | None => on_leave(),
+        Some(Listing { at: None, .. }) | None => on_leave_fn(),
     };
     let heading = move || at().map_or_else(|| tr("app.settings_projects.choose_a_folder"), |at| named(&at));
     let top = view()
@@ -189,20 +201,20 @@ fn build_folder_browser(browser: ErasedFolderBrowser, on_leave: Stored<Rc<dyn Fn
                 )
             })
         };
+        let take_current = move || {
+            if let Some(at) = at() {
+                let take = on_take.get();
+                let after = on_after_take.map_or_else(|| on_leave.get(), |after| after.get());
+                take(at);
+                after();
+            }
+        };
         view().pt_1().child(
             button(Variant::Primary, Size::Md, says)
                 .max_w(relative(1.0))
-                .on_press(move || {
-                    if let Some(at) = at() {
-                        on_take(at);
-                        on_leave();
-                    }
-                })
+                .on_press(take_current)
                 .nav_focus_ring_in_scope_when(3, 10, false, can_take, move || {
-                    if let Some(at) = at() {
-                        on_take(at);
-                        on_leave();
-                    }
+                    take_current();
                     true
                 }),
         )
