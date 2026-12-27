@@ -153,7 +153,12 @@ impl Host {
         if self.elsewhere {
             icebow_link::host_of(self.place().home())
         } else {
-            icebow_link::own_host(self.place().home())
+            if let Some(id) = self.own_host_id.with(|cached| cached.clone()) {
+                return Some(id);
+            }
+            let id = icebow_link::own_host(self.place().home())?;
+            self.own_host_id.replace(Some(id.clone()));
+            Some(id)
         }
     }
 
