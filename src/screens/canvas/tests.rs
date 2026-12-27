@@ -497,11 +497,11 @@ fn bridge_script_and_webview_scroll_helper_support_remote_stage_scrolling() {
     assert!(script.contains("pickScrollContainer(delta)"));
     assert!(script.contains("window.scrollBy({ top: delta, left: 0, behavior })"));
 
-    let down = scroll_webview_js(240.0).expect("positive delta builds script");
+    let down = crate::screens::preview::scroll_webview_js(240.0).expect("positive delta builds script");
     assert!(down.contains("window.__icebowScrollBy(240)"));
-    let up = scroll_webview_js(-240.0).expect("negative delta builds script");
+    let up = crate::screens::preview::scroll_webview_js(-240.0).expect("negative delta builds script");
     assert!(up.contains("window.__icebowScrollBy(-240)"));
-    assert!(scroll_webview_js(0.0).is_none());
-    assert!(scroll_webview_js(f32::NAN).is_none());
-    assert!(scroll_webview_js(f32::INFINITY).is_none());
+    assert!(crate::screens::preview::scroll_webview_js(0.0).is_none());
+    assert!(crate::screens::preview::scroll_webview_js(f32::NAN).is_none());
+    assert!(crate::screens::preview::scroll_webview_js(f32::INFINITY).is_none());
 }

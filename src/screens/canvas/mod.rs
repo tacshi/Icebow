@@ -32,7 +32,6 @@ use serde_json::{Value, json};
 
 mod bridge;
 use bridge::bridge_script_full;
-pub(crate) use bridge::scroll_webview_js;
 #[cfg(test)]
 use bridge::{bridge_script, bridge_script_with_options, bridge_script_with_print};
 mod print;
