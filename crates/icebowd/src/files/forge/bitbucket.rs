@@ -667,6 +667,7 @@ impl ForgeProvider for BitbucketProvider {
                 mergeable: Mergeability::Unknown,
                 review_decision: parse_participants_decision(&pr),
                 viewer,
+                author: pr_author_name(&pr),
                 checks,
                 checks_unread: false,
                 remarks,

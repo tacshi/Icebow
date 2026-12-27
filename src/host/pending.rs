@@ -389,6 +389,7 @@ mod tests {
             recovery: None,
             stall_warning: None,
             prepare_failure: None,
+            git_work: None,
             project_paths: Vec::new(),
         };
         let changed = reconcile_pending_follow_up_messages_with_sessions(&mut by_session, &[summary.clone()]);

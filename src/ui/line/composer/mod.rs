@@ -1,3 +1,9 @@
+mod offers;
+mod quick_actions;
+
+pub use offers::{Choosing, Offer, OfferPin, offer_list, offer_list_pinnable};
+pub use quick_actions::{QuickAction, QuickActionKind, QuickActionsBar};
+
 use crate::i18n::{Tr, tr};
 use std::{
     cell::{Cell, RefCell},

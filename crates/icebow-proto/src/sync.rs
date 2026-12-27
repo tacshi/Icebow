@@ -89,6 +89,39 @@ pub struct SyncedPiece {
 
 pub const MAX_TEMPLATE_CHARS: usize = 4_000;
 pub const MAX_INSTRUCTION_CHARS: usize = 10_000;
+/// Maximum number of `/spells` or slash commands pinned above the Line.
+pub const MAX_PINNED_SPELLS: usize = 3;
+
+/// Whether `name` is a valid slash-command / spell name (stored without a leading `/`) that may
+/// be pinned above the Line. Excludes `"artifact"`, which opens a local picker rather than running
+/// an agent command.
+pub fn valid_pinned_spell(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && !trimmed.eq_ignore_ascii_case("artifact")
+        && trimmed.chars().all(|c| !c.is_whitespace() && !c.is_control() && c != ',' && c != '/')
+}
+
+/// Trims, strips any leading `/`, validates, deduplicates (case-insensitively), and caps a list of
+/// pinned `/spells` at [`MAX_PINNED_SPELLS`].
+pub fn normalize_pinned_spells<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        let clean = trimmed.strip_prefix('/').unwrap_or(trimmed);
+        if !valid_pinned_spell(clean) {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(clean)) {
+            out.push(clean.to_owned());
+            if out.len() >= MAX_PINNED_SPELLS {
+                break;
+            }
+        }
+    }
+    out
+}
 
 /// Keep the original empty key on the wire for provider-wide instructions.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -416,6 +449,8 @@ pub struct SharedConfig {
     pub plugins: BTreeMap<String, SyncedPlugin>,
     #[serde(default, skip_serializing_if = "is_default_synced_string_list")]
     pub pinned_dock: SyncedStringList,
+    #[serde(default, skip_serializing_if = "is_default_synced_string_list")]
+    pub pinned_spells: SyncedStringList,
     #[serde(default, skip_serializing_if = "SyncedAgentPrefs::is_empty")]
     pub agents: SyncedAgentPrefs,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -628,6 +663,15 @@ impl SharedConfig {
             self.pinned_dock = incoming.pinned_dock.clone();
             changed = true;
         }
+        if lww_wins(
+            self.pinned_spells.updated_ms,
+            &self.pinned_spells,
+            incoming.pinned_spells.updated_ms,
+            &incoming.pinned_spells,
+        ) {
+            self.pinned_spells = incoming.pinned_spells.clone();
+            changed = true;
+        }
         changed |= self.agents.merge(&incoming.agents);
         changed |= merge_lww_map(&mut self.rex_hosts, &incoming.rex_hosts, |r| r.updated_ms, |_, r| r.updated_ms > 0);
         changed
@@ -800,6 +844,7 @@ mod tests {
             },
         );
         c.pinned_dock = SyncedStringList { updated_ms: 3_000, items: vec!["linear:board".into()] };
+        c.pinned_spells = SyncedStringList { updated_ms: 3_500, items: vec!["review".into(), "test".into()] };
 
         // ((a + b) + c) == (a + (b + c)) == ((c + a) + b)
         let mut ab_c = a.clone();
@@ -824,6 +869,18 @@ mod tests {
         assert_eq!(ab_c.plugins["linear"].config["team_key"].value, serde_json::json!("ENG"));
         assert_eq!(ab_c.plugins["linear"].secrets["LINEAR_API_KEY"].secret_version, 2);
         assert_eq!(ab_c.pinned_dock.items, vec!["linear:board"]);
+        assert_eq!(ab_c.pinned_spells.items, vec!["review", "test"]);
+        assert!(valid_pinned_spell("review"));
+        assert!(valid_pinned_spell("linear-triage"));
+        assert!(valid_pinned_spell("superpowers:brainstorm"));
+        assert!(!valid_pinned_spell("artifact"));
+        assert!(!valid_pinned_spell("/review"));
+        assert!(!valid_pinned_spell("two words"));
+        assert!(!valid_pinned_spell("a,b"));
+        assert_eq!(
+            normalize_pinned_spells(["/review", "REVIEW", "artifact", "test", "linear-triage", "fourth"]),
+            vec!["review", "test", "linear-triage"]
+        );
     }
 
     #[test]

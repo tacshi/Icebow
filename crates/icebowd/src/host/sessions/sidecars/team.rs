@@ -1097,7 +1097,7 @@ impl Sessions {
         }
 
         let said = Item::Said { delivery: None, text: prompt.to_owned(), about: Vec::new(), from, files: Vec::new() };
-        let of = self.again(target, said, 0, None)?;
+        let of = self.again(target, said, 0, None, false)?;
         let (turn, ask) = self.turn_ask(target, prompt, Vec::new(), Some(of), None)?;
         self.hand(target, turn, ask, None)?;
         Ok(())

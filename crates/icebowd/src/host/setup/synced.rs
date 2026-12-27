@@ -37,6 +37,7 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
         }
     }
     config.pinned_dock.updated_ms = config.pinned_dock.updated_ms.min(max_ms);
+    config.pinned_spells.updated_ms = config.pinned_spells.updated_ms.min(max_ms);
     config.agents.default_agent.updated_ms = config.agents.default_agent.updated_ms.min(max_ms);
     config.agents.auto_failover.updated_ms = config.agents.auto_failover.updated_ms.min(max_ms);
     config.agents.failover_order.updated_ms = config.agents.failover_order.updated_ms.min(max_ms);
@@ -133,61 +134,70 @@ impl Setup {
 
     /// Builds the full cross-device LWW snapshot for this host (instructions + own_words).
     pub(in crate::host) fn shared_config(&self) -> SharedConfig {
-        let (instructions, own_words, scoped_words, pinned_dock, agents) = Settings::read(&self.shared, |s| {
-            let mut instructions = BTreeMap::new();
-            for id in told::changeable_ids() {
-                let raw_words = s.get(&format!("{INSTRUCTION}{id}"))?;
-                let raw_off = s.get(&format!("{INSTRUCTION_OFF}{id}"))?;
-                let raw_deleted = s.get(&format!("{INSTRUCTION_DELETED}{id}"))?;
-                let raw_at = s.get(&format!("{INSTRUCTION_AT}{id}"))?;
-                if raw_words.is_none() && raw_off.is_none() && raw_deleted.is_none() && raw_at.is_none() {
-                    continue;
+        let (instructions, own_words, scoped_words, pinned_dock, pinned_spells, agents) =
+            Settings::read(&self.shared, |s| {
+                let mut instructions = BTreeMap::new();
+                for id in told::changeable_ids() {
+                    let raw_words = s.get(&format!("{INSTRUCTION}{id}"))?;
+                    let raw_off = s.get(&format!("{INSTRUCTION_OFF}{id}"))?;
+                    let raw_deleted = s.get(&format!("{INSTRUCTION_DELETED}{id}"))?;
+                    let raw_at = s.get(&format!("{INSTRUCTION_AT}{id}"))?;
+                    if raw_words.is_none() && raw_off.is_none() && raw_deleted.is_none() && raw_at.is_none() {
+                        continue;
+                    }
+                    let (yours, from) = match raw_words.as_deref().and_then(told::decode_changed) {
+                        Some((w, f)) => (Some(w), f),
+                        None => (None, String::new()),
+                    };
+                    let off = raw_off.is_some();
+                    let deleted = raw_deleted.is_some();
+                    let updated_ms = raw_at.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
+                    instructions.insert(id.to_owned(), SyncedPiece { updated_ms, yours, from, off, deleted });
                 }
-                let (yours, from) = match raw_words.as_deref().and_then(told::decode_changed) {
-                    Some((w, f)) => (Some(w), f),
-                    None => (None, String::new()),
-                };
-                let off = raw_off.is_some();
-                let deleted = raw_deleted.is_some();
-                let updated_ms = raw_at.as_deref().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
-                instructions.insert(id.to_owned(), SyncedPiece { updated_ms, yours, from, off, deleted });
-            }
 
-            let own = s.get(OWN_WORDS)?.unwrap_or_default();
-            let own_at = s.get(OWN_WORDS_AT)?.and_then(|s| s.parse::<u64>().ok());
-            let own_words = match own_at {
-                Some(ts) => SyncedText { updated_ms: ts, text: own },
-                None if !own.is_empty() => SyncedText { updated_ms: 1, text: own },
-                None => SyncedText::default(),
-            };
-            let mut pinned_items = Vec::new();
-            if let Some(raw_pinned) = s.get(PINNED_DOCK)? {
-                for part in raw_pinned.split(',').map(str::trim).filter(|part| !part.is_empty()) {
-                    if pinned_items.len() >= MAX_PINNED_DOCK_ITEMS {
-                        break;
-                    }
-                    if !pinned_items.iter().any(|existing: &String| existing == part) {
-                        pinned_items.push(part.to_owned());
+                let own = s.get(OWN_WORDS)?.unwrap_or_default();
+                let own_at = s.get(OWN_WORDS_AT)?.and_then(|s| s.parse::<u64>().ok());
+                let own_words = match own_at {
+                    Some(ts) => SyncedText { updated_ms: ts, text: own },
+                    None if !own.is_empty() => SyncedText { updated_ms: 1, text: own },
+                    None => SyncedText::default(),
+                };
+                let mut pinned_items = Vec::new();
+                if let Some(raw_pinned) = s.get(PINNED_DOCK)? {
+                    for part in raw_pinned.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+                        if pinned_items.len() >= MAX_PINNED_DOCK_ITEMS {
+                            break;
+                        }
+                        if !pinned_items.iter().any(|existing: &String| existing == part) {
+                            pinned_items.push(part.to_owned());
+                        }
                     }
                 }
-            }
-            let pinned_at = s.get(PINNED_DOCK_AT)?.and_then(|v| v.parse::<u64>().ok());
-            let pinned_dock = match pinned_at {
-                Some(ts) => SyncedStringList { updated_ms: ts, items: pinned_items },
-                None if !pinned_items.is_empty() => SyncedStringList { updated_ms: 1, items: pinned_items },
-                None => SyncedStringList::default(),
-            };
-            let agents = Self::read_synced_agent_prefs(s)?;
-            let scoped_words = s
-                .under(SCOPED_WORDS)?
-                .into_iter()
-                .filter_map(|(key, value)| {
-                    Some((key.strip_prefix(SCOPED_WORDS)?.to_owned(), serde_json::from_str(&value).ok()?))
-                })
-                .collect();
-            Ok((instructions, own_words, scoped_words, pinned_dock, agents))
-        })
-        .unwrap_or_default();
+                let pinned_at = s.get(PINNED_DOCK_AT)?.and_then(|v| v.parse::<u64>().ok());
+                let pinned_dock = match pinned_at {
+                    Some(ts) => SyncedStringList { updated_ms: ts, items: pinned_items },
+                    None if !pinned_items.is_empty() => SyncedStringList { updated_ms: 1, items: pinned_items },
+                    None => SyncedStringList::default(),
+                };
+                let spell_items =
+                    s.get(PINNED_SPELLS)?.map(|raw| normalize_pinned_spells(raw.split(','))).unwrap_or_default();
+                let spells_at = s.get(PINNED_SPELLS_AT)?.and_then(|v| v.parse::<u64>().ok());
+                let pinned_spells = match spells_at {
+                    Some(ts) => SyncedStringList { updated_ms: ts, items: spell_items },
+                    None if !spell_items.is_empty() => SyncedStringList { updated_ms: 1, items: spell_items },
+                    None => SyncedStringList::default(),
+                };
+                let agents = Self::read_synced_agent_prefs(s)?;
+                let scoped_words = s
+                    .under(SCOPED_WORDS)?
+                    .into_iter()
+                    .filter_map(|(key, value)| {
+                        Some((key.strip_prefix(SCOPED_WORDS)?.to_owned(), serde_json::from_str(&value).ok()?))
+                    })
+                    .collect();
+                Ok((instructions, own_words, scoped_words, pinned_dock, pinned_spells, agents))
+            })
+            .unwrap_or_default();
 
         SharedConfig {
             instructions,
@@ -198,6 +208,7 @@ impl Setup {
             connectors: self.connectors.synced_accounts(),
             plugins: self.plugins.get().map(|m| m.synced_snapshot()).unwrap_or_default(),
             pinned_dock,
+            pinned_spells,
             agents,
             rex_hosts: self.rex.get().map(|r| r.synced_snapshot()).unwrap_or_default(),
         }
@@ -323,6 +334,19 @@ impl Setup {
                     s.set(PINNED_DOCK, &valid.join(","))?;
                 }
                 s.set(PINNED_DOCK_AT, &merged.pinned_dock.updated_ms.to_string())?;
+                Ok(())
+            })?;
+            any_applied = true;
+        }
+        if merged.pinned_spells != before.pinned_spells {
+            let valid = normalize_pinned_spells(merged.pinned_spells.items.iter().map(String::as_str));
+            Settings::write(&self.shared, |s| {
+                if valid.is_empty() {
+                    s.unset(PINNED_SPELLS)?;
+                } else {
+                    s.set(PINNED_SPELLS, &valid.join(","))?;
+                }
+                s.set(PINNED_SPELLS_AT, &merged.pinned_spells.updated_ms.to_string())?;
                 Ok(())
             })?;
             any_applied = true;

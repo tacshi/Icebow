@@ -1608,6 +1608,82 @@ fn managed_projects_and_pending_prepare_persist_and_migrate_from_v1() {
     assert_eq!(store.pending_prepare(&session).unwrap(), None);
     assert_eq!(store.summary(&session).unwrap().unwrap().prepare_failure, None);
 
+    let git_work =
+        icebow_proto::GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: true, has_forge: true };
+    assert!(store.set_git_work(&session, Some(&git_work)).unwrap().is_some());
+    assert!(store.set_git_work(&session, Some(&git_work)).unwrap().is_none(), "unchanged git_work skips event");
+    assert_eq!(store.summary(&session).unwrap().unwrap().git_work, Some(git_work));
+    assert!(store.set_git_work(&session, None).unwrap().is_some());
+    assert_eq!(store.summary(&session).unwrap().unwrap().git_work, None);
+
+    // Untouched shared checkout is not eligible for git_work until this session edits files in it,
+    // and settling resets eligibility for subsequent read-only turns.
+    let shared_repo = folder.join("shared-repo");
+    std::fs::create_dir_all(&shared_repo).unwrap();
+    let shared_session = begun(&mut store, "Explain code").id;
+    assert!(store.git_work_eligible_paths(&shared_session).unwrap().is_empty());
+    let turn1 = store.turn(&shared_session).unwrap();
+    store
+        .keep_before(
+            &shared_session,
+            turn1,
+            &Kept {
+                position: 0,
+                name: "Shared".into(),
+                path: shared_repo.clone(),
+                before: "b1".into(),
+                after: None,
+                files: 0,
+            },
+        )
+        .unwrap();
+    store
+        .keep_after(&shared_session, turn1, 0, &Left { after: "a1".into(), files: 0, branch: None, head: None })
+        .unwrap();
+    assert!(store.git_work_eligible_paths(&shared_session).unwrap().is_empty());
+
+    // Once the session edits a file, the shared checkout becomes eligible.
+    store
+        .keep_after(&shared_session, turn1, 0, &Left { after: "a2".into(), files: 2, branch: None, head: None })
+        .unwrap();
+    assert!(store.git_work_eligible_paths(&shared_session).unwrap().contains(&shared_repo));
+
+    // After settling, previous turns no longer make the shared checkout eligible.
+    store.settle(&shared_session, SessionState::Done, "Done").unwrap();
+    store.settled(&shared_session).unwrap();
+    assert!(store.git_work_eligible_paths(&shared_session).unwrap().is_empty());
+
+    // Merged PR head_shas are returned for squash-merge detection while open PRs are ignored.
+    store
+        .link_github_item(
+            &shared_session,
+            &icebow_proto::GitHubLink {
+                kind: icebow_proto::GitHubKind::PullRequest,
+                number: 10,
+                repo: "ada/shared".into(),
+                state: "merged".into(),
+                head_sha: Some("deadbeef1234".into()),
+                url: "https://github.com/ada/shared/pull/10".into(),
+                ..icebow_proto::GitHubLink::default()
+            },
+        )
+        .unwrap();
+    store
+        .link_github_item(
+            &shared_session,
+            &icebow_proto::GitHubLink {
+                kind: icebow_proto::GitHubKind::PullRequest,
+                number: 11,
+                repo: "ada/shared".into(),
+                state: "open".into(),
+                head_sha: Some("cafebabe5678".into()),
+                url: "https://github.com/ada/shared/pull/11".into(),
+                ..icebow_proto::GitHubLink::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(store.merged_pr_heads(&shared_session).unwrap(), vec!["deadbeef1234"]);
+
     drop(store);
     let _ = std::fs::remove_dir_all(&folder);
 }

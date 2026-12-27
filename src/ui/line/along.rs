@@ -4,9 +4,8 @@ use crate::ui::room;
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
-use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, keymap::When, platform::Os, prelude::*};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, platform::Os, prelude::*};
 
-use super::LineField;
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
@@ -498,123 +497,6 @@ pub fn add_menu(
             .into_element()
         }),
     })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Offer {
-    pub key: SharedString,
-    pub glyph: Icon,
-    pub title: SharedString,
-    pub under: SharedString,
-}
-
-const NAMED: f32 = 220.0;
-const OFFER_LIST_MAX_H: f32 = 240.0;
-
-/// Which offer of a list the keys choose: the one `at`, `by` stepping it, while `field` has the
-/// keyboard.
-pub struct Choosing<At, By> {
-    pub at: At,
-    pub by: By,
-    pub field: LineField,
-}
-
-pub fn offer_list<At, By>(
-    does: impl Fn() -> SharedString + Copy + 'static,
-    offers: impl Fn() -> Vec<Offer> + Copy + 'static,
-    choosing: Choosing<At, By>,
-    on_pick: impl Fn(&SharedString) + Copy + 'static,
-) -> impl IntoElement
-where
-    At: Fn() -> usize + Copy + 'static,
-    By: Fn(isize) + Copy + 'static,
-{
-    let Choosing { at: chosen, by, field } = choosing;
-    // Gathered once per change of what they follow (the `@` asked, the sessions), however many
-    // places below read them: gathering ranks every session of every computer.
-    let gathered = computed(offers);
-    let offers = move || gathered.get();
-    let row = move |offer: ReadSignal<Offer>, at: ReadSignal<usize>| {
-        let key = offer.with_untracked(|offer| offer.key.clone());
-        let key_nav = key.clone();
-        nsh_base::button()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded(crate::ui::paint::CORNER_SM)
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(crate::ui::paint::MUTED))
-            .style_when(move || at.get() == chosen(), |s| s.bg(crate::ui::paint::SELECTION))
-            .focus_visible(focus_ring)
-            .accessibility_label(move || {
-                Some(SharedString::from(format!("{} {}", does(), offer.with(|offer| offer.title.clone()))))
-            })
-            .on_press(move || on_pick(&key))
-            .nav_focus_scoped(NavZone::Session, 1, 75, false, move || {
-                on_pick(&key_nav);
-                true
-            })
-            .child(
-                view()
-                    .flex_shrink_0()
-                    .text_color(crate::ui::paint::MUTED_FG)
-                    .child(icon(offer.with_untracked(|offer| offer.glyph), 14.0)),
-            )
-            .child(
-                label(move || offer.with(|offer| offer.title.clone()), Type::Step)
-                    .font_weight(STRONG)
-                    .number_of_lines(1)
-                    .flex_shrink_0()
-                    .max_w(px(NAMED)),
-            )
-            .child(when(
-                move || offer.with(|offer| !offer.under.is_empty()),
-                move || {
-                    label(move || offer.with(|offer| offer.under.clone()), Type::Micro)
-                        .number_of_lines(1)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_color(crate::ui::paint::MUTED_FG)
-                },
-            ))
-    };
-    when(
-        move || gathered.with(|offers| !offers.is_empty()),
-        move || {
-            field.offers_shown();
-            let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
-            let steps = KeyOptions { repeat: true, ..takes };
-            field.bind_while_focused(move || {
-                on_key_with("up", steps, move |_| by(-1));
-                on_key_with("down", steps, move |_| by(1));
-                let accept = move || {
-                    if let Some(offer) = offers().get(chosen()).or(offers().first()) {
-                        on_pick(&offer.key);
-                    }
-                };
-                on_key_with("tab", takes, move |_| accept());
-                if os() == Os::Ios {
-                    on_key_with("enter", takes, move |_| accept());
-                }
-            });
-            // A tap on an offer picks it with the keyboard up: by default a tap in a scroll view
-            // only puts the keyboard away, and the row under it never hears it.
-            let list = scroll()
-                .max_h(px(OFFER_LIST_MAX_H))
-                .keyboard_taps(KeyboardTaps::Always)
-                .label(does)
-                .child(view().gap_0p5().child(each(offers, |offer: &Offer| offer.key.clone(), row)));
-            if super::afloat() {
-                super::afloat_surface(view().p_1().rounded(crate::ui::paint::CORNER_LG).child(list))
-            } else {
-                view().pb_1p5().border_b_1().border_color(crate::ui::paint::BORDER).child(list)
-            }
-        },
-    )
 }
 
 #[cfg(test)]

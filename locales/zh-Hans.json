@@ -605,9 +605,12 @@
       "on_this_iphone": "在此 iPhone 上",
       "on_this_mac": "在此 Mac 上",
       "photos_and_videos": "照片和视频",
+      "pin_limit_reached": "最多可固定 3 个命令",
+      "pin_title": "将 %{title} 固定到输入框上方",
       "pointed_at_name": "已指向：%{name}",
       "sent_name": "已发送：%{name}",
       "take_off_name": "移除 %{name}",
+      "unpin_title": "取消固定 %{title}",
       "uploading": "正在上传…",
       "uploading_name": "正在上传：%{name}"
     },
@@ -1380,6 +1383,20 @@
       "mac_mic": "Mac 麦克风",
       "main": "主会话",
       "point_at": "指向",
+      "quick_branch_and_pr": "新建分支并提 PR",
+      "quick_branch_and_pr_spoken": "新建分支并创建拉取请求",
+      "quick_commit": "提交",
+      "quick_commit_and_open_pr": "提交并提 PR",
+      "quick_commit_and_open_pr_spoken": "提交更改并创建拉取请求",
+      "quick_commit_and_push": "提交并推送",
+      "quick_commit_and_push_spoken": "提交更改并推送",
+      "quick_commit_spoken": "提交更改",
+      "quick_insert_spell_spoken": "输入 /%{name}",
+      "quick_push": "推送",
+      "quick_push_and_open_pr": "推送并提 PR",
+      "quick_push_and_open_pr_spoken": "推送此分支并创建拉取请求",
+      "quick_push_spoken": "推送此分支",
+      "quick_run_spell_spoken": "运行 /%{name}",
       "suggested_tap_ok_to_send": "建议内容 · 点按确定发送",
       "use": "使用"
     },
@@ -3462,6 +3479,13 @@
         "about": "当 Icebow 在后台运行且会话完成或需要处理时发送通知。",
         "title": "显示通知"
       },
+      "pinned_spells": {
+        "available": "可用",
+        "other_agent": "在其他智能体中可用",
+        "title": "固定的快捷操作",
+        "unavailable": "当前不可用",
+        "unpin": "取消固定"
+      },
       "spelling": {
         "about": "在输入消息时检查。",
         "title": "检查拼写和语法"
@@ -3933,6 +3957,10 @@
         "mcp": "MCP 服务器 · 跨电脑同步",
         "remote_url": "远程 URL · 跨电脑同步",
         "url_path": "URL · %{path} · 跨电脑同步"
+      },
+      "spells": {
+        "pin": "固定为快捷操作：/%{name}",
+        "pinned": "已固定为快捷操作：/%{name}"
       },
       "starter": {
         "deploy": "部署舞台画布",

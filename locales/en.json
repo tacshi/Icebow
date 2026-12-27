@@ -605,9 +605,12 @@
       "on_this_iphone": "On this iPhone",
       "on_this_mac": "On this Mac",
       "photos_and_videos": "Photos and videos",
+      "pin_limit_reached": "Up to 3 pinned commands",
+      "pin_title": "Pin %{title} above the Line",
       "pointed_at_name": "Pointed at: %{name}",
       "sent_name": "Sent: %{name}",
       "take_off_name": "Take off %{name}",
+      "unpin_title": "Unpin %{title}",
       "uploading": "Uploading…",
       "uploading_name": "Uploading: %{name}"
     },
@@ -1380,6 +1383,20 @@
       "mac_mic": "Mac mic",
       "main": "Main",
       "point_at": "Point at",
+      "quick_branch_and_pr": "Branch & PR",
+      "quick_branch_and_pr_spoken": "Create a branch and open a pull request",
+      "quick_commit": "Commit",
+      "quick_commit_and_open_pr": "Commit & open PR",
+      "quick_commit_and_open_pr_spoken": "Commit the changes and open a pull request",
+      "quick_commit_and_push": "Commit & push",
+      "quick_commit_and_push_spoken": "Commit the changes and push",
+      "quick_commit_spoken": "Commit the changes",
+      "quick_insert_spell_spoken": "Insert /%{name}",
+      "quick_push": "Push",
+      "quick_push_and_open_pr": "Push & open PR",
+      "quick_push_and_open_pr_spoken": "Push this branch and open a pull request",
+      "quick_push_spoken": "Push this branch",
+      "quick_run_spell_spoken": "Run /%{name}",
       "suggested_tap_ok_to_send": "Suggested · Tap OK to send",
       "use": "Use"
     },
@@ -3462,6 +3479,13 @@
         "about": "When a session finishes or needs you while Icebow is in the background.",
         "title": "Show notifications"
       },
+      "pinned_spells": {
+        "available": "Available",
+        "other_agent": "Available on another agent",
+        "title": "Pinned quick actions",
+        "unavailable": "Not currently available",
+        "unpin": "Unpin"
+      },
       "spelling": {
         "about": "While you type a message.",
         "title": "Check spelling and grammar"
@@ -3933,6 +3957,10 @@
         "mcp": "MCP server · Syncs across computers",
         "remote_url": "Remote URL · Syncs across computers",
         "url_path": "URL · %{path} · Syncs across computers"
+      },
+      "spells": {
+        "pin": "Pin quick action: /%{name}",
+        "pinned": "Pinned quick action: /%{name}"
       },
       "starter": {
         "deploy": "Deploy Stage canvas",

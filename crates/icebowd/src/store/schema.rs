@@ -49,7 +49,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- JSON-encoded StallWarning while a running turn has gone unusually quiet.
     stall_warning TEXT,
     -- JSON-encoded PrepareFailure when fetching a managed repository or creating its worktree failed.
-    prepare_failure TEXT
+    prepare_failure TEXT,
+    -- JSON-encoded GitWork describing unshipped local git state observed when a turn ended.
+    git_work TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);

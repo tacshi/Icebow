@@ -821,7 +821,7 @@ impl Sessions {
                     from: None,
                     files: kept.clone(),
                 };
-                let of = self.again(&child_id, said, 0, None)?;
+                let of = self.again(&child_id, said, 0, None, false)?;
                 let mut prefix_parts = Vec::new();
                 if !mirror_notes.is_empty() {
                     prefix_parts.push(mirror_notes.join("\n"));
@@ -925,7 +925,7 @@ impl Sessions {
                     from: None,
                     files: kept.clone(),
                 };
-                let of = self.again(&child_id, said, 0, None)?;
+                let of = self.again(&child_id, said, 0, None, false)?;
                 let full = match sync.as_ref().filter(|s| !s.addon.is_empty()) {
                     Some(sync) => format!("{}\n\nUser request:\n{prompt}", sync.addon),
                     None => prompt.clone(),

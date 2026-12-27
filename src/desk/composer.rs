@@ -1292,11 +1292,19 @@ impl Desk {
         self.drafts.draft().set(written_in(&draft, named));
     }
 
+    /// Every `/` command there is to use where the Line speaks: Icebow's own, the agent's and the
+    /// plugins'.
+    pub(crate) fn usable_commands(&self) -> Vec<AgentCommand> {
+        let host = self.current();
+        with_own(host.agent_commands(), host.open_session().as_ref())
+    }
+
+    /// The commands offered for what is typed after a `/`.
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
         let asked = self.drafts.draft().with(|draft| command_asked(draft).map(str::to_lowercase));
         let Some(asked) = asked else { return Vec::new() };
-        let host = self.current();
-        let mut found: Vec<(u8, AgentCommand)> = with_own(host.agent_commands(), host.open_session().as_ref())
+        let mut found: Vec<(u8, AgentCommand)> = self
+            .usable_commands()
             .into_iter()
             .filter_map(|command| Some((found_by(&command, &asked)?, command)))
             .collect();

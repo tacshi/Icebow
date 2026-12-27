@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use icebow_proto::{BranchLeft, Branches, KnownBranch, ProjectId};
+use icebow_proto::{BranchLeft, Branches, GitWork, KnownBranch, ProjectId};
 
 use super::{
     git,
@@ -373,6 +373,74 @@ pub(crate) fn is_dirty(folder: &Path) -> bool {
 
 pub(crate) fn has_commits(folder: &Path) -> bool {
     succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", "HEAD"]))
+}
+
+/// Inspects `folder` for unshipped local git work (uncommitted changes or unpushed commits on its
+/// current branch). `merged_heads` lists `head_sha`s of pull requests already merged for this
+/// session so squash-merged branches whose remote ref was pruned are not re-offered as unpushed.
+/// Returns `None` when `folder` is not a working git checkout or has nothing waiting to be
+/// committed or pushed.
+pub(crate) fn git_work(folder: &Path, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
+    if !super::is_repository(folder) || is_managed_origin(folder) {
+        return None;
+    }
+    let dirty = is_dirty(folder);
+    let has_remote = word(git(folder).args(["remote"])).is_ok_and(|out| !out.trim().is_empty());
+    let branch = on_branch(folder);
+    let on_trunk_now = match (&branch, trunk(folder)) {
+        (Some(current), Some(default)) => *current == default,
+        _ => true,
+    };
+    let unpushed = has_remote && has_unpushed_commits(folder, branch.as_deref(), on_trunk_now, merged_heads);
+    if !dirty && !unpushed {
+        return None;
+    }
+    Some(GitWork { dirty, unpushed, on_trunk: on_trunk_now, has_remote, has_forge: has_remote && has_forge })
+}
+
+fn has_unpushed_commits(folder: &Path, branch: Option<&str>, on_trunk_now: bool, merged_heads: &[String]) -> bool {
+    let Ok(head) = word(git(folder).args(["rev-parse", "--verify", "--quiet", "HEAD"])) else {
+        return false;
+    };
+    if head.is_empty() {
+        return false;
+    }
+    if !on_trunk_now && in_its_trunk(folder, &head) {
+        return false;
+    }
+    if !on_trunk_now
+        && merged_heads.iter().any(|merged| {
+            !merged.is_empty()
+                && (same_commit(&head, merged)
+                    || succeeds(git(folder).args(["merge-base", "--is-ancestor", &head, merged])))
+        })
+    {
+        return false;
+    }
+    if let Some(name) = branch {
+        let origin_ref = format!("refs/remotes/origin/{name}");
+        if succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &origin_ref])) {
+            let range = format!("{origin_ref}..HEAD");
+            return rev_list_has_commits(folder, &[&range]);
+        }
+        if let Ok(upstream) =
+            word(git(folder).args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]))
+        {
+            let matches_branch =
+                on_trunk_now || upstream.rsplit_once('/').is_some_and(|(_, remote_branch)| remote_branch == name);
+            if matches_branch {
+                let range = format!("{upstream}..HEAD");
+                return rev_list_has_commits(folder, &[&range]);
+            }
+        }
+    }
+    rev_list_has_commits(folder, &["HEAD", "--not", "--remotes"])
+}
+
+fn rev_list_has_commits(folder: &Path, args: &[&str]) -> bool {
+    let mut cmd = git(folder);
+    cmd.args(["rev-list", "--max-count=1"]).args(args);
+    word(&mut cmd).is_ok_and(|out| !out.trim().is_empty())
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -905,6 +973,119 @@ mod tests {
 
         run(&wt, &["checkout", "--quiet", "-b", "feat/fresh", "refs/remotes/origin/main"]);
         assert!(branch_created_since(&wt, "feat/fresh", "w1", now_ms), "freshly created branch is owned");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn git_work_tracks_dirty_unpushed_and_clean_synced_states_across_trunk_and_worktrees() {
+        let (home, repo) = repository("git-work");
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+
+        // Clean local-only repo without remote has no unshipped work.
+        assert_eq!(git_work(&repo, false, &[]), None);
+
+        // Dirty file in local-only repo on main.
+        std::fs::write(repo.join("draft.txt"), "hello").unwrap();
+        assert_eq!(
+            git_work(&repo, false, &[]),
+            Some(GitWork { dirty: true, unpushed: false, on_trunk: true, has_remote: false, has_forge: false })
+        );
+        std::fs::remove_file(repo.join("draft.txt")).unwrap();
+
+        // Add bare remote and push main -> clean & synced.
+        let remote = home.join("origin.git");
+        run(&repo, &["init", "--bare", "--quiet", &remote.to_string_lossy()]);
+        run(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+        assert_eq!(git_work(&repo, true, &[]), None);
+
+        // Worktree branched from origin/main starts clean & synced.
+        let wt = home.join("wt-w1").join("repo");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        run(
+            &repo,
+            &["worktree", "add", "--quiet", "-b", "w-abc123", &wt.to_string_lossy(), "refs/remotes/origin/main"],
+        );
+        assert_eq!(git_work(&wt, true, &[]), None);
+
+        // Editing a file makes it dirty on a non-trunk branch with remote & forge.
+        std::fs::write(wt.join("change.txt"), "wip").unwrap();
+        assert_eq!(
+            git_work(&wt, true, &[]),
+            Some(GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: true, has_forge: true })
+        );
+
+        // Committing locally without pushing transitions to clean + unpushed.
+        run(&wt, &["add", "change.txt"]);
+        run(&wt, &["commit", "--quiet", "-m", "Add change"]);
+        assert_eq!(
+            git_work(&wt, true, &[]),
+            Some(GitWork { dirty: false, unpushed: true, on_trunk: false, has_remote: true, has_forge: true })
+        );
+
+        // Pushing (even without -u) transitions back to clean & synced (None).
+        run(&wt, &["push", "--quiet", "origin", "w-abc123"]);
+        assert_eq!(git_work(&wt, true, &[]), None);
+
+        // Follow-up commit after push is detected as unpushed again.
+        std::fs::write(wt.join("change.txt"), "v2").unwrap();
+        run(&wt, &["add", "change.txt"]);
+        run(&wt, &["commit", "--quiet", "-m", "Follow-up"]);
+        assert_eq!(
+            git_work(&wt, true, &[]),
+            Some(GitWork { dirty: false, unpushed: true, on_trunk: false, has_remote: true, has_forge: true })
+        );
+
+        // Squash-merging the 2-commit branch into origin/main, deleting the remote branch, and
+        // running `fetch --prune` must NOT re-offer the already-merged HEAD as unpushed when the
+        // merged PR's head_sha is known (and a new commit on top DOES show as unpushed again).
+        run(&wt, &["push", "--quiet", "origin", "w-abc123"]);
+        let merged_head = word(git(&wt).args(["rev-parse", "HEAD"])).unwrap();
+        run(&repo, &["merge", "--quiet", "--squash", "w-abc123"]);
+        run(&repo, &["commit", "--quiet", "-m", "Squash w-abc123"]);
+        run(&repo, &["push", "--quiet", "origin", "main"]);
+        run(&repo, &["push", "--quiet", "origin", "--delete", "w-abc123"]);
+        run(&wt, &["fetch", "--quiet", "--prune", "origin"]);
+        assert_eq!(
+            git_work(&wt, true, std::slice::from_ref(&merged_head)),
+            None,
+            "squash-merged branch after remote prune must not appear unpushed"
+        );
+
+        std::fs::write(wt.join("change.txt"), "v3").unwrap();
+        run(&wt, &["add", "change.txt"]);
+        run(&wt, &["commit", "--quiet", "-m", "Post-merge follow-up"]);
+        assert_eq!(
+            git_work(&wt, true, std::slice::from_ref(&merged_head)),
+            Some(GitWork { dirty: false, unpushed: true, on_trunk: false, has_remote: true, has_forge: true }),
+            "new commit after squash-merge should appear unpushed again"
+        );
+
+        // Regular merge into trunk + remote branch delete + fetch --prune is also not unpushed even
+        // without merged_heads metadata (caught by `in_its_trunk`).
+        let wt2 = home.join("wt-w2").join("repo");
+        std::fs::create_dir_all(wt2.parent().unwrap()).unwrap();
+        run(
+            &repo,
+            &["worktree", "add", "--quiet", "-b", "w-merged2", &wt2.to_string_lossy(), "refs/remotes/origin/main"],
+        );
+        std::fs::write(wt2.join("second.txt"), "ok").unwrap();
+        run(&wt2, &["add", "second.txt"]);
+        run(&wt2, &["commit", "--quiet", "-m", "Second"]);
+        run(&wt2, &["push", "--quiet", "origin", "w-merged2"]);
+        run(&repo, &["merge", "--quiet", "--no-ff", "w-merged2", "-m", "Merge w-merged2"]);
+        run(&repo, &["push", "--quiet", "origin", "main"]);
+        run(&repo, &["push", "--quiet", "origin", "--delete", "w-merged2"]);
+        run(&wt2, &["fetch", "--quiet", "--prune", "origin"]);
+        assert_eq!(git_work(&wt2, true, &[]), None, "merged branch in trunk must not appear unpushed");
+
         let _ = std::fs::remove_dir_all(home);
     }
 }

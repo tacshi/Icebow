@@ -403,6 +403,7 @@ mod tests {
                 recovery: None,
                 stall_warning: None,
                 prepare_failure: None,
+                git_work: None,
                 project_paths: Vec::new(),
                 id: SessionId(id.into()),
                 title: title.into(),

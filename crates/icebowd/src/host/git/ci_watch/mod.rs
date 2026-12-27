@@ -2,9 +2,11 @@
 //! - For pushes to trunk: offers to watch CI.
 //! - For feature branches: follows open PR checks or offers to open a PR.
 //! - For watched PRs: polls a single batched GraphQL snapshot for CI failures, checks awaiting
-//!   approval, merge conflicts, new review comments, and ready-to-merge state. Merge conflicts
-//!   always auto-wake the session without an offer card; other actionable events surface one-tap
-//!   offer cards by default or auto-wake the session when opted in.
+//!   approval, merge conflicts, new review comments, and ready-to-merge state. On PRs authored by
+//!   the viewer or created/pushed by the session, merge conflicts auto-wake automatically and CI
+//!   failures auto-wake up to [`PR_WATCH_CI_FIX_WAKE_LIMIT`] attempts (or [`PR_WATCH_WAKE_LIMIT`]
+//!   when `auto_wake` is opted in) before falling back to a one-tap Fix CI offer card; PRs linked
+//!   for review and review comments surface offer cards by default unless `auto_wake` is opted in.
 //! - For a watched PR the person agreed to merge once checks pass: merges it then ([`auto_merge`]).
 
 use std::{
@@ -40,6 +42,8 @@ use crate::{
 };
 
 pub(crate) const PR_WATCH_WAKE_LIMIT: u32 = 10;
+pub(crate) const PR_WATCH_CI_FIX_WAKE_LIMIT: u32 = 3;
+pub(crate) const PR_WATCH_PROMPT_PREFIX: &str = "(Icebow PR Watch)\n";
 const PR_POLL_UNKNOWN: Duration = Duration::from_secs(3);
 const PR_UNKNOWN_FAST_RETRIES: u8 = 3;
 const PR_POLL_ACTIVE: Duration = Duration::from_secs(30);
@@ -114,10 +118,12 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.state.conflicts = false;
         next.state.mergeable = Mergeability::Unknown;
         next.conflict_woken = false;
+        next.ci_fix_woken = false;
         next.fix_ci_dismissed = false;
         next.state.ready_to_merge = false;
         next.ready_announced = false;
         next.green_announced = false;
+        next.green_streak = 0;
         next.state.pending_offer = None;
         next.state.auto_merge_stopped = None;
     }
@@ -125,11 +131,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
     let mut events = Vec::new();
 
     // 1. Checks: failures & awaiting approval
-    let failed: Vec<&icebow_proto::CheckItem> = snap
-        .checks
-        .iter()
-        .filter(|c| matches!(c.conclusion.as_str(), "failure" | "timed_out" | "startup_failure" | "error"))
-        .collect();
+    let failed: Vec<&icebow_proto::CheckItem> = snap.checks.iter().filter(|c| is_failed_check(c)).collect();
     let newly_failed: Vec<String> =
         failed.iter().filter(|c| !next.seen_failed_checks.contains(&c.name)).map(|c| c.name.clone()).collect();
     if !newly_failed.is_empty() {
@@ -194,16 +196,26 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
     // 4. Green checks & ready to merge (all checks green, mergeable, approved)
     let checks_pending =
         snap.checks.iter().any(|c| !c.awaiting_approval && c.status != "completed" && !c.status.is_empty());
-    let checks_ok = failed.is_empty() && awaiting.is_empty() && !checks_pending;
+    let checks_ok = !snap.checks_unread && failed.is_empty() && awaiting.is_empty() && !checks_pending;
     if !failed.is_empty() {
         next.green_announced = false;
+        next.green_streak = 0;
     } else if checks_ok && !snap.checks.is_empty() {
         next.seen_failed_checks.clear();
         next.fix_ci_dismissed = false;
+        next.ci_fix_woken = false;
+        next.green_streak = next.green_streak.saturating_add(1);
+        // Require two consecutive green polls before resetting the CI-fix attempt cap, so a brief
+        // all-green gap before downstream workflow jobs appear cannot reset the retry budget.
+        if next.green_streak >= 2 {
+            next.ci_fix_wakes = 0;
+        }
         if matches!(next.state.pending_offer, Some(PrOffer::FixCi { .. })) {
             next.state.pending_offer = None;
         }
         next.green_announced = true;
+    } else {
+        next.green_streak = 0;
     }
     let ready =
         snap.mergeable == Mergeability::Mergeable && checks_ok && snap.review_decision == ReviewDecision::Approved;
@@ -294,7 +306,32 @@ fn auto_wake_prompt(pr: u64, events: &[PrWatchEvent]) -> Option<(String, bool)> 
             | PrWatchEvent::Closed => {}
         }
     }
-    (!parts.is_empty()).then(|| (format!("(Icebow PR Watch)\n{}", parts.join("\n\n")), comment_only))
+    (!parts.is_empty()).then(|| (format!("{PR_WATCH_PROMPT_PREFIX}{}", parts.join("\n\n")), comment_only))
+}
+
+fn is_failed_check(check: &icebow_proto::CheckItem) -> bool {
+    matches!(check.conclusion.as_str(), "failure" | "timed_out" | "startup_failure" | "error")
+}
+
+fn failed_checks(snap: &PrSnapshot) -> Option<(Vec<String>, String)> {
+    let failed: Vec<&icebow_proto::CheckItem> = snap.checks.iter().filter(|c| is_failed_check(c)).collect();
+    if failed.is_empty() {
+        return None;
+    }
+    let url = failed.first().map(|c| c.url.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| snap.url.clone());
+    let names = failed.into_iter().map(|c| c.name.clone()).collect();
+    Some((names, url))
+}
+
+fn open_pr_link(number: u64, url: &str, head_sha: &str) -> GitHubLink {
+    GitHubLink {
+        kind: GitHubKind::PullRequest,
+        number,
+        url: url.to_owned(),
+        state: "open".to_owned(),
+        head_sha: (!head_sha.is_empty()).then(|| head_sha.to_owned()),
+        ..GitHubLink::default()
+    }
 }
 
 fn offer_from_events(pr: u64, events: &[PrWatchEvent]) -> Option<(PrOffer, String, &'static str)> {
@@ -481,6 +518,13 @@ impl CiWatch {
             {
                 return;
             }
+            let created_this_turn = match &meta {
+                Some(meta) => {
+                    turn_started_ms > 0
+                        && meta.created_ms.is_some_and(|ms| ms.saturating_add(60_000) >= turn_started_ms)
+                }
+                None => true,
+            };
             let link = match meta {
                 Some(meta) => link_from_meta(&meta),
                 None => GitHubLink {
@@ -491,7 +535,7 @@ impl CiWatch {
                     ..GitHubLink::default()
                 },
             };
-            watch.link_pr_for_session(&session, &link, local_folder.as_deref(), None);
+            watch.link_pr_for_session_owned(&session, &link, local_folder.as_deref(), None, created_this_turn);
         });
     }
 
@@ -581,7 +625,9 @@ impl CiWatch {
             let forge = &watch.forge;
             match forge.branch_pr(&folder, &pushed.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
-                    watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
+                    let link = open_pr_link(pr.number, &pr.url, &head);
+                    let pushed_here = !head.is_empty() && same_commit(&head, &pushed.commit);
+                    watch.link_pr_for_session_owned(&session, &link, Some(&folder), None, pushed_here);
                     watch.follow_pr(&session, ci::following(&pushed.branch, pr, head), folder)
                 }
                 Some(ref merged @ BranchPr::Merged { ref pr, ref head }) if branch.merged_in(&folder, merged).await => {
@@ -612,7 +658,9 @@ impl CiWatch {
         tokio::spawn(async move {
             match watch.forge.branch_pr(&folder, &opening.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
-                    watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
+                    let link = open_pr_link(pr.number, &pr.url, &head);
+                    let matches_opened = !head.is_empty() && same_commit(&head, &opening.commit);
+                    watch.link_pr_for_session_owned(&session, &link, Some(&folder), None, matches_opened);
                     watch.follow_pr(&session, ci::following(&opening.branch, pr, head), folder)
                 }
                 _ => watch.heard(&session, &opening.commit, None),
@@ -630,15 +678,8 @@ impl CiWatch {
         folder: &Path,
         auto_wake: Option<bool>,
     ) {
-        let link = GitHubLink {
-            kind: GitHubKind::PullRequest,
-            number,
-            url: url.to_owned(),
-            state: "open".to_owned(),
-            head_sha: (!head_sha.is_empty()).then(|| head_sha.to_owned()),
-            ..GitHubLink::default()
-        };
-        self.link_pr_for_session(session, &link, Some(folder), auto_wake);
+        let link = open_pr_link(number, url, head_sha);
+        self.link_pr_for_session_owned(session, &link, Some(folder), auto_wake, false);
     }
 
     /// Attaches PR watch for a pull request the person linked, when the session has its repository.
@@ -659,6 +700,17 @@ impl CiWatch {
         link: &GitHubLink,
         folder: Option<&Path>,
         auto_wake: Option<bool>,
+    ) {
+        self.link_pr_for_session_owned(session, link, folder, auto_wake, false);
+    }
+
+    fn link_pr_for_session_owned(
+        &self,
+        session: &SessionId,
+        link: &GitHubLink,
+        folder: Option<&Path>,
+        auto_wake: Option<bool>,
+        created_by_session: bool,
     ) {
         let watch_folder = folder.filter(|f| f.is_dir()).unwrap_or_else(|| self.shared.home());
         let registry = &self.forge;
@@ -711,6 +763,9 @@ impl CiWatch {
         }
         if let Some(aw) = auto_wake {
             record.state.auto_wake = aw;
+        }
+        if created_by_session {
+            record.created_by_session = true;
         }
         if !normalized.url.is_empty() {
             record.state.url = normalized.url;
@@ -921,15 +976,41 @@ impl CiWatch {
         self.heard(session, &offered.commit, Some(offered));
     }
 
-    /// Takes back an offer once the person says something new to the session, as if they had said no.
-    pub(in crate::host) fn pass_over(&self, session: &SessionId) {
+    /// Takes back pending offers once the person says something new to the session, and resets
+    /// the automatic CI-fix budget. Automated, plugin, and recovery turns leave user offers intact.
+    pub(in crate::host) fn pass_over(&self, session: &SessionId, user_turn: bool) {
+        if !user_turn {
+            return;
+        }
         let pending = self.store().ci_pending(session);
         match pending {
             Ok(Some((offered, _))) if offered.state != CiState::PrOpening => self.heard(session, &offered.commit, None),
             Ok(_) => {}
             Err(why) => crate::host_log!("the offer that followed a push was not taken back: {why:#}"),
         }
-        let _ = self.dismiss_pr_offer(session);
+        let event = {
+            let mut store = self.store();
+            match store.pr_watch(session) {
+                Ok(Some(mut rec)) => {
+                    let mut changed = false;
+                    if let Some(offer) = rec.state.pending_offer.take() {
+                        if matches!(offer, PrOffer::FixCi { .. }) {
+                            rec.fix_ci_dismissed = true;
+                        }
+                        changed = true;
+                    }
+                    if rec.ci_fix_wakes > 0 {
+                        rec.ci_fix_wakes = 0;
+                        changed = true;
+                    }
+                    if changed { store.save_pr_watch(session, Some(&rec), None).ok() } else { None }
+                }
+                _ => None,
+            }
+        };
+        if let Some(event) = event {
+            self.tell(Change::Shell(event));
+        }
     }
 
     pub(in crate::host) fn watch(
@@ -1150,32 +1231,42 @@ impl CiWatch {
             next.state.pending_offer = None;
         }
 
-        // Merge conflicts always wake the session automatically without an offer card; other
-        // actionable events wake only when auto_wake is opted in.
-        let wake_events: Vec<PrWatchEvent> = if next.state.auto_wake {
-            events
-                .iter()
-                .filter_map(|event| match event {
-                    PrWatchEvent::ChecksFailed { .. } if next.fix_ci_dismissed => None,
-                    PrWatchEvent::NewComments(remarks) => {
-                        let trusted: Vec<PrRemark> =
-                            remarks.iter().filter(|r| r.trusted_for_auto_wake()).cloned().collect();
-                        (!trusted.is_empty()).then_some(PrWatchEvent::NewComments(trusted))
-                    }
-                    other => Some(other.clone()),
-                })
-                .collect()
-        } else {
+        let summary = self.store().summary(session).ok().flatten();
+        let archived = summary.as_ref().is_some_and(|s| s.archived);
+        let session_state = summary.as_ref().map(|s| s.state);
+        let idle = !archived && session_state == Some(SessionState::Done);
+        let stopped = !archived && session_state == Some(SessionState::Stopped);
+
+        // Auto-wake by default only on PRs authored by the viewer or created/pushed by this session
+        // (unless the user explicitly opted into `auto_wake`), so reviewing someone else's PR never
+        // wakes the agent to push fixes or conflict merges onto it.
+        let can_auto_wake_pr = next.state.auto_wake || next.created_by_session || snap.authored_by_viewer();
+        let ci_fix_limit = if next.state.auto_wake { PR_WATCH_WAKE_LIMIT } else { PR_WATCH_CI_FIX_WAKE_LIMIT };
+        let ci_auto_wake_eligible =
+            can_auto_wake_pr && !next.fix_ci_dismissed && !next.ci_fix_woken && next.ci_fix_wakes < ci_fix_limit;
+        let current_failed = failed_checks(snap);
+
+        let mut wake_events: Vec<PrWatchEvent> = if can_auto_wake_pr {
             events.iter().filter(|e| matches!(e, PrWatchEvent::Conflicting { .. })).cloned().collect()
+        } else {
+            Vec::new()
         };
+        if ci_auto_wake_eligible && let Some((failed, url)) = current_failed.clone() {
+            wake_events.push(PrWatchEvent::ChecksFailed { failed, url });
+        }
+        if next.state.auto_wake {
+            for event in &events {
+                if let PrWatchEvent::NewComments(remarks) = event {
+                    let trusted: Vec<PrRemark> =
+                        remarks.iter().filter(|r| r.trusted_for_auto_wake()).cloned().collect();
+                    if !trusted.is_empty() {
+                        wake_events.push(PrWatchEvent::NewComments(trusted));
+                    }
+                }
+            }
+        }
         let mut wake_text = None;
         if let Some((prompt, comment_only)) = auto_wake_prompt(snap.number, &wake_events) {
-            let idle = self
-                .store()
-                .summary(session)
-                .ok()
-                .flatten()
-                .is_some_and(|s| s.state == SessionState::Done && !s.archived);
             let under_limit = !comment_only || next.state.wake_count < PR_WATCH_WAKE_LIMIT;
             if idle && under_limit {
                 if comment_only {
@@ -1185,21 +1276,68 @@ impl CiWatch {
                     next.conflict_woken = true;
                 }
                 if wake_events.iter().any(|e| matches!(e, PrWatchEvent::ChecksFailed { .. })) {
-                    next.fix_ci_dismissed = true;
+                    next.ci_fix_woken = true;
+                    next.ci_fix_wakes = next.ci_fix_wakes.saturating_add(1);
                 }
                 next.state.pending_offer = None;
+                // Preserve any simultaneous events that were NOT included in this wake so the
+                // next poll can still surface their offer cards (comments, capped Fix CI, approval).
+                let woken_ci = wake_events.iter().any(|e| matches!(e, PrWatchEvent::ChecksFailed { .. }));
+                let woken_comment_ids: Vec<&str> = wake_events
+                    .iter()
+                    .filter_map(|e| match e {
+                        PrWatchEvent::NewComments(remarks) => Some(remarks.iter().map(|r| r.id.as_str())),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                for event in &events {
+                    match event {
+                        PrWatchEvent::NewComments(remarks) => {
+                            let mut deferred = 0u32;
+                            for remark in remarks {
+                                if !woken_comment_ids.contains(&remark.id.as_str()) {
+                                    next.seen_comment_ids.retain(|id| id != &remark.id);
+                                    deferred = deferred.saturating_add(1);
+                                }
+                            }
+                            next.state.unaddressed_comments = next.state.unaddressed_comments.saturating_sub(deferred);
+                        }
+                        PrWatchEvent::ChecksFailed { failed, .. } if !woken_ci => {
+                            next.seen_failed_checks.retain(|name| !failed.contains(name));
+                        }
+                        PrWatchEvent::ChecksAwaitingApproval { checks, .. } => {
+                            next.seen_awaiting_approval.retain(|name| !checks.contains(name));
+                        }
+                        _ => {}
+                    }
+                }
                 wake_text = Some(prompt);
             }
         }
 
         // Surface an offer card when not auto-waking (or always for ReadyToMerge / ChecksAwaitingApproval).
-        // Once the user has acted on or dismissed a Fix CI offer for this head SHA, do not re-prompt
-        // as remaining checks on the same commit finish failing.
-        let offer_events: Vec<PrWatchEvent> = events
+        // Suppress Fix CI offer cards while auto-wake will handle this head SHA (waiting for an active
+        // turn to finish), while a CI-fix wake turn is still actively running, or once the user has
+        // acted on / dismissed Fix CI for this head SHA.
+        // If the session is Stopped, or a CI-fix wake ended Done without pushing and checks are still
+        // failing on this commit, synthesize the Fix CI offer from currently failing checks so no
+        // failure goes silently unreported.
+        let suppress_fix_ci_offer =
+            next.fix_ci_dismissed || (ci_auto_wake_eligible && !stopped) || (next.ci_fix_woken && !(idle || stopped));
+        let mut offer_events: Vec<PrWatchEvent> = events
             .iter()
-            .filter(|e| !(next.fix_ci_dismissed && matches!(e, PrWatchEvent::ChecksFailed { .. })))
+            .filter(|e| !(suppress_fix_ci_offer && matches!(e, PrWatchEvent::ChecksFailed { .. })))
             .cloned()
             .collect();
+        if wake_text.is_none()
+            && !suppress_fix_ci_offer
+            && (stopped || (next.ci_fix_woken && idle))
+            && let Some((failed, url)) = current_failed
+        {
+            offer_events.retain(|e| !matches!(e, PrWatchEvent::ChecksFailed { .. }));
+            offer_events.push(PrWatchEvent::ChecksFailed { failed, url });
+        }
         let mut alert_buf: Option<(String, &'static str)> = None;
         if wake_text.is_none()
             && let Some((mut offer, mut says, next_label)) = offer_from_events(snap.number, &offer_events)
@@ -1221,8 +1359,10 @@ impl CiWatch {
                     says = format!("CI failed on PR #{}: {}", snap.number, failed.join(", "));
                 }
             }
-            next.state.pending_offer = Some(offer);
-            alert_buf = Some((says, next_label));
+            if next.state.pending_offer.as_ref() != Some(&offer) {
+                next.state.pending_offer = Some(offer);
+                alert_buf = Some((says, next_label));
+            }
         } else if let Some(PrWatchEvent::ReadyToMerge { pr, head_sha }) =
             events.iter().find(|e| matches!(e, PrWatchEvent::ReadyToMerge { .. }))
         {

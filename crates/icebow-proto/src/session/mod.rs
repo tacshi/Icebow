@@ -313,6 +313,10 @@ pub struct SessionSummary {
     /// allowing inline retry or forge reconnect without losing the session's first prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_failure: Option<PrepareFailure>,
+    /// Unshipped git work observed in the session's repositories when a turn ended.
+    /// `None` when the session has no git repository or all tracked work is clean and pushed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_work: Option<GitWork>,
 }
 
 impl SessionSummary {
@@ -686,6 +690,33 @@ pub struct Changes {
     pub files: u32,
     #[serde(default)]
     pub projects: Vec<String>,
+}
+
+/// Unshipped git work observed in a session's repositories when a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GitWork {
+    /// Working tree has uncommitted tracked or untracked changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dirty: bool,
+    /// Current branch has local commits not yet pushed to its remote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpushed: bool,
+    /// Active repository is checked out on its default branch (`main`, `master`, `trunk`, …).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_trunk: bool,
+    /// Active repository has a configured git remote (pushing is possible).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_remote: bool,
+    /// Active repository's remote points to a recognized forge where pull/merge requests exist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_forge: bool,
+}
+
+impl GitWork {
+    /// Whether there is any local git work waiting to be committed or pushed.
+    pub fn has_unshipped(&self) -> bool {
+        self.dirty || self.unpushed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

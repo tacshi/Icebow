@@ -518,6 +518,70 @@ fn language_row(desk: Desk) -> impl IntoElement {
     )
 }
 
+fn pinned_quick_actions_group(desk: Desk) -> impl IntoElement {
+    let pinned = move || desk.pinned_spells();
+    when(
+        move || !pinned().is_empty(),
+        move || {
+            let one = move |name: ReadSignal<String>, idx: ReadSignal<usize>| {
+                let key = name.get_untracked();
+                let key_status = key.clone();
+                let key_press = key.clone();
+                let key_nav = key.clone();
+                let key_spoken = key.clone();
+                let title = SharedString::from(format!("/{key}"));
+                let about = move || -> SharedString {
+                    let current_cmds = desk.usable_commands();
+                    if let Some(cmd) = current_cmds.iter().find(|c| c.name.eq_ignore_ascii_case(&key_status)) {
+                        if !cmd.about.trim().is_empty() {
+                            return SharedString::from(cmd.about.clone());
+                        }
+                        return tr("settings.general.pinned_spells.available");
+                    }
+                    let known_elsewhere = desk.hosts().into_iter().any(|host| {
+                        host.settings().is_some_and(|settings| {
+                            settings
+                                .agents
+                                .iter()
+                                .flat_map(|a| a.commands.iter())
+                                .any(|c| c.name.eq_ignore_ascii_case(&key_status))
+                                || settings
+                                    .plugins
+                                    .iter()
+                                    .filter(|p| p.enabled)
+                                    .flat_map(|p| p.commands.iter())
+                                    .any(|c| c.name.eq_ignore_ascii_case(&key_status))
+                        })
+                    });
+                    if known_elsewhere {
+                        tr("settings.general.pinned_spells.other_agent")
+                    } else {
+                        tr("settings.general.pinned_spells.unavailable")
+                    }
+                };
+                let order = 50_u16.saturating_add((idx.get_untracked().min(10) as u16) * 2);
+                let remove = button(Variant::Ghost, Size::Xs, Tr("settings.general.pinned_spells.unpin"))
+                    .test_id(&format!("settings-unpin-spell-{key}"))
+                    .accessibility_label(move || {
+                        Some(tr_args("app.line_along.unpin_title", &[("title", &format!("/{key_spoken}"))]))
+                    })
+                    .on_press(move || {
+                        desk.toggle_pinned_spell(&key_press);
+                    })
+                    .nav_focus_in_trap(2, order, false, move || {
+                        desk.toggle_pinned_spell(&key_nav);
+                        true
+                    });
+                view().child(when(move || idx.get() > 0, rule)).child(setting(title, about, remove, false))
+            };
+            group_of(
+                Tr("settings.general.pinned_spells.title"),
+                view().child(each(pinned, |name: &String| name.clone(), one)),
+            )
+        },
+    )
+}
+
 pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
     let prefs = desk.prefs();
     let has_tray = matches!(os(), Os::MacOs | Os::Windows);
@@ -599,7 +663,10 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         );
     }
 
-    view().child(this_computer_group(desk, own)).child(group_of(Tr("settings.general.app"), view().children(app_rows)))
+    view()
+        .child(this_computer_group(desk, own))
+        .child(group_of(Tr("settings.general.app"), view().children(app_rows)))
+        .child(pinned_quick_actions_group(desk))
 }
 
 pub(super) fn appearance(desk: Desk) -> impl IntoElement {
@@ -714,4 +781,39 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
             Tr("settings.appearance.interface"),
             view().child(quota_row).child(cursor_blink_row).child(cmd_key_row),
         ))
+}
+
+#[cfg(test)]
+mod pinned_spells_ui_tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn PinnedSpellsSettingsBench() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-settings-pinned-spells-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        assert!(desk.toggle_pinned_spell("removed-plugin-cmd"));
+        assert!(desk.toggle_pinned_spell("claude-only"));
+        let count = move || SharedString::from(format!("pins:{}", desk.pinned_spells().len()));
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view().size_full().p_4().gap_2().child(label(count, Type::Micro)).child(pinned_quick_actions_group(desk))
+        })
+    }
+
+    #[test]
+    fn settings_lists_unavailable_pinned_spells_and_allows_unpinning() {
+        let mut config = EngineConfig::new(Root::of::<PinnedSpellsSettingsBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_core::Size { width: px(560.0), height: px(420.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:pins:2").unwrap();
+        app.wait_for("text:/removed-plugin-cmd").unwrap();
+        app.wait_for("text:Not currently available").unwrap();
+        app.press("id:settings-unpin-spell-removed-plugin-cmd").unwrap();
+        app.wait_for("text:pins:1").unwrap();
+        app.wait_for_gone("text:/removed-plugin-cmd", std::time::Duration::from_secs(2)).unwrap();
+    }
 }

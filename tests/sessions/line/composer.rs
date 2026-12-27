@@ -449,6 +449,15 @@ fn another_question_on_the_side_goes_on_in_the_same_sidecar() -> Result<(), Stri
     app.press("label:Send")?;
     app.wait_for("id:stage-session-body >> text:/and why a lock/")?;
     assert!(app.screen().count("id:stage-session-body >> text:/why a queue/")? > 0, "it is the same sidecar");
+
+    // Pinned above the Line, it waits for what to ask.
+    app.type_text(LINE, "/btw")?;
+    app.press("id:offer-pin-btw")?;
+    app.press("label:Send")?;
+    app.press("id:quick-action-spell-btw")?;
+    app.type_text(LINE, "or a channel?")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/^or a channel/")?;
     Ok(())
 }
 

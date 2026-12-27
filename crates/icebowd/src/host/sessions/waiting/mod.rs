@@ -394,7 +394,7 @@ impl Sessions {
             moment: true,
             detail: None,
         };
-        match self.again(session, said, hops, None) {
+        match self.again(session, said, hops, None, false) {
             Ok(_) => self.ask(session, GO_ON, Vec::new(), None, None),
             Err(_) => self.keep_paused(session, None),
         }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use icebow_proto::{
     AgentCommand, ArtifactFile, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState,
-    SidecarContextMode, active_option_name,
+    SidecarContextMode, active_option_name, valid_pinned_spell,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -26,11 +26,12 @@ use crate::{
     timeline::{self, naming},
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
-        FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer,
+        FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer, OfferPin,
         PhoneComposerMenu, Place, SessionContextPicker, SessionPlace, SidecarOptionChoice, SidecarRouteBar,
         Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat, afloat_surface, branch_mark, button,
-        compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list, place_mark, quota_subtitle_for,
-        quoted, session_place_chip, small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
+        compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list, offer_list_pinnable, place_mark,
+        quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card, where_chip, where_chip_group,
+        worktree_check,
     },
     voice,
 };
@@ -38,6 +39,7 @@ use crate::{
 mod agent;
 mod attach;
 mod places;
+mod quick_actions;
 mod reply;
 
 use self::agent::{
@@ -351,7 +353,20 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
     view()
         .gap_1p5()
-        .child(offer_list(l("app.sessions_composer.use"), commands, Choosing { at, by, field }, using))
+        .child(offer_list_pinnable(
+            l("app.sessions_composer.use"),
+            commands,
+            Choosing { at, by, field },
+            using,
+            OfferPin {
+                can_pin: |name: &SharedString| valid_pinned_spell(name),
+                is_pinned: move |name: &SharedString| desk.is_spell_pinned(name),
+                at_limit: move |name: &SharedString| desk.pinned_spell_at_limit(name),
+                on_toggle: move |name: &SharedString| {
+                    desk.toggle_pinned_spell(name);
+                },
+            },
+        ))
         .child(offer_list(l("app.sessions_composer.artifacts"), artifacts, Choosing { at, by, field }, pick_artifact))
         .child(offer_list(l("app.sessions_composer.point_at"), offers, Choosing { at, by, field }, pick))
         .child(attached_row(
@@ -618,7 +633,7 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
 
 /// Dismissible inline offer bar above the Line when a resting session has high context
 /// utilization (>= 80%) or warning-level idle utilization (>= 70% and >= 100k tokens, idle >= 5 min).
-fn context_nudge_pill(desk: Desk) -> impl IntoElement {
+fn context_nudge_pill(desk: Desk, visible: Signal<bool>) -> impl IntoElement {
     let dismissed: Signal<Option<(SessionId, u64)>> = signal(None);
     let now = signal(nsh_core::time::unix_ms());
     let pane_active = crate::keybindings::PaneActive::current();
@@ -656,6 +671,12 @@ fn context_nudge_pill(desk: Desk) -> impl IntoElement {
         let idle_ms = now_ms.saturating_sub(session.updated_ms);
         let reason = context_nudge_reason(usage.used, usage.size, resting, idle_ms)?;
         Some((session.id, usage.updated_ms, reason, usage.percent()))
+    });
+    effect(move || {
+        visible.set(nudge.with(Option::is_some));
+    });
+    cleanup(move || {
+        let _ = visible.try_set(false);
     });
     when(
         move || nudge.with(Option::is_some),
@@ -719,6 +740,7 @@ pub(super) fn bar(
     let remote_draft_ready: Signal<Option<RemoteDraftKind>> = signal(None);
     let auto_send_seq = signal(0_u64);
     let auto_send_pending = signal(false);
+    let nudge_visible = signal(false);
     let voice_run_id = stored(0_u64);
     let pre_voice_draft: Stored<Option<String>> = stored(None);
     let kb = desk.keybindings();
@@ -1363,7 +1385,7 @@ pub(super) fn bar(
                 view()
                     .gap_1()
                     .child(remote_voice_pill())
-                    .child(context_nudge_pill(desk))
+                    .child(context_nudge_pill(desk, nudge_visible))
                     .child(sidecar_route_pill(desk))
                     .child(editing(desk))
                     .child(phone.then(|| phone_running(desk, gh)))
@@ -1403,10 +1425,29 @@ pub(super) fn bar(
         };
         view().child(composer_el).child(remote_file_picker).into_element()
     });
+    let voice_active = move || {
+        listening.get()
+            || starting.get()
+            || finishing.get()
+            || remote_source.get().is_some()
+            || auto_send_pending.get()
+            || remote_draft_ready.get().is_some()
+    };
+    let send_quick_action = move |text: String| {
+        let _ = pre_voice_draft.replace(None);
+        remote_draft_ready.set(None);
+        cancel_voice_all();
+        desk.send(text);
+    };
+    let quick_actions = when(
+        move || show_line() && host().open_session().is_some(),
+        move || quick_actions::bar(desk, field, phone, move || nudge_visible.get(), voice_active, send_quick_action),
+    );
     view()
         .gap(px(if phone { 6.0 } else { 8.0 }))
         .pointer_events(PointerEvents::BoxNone)
         .child(when(move || host().open_session().is_some(), move || dock(desk)))
+        .child(quick_actions)
         .child(line)
         .child(phone_dock)
 }
