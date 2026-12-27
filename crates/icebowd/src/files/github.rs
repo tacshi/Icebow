@@ -585,10 +585,18 @@ pub(crate) struct PrSnapshot {
     pub mergeable: Mergeability,
     pub review_decision: ReviewDecision,
     pub viewer: String,
+    pub author: String,
     pub checks: Vec<CheckItem>,
     /// Whether there are more checks than `checks` lists.
     pub checks_unread: bool,
     pub remarks: Vec<PrRemark>,
+}
+
+impl PrSnapshot {
+    /// Whether the authenticated forge viewer authored this pull request.
+    pub(crate) fn authored_by_viewer(&self) -> bool {
+        !self.viewer.is_empty() && !self.author.is_empty() && self.author.eq_ignore_ascii_case(&self.viewer)
+    }
 }
 
 /// Normalized, forge-agnostic author trust level for unattended PR Watch auto-wakes.
@@ -696,7 +704,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number url state headRefOid baseRefName mergeable reviewDecision
+      number url state headRefOid baseRefName mergeable reviewDecision author { login }
       commits(last: 1) {
         nodes {
           commit {
@@ -1649,6 +1657,7 @@ pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
         mergeable: parse_mergeability(pr["mergeable"].as_str()),
         review_decision: parse_review_decision(pr["reviewDecision"].as_str()),
         viewer,
+        author: pr["author"]["login"].as_str().unwrap_or_default().to_owned(),
         checks,
         checks_unread: graphql_checks_unread(pr),
         remarks,

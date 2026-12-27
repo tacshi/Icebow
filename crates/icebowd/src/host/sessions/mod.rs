@@ -105,6 +105,34 @@ enum QueueMode<'a, 'b> {
     Steer(&'a str),
 }
 
+/// Who initiated a turn sent into a session, so automated/plugin wakes never masquerade as
+/// direct user input (resetting CI-fix/team wake caps or erasing unsent drafts).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TurnOrigin {
+    User,
+    Automated,
+    Plugin(String),
+}
+
+impl TurnOrigin {
+    fn plugin(&self) -> Option<&str> {
+        match self {
+            Self::Plugin(plugin) => Some(plugin.as_str()),
+            Self::User | Self::Automated => None,
+        }
+    }
+
+    fn from_held(sent: &Value) -> Self {
+        if let Some(plugin) = sent["origin_plugin"].as_str() {
+            Self::Plugin(plugin.to_owned())
+        } else if sent["automated"].as_bool() == Some(true) {
+            Self::Automated
+        } else {
+            Self::User
+        }
+    }
+}
+
 impl Sent {
     pub(super) fn answer(&self) -> Value {
         let mut answer = json!({ "session": self.session });
@@ -523,7 +551,7 @@ impl Sessions {
     }
 
     pub(super) fn send(self: &Arc<Self>, said: &Saying, screen: Screen) -> Result<Sent> {
-        let sent = self.send_inner(said, screen, QueueMode::Live, None)?;
+        let sent = self.send_inner(said, screen, QueueMode::Live, TurnOrigin::User)?;
         if said.from.is_none()
             && let Some(session) = &said.session
         {
@@ -532,8 +560,14 @@ impl Sessions {
         Ok(sent)
     }
 
+    /// Sends an automated internal wake (PR Watch, background watch, or task-stop notice) without
+    /// clearing the user's unsent draft or resetting human-turn wake budgets.
+    pub(in crate::host) fn send_automated(self: &Arc<Self>, said: &Saying) -> Result<Sent> {
+        self.send_inner(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated)
+    }
+
     pub(super) fn send_from_plugin(self: &Arc<Self>, said: &Saying, plugin: &str) -> Result<Sent> {
-        self.send_inner(said, Screen::Own, QueueMode::Live, Some(plugin.to_owned()))
+        self.send_inner(said, Screen::Own, QueueMode::Live, TurnOrigin::Plugin(plugin.to_owned()))
     }
 
     fn send_inner(
@@ -541,8 +575,10 @@ impl Sessions {
         said: &Saying,
         screen: Screen,
         queue: QueueMode<'_, '_>,
-        origin_plugin: Option<String>,
+        origin: TurnOrigin,
     ) -> Result<Sent> {
+        let origin_plugin = origin.plugin().map(str::to_owned);
+        let is_user_turn = matches!(origin, TurnOrigin::User) && said.from.is_none();
         let about: Vec<Quote> = said
             .about
             .iter()
@@ -586,18 +622,17 @@ impl Sessions {
         // Whatever is said to a session goes on in place of Icebow's retries of its turn.
         if let Some(session) = &said.session {
             self.forget_recovery(session);
-            if said.from.is_none() && origin_plugin.is_none() {
+            if is_user_turn {
                 self.reset_team_wakes_on_user_message(session);
             }
         }
         // What the person says while the agent waits on a card (a plan, permission, or question)
         // dismisses the card and goes to the agent as soon as that turn finishes.
         if matches!(queue, QueueMode::Live)
-            && said.from.is_none()
-            && origin_plugin.is_none()
+            && is_user_turn
             && let Some(session) = &said.session
             && let Some((request, back)) = self.asking.dismiss_shown(session)
-            && let Some(held) = self.hold(session, said, screen, None)?
+            && let Some(held) = self.hold(session, said, screen, &origin)?
         {
             let _ = self.choose(session, &request, &back, None, &[]);
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
@@ -617,7 +652,7 @@ impl Sessions {
         if matches!(queue, QueueMode::Live)
             && steering.is_none()
             && let Some(session) = &said.session
-            && let Some(held) = self.hold(session, said, screen, origin_plugin.as_deref())?
+            && let Some(held) = self.hold(session, said, screen, &origin)?
         {
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
@@ -627,8 +662,7 @@ impl Sessions {
             QueueMode::Steer(held) => (None, Some(held)),
         };
         if steering.is_none()
-            && said.from.is_none()
-            && origin_plugin.is_none()
+            && is_user_turn
             && about.is_empty()
             && !has_files
             && said.mentions.is_empty()
@@ -678,7 +712,11 @@ impl Sessions {
                         {
                             self.tell(Change::Shell(event));
                         }
-                        (session.clone(), Some(self.again(session, said, hops, release_claim)?), pending_spec)
+                        (
+                            session.clone(),
+                            Some(self.again(session, said, hops, release_claim, is_user_turn)?),
+                            pending_spec,
+                        )
                     }
                 }
             }
@@ -870,7 +908,7 @@ impl Sessions {
             // overwriting the finished turn's before-snapshot.
             let sent = kept.clone();
             let item = Item::Said { delivery: None, text: text.to_owned(), about, from: asker, files: sent };
-            let of = self.again(&session, item, hops, None)?;
+            let of = self.again(&session, item, hops, None, is_user_turn)?;
             let turn = self.store().turn(&session);
             let turn = turn.inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
@@ -904,15 +942,14 @@ impl Sessions {
         Ok(Sent { session, turn: Some(turn), held: None })
     }
 
-    fn hold(
-        &self,
-        session: &SessionId,
-        said: &Saying,
-        screen: Screen,
-        origin_plugin: Option<&str>,
-    ) -> Result<Option<String>> {
+    fn hold(&self, session: &SessionId, said: &Saying, screen: Screen, origin: &TurnOrigin) -> Result<Option<String>> {
         let sent = Call::Send(Saying { projects: Vec::new(), session: Some(session.clone()), ..said.clone() });
-        let sent = json!({ "own": screen == Screen::Own, "origin_plugin": origin_plugin, "call": sent });
+        let sent = json!({
+            "own": screen == Screen::Own,
+            "origin_plugin": origin.plugin(),
+            "automated": matches!(origin, TurnOrigin::Automated),
+            "call": sent,
+        });
         let replies = said.about.iter().map(|quote| quote.reply.trim()).filter(|reply| !reply.is_empty());
         let shown = match said.text.trim() {
             "" => {
@@ -952,13 +989,13 @@ impl Sessions {
         let mut send = || {
             let sent = &entry["sent"];
             let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
-            let origin_plugin = sent["origin_plugin"].as_str().map(str::to_owned);
+            let origin = TurnOrigin::from_held(sent);
             let call: Call = serde_json::from_value(sent["call"].clone())?;
             let Call::Send(said) = call else { bail!("The queued message could not be read.") };
             if said.session.as_ref() != Some(session) {
                 bail!("The queued message belongs to another session.")
             }
-            self.send_inner(&said, screen, QueueMode::Release(&mut claim), origin_plugin)
+            self.send_inner(&said, screen, QueueMode::Release(&mut claim), origin)
         };
         match send() {
             Ok(_) => Ok(true),
@@ -992,7 +1029,8 @@ impl Sessions {
             if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
                 break;
             }
-            match self.send_inner(&said, screen, QueueMode::Steer(queued), None) {
+            let origin = TurnOrigin::from_held(sent);
+            match self.send_inner(&said, screen, QueueMode::Steer(queued), origin) {
                 Ok(sent) if sent.held.is_none() => {}
                 Ok(_) => break,
                 Err(why) => {
@@ -1064,7 +1102,14 @@ impl Sessions {
         Ok(id)
     }
 
-    fn again(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&mut QueueClaim<'_>>) -> Result<u64> {
+    fn again(
+        &self,
+        session: &SessionId,
+        said: Item,
+        hops: u32,
+        queued: Option<&mut QueueClaim<'_>>,
+        user_turn: bool,
+    ) -> Result<u64> {
         {
             let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let worktrees = self.store().worktrees(session)?;
@@ -1091,7 +1136,7 @@ impl Sessions {
         }
         self.tell(Change::Item { session: session.clone(), timed });
         self.tell(Change::Shell(event));
-        self.ci.pass_over(session);
+        self.ci.pass_over(session, user_turn);
         Ok(place)
     }
 
@@ -1794,8 +1839,8 @@ impl Sessions {
         let text =
             format!("The user stopped background task {:?} ({}). Do not restart it unless asked.", task.name, task.id);
         let said = Saying { text, session: Some(session.clone()), ..Saying::default() };
-        // A task notification must leave the user's draft intact.
-        self.send_inner(&said, Screen::Own, QueueMode::Live, None).map(drop)
+        // A task notification must leave the user's draft intact and not count as a user turn.
+        self.send_automated(&said).map(drop)
     }
 
     fn speaking(&self, session: &SessionId) -> Option<String> {
@@ -1908,6 +1953,7 @@ impl Sessions {
         self.busy(session, |busy| *busy = Busy::default());
         self.forget_recovery(session);
         self.results.look_handed(session);
+        self.ci.nudge_pr_watch();
         if let Some(cancel_tx) = self.preparing_cancels.lock().unwrap_or_else(|p| p.into_inner()).remove(session) {
             let _ = cancel_tx.send(());
         }

@@ -722,6 +722,7 @@ impl ForgeProvider for ForgejoProvider {
                 mergeable: parse_mergeability(&pr),
                 review_decision: parse_review_decision(&reviews),
                 viewer,
+                author: pr["user"]["login"].as_str().unwrap_or_default().to_owned(),
                 checks_unread: checks.len() >= CHECKS_READ,
                 checks,
                 remarks,

@@ -303,7 +303,7 @@ impl Host {
             move |session, prompt| {
                 if let Some(sessions) = wake_sessions.upgrade() {
                     let said = Saying { text: prompt, session: Some(session), ..Saying::default() };
-                    let _ = sessions.send(&said, Screen::Own);
+                    let _ = sessions.send_automated(&said);
                 }
             },
             move |session| {

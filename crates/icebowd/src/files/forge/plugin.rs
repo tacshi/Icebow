@@ -575,6 +575,7 @@ impl ForgeProvider for PluginForgeProvider {
                 mergeable: s.mergeable,
                 review_decision: s.review_decision,
                 viewer: parsed.viewer,
+                author: s.author,
                 checks: parsed.detail.checks,
                 checks_unread: false,
                 remarks: parsed.remarks,

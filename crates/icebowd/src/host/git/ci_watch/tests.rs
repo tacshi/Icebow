@@ -12,6 +12,7 @@ fn snap(head: &str) -> PrSnapshot {
         mergeable: Mergeability::Mergeable,
         review_decision: ReviewDecision::None,
         viewer: "ada".into(),
+        author: "ada".into(),
         checks: Vec::new(),
         checks_unread: false,
         remarks: Vec::new(),
@@ -456,6 +457,7 @@ fn multi_repo_pr_watch_keeps_same_number_prs_distinct_and_hands_off_on_merge() {
         mergeable: Mergeability::Mergeable,
         review_decision: ReviewDecision::None,
         viewer: "tacshi".into(),
+        author: "tacshi".into(),
         checks: Vec::new(),
         checks_unread: false,
         remarks: Vec::new(),
@@ -558,6 +560,7 @@ fn cross_repo_pr_outside_session_folders_links_and_receives_watch_handoff() {
         mergeable: Mergeability::Mergeable,
         review_decision: ReviewDecision::None,
         viewer: "tacshi".into(),
+        author: "tacshi".into(),
         checks: Vec::new(),
         checks_unread: false,
         remarks: Vec::new(),
@@ -589,8 +592,9 @@ fn fix_ci_is_not_reoffered_for_same_head_when_more_checks_fail_after_dismiss() {
     };
     let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
 
-    // Seed PR #5 at sha1 and save to store.
-    let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    // Seed PR #5 at sha1 already at the automatic CI-fix cap so Fix CI surfaces as an offer card.
+    let (mut seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    seeded.ci_fix_wakes = PR_WATCH_CI_FIX_WAKE_LIMIT;
     shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
 
     // Poll 1: browser + Security audit fail while audit is still running -> Fix CI card offered.
@@ -676,7 +680,8 @@ fn fix_ci_merges_failed_checks_while_pending_and_clears_when_rerun_passes() {
     };
     let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
 
-    let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    let (mut seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    seeded.ci_fix_wakes = PR_WATCH_CI_FIX_WAKE_LIMIT;
     shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
 
     let mut poll1 = snap("sha1");
@@ -724,8 +729,470 @@ fn fix_ci_merges_failed_checks_while_pending_and_clears_when_rerun_passes() {
     watch.apply_pr_snapshot(&session, &after_poll2, &poll3, &|_, _| {}, &|_| {}, &|_| {});
     let after_poll3 = shared.store().pr_watch(&session).unwrap().unwrap();
     assert_eq!(after_poll3.state.pending_offer, None);
+    assert_eq!(after_poll3.green_streak, 1);
+    assert_eq!(
+        after_poll3.ci_fix_wakes, PR_WATCH_CI_FIX_WAKE_LIMIT,
+        "a single brief green poll must not reset the CI-fix cap before downstream jobs appear"
+    );
+
+    // If a downstream job shows up in_progress after one green poll, the streak resets and the cap holds.
+    let mut poll3_pending = poll3.clone();
+    poll3_pending.checks.push(CheckItem { name: "windows".into(), status: "in_progress".into(), ..Default::default() });
+    watch.apply_pr_snapshot(&session, &after_poll3, &poll3_pending, &|_, _| {}, &|_| {}, &|_| {});
+    let after_pending = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(after_pending.green_streak, 0);
+    assert_eq!(after_pending.ci_fix_wakes, PR_WATCH_CI_FIX_WAKE_LIMIT);
+
+    // Two consecutive green polls reset the CI-fix budget cleanly.
+    watch.apply_pr_snapshot(&session, &after_pending, &poll3, &|_, _| {}, &|_| {}, &|_| {});
+    let green1 = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(green1.green_streak, 1);
+    assert_eq!(green1.ci_fix_wakes, PR_WATCH_CI_FIX_WAKE_LIMIT);
+    watch.apply_pr_snapshot(&session, &green1, &poll3, &|_, _| {}, &|_| {}, &|_| {});
+    let green2 = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(green2.green_streak, 2);
+    assert_eq!(green2.ci_fix_wakes, 0, "two consecutive green polls reset the automatic CI-fix budget");
 
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn ci_failures_auto_wake_by_default_up_to_cap_then_fall_back_to_fix_ci_offer() {
+    let home = std::env::temp_dir().join(format!("icebow-pr-watch-ci-auto-wake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let session = {
+        let mut store = shared.store();
+        let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let Ok(icebow_proto::Event::Session { session, .. }) = store.start("Auto-fix CI", "Starting", &[], taken, None)
+        else {
+            panic!("expected session")
+        };
+        store.settle(&session.id, SessionState::Done, "Opened PR #42.").unwrap();
+        session.id
+    };
+    let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
+
+    let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    assert!(!seeded.state.auto_wake, "PR auto-wake starts off by default");
+    shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
+
+    let wakes: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let record_wake = |_: SessionId, prompt: String| wakes.lock().unwrap().push(prompt);
+    let failing = |head: &str, name: &str, url: &str| {
+        let mut s = snap(head);
+        s.checks.push(CheckItem {
+            name: name.into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            url: url.into(),
+            ..Default::default()
+        });
+        s
+    };
+
+    // Attempts 1..=PR_WATCH_CI_FIX_WAKE_LIMIT auto-wake automatically even with auto_wake=false.
+    for attempt in 1..=PR_WATCH_CI_FIX_WAKE_LIMIT {
+        let prev = shared.store().pr_watch(&session).unwrap().unwrap();
+        let sha = format!("sha{attempt}");
+        let poll = failing(&sha, "clippy", &format!("https://gh/r/{attempt}"));
+        watch.apply_pr_snapshot(&session, &prev, &poll, &record_wake, &|_| {}, &|_| {});
+        // Simulated PR Watch self-wake must NOT reset ci_fix_wakes.
+        watch.pass_over(&session, false);
+        let after = shared.store().pr_watch(&session).unwrap().unwrap();
+        assert_eq!(after.ci_fix_wakes, attempt);
+        assert!(after.ci_fix_woken);
+        assert_eq!(after.state.pending_offer, None);
+    }
+    assert_eq!(wakes.lock().unwrap().len(), PR_WATCH_CI_FIX_WAKE_LIMIT as usize);
+    assert!(wakes.lock().unwrap()[0].starts_with("(Icebow PR Watch)\nCI failed on PR #42 (clippy)"));
+
+    // While the wake turn is actively running, another failing check on the same head stays quiet.
+    {
+        let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let wake_item = icebow_proto::Item::Said {
+            delivery: None,
+            text: "(Icebow PR Watch)\nCI failed on PR #42 (clippy).".into(),
+            about: Vec::new(),
+            from: None,
+            files: Vec::new(),
+        };
+        shared.store().again(&session, wake_item, "Fixing CI.", taken, None).unwrap().expect("turn started");
+    }
+    let same_head_prev = shared.store().pr_watch(&session).unwrap().unwrap();
+    let mut same_head_more = failing(&format!("sha{PR_WATCH_CI_FIX_WAKE_LIMIT}"), "clippy", "https://gh/r/3");
+    same_head_more.checks.push(CheckItem {
+        name: "audit".into(),
+        status: "completed".into(),
+        conclusion: "failure".into(),
+        url: "https://gh/r/3b".into(),
+        ..Default::default()
+    });
+    watch.apply_pr_snapshot(&session, &same_head_prev, &same_head_more, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), PR_WATCH_CI_FIX_WAKE_LIMIT as usize);
+    assert_eq!(shared.store().pr_watch(&session).unwrap().unwrap().state.pending_offer, None);
+
+    // If that wake turn finishes Done WITHOUT pushing and checks are still failing on the same
+    // commit, PR Watch surfaces the Fix CI offer card with all failing checks instead of hiding them.
+    shared.store().settle(&session, SessionState::Done, "Could not reproduce.").unwrap();
+    let after_running = shared.store().pr_watch(&session).unwrap().unwrap();
+    watch.apply_pr_snapshot(&session, &after_running, &same_head_more, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), PR_WATCH_CI_FIX_WAKE_LIMIT as usize);
+    assert_eq!(
+        shared.store().pr_watch(&session).unwrap().unwrap().state.pending_offer,
+        Some(PrOffer::FixCi { failed: vec!["clippy".into(), "audit".into()], url: "https://gh/r/3".into() })
+    );
+
+    // Next failing commit exceeds default cap -> falls back to Fix CI offer card instead of waking.
+    let capped_prev = shared.store().pr_watch(&session).unwrap().unwrap();
+    let poll_capped = failing("sha4", "test", "https://gh/r/4");
+    watch.apply_pr_snapshot(&session, &capped_prev, &poll_capped, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), PR_WATCH_CI_FIX_WAKE_LIMIT as usize);
+    let after_cap = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(
+        after_cap.state.pending_offer,
+        Some(PrOffer::FixCi { failed: vec!["test".into()], url: "https://gh/r/4".into() })
+    );
+
+    // A human turn dismisses the offer for sha4 and resets the CI-fix budget for subsequent commits.
+    watch.pass_over(&session, true);
+    let after_user = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(after_user.state.pending_offer, None);
+    assert!(after_user.fix_ci_dismissed);
+    assert_eq!(after_user.ci_fix_wakes, 0);
+
+    // Same sha4 does not re-wake after user passed over it.
+    watch.apply_pr_snapshot(&session, &after_user, &poll_capped, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), PR_WATCH_CI_FIX_WAKE_LIMIT as usize);
+
+    // Pushing sha5 after the user turn gets a fresh CI-fix auto-wake budget.
+    let before_sha5 = shared.store().pr_watch(&session).unwrap().unwrap();
+    watch.apply_pr_snapshot(
+        &session,
+        &before_sha5,
+        &failing("sha5", "lint", "https://gh/r/5"),
+        &record_wake,
+        &|_| {},
+        &|_| {},
+    );
+    assert_eq!(wakes.lock().unwrap().len(), (PR_WATCH_CI_FIX_WAKE_LIMIT + 1) as usize);
+    let after_sha5 = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(after_sha5.ci_fix_wakes, 1);
+    assert!(after_sha5.ci_fix_woken);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn ci_failure_while_busy_defers_auto_wake_until_done_and_toggle_auto_wake_extends_cap() {
+    let home = std::env::temp_dir().join(format!("icebow-pr-watch-ci-defer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let session = {
+        let mut store = shared.store();
+        let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let Ok(icebow_proto::Event::Session { session, .. }) = store.start("Busy CI", "Starting", &[], taken, None)
+        else {
+            panic!("expected session")
+        };
+        session.id
+    };
+    let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
+
+    let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
+
+    let wakes: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let record_wake = |_: SessionId, prompt: String| wakes.lock().unwrap().push(prompt);
+
+    // Poll 1 while session is Running: no wake yet, and no premature Fix CI offer card.
+    let mut poll1 = snap("sha1");
+    poll1.checks = vec![
+        CheckItem {
+            name: "browser".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            url: "https://gh/r/1".into(),
+            ..Default::default()
+        },
+        CheckItem { name: "audit".into(), status: "in_progress".into(), ..Default::default() },
+    ];
+    watch.apply_pr_snapshot(&session, &seeded, &poll1, &record_wake, &|_| {}, &|_| {});
+    let after_busy = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert!(wakes.lock().unwrap().is_empty());
+    assert_eq!(after_busy.state.pending_offer, None);
+    assert!(!after_busy.ci_fix_woken);
+    assert_eq!(after_busy.ci_fix_wakes, 0);
+
+    // Poll 2 once session finishes Done: deferred CI failure wakes immediately with all failing checks.
+    shared.store().settle(&session, SessionState::Done, "Finished.").unwrap();
+    let mut poll2 = poll1.clone();
+    poll2.checks[1].status = "completed".into();
+    poll2.checks[1].conclusion = "failure".into();
+    poll2.checks[1].url = "https://gh/r/2".into();
+    watch.apply_pr_snapshot(&session, &after_busy, &poll2, &record_wake, &|_| {}, &|_| {});
+    let woken = wakes.lock().unwrap().clone();
+    assert_eq!(woken.len(), 1);
+    assert!(woken[0].contains("browser, audit"), "{woken:?}");
+    let after_done = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert!(after_done.ci_fix_woken);
+    assert_eq!(after_done.ci_fix_wakes, 1);
+
+    // At the default cap (3) with Fix CI offered, toggling PR auto-wake On raises the cap and wakes.
+    let mut capped = after_done;
+    capped.state.head_sha = "sha2".into();
+    capped.ci_fix_woken = false;
+    capped.ci_fix_wakes = PR_WATCH_CI_FIX_WAKE_LIMIT;
+    capped.state.pending_offer = Some(PrOffer::FixCi { failed: vec!["audit".into()], url: "https://gh/r/3".into() });
+    capped.state.auto_wake = true;
+    shared.store().save_pr_watch(&session, Some(&capped), None).unwrap();
+
+    let mut poll3 = snap("sha2");
+    poll3.checks.push(CheckItem {
+        name: "audit".into(),
+        status: "completed".into(),
+        conclusion: "failure".into(),
+        url: "https://gh/r/3".into(),
+        ..Default::default()
+    });
+    watch.apply_pr_snapshot(&session, &capped, &poll3, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), 2);
+    let after_toggle = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(after_toggle.state.pending_offer, None);
+    assert_eq!(after_toggle.ci_fix_wakes, PR_WATCH_CI_FIX_WAKE_LIMIT + 1);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn ci_failure_on_stopped_session_surfaces_fix_ci_card_even_if_failed_mid_turn() {
+    let home = std::env::temp_dir().join(format!("icebow-pr-watch-ci-stopped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let session = {
+        let mut store = shared.store();
+        let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let Ok(icebow_proto::Event::Session { session, .. }) = store.start("Stopped CI", "Starting", &[], taken, None)
+        else {
+            panic!("expected session")
+        };
+        session.id
+    };
+    let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
+
+    let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
+
+    let wakes: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let record_wake = |_: SessionId, prompt: String| wakes.lock().unwrap().push(prompt);
+
+    // Poll 1 while Running: failure arrives mid-turn -> suppressed while waiting for turn to finish.
+    let mut failing = snap("sha1");
+    failing.checks.push(CheckItem {
+        name: "clippy".into(),
+        status: "completed".into(),
+        conclusion: "failure".into(),
+        url: "https://gh/r/1".into(),
+        ..Default::default()
+    });
+    watch.apply_pr_snapshot(&session, &seeded, &failing, &record_wake, &|_| {}, &|_| {});
+    let after_running = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert!(wakes.lock().unwrap().is_empty());
+    assert_eq!(after_running.state.pending_offer, None);
+
+    // User stops the session (or agent errors): next poll cannot auto-wake a Stopped session, so it
+    // synthesizes the Fix CI offer card from currently failing checks instead of dropping it.
+    shared.store().settle(&session, SessionState::Stopped, "Stopped by you.").unwrap();
+    watch.apply_pr_snapshot(&session, &after_running, &failing, &record_wake, &|_| {}, &|_| {});
+    assert!(wakes.lock().unwrap().is_empty());
+    let after_stopped = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(
+        after_stopped.state.pending_offer,
+        Some(PrOffer::FixCi { failed: vec!["clippy".into()], url: "https://gh/r/1".into() })
+    );
+
+    // Dismissing the card on the Stopped session keeps it dismissed for the same commit.
+    watch.dismiss_pr_offer(&session).unwrap();
+    let after_dismiss = shared.store().pr_watch(&session).unwrap().unwrap();
+    watch.apply_pr_snapshot(&session, &after_dismiss, &failing, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(shared.store().pr_watch(&session).unwrap().unwrap().state.pending_offer, None);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn review_pr_authored_by_someone_else_offers_fix_ci_instead_of_auto_waking() {
+    let home = std::env::temp_dir().join(format!("icebow-pr-watch-review-pr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let session = {
+        let mut store = shared.store();
+        let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let Ok(icebow_proto::Event::Session { session, .. }) =
+            store.start("Review PR #42", "Starting", &[], taken, None)
+        else {
+            panic!("expected session")
+        };
+        store.settle(&session.id, SessionState::Done, "Reviewed PR #42.").unwrap();
+        session.id
+    };
+    let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
+
+    let mut other_pr = snap("sha1");
+    other_pr.author = "teammate".into();
+    let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &other_pr);
+    assert!(!seeded.created_by_session);
+    assert!(!seeded.state.auto_wake);
+    shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
+
+    let wakes: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let record_wake = |_: SessionId, prompt: String| wakes.lock().unwrap().push(prompt);
+
+    // Both CI failure and merge conflicts on someone else's PR must NOT auto-wake by default;
+    // failing CI surfaces the Fix CI offer card instead.
+    let mut failing_and_conflicting = other_pr.clone();
+    failing_and_conflicting.mergeable = Mergeability::Conflicting;
+    failing_and_conflicting.checks.push(CheckItem {
+        name: "test".into(),
+        status: "completed".into(),
+        conclusion: "failure".into(),
+        url: "https://gh/r/9".into(),
+        ..Default::default()
+    });
+    watch.apply_pr_snapshot(&session, &seeded, &failing_and_conflicting, &record_wake, &|_| {}, &|_| {});
+    assert!(wakes.lock().unwrap().is_empty(), "must not auto-wake to push fixes onto a PR linked for review");
+    let after_review = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(
+        after_review.state.pending_offer,
+        Some(PrOffer::FixCi { failed: vec!["test".into()], url: "https://gh/r/9".into() })
+    );
+
+    // Explicitly opting into `auto_wake` or owning the PR via `created_by_session` enables auto-wake.
+    let mut opted_in = after_review;
+    opted_in.state.auto_wake = true;
+    shared.store().save_pr_watch(&session, Some(&opted_in), None).unwrap();
+    watch.apply_pr_snapshot(&session, &opted_in, &failing_and_conflicting, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn simultaneous_wake_preserves_unhandled_comments_and_capped_fix_ci_for_next_poll() {
+    let home = std::env::temp_dir().join(format!("icebow-pr-watch-simultaneous-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let session = {
+        let mut store = shared.store();
+        let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let Ok(icebow_proto::Event::Session { session, .. }) =
+            store.start("Simultaneous PR events", "Starting", &[], taken, None)
+        else {
+            panic!("expected session")
+        };
+        store.settle(&session.id, SessionState::Done, "Ready.").unwrap();
+        session.id
+    };
+    let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
+
+    // 1. ChecksFailed auto-wakes while a new review comment arrives on the same poll (auto_wake=false).
+    let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
+
+    let wakes: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let record_wake = |_: SessionId, prompt: String| wakes.lock().unwrap().push(prompt);
+
+    let mut poll1 = snap("sha1");
+    poll1.checks.push(CheckItem {
+        name: "clippy".into(),
+        status: "completed".into(),
+        conclusion: "failure".into(),
+        url: "https://gh/r/1".into(),
+        ..Default::default()
+    });
+    poll1.remarks.push(PrRemark {
+        id: "c-new".into(),
+        author: "reviewer".into(),
+        body: "Please handle empty input".into(),
+        ..Default::default()
+    });
+    watch.apply_pr_snapshot(&session, &seeded, &poll1, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), 1);
+    let after_wake = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert!(!after_wake.seen_comment_ids.contains(&"c-new".to_owned()), "unhandled comment must remain unseen");
+
+    // Next poll while the fix turn is running surfaces the AddressComments offer instead of losing it.
+    {
+        let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let wake_item = icebow_proto::Item::Said {
+            delivery: None,
+            text: "(Icebow PR Watch)\nCI failed on PR #42 (clippy).".into(),
+            about: Vec::new(),
+            from: None,
+            files: Vec::new(),
+        };
+        shared.store().again(&session, wake_item, "Fixing CI.", taken, None).unwrap().expect("turn started");
+    }
+    watch.apply_pr_snapshot(&session, &after_wake, &poll1, &record_wake, &|_| {}, &|_| {});
+    let after_poll2 = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert!(matches!(after_poll2.state.pending_offer, Some(PrOffer::AddressComments { count: 1, .. })));
+
+    // 2. Conflicting auto-wakes while ChecksFailed arrives on a capped PR -> Fix CI preserved for next poll.
+    shared.store().settle(&session, SessionState::Done, "Done.").unwrap();
+    let (mut capped, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha2"));
+    capped.ci_fix_wakes = PR_WATCH_CI_FIX_WAKE_LIMIT;
+    shared.store().save_pr_watch(&session, Some(&capped), None).unwrap();
+
+    let mut poll3 = snap("sha2");
+    poll3.mergeable = Mergeability::Conflicting;
+    poll3.checks.push(CheckItem {
+        name: "windows".into(),
+        status: "completed".into(),
+        conclusion: "failure".into(),
+        url: "https://gh/r/2".into(),
+        ..Default::default()
+    });
+    watch.apply_pr_snapshot(&session, &capped, &poll3, &record_wake, &|_| {}, &|_| {});
+    assert_eq!(wakes.lock().unwrap().len(), 2);
+    let after_conflict_wake = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert!(
+        !after_conflict_wake.seen_failed_checks.contains(&"windows".to_owned()),
+        "capped CI failure skipped during conflict wake must be preserved for next poll"
+    );
+
+    watch.apply_pr_snapshot(&session, &after_conflict_wake, &poll3, &record_wake, &|_| {}, &|_| {});
+    let after_poll4 = shared.store().pr_watch(&session).unwrap().unwrap();
+    assert_eq!(
+        after_poll4.state.pending_offer,
+        Some(PrOffer::FixCi { failed: vec!["windows".into()], url: "https://gh/r/2".into() })
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn checks_unread_does_not_advance_green_streak_or_reset_ci_fix_cap() {
+    let (mut seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+    seeded.ci_fix_wakes = PR_WATCH_CI_FIX_WAKE_LIMIT;
+
+    let mut incomplete_green = snap("sha1");
+    incomplete_green.checks_unread = true;
+    incomplete_green.checks.push(CheckItem {
+        name: "clippy".into(),
+        status: "completed".into(),
+        conclusion: "success".into(),
+        ..Default::default()
+    });
+
+    let (poll1, _) = evaluate_pr_watch(&seeded, &incomplete_green);
+    let (poll2, _) = evaluate_pr_watch(&poll1, &incomplete_green);
+    assert_eq!(poll2.green_streak, 0);
+    assert_eq!(poll2.ci_fix_wakes, PR_WATCH_CI_FIX_WAKE_LIMIT);
 }
 
 #[test]

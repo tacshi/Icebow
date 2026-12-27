@@ -26,10 +26,7 @@ use tokio::{
 };
 
 use super::{Sessions, first_repository};
-use crate::{
-    files::Logos,
-    host::shared::{Change, Screen},
-};
+use crate::{files::Logos, host::shared::Change};
 
 const WORKFLOW_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 7_200;
@@ -540,10 +537,11 @@ impl Sessions {
                             let prompt = format!(
                                 "Background watch timed out after {timeout_secs}s: {watch_name} (run #{run_id})."
                             );
-                            let _ = sessions.send(
-                                &Saying { text: prompt, session: Some(sid.clone()), ..Saying::default() },
-                                Screen::Own,
-                            );
+                            let _ = sessions.send_automated(&Saying {
+                                text: prompt,
+                                session: Some(sid.clone()),
+                                ..Saying::default()
+                            });
                         }
                     }
                     return;
@@ -557,10 +555,11 @@ impl Sessions {
                                 let _ = sessions.sync_tasks(&sid);
                                 if wake_on_done {
                                     let prompt = format_workflow_wakeup(&watch_name, &snap, on_done.as_deref());
-                                    let _ = sessions.send(
-                                        &Saying { text: prompt, session: Some(sid.clone()), ..Saying::default() },
-                                        Screen::Own,
-                                    );
+                                    let _ = sessions.send_automated(&Saying {
+                                        text: prompt,
+                                        session: Some(sid.clone()),
+                                        ..Saying::default()
+                                    });
                                 }
                             }
                             return;
@@ -814,8 +813,11 @@ impl Sessions {
                 if wake_on_done {
                     let tail = read_tail_lines(&log_path, WAKE_TAIL_LINES);
                     let prompt = format_command_wakeup(&watch_name, code, &tail, on_done.as_deref());
-                    let _ = sessions
-                        .send(&Saying { text: prompt, session: Some(sid.clone()), ..Saying::default() }, Screen::Own);
+                    let _ = sessions.send_automated(&Saying {
+                        text: prompt,
+                        session: Some(sid.clone()),
+                        ..Saying::default()
+                    });
                 }
             }
         });
