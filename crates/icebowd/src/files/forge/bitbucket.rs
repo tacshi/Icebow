@@ -668,6 +668,7 @@ impl ForgeProvider for BitbucketProvider {
                 review_decision: parse_participants_decision(&pr),
                 viewer,
                 checks,
+                checks_unread: false,
                 remarks,
             })
         })

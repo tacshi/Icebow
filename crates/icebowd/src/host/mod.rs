@@ -28,7 +28,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Call, ConsultSidecar, DeviceId, Event, HostActivity, HostId, HostSettings, Saying, Seq, SessionId, Simulator,
+    AutoMerge, Call, ConsultSidecar, DeviceId, Event, HostActivity, HostId, HostSettings, Saying, Seq, SessionId,
+    Simulator,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -42,7 +43,7 @@ use self::{
     devices::{Pairing, Pushes, RexBridge, RexSessionDelivery, Simulators},
     git::{
         branches,
-        ci_watch::{CiHook, CiWatch},
+        ci_watch::{CiHook, CiWatch, Merge},
     },
     github::GitHub,
     jobs::{Jobs, StartRequest},
@@ -297,6 +298,7 @@ impl Host {
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
         let ci_hook_sessions = Arc::downgrade(&self.sessions);
+        let merging_host = Arc::downgrade(self);
         self.ci.watch(
             move |session, prompt| {
                 if let Some(sessions) = wake_sessions.upgrade() {
@@ -326,6 +328,14 @@ impl Host {
                         }
                     }
                 }
+            },
+            move |session, merge| {
+                let Some(host) = merging_host.upgrade() else { return };
+                tokio::spawn(async move {
+                    let went = host.merge_pull(&merge, Some(&session)).await;
+                    host.ci.auto_merge_ended(&session, merge.number, went);
+                    host.sessions.in_front();
+                });
             },
         );
         branches::watch(&self.shared, self.forge.clone());
@@ -1131,41 +1141,18 @@ impl Host {
             }
             Call::GitHubMerge { project, number, expected_head_sha, method, session } => {
                 let folder = self.github.project_folder(&project)?;
-                let (merged_sha, mut to_settle) =
-                    self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
-                if let Some(s) = session
-                    && !to_settle.contains(&s)
-                    && self.shared.store().open_pull_links(&s).is_empty()
-                {
-                    to_settle.push(s);
-                }
-                let hook_sha = if merged_sha.is_empty() { expected_head_sha } else { merged_sha };
-                for s in &to_settle {
-                    self.ci.landed(s);
-                    self.plugins.emit_hook(
-                        "pr.event",
-                        Some(s),
-                        json!({
-                            "session": s.0,
-                            "kind": "merged",
-                            "pr": number,
-                            "head_sha": hook_sha,
-                        }),
-                    );
-                }
-                if !to_settle.is_empty() {
-                    sessions.settle_and_tidy(&to_settle).await;
-                } else {
-                    let sync_folder = folder.clone();
-                    let busy = sessions.busy_paths();
-                    tokio::spawn(async move {
-                        crate::files::sync_trunk(&sync_folder, None, busy).await;
-                    });
-                }
+                let merge = Merge { folder, number, head_sha: expected_head_sha, method };
+                self.merge_pull(&merge, session.as_ref()).await?;
                 self.in_front();
                 let merged = self.github.after(&project, number, &format!("PR #{number} is merged")).await?;
                 Ok(json!({ "acted": merged }))
             }
+            Call::GitHubAutoMerge { project, session, number, expected_head_sha, method } => {
+                let folder = self.github.project_folder(&project)?;
+                let agreed = AutoMerge { head_sha: expected_head_sha, method };
+                self.ci.set_auto_merge(&session, &folder, number, agreed).map(done)
+            }
+            Call::GitHubCancelAutoMerge { session, number } => self.ci.cancel_auto_merge(&session, number).map(done),
             Call::GitHubDeleteBranch { project, number } => {
                 self.github.delete_branch(&project, number).await?;
                 let left = self.github.after(&project, number, &format!("PR #{number}'s branch is deleted")).await?;
@@ -1659,6 +1646,42 @@ impl Host {
 
     pub(crate) fn simulators(&self) -> Vec<Simulator> {
         self.simulators.running()
+    }
+
+    /// Merges a pull request, then settles and tidies the sessions whose work that lands, `session`
+    /// among them when it has no other left open.
+    async fn merge_pull(&self, merge: &Merge, session: Option<&SessionId>) -> Result<()> {
+        let Merge { folder, number, head_sha, method } = merge;
+        let (merged_sha, mut to_settle) = self.github.merge_in(folder, *number, head_sha, *method).await?;
+        if let Some(s) = session
+            && !to_settle.contains(s)
+            && self.shared.store().open_pull_links(s).is_empty()
+        {
+            to_settle.push(s.clone());
+        }
+        let hook_sha = if merged_sha.is_empty() { head_sha } else { &merged_sha };
+        for s in &to_settle {
+            self.ci.landed(s);
+            self.plugins.emit_hook(
+                "pr.event",
+                Some(s),
+                json!({
+                    "session": s.0,
+                    "kind": "merged",
+                    "pr": number,
+                    "head_sha": hook_sha,
+                }),
+            );
+        }
+        if !to_settle.is_empty() {
+            self.sessions.settle_and_tidy(&to_settle).await;
+        } else {
+            let (folder, busy) = (folder.clone(), self.sessions.busy_paths());
+            tokio::spawn(async move {
+                crate::files::sync_trunk(&folder, None, busy).await;
+            });
+        }
+        Ok(())
     }
 
     /// Icebow came to the front on a device, or a device connected: what waits to land is looked

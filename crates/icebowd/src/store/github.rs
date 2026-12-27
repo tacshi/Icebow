@@ -35,6 +35,9 @@ pub(crate) struct PrWatchRecord {
     pub fix_ci_dismissed: bool,
     #[serde(default)]
     pub since_ms: u64,
+    /// Where `state.auto_merge` merges from, which outlives the session's own worktree.
+    #[serde(default)]
+    pub merge_folder: PathBuf,
 }
 
 impl PrWatchRecord {
@@ -179,10 +182,13 @@ impl Store {
         })
     }
 
+    /// The pull requests to look at: those of sessions not archived, and those that wait to merge.
     pub(crate) fn active_pr_watches(&self) -> Result<Vec<(SessionId, PrWatchRecord)>> {
         self.read(|db| {
             let mut stmt = db.prepare(
-                "SELECT COALESCE(public_id, 'w' || id), pr_watch FROM sessions WHERE pr_watch IS NOT NULL AND archived = 0",
+                "SELECT COALESCE(public_id, 'w' || id), pr_watch FROM sessions
+                 WHERE pr_watch IS NOT NULL
+                   AND (archived = 0 OR json_extract(pr_watch, '$.auto_merge') IS NOT NULL)",
             )?;
             let rows = stmt.query_map([], |r| Ok((SessionId(r.get(0)?), parse_pr_watch(r.get(1)?))))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|(s, r)| Some((s, r?))).collect())

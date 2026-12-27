@@ -360,6 +360,7 @@ pub(crate) struct Host {
     chooses_branches: Signal<bool>,
     supports_board: Signal<bool>,
     supports_managed_repos: Signal<bool>,
+    supports_auto_merge: Signal<bool>,
     forge_repos: Signal<ForgeReposCacheState>,
     managed_statuses: Signal<HashMap<ProjectId, ManagedProjectStatus>>,
     managed_errors: Signal<HashMap<ProjectId, SharedString>>,
@@ -611,6 +612,7 @@ impl Host {
                 chooses_branches: signal(false),
                 supports_board: signal(false),
                 supports_managed_repos: signal(false),
+                supports_auto_merge: signal(false),
                 forge_repos: signal(ForgeReposCacheState::default()),
                 managed_statuses: signal(HashMap::new()),
                 managed_errors: signal(HashMap::new()),
@@ -1311,6 +1313,11 @@ impl Host {
 
     pub(crate) fn role_invoked(&self) -> Option<RoleInvocation> {
         self.role_invoked.get()
+    }
+
+    /// Whether it merges a pull request by itself once checks pass.
+    pub(crate) fn supports_auto_merge(&self) -> bool {
+        self.supports_auto_merge.get()
     }
 
     pub(crate) fn supports_board(&self) -> bool {

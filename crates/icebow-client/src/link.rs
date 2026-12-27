@@ -360,6 +360,7 @@ pub enum Update {
     },
     SupportsBoard(bool),
     SupportsManagedRepos(bool),
+    SupportsAutoMerge(bool),
     ForgeRepos {
         search_remote: bool,
         response: Box<icebow_proto::ForgeReposResponse>,

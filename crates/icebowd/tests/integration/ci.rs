@@ -10,8 +10,8 @@ use std::{
 use common::*;
 use icebow_client::{Client, Update};
 use icebow_proto::{
-    Base, Branching, Call, CiState, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, MergeMethod, Project, Saying,
-    SessionId, SessionState, SessionSummary,
+    AutoMergeStop, Base, Branching, Call, CiState, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, MergeMethod,
+    Project, Saying, SessionId, SessionState, SessionSummary,
 };
 
 fn git(folder: &Path, args: &[&str]) {
@@ -535,5 +535,79 @@ fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_de
     assert_eq!(String::from_utf8_lossy(&current.stdout).trim(), "main", "repository returns to main");
     let left = Command::new("git").arg("-C").arg(&folder).args(["branch", "--list", "tide-fix"]).output().unwrap();
     assert!(left.stdout.trim_ascii().is_empty(), "local feature branch is deleted");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_linked_pull_request_left_to_merge_merges_at_the_commit_agreed_to_and_settles_its_session() {
+    let home = home("gh-auto-merge");
+    configure_ci_host(&home, None);
+    let folder = home.join("storefront");
+    std::fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "--quiet"]);
+    git(&folder, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&folder, &["remote", "add", "origin", "https://github.com/ada/storefront.git"]);
+    let head = Command::new("git").arg("-C").arg(&folder).args(["rev-parse", "HEAD"]).output().unwrap();
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder.to_str().unwrap()));
+    let project = until(&updates, |update| match update {
+        Update::Projects(projects) => projects.first().map(|project| project.id.clone()),
+        _ => None,
+    });
+    assert!(device.does(Call::Send(Saying {
+        text: "Look around".into(),
+        projects: vec![project.clone()],
+        branching: Some(Branching::Here),
+        ..Saying::default()
+    })));
+    let session = until(&updates, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    });
+    when(&updates, &session, |known| known.state == SessionState::Done);
+
+    let agree = |expected_head_sha: &str| Call::GitHubAutoMerge {
+        project: project.clone(),
+        session: session.clone(),
+        number: 12,
+        expected_head_sha: expected_head_sha.into(),
+        method: MergeMethod::Rebase,
+    };
+    let refusal = || {
+        until(&updates, |update| match update {
+            Update::Refused(why) => Some(why.clone()),
+            _ => None,
+        })
+    };
+    assert!(device.does(agree(&head)));
+    assert!(refusal().contains("not linked"), "only a session's own pull request");
+
+    let link = GitHubLink {
+        kind: GitHubKind::PullRequest,
+        number: 12,
+        url: "https://github.com/ada/storefront/pull/12".into(),
+        state: "open".into(),
+        repo: "ada/storefront".into(),
+        ..GitHubLink::default()
+    };
+    assert!(device.does(Call::GitHubLink { session: session.clone(), link }));
+    when(&updates, &session, |s| s.links.len() == 1);
+
+    let stopped = |s: &SessionSummary| s.pr_watch.as_ref().and_then(|watch| watch.auto_merge_stopped.clone());
+    assert!(device.does(agree("0000000000000000000000000000000000000000")));
+    let moved = when(&updates, &session, |s| stopped(s).is_some());
+    assert_eq!(stopped(&moved), Some(AutoMergeStop::NewCommit { head_sha: head.clone() }));
+    assert!(moved.says.contains("Auto-merge of PR #12 cancelled"), "{}", moved.says);
+    assert!(!folder.join(".git/fake-merged").exists(), "a commit nobody agreed to is not merged");
+
+    assert!(device.does(agree(&head)));
+    when(&updates, &session, |s| s.pr_watch.as_ref().is_some_and(|w| w.auto_merge.is_some()) && stopped(s).is_none());
+    when(&updates, &session, |s| s.settled && s.links.iter().any(|l| l.state == "merged"));
+    let merged = std::fs::read_to_string(folder.join(".git/fake-merged")).unwrap();
+    assert!(merged.contains("--rebase") && merged.contains(&format!("--match-head-commit {head}")), "{merged}");
     let _ = std::fs::remove_dir_all(&home);
 }

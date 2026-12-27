@@ -13,6 +13,7 @@ fn snap(head: &str) -> PrSnapshot {
         review_decision: ReviewDecision::None,
         viewer: "ada".into(),
         checks: Vec::new(),
+        checks_unread: false,
         remarks: Vec::new(),
     }
 }
@@ -456,6 +457,7 @@ fn multi_repo_pr_watch_keeps_same_number_prs_distinct_and_hands_off_on_merge() {
         review_decision: ReviewDecision::None,
         viewer: "tacshi".into(),
         checks: Vec::new(),
+        checks_unread: false,
         remarks: Vec::new(),
     };
     watch.apply_pr_snapshot(&session, &rec, &merged, &|_, _| {}, &|s| settled.lock().unwrap().push(s), &|_| {});
@@ -557,6 +559,7 @@ fn cross_repo_pr_outside_session_folders_links_and_receives_watch_handoff() {
         review_decision: ReviewDecision::None,
         viewer: "tacshi".into(),
         checks: Vec::new(),
+        checks_unread: false,
         remarks: Vec::new(),
     };
     watch.apply_pr_snapshot(&session, &rec, &merged, &|_, _| {}, &|s| settled.lock().unwrap().push(s), &|_| {});
@@ -760,4 +763,171 @@ fn reconcile_running_ci_reflects_in_place_github_reruns_on_same_head() {
     let settled_pass = reconcile_running_ci(&failed, &passed).expect("changed").expect("Ci present");
     assert_eq!(settled_pass.state, CiState::Passed);
     assert!(settled_pass.failed.is_empty());
+}
+
+fn check(name: &str, conclusion: &str) -> CheckItem {
+    let status = if conclusion.is_empty() { "in_progress" } else { "completed" };
+    CheckItem { name: name.into(), status: status.into(), conclusion: conclusion.into(), ..Default::default() }
+}
+
+fn checked(head: &str, checks: &[(&str, &str)]) -> PrSnapshot {
+    PrSnapshot { checks: checks.iter().map(|(name, went)| check(name, went)).collect(), ..snap(head) }
+}
+
+/// A host whose one session follows open PR #42 of `ada/icebow`, which waits to merge at `sha1`.
+struct Merging {
+    home: PathBuf,
+    shared: Arc<Shared>,
+    watch: Arc<CiWatch>,
+    session: SessionId,
+}
+
+impl Merging {
+    fn new(name: &str) -> Self {
+        let home = std::env::temp_dir().join(format!("icebow-auto-merge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        for args in [&["init", "--quiet"][..], &["remote", "add", "origin", "https://github.com/ada/icebow.git"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&home).args(args).status().unwrap().success());
+        }
+        let shared = Shared::open(&home).unwrap();
+        let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+        let started = shared.store().start("Fix the tides", "Starting", &[], taken, None);
+        let Ok(icebow_proto::Event::Session { session, .. }) = started else { panic!("expected session") };
+        let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
+        let it = Self { home, shared, watch, session: session.id };
+        it.link(42);
+        it.agree("sha1").unwrap();
+        it
+    }
+
+    fn link(&self, number: u64) {
+        let url = format!("https://github.com/ada/icebow/pull/{number}");
+        self.watch.attach_pr_for_session(&self.session, number, &url, "sha1", &self.home, None);
+    }
+
+    fn agree(&self, head: &str) -> Result<()> {
+        let agreed = icebow_proto::AutoMerge { head_sha: head.into(), method: icebow_proto::MergeMethod::Rebase };
+        self.watch.set_auto_merge(&self.session, &self.home, 42, agreed)
+    }
+
+    fn state(&self) -> PrWatchState {
+        self.shared.store().pr_watch(&self.session).unwrap().expect("a watch").state
+    }
+
+    /// One poll that finds `now`, `after` seconds from `start`.
+    fn poll(&self, now: &PrSnapshot, start: Instant, after: u64) -> Option<Merge> {
+        let previous = self.shared.store().pr_watch(&self.session).unwrap().unwrap();
+        self.watch.apply_pr_snapshot(&self.session, &previous, now, &|_, _| {}, &|_| {}, &|_| {});
+        self.watch.auto_merge_step(&self.session, now, start + Duration::from_secs(after))
+    }
+}
+
+impl Drop for Merging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+#[test]
+fn an_agreed_pull_request_merges_once_when_every_check_has_passed_and_stayed_so() {
+    let (it, start) = (Merging::new("passes"), Instant::now());
+    assert!(it.poll(&snap("sha1"), start, 0).is_none(), "no checks yet are not checks that passed");
+    assert!(it.poll(&checked("sha1", &[("Mac", "success"), ("Windows", "")]), start, 20).is_none());
+
+    let build = checked("sha1", &[("Mac", "success"), ("Windows", "skipped")]);
+    assert!(it.poll(&build, start, 40).is_none());
+    let deploy = checked("sha1", &[("Mac", "success"), ("Windows", "skipped"), ("Deploy", "")]);
+    assert!(it.poll(&deploy, start, 60).is_none(), "a job that waited for the others only shows up now");
+
+    let passed = checked("sha1", &[("Mac", "success"), ("Windows", "skipped"), ("Deploy", "success")]);
+    assert!(it.poll(&passed, start, 80).is_none());
+    assert!(it.poll(&passed, start, 81).is_none(), "a poll right after proves nothing");
+    let merge = it.poll(&passed, start, 95).expect("it merges");
+    assert_eq!((merge.number, merge.head_sha.as_str()), (42, "sha1"));
+    assert_eq!((merge.method, &merge.folder), (icebow_proto::MergeMethod::Rebase, &it.home));
+
+    assert!(it.poll(&passed, start, 200).is_none(), "it is merged once");
+    assert!(it.watch.cancel_auto_merge(&it.session, 42).is_err(), "too late to say it was cancelled");
+
+    it.watch.auto_merge_ended(&it.session, 42, Err(anyhow::anyhow!("2 approvals are required")));
+    let state = it.state();
+    assert_eq!(state.auto_merge, None);
+    let why = icebow_proto::AutoMergeStop::Refused { why: "2 approvals are required".into() };
+    assert_eq!(state.auto_merge_stopped, Some(why));
+    assert!(it.poll(&passed, start, 300).is_none(), "a refused merge is not tried again");
+}
+
+#[test]
+fn an_agreed_merge_is_given_up_at_what_the_person_did_not_agree_to() {
+    use icebow_proto::AutoMergeStop as Stop;
+    let green = [("Mac", "success")];
+    let cases = [
+        (
+            "failed",
+            checked("sha1", &[("Mac", ""), ("Windows", "failure")]),
+            Stop::ChecksFailed { checks: vec!["Windows".into()] },
+        ),
+        ("cancelled", checked("sha1", &[("Mac", "cancelled")]), Stop::ChecksFailed { checks: vec!["Mac".into()] }),
+        ("pushed", checked("sha2", &green), Stop::NewCommit { head_sha: "sha2".into() }),
+        (
+            "conflicts",
+            PrSnapshot { mergeable: Mergeability::Conflicting, ..checked("sha1", &green) },
+            Stop::Conflicts { base: "main".into() },
+        ),
+        (
+            "changes",
+            PrSnapshot { review_decision: ReviewDecision::ChangesRequested, ..checked("sha1", &green) },
+            Stop::ChangesRequested,
+        ),
+    ];
+    for (name, now, why) in cases {
+        let (it, start) = (Merging::new(name), Instant::now());
+        assert!(it.poll(&checked("sha1", &[("Mac", "")]), start, 0).is_none());
+        assert!(it.poll(&now, start, 20).is_none(), "{name}");
+        let state = it.state();
+        assert_eq!((state.auto_merge, state.auto_merge_stopped), (None, Some(why)), "{name}");
+        let passed = checked(&now.head_sha, &green);
+        assert!(it.poll(&passed, start, 40).is_none() && it.poll(&passed, start, 60).is_none(), "{name}: for good");
+    }
+
+    // What only takes longer is waited for.
+    let (it, start) = (Merging::new("waits"), Instant::now());
+    for now in [
+        PrSnapshot { mergeable: Mergeability::Unknown, ..checked("sha1", &green) },
+        PrSnapshot { review_decision: ReviewDecision::ReviewRequired, ..checked("sha1", &green) },
+    ] {
+        assert!(it.poll(&now, start, 0).is_none() && it.poll(&now, start, 60).is_none());
+        assert!(it.state().auto_merge.is_some());
+    }
+}
+
+#[test]
+fn cancelling_an_agreed_merge_holds_and_its_watch_stays_on_it_until_then() {
+    let (it, start) = (Merging::new("cancel"), Instant::now());
+    let passed = checked("sha1", &[("Mac", "success")]);
+
+    // Another pull request the agent opens meanwhile does not take the watch away.
+    it.link(43);
+    assert_eq!(it.state().number, 42);
+    assert!(it.watch.configure_pr_watch(&it.session, Some(43), None, true).is_err());
+    assert!(it.watch.configure_pr_watch(&it.session, None, None, false).is_err());
+    it.watch.landed(&it.session);
+    assert!(it.state().auto_merge.is_some());
+
+    // Cancelled while a poll was under way, which then keeps what it read before.
+    assert!(it.poll(&passed, start, 0).is_none());
+    let before = it.shared.store().pr_watch(&it.session).unwrap().unwrap();
+    it.watch.cancel_auto_merge(&it.session, 42).unwrap();
+    let mut found = passed.clone();
+    found.remarks.push(PrRemark { id: "c1".into(), author: "bob".into(), body: "Nice".into(), ..Default::default() });
+    it.watch.apply_pr_snapshot(&it.session, &before, &found, &|_, _| {}, &|_| {}, &|_| {});
+    assert_eq!(it.state().auto_merge, None);
+    assert!(it.watch.auto_merge_step(&it.session, &found, start + Duration::from_secs(60)).is_none());
+
+    it.watch.configure_pr_watch(&it.session, Some(43), None, true).unwrap();
+    assert_eq!(it.state().number, 43);
+    assert!(it.agree("").is_err(), "a merge names its commit");
+    it.agree("sha1").unwrap();
+    assert_eq!(it.state().number, 42);
 }

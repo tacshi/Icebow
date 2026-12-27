@@ -696,6 +696,7 @@ impl ForgeProvider for GitLabProvider {
                 review_decision,
                 viewer,
                 checks,
+                checks_unread: false,
                 remarks,
             })
         })

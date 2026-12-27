@@ -1206,6 +1206,7 @@ impl Keeper {
                 emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
                 emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
                 emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
+                emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     emit(&self.hear, Update::Home(home));

@@ -5,12 +5,13 @@
 //!   approval, merge conflicts, new review comments, and ready-to-merge state. Merge conflicts
 //!   always auto-wake the session without an offer card; other actionable events surface one-tap
 //!   offer cards by default or auto-wake the session when opted in.
+//! - For a watched PR the person agreed to merge once checks pass: merges it then ([`auto_merge`]).
 
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Result, bail};
@@ -19,6 +20,10 @@ use icebow_proto::{
     SessionState,
 };
 use tokio::sync::Notify;
+
+mod auto_merge;
+
+pub(in crate::host) use auto_merge::Merge;
 
 use super::pr_links::{
     ProjectRepoHint, link_from_meta, link_matches_pr, place_link, project_repo_hints, remote_of, resolve_repo_folder,
@@ -114,6 +119,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.ready_announced = false;
         next.green_announced = false;
         next.state.pending_offer = None;
+        next.state.auto_merge_stopped = None;
     }
 
     let mut events = Vec::new();
@@ -341,6 +347,7 @@ pub(in crate::host) struct CiWatch {
     forge: Arc<ForgeRegistry>,
     remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
     following: Mutex<HashMap<SessionId, String>>,
+    auto_merges: Mutex<HashMap<SessionId, auto_merge::Progress>>,
     wake: Arc<Notify>,
     on_hook: std::sync::OnceLock<Arc<dyn Fn(CiHook) + Send + Sync>>,
 }
@@ -352,6 +359,7 @@ impl CiWatch {
             forge,
             remotes: Mutex::new(HashMap::new()),
             following: Mutex::new(HashMap::new()),
+            auto_merges: Mutex::new(HashMap::new()),
             wake: Arc::new(Notify::new()),
             on_hook: std::sync::OnceLock::new(),
         })
@@ -672,9 +680,12 @@ impl CiWatch {
         if !normalized.state.is_empty() && !normalized.state.eq_ignore_ascii_case("open") {
             return;
         }
-        let existing = self.store().pr_watch(session).ok().flatten();
+        let mut store = self.store();
+        let existing = store.pr_watch(session).ok().flatten();
         let mut record = match existing {
             Some(rec) if rec.state.number == normalized.number && same_remote(&rec.remote(), &remote) => rec,
+            // The one that waits to merge is watched until it has: then the watch is handed on.
+            Some(_) if Self::awaits_merge(&store, session).is_some() => return,
             _ => PrWatchRecord {
                 state: PrWatchState {
                     number: normalized.number,
@@ -704,7 +715,8 @@ impl CiWatch {
         if !normalized.url.is_empty() {
             record.state.url = normalized.url;
         }
-        let watched = self.store().save_pr_watch(session, Some(&record), None).ok();
+        let watched = store.save_pr_watch(session, Some(&record), None).ok();
+        drop(store);
         if let Some(ev) = watched {
             self.tell(Change::Shell(ev));
         }
@@ -719,19 +731,26 @@ impl CiWatch {
         auto_wake: Option<bool>,
         watch: bool,
     ) -> Result<()> {
+        let awaited = Self::awaits_merge(&self.store(), session);
+        if let Some(pr) = awaited.filter(|pr| !watch || number.is_some_and(|n| n != *pr)) {
+            bail!("PR #{pr} merges once its checks pass, as the person set, so its watch stays until then.");
+        }
         if !watch {
             let event = self.store().save_pr_watch(session, None, None)?;
             self.tell(Change::Shell(event));
             return Ok(());
         }
-        let existing = self.store().pr_watch(session)?;
-        if let Some(mut existing) = existing
-            && number.is_none_or(|n| n == existing.state.number)
-        {
-            if let Some(aw) = auto_wake {
-                existing.state.auto_wake = aw;
+        let changed = {
+            let mut store = self.store();
+            match store.pr_watch(session)?.filter(|rec| number.is_none_or(|n| n == rec.state.number)) {
+                Some(mut existing) => {
+                    existing.state.auto_wake = auto_wake.unwrap_or(existing.state.auto_wake);
+                    Some(store.save_pr_watch(session, Some(&existing), None)?)
+                }
+                None => None,
             }
-            let event = self.store().save_pr_watch(session, Some(&existing), None)?;
+        };
+        if let Some(event) = changed {
             self.tell(Change::Shell(event));
             self.nudge_pr_watch();
             return Ok(());
@@ -772,12 +791,14 @@ impl CiWatch {
     }
 
     pub(in crate::host) fn dismiss_pr_offer(&self, session: &SessionId) -> Result<()> {
-        let Some(mut rec) = self.store().pr_watch(session)? else { return Ok(()) };
+        let mut store = self.store();
+        let Some(mut rec) = store.pr_watch(session)? else { return Ok(()) };
         if let Some(offer) = rec.state.pending_offer.take() {
             if matches!(offer, PrOffer::FixCi { .. }) {
                 rec.fix_ci_dismissed = true;
             }
-            let event = self.store().save_pr_watch(session, Some(&rec), None)?;
+            let event = store.save_pr_watch(session, Some(&rec), None)?;
+            drop(store);
             self.tell(Change::Shell(event));
         }
         Ok(())
@@ -916,6 +937,7 @@ impl CiWatch {
         on_wake: impl Fn(SessionId, String) + Send + Sync + 'static,
         on_merged: impl Fn(SessionId) + Send + Sync + 'static,
         on_ci_hook: impl Fn(CiHook) + Send + Sync + 'static,
+        on_due: impl Fn(SessionId, Merge) + Send + Sync + 'static,
     ) {
         let on_ci_hook: Arc<dyn Fn(CiHook) + Send + Sync> = Arc::new(on_ci_hook);
         let _ = self.on_hook.set(on_ci_hook.clone());
@@ -999,11 +1021,16 @@ impl CiWatch {
                         continue;
                     };
                     watch.apply_pr_snapshot(&session, &fresh, &snap, &on_wake, &on_merged, &|hook| on_ci_hook(hook));
+                    if let Some(due) = watch.auto_merge_step(&session, &snap, Instant::now()) {
+                        on_due(session, due);
+                    }
                 }
                 let sleep_for = if starved && !unmetered {
                     PR_POLL_STARVED
                 } else if any_unknown {
                     PR_POLL_UNKNOWN
+                } else if watch.auto_merge_is_near() {
+                    auto_merge::SETTLE
                 } else if any_fresh {
                     PR_POLL_ACTIVE
                 } else {
@@ -1027,7 +1054,10 @@ impl CiWatch {
         on_merged: &impl Fn(SessionId),
         on_ci_hook: &impl Fn(CiHook),
     ) {
-        let (mut next, events) = evaluate_pr_watch(previous, snap);
+        let (mut next, mut events) = evaluate_pr_watch(previous, snap);
+        if previous.state.auto_merge.is_some() {
+            events.retain(|event| !matches!(event, PrWatchEvent::ReadyToMerge { .. }));
+        }
         let remote = previous.remote();
         if events.iter().any(|e| matches!(e, PrWatchEvent::Merged)) {
             let matching_ci =
@@ -1140,7 +1170,12 @@ impl CiWatch {
         };
         let mut wake_text = None;
         if let Some((prompt, comment_only)) = auto_wake_prompt(snap.number, &wake_events) {
-            let idle = self.store().summary(session).ok().flatten().is_some_and(|s| s.state == SessionState::Done);
+            let idle = self
+                .store()
+                .summary(session)
+                .ok()
+                .flatten()
+                .is_some_and(|s| s.state == SessionState::Done && !s.archived);
             let under_limit = !comment_only || next.state.wake_count < PR_WATCH_WAKE_LIMIT;
             if idle && under_limit {
                 if comment_only {
@@ -1197,7 +1232,18 @@ impl CiWatch {
 
         if next != *previous {
             let alert = alert_buf.as_ref().map(|(says, next)| Failed { says, next });
-            let saved = self.store().save_pr_watch(session, Some(&next), alert);
+            let saved = {
+                let mut store = self.store();
+                // The person may have set or cancelled a merge since `previous` was read.
+                if let Some(now) = store.pr_watch(session).ok().flatten()
+                    && now.state.auto_merge != previous.state.auto_merge
+                {
+                    next.state.auto_merge = now.state.auto_merge;
+                    next.state.auto_merge_stopped = now.state.auto_merge_stopped;
+                    next.merge_folder = now.merge_folder;
+                }
+                store.save_pr_watch(session, Some(&next), alert)
+            };
             if let Ok(ev) = saved {
                 self.tell(Change::Shell(ev));
             }
@@ -1253,7 +1299,13 @@ impl CiWatch {
             Ok(None) => {}
             Err(why) => crate::host_log!("the merged pull request's checks were not let go: {why:#}"),
         }
-        let cleared = self.store().save_pr_watch(session, None, None);
+        let cleared = {
+            let mut store = self.store();
+            if Self::awaits_merge(&store, session).is_some() {
+                return;
+            }
+            store.save_pr_watch(session, None, None)
+        };
         if let Ok(event) = cleared {
             self.tell(Change::Shell(event));
         }

@@ -210,6 +210,7 @@ impl Host {
             Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
             Update::SupportsBoard(yes) => self.supports_board.set(yes),
             Update::SupportsManagedRepos(yes) => self.supports_managed_repos.set(yes),
+            Update::SupportsAutoMerge(yes) => self.supports_auto_merge.set(yes),
             Update::ForgeRepos { search_remote, response } => self.hear_forge_repos(search_remote, *response),
             Update::ForgeReposFailed { search_remote, why } => {
                 self.forge_repos.update(|state| {

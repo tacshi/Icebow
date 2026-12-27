@@ -37,7 +37,7 @@ pub(super) use offer::offer_banner;
 pub(super) use pulls::tests as pulls_tests;
 pub(super) use pulls::{
     disambiguated_repo_name, distinct_repo_slugs, pr_dedup_key, pr_label_prefix, pr_matches_link, primary_pull_request,
-    pull_request_chip_state, pull_requests, running_checks,
+    pull_request_chip_state, pull_requests, running_checks, waits_to_merge,
 };
 pub(super) use state::{DetailMode, Open, cached_detail, open_link, parse_github_repo_slug, toggle_auto_wake};
 pub(in crate::screens) use surface::GitHubSurface;

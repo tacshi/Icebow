@@ -670,6 +670,41 @@ pub enum PrOffer {
     Unknown,
 }
 
+/// A merge the person agreed to while checks still ran: once they pass, the host merges the pull
+/// request, and only at the commit agreed to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoMerge {
+    pub head_sha: String,
+    #[serde(default)]
+    pub method: MergeMethod,
+}
+
+/// Why an [`AutoMerge`] was given up with nothing merged. Only the person sets another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutoMergeStop {
+    ChecksFailed {
+        #[serde(default)]
+        checks: Vec<String>,
+    },
+    NewCommit {
+        #[serde(default)]
+        head_sha: String,
+    },
+    ChangesRequested,
+    Conflicts {
+        #[serde(default)]
+        base: String,
+    },
+    /// The code host would not merge it, in its words.
+    Refused {
+        #[serde(default)]
+        why: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 /// Rich PR watch state kept on a session alongside `ci`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrWatchState {
@@ -700,6 +735,12 @@ pub struct PrWatchState {
     pub ready_to_merge: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_offer: Option<PrOffer>,
+    /// Set while the pull request waits to merge by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge: Option<AutoMerge>,
+    /// Why the last one was given up, until the pull request moves on or another is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge_stopped: Option<AutoMergeStop>,
 }
 
 /// Outward or irreversible GitHub mutation gated behind a native Icebow confirmation card.

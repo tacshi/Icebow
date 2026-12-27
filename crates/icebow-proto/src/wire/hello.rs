@@ -39,6 +39,8 @@ pub enum Feature {
     Board,
     /// The host supports managed forge repositories (`forge.repos`, `Saying.repos`, `sessions.retryPrepare`).
     ManagedRepos,
+    /// The host merges a pull request once its checks pass (`github.autoMerge`).
+    AutoMerge,
 }
 
 impl Feature {
@@ -55,6 +57,7 @@ impl Feature {
             Feature::SaidOnce => "said_once",
             Feature::Board => "board",
             Feature::ManagedRepos => "managed_repos",
+            Feature::AutoMerge => "auto_merge",
         }
     }
 }

@@ -419,6 +419,19 @@ pub enum Call {
         #[serde(default)]
         session: Option<SessionId>,
     },
+    /// Merges a pull request linked to `session` once its checks pass, only while its head is
+    /// still `expected_head_sha`.
+    #[serde(rename = "github.autoMerge")]
+    GitHubAutoMerge {
+        project: ProjectId,
+        session: SessionId,
+        number: u64,
+        expected_head_sha: String,
+        #[serde(default)]
+        method: MergeMethod,
+    },
+    #[serde(rename = "github.cancelAutoMerge")]
+    GitHubCancelAutoMerge { session: SessionId, number: u64 },
     /// Deletes the branch a merged pull request left, on GitHub and in the project's repository.
     #[serde(rename = "github.deleteBranch")]
     GitHubDeleteBranch { project: ProjectId, number: u64 },

@@ -1237,6 +1237,9 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
                 if is_running.get() {
                     let says = move || {
                         let link = entry.get();
+                        if let Some(session) = of().filter(|session| github::waits_to_merge(session, &link)) {
+                            return pull_request_chip_state(&session, &link).1.into();
+                        }
                         let prefix = prs.with(|all| pr_label_prefix(all, &link));
                         SharedString::from(format!("{prefix} \u{b7} Running"))
                     };

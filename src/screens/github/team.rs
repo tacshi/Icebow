@@ -7,7 +7,9 @@ use nsh_core::prelude::*;
 
 use super::{
     Open, open_link,
-    pulls::{chip_state_among, is_finished, pr_dedup_key, pr_matches_link, pull_requests, running_checks},
+    pulls::{
+        chip_state_among, is_finished, pr_dedup_key, pr_matches_link, pull_requests, running_checks, waits_to_merge,
+    },
 };
 use crate::{
     desk::Desk,
@@ -32,7 +34,8 @@ impl TeamPull {
     fn state_among(&self, all: &[GitHubLink]) -> (PullRequestChipStatus, SharedString) {
         let checked = running_checks(&self.by).and_then(|ci| ci.pr);
         let (status, says) = chip_state_among(&self.by, &self.link, all);
-        if checked.is_some_and(|pr| pr_matches_link(&self.link, pr.number, &pr.url)) {
+        let running = checked.is_some_and(|pr| pr_matches_link(&self.link, pr.number, &pr.url));
+        if running && !waits_to_merge(&self.by, &self.link) {
             return (status, format!("{says} \u{b7} Running").into());
         }
         (status, says.into())

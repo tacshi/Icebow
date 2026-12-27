@@ -2,6 +2,7 @@
 //! review threads, checks/files tabs, and detail-level GitHub actions (comment, merge, revert,
 //! branch deletion, and action-intent sessions).
 
+mod auto_merge;
 mod pull_actions;
 
 use crate::i18n::tr;
@@ -918,7 +919,7 @@ fn pull_detail_view(
         let offers = if detail.summary.state.eq_ignore_ascii_case("merged") {
             merged_offers(host, proj, &detail)
         } else {
-            pull_offers(host, mode, proj, &detail)
+            pull_offers(host, mode, proj, &detail, pull)
         };
         gh_detail_foot(offers).into_element()
     });
