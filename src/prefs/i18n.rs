@@ -417,6 +417,50 @@ mod tests {
         }
     }
 
+    /// The keys written out in `source` where it asks for words.
+    fn keys_asked_for(source: &str) -> Vec<&str> {
+        const ASKS: [&str; 7] = ["tr", "tr_string", "tr_args", "tr_args_string", "tr_count", "l", "ls"];
+        let mut keys = Vec::new();
+        for (at, _) in source.match_indices('(') {
+            let name = source[..at].rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
+            if !ASKS.contains(&name) {
+                continue;
+            }
+            // `tr_count` takes two: for one, and for more.
+            let mut rest = source[at + 1..].trim_start();
+            while let Some((key, after)) = rest.strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+                keys.push(key);
+                rest = after.trim_start().trim_start_matches(',').trim_start();
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn every_word_the_app_asks_for_is_there() {
+        let sample = r#"attr("no") + tr("common.open") + tr_count("confirm.stop_hosting_title_one", "confirm.stop_hosting_title_many", n) + tr(key)"#;
+        let found = ["common.open", "confirm.stop_hosting_title_one", "confirm.stop_hosting_title_many"];
+        assert_eq!(keys_asked_for(sample), found);
+        let en = parse_catalog(EN_JSON);
+        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let (mut asked, mut missing) = (0, Vec::new());
+        while let Some(folder) = folders.pop() {
+            for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    let keys = keys_asked_for(&source);
+                    asked += keys.len();
+                    let unknown = keys.into_iter().filter(|key| !en.contains_key(*key));
+                    missing.extend(unknown.map(|key| format!("{key} in {}", path.display())));
+                }
+            }
+        }
+        assert!(asked > 1000, "only {asked} found");
+        assert!(missing.is_empty(), "words asked for that no locale has: {missing:#?}");
+    }
+
     #[test]
     fn regional_and_script_tags_resolve_to_expected_translations() {
         let dict = translations();
