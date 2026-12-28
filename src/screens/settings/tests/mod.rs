@@ -800,7 +800,7 @@ fn proxy_mode_controls_mount_ios_system_segmented_control_and_switch_modes() -> 
 
 #[test]
 fn read_log_tail_discards_partial_first_line_including_split_utf8_codepoints() {
-    let dir = std::env::temp_dir().join(format!("icebow-log-tail-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("icebow-log-tail-partial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("icebowd.log");
