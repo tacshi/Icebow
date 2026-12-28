@@ -27,7 +27,8 @@ use super::{
 use crate::{
     files::{
         self, BranchPr, PrLinkMeta,
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, rollup_checks},
+        checks::{add_unreported, rollup_checks},
+        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus},
     },
     http,
 };
@@ -226,14 +227,22 @@ impl ForgejoProvider {
             .await
     }
 
-    async fn fetch_commit_checks(&self, remote: &ForgeRemote, sha: &str) -> Result<Vec<CheckItem>> {
-        if sha.is_empty() {
-            return Ok(Vec::new());
-        }
+    /// The checks of the pull request's last commit, and while it is open, those its base branch asks
+    /// for that nothing has reported yet.
+    async fn fetch_checks(&self, remote: &ForgeRemote, pr: &Value) -> Result<Vec<CheckItem>> {
         let (owner, name) = split_owner_repo(&remote.repo)?;
-        let path = format!("/repos/{owner}/{name}/commits/{sha}/status?limit={CHECKS_READ}");
-        let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
-        Ok(parse_commit_statuses(&told))
+        let mut checks = Vec::new();
+        if let Some(sha) = pr["head"]["sha"].as_str().filter(|sha| !sha.is_empty()) {
+            let path = format!("/repos/{owner}/{name}/commits/{sha}/status?limit={CHECKS_READ}");
+            let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            checks = parse_commit_statuses(&told);
+        }
+        if let Some(base) = pr["base"]["ref"].as_str().filter(|_| pr["state"] == "open" && checks.len() < CHECKS_READ) {
+            let path = format!("/repos/{owner}/{name}/branches/{}", encode_path_segment(base));
+            let branch = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            add_unreported(&mut checks, required_contexts(&branch), context_matches);
+        }
+        Ok(checks)
     }
 
     /// The reviews of a pull request, and what each says about a line of it, which Gitea keeps apart.
@@ -536,7 +545,7 @@ impl ForgeProvider for ForgejoProvider {
             let mut summary =
                 parse_pull_summary(&pr, &remote).context("Forgejo/Gitea returned an invalid pull request.")?;
             let (checks, reviews, raw_comments, merged) = tokio::join!(
-                self.fetch_commit_checks(&remote, &summary.head_sha),
+                self.fetch_checks(&remote, &pr),
                 self.fetch_reviews(&remote, number),
                 self.fetch_comments(&remote, number),
                 self.merged_branch_from_pr(&remote, &pr),
@@ -662,7 +671,7 @@ impl ForgeProvider for ForgejoProvider {
             let pr = self.fetch_pr_raw(&remote, number).await.ok()?;
             let head_sha = pr["head"]["sha"].as_str().unwrap_or_default().to_owned();
             let (checks, reviews, raw_comments, viewer) = tokio::join!(
-                self.fetch_commit_checks(&remote, &head_sha),
+                self.fetch_checks(&remote, &pr),
                 self.fetch_reviews(&remote, number),
                 self.fetch_comments(&remote, number),
                 self.fetch_viewer_login(&remote),
@@ -927,6 +936,35 @@ fn parse_mergeability(pr: &Value) -> Mergeability {
     }
 }
 
+fn required_contexts(branch: &Value) -> Vec<String> {
+    let asked = branch["status_check_contexts"].as_array().filter(|_| branch["enable_status_check"] == true);
+    asked.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// Whether the check `name` is one that `pattern` asks for, where `*` stands for any characters and
+/// `?` for one. A pattern with more to it than that is taken as reported: Icebow cannot tell.
+fn context_matches(pattern: &str, name: &str) -> bool {
+    if pattern.contains(['[', '{', '\\']) {
+        return true;
+    }
+    let (pattern, name): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // Where each start of `name` may end once the pattern so far is matched.
+    let mut reached = vec![false; name.len() + 1];
+    reached[0] = true;
+    for asked in pattern {
+        if asked == '*' {
+            let first = reached.iter().position(|at| *at).unwrap_or(reached.len());
+            reached[first..].fill(true);
+        } else {
+            for at in (0..name.len()).rev() {
+                reached[at + 1] = reached[at] && (asked == '?' || asked == name[at]);
+            }
+            reached[0] = false;
+        }
+    }
+    reached[name.len()]
+}
+
 fn parse_commit_statuses(v: &Value) -> Vec<CheckItem> {
     let list = v["statuses"].as_array().or_else(|| v.as_array()).map(Vec::as_slice).unwrap_or_default();
     list.iter()
@@ -1179,6 +1217,23 @@ mod tests {
     }
 
     #[test]
+    fn a_required_check_is_found_by_its_pattern() {
+        for (pattern, name) in
+            [("ci", "ci"), ("ci / *", "ci / test (push)"), ("*test*", "a test b"), ("c?", "ci"), ("*", "")]
+        {
+            assert!(context_matches(pattern, name), "{pattern} {name}");
+        }
+        for (pattern, name) in [("ci", "ci / test"), ("ci / *", "lint"), ("c?", "c"), ("", "ci"), ("*x", "ci")] {
+            assert!(!context_matches(pattern, name), "{pattern} {name}");
+        }
+        assert!(context_matches("{ci,lint}", "other"));
+        assert_eq!(
+            required_contexts(&json!({ "enable_status_check": false, "status_check_contexts": ["ci"] })),
+            [""; 0]
+        );
+    }
+
+    #[test]
     fn forgejo_parses_codeberg_and_registered_gitea_hosts() {
         let home = std::env::temp_dir().join(format!("icebow-fj-parse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -1283,6 +1338,12 @@ mod tests {
                 ])
                 .to_string(),
             ),
+            (
+                "GET".into(),
+                "/api/v1/repos/ada/icebow/branches/main".into(),
+                200,
+                r#"{"enable_status_check":true,"status_check_contexts":["wood*","deploy / *"]}"#.into(),
+            ),
             ("GET".into(), "/api/v1/user".into(), 200, r#"{"login":"ada"}"#.into()),
             (
                 "GET".into(),
@@ -1310,7 +1371,7 @@ mod tests {
 
         let (detail, _) = fj.pull(ForgeCtx::of(&repo_dir), 7).await.unwrap();
         assert_eq!(detail.summary.review_decision, ReviewDecision::Approved);
-        assert_eq!(detail.summary.checks, CheckRollup::Passed);
+        assert_eq!(detail.summary.checks, CheckRollup::Pending, "a required check has yet to report");
         assert!(detail.capabilities.expected_head_sha_merge);
         assert!(!detail.capabilities.check_logs);
         let inline = detail.threads.iter().find(|t| t.path == "src/lib.rs").unwrap();
@@ -1323,6 +1384,9 @@ mod tests {
         let snap = fj.pr_watch_snapshot(ForgeCtx::new(&repo_dir, "ada/icebow"), 7).await.unwrap();
         assert!(snap.remarks.iter().find(|r| r.author == "collab").unwrap().trusted_for_auto_wake());
         assert!(!snap.remarks.iter().find(|r| r.author == "outsider").unwrap().trusted_for_auto_wake());
+
+        let checks: Vec<_> = snap.checks.iter().map(|c| (c.name.as_str(), c.status.as_str())).collect();
+        assert_eq!(checks, [("woodpecker", "completed"), ("deploy / *", "expected")]);
 
         let inline = snap.remarks.iter().find(|r| r.id == "301").unwrap();
         assert_eq!((inline.path.as_deref(), inline.line), (Some("src/lib.rs"), Some(12)));

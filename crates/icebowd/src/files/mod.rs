@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 
 mod branch;
 pub(crate) mod bundle;
+mod checks;
 pub(crate) mod ci;
 mod find;
 pub(crate) mod forge;
@@ -345,9 +346,14 @@ pub(crate) fn patch(folder: &Path, before: &str, after: &str) -> Result<(String,
     shown(folder, before, after, None)
 }
 
+/// Asks Git for a diff to be read line by line, whatever the person's own diff settings are: no
+/// colours, no programs of theirs run, and an unchanged blank line keeps the space it starts with.
+pub(crate) const PLAIN_DIFF: [&str; 6] =
+    ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+
 fn shown(folder: &Path, before: &str, after: &str, only: Option<&str>) -> Result<(String, bool)> {
     let mut asked = git(folder);
-    asked.args(["diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", before, after]);
+    asked.args(PLAIN_DIFF).args(["--no-renames", "--unified=3", before, after]);
     if let Some(path) = only {
         asked.args(["--", path]);
     }
@@ -462,6 +468,13 @@ mod tests {
         assert!(!cut);
         assert!(shown.contains("@@ -1,3 +1,4 @@"), "{shown}");
         assert!(shown.contains("-tue,05:03\n+tue,05:10\n+wed,05:51\n"), "{shown}");
+        out(git(&repo).args(["config", "diff.suppressBlankEmpty", "true"])).unwrap();
+        std::fs::write(repo.join("notes.txt"), "a\n\nb\n").unwrap();
+        let blank = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/3/before").unwrap();
+        std::fs::write(repo.join("notes.txt"), "a\n\nc\n").unwrap();
+        let past = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/3/after").unwrap();
+        assert!(diff(&repo, &blank, &past, "notes.txt").unwrap().0.contains("\n a\n \n-b\n+c\n"));
+        std::fs::write(repo.join("notes.txt"), "spring tide\n").unwrap();
         let same = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/2/before").unwrap();
         assert_eq!(changed(&repo, &after, &same).unwrap(), []);
         let _ = std::fs::remove_dir_all(home);

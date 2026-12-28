@@ -219,8 +219,8 @@ fn build_diff_pack_with_bases(
             block.push_str(&stat);
         }
         let mut room = MAX_INLINE_DIFF_BYTES;
-        if let Some(diff) =
-            files::git_output(folder, &["diff", base_ref]).or_else(|| files::git_output(folder, &["diff"]))
+        if let Some(diff) = files::git_output(folder, &[&files::PLAIN_DIFF[..], &[base_ref]].concat())
+            .or_else(|| files::git_output(folder, &files::PLAIN_DIFF))
         {
             if diff.len() <= room {
                 room -= diff.len();
