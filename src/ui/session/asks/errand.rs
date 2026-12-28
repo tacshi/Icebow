@@ -324,10 +324,10 @@ fn picker_panel(selection: ErrandSelection) -> View {
                     let opt_id = stored(effort_opt.id.clone());
                     let val = stored(choice.value.clone());
                     let def = stored(default_val.clone());
-                    let text = SharedString::from(choice.name.clone());
+                    let text = crate::i18n::said(effort_opt.choice_display_name(choice));
                     let spoken = tr_args(
                         "sessions.asks.errand.set_option_a11y",
-                        &[("option", &effort_opt.name), ("choice", &choice.name)],
+                        &[("option", &effort_opt.name), ("choice", &text)],
                     );
                     choice_chip(
                         text,

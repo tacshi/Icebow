@@ -365,6 +365,13 @@ pub enum Call {
     SettleHelper { session: SessionId },
     #[serde(rename = "sessions.archive")]
     Archive { session: SessionId, archived: bool },
+    /// Permanently deletes archived sessions on this host. When `sessions` is non-empty, only
+    /// those archived session IDs are eligible; when empty, all archived sessions are eligible.
+    #[serde(rename = "sessions.clearArchived")]
+    ClearArchived {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sessions: Vec<SessionId>,
+    },
     #[serde(rename = "sessions.pin")]
     Pin { session: SessionId, pinned: bool },
     /// Adds or removes an extra in-place context repository on an open session.

@@ -1676,6 +1676,9 @@
     },
     "settings_sessions": {
       "bring_back_title": "Recuperar %{title}",
+      "clear_archived": "Borrar sesiones archivadas",
+      "clear_archived_kept_one": "Se conservó 1 sesión archivada porque todavía tiene un worktree, una rama sin fusionar o un fork.",
+      "clear_archived_kept_many": "Se conservaron %{count} sesiones archivadas porque todavía tienen un worktree, una rama sin fusionar o un fork.",
       "it": "Este",
       "open_title": "Abrir %{title}",
       "unexpected_sign_in_response_why": "Respuesta de inicio de sesión inesperada: %{why}"
@@ -4279,6 +4282,9 @@
     "delete_branch_about": "Esto eliminará la rama de origen del PR #%{number} en el repositorio remoto.",
     "revert_pr_title": "¿Revertir el PR #%{number}?",
     "revert_pr_about": "Esto abrirá un pull request de reversión que deshace los cambios fusionados del PR #%{number}.",
+    "clear_archived_title_one": "¿Borrar 1 sesión archivada?",
+    "clear_archived_title_many": "¿Borrar %{count} sesiones archivadas?",
+    "clear_archived_about": "Esto elimina permanentemente estas sesiones archivadas, su historial y sus archivos entregados y recibidos. Las sesiones que aún tienen un worktree, una rama sin fusionar o un fork se conservan. Esta acción no se puede deshacer.",
     "reset_shortcuts_title": "¿Restablecer todos los atajos personalizados?",
     "reset_shortcuts_about": "Todos los atajos personalizados de teclado y control remoto volverán a los valores predeterminados del perfil activo.",
     "stop_hosting_title": "¿Dejar de ejecutar sesiones en este equipo?",

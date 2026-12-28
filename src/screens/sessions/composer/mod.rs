@@ -516,11 +516,13 @@ fn sidecar_option_choices(
         chosen: selected.is_none(),
     });
     for c in &opt.choices {
-        let is_chosen = selected.is_some_and(|s| s == c.value || s.eq_ignore_ascii_case(&c.name));
+        let display_name = opt.choice_display_name(c);
+        let is_chosen = selected
+            .is_some_and(|s| s == c.value || s.eq_ignore_ascii_case(&c.name) || s.eq_ignore_ascii_case(display_name));
         out.push(SidecarOptionChoice {
             key: SharedString::from(c.value.clone()),
-            name: SharedString::from(c.name.clone()),
-            about: SharedString::from(c.about.clone()),
+            name: crate::i18n::said(display_name),
+            about: crate::i18n::said(&c.about),
             chosen: is_chosen,
         });
     }

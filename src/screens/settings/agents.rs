@@ -1058,11 +1058,16 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
         let name = move || option.with(|o| said(&o.name));
         let about = move || option.with(|o| said(&o.about));
         let all = move || {
-            option
-                .with(|o| o.choices.clone())
-                .into_iter()
-                .map(|c| Pick { key: c.value.into(), name: said(&c.name), about: said(&c.about) })
-                .collect()
+            option.with(|o| {
+                o.choices
+                    .iter()
+                    .map(|c| Pick {
+                        key: c.value.clone().into(),
+                        name: said(o.choice_display_name(c)),
+                        about: said(&c.about),
+                    })
+                    .collect()
+            })
         };
         let chosen = move || {
             let opt_key = format!("{}:{}", agent_name(), id.get());
@@ -1725,10 +1730,17 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         let name = move || option.with(|option| said(&option.name));
         let about = move || option.with(|option| said(&option.about));
         let all = move || {
-            let offered = option.with(|option| option.choices.clone()).into_iter();
-            offered
-                .map(|choice| Pick { key: choice.value.into(), name: said(&choice.name), about: said(&choice.about) })
-                .collect()
+            option.with(|option| {
+                option
+                    .choices
+                    .iter()
+                    .map(|choice| Pick {
+                        key: choice.value.clone().into(),
+                        name: said(option.choice_display_name(choice)),
+                        about: said(&choice.about),
+                    })
+                    .collect()
+            })
         };
         let chosen = move || {
             let at = option
