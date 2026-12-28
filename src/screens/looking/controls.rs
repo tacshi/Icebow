@@ -860,13 +860,15 @@ pub(super) fn mobile_thumb_hud(
                 });
 
                 let scroll_dir_btn = when(is_trackpad, move || {
-                    let inverted = move || controls.is_natural_scroll();
-                    let glyph = move || if inverted() { Icon::ChevronUp } else { Icon::ChevronDown };
-                    let spoken = move || -> SharedString { tr("app.looking_controls.2_finger_drag") };
-                    small_icon_button_sized(Icon::Refresh, mobile_hud_button_height(), spoken)
-                        .child(icon_of(glyph, 14.0))
-                        .style_when(inverted, |s| s.text_color(crate::ui::paint::PRIMARY))
-                        .rounded_full()
+                    let natural = move || controls.is_natural_scroll();
+                    let name = move || -> SharedString {
+                        if natural() {
+                            tr("app.looking_controls.scroll_drag_down_scrolls_up")
+                        } else {
+                            tr("app.looking_controls.scroll_drag_down_scrolls_down")
+                        }
+                    };
+                    hud_pill(|| Icon::ArrowUpDown, || tr("app.looking_controls.scroll"), name, natural, false)
                         .test_id("screen-scroll-direction")
                         .on_press(move || {
                             controls.toggle_natural_scroll();

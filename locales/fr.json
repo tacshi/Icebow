@@ -867,6 +867,8 @@
       "right_middle_click": "Clic droit / milieu",
       "scroll": "Défiler",
       "scroll_down": "Défiler vers le bas",
+      "scroll_drag_down_scrolls_down": "Glisser vers le bas à 2 doigts fait défiler vers le bas (toucher pour inverser)",
+      "scroll_drag_down_scrolls_up": "Glisser vers le bas à 2 doigts fait défiler vers le haut (toucher pour inverser)",
       "scroll_up": "Défiler vers le haut",
       "scroll_wheel_2_finger": "Molette / 2 doigts",
       "scroll_zoom": "Défiler / zoomer",

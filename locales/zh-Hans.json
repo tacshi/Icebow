@@ -867,6 +867,8 @@
       "right_middle_click": "右键 / 中键单击",
       "scroll": "滚动",
       "scroll_down": "向下滚动",
+      "scroll_drag_down_scrolls_down": "双指向下拖动时向下滚动（点按反转）",
+      "scroll_drag_down_scrolls_up": "双指向下拖动时向上滚动（点按反转）",
       "scroll_up": "向上滚动",
       "scroll_wheel_2_finger": "滚轮 / 双指",
       "scroll_zoom": "滚动 / 缩放",
