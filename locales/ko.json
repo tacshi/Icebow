@@ -867,6 +867,8 @@
       "right_middle_click": "오른쪽 / 가운데 클릭",
       "scroll": "스크롤",
       "scroll_down": "아래로 스크롤",
+      "scroll_drag_down_scrolls_down": "두 손가락으로 아래로 드래그하면 아래로 스크롤(탭하면 반전)",
+      "scroll_drag_down_scrolls_up": "두 손가락으로 아래로 드래그하면 위로 스크롤(탭하면 반전)",
       "scroll_up": "위로 스크롤",
       "scroll_wheel_2_finger": "휠 / 두 손가락",
       "scroll_zoom": "스크롤 / 확대",

@@ -867,6 +867,8 @@
       "right_middle_click": "右鍵 / 中鍵點按",
       "scroll": "捲動",
       "scroll_down": "向下捲動",
+      "scroll_drag_down_scrolls_down": "雙指向下拖移時向下捲動（點按反轉）",
+      "scroll_drag_down_scrolls_up": "雙指向下拖移時向上捲動（點按反轉）",
       "scroll_up": "向上捲動",
       "scroll_wheel_2_finger": "滾輪 / 雙指",
       "scroll_zoom": "捲動 / 縮放",

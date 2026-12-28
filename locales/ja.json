@@ -867,6 +867,8 @@
       "right_middle_click": "右 / 中クリック",
       "scroll": "スクロール",
       "scroll_down": "下にスクロール",
+      "scroll_drag_down_scrolls_down": "2本指で下にドラッグすると下にスクロール（タップで反転）",
+      "scroll_drag_down_scrolls_up": "2本指で下にドラッグすると上にスクロール（タップで反転）",
       "scroll_up": "上にスクロール",
       "scroll_wheel_2_finger": "ホイール / 2本指",
       "scroll_zoom": "スクロール / ズーム",

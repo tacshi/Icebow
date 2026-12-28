@@ -867,6 +867,8 @@
       "right_middle_click": "Right / Middle click",
       "scroll": "Scroll",
       "scroll_down": "Scroll down",
+      "scroll_drag_down_scrolls_down": "2-finger drag down scrolls down (tap to reverse)",
+      "scroll_drag_down_scrolls_up": "2-finger drag down scrolls up (tap to reverse)",
       "scroll_up": "Scroll up",
       "scroll_wheel_2_finger": "Scroll wheel / 2-finger",
       "scroll_zoom": "Scroll / Zoom",

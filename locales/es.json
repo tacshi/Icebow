@@ -867,6 +867,8 @@
       "right_middle_click": "Clic derecho / central",
       "scroll": "Desplazar",
       "scroll_down": "Desplazar hacia abajo",
+      "scroll_drag_down_scrolls_down": "Arrastrar hacia abajo con 2 dedos desplaza hacia abajo (toca para invertir)",
+      "scroll_drag_down_scrolls_up": "Arrastrar hacia abajo con 2 dedos desplaza hacia arriba (toca para invertir)",
       "scroll_up": "Desplazar hacia arriba",
       "scroll_wheel_2_finger": "Rueda / 2 dedos",
       "scroll_zoom": "Desplazar / ampliar",
