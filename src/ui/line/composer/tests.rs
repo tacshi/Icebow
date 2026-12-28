@@ -371,3 +371,154 @@ fn typing_space_after_session_id_auto_chips_local_and_remote_references() {
     undo_editor.dispatch(undo_tr).unwrap();
     assert!(!flag.load(Ordering::Relaxed));
 }
+
+/// An editor of `text` with its caret at `caret`, that keeps what is typed after a mark out of it.
+fn closing(text: &str, caret: usize) -> EditorSession {
+    let schema = as_typed().schema().clone();
+    let doc = schema.node("doc", None, blocks_of(&schema, text).unwrap(), Vec::new()).unwrap();
+    let config = EditorStateConfig::new(schema).doc(doc).plugins(vec![Arc::new(CloseMarks) as Plugin]);
+    let session = EditorSession::new(EditorState::create(config).unwrap(), NodeViews::new());
+    move_caret(&session, caret);
+    session
+}
+
+fn change(session: &EditorSession, made: impl FnOnce(&mut Transaction)) {
+    let mut tr = session.state().tr();
+    made(&mut tr);
+    session.dispatch(tr).unwrap();
+}
+
+fn type_in(session: &EditorSession, text: &str) {
+    for letter in text.chars() {
+        change(session, |tr| {
+            tr.insert_text(&letter.to_string(), None, None);
+        });
+    }
+}
+
+#[test]
+fn what_is_typed_after_a_mark_stays_out_of_it_however_the_caret_got_there() {
+    for (text, end, then) in [
+        ("on `main`", 8, "on `main` if so"),
+        ("on **main**", 8, "on **main** if so"),
+        ("on ~~main~~", 8, "on ~~main~~ if so"),
+    ] {
+        let session = closing(text, end);
+        type_in(&session, " if so");
+        assert_eq!(markdown_of(session.state().doc()), then);
+    }
+    // Words after it deleted back to its end.
+    let session = closing("on `main` x", 10);
+    for at in [9, 8] {
+        change(&session, |tr| {
+            tr.delete(at, at + 1).unwrap();
+        });
+    }
+    type_in(&session, ", ok");
+    assert_eq!(markdown_of(session.state().doc()), "on `main`, ok");
+}
+
+#[test]
+fn what_is_typed_inside_a_mark_stays_in_it() {
+    let session = closing("on `man`", 6);
+    type_in(&session, "i");
+    assert_eq!(markdown_of(session.state().doc()), "on `main`");
+
+    // The last letters deleted and typed again.
+    let session = closing("on `mian`", 8);
+    for at in [7, 6, 5] {
+        change(&session, |tr| {
+            tr.delete(at, at + 1).unwrap();
+        });
+    }
+    type_in(&session, "ain");
+    assert_eq!(markdown_of(session.state().doc()), "on `main`");
+
+    // Turned on by its shortcut, then turned off.
+    let session = closing("on ", 4);
+    let code = session.state().schema().mark("code", None).unwrap();
+    change(&session, |tr| {
+        tr.add_stored_mark(&code);
+    });
+    type_in(&session, "main");
+    change(&session, |tr| {
+        tr.remove_stored_mark(&code);
+    });
+    type_in(&session, " if so");
+    assert_eq!(markdown_of(session.state().doc()), "on `main` if so");
+}
+
+mod in_the_line {
+    use nsh_core::{EventKind, EventPayload, PayloadValue, platform::Os};
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    use super::super::*;
+
+    #[derive(Clone, PartialEq, Props)]
+    struct IosLineProps {
+        starts: String,
+    }
+
+    #[component]
+    fn IosLine(props: IosLineProps) -> impl IntoElement {
+        let draft = signal(props.starts.clone());
+        let line = Composer {
+            draft,
+            returned: signal(0),
+            chose_files: signal(0),
+            blank: signal(true),
+            handle: LineField::default(),
+            on_files: None,
+            naming: None,
+            spell_check: Some(Rc::new(|| false)),
+            has_prediction: computed(|| false),
+            accepted_prediction: signal(0),
+        }
+        .build(String::new, 16.0, 24.0, 44.0, false);
+        view().w_full().child(line).child(label(move || format!("draft[{}]", draft.get()), Type::Body))
+    }
+
+    fn line(starts: &'static str) -> Headless {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root_with::<IosLine>(move || IosLineProps {
+            starts: starts.to_owned(),
+        }));
+        config.environment.os = Os::Ios;
+        config.environment.apple_keyboard = true;
+        config.viewport = nsh_core::Size { width: px(1024.0), height: px(768.0) };
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:line").unwrap();
+        app.type_text("id:line", "").unwrap();
+        app
+    }
+
+    /// iOS reports the caret of the field that takes the keys at `at`, long enough for the editor
+    /// to follow it. Sent to every node: only that field listens.
+    fn caret(app: &mut Headless, at: usize) {
+        let at = PayloadValue::Number(at as f64);
+        for id in 1..4096 {
+            let place = vec![("start", at.clone()), ("end", at.clone())];
+            app.engine().control().dispatch_event(id, EventKind::SelectionChange, EventPayload::Map(place));
+        }
+        app.settle();
+        app.wait(Duration::from_millis(80)).unwrap();
+    }
+
+    #[test]
+    fn code_ends_at_its_backtick_when_ios_moves_the_caret_away_and_back() {
+        let mut app = line("");
+        app.type_text("id:line", "on `main`").unwrap();
+        assert_eq!(app.screen().input_field_text("id:line").unwrap(), Some("on main"));
+        caret(&mut app, 0);
+        caret(&mut app, 7);
+        app.type_text("id:line", " if so").unwrap();
+        app.wait_for("text:draft[on `main` if so]").unwrap();
+    }
+
+    #[test]
+    fn code_that_ends_a_draft_brought_back_is_not_typed_into() {
+        let mut app = line("on `main`");
+        app.type_text("id:line", " if so").unwrap();
+        app.wait_for("text:draft[on `main` if so]").unwrap();
+    }
+}
