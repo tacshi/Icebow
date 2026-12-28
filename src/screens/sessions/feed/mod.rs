@@ -1202,6 +1202,23 @@ fn opened_feed_live(
             crate::screens::canvas::render_timeline_canvas_card(desk, host, id, field, shown, fallback)
         }),
     });
+    // Quotes in the message box of the main chat, this one or the one whose side chat this is, with
+    // nothing over it: opening that chat can bring its side chat back up.
+    let quote_in_main = move |quote: icebow_proto::Quote| {
+        let (target_host, target) = match untracked(of).role {
+            Some(role) => {
+                let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
+                    host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
+                    return;
+                };
+                (parent_host, role.parent)
+            }
+            None => (host, id()),
+        };
+        desk.ask_about(&target_host, &target, quote);
+        desk.stage().reveal_main_composer();
+        field.focus();
+    };
     provide_context(RoleCards {
         status: Rc::new(move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>| {
             let target_host = match remote_host {
@@ -1260,19 +1277,7 @@ fn opened_feed_live(
             let Some(role) = untracked(of).role else {
                 return;
             };
-            let parent_host = match role.parent_host.as_ref() {
-                Some(id) => {
-                    let Some(parent) = untracked(|| desk.host_by_id(id)) else {
-                        host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
-                        return;
-                    };
-                    parent
-                }
-                None => host,
-            };
-            desk.ask_about(&parent_host, &role.parent, icebow_proto::Quote::sidecar(&role.handle, trimmed));
-            desk.stage().reveal_main_composer();
-            field.focus();
+            quote_in_main(icebow_proto::Quote::sidecar(&role.handle, trimmed));
         }),
     });
     let page = element_ref();
@@ -1300,23 +1305,7 @@ fn opened_feed_live(
         .child(history(
             move || blocks.with(|blocks| Rc::clone(&blocks.0)),
             Some(Rc::new(Known::in_session(desk, host, id))),
-            move |quote| {
-                let (target_host, target) = match untracked(of).role {
-                    Some(role) => {
-                        let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
-                            host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
-                            return;
-                        };
-                        (parent_host, role.parent)
-                    }
-                    None => (host, id()),
-                };
-                desk.ask_about(&target_host, &target, quote);
-                if in_stage {
-                    desk.stage().reveal_main_composer();
-                }
-                field.focus();
-            },
+            quote_in_main,
             move |all, first| host.show_pictures(all, first, Some(id())),
             move |going: Going| {
                 if let Going::File(path) = going {

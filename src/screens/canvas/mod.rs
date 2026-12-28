@@ -1496,6 +1496,8 @@ fn inline_canvas_card(
 
 /// Synchronizes host-owned Canvases into the Right Stage, registering/unregistering `CanvasSurface`
 /// instances and auto-opening newly created `CanvasFocus::Auto` canvases for the active session.
+/// None opens by itself while a quote waits in the message box for words, as after
+/// `Quote in main chat` opened that chat: the person opens it from the conversation.
 pub(crate) fn sync_canvases(desk: Desk) {
     let stage = desk.stage();
     let registered = stored(RefCell::new((Option::<PathBuf>::None, HashMap::<SurfaceId, Owner>::new())));
@@ -1561,7 +1563,8 @@ pub(crate) fn sync_canvases(desk: Desk) {
         let open_session = host.open_session().map(|s| s.id);
         let canvases = host.all_canvases();
         untracked(|| {
-            let ready = host.take_ready_canvas_opens(open_session.as_ref());
+            let quoting = desk.drafts().quotes().with(|quotes| !quotes.is_empty());
+            let ready = host.take_ready_canvas_opens(open_session.as_ref(), quoting);
             if ready.is_empty() {
                 return;
             }

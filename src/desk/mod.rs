@@ -1384,15 +1384,18 @@ impl Desk {
         });
     }
 
-    /// Opens `session` on `host` and attaches `quote` to its composer draft.
+    /// Opens `session` on `host` and attaches `quote` to its composer draft, both at once: what
+    /// follows the open session finds the quote there.
     pub(crate) fn ask_about(&self, host: &Host, session: &SessionId, quote: Quote) {
-        self.open_on(host, session);
-        if let Some((prev_home, prev_session)) =
-            untracked(|| self.drafts.speak_to((host.place().home().clone(), Some(session.clone()))))
-        {
-            self.flush_draft_for(&prev_home, &prev_session);
-        }
-        self.drafts.quote(quote);
+        batch(|| {
+            self.open_on(host, session);
+            if let Some((prev_home, prev_session)) =
+                untracked(|| self.drafts.speak_to((host.place().home().clone(), Some(session.clone()))))
+            {
+                self.flush_draft_for(&prev_home, &prev_session);
+            }
+            self.drafts.quote(quote);
+        });
     }
 
     pub(crate) fn go_home(&self) {
