@@ -26,6 +26,12 @@ impl HostClock {
         unix_ms() + self.ahead_ms.map_or(0.0, |ahead| ahead.get_untracked())
     }
 
+    /// How far this clock is ahead of `other`.
+    pub fn ahead_of(self, other: Self) -> f64 {
+        let ahead = |clock: Self| clock.ahead_ms.map_or(0.0, |ahead| ahead.get());
+        ahead(self) - ahead(other)
+    }
+
     /// The time there, told again each `tick` while `ticks` holds and the app is not in the background.
     pub fn every(self, tick: Duration, ticks: impl Fn() -> bool + 'static) -> Signal<f64> {
         let now = signal(self.now_ms());

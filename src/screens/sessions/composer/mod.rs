@@ -635,40 +635,16 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
 /// utilization (>= 80%) or warning-level idle utilization (>= 70% and >= 100k tokens, idle >= 5 min).
 fn context_nudge_pill(desk: Desk, visible: Signal<bool>) -> impl IntoElement {
     let dismissed: Signal<Option<(SessionId, u64)>> = signal(None);
-    let now = signal(nsh_core::time::unix_ms());
-    let pane_active = crate::keybindings::PaneActive::current();
-    let should_tick = computed(move || {
-        if lifecycle() == nsh_core::platform::Lifecycle::Background || !pane_active.is_none_or(|gate| gate.get()) {
-            return false;
-        }
-        desk.current().open_session().is_some_and(|session| {
-            matches!(session.state, SessionState::Done | SessionState::Stopped) && session.context_usage.is_some()
-        })
-    });
-    effect(move || {
-        if !should_tick.get() {
-            return;
-        }
-        let _ = now.try_set(nsh_core::time::unix_ms());
-        spawn(async move {
-            loop {
-                timer(std::time::Duration::from_secs(60)).await;
-                if !now.try_set(nsh_core::time::unix_ms()) {
-                    break;
-                }
-            }
-        });
-    });
     let nudge = computed(move || {
-        let now_ms = now.get() as u64;
-        let session = desk.current().open_session()?;
+        let host = desk.current();
+        let session = host.open_session()?;
         let resting = matches!(session.state, SessionState::Done | SessionState::Stopped);
         let usage = session.context_usage?;
         let key = (session.id.clone(), usage.updated_ms);
         if dismissed.with(|d| d.as_ref() == Some(&key)) {
             return None;
         }
-        let idle_ms = now_ms.saturating_sub(session.updated_ms);
+        let idle_ms = (host.now_ms() as u64).saturating_sub(session.updated_ms);
         let reason = context_nudge_reason(usage.used, usage.size, resting, idle_ms)?;
         Some((session.id, usage.updated_ms, reason, usage.percent()))
     });
