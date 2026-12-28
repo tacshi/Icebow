@@ -217,7 +217,11 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.wait_for("label:/^Quill, .*new sessions start with it\\. Selected$/")?;
     app.wait_for("text:/^New sessions on this computer start with it/")?;
     app.wait_for("label:Use in Icebow")?;
-    app.wait_for("label:/^Absent, Not installed\\. Show its settings$/")?;
+    assert_eq!(
+        app.screen().count("label:/^Absent, /")?,
+        0,
+        "uninstalled agents stay in the Add Agent picker rather than cluttering the rail"
+    );
     assert_eq!(app.screen().count("text:Choose for me")?, 0);
     assert_eq!(app.screen().count("label:Agent command")?, 0);
     app.press("label:Use in Icebow")?;
@@ -227,7 +231,10 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     app.wait_for("text:/^New sessions on this computer start with it/")?;
     app.wait_for("label:/^Quill, .*new sessions start with it\\. Selected$/")?;
     assert_eq!(app.screen().count("label:/^Another agent, /")?, 0);
-    app.press("label:Add another agent")?;
+    app.press("label:Add agent")?;
+    app.wait_for("id:agents-add-picker")?;
+    app.wait_for("id:agents-add-absent-acp")?;
+    app.press("id:agents-add-custom")?;
     app.wait_for("label:Agent command")?;
     app.wait_for("text:/^Enter a command above to use it in new sessions\\.$/")?;
     assert_eq!(app.screen().count("text:/^Make default$/")?, 0, "with no command there is nothing to start");
