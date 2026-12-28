@@ -867,12 +867,10 @@ pub(super) fn tab_primary_and_detail(tab: &RexTabRow, written_pwd: impl Fn(&str)
             win_lbl.to_owned()
         } else {
             let blk = primary.target.block_label.trim();
-            let custom_blk =
-                !blk.is_empty() && blk != primary.target.session_label.trim() && !blk.eq_ignore_ascii_case("shell");
             let clean_title =
                 primary.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !looks_like_shell_prompt_title(t));
-            if custom_blk {
-                blk.to_owned()
+            if let Some(given) = primary.given_label() {
+                given.to_owned()
             } else if let Some(proc_name) = primary.process_display_name() {
                 // Prefer the live tool/shell name (e.g. `Homebrew`, `zsh`) when OSC title is a generic
                 // `user@host:path` shell prompt or empty; preserve explicit custom program titles.
@@ -1581,9 +1579,8 @@ pub(in crate::screens) fn sidebar_session_title(row: &RexSessionRow) -> String {
 /// Primary title for an individual Rex pane (used for pane tabs and single-pane fallbacks).
 pub(in crate::screens) fn sidebar_pane_title(row: &RexPaneRow) -> String {
     let blk = row.target.block_label.trim();
-    let custom_blk = !blk.is_empty() && blk != row.target.session_label.trim() && !blk.eq_ignore_ascii_case("shell");
-    if custom_blk {
-        return blk.to_owned();
+    if let Some(given) = row.given_label() {
+        return given.to_owned();
     }
     if let Some(proc_name) = row.process_display_name() {
         if let Some(title) =

@@ -559,7 +559,20 @@ pub fn is_shell_command(raw: &str) -> bool {
     };
     matches!(
         norm.as_str(),
-        "zsh" | "bash" | "sh" | "fish" | "nu" | "nushell" | "dash" | "tcsh" | "csh" | "ksh" | "ash" | "pwsh" | "cmd"
+        "zsh"
+            | "bash"
+            | "sh"
+            | "fish"
+            | "nu"
+            | "nushell"
+            | "dash"
+            | "tcsh"
+            | "csh"
+            | "ksh"
+            | "ash"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
     )
 }
 
