@@ -642,6 +642,9 @@ impl Host {
             Call::Settle { session } => sessions.settle_explicit(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
+            Call::ClearArchived { sessions: ids } => {
+                sessions.clear_archived(ids).await.map(|(cleared, kept)| json!({ "cleared": cleared, "kept": kept }))
+            }
             Call::Pin { session, pinned } => sessions.pin(&session, pinned).map(done),
             Call::SessionProject { session, project, include } => {
                 sessions.set_session_project(&session, &project, include).map(done)

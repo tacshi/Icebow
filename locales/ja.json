@@ -1676,6 +1676,9 @@
     },
     "settings_sessions": {
       "bring_back_title": "%{title} を元に戻す",
+      "clear_archived": "アーカイブ済みセッションをクリア",
+      "clear_archived_kept_one": "ワークツリー、未マージブランチ、またはフォークが残っているため、1 件のアーカイブ済みセッションを保持しました。",
+      "clear_archived_kept_many": "ワークツリー、未マージブランチ、またはフォークが残っているため、%{count} 件のアーカイブ済みセッションを保持しました。",
       "it": "これ",
       "open_title": "%{title} を開く",
       "unexpected_sign_in_response_why": "サインインの応答が想定外です：%{why}"
@@ -4279,6 +4282,9 @@
     "delete_branch_about": "リモートリポジトリから PR #%{number} のヘッドブランチを削除します。",
     "revert_pr_title": "PR #%{number} をリバートしますか？",
     "revert_pr_about": "PR #%{number} のマージ済み変更を取り消すリバート PR を作成します。",
+    "clear_archived_title_one": "アーカイブ済みセッション 1 件をクリアしますか？",
+    "clear_archived_title_many": "アーカイブ済みセッション %{count} 件をクリアしますか？",
+    "clear_archived_about": "これらのアーカイブ済みセッション、履歴、および引き渡し・受信ファイルが完全に削除されます。ワークツリー、未マージブランチ、またはフォークが残っているセッションは保持されます。元に戻すことはできません。",
     "reset_shortcuts_title": "すべてのカスタムショートカットをリセットしますか？",
     "reset_shortcuts_about": "カスタムのキーボードおよびリモコン割り当てが現在のプリセットの初期値に戻ります。",
     "stop_hosting_title": "このコンピュータでのセッション実行を停止しますか？",

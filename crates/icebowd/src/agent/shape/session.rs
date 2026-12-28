@@ -56,14 +56,18 @@ pub(in crate::agent) fn options(said: &Value) -> Vec<AgentOption> {
             .collect();
         let id =
             declared["id"].as_str().or_else(|| declared["configId"].as_str()).filter(|id| !id.is_empty())?.to_owned();
-        (!choices.is_empty()).then(|| AgentOption {
-            id,
-            name: text(&declared["name"]),
-            about: text(&declared["description"]),
-            category: text(&declared["category"]),
-            choices,
-            current: text(&declared["currentValue"]),
-            chosen: String::new(),
+        (!choices.is_empty()).then(|| {
+            let mut opt = AgentOption {
+                id,
+                name: text(&declared["name"]),
+                about: text(&declared["description"]),
+                category: text(&declared["category"]),
+                choices,
+                current: text(&declared["currentValue"]),
+                chosen: String::new(),
+            };
+            opt.normalize_effort_names();
+            opt
         })
     };
     let mut all: Vec<AgentOption> =

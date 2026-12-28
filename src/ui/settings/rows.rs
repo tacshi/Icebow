@@ -81,6 +81,38 @@ fn group_of_inner(name: Reactive<SharedString>, rows: View) -> View {
     view().mb_6().gap_2().child(name).child(card_inner(rows))
 }
 
+/// Like [`group_of`], with an optional trailing action aligned opposite the section heading.
+pub fn group_of_with_action<M, A>(
+    name: impl IntoReactive<SharedString>,
+    action: impl IntoChild<A>,
+    rows: impl IntoChild<M>,
+) -> View {
+    group_of_action_inner(name.into_reactive(), view().flex_shrink_0().child(action), view().child(rows))
+}
+
+fn group_of_action_inner(name: Reactive<SharedString>, action: View, rows: View) -> View {
+    if grouped() {
+        let header = view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_4()
+            .child(label(name, Type::Meta).flex_1().min_w(px(0.0)).text_color(crate::ui::paint::MUTED_FG))
+            .child(action);
+        return view().mt_6().gap_1p5().child(header).child(card_inner(rows));
+    }
+    let header = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_1()
+        .child(label(name, Type::Body).font_weight(STRONG).flex_1().min_w(px(0.0)))
+        .child(action);
+    view().mb_6().gap_2().child(header).child(card_inner(rows))
+}
+
 /// Like [`group_of`], with an optional quiet footnote tucked directly beneath the card.
 pub fn group_of_with_footnote<M, F>(
     name: impl IntoReactive<SharedString>,

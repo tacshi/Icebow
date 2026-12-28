@@ -282,8 +282,13 @@ pub(super) fn choosable_options(
             let valid = |value: &String| {
                 option.choices.is_empty() || option.choices.iter().any(|choice| choice.value == *value)
             };
-            let named =
-                |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
+            let named = |value: &str| {
+                option
+                    .choices
+                    .iter()
+                    .find(|choice| choice.value == value)
+                    .map(|c| option.choice_display_name(c).to_owned())
+            };
             let own =
                 preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone()).filter(valid);
             let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty()).filter(valid);
@@ -291,7 +296,11 @@ pub(super) fn choosable_options(
             let choices = option
                 .choices
                 .iter()
-                .map(|c| Pick { key: c.value.clone().into(), name: said(&c.name), about: said(&c.about) })
+                .map(|c| Pick {
+                    key: c.value.clone().into(),
+                    name: said(option.choice_display_name(c)),
+                    about: said(&c.about),
+                })
                 .collect();
             Choosable {
                 key: option.id.clone().into(),

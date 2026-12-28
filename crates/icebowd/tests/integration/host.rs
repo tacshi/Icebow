@@ -268,6 +268,35 @@ fn an_ended_session_is_put_away_brought_back_and_is_back_when_it_goes_on() {
 }
 
 #[test]
+fn clearing_archived_sessions_removes_only_archived_ones() {
+    let home = home("clear-archived");
+    let _host = host(&home, 5);
+    let (device, updates) = device(&home);
+    connected(&updates);
+
+    device.send("Keep me", &[], None, None);
+    let kept = sessions_when(&updates, |sessions| sessions.iter().any(|s| s.state == SessionState::Done))[0].id.clone();
+
+    device.send("Clear me", &[], None, None);
+    let gone =
+        sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id != kept && s.state == SessionState::Done))
+            .into_iter()
+            .find(|s| s.id != kept)
+            .unwrap()
+            .id;
+
+    assert!(device.does(Call::Archive { session: gone.clone(), archived: true }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == gone && s.archived));
+
+    let answer = icebow_client::ask_once(&home, Call::ClearArchived { sessions: vec![gone.clone()] }).unwrap();
+    assert_eq!(answer["cleared"], 1);
+    assert_eq!(answer["kept"], 0);
+    let remaining = sessions_when(&updates, |sessions| !sessions.iter().any(|s| s.id == gone));
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, kept);
+}
+
+#[test]
 fn a_session_is_pinned_unpinned_and_unpinned_when_archived() {
     let home = home("pin");
     let _host = host(&home, 300);

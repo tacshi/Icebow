@@ -389,10 +389,42 @@ pub(super) fn merge_kept_options(existing: Vec<AgentOption>, incoming: &[AgentOp
 }
 
 /// Merges config options reported by a live session into the host's cached option catalog without
-/// letting one session's active override (such as switching that session to `auto` or `plan` mode)
-/// overwrite the agent's fresh-session `current` default seen by Settings and new sessions.
+/// letting one session's active override (such as switching that session to `auto` or `plan` mode,
+/// or running a different model with a different set of effort levels) overwrite the agent's
+/// fresh-session `current` defaults or its default model's effort choices.
 pub(super) fn merge_live_options(existing: Vec<AgentOption>, incoming: &[AgentOption]) -> Vec<AgentOption> {
     let mut merged = merge_kept_options(existing.clone(), incoming);
+    let existing_model = existing
+        .iter()
+        .find(|opt| opt.kind() == Some(OptionKind::Model))
+        .map(|opt| opt.current.as_str())
+        .filter(|s| !s.is_empty());
+    let incoming_model = incoming
+        .iter()
+        .find(|opt| opt.kind() == Some(OptionKind::Model))
+        .map(|opt| opt.current.as_str())
+        .filter(|s| !s.is_empty());
+    let merged_has_existing_model = existing_model.is_some_and(|model| {
+        merged
+            .iter()
+            .find(|opt| opt.kind() == Some(OptionKind::Model))
+            .is_some_and(|opt| opt.choices.iter().any(|c| c.value == model))
+    });
+    let different_model = existing_model.is_some()
+        && incoming_model.is_some()
+        && existing_model != incoming_model
+        && merged_has_existing_model;
+
+    if different_model {
+        // Effort levels belong to the model; when a live session is running a different model
+        // than the host's default, keep the saved effort options unchanged so neither narrower
+        // nor wider models overwrite the default model's choices.
+        merged.retain(|opt| opt.kind() != Some(OptionKind::Effort));
+        for prev in existing.iter().filter(|opt| opt.kind() == Some(OptionKind::Effort)) {
+            merged.push(prev.clone());
+        }
+    }
+
     for option in &mut merged {
         if let Some(prev) = existing.iter().find(|opt| opt.id == option.id)
             && !prev.current.is_empty()

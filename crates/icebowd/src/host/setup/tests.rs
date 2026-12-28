@@ -364,6 +364,59 @@ fn merge_live_options_preserves_host_defaults_when_a_session_switches_mode_or_mo
     let merged = merge_live_options(existing, &renamed);
     assert_eq!(merged[0].current, "gemini-5-neon");
     assert_eq!(merged[1].current, "ask");
+
+    // A live session running a model with fewer effort levels (or none, e.g. Orchestrator) must
+    // not strip `xhigh` or drop `thought_level` from the host's cached options.
+    let with_xhigh = vec![
+        opt("model", "model", &["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator-neon"], "gemini-4-neon"),
+        opt("thought_level", "thought_level", &["low", "medium", "high", "xhigh"], "high"),
+    ];
+    let narrower_model = vec![
+        opt("model", "model", &["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator-neon"], "gemini-4-carbon"),
+        opt("thought_level", "thought_level", &["low", "medium", "high"], "medium"),
+    ];
+    let merged = merge_live_options(with_xhigh.clone(), &narrower_model);
+    let effort_vals: Vec<&str> = merged[1].choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(effort_vals, vec!["low", "medium", "high", "xhigh"]);
+    assert_eq!(merged[1].current, "high");
+
+    let no_effort_model = vec![opt(
+        "model",
+        "model",
+        &["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator-neon"],
+        "gemini-pro-orchestrator-neon",
+    )];
+    let merged = merge_live_options(with_xhigh, &no_effort_model);
+    assert!(merged.iter().any(|o| o.id == "thought_level" && o.choices.len() == 4));
+
+    // When a newly updated agent adds `xhigh` on the same default model, merge_live_options adopts it.
+    let without_xhigh = vec![
+        opt("model", "model", &["gemini-4-neon", "gemini-4-carbon"], "gemini-4-neon"),
+        opt("thought_level", "thought_level", &["low", "medium", "high"], "high"),
+    ];
+    let upgraded = vec![
+        opt("model", "model", &["gemini-4-neon", "gemini-4-carbon"], "gemini-4-neon"),
+        opt("thought_level", "thought_level", &["low", "medium", "high", "xhigh"], "high"),
+    ];
+    let merged = merge_live_options(without_xhigh, &upgraded);
+    let effort_vals: Vec<&str> = merged[1].choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(effort_vals, vec!["low", "medium", "high", "xhigh"]);
+
+    // Conversely, when the default model does not support `xhigh`, a live session running a wider
+    // model must not leak `xhigh` into the default model's cached effort options.
+    let carbon_default = vec![
+        opt("model", "model", &["gemini-4-neon", "gemini-4-carbon"], "gemini-4-carbon"),
+        opt("thought_level", "thought_level", &["low", "medium", "high"], "medium"),
+    ];
+    let live_neon = vec![
+        opt("model", "model", &["gemini-4-neon", "gemini-4-carbon"], "gemini-4-neon"),
+        opt("thought_level", "thought_level", &["low", "medium", "high", "xhigh"], "high"),
+    ];
+    let merged = merge_live_options(carbon_default, &live_neon);
+    let effort_vals: Vec<&str> =
+        merged.iter().find(|o| o.id == "thought_level").unwrap().choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(effort_vals, vec!["low", "medium", "high"]);
+    assert_eq!(merged.iter().find(|o| o.id == "thought_level").unwrap().current, "medium");
 }
 
 #[test]
