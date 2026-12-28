@@ -69,11 +69,6 @@ impl DesktopPlugins {
         });
     }
 
-    /// The remote gesture that closes an overlay, when the connected remote's own Back can't be heard.
-    pub(crate) fn back_stand_in(self) -> Option<&'static str> {
-        self.tv_remote.loses_back_and_volume().then_some(tv_remote::ui::HOLD_LEFT)
-    }
-
     /// Whether any desktop plugin currently has a modal/cheat-sheet overlay open.
     pub(crate) fn has_open_overlay(self) -> bool {
         self.tv_remote.hud_open()

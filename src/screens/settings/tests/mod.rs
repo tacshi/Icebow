@@ -158,7 +158,7 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     };
     assert_eq!(
         rex_host_compact_status(&rex_ssh, false),
-        (crate::ui::RexSettingsTone::Connected, "0 sessions".to_owned(), None)
+        (crate::ui::RexSettingsTone::Connected, "Connected".to_owned(), None)
     );
     let rex_paused = RexHostStatus { enabled: false, ..rex_connected.clone() };
     assert_eq!(
@@ -292,7 +292,7 @@ fn proxy_status_and_about_cover_system_none_and_custom_modes() {
     assert!(live && msg.contains("http://<redacted>@127.0.0.1:7890") && !msg.contains("secret"), "{msg}");
 
     let (live, msg) = proxy_status(ProxyMode::None, &default_saved, &active_sys);
-    assert!(!live && msg.contains("Direct connection"), "{msg}");
+    assert!(!live && msg.is_empty(), "{msg}");
 
     let (live, msg) = proxy_status(ProxyMode::Custom, &default_saved, &empty_sys);
     assert!(!live && msg.contains("Enter a proxy URL"), "{msg}");

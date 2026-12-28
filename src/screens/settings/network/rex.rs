@@ -34,7 +34,7 @@ pub(in crate::screens::settings) fn rex_host_compact_status(
     match rex.state {
         RexHostState::Connected => {
             let sessions = match rex.session_count {
-                0 => tr_string("settings.network.rex.status.sessions_zero"),
+                0 => tr_string("common.connected"),
                 1 => tr_string("settings.network.rex.status.sessions_one"),
                 n => tr_args_string("settings.network.rex.status.sessions_many", &[("count", &n)]),
             };

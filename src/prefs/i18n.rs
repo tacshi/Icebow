@@ -486,7 +486,7 @@ mod tests {
                     .child(label(Tr("settings.title"), Type::Head))
                     .child(setting(
                         Tr("settings.general.language.title"),
-                        Tr("settings.general.language.about"),
+                        "",
                         pick(
                             PickStyle::Standard,
                             l("settings.general.language.title"),

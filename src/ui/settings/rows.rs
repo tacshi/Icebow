@@ -267,7 +267,7 @@ fn inline_status(live: BoolFn, says: Reactive<SharedString>) -> View {
 }
 
 /// A setting row whose description column also carries an inline live status indicator, keeping
-/// state directly bound to its control without adding a separate ruled row.
+/// state directly bound to its control without adding a separate ruled row. An empty status shows none.
 pub fn setting_with_status<C>(
     name: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
@@ -276,7 +276,9 @@ pub fn setting_with_status<C>(
     control: impl IntoChild<C>,
     stacked: bool,
 ) -> View {
-    let status = inline_status(stored(Rc::new(live)), status.into_reactive());
+    let (live, status) = (stored(Rc::new(live) as Rc<dyn Fn() -> bool>), status.into_reactive());
+    let says = status.clone();
+    let status = view().child(when(move || !says.get().is_empty(), move || inline_status(live, status.clone())));
     setting_row(name.into_reactive(), about.into_reactive(), Some(status), control, stacked)
 }
 

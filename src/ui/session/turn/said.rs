@@ -6,7 +6,7 @@ use nsh_base::{text_view, text_view::MarkdownOptions, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::{
-    prose::{numbered_code_blocks, quotable},
+    prose::{Raised, numbered_code_blocks, quotable},
     words,
 };
 use crate::{
@@ -46,8 +46,11 @@ pub(super) fn said(
     };
     let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
+    let raised = Raised::provide();
     let bubble = when(has_bubble, move || {
+        let raised = Raised::provide();
         view()
+            .z_index(move || raised.z_index())
             .max_w(relative(BUBBLE))
             .px_4()
             .py_3()
@@ -128,7 +131,7 @@ pub(super) fn said(
     } else {
         turn
     };
-    swipe_to_quote(turn, words, on_ask, "swipe-quote-said")
+    swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index())
 }
 
 const QUICK_QUOTE_MAX_CHARS: usize = 280;

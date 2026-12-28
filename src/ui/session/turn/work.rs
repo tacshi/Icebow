@@ -10,6 +10,7 @@ use super::{
     TurnActions, clock,
     drawing::WIDE,
     fallback_agent_error, note,
+    prose::Raised,
     step::{
         DOT_SLOT, StepGlyphKind, classify_step, command_summary, computer_chip, diff_badges, seen_step_row,
         split_step_changes, step_drawer, step_glyph, step_key, step_status,
@@ -136,6 +137,7 @@ fn lines(
     unfolded: Unfolded,
     acts: TurnActions,
 ) -> View {
+    let raised = Raised::provide();
     let keyed = computed(move || {
         gathered(work_at, all.get(), subagents_live.get())
             .into_iter()
@@ -156,7 +158,9 @@ fn lines(
         let entry_at = line.with_untracked(|((at, _), _)| *at);
         match line.with_untracked(|((_, look), _)| *look) {
             Look::Words => {
+                let raised = Raised::provide();
                 return view()
+                    .z_index(move || raised.z_index())
                     .bind_motion(&arrives)
                     .py_1p5()
                     .child(note(words, move |q| acts.ask(q), move |c| acts.run(c)))
@@ -265,7 +269,11 @@ fn lines(
         ))
         .into_element()
     };
-    view().child(each(move || keyed.get(), |keyed: &((usize, Look), Line)| keyed.0, line))
+    view().z_index(move || raised.z_index()).child(each(
+        move || keyed.get(),
+        |keyed: &((usize, Look), Line)| keyed.0,
+        line,
+    ))
 }
 
 const SHOT: f32 = 200.0;
@@ -617,6 +625,7 @@ impl Unfolded {
 }
 
 pub(super) fn work(work_at: usize, stretch: Memo<Work>, unfolded: Unfolded, acts: TurnActions) -> impl IntoElement {
+    let raised = Raised::provide();
     let default_open = move || stretch.with(Work::default_open);
     let open = move || unfolded.open(work_at, default_open());
     let on_fold = move || unfolded.fold(work_at, default_open());
@@ -625,12 +634,15 @@ pub(super) fn work(work_at: usize, stretch: Memo<Work>, unfolded: Unfolded, acts
     let shown = computed(move || stretch.with(|work| work.shown(open())));
     let any = computed(move || shown.with(|entries| !entries.is_empty()));
     view()
+        .z_index(move || raised.z_index())
         .gap_1p5()
         .child(head(move || stretch.get(), open, on_fold))
         .child(when(
             move || any.get() || live.get(),
             move || {
+                let raised = Raised::provide();
                 view()
+                    .z_index(move || raised.z_index())
                     .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
                     .child(when(move || live.get(), move || on_rail(going(work_at, move || stretch.get(), unfolded))))
             },

@@ -21,7 +21,8 @@ use crate::{
     stage::SurfaceId,
     ui::{
         Ink, NavFocusable, Pick, PickStyle, STRONG, Size, Type, Variant, button, ink, label, note, pick,
-        plugin_scorecard_strip, plugin_secret_field, plugin_update_box, quiet_kept_field, row_button, setting, toggle,
+        plugin_secret_field, plugin_trouble, plugin_trouble_strip, plugin_update_box, quiet_kept_field, row_button,
+        setting, toggle,
     },
 };
 
@@ -77,16 +78,12 @@ pub(super) fn plugin_details(
     previewing_update: Signal<Option<String>>,
     applying_update: Signal<Option<String>>,
 ) -> impl IntoElement {
-    let scorecard = when(
-        move || item.with(|m| m.any_installed && m.canonical.tier != PluginTier::Declarative),
-        move || {
-            plugin_scorecard_strip(
-                move || item.with(|m| m.canonical.enabled),
-                move || item.with(|m| m.canonical.running),
-                move || item.with(|m| m.canonical.scorecard.clone()),
-            )
-        },
-    );
+    let trouble = plugin_trouble_strip(move || {
+        item.with(|m| {
+            let runs = m.any_installed && m.canonical.tier != PluginTier::Declarative;
+            plugin_trouble(runs && m.canonical.enabled, &m.canonical.scorecard)
+        })
+    });
 
     let computers_section = {
         let pid_hosts = stored(pid.clone());
@@ -731,12 +728,9 @@ pub(super) fn plugin_details(
                 PluginSourceKind::RemoteUrl => tr("settings.plugins.source.remote_url"),
                 PluginSourceKind::Mcp => tr("settings.plugins.source.mcp"),
                 PluginSourceKind::Custom | PluginSourceKind::Unknown => {
-                    if m.synced {
-                        tr("settings.plugins.source.custom_synced")
-                    } else if let Some(ref where_at) = m.local_only_host {
-                        tr_args("settings.plugins.source.custom_only_on", &[("host", where_at)])
-                    } else {
-                        tr("settings.plugins.source.custom")
+                    match m.local_only_host.as_ref().filter(|_| !m.synced) {
+                        Some(where_at) => tr_args("settings.plugins.source.custom_only_on", &[("host", where_at)]),
+                        None => tr("settings.plugins.source.custom"),
                     }
                 }
             }
@@ -982,7 +976,7 @@ pub(super) fn plugin_details(
         .child(label(source_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
         .child(computers_section)
         .child(update_panel)
-        .child(scorecard)
+        .child(trouble)
         .child(schedules_row)
         .child(schedule_owner_row)
         .child(canvases_row)

@@ -1318,7 +1318,7 @@ where
 pub fn just_chat_row(
     subtitle: impl Fn() -> SharedString + Copy + 'static,
     picked: impl Fn() -> bool + Copy + 'static,
-    shortcut: Option<&'static str>,
+    shortcut: Option<SharedString>,
     on_chat: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let under = muted(subtitle, Type::Meta).number_of_lines(1);

@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "Cette session ne travaille dans aucun dossier."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · enregistré",
       "bytes_saved_as_saved": "%{bytes} · enregistré sous %{saved}",
       "close_attached_files": "Fermer les fichiers joints",
       "close_handed_files": "Fermer les fichiers remis",
@@ -247,7 +248,6 @@
       "loading_changed_files": "Chargement des fichiers modifiés…",
       "loading_details": "Chargement des détails…",
       "merge": "Fusionner",
-      "merge_conflicts": "Conflits de fusion",
       "merge_into": "Fusionner dans",
       "merge_method": "Méthode de fusion",
       "merge_now": "Fusionner maintenant",
@@ -272,7 +272,6 @@
       "review_comments_n": "Commentaires de relecture (%{n})",
       "review_it_then_choose_merge_pr_again": "Relisez-la, puis choisissez à nouveau Fusionner la PR.",
       "review_pr": "Relire la PR",
-      "reviewed_at_short": "Relue à %{short}",
       "running_of_total_noun_running": "%{running} sur %{total} %{noun} en cours",
       "running_still_running": "%{running} encore en cours",
       "session": "Session :",
@@ -573,7 +572,6 @@
       "clear_search": "Effacer la recherche",
       "effort": "Effort",
       "models": "Modèles",
-      "no_effort": "%{model} n’a pas de réglage d’effort.",
       "no_matching_models": "Aucun modèle correspondant.",
       "pin": "Épingler",
       "pin_model": "Épingler le modèle",
@@ -582,7 +580,6 @@
       "search_models": "Rechercher un modèle…",
       "search_models_2": "Rechercher des modèles",
       "setting_value": "%{setting} : %{value}",
-      "star_a_model_to_keep_it_here_across_prov": "Ajoutez une étoile à un modèle pour le garder ici, quel que soit le fournisseur.",
       "this_agent_hasnt_listed_any_models_yet": "Cet agent n’a encore listé aucun modèle.",
       "unpin": "Détacher",
       "unpin_model": "Détacher le modèle",
@@ -689,7 +686,6 @@
       "select_name": "Sélectionner %{name}",
       "show_hidden_files": "Afficher les fichiers cachés",
       "sort_order_order": "Ordre de tri : %{order}",
-      "stays_on_host_zero_upload": "Reste sur %{host} · aucun envoi",
       "yesterday": "Hier"
     },
     "line_mention": {
@@ -770,7 +766,6 @@
       "blocked_n_actions_in_read_only": "%{n} actions bloquées en lecture seule",
       "bounded_parent_chat_recap": "Bref récapitulatif du chat principal",
       "can_edit_files_and_run_commands": "Peut modifier des fichiers et lancer des commandes",
-      "computer_right_pane": "%{computer} · Volet droit",
       "context_for_name_mode": "Contexte pour @%{name} : %{context}",
       "context_packed": "Contexte transmis",
       "diff_goal": "Diff + objectif",
@@ -787,8 +782,7 @@
       "recent_summary": "Résumé récent",
       "recovery": "Récupération",
       "repo_only": "Dépôt seul",
-      "right_pane": "Volet droit",
-      "runs_on_comp_edits_stay_on_comp": "S’exécute sur %{comp} — les modifications restent sur %{comp}",
+      "edits_stay_on_comp": "Les modifications restent sur %{comp}",
       "switch_to_workspace_and_retry": "Passer en Espace de travail et réessayer",
       "switch_to_workspace_retry": "Passer en mode Workspace et réessayer",
       "title_chosen": "%{title}, sélectionné",
@@ -984,9 +978,7 @@
       "plan": "Plan",
       "revise_the_plan": "Réviser le plan",
       "say_what_to_change_in_the_plan": "Dites quoi changer dans le plan",
-      "select_any_words": "Sélectionnez des mots du plan pour les citer et dire quoi changer : son agent refait le plan avec vos remarques.",
       "select_words_to_quote_them_and_say_what": "Sélectionnez des mots pour les citer et dire quoi changer.",
-      "type_changes_in_the_line_or_select_text": "Saisissez les changements dans la ligne, ou sélectionnez du texte ci-dessus pour le citer.",
       "what_to_change_in_the_plan": "Ce qu’il faut changer dans le plan"
     },
     "panels_rex": {
@@ -1388,7 +1380,6 @@
       "dictated_tap_ok_to_send": "Dicté · Touchez OK pour envoyer",
       "discard": "Abandonner",
       "for_the_next_session": "Pour la prochaine session",
-      "for_this_session": "Pour cette session",
       "fresh_sidecar": "Nouvelle session annexe",
       "handed": "Fichiers remis",
       "keep_what_you_said": "Garder votre message",
@@ -1521,10 +1512,8 @@
     "sessions_pages": {
       "add_another_computer": "Ajouter un autre ordinateur",
       "all_projects_n": "Tous les projets (%{n})",
-      "cmd_1_to_5_picks_a_project": "⌘1 à ⌘5 choisit un projet",
       "connecting_to_only": "Connexion à %{only}…",
       "connecting_to_your_computers": "Connexion à vos ordinateurs…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 à Ctrl+5 choisit un projet",
       "find_the_largest_files_in_my_downloads_f": "Trouve les plus gros fichiers de mon dossier Téléchargements",
       "icebows_host_did_not_start": "L’hôte d’Icebow n’a pas démarré",
       "needs_no_folder": "Pour les questions et tâches sans dossier",
@@ -1872,7 +1861,6 @@
       "leave_a_comment": "Laisser un commentaire…",
       "leave_a_comment_2": "Laisser un commentaire",
       "loading_failure_logs": "Chargement des journaux d’échec…",
-      "markdown_supported": "Markdown pris en charge",
       "open_check_on_github": "Ouvrir la vérification sur GitHub",
       "open_on_github": "Ouvrir dans le navigateur",
       "open_session_id": "Ouvrir la session %{id}",
@@ -2021,13 +2009,11 @@
       "agent_quota_summary_toggle": "Quota de l’agent : %{summary}. %{toggle}",
       "confirm": "Confirmer",
       "confirm_using_spoken_target": "Confirmer l’utilisation de %{spoken_target}",
-      "couldnt_load_quota_yet_refresh_to_try_ag": "Impossible de charger le quota. Actualisez pour réessayer.",
+      "unavailable": "Indisponible",
       "exp_left": "Exp. %{left}",
       "expires_in_left": "Expire dans %{left}",
       "expiring": "Expiration proche",
       "expiring_soon": "Expire bientôt",
-      "extra_credits_amount": "Crédits supplémentaires : %{amount}",
-      "extra_credits_enabled": "Crédits supplémentaires activés",
       "hide_reset_timers_and_tickets": "Masquer les délais et tickets de réinitialisation",
       "n_reset_tickets": "%{n} tickets de réinitialisation",
       "no_live_quota_readings_yet": "Aucune mesure de quota en direct pour l’instant.",
@@ -2041,7 +2027,6 @@
       "resetting": "Réinitialisation…",
       "show_reset_timers_and_tickets": "Afficher les délais et tickets de réinitialisation",
       "unlimited": "Illimité",
-      "unlimited_credits": "Crédits illimités",
       "updated_ago": "Mis à jour %{ago}",
       "use_spoken_target": "Utiliser %{spoken_target}"
     },
@@ -2525,7 +2510,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ Naviguer · ↩ Ouvrir · Tab Portée · Échap Fermer"
+      "hints": "%{switch} Changer · %{commands} Commandes"
     },
     "placeholder": {
       "all": "Rechercher des sessions ou dépôts…",
@@ -2856,9 +2841,7 @@
         "rewind_to_here": "Revenir à ce point"
       },
       "canvas": {
-        "interactive": "Canevas interactif",
-        "open_a11y": "Ouvrir le canevas %{title}",
-        "rev": "Canevas · rév. %{rev}"
+        "open_a11y": "Ouvrir le canevas %{title}"
       },
       "compaction": {
         "compacted": "Compactée",
@@ -3476,12 +3459,10 @@
         "status_busy_many": "Maintien en éveil · %{count} sessions actives.",
         "status_busy_one": "Maintien en éveil · 1 session active.",
         "status_idle": "Inactif · Maintient en éveil tant que des sessions tournent.",
-        "status_off": "Désactivé · Le système se met en veille normalement.",
         "title": "Rester éveillé",
         "while_busy": "Si occupé"
       },
       "language": {
-        "about": "Langue d’affichage d’Icebow.",
         "title": "Langue"
       },
       "local_host": {
@@ -3502,7 +3483,6 @@
         "unpin": "Désépingler"
       },
       "spelling": {
-        "about": "Pendant que vous rédigez un message.",
         "title": "Vérifier l’orthographe et la grammaire"
       },
       "this_computer": "Cet ordinateur",
@@ -3610,7 +3590,6 @@
         "bypass_heading": "Ignorer le proxy pour (facultatif)",
         "bypass_label": "Ignorer le proxy pour",
         "bypass_note": "Hôtes, domaines ou CIDR séparés par des virgules qui se connectent directement. Les adresses de bouclage sont toujours ignorées.",
-        "direct_connection": "Connexion directe.",
         "edit_a11y": "Modifier les réglages du proxy",
         "enter_url": "Saisissez une URL de proxy ci-dessous puis enregistrez pour appliquer.",
         "mode_custom": "Personnalisé",
@@ -3718,7 +3697,6 @@
           "paused": "En pause",
           "sessions_many": "%{count} sessions",
           "sessions_one": "1 session",
-          "sessions_zero": "0 session",
           "waiting_tailscale": "En attente de Tailscale"
         },
         "subtitle": {
@@ -3940,11 +3918,8 @@
       },
       "scorecard": {
         "breaker_open": "Arrêtée après 5 erreurs. Rechargez l’extension pour réessayer.",
-        "disabled": "Désactivée · Arrêtée",
-        "idle_stats": "Inactif · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} redémarrages",
-        "idle_zero": "Inactif · Démarre à la première utilisation",
-        "running_stats": "Actif · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} redémarrages",
-        "running_zero": "Actif (0 appel)"
+        "error_one": "1 appel a échoué",
+        "error_many": "%{count} appels ont échoué"
       },
       "secret": {
         "done_editing_a11y": "Terminer la modification de %{name}",
@@ -3963,17 +3938,16 @@
       "share_computers": "Partager sur d’autres ordinateurs",
       "share_note": "Transforme ceci en copie synchronisée ; les modifications ultérieures dans le dossier d’origine ne seront plus répercutées.",
       "source": {
-        "built_in": "Intégrée · Synchronisée entre ordinateurs",
+        "built_in": "Intégrée",
         "custom": "Personnalisée",
         "custom_only_on": "Personnalisée · Uniquement sur %{host}",
-        "custom_synced": "Personnalisée · Synchronisée entre ordinateurs",
-        "github": "GitHub · Synchronisée entre ordinateurs",
-        "github_path": "GitHub · %{path} · Synchronisée entre ordinateurs",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "Dossier local (non synchronisé)",
         "local_dir_path": "Dossier local sur %{host} · %{path}",
-        "mcp": "Serveur MCP · Synchronisé entre ordinateurs",
-        "remote_url": "URL distante · Synchronisée entre ordinateurs",
-        "url_path": "URL · %{path} · Synchronisée entre ordinateurs"
+        "mcp": "Serveur MCP",
+        "remote_url": "URL distante",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "Épingler l’action rapide : /%{name}",
@@ -4208,7 +4182,6 @@
     "what_on_host": "%{what} sur %{host}",
     "index_of_total": "%{index} sur %{total}",
     "pct_left": "%{pct}% restant",
-    "left": "restant",
     "quota_unavailable": "%{name} indisponible",
     "quota_two_windows": "%{name} 5 h %{five}% restant, hebdo %{week}% restant",
     "quota_item_left": "%{name} %{value} restant",

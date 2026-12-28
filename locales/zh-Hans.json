@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "此会话未在任何文件夹中工作。"
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 已保存",
       "bytes_saved_as_saved": "%{bytes} · 已保存为 %{saved}",
       "close_attached_files": "关闭附件",
       "close_handed_files": "关闭交付文件",
@@ -247,7 +248,6 @@
       "loading_changed_files": "正在加载已更改的文件…",
       "loading_details": "正在加载详情…",
       "merge": "合并",
-      "merge_conflicts": "合并冲突",
       "merge_into": "合并到",
       "merge_method": "合并方式",
       "merge_now": "立即合并",
@@ -272,7 +272,6 @@
       "review_comments_n": "审查评论（%{n}）",
       "review_it_then_choose_merge_pr_again": "请先审核，再重新选择“合并 PR”。",
       "review_pr": "审查 PR",
-      "reviewed_at_short": "审查于 %{short}",
       "running_of_total_noun_running": "%{total} 项%{noun}中 %{running} 项运行中",
       "running_still_running": "%{running} 项仍在运行",
       "session": "会话：",
@@ -573,7 +572,6 @@
       "clear_search": "清除搜索",
       "effort": "推理强度",
       "models": "模型",
-      "no_effort": "%{model} 没有推理强度设置。",
       "no_matching_models": "没有匹配的模型。",
       "pin": "置顶",
       "pin_model": "置顶模型",
@@ -582,7 +580,6 @@
       "search_models": "搜索模型…",
       "search_models_2": "搜索模型",
       "setting_value": "%{setting}：%{value}",
-      "star_a_model_to_keep_it_here_across_prov": "给模型加星标，即可跨提供商固定在此处。",
       "this_agent_hasnt_listed_any_models_yet": "此智能体尚未列出任何模型。",
       "unpin": "取消置顶",
       "unpin_model": "取消置顶模型",
@@ -689,7 +686,6 @@
       "select_name": "选择 %{name}",
       "show_hidden_files": "显示隐藏文件",
       "sort_order_order": "排序方式：%{order}",
-      "stays_on_host_zero_upload": "保留在 %{host} 上 · 无需上传",
       "yesterday": "昨天"
     },
     "line_mention": {
@@ -770,7 +766,6 @@
       "blocked_n_actions_in_read_only": "只读模式下拦截了 %{n} 个操作",
       "bounded_parent_chat_recap": "主对话的简要回顾",
       "can_edit_files_and_run_commands": "可编辑文件并运行命令",
-      "computer_right_pane": "%{computer} · 右侧面板",
       "context_for_name_mode": "@%{name} 的上下文：%{context}",
       "context_packed": "打包的上下文",
       "diff_goal": "差异 + 目标",
@@ -787,8 +782,7 @@
       "recent_summary": "近期摘要",
       "recovery": "恢复",
       "repo_only": "仅仓库",
-      "right_pane": "右侧面板",
-      "runs_on_comp_edits_stay_on_comp": "在 %{comp} 上运行 — 修改保留在 %{comp}",
+      "edits_stay_on_comp": "修改保留在 %{comp}",
       "switch_to_workspace_and_retry": "切换到“工作区”并重试",
       "switch_to_workspace_retry": "切换到工作区权限并重试",
       "title_chosen": "%{title}，已选中",
@@ -984,9 +978,7 @@
       "plan": "计划",
       "revise_the_plan": "修改计划",
       "say_what_to_change_in_the_plan": "说明要如何修改计划",
-      "select_any_words": "选中计划中的任意文字即可引用并说明修改意见：智能体会按你的意见重新规划。",
       "select_words_to_quote_them_and_say_what": "选中文字即可引用并说明修改意见。",
-      "type_changes_in_the_line_or_select_text": "在输入栏中输入修改意见，或选中上方文字进行引用。",
       "what_to_change_in_the_plan": "计划中要修改的内容"
     },
     "panels_rex": {
@@ -1388,7 +1380,6 @@
       "dictated_tap_ok_to_send": "听写内容 · 点按确定发送",
       "discard": "放弃",
       "for_the_next_session": "用于下一个会话",
-      "for_this_session": "用于本会话",
       "fresh_sidecar": "全新边车会话",
       "handed": "交付文件",
       "keep_what_you_said": "保留原话",
@@ -1521,10 +1512,8 @@
     "sessions_pages": {
       "add_another_computer": "添加另一台电脑",
       "all_projects_n": "全部项目（%{n}）",
-      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 选择项目",
       "connecting_to_only": "正在连接 %{only}…",
       "connecting_to_your_computers": "正在连接你的电脑…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 选择项目",
       "find_the_largest_files_in_my_downloads_f": "找出我下载文件夹里最大的文件",
       "icebows_host_did_not_start": "Icebow 的主机未能启动",
       "needs_no_folder": "适合不需要文件夹的问题和任务",
@@ -1872,7 +1861,6 @@
       "leave_a_comment": "发表评论…",
       "leave_a_comment_2": "发表评论",
       "loading_failure_logs": "正在加载失败日志…",
-      "markdown_supported": "支持 Markdown",
       "open_check_on_github": "在 GitHub 上打开检查",
       "open_on_github": "在浏览器中打开",
       "open_session_id": "打开会话 %{id}",
@@ -2021,13 +2009,11 @@
       "agent_quota_summary_toggle": "智能体额度：%{summary}。%{toggle}",
       "confirm": "确认",
       "confirm_using_spoken_target": "确认使用 %{spoken_target}",
-      "couldnt_load_quota_yet_refresh_to_try_ag": "暂时无法加载配额。刷新可重试。",
+      "unavailable": "不可用",
       "exp_left": "%{left} 后到期",
       "expires_in_left": "%{left} 后过期",
       "expiring": "即将过期",
       "expiring_soon": "即将过期",
-      "extra_credits_amount": "额外额度：%{amount}",
-      "extra_credits_enabled": "已启用额外额度",
       "hide_reset_timers_and_tickets": "隐藏重置时间和重置券",
       "n_reset_tickets": "%{n} 张重置券",
       "no_live_quota_readings_yet": "还没有实时额度数据。",
@@ -2041,7 +2027,6 @@
       "resetting": "正在重置…",
       "show_reset_timers_and_tickets": "显示重置时间和重置券",
       "unlimited": "无限",
-      "unlimited_credits": "无限额外额度",
       "updated_ago": "%{ago}更新",
       "use_spoken_target": "使用 %{spoken_target}"
     },
@@ -2525,7 +2510,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 导航 · ↩ 打开 · Tab 切换范围 · Esc 关闭"
+      "hints": "%{switch} 切换 · %{commands} 命令"
     },
     "placeholder": {
       "all": "搜索会话或仓库…",
@@ -2856,9 +2841,7 @@
         "rewind_to_here": "回退到此处"
       },
       "canvas": {
-        "interactive": "交互式画布",
-        "open_a11y": "打开画布 %{title}",
-        "rev": "画布 · 修订 %{rev}"
+        "open_a11y": "打开画布 %{title}"
       },
       "compaction": {
         "compacted": "已压缩",
@@ -3476,12 +3459,10 @@
         "status_busy_many": "正在保持系统唤醒 · %{count} 个活跃会话。",
         "status_busy_one": "正在保持系统唤醒 · 1 个活跃会话。",
         "status_idle": "空闲 · 会话运行期间保持系统唤醒。",
-        "status_off": "已关闭 · 系统正常休眠。",
         "title": "保持唤醒",
         "while_busy": "忙碌时"
       },
       "language": {
-        "about": "Icebow 的界面显示语言。",
         "title": "语言"
       },
       "local_host": {
@@ -3502,7 +3483,6 @@
         "unpin": "取消固定"
       },
       "spelling": {
-        "about": "在输入消息时检查。",
         "title": "检查拼写和语法"
       },
       "this_computer": "此电脑",
@@ -3610,7 +3590,6 @@
         "bypass_heading": "不使用代理的地址（可选）",
         "bypass_label": "代理绕过列表",
         "bypass_note": "以逗号分隔的主机、域名或 CIDR，将直接连接。回环地址始终绕过代理。",
-        "direct_connection": "直连。",
         "edit_a11y": "编辑代理设置",
         "enter_url": "请在下方输入代理 URL 并保存以生效。",
         "mode_custom": "自定义",
@@ -3718,7 +3697,6 @@
           "paused": "已暂停",
           "sessions_many": "%{count} 个会话",
           "sessions_one": "1 个会话",
-          "sessions_zero": "0 个会话",
           "waiting_tailscale": "等待 Tailscale"
         },
         "subtitle": {
@@ -3940,11 +3918,8 @@
       },
       "scorecard": {
         "breaker_open": "连续发生 5 次错误后已停止。重新加载插件即可重试。",
-        "disabled": "已禁用 · 未运行",
-        "idle_stats": "空闲 · 成功 %{ok} · 错误 %{err} · p50 %{p50}ms / p95 %{p95}ms · 重启 %{restarts} 次",
-        "idle_zero": "空闲 · 首次使用时启动",
-        "running_stats": "运行中 · 成功 %{ok} · 错误 %{err} · p50 %{p50}ms / p95 %{p95}ms · 重启 %{restarts} 次",
-        "running_zero": "运行中（0 次调用）"
+        "error_one": "1 次调用失败",
+        "error_many": "%{count} 次调用失败"
       },
       "secret": {
         "done_editing_a11y": "完成编辑 %{name}",
@@ -3963,17 +3938,16 @@
       "share_computers": "共享到其他电脑",
       "share_note": "将其转为同步副本；之后对原文件夹的修改不会自动同步。",
       "source": {
-        "built_in": "内置 · 跨电脑同步",
+        "built_in": "内置",
         "custom": "自定义",
         "custom_only_on": "自定义 · 仅位于 %{host}",
-        "custom_synced": "自定义 · 跨电脑同步",
-        "github": "GitHub · 跨电脑同步",
-        "github_path": "GitHub · %{path} · 跨电脑同步",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "本地文件夹（不同步）",
         "local_dir_path": "%{host} 上的本地文件夹 · %{path}",
-        "mcp": "MCP 服务器 · 跨电脑同步",
-        "remote_url": "远程 URL · 跨电脑同步",
-        "url_path": "URL · %{path} · 跨电脑同步"
+        "mcp": "MCP 服务器",
+        "remote_url": "远程 URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "固定为快捷操作：/%{name}",
@@ -4208,7 +4182,6 @@
     "what_on_host": "%{what} · %{host}",
     "index_of_total": "第 %{index} / %{total} 项",
     "pct_left": "剩余 %{pct}%",
-    "left": "剩余",
     "quota_unavailable": "%{name} 不可用",
     "quota_two_windows": "%{name} 5 小时剩余 %{five}%，每周剩余 %{week}%",
     "quota_item_left": "%{name} 剩余 %{value}",

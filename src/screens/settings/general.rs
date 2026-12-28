@@ -23,7 +23,7 @@ use crate::{
 
 fn wake_status(mode: KeepAwake, awake_now: bool, active: usize) -> SharedString {
     match (mode, awake_now) {
-        (KeepAwake::Off, _) => tr("settings.general.keep_awake.status_off"),
+        (KeepAwake::Off, _) => SharedString::default(),
         (KeepAwake::Always, true) => tr("settings.general.keep_awake.status_always_on"),
         (KeepAwake::Always, false) => tr("settings.general.keep_awake.status_always_waiting"),
         (KeepAwake::WhileBusy, true) if active == 1 => tr("settings.general.keep_awake.status_busy_one"),
@@ -539,7 +539,7 @@ fn language_row(desk: Desk) -> impl IntoElement {
     };
     setting(
         Tr("settings.general.language.title"),
-        Tr("settings.general.language.about"),
+        "",
         pick(
             PickStyle::Standard,
             l("settings.general.language.title"),
@@ -663,7 +663,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         push_row(
             setting(
                 Tr("settings.general.spelling.title"),
-                Tr("settings.general.spelling.about"),
+                "",
                 toggle(
                     Tr("settings.general.spelling.title"),
                     move || prefs.spell_check(),
