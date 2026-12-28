@@ -769,34 +769,250 @@ fn resolve_option_value<'a>(option: &'a AgentOption, chosen: &'a [Chosen]) -> Op
         .or_else(|| (!option.current.is_empty()).then_some(option.current.as_str()))
 }
 
-/// The days and the time of day something is done, by the clock of the host's computer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Times {
-    /// Monday is 0 and Sunday 6. Empty is every day.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub days: Vec<u8>,
-    /// Every hour when there is none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hour: Option<u8>,
-    #[serde(default)]
-    pub minute: u8,
+/// An active-hours window on the host's local clock: `[start, end)` in `0..=24`.
+/// Supports same-day ranges (e.g. `9..18`) and overnight wrap-around ranges (e.g. `22..6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HourRange {
+    pub start: u8,
+    pub end: u8,
 }
 
-/// A request that begins a new session at its times.
+impl HourRange {
+    /// Whether this window describes a real non-empty span of hours.
+    pub fn is_valid(self) -> bool {
+        self.start < 24 && (1..=24).contains(&self.end) && self.start != self.end
+    }
+
+    /// Whether this window covers every hour of the day (`0..24`).
+    pub fn is_all_day(self) -> bool {
+        self.start == 0 && self.end == 24
+    }
+
+    /// Whether `hour` (0..24) falls inside this window.
+    pub fn contains(self, hour: u8) -> bool {
+        if self.start < self.end {
+            hour >= self.start && hour < self.end
+        } else {
+            hour >= self.start || hour < self.end
+        }
+    }
+}
+
+/// When a schedule runs, by the clock of the host's computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum When {
+    Clock {
+        /// Monday is 0 and Sunday 6. Empty is every day.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        days: Vec<u8>,
+        /// Specific hour of day (0..24), or `None` for hourly / every-N-hours.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hour: Option<u8>,
+        #[serde(default)]
+        minute: u8,
+        /// Hour step (2..=12) when `hour` is `None`. `None` means every hour.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_hours: Option<u8>,
+        /// Optional active-hours window `[start, end)` when `hour` is `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        between: Option<HourRange>,
+    },
+    /// One-shot run at a specific date and time on the host's local clock; auto-pauses after firing.
+    Once { year: i32, month: u8, day: u8, hour: u8, minute: u8 },
+    /// A trigger from a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Default for When {
+    fn default() -> Self {
+        Self::Clock { days: Vec::new(), hour: Some(9), minute: 0, every_hours: None, between: None }
+    }
+}
+
+/// Zero-token pre-flight check evaluated before waking an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Gate {
+    /// Only run when the project's watched trunk/branch commit changed since the last run.
+    NewCommits,
+    /// Only run when this shell command exits 0 (exit 1 skips; any other exit or timeout fails).
+    Command { run: String },
+    /// A gate from a newer host (never executed by an older host).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Outcome of evaluating a schedule pre-flight gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateVerdict {
+    Run,
+    Skip,
+    Fail,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Result returned when testing a schedule gate from the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateCheck {
+    pub verdict: GateVerdict,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+/// Outcome of one scheduled run in history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOutcome {
+    Running,
+    Quiet,
+    Attention,
+    Failed,
+    Skipped,
+    Missed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One historical run of a schedule, returned on demand by `Call::ScheduleRuns`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    pub begun_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+    pub outcome: RunOutcome,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+/// What to do when a schedule comes due while its previous session is still running or waiting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum OnOverlap {
+    /// Leave the previous session alone and skip this tick (`Missed::StillGoing`).
+    #[default]
+    Skip,
+    /// Stop the previous unattended session and start a new one (never stops a session the person replied in).
+    CancelPrevious,
+    /// A policy from a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
+impl OnOverlap {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Skip)
+    }
+}
+
+/// What to do when a scheduled time passes while the computer is asleep or Icebow is not running.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum OnMiss {
+    /// Run once as soon as the computer wakes or Icebow starts.
+    #[default]
+    RunOnce,
+    /// Skip the missed run if more than `mins` minutes have passed since it was due.
+    SkipIfLate { mins: u16 },
+    /// A policy from a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
+impl OnMiss {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::RunOnce)
+    }
+}
+
+/// Whether each scheduled run starts blank or receives the previous run's summary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Memory {
+    /// Each run sees only the schedule prompt.
+    #[default]
+    Fresh,
+    /// Prepend the previous completed run's one-line summary to the prompt.
+    LastSummary,
+    /// A memory mode from a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Memory {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Fresh)
+    }
+}
+
+/// Execution rules for a schedule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchedulePolicy {
+    /// Skip when the host is running on battery power.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_ac_power: bool,
+    #[serde(default, skip_serializing_if = "OnMiss::is_default")]
+    pub on_miss: OnMiss,
+    #[serde(default, skip_serializing_if = "OnOverlap::is_default")]
+    pub on_overlap: OnOverlap,
+    /// Hard runtime/waiting cap (minutes) for unattended scheduled runs before stopping them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mins: Option<u16>,
+    /// Suppress push notification and archive quietly when the agent reports all clear.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet_when_clear: bool,
+    /// Context carried forward from the previous completed run.
+    #[serde(default, skip_serializing_if = "Memory::is_default")]
+    pub memory: Memory,
+}
+
+impl SchedulePolicy {
+    pub fn is_default(&self) -> bool {
+        !self.on_ac_power
+            && self.on_miss.is_default()
+            && self.on_overlap.is_default()
+            && self.max_mins.is_none()
+            && !self.quiet_when_clear
+            && self.memory.is_default()
+    }
+}
+
+/// A request that begins a new session when it is due.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     /// The host names it: empty in one it does not have yet.
     #[serde(default)]
     pub id: String,
+    /// Optional short label; UI and listings fall back to the first line of `text`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub text: String,
     #[serde(default)]
     pub projects: Vec<ProjectId>,
     /// The agent it is for, or the host's own choice then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Per-schedule option overrides (model, effort, etc.) for the pinned `agent`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<Chosen>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branching: Option<Branching>,
-    pub times: Times,
+    pub when: When,
+    /// Optional zero-token pre-flight gate evaluated before starting an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<Gate>,
+    #[serde(default, skip_serializing_if = "SchedulePolicy::is_default")]
+    pub policy: SchedulePolicy,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
     /// What follows is the host's to say: when it is next begun, and how it went last.
@@ -808,6 +1024,16 @@ pub struct Schedule {
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed: Option<Missed>,
+    /// Up to 5 recent notable run outcomes (excluding routine pre-flight skips) for inline dots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<RunOutcome>,
+    /// Consecutive failures; the host auto-pauses the schedule once this reaches 3.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub fail_streak: u8,
+}
+
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
 }
 
 /// Why a schedule began nothing the last time it was due.
@@ -816,6 +1042,14 @@ pub struct Schedule {
 pub enum Missed {
     /// The session it began before was still going, or waiting for the person.
     StillGoing,
+    /// The scheduled time passed while asleep or stopped beyond the schedule's late window.
+    Late,
+    /// The pre-flight gate decided nothing needed to run.
+    SkippedGate,
+    /// Skipped because the computer was running on battery power.
+    OnBattery,
+    /// Automatically paused after consecutive failures.
+    PausedAfterFailures,
     Failed {
         why: String,
     },
@@ -974,6 +1208,10 @@ pub struct HostSettings {
     /// Maximum automatic board wakes (mentions + host turn reports) between human inputs.
     #[serde(default = "default_team_max_wakes", skip_serializing_if = "is_default_team_max_wakes")]
     pub team_max_wakes: u32,
+    /// Host local UTC offset in minutes (e.g. `780` for UTC+13, `-480` for UTC-8) so clients
+    /// display and default host-local schedule dates accurately.
+    #[serde(default, skip_serializing_if = "is_zero_i16")]
+    pub tz_offset_mins: i16,
 }
 
 /// Default maximum live (non-settled/non-stopped) sessions per team.
@@ -1341,6 +1579,10 @@ fn is_zero(ms: &u64) -> bool {
 }
 
 fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_i16(v: &i16) -> bool {
     *v == 0
 }
 

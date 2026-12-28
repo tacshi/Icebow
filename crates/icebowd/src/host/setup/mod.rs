@@ -1116,6 +1116,7 @@ impl Setup {
             plugin_sync_states: self.plugins.get().map(|m| m.sync_states()).unwrap_or_default(),
             built_in_plugins: self.plugins.get().map(|m| m.built_in_catalog()).unwrap_or_default(),
             pinned_dock: self.pinned_dock(),
+            tz_offset_mins: i16::try_from(chrono::Local::now().offset().local_minus_utc() / 60).unwrap_or(0),
         }
     }
 

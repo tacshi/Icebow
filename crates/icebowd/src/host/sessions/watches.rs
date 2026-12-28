@@ -17,7 +17,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use icebow_proto::{Choice, ChoiceKind, Request, Saying, SessionId, Task, TaskState};
+use icebow_proto::{
+    Choice, ChoiceKind, PrepareFailure, PrepareFailureKind, Request, Saying, SessionId, SessionState, SessionSummary,
+    Task, TaskState,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -25,11 +28,11 @@ use tokio::{
     sync::oneshot,
 };
 
-use super::{Sessions, first_repository};
+use super::{Busy, Sessions, first_repository};
 use crate::{
     agent::{self, Ask},
     files::Logos,
-    host::shared::Change,
+    host::{asking::Ended, shared::Change},
 };
 
 const WORKFLOW_POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -67,6 +70,11 @@ pub(super) struct SessionWatches {
 }
 
 impl SessionWatches {
+    pub(super) fn has_live(&self, session: &SessionId) -> bool {
+        let map = self.by_session.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session).is_some_and(|list| list.iter().any(|e| crate::agent::live(e.task.state)))
+    }
+
     pub(super) fn tasks_for(&self, session: &SessionId) -> Vec<Task> {
         let map = self.by_session.lock().unwrap_or_else(|e| e.into_inner());
         map.get(session).map(|list| list.iter().map(|e| e.task.clone()).collect()).unwrap_or_default()
@@ -889,6 +897,120 @@ impl Sessions {
         let said = Saying { text, session: Some(session.clone()), ..Saying::default() };
         // A task notification must leave the user's draft intact and not count as a user turn.
         self.send_automated(&said).map(drop)
+    }
+
+    pub(in crate::host) fn on_session_done(&self, hook: impl Fn(&SessionId, &str) -> bool + Send + Sync + 'static) {
+        let _ = self.on_done_hook.set(Box::new(hook));
+    }
+
+    pub(super) fn on_schedule_done(&self, session: &SessionId, says: &str) -> bool {
+        self.on_done_hook.get().is_some_and(|hook| hook(session, says))
+    }
+
+    /// True while `session` still has active `watch_background` tasks or finite ACP background
+    /// tasks running, meaning a scheduled run is not finished yet even if a turn ended.
+    pub(in crate::host) fn has_live_background_work(&self, session: &SessionId) -> bool {
+        if self.watches.has_live(session) {
+            return true;
+        }
+        self.store().summary(session).ok().flatten().is_some_and(|summary| {
+            summary.state != SessionState::Stopped
+                && summary
+                    .tasks
+                    .iter()
+                    .any(|task| crate::agent::live(task.state) && !task.kind.eq_ignore_ascii_case("daemon"))
+        })
+    }
+
+    pub(in crate::host) fn stop(&self, session: &SessionId) -> Result<()> {
+        let _ = self.store().mark_schedule_run_taken_over(session);
+        let retrying_recovery =
+            self.store().summary(session)?.filter(SessionSummary::retrying).and_then(|summary| summary.recovery);
+        if let Some(mut recovery) = retrying_recovery {
+            recovery.retry_ms = 0;
+            recovery.given_up = true;
+            self.keep_recovery(session, Some(&recovery));
+            return Ok(());
+        }
+        let stopped_watches = self.watches.stop_all(session);
+        if stopped_watches > 0 {
+            let _ = self.sync_tasks(session);
+        }
+        let cancelled_rewind = self.rewinds.all().remove(session).is_some();
+        let ended_turn = matches!(self.asking.end(session, SessionState::Stopped, "Stopped by you.")?, Ended::Now);
+        if !ended_turn && !cancelled_rewind && stopped_watches == 0 {
+            bail!("That session is not running.")
+        }
+        if !ended_turn
+            && stopped_watches > 0
+            && let Ok(Some(ev)) = self.store().force_stop(session, "Stopped by you.")
+        {
+            self.tell(Change::Shell(ev));
+        }
+        self.finish_stopping(session);
+        Ok(())
+    }
+
+    /// Stops an unattended scheduled session due to `max_mins` or `OnOverlap::CancelPrevious` with
+    /// an explicit system `reason` (never attributing it to `"Stopped by you."` or marking human
+    /// takeover), including cancelling any active `watch_background` jobs or quota pauses.
+    pub(in crate::host) fn stop_automated(&self, session: &SessionId, reason: &str) {
+        if self.watches.stop_all(session) > 0 {
+            let _ = self.sync_tasks(session);
+        }
+        let _ = self.rewinds.all().remove(session);
+        let ended_turn = matches!(self.asking.end(session, SessionState::Stopped, reason), Ok(Ended::Now));
+        if !ended_turn && let Ok(Some(ev)) = self.store().force_stop(session, reason) {
+            self.tell(Change::Shell(ev));
+        }
+        self.finish_stopping(session);
+    }
+
+    fn finish_stopping(&self, session: &SessionId) {
+        self.busy(session, |busy| *busy = Busy::default());
+        self.forget_recovery(session);
+        if self.store().summary(session).ok().flatten().is_some_and(|s| s.paused.is_some()) {
+            let _ = self.keep_paused(session, None);
+        }
+        self.results.look_handed(session);
+        self.ci.nudge_pr_watch();
+        if let Some(cancel_tx) = self.preparing_cancels.lock().unwrap_or_else(|p| p.into_inner()).remove(session) {
+            let _ = cancel_tx.send(());
+        }
+        if let Ok(Some(pending)) = self.store().pending_prepare(session) {
+            let first = pending.repos.first();
+            let failure = PrepareFailure {
+                message: "Stopped while preparing the repository.".into(),
+                kind: PrepareFailureKind::Interrupted,
+                forge: first.map(|r| r.kind),
+                forge_host: first.map(|r| r.host.clone()),
+                retryable: true,
+            };
+            if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
+                self.tell(Change::Shell(event));
+            }
+        }
+        if let Some(agent) = self.live().get_mut(session) {
+            for task in &mut agent.agent_tasks {
+                if crate::agent::live(task.state) {
+                    task.state = TaskState::Stopped;
+                    task.can_stop = false;
+                }
+            }
+            agent.user_stops.clear();
+            let _ = agent.asks.send(Ask::Stop);
+        }
+        if let Ok(Some(mut summary)) = self.store().summary(session)
+            && summary.tasks.iter().any(|t| crate::agent::live(t.state))
+        {
+            for task in &mut summary.tasks {
+                if crate::agent::live(task.state) {
+                    task.state = TaskState::Stopped;
+                    task.can_stop = false;
+                }
+            }
+            let _ = self.keep_tasks(session, &summary.tasks);
+        }
     }
 
     /// Watches project folders for added, changed, or removed logos and keeps them in the store.

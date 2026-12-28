@@ -529,6 +529,33 @@ pub(super) fn trunk_base(folder: &Path) -> Option<String> {
     }
 }
 
+/// Resolves the commit SHA a scheduled `Gate::NewCommits` check watches for `folder`.
+///
+/// For `own_branch` runs (`Branching::New`), fetches `origin` trunk and resolves `trunk_base`
+/// (matching the exact ref new worktrees branch from). For `share` runs, resolves the local trunk
+/// ref (falling back to `HEAD`) so temporarily switching to a feature branch doesn't trigger
+/// false positives.
+pub(crate) fn schedule_head_commit(folder: &Path, own_branch: bool) -> Result<Option<String>> {
+    if !super::is_repository(folder) {
+        return Ok(None);
+    }
+    let target_ref = if own_branch {
+        fetch_trunk(folder);
+        trunk_base(folder).unwrap_or_else(|| "HEAD".to_owned())
+    } else if let Some(name) = trunk(folder) {
+        let local = format!("refs/heads/{name}");
+        if succeeds(git(folder).args(["rev-parse", "--verify", "--quiet", &local])) { local } else { "HEAD".to_owned() }
+    } else {
+        "HEAD".to_owned()
+    };
+    let output = git(folder).args(["rev-parse", "--verify", &target_ref]).output()?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((!sha.is_empty()).then_some(sha))
+}
+
 const FETCHES_FOR: Duration = Duration::from_secs(10);
 const LOOKS_FOR: Duration = Duration::from_secs(10);
 

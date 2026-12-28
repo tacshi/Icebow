@@ -951,11 +951,56 @@ impl Store {
         query_has_human_said(&self.db, id)
     }
 
+    /// Marks `session` as `Stopped` with `says` (clearing pending requests, recovery, and quota
+    /// pauses), even if its last turn had already transitioned to `Done` while background watches
+    /// were still running.
+    pub(crate) fn force_stop(&mut self, session: &SessionId, says: &str) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE sessions
+             SET state = 'stopped', says = ?2, updated_ms = ?3,
+                 next = NULL, request = NULL, recovery = NULL, paused = NULL, stall_warning = NULL
+             WHERE id = ?1",
+            params![id, says, now_ms()],
+        )?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
     pub(crate) fn settle(&mut self, session: &SessionId, state: SessionState, says: &str) -> Result<Option<Event>> {
+        self.settle_inner(session, state, says, false)
+    }
+
+    /// Settles `session` and marks it archived in the same transaction so `Event::Session` already
+    /// carries `archived: true` (suppressing push notifications for quiet scheduled runs).
+    pub(crate) fn settle_archived(
+        &mut self,
+        session: &SessionId,
+        state: SessionState,
+        says: &str,
+    ) -> Result<Option<Event>> {
+        self.settle_inner(session, state, says, true)
+    }
+
+    fn settle_inner(
+        &mut self,
+        session: &SessionId,
+        state: SessionState,
+        says: &str,
+        archive: bool,
+    ) -> Result<Option<Event>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !finish_running_turn(&tx, id, state, says)? {
             return Ok(None);
+        }
+        if archive {
+            let _ = apply_archive_transition(&tx, id, &session.0, true)?;
         }
         let event = changed(&tx, id)?;
         tx.commit()?;

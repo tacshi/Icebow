@@ -19,6 +19,7 @@ mod claims;
 mod github;
 mod intelligence;
 pub(crate) mod plugins;
+mod schedules;
 mod schema;
 mod sessions;
 pub(crate) use sessions::ClearArchivedResult;
@@ -31,6 +32,7 @@ mod words;
 
 pub(crate) use claims::{Claimed, Holding};
 pub(crate) use github::PrWatchRecord;
+pub(crate) use schedules::NewScheduleRun;
 pub(crate) use team::{RemoteMemberRegistration, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery};
 
 use schema::SCHEMA;

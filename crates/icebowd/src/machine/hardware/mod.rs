@@ -4,4 +4,4 @@ mod info;
 mod resources;
 
 pub(crate) use info::{detect_fast, enrich};
-pub(crate) use resources::ResourceSampler;
+pub(crate) use resources::{ResourceSampler, on_battery};

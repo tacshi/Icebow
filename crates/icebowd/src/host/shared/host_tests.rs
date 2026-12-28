@@ -306,7 +306,9 @@ async fn follow_up_after_failed_prepare_reruns_prepare_and_remove_project_refuse
 
 #[tokio::test]
 async fn scheduled_work_begins_when_due_and_not_over_what_it_began_before() {
-    use icebow_proto::{Missed, Schedule, Times};
+    use icebow_proto::{
+        Chosen, Gate, GateVerdict, Missed, OnMiss, OnOverlap, RunOutcome, RunRecord, Schedule, SchedulePolicy, When,
+    };
 
     let home = std::env::temp_dir().join(format!("mf-schedules-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
@@ -314,14 +316,18 @@ async fn scheduled_work_begins_when_due_and_not_over_what_it_began_before() {
     let host = Host::open(&home, Duration::from_secs(5), None, Vec::new(), Vec::new(), None, terminals).unwrap();
     let only = || host.settings().schedules.unwrap().remove(0);
     let daily = Schedule {
+        title: " Morning check ".into(),
         text: " Look for new failures ".into(),
-        times: Times { hour: Some(9), ..Times::default() },
+        when: When::Clock { days: Vec::new(), hour: Some(9), minute: 0, every_hours: None, between: None },
         ..Schedule::default()
     };
     host.answer_on(Call::SaveSchedule { schedule: daily.clone() }, None, Screen::Own).await.unwrap();
     let kept = only();
     let due = kept.next_ms.expect("it has a next time");
-    assert_eq!((kept.text.as_str(), kept.begun_ms), ("Look for new failures", None));
+    assert_eq!(
+        (kept.title.as_str(), kept.text.as_str(), kept.begun_ms),
+        ("Morning check", "Look for new failures", None)
+    );
     let begun_so_far = || {
         host.shared
             .store()
@@ -330,7 +336,11 @@ async fn scheduled_work_begins_when_due_and_not_over_what_it_began_before() {
     };
     let begin_due = |now: u64| {
         let schedules = host.schedules.clone();
-        tokio::task::spawn_blocking(move || schedules.begin_due(now).unwrap())
+        tokio::task::spawn_blocking(move || schedules.begin_due_with_power(now, false).unwrap())
+    };
+    let begin_due_battery = |now: u64| {
+        let schedules = host.schedules.clone();
+        tokio::task::spawn_blocking(move || schedules.begin_due_with_power(now, true).unwrap())
     };
 
     begin_due(due - 1).await.unwrap();
@@ -348,18 +358,592 @@ async fn scheduled_work_begins_when_due_and_not_over_what_it_began_before() {
     assert_eq!((passed.missed, passed.session), (Some(Missed::StillGoing), Some(session.clone())));
     assert_eq!(begun_so_far(), 1, "the one before was still going");
 
+    // CancelPrevious stops an unattended previous session, unless the human took it over.
+    let cancel_prev = Schedule {
+        id: kept.id.clone(),
+        policy: SchedulePolicy { on_overlap: OnOverlap::CancelPrevious, ..SchedulePolicy::default() },
+        ..daily.clone()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: cancel_prev }, None, Screen::Own).await.unwrap();
+    let next_due = only().next_ms.unwrap();
+    begin_due(next_due).await.unwrap();
+    let replaced = only();
+    let session2 = replaced.session.clone().expect("replaced session started");
+    assert_ne!(session2, session);
+    assert_eq!(begun_so_far(), 2);
+    let stopped_prev = host.shared.store().summary(&session).unwrap().unwrap();
+    assert_eq!(stopped_prev.state, icebow_proto::SessionState::Stopped);
+    assert_eq!(stopped_prev.says, "Stopped for next scheduled run.", "must not falsely say Stopped by you");
+
+    // Once the human takes over `session2`, CancelPrevious and max_mins must NOT stop it.
+    host.shared.store().mark_schedule_run_taken_over(&session2).unwrap();
+    let next_due = only().next_ms.unwrap();
+    begin_due(next_due).await.unwrap();
+    assert_eq!(only().missed, Some(Missed::StillGoing), "human-taken-over session is never cancelled");
+    assert_eq!(begun_so_far(), 2);
+
+    // Session-end hook records history and resets fail_streak.
+    let _ = host.shared.store().settle(&session2, icebow_proto::SessionState::Done, "All checks green.").unwrap();
+    assert!(!host.schedules.on_session_done(&session2, "All checks green."));
+    let runs_ans =
+        host.answer_on(Call::ScheduleRuns { id: kept.id.clone(), limit: Some(10) }, None, Screen::Own).await.unwrap();
+    let runs: Vec<RunRecord> = serde_json::from_value(runs_ans["runs"].clone()).unwrap();
+    assert!(runs.iter().any(|r| r.session.as_ref() == Some(&session2) && r.outcome == RunOutcome::Attention));
+    assert!(only().recent.contains(&RunOutcome::Attention));
+
+    // SkipIfLate skips a wake past its window without starting a new session.
+    let skip_late = Schedule {
+        id: kept.id.clone(),
+        policy: SchedulePolicy { on_miss: OnMiss::SkipIfLate { mins: 30 }, ..SchedulePolicy::default() },
+        ..daily.clone()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: skip_late }, None, Screen::Own).await.unwrap();
+    let next_due = only().next_ms.unwrap();
+    begin_due(next_due + 31 * 60 * 1000).await.unwrap();
+    assert_eq!(only().missed, Some(Missed::Late));
+    assert_eq!(begun_so_far(), 2, "missed late window did not start a session");
+
+    // AC power toggle skips when on battery.
+    let ac_only = Schedule {
+        id: kept.id.clone(),
+        policy: SchedulePolicy { on_ac_power: true, ..SchedulePolicy::default() },
+        ..daily.clone()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: ac_only }, None, Screen::Own).await.unwrap();
+    let next_due = only().next_ms.unwrap();
+    begin_due_battery(next_due).await.unwrap();
+    assert_eq!(only().missed, Some(Missed::OnBattery));
+    assert_eq!(begun_so_far(), 2);
+
+    // 3 consecutive gate failures auto-pause the schedule.
+    let flaky = Schedule { id: kept.id.clone(), gate: Some(Gate::Command { run: "exit 2".into() }), ..daily.clone() };
+    host.answer_on(Call::SaveSchedule { schedule: flaky }, None, Screen::Own).await.unwrap();
+    for strike in 1..=3 {
+        let next_due = only().next_ms.unwrap();
+        begin_due(next_due).await.unwrap();
+        assert_eq!(only().fail_streak, strike);
+    }
+    assert!(only().paused && only().next_ms.is_none());
+    assert_eq!(only().missed, Some(Missed::PausedAfterFailures));
+
+    // Command gate test call returns Run/Skip/Fail verdicts.
+    let check_skip = host
+        .answer_on(
+            Call::TestScheduleGate {
+                id: None,
+                projects: Vec::new(),
+                branching: None,
+                gate: Gate::Command { run: "exit 1".into() },
+            },
+            None,
+            Screen::Own,
+        )
+        .await
+        .unwrap();
+    let check: icebow_proto::GateCheck = serde_json::from_value(check_skip["check"].clone()).unwrap();
+    assert_eq!(check.verdict, GateVerdict::Skip);
+
+    // One-shot schedule survives transient gate/battery skips, auto-pauses once it runs (or misses
+    // SkipIfLate), and refuses past dates on save.
+    let past_once = Schedule {
+        text: "Too late".into(),
+        when: When::Once { year: 2020, month: 1, day: 1, hour: 9, minute: 0 },
+        ..Schedule::default()
+    };
+    assert!(host.answer_on(Call::SaveSchedule { schedule: past_once }, None, Screen::Own).await.is_err());
+    let future_once = Schedule {
+        text: "Run once".into(),
+        when: When::Once { year: 2099, month: 6, day: 15, hour: 12, minute: 0 },
+        gate: Some(Gate::Command { run: "exit 1".into() }),
+        ..Schedule::default()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: future_once }, None, Screen::Own).await.unwrap();
+    let once_saved = host.settings().schedules.unwrap().into_iter().find(|s| s.text == "Run once").unwrap();
+    let once_due = once_saved.next_ms.unwrap();
+    begin_due(once_due).await.unwrap();
+    let after_skip = host.settings().schedules.unwrap().into_iter().find(|s| s.id == once_saved.id).unwrap();
+    assert!(
+        !after_skip.paused && after_skip.next_ms.is_some(),
+        "a transient gate skip must not permanently consume a one-shot schedule"
+    );
+    assert_eq!(after_skip.missed, Some(Missed::SkippedGate));
+
+    // Once the gate passes on retry, the one-shot schedule runs and then auto-pauses.
+    let once_ready = Schedule { gate: Some(Gate::Command { run: "exit 0".into() }), ..after_skip.clone() };
+    host.answer_on(Call::SaveSchedule { schedule: once_ready }, None, Screen::Own).await.unwrap();
+    let retry_due =
+        host.settings().schedules.unwrap().into_iter().find(|s| s.id == once_saved.id).unwrap().next_ms.unwrap();
+    begin_due(retry_due).await.unwrap();
+    let after_run = host.settings().schedules.unwrap().into_iter().find(|s| s.id == once_saved.id).unwrap();
+    assert!(after_run.paused && after_run.next_ms.is_none() && after_run.session.is_some());
+    host.answer_on(Call::RemoveSchedule { id: once_saved.id }, None, Screen::Own).await.unwrap();
+
     let paused = Schedule { id: kept.id.clone(), paused: true, ..daily.clone() };
     host.answer_on(Call::SaveSchedule { schedule: paused }, None, Screen::Elsewhere).await.unwrap();
     assert_eq!((only().next_ms, only().missed), (None, None));
-    let twice = Times { days: vec![4, 1, 4], ..daily.times.clone() };
-    let twice = Schedule { id: kept.id.clone(), times: twice, ..daily.clone() };
+    let twice = When::Clock { days: vec![4, 1, 4], hour: Some(9), minute: 0, every_hours: None, between: None };
+    let twice = Schedule { id: kept.id.clone(), when: twice, ..daily.clone() };
     host.answer_on(Call::SaveSchedule { schedule: twice }, None, Screen::Own).await.unwrap();
-    assert_eq!((only().times.days, only().session), (vec![1, 4], Some(session)), "what it began stays known");
+    assert_eq!(
+        (only().when, only().session),
+        (When::Clock { days: vec![1, 4], hour: Some(9), minute: 0, every_hours: None, between: None }, Some(session2)),
+        "what it began stays known"
+    );
     for text in ["  ".to_owned(), "long ".repeat(5_000)] {
         let refused = Schedule { text, ..daily.clone() };
         assert!(host.answer_on(Call::SaveSchedule { schedule: refused }, None, Screen::Own).await.is_err());
     }
+    let bad_chosen = Schedule { chosen: vec![Chosen { id: "model".into(), value: "opus".into() }], ..daily.clone() };
+    assert!(host.answer_on(Call::SaveSchedule { schedule: bad_chosen }, None, Screen::Own).await.is_err());
     host.answer_on(Call::RemoveSchedule { id: kept.id }, None, Screen::Own).await.unwrap();
     assert!(host.settings().schedules.unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn scheduled_quiet_runs_and_last_summary_memory() {
+    use icebow_proto::{Event, Memory, RunOutcome, RunRecord, Schedule, SchedulePolicy, SessionState, When};
+
+    let home = std::env::temp_dir().join(format!("mf-schedules-quiet-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let terminals = Arc::new(Terminals::default());
+    let host = Host::open(&home, Duration::from_secs(5), None, Vec::new(), Vec::new(), None, terminals).unwrap();
+    let only = || host.settings().schedules.unwrap().remove(0);
+
+    // Reporting outcome on a non-scheduled session is a harmless no-op.
+    let nope = host
+        .answer_on(
+            Call::ReportScheduleOutcome {
+                session: SessionId("not-scheduled".into()),
+                quiet: true,
+                summary: "nothing".into(),
+            },
+            None,
+            Screen::Own,
+        )
+        .await
+        .unwrap();
+    assert_eq!(nope["recorded"], false);
+
+    let quiet_sched = Schedule {
+        title: "Nightly check".into(),
+        text: "Run tests on changed crates.".into(),
+        when: When::Clock { days: Vec::new(), hour: Some(2), minute: 0, every_hours: None, between: None },
+        policy: SchedulePolicy { quiet_when_clear: true, memory: Memory::LastSummary, ..SchedulePolicy::default() },
+        ..Schedule::default()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: quiet_sched }, None, Screen::Own).await.unwrap();
+    let kept = only();
+    let begin_due = |now: u64| {
+        let schedules = host.schedules.clone();
+        tokio::task::spawn_blocking(move || schedules.begin_due_with_power(now, false).unwrap())
+    };
+
+    // Run 1: agent reports nothing -> treated as Attention (not quiet).
+    begin_due(kept.next_ms.unwrap()).await.unwrap();
+    let run1_session = only().session.expect("run 1 session");
+    assert!(!host.schedules.on_session_done(&run1_session, "Found 1 flaky test."));
+    let _ = host.shared.store().settle(&run1_session, SessionState::Done, "Found 1 flaky test.").unwrap();
+
+    // Prompt for run 2 should include run 1's summary AND quiet-when-clear instruction.
+    let next_prompt = host.schedules.build_prompt(&only(), only().next_ms.unwrap());
+    assert!(
+        next_prompt.contains("[Previous scheduled run")
+            && next_prompt.contains("Found 1 flaky test.")
+            && next_prompt.contains("schedule_status"),
+        "{next_prompt}"
+    );
+
+    // Run 2: agent calls schedule_status(quiet: true, summary: "All 42 checks passed.") -> quiet archive!
+    // Also verify session title comes from schedule title (never polluted by `[Previous scheduled run...]`).
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let run2_session = only().session.expect("run 2 session");
+    let run2_summary = host.shared.store().summary(&run2_session).unwrap().unwrap();
+    assert_eq!(run2_summary.title, "Nightly check", "LastSummary header must not pollute session title");
+    let reported = host
+        .answer_on(
+            Call::ReportScheduleOutcome {
+                session: run2_session.clone(),
+                quiet: true,
+                summary: "All 42 checks passed.".into(),
+            },
+            None,
+            Screen::Own,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reported["recorded"], true);
+    assert!(host.schedules.on_session_done(&run2_session, "Done."), "quiet run signals pre-notification archive");
+    // Atomic settle_archived emits Done with archived=true in one event so pushes.rs suppresses notification.
+    let event = host.shared.store().settle_archived(&run2_session, SessionState::Done, "Done.").unwrap();
+    match event {
+        Some(Event::Session { session, .. }) => {
+            assert_eq!(session.state, SessionState::Done);
+            assert!(session.archived, "quiet event must already carry archived=true before pushes sees it");
+        }
+        other => panic!("expected archived Session event, got {other:?}"),
+    }
+
+    // Run 3: agent reports quiet: true, BUT human takes over -> must NOT archive quietly!
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let run3_session = only().session.expect("run 3 session");
+    host.answer_on(
+        Call::ReportScheduleOutcome { session: run3_session.clone(), quiet: true, summary: "Clean.".into() },
+        None,
+        Screen::Own,
+    )
+    .await
+    .unwrap();
+    host.shared.store().mark_schedule_run_taken_over(&run3_session).unwrap();
+    assert!(!host.schedules.on_session_done(&run3_session, "Done."), "human-taken-over run must never quiet-archive");
+    let _ = host.shared.store().settle(&run3_session, SessionState::Done, "Done.").unwrap();
+
+    // Verify history rows & recent dots reflect [Attention, Quiet, Attention].
+    let runs_ans =
+        host.answer_on(Call::ScheduleRuns { id: kept.id.clone(), limit: Some(10) }, None, Screen::Own).await.unwrap();
+    let runs: Vec<RunRecord> = serde_json::from_value(runs_ans["runs"].clone()).unwrap();
+    let run2_rec = runs.iter().find(|r| r.session.as_ref() == Some(&run2_session)).unwrap();
+    assert_eq!((run2_rec.outcome, run2_rec.summary.as_str()), (RunOutcome::Quiet, "All 42 checks passed."));
+    let run3_rec = runs.iter().find(|r| r.session.as_ref() == Some(&run3_session)).unwrap();
+    assert_eq!(run3_rec.outcome, RunOutcome::Attention);
+    assert_eq!(only().recent, vec![RunOutcome::Attention, RunOutcome::Quiet, RunOutcome::Attention]);
+
+    // Even an untitled schedule with LastSummary uses the raw request text as title, not the header.
+    let untitled = Schedule { id: kept.id.clone(), title: String::new(), ..only() };
+    host.answer_on(Call::SaveSchedule { schedule: untitled }, None, Screen::Own).await.unwrap();
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let run4_session = only().session.expect("run 4 session");
+    let run4_title = host.shared.store().summary(&run4_session).unwrap().unwrap().title;
+    assert_eq!(run4_title, "Run tests on changed crates.");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn scheduled_background_tasks_time_limits_stops_quota_pauses_and_restart_reconciliation() {
+    use icebow_proto::{
+        Missed, Paused, RunOutcome, RunRecord, Schedule, SchedulePolicy, SessionState, Task, TaskState, When,
+    };
+
+    let home = std::env::temp_dir().join(format!("mf-schedules-lifecycle-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let host =
+        Host::open(&home, Duration::from_secs(5), None, Vec::new(), Vec::new(), None, Arc::new(Terminals::default()))
+            .unwrap();
+    let only = || host.settings().schedules.unwrap().remove(0);
+    let begin_due = |now: u64| {
+        let schedules = host.schedules.clone();
+        tokio::task::spawn_blocking(move || schedules.begin_due_with_power(now, false).unwrap())
+    };
+
+    let sched = Schedule {
+        title: "Nightly suite".into(),
+        text: "Run background tests.".into(),
+        when: When::Clock { days: Vec::new(), hour: Some(3), minute: 0, every_hours: None, between: None },
+        policy: SchedulePolicy { quiet_when_clear: true, ..SchedulePolicy::default() },
+        ..Schedule::default()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: sched.clone() }, None, Screen::Own).await.unwrap();
+    let id = only().id;
+
+    // 1. Live background tasks keep the scheduled run open when Turn 1 finishes.
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let s1 = only().session.unwrap();
+    let running_task = Task {
+        id: "watch-1".into(),
+        name: "cargo test".into(),
+        kind: "shell".into(),
+        state: TaskState::Running,
+        says: "Running".into(),
+        since_ms: 1,
+        ended_ms: 0,
+        can_stop: true,
+    };
+    let _ = host.shared.store().keep_tasks(&s1, std::slice::from_ref(&running_task)).unwrap();
+    let _ = host.shared.store().settle(&s1, SessionState::Done, "Watching tests in background.").unwrap();
+    assert!(
+        !host.schedules.on_session_done(&s1, "Watching tests in background."),
+        "run must stay open while live background tasks are running"
+    );
+    assert!(host.shared.store().schedule_run_for_session(&s1).unwrap().unwrap().ended_ms.is_none());
+
+    // Overlap check sees `s1` (Done + live task) as still going!
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    assert_eq!(only().missed, Some(Missed::StillGoing));
+
+    // Once the background task finishes, `schedule_status` still works and `on_session_done` closes quietly.
+    let done_task = Task { state: TaskState::Completed, ended_ms: 2, can_stop: false, ..running_task };
+    let _ = host.shared.store().keep_tasks(&s1, &[done_task]).unwrap();
+    let rep = host
+        .answer_on(
+            Call::ReportScheduleOutcome { session: s1.clone(), quiet: true, summary: "Suite green.".into() },
+            None,
+            Screen::Own,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep["recorded"], true);
+    assert!(host.schedules.on_session_done(&s1, "All tests passed."));
+
+    // 2. `max_mins` stops an unattended overdue session with "Timed out after 15 minutes." (never
+    //    "Stopped by you."), and spares a human-taken-over session.
+    let timed_sched = Schedule {
+        id: id.clone(),
+        policy: SchedulePolicy { quiet_when_clear: true, max_mins: Some(15), ..SchedulePolicy::default() },
+        ..sched.clone()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: timed_sched }, None, Screen::Own).await.unwrap();
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let s2 = only().session.unwrap();
+    let s2_begun = only().begun_ms.unwrap();
+    host.schedules.enforce_time_limits(s2_begun + 16 * 60_000).unwrap();
+    let s2_sum = host.shared.store().summary(&s2).unwrap().unwrap();
+    assert_eq!(s2_sum.state, SessionState::Stopped);
+    assert_eq!(s2_sum.says, "Timed out after 15 minutes.");
+    assert_eq!(only().fail_streak, 1);
+
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let s2_human = only().session.unwrap();
+    let s2_human_begun = only().begun_ms.unwrap();
+    host.shared.store().mark_schedule_run_taken_over(&s2_human).unwrap();
+    host.schedules.enforce_time_limits(s2_human_begun + 60 * 60_000).unwrap();
+    assert_eq!(
+        host.shared.store().summary(&s2_human).unwrap().unwrap().state,
+        SessionState::Running,
+        "human-taken-over session must never be killed by max_mins"
+    );
+    let _ = host.shared.store().settle(&s2_human, SessionState::Done, "Finished together.").unwrap();
+    let _ = host.schedules.on_session_done(&s2_human, "Finished together.");
+    assert_eq!(only().fail_streak, 0);
+
+    // 3. Quota pause keeps the run open (not a failure); 3 user stops never auto-pause the schedule.
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let s_quota = only().session.unwrap();
+    let _ = host
+        .shared
+        .store()
+        .set_paused(
+            &s_quota,
+            Some(&Paused {
+                agent: "codex".into(),
+                name: "Codex".into(),
+                why: "Waiting for quota reset".into(),
+                since_ms: 10,
+                until_ms: 99_999,
+            }),
+        )
+        .unwrap();
+    let _ = host.shared.store().settle(&s_quota, SessionState::Stopped, "Waiting for quota reset").unwrap();
+    host.schedules.on_session_stopped(&s_quota, "Waiting for quota reset");
+    assert!(
+        host.shared.store().schedule_run_for_session(&s_quota).unwrap().unwrap().ended_ms.is_none(),
+        "quota-paused session must keep its schedule run open until it resumes and finishes"
+    );
+    assert_eq!(only().fail_streak, 0);
+    let _ = host.shared.store().set_paused(&s_quota, None).unwrap();
+    let _ = host.shared.store().force_stop(&s_quota, "Stopped by you.").unwrap();
+    host.schedules.on_session_stopped(&s_quota, "Stopped by you.");
+
+    for _ in 0..3 {
+        // Clear max_mins so advancing to tomorrow's daily slot does not trip the 15m limit on a
+        // fresh test run.
+        let no_cap = Schedule { id: id.clone(), ..sched.clone() };
+        host.answer_on(Call::SaveSchedule { schedule: no_cap }, None, Screen::Own).await.unwrap();
+        let next = only().next_ms.unwrap();
+        begin_due(next).await.unwrap();
+        let s_user = only().session.unwrap();
+        host.answer_on(Call::Stop { session: s_user.clone() }, None, Screen::Own).await.unwrap();
+        host.schedules.on_session_stopped(&s_user, "Stopped by you.");
+        assert_eq!(only().fail_streak, 0, "user stop must not increment fail_streak");
+        assert!(!only().paused, "3 user stops must not auto-pause the schedule");
+    }
+
+    // 4. Startup reconciliation closes open `Running` rows left by an interrupted session that does
+    //    not auto-resume on restart (e.g. one that was waiting on an approval card).
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let s_restart = only().session.unwrap();
+    assert!(host.shared.store().schedule_run_for_session(&s_restart).unwrap().unwrap().ended_ms.is_none());
+    let _rx = host
+        .raise(
+            &s_restart,
+            icebow_proto::Request {
+                id: "perm-1".into(),
+                title: "Allow?".into(),
+                what: None,
+                choices: vec![icebow_proto::Choice {
+                    id: "yes".into(),
+                    name: "Yes".into(),
+                    kind: icebow_proto::ChoiceKind::AllowOnce,
+                }],
+                plan: None,
+                questions: Vec::new(),
+                details: Vec::new(),
+                errand: None,
+                url: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(host.shared.store().summary(&s_restart).unwrap().unwrap().state, SessionState::Waiting);
+    host.plugins.shutdown().await;
+    drop(host);
+
+    let host2 =
+        Host::open(&home, Duration::from_secs(5), None, Vec::new(), Vec::new(), None, Arc::new(Terminals::default()))
+            .unwrap();
+    let reconciled = host2.shared.store().schedule_run_for_session(&s_restart).unwrap().unwrap();
+    assert!(reconciled.ended_ms.is_some(), "open run must be closed at startup after host restart");
+    assert_eq!(reconciled.outcome, RunOutcome::Missed);
+    let runs_ans = host2.answer_on(Call::ScheduleRuns { id, limit: Some(20) }, None, Screen::Own).await.unwrap();
+    let runs: Vec<RunRecord> = serde_json::from_value(runs_ans["runs"].clone()).unwrap();
+    assert!(runs.iter().all(|r| r.outcome != RunOutcome::Running));
+
+    host2.plugins.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn scheduled_new_commits_gate_history_pruning_and_live_watcher() {
+    use icebow_proto::{Gate, Missed, Project, RunOutcome, RunRecord, Schedule, SessionState, When};
+
+    let tmp = std::env::temp_dir().join(format!("mf-schedules-git-{}", std::process::id()));
+    let home = tmp.join("home");
+    let repo = tmp.join("repo");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Tester"]);
+    std::fs::write(repo.join("README.md"), "v1\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial"]);
+    let sha1 = git(&["rev-parse", "HEAD"]);
+
+    let host =
+        Host::open(&home, Duration::from_secs(5), None, Vec::new(), Vec::new(), None, Arc::new(Terminals::default()))
+            .unwrap();
+    host.answer_on(Call::AddProject { path: repo.to_string_lossy().into_owned() }, None, Screen::Own).await.unwrap();
+    let project: Project = host.shared.store().projects().unwrap().remove(0);
+
+    let only = || host.settings().schedules.unwrap().remove(0);
+    let begin_due = |now: u64| {
+        let schedules = host.schedules.clone();
+        tokio::task::spawn_blocking(move || schedules.begin_due_with_power(now, false).unwrap())
+    };
+
+    let commit_sched = Schedule {
+        title: "On commits".into(),
+        text: "Review new commits.".into(),
+        projects: vec![project.id.clone()],
+        when: When::Clock { days: Vec::new(), hour: None, minute: 0, every_hours: None, between: None },
+        gate: Some(Gate::NewCommits),
+        ..Schedule::default()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: commit_sched }, None, Screen::Own).await.unwrap();
+    let sched_id = only().id;
+
+    // First run sees `sha1` and starts.
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let s1 = only().session.expect("first commit run");
+    assert_eq!(host.shared.store().last_schedule_commit(&sched_id).unwrap().as_deref(), Some(sha1.as_str()));
+    let _ = host.shared.store().settle(&s1, SessionState::Done, "Reviewed v1.").unwrap();
+    let _ = host.schedules.on_session_done(&s1, "Reviewed v1.");
+
+    // Second tick with no new commits skips AND does not clutter `schedule_runs` history!
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    assert_eq!(only().missed, Some(Missed::SkippedGate));
+    let runs_after_skip: Vec<RunRecord> = serde_json::from_value(
+        host.answer_on(Call::ScheduleRuns { id: sched_id.clone(), limit: Some(15) }, None, Screen::Own).await.unwrap()
+            ["runs"]
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(runs_after_skip.len(), 1, "routine gate skips must not flood schedule_runs history");
+
+    // New commit `sha2` triggers the next tick!
+    std::fs::write(repo.join("README.md"), "v2\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "second"]);
+    let sha2 = git(&["rev-parse", "HEAD"]);
+    begin_due(only().next_ms.unwrap()).await.unwrap();
+    let s2 = only().session.expect("second commit run");
+    assert_ne!(s2, s1);
+    assert_eq!(host.shared.store().last_schedule_commit(&sched_id).unwrap().as_deref(), Some(sha2.as_str()));
+    let _ = host.shared.store().settle(&s2, SessionState::Done, "Reviewed v2.").unwrap();
+    let _ = host.schedules.on_session_done(&s2, "Reviewed v2.");
+
+    // Inserting >100 finished rows prunes old rows while preserving the latest commit_sha watermark.
+    for i in 0..115u64 {
+        host.shared
+            .store()
+            .record_schedule_run(&crate::store::NewScheduleRun {
+                schedule_id: &sched_id,
+                session_id: None,
+                begun_ms: 10_000_000 + i,
+                ended_ms: Some(10_000_000 + i),
+                outcome: RunOutcome::Missed,
+                detail: "Missed late window",
+                summary: "",
+                commit_sha: "",
+            })
+            .unwrap();
+    }
+    let kept_count: i64 = host
+        .shared
+        .store()
+        .read(|tx| {
+            Ok(tx.query_row("SELECT COUNT(*) FROM schedule_runs WHERE schedule_id = ?1", [&sched_id], |r| r.get(0))?)
+        })
+        .unwrap();
+    assert!(kept_count <= 101, "expected pruned history <= 101 rows, got {kept_count}");
+    assert_eq!(
+        host.shared.store().last_schedule_commit(&sched_id).unwrap().as_deref(),
+        Some(sha2.as_str()),
+        "pruning must never discard the last seen commit SHA"
+    );
+
+    // Live `schedules.watch()` loop fires a due schedule and closes its run on `Event::Session`.
+    host.answer_on(Call::RemoveSchedule { id: sched_id }, None, Screen::Own).await.unwrap();
+    let live_sched = Schedule {
+        title: "Live loop".into(),
+        text: "Ping from live watcher.".into(),
+        when: When::Clock { days: Vec::new(), hour: None, minute: 0, every_hours: None, between: None },
+        ..Schedule::default()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: live_sched }, None, Screen::Own).await.unwrap();
+    let mut forced = only();
+    forced.next_ms = Some(1);
+    let raw = serde_json::to_string(&forced).unwrap();
+    crate::host::shared::Settings::write(&host.shared, |s| s.set(&format!("schedule/{}", forced.id), &raw)).unwrap();
+
+    host.schedules.watch();
+    let mut launched = None;
+    for _ in 0..60 {
+        if let Some(sid) = only().session {
+            launched = Some(sid);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let live_sid = launched.expect("live watch() loop launched due schedule");
+    if let Some(ev) = host.shared.store().settle(&live_sid, SessionState::Done, "Live done.").unwrap() {
+        host.shared.tell(crate::host::shared::Change::Shell(ev));
+    }
+    let mut closed = false;
+    for _ in 0..60 {
+        if host.shared.store().schedule_run_for_session(&live_sid).unwrap().is_some_and(|r| r.ended_ms.is_some()) {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(closed, "live watch() observer closed the run upon Event::Session Done");
+
+    host.plugins.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -373,6 +373,12 @@ fn read_cpu_ticks() -> Option<CpuTicks> {
     macos_mach::read_cpu_ticks()
 }
 
+/// Returns `true` when the machine is currently running on battery power (`false` on AC power or
+/// desktops without a battery).
+pub(crate) fn on_battery() -> bool {
+    read_battery().0 == Some(true)
+}
+
 #[cfg(target_os = "macos")]
 fn read_memory() -> (Option<u64>, Option<MemoryPressure>) {
     macos_mach::read_memory()

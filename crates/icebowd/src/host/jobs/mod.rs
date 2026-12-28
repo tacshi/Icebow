@@ -2,6 +2,7 @@
 //! and diff, runs the command in its own process tree, captures output, and serves matched
 //! artifacts through a per-job HTTP door.
 
+mod preflight;
 mod schedules;
 
 use std::{

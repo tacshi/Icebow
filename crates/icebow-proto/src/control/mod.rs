@@ -711,6 +711,32 @@ pub enum Call {
     /// Begins it now, once more than its times say.
     #[serde(rename = "schedules.begin")]
     BeginSchedule { id: String },
+    /// Evaluates a schedule's pre-flight gate once without starting a session.
+    #[serde(rename = "schedules.testGate")]
+    TestScheduleGate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        projects: Vec<ProjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branching: Option<Branching>,
+        gate: crate::Gate,
+    },
+    /// Returns recent historical runs for one schedule (`runs`).
+    #[serde(rename = "schedules.runs")]
+    ScheduleRuns {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+    },
+    /// Records whether the active scheduled run for `session` found anything needing attention.
+    #[serde(rename = "schedules.reportOutcome")]
+    ReportScheduleOutcome {
+        session: SessionId,
+        quiet: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        summary: String,
+    },
     /// What is scheduled on `computer`, in words for an agent: all of it, or the one of `id` in full.
     #[serde(rename = "schedules.list")]
     ListSchedules {

@@ -66,6 +66,7 @@ const BOARD: &str = "board";
 const FORGE: &str = forge::FORGE;
 const LIST_SCHEDULES: &str = schedules::LIST_SCHEDULES;
 const MANAGE_SCHEDULE: &str = schedules::MANAGE_SCHEDULE;
+const SCHEDULE_STATUS: &str = schedules::SCHEDULE_STATUS;
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 pub(crate) const READ_PLUGIN_SKILL: &str = plugin_mcp::READ_PLUGIN_SKILL;
 
@@ -160,7 +161,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 44] = [
+const BUSY: [(&str, &str); 45] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -203,6 +204,7 @@ const BUSY: [(&str, &str); 44] = [
     (FORGE, forge::FORGE_BUSY),
     (LIST_SCHEDULES, "Looking at your schedules\u{2026}"),
     (MANAGE_SCHEDULE, "Asking you about a schedule\u{2026}"),
+    (SCHEDULE_STATUS, "Recording schedule status\u{2026}"),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
     (READ_PLUGIN_SKILL, plugin_mcp::READ_PLUGIN_SKILL_BUSY),
 ];
@@ -227,6 +229,7 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
             | CI_LOGS
             | FORGE
             | LIST_SCHEDULES
+            | SCHEDULE_STATUS
             | LIST_SIDECARS
             | READ_SIDECAR
             | READ_MAIN

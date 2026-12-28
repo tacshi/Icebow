@@ -1683,6 +1683,10 @@ impl Host {
         self.now_ms.get()
     }
 
+    pub(crate) fn tz_offset_mins(&self) -> i16 {
+        self.settings.with(|s| s.as_ref().map_or(0, |st| st.tz_offset_mins))
+    }
+
     /// The clock the times this host tells are of.
     pub(crate) fn clock(&self) -> HostClock {
         HostClock::new(self.clock_ahead_ms)

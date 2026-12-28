@@ -23,7 +23,8 @@ mod worktree;
 
 pub(crate) use branch::{
     Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_state,
-    git_work, has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk, trunk,
+    git_work, has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, schedule_head_commit, sync_trunk,
+    trunk,
 };
 pub(crate) use find::{changed_within, find};
 pub(crate) use forge::pr_detect::is_pr_create_command;

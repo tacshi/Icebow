@@ -252,6 +252,10 @@ impl Host {
         rex.attach_pushes(&pushes);
         let asking = AtomicU8::new(screen::Asking::No.as_u8());
         let schedules = Arc::new(Schedules::new(shared.clone(), sessions.clone()));
+        let schedules_weak = Arc::downgrade(&schedules);
+        sessions.on_session_done(move |session, says| {
+            schedules_weak.upgrade().is_some_and(|s| s.on_session_done(session, says))
+        });
         Ok(Arc::new(Self {
             shared,
             schedules,
@@ -1607,6 +1611,18 @@ impl Host {
                 let schedules = Arc::clone(&self.schedules);
                 tokio::task::spawn_blocking(move || schedules.begin(&id)).await??;
                 Ok(json!({ "settings": self.settings_for(screen) }))
+            }
+            Call::TestScheduleGate { id, projects, branching, gate } => {
+                let schedules = Arc::clone(&self.schedules);
+                let check = tokio::task::spawn_blocking(move || {
+                    schedules.test_gate(id.as_deref(), &projects, branching.as_ref(), &gate)
+                })
+                .await?;
+                Ok(json!({ "check": check }))
+            }
+            Call::ScheduleRuns { id, limit } => Ok(json!({ "runs": self.schedules.runs(&id, limit)? })),
+            Call::ReportScheduleOutcome { session, quiet, summary } => {
+                Ok(json!({ "recorded": self.schedules.report_outcome(&session, quiet, &summary)? }))
             }
             Call::RemoveDevice { device } => {
                 own_screen(screen, "Devices are added and removed")?;
