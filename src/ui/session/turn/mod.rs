@@ -846,7 +846,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
                     let open: Rc<dyn Fn()> = Rc::new(move || {
                         let card = untracked(shown);
                         if card.here {
-                            (roles.open)(&card.child, None);
+                            (roles.open_started)(&card.child);
                         }
                     });
                     open

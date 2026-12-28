@@ -1246,6 +1246,7 @@ fn opened_feed_live(
             };
             desk.open_sidecar(&target_host, child);
         }),
+        open_started: Rc::new(move |child: &SessionId| desk.open_on(&host, child)),
         set_access: Rc::new(
             move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>, access: SidecarAccess, retry: bool| {
                 let target_host = match remote_host {

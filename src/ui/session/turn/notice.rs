@@ -106,6 +106,7 @@ pub struct RoleCardStatus {
 
 type RoleStatusFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>) -> Option<RoleCardStatus>>;
 type RoleOpenFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>)>;
+type StartedOpenFn = Rc<dyn Fn(&SessionId)>;
 type RoleSetAccessFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>, icebow_proto::SidecarAccess, bool)>;
 type RoleReachableFn = Rc<dyn Fn(&icebow_proto::HostId) -> bool>;
 type HasMainFn = Rc<dyn Fn() -> bool>;
@@ -116,6 +117,8 @@ type SendToMainFn = Rc<dyn Fn(&str)>;
 pub struct RoleCards {
     pub status: RoleStatusFn,
     pub open: RoleOpenFn,
+    /// Opens a session the agent started in Main, where the Stage shows its changes and files.
+    pub open_started: StartedOpenFn,
     /// Updates a sidecar's permission level in place, optionally retrying blocked actions.
     pub set_access: RoleSetAccessFn,
     /// Whether the paired computer hosting a cross-host sidecar is connected right now.

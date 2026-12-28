@@ -1006,6 +1006,7 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
         make("done_old", icebow_proto::SessionState::Done, false, false, false, 0, 700, None),
         make("work_new_begun", icebow_proto::SessionState::Running, false, false, false, 300, 200, None),
         make("work_child", icebow_proto::SessionState::Running, false, false, false, 250, 250, Some("work_new_begun")),
+        make("work_other", icebow_proto::SessionState::Running, false, false, false, 240, 240, Some("work_new_begun")),
         make("pinned", icebow_proto::SessionState::Done, false, true, false, 0, 100, None),
         make("waiting", icebow_proto::SessionState::Waiting, false, false, false, 0, 50, None),
         make("s1", icebow_proto::SessionState::Done, true, false, false, 0, 40, None),
@@ -1031,8 +1032,9 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
     };
 
     // Visual sidebar top-to-bottom order (Settled collapsed, thread expanded):
-    // waiting -> pinned -> work_new_begun -> work_child -> work_old_begun -> done_new -> done_old
-    let expected = ["waiting", "pinned", "work_new_begun", "work_child", "work_old_begun", "done_new", "done_old"];
+    // waiting -> pinned -> work_new_begun -> its two children -> work_old_begun -> done_new -> done_old
+    let expected =
+        ["waiting", "pinned", "work_new_begun", "work_child", "work_other", "work_old_begun", "done_new", "done_old"];
 
     // Tapping `-` (dir = +1) moves strictly DOWN one row at a time, wrapping from bottom to top.
     for i in 0..expected.len() {

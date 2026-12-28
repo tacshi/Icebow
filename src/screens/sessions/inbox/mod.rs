@@ -24,7 +24,7 @@ use crate::{
         Desk, Listed, begun as session_begun,
         order::{
             InboxBucket, SessionKey, SidecarActivity, ended, group_session_threads, in_done, in_pinned, in_settled,
-            in_working, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary, thread_begun,
+            in_working, led_team, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary, thread_begun,
         },
     },
     host::Host,
@@ -73,14 +73,13 @@ impl SessionThread {
     /// or on computers this one is not paired with, counts them all, and opens the Team panel instead.
     fn fold_count(&self) -> usize {
         if self.children.is_empty() {
-            let team = self.root.session.team.as_ref().filter(|t| t.is_root);
-            return team.map_or(0, |t| t.total_members as usize);
+            return led_team(&self.root.session).map_or(0, |team| team.total_members as usize);
         }
         self.children.len()
     }
 
     fn fold_tone(&self) -> SessionFoldTone {
-        if let Some(team) = self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0) {
+        if let Some(team) = led_team(&self.root.session) {
             if team.needs_you > 0 {
                 return SessionFoldTone::Attention;
             }
@@ -98,8 +97,7 @@ impl SessionThread {
     }
 
     fn promoted_summary(&self) -> Option<(SharedString, SessionFoldTone)> {
-        let team_summary =
-            self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0).and_then(team_inbox_summary);
+        let team_summary = led_team(&self.root.session).and_then(team_inbox_summary);
         if let Some((text, true, _)) = team_summary {
             return Some((SharedString::from(text), SessionFoldTone::Attention));
         }
@@ -135,7 +133,7 @@ impl SessionThread {
 
     fn has_active_or_unsettled_child(&self) -> bool {
         self.sidecars.is_active()
-            || self.root.session.team.as_ref().is_some_and(|t| t.is_root && (t.working > 0 || t.needs_you > 0))
+            || led_team(&self.root.session).is_some_and(|team| team.working > 0 || team.needs_you > 0)
             || self.children.iter().any(|c| !in_settled(&c.listed.session) || c.sidecars.is_active())
     }
 

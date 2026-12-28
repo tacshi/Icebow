@@ -1328,3 +1328,73 @@ fn a_canvas_still_opens_by_itself_with_its_session_when_nothing_is_quoted() -> R
     }
     Ok(())
 }
+
+#[test]
+fn the_card_of_a_started_session_opens_it_in_main_and_leaves_the_stage_to_it() {
+    use icebow_client::{By, SpawnedRef, Step, Update};
+    use icebow_proto::{SessionId, SessionState, SessionSummary};
+    use nsh_core::{platform::Os, prelude::*};
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::{feed::opened_feed, inbox::gone};
+    use crate::{desk::Desk, screens::settings::Opener, ui::LineField};
+
+    #[component]
+    fn StartedCardHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-started-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let listed = |id: &str| SessionSummary { state: SessionState::Done, turns: 1, ..gone(&SessionId(id.into())) };
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Sessions(vec![listed("w-asker"), listed("w-alone")]));
+        let started = SpawnedRef {
+            child: SessionId("w-alone".into()),
+            computer: String::new(),
+            here: true,
+            agent: "Codex".into(),
+            model: String::new(),
+            effort: String::new(),
+            swapped_from: String::new(),
+        };
+        let step = Step {
+            text: "Review the change".into(),
+            by: By::Spawned,
+            about: Vec::new(),
+            from: None,
+            drawn: None,
+            canvas: None,
+            plugin_card: None,
+            role: None,
+            spawned: Some(started),
+            compacted: None,
+            detail: None,
+            files: Vec::new(),
+            mentions: Vec::new(),
+            todos: Vec::new(),
+            at: 1_700_000_000_000,
+            seq: 1,
+            point: None,
+        };
+        host.hear_for_test(Update::Steps { session: SessionId("w-asker".into()), steps: vec![step] });
+        host.open(&SessionId("w-asker".into()));
+        let gh = crate::screens::github::Open::new(desk, Opener::new(signal(None)));
+        let main = move || {
+            let open = desk.current().open_session().map_or_else(|| "none".to_owned(), |session| session.id.0);
+            SharedString::from(format!("Main: {open}, stage {}", desk.stage().is_open()))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let feed = opened_feed(desk, host, SessionId("w-asker".into()), LineField::default(), gh, false);
+            view().flex_1().child(text(main)).child(feed)
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<StartedCardHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(900.0), Points(720.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:Main: w-asker, stage false").unwrap();
+    app.press("id:open-w-alone").unwrap();
+    app.wait_for("text:Main: w-alone, stage false").unwrap();
+}

@@ -283,6 +283,7 @@ fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<
             waiting,
             needs_you,
             total_members,
+            has_tasks,
         })
     };
     let encoded = meta.as_ref().map(serde_json::to_string).transpose()?;
@@ -723,6 +724,7 @@ fn register_local_in(db: &mut Connection, root: &SessionId, parent: &SessionId, 
         waiting: 0,
         needs_you: 0,
         total_members: 0,
+        has_tasks: false,
     };
     let encoded_child = serde_json::to_string(&child_meta)?;
     tx.execute("UPDATE sessions SET team_meta = ?2 WHERE id = ?1", params![member_row, encoded_child])?;
@@ -808,6 +810,7 @@ fn bind_remote_child_meta_in(
         waiting: 0,
         needs_you: 0,
         total_members: 0,
+        has_tasks: false,
     };
     let encoded = serde_json::to_string(&meta)?;
     tx.execute("UPDATE sessions SET team_meta = ?2 WHERE id = ?1", params![member_row, encoded])?;

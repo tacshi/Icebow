@@ -64,6 +64,17 @@ pub(crate) fn in_settled(session: &SessionSummary) -> bool {
     resting(session) && session.settled && !session.archived && !session.pinned
 }
 
+/// The team `session` leads. One session started by it is not one yet, but a session of its own beside
+/// it; from the second, or once tasks are planned, they are its team.
+pub(crate) fn led_team(session: &SessionSummary) -> Option<&SessionTeam> {
+    session.team.as_ref().filter(|team| team.is_root && (team.total_members > 1 || team.has_tasks))
+}
+
+/// Whether `root` on `host` leads a team, which has a panel of its own.
+pub(crate) fn leads_team(host: Host, root: &SessionId) -> bool {
+    host.session(root).is_some_and(|lead| led_team(&lead).is_some())
+}
+
 /// Formats a compact team activity summary for a single collapsed Inbox row, such as
 /// `"2 working · 1 needs you"`, `"1 needs you"`, or `"2 working"`.
 pub(crate) fn team_inbox_summary(team: &SessionTeam) -> Option<(String, bool, bool)> {
@@ -87,7 +98,7 @@ pub(crate) fn own_bucket(session: &SessionSummary) -> Option<InboxBucket> {
     if session.archived || session.role.is_some() {
         return None;
     }
-    let team_root = session.team.as_ref().filter(|t| t.is_root && t.total_members > 0);
+    let team_root = led_team(session);
     if needs_you(session) || team_root.is_some_and(|t| t.needs_you > 0) {
         Some(InboxBucket::NeedsYou)
     } else if in_pinned(session) {
@@ -256,6 +267,7 @@ pub(crate) struct ThreadSpec<K> {
 ///
 /// - Each visible child attaches to its highest visible root ancestor (flattening chains of depth
 ///   >= 2 to one visual level while preserving `via_parent` for grandchildren).
+/// - One child alone is no team: it is a thread of its own, right after its parent's.
 /// - Cycles are broken deterministically so no session is ever dropped.
 /// - Threads promote to the highest-priority bucket among parent and descendants
 ///   (`NeedsYou > Pinned > Working > Done > Settled`).
@@ -324,11 +336,19 @@ where
     }
 
     let mut out = Vec::new();
-    for (i, (key, _, own)) in visible.iter().enumerate() {
+    for (i, (key, session, own)) in visible.iter().enumerate() {
         if root_of[i].is_some() {
             continue;
         }
         let mut kids = children_by_root.remove(&i).unwrap_or_default();
+        if let [(only, _)] = kids[..]
+            && led_team(session).is_none()
+        {
+            let (child, _, childs) = &visible[only];
+            out.push(ThreadSpec { root: key.clone(), bucket: *own, children: Vec::new() });
+            out.push(ThreadSpec { root: child.clone(), bucket: *childs, children: Vec::new() });
+            continue;
+        }
         kids.sort_by_key(|(child_idx, _)| {
             let (child_key, child_session, _) = &visible[*child_idx];
             child_urgency_rank(child_session, sidecars.get(child_key))
