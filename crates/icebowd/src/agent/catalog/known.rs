@@ -72,7 +72,6 @@ impl KnownAgent {
             listed("amp-acp", "Amp", &["amp-acp"], registry("amp-acp")),
             local("traecli", "Trae", &["traecli", "acp", "serve"]),
             local("omp", "OMP", &["omp", "acp"]),
-            listed("gemini", "Gemini CLI", &["gemini", "--acp"], registry("gemini")),
             listed("kiro-cli", "Kiro", &["kiro-cli", "acp"], registry("kiro")),
             listed("qwen", "Qwen Code", &["qwen", "--acp"], registry("qwen-code")),
             listed("kimi", "Kimi Code", &["kimi", "acp"], registry("kimi-code")),
@@ -1189,7 +1188,6 @@ mod tests {
         assert_eq!(called("/usr/local/bin/amp-acp").as_deref(), Some("Amp"));
         assert_eq!(called("traecli acp serve").as_deref(), Some("Trae"));
         assert_eq!(called("omp acp").as_deref(), Some("OMP"));
-        assert_eq!(called("/opt/homebrew/bin/gemini --acp").as_deref(), Some("Gemini CLI"));
         assert_eq!(called("npx @xai-official/grok agent stdio").as_deref(), Some("Grok Build"));
         assert_eq!(called("/Users/agyeman/bin/quill-acp"), None);
         assert_eq!(called("legacy-acp"), None);

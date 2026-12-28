@@ -46,10 +46,18 @@ const MAX_MAIN_DELTA_CHARS: usize = 12_000;
 const MAX_MAIN_DELTA_ENTRY_CHARS: usize = 6_000;
 pub(super) const MAX_CONSULT_WAIT_SECS: u64 = 600;
 
-/// Mutating Icebow MCP tools always hidden from read-only sidecars.
+/// Icebow MCP tools always hidden from read-only sidecars: those that change something, which the
+/// host refuses them, and `wait_for_session`, which has nothing to wait for without them.
 const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
     "start_session",
     "message_session",
+    "wait_for_session",
+    "canvas_open",
+    "canvas_update",
+    "preview_open",
+    "preview_act",
+    "start_dev_server",
+    "stop_dev_server",
     "run_on_computer",
     "remote_job",
     "message_rex",
@@ -58,6 +66,7 @@ const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
     "link_github_item",
     "watch_pull_request",
     "watch_background",
+    "manage_schedule",
 ];
 /// Icebow MCP tools always hidden from every sidecar (including `Workspace` sidecars) so a sidecar
 /// cannot recursively consult another sidecar or propose host plugins.

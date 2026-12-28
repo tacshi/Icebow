@@ -582,3 +582,86 @@ fn custom_instructions_preview_shares_action_row_with_save_and_toggles_preview_b
     }
     Ok(())
 }
+
+#[test]
+fn agent_split_caps_height_keeps_detail_at_top_and_handles_empty_state() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{AgentRow, agent_split};
+
+    fn make_row(idx: usize) -> AgentRow {
+        AgentRow {
+            key: SharedString::from(format!("agent-{idx}")),
+            glyph: Icon::Claude,
+            name: SharedString::from(format!("Agent {idx}")),
+            version: SharedString::default(),
+            says: SharedString::from("Ready"),
+            usual: idx == 0,
+            disabled: false,
+            toggleable: true,
+            act: SharedString::default(),
+            quota: None,
+            model: SharedString::default(),
+        }
+    }
+
+    #[component]
+    fn SplitBench() -> impl IntoElement {
+        let count = signal(15usize);
+        let picked = signal(SharedString::from("agent-14"));
+        let added = signal(0usize);
+        let rows = move || (0..count.get()).map(make_row).collect::<Vec<_>>();
+        let body = move || {
+            view()
+                .w_full()
+                .p_4()
+                .gap_2()
+                .child(nsh_base::button().test_id("clear-agents").on_press(move || count.set(0)).child(text("Clear")))
+                .child(text(move || SharedString::from(format!("added:{}", added.get()))).test_id("added-count"))
+                .child(agent_split(
+                    rows,
+                    picked,
+                    move || added.update(|n| *n += 1),
+                    |_| {},
+                    |_, _| {},
+                    move |key| view().h(px(240.0)).test_id("detail-inner").child(text(key)),
+                ))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(body)
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SplitBench>().translations(crate::i18n::translations()));
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(820.0), Points(760.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:agents-split")?;
+    app.wait_for("id:agents-detail-header")?;
+
+    let split = app.screen().layout("id:agents-split")?.ok_or("missing agents-split")?.bounds;
+    let rail = app.screen().layout("id:agents-rail")?.ok_or("missing agents-rail")?.bounds;
+    let detail_head = app.screen().layout("id:agents-detail-header")?.ok_or("missing agents-detail-header")?.bounds;
+
+    assert!(
+        split.size.height.0 <= 521.0,
+        "15-agent split card must stay bounded at <= 520pt so detail stays visible: {split:?}"
+    );
+    assert!(
+        (detail_head.origin.y.0 - split.origin.y.0).abs() <= 2.0,
+        "detail header ({detail_head:?}) must stay pinned to the top of the split card ({split:?})"
+    );
+    assert!(
+        rail.size.height.0 <= split.size.height.0,
+        "rail ({rail:?}) must stay inside the bounded split card ({split:?})"
+    );
+
+    app.press("id:agents-add")?;
+    app.wait_for("text:added:1")?;
+
+    app.press("id:clear-agents")?;
+    app.wait_for("id:agents-empty")?;
+    app.press("id:agents-empty-add")?;
+    app.wait_for("text:added:2")?;
+    Ok(())
+}

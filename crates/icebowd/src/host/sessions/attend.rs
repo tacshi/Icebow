@@ -244,7 +244,7 @@ impl Sessions {
                             stepped = None;
                             Vec::new()
                         } else {
-                            if !matches!(did, Did::Saying(_) | Did::ContextUsage(_) | Did::Compaction(_)) {
+                            if did.is_work() {
                                 stepped = Some(turn);
                             }
                             Vec::new()

@@ -37,8 +37,7 @@ enum BlinkParseState {
     CsiStart,
     CsiPrivate {
         param: u16,
-        has_digit: bool,
-        saw_twelve: bool,
+        seen: SeenModes,
     },
     CsiDecscusr {
         param: u16,
@@ -47,19 +46,54 @@ enum BlinkParseState {
     },
 }
 
+/// Which of the modes [`CursorBlinkTracker`] follows one `CSI ? … h/l` sequence names.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SeenModes {
+    blink: bool,
+    alternate_screen: bool,
+}
+
+impl SeenModes {
+    fn with(self, param: u16) -> Self {
+        Self {
+            blink: self.blink || param == 12,
+            alternate_screen: self.alternate_screen || matches!(param, 47 | 1047 | 1049),
+        }
+    }
+}
+
 /// Streaming parser for explicit cursor-blink sequences (`CSI ? 12 h/l`, DECSCUSR `CSI Ps SP q`,
 /// and `ESC c` full reset) so `Ghostty` distinguishes an explicit program steady/blinking request
 /// (`Some(false)` / `Some(true)`) from the untouched terminal default (`None`).
+///
+/// What a full-screen program asks for lasts until it leaves the alternate screen: vim and nvim
+/// exit with a steady cursor set, which would otherwise keep the shell's from ever blinking again.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct CursorBlinkTracker {
     state: BlinkParseState,
     explicit: Option<bool>,
+    /// The main screen's `explicit`, while the alternate screen shows.
+    main_screen: Option<Option<bool>>,
 }
 
 impl CursorBlinkTracker {
-    fn reset(&mut self, explicit: Option<bool>) {
-        self.state = BlinkParseState::Ground;
-        self.explicit = explicit;
+    /// Starts over from a snapshot, which does not say what the main screen's program asked for
+    /// while the alternate screen shows: that is taken to be the default.
+    fn reset(&mut self, explicit: Option<bool>, alternate_screen: bool) {
+        *self = Self { state: BlinkParseState::Ground, explicit, main_screen: alternate_screen.then_some(None) };
+    }
+
+    fn set_modes(&mut self, modes: SeenModes, on: bool) {
+        if modes.alternate_screen {
+            if on {
+                self.main_screen.get_or_insert(self.explicit);
+            } else if let Some(explicit) = self.main_screen.take() {
+                self.explicit = explicit;
+            }
+        }
+        if modes.blink {
+            self.explicit = Some(on);
+        }
     }
 
     fn effective(&self, ghostty_blinking: bool) -> Option<bool> {
@@ -72,11 +106,11 @@ impl CursorBlinkTracker {
                 (_, 0x1b) => BlinkParseState::Esc,
                 (BlinkParseState::Esc, b'[') => BlinkParseState::CsiStart,
                 (BlinkParseState::Esc, b'c') => {
-                    self.explicit = None;
+                    self.reset(None, false);
                     BlinkParseState::Ground
                 }
                 (BlinkParseState::CsiStart, b'?') => {
-                    BlinkParseState::CsiPrivate { param: 0, has_digit: false, saw_twelve: false }
+                    BlinkParseState::CsiPrivate { param: 0, seen: SeenModes::default() }
                 }
                 (BlinkParseState::CsiStart, b'0'..=b'9') => {
                     BlinkParseState::CsiDecscusr { param: u16::from(byte - b'0'), has_digit: true, saw_space: false }
@@ -84,20 +118,15 @@ impl CursorBlinkTracker {
                 (BlinkParseState::CsiStart, b' ') => {
                     BlinkParseState::CsiDecscusr { param: 0, has_digit: false, saw_space: true }
                 }
-                (BlinkParseState::CsiPrivate { param, saw_twelve, .. }, b'0'..=b'9') => BlinkParseState::CsiPrivate {
+                (BlinkParseState::CsiPrivate { param, seen }, b'0'..=b'9') => BlinkParseState::CsiPrivate {
                     param: param.saturating_mul(10).saturating_add(u16::from(byte - b'0')),
-                    has_digit: true,
-                    saw_twelve,
+                    seen,
                 },
-                (BlinkParseState::CsiPrivate { param, has_digit, saw_twelve }, b';') => BlinkParseState::CsiPrivate {
-                    param: 0,
-                    has_digit: false,
-                    saw_twelve: saw_twelve || (has_digit && param == 12),
-                },
-                (BlinkParseState::CsiPrivate { param, has_digit, saw_twelve }, b'h' | b'l') => {
-                    if saw_twelve || (has_digit && param == 12) {
-                        self.explicit = Some(byte == b'h');
-                    }
+                (BlinkParseState::CsiPrivate { param, seen }, b';') => {
+                    BlinkParseState::CsiPrivate { param: 0, seen: seen.with(param) }
+                }
+                (BlinkParseState::CsiPrivate { param, seen }, b'h' | b'l') => {
+                    self.set_modes(seen.with(param), byte == b'h');
                     BlinkParseState::Ground
                 }
                 (BlinkParseState::CsiDecscusr { param, saw_space: false, .. }, b'0'..=b'9') => {
@@ -387,7 +416,7 @@ impl TerminalEmulator for Ghostty {
         let snap_blinking = restored.mode(Mode::CURSOR_BLINKING).unwrap_or(false);
         self.size = TerminalSize::new(cols, rows);
         self.term = restored;
-        self.blink.reset(snap_blinking.then_some(true));
+        self.blink.reset(snap_blinking.then_some(true), self.modes().alternate_screen);
         self.events.clear();
         *self.kept.borrow_mut() = Kept::default();
         Ok(Some(consumed))
@@ -570,6 +599,41 @@ mod tests {
         assert_eq!(consumed, snap.len());
         assert!(client.cursor().is_none(), "restored snapshot must keep DECTCEM hidden");
         assert!(client.line(1).text().ends_with("high"));
+    }
+
+    #[test]
+    fn a_full_screen_programs_cursor_blink_ends_when_it_leaves_the_alternate_screen() {
+        // What nvim, then vim, sets and leaves set on exit.
+        for (enter, exit) in [
+            (b"\x1b[?1049h\x1b[2 q".as_slice(), b"\x1b[2 q\x1b[?25h\x1b[?1049l\x1b[?25h".as_slice()),
+            (b"\x1b[?1049h\x1b[?12h\x1b[?12l", b"\x1b[?1049l\x1b[?25h"),
+        ] {
+            let mut emu = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+            emu.feed(b"$ ");
+            emu.feed(enter);
+            assert_eq!(emu.cursor().unwrap().blinking, Some(false));
+            emu.feed(exit);
+            assert_eq!(emu.cursor().unwrap().blinking, None);
+        }
+
+        // What the shell asked for itself is back, however often the program enters.
+        let mut emu = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        emu.feed(b"\x1b[6 q\x1b[?1049h\x1b[5 q\x1b[?1049h");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(true));
+        emu.feed(b"\x1b[?1049l");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(false));
+        // Leaving a screen that is not showing changes nothing.
+        emu.feed(b"\x1b[?1049l");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(false));
+
+        // Attached (Rex) while the program runs.
+        let mut server = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        server.feed(b"$ \x1b[?1049h\x1b[2 q");
+        let snap = ghostty_vt::snapshot::encode(&server.term).unwrap();
+        let mut client = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        client.restore_snapshot(snap.as_ref()).unwrap().unwrap();
+        client.feed(b"\x1b[2 q\x1b[?1049l");
+        assert_eq!(client.cursor().unwrap().blinking, None);
     }
 
     #[test]

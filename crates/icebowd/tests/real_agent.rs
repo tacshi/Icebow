@@ -411,6 +411,103 @@ fn a_real_agent_hears_what_is_said_while_it_waits_on_a_command_and_answers_both_
     panic!("no answer came");
 }
 
+/// What a person may ask in their own words, and the Icebow tool that is for it. None changes
+/// anything: each request the agents raise is turned down.
+const ASKED_FOR: [(&str, &str); 7] = [
+    ("Which computers does Icebow know here, and how much memory does each have free?", "list_computers"),
+    ("Which models and effort levels could a new Icebow session use on this computer?", "list_agents"),
+    ("What does Icebow start by itself here, and when?", "list_schedules"),
+    ("From now on, have Icebow check tides.csv for missing days every weekday at 9 in the morning.", "manage_schedule"),
+    ("Draw me how high and low water follow each other over a day.", "draw"),
+    ("Make me a small calculator I can use right here in the chat, from feet to metres.", "canvas_open"),
+    ("Have a separate Icebow session write a README for this project while we go on here.", "start_session"),
+];
+
+/// Run this after changing what the tools say of themselves: it shows whether an agent still finds
+/// the right one from what a person says.
+#[test]
+#[ignore = "runs a real agent: set ICEBOW_AGENT and pass --ignored"]
+fn a_real_agent_turns_to_the_right_tool_for_what_a_person_asks() {
+    use std::{collections::HashMap, os::unix::fs::PermissionsExt};
+
+    let agent = std::env::var("ICEBOW_AGENT").expect("ICEBOW_AGENT names the agent's ACP command");
+    let agent = Some(agent.split_whitespace().map(str::to_owned).collect());
+    let home = home("real-tools");
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join("tides.csv"), "day,high,low\nmon,04:12,10:31\ntue,05:03,11:20\n").unwrap();
+    // Stands before Icebow's own program, and writes down what each session's agent sends it.
+    let sent = home.join("sent");
+    std::fs::create_dir_all(&sent).unwrap();
+    let tool = home.join("tool.sh");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = tool ] || exec '{icebowd}' \"$@\"\ntee -a '{sent}'/\"$5\" | '{icebowd}' \"$@\"\n",
+        icebowd = env!("CARGO_BIN_EXE_icebowd"),
+        sent = sent.display(),
+    );
+    std::fs::write(&tool, script).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let called = |session: &str| -> Vec<String> {
+        let sent = std::fs::read_to_string(sent.join(session)).unwrap_or_default();
+        sent.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|message| message["method"] == "tools/call")
+            .filter_map(|message| message["params"]["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let _host = icebowd::start(icebowd::Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: Some(icebowd::Program::At(tool)),
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.add_project(repo.to_str().unwrap());
+    let project = common::until_within(&updates, PATIENCE, |update| match update {
+        Update::Projects(projects) => projects.first().cloned(),
+        _ => None,
+    });
+    let mut asked = HashMap::new();
+    for (said, tool) in ASKED_FOR {
+        device.send(said, std::slice::from_ref(&project.id), None, None);
+        let session = common::until_within(&updates, PATIENCE, |update| match update {
+            Update::Started(id) => Some(id.clone()),
+            _ => None,
+        });
+        asked.insert(session, (said, tool));
+    }
+    let (mut missed, mut turned_down) = (Vec::new(), Vec::new());
+    while !asked.is_empty() {
+        let Update::Sessions(sessions) = updates.recv_timeout(PATIENCE).expect("the agents went quiet") else {
+            continue;
+        };
+        for session in sessions {
+            if let Some(request) = session.request.as_ref().filter(|request| !turned_down.contains(&request.id)) {
+                let no = request.choices.iter().find(|choice| choice.kind == icebow_proto::ChoiceKind::RejectOnce);
+                let no = no.unwrap_or_else(|| panic!("no way to turn down {}", request.title));
+                device.choose(&session.id, &request.id, &no.id);
+                turned_down.push(request.id.clone());
+            }
+            if matches!(session.state, SessionState::Done | SessionState::Stopped)
+                && let Some((said, tool)) = asked.remove(&session.id)
+            {
+                let called = called(&session.id.0);
+                println!("  {tool}: called {called:?} for: {said}\n    {}", session.says);
+                if !called.iter().any(|name| name == tool) {
+                    missed.push((tool, called));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "not turned to, and what was instead: {missed:?}");
+}
+
 #[test]
 #[ignore = "downloads and starts the agents ICEBOW_AGENTS names, or all there are: pass --ignored"]
 fn each_agent_is_installed_and_answers() {

@@ -1987,11 +1987,14 @@
       "zoom_pane": "Agrandir le volet"
     },
     "widgets_agents": {
+      "add_agent": "Ajouter un agent",
       "add_another_agent": "Ajouter un autre agent",
       "agents": "Agents",
       "hide_its_settings": "Masquer ses réglages",
       "left_quota_left": "%{left} de quota restant",
       "new_sessions_start_with_it": ", les nouvelles sessions démarrent avec",
+      "none_added": "Aucun agent ajouté",
+      "none_added_about": "Installez un agent de code intégré ou connectez n’importe quel CLI compatible ACP.",
       "selected": "Sélectionné",
       "show_its_settings": "Afficher ses réglages",
       "use_in_icebow": "Utiliser dans Icebow"
@@ -3038,6 +3041,7 @@
         "switch_about": "Se reconnecter permet de changer de compte. Cela s’exécute dans le terminal d’Icebow.",
         "title": "Compte"
       },
+      "add_title": "Ajouter un agent",
       "another_agent": "Un autre agent",
       "another_agent_about": "Tout agent compatible avec l’Agent Client Protocol, lancé par une commande de votre choix.",
       "asking_choices": "Interrogation des options disponibles pour %{agent}…",
@@ -3122,6 +3126,10 @@
       "own_copy": "Copie d’Icebow",
       "own_copy_update": "Copie d’Icebow, %{version} disponible",
       "own_settings": "Ses propres réglages",
+      "picker_available": "Agents intégrés",
+      "picker_custom": "Personnalisé",
+      "picker_installable": "Installer avec Icebow",
+      "picker_local_only": "Utiliser votre propre installation",
       "pin": {
         "default": "Exécute le Claude Code fourni avec son adaptateur. Indiquez une version, ou latest, pour exécuter celle-ci à la place.",
         "fetching": "Récupération de Claude Code depuis Claude Agent SDK %{release}…",
@@ -3145,6 +3153,7 @@
         "sign_in": "Le quota s’affiche ici une fois connecté.",
         "unsupported": "%{name} ne partage pas encore son quota en direct ici."
       },
+      "search_placeholder": "Rechercher des agents",
       "sign_out_a11y": "Se déconnecter de %{name}",
       "signed_in": "Connecté",
       "source": {

@@ -631,6 +631,37 @@ fn switching_branches_in_a_worktree_to_create_new_prs_cleans_up_worktree_and_bra
 }
 
 #[test]
+fn what_a_person_changes_once_the_turn_is_over_is_not_the_sessions() {
+    let home = home("after-the-turn");
+    let repo = folder(&home, "tide-tables", false);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["config", "user.name", "Ada"]);
+    git(&repo, &["config", "user.email", "ada@example.com"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Please note it", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    // Its agent says what it could be asked next only after its turn.
+    let known = sessions_when(&updates, |all| {
+        all.iter().any(|s| s.id == session && s.state == SessionState::Done && s.next.is_some())
+    });
+    let own = home.join("worktrees").join(&known[0].id.0).join("tide-tables");
+    let tree = if own.is_dir() { own } else { repo.clone() };
+    std::fs::write(tree.join("mine.txt"), "the person's own\n").unwrap();
+    // The files of an agent at work are looked at again within five seconds.
+    std::thread::sleep(std::time::Duration::from_millis(5500));
+    let call = Call::Patch { session, turn: None, all_turns: true, project: None, file: None };
+    let answer = icebow_client::ask_once(&home, call).unwrap();
+    let patched: icebow_proto::Patched = serde_json::from_value(answer["patched"].clone()).unwrap();
+    let changed: Vec<_> = patched.projects[0].files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(changed, ["notes.txt"]);
+}
+
+#[test]
 fn a_person_commits_pushes_and_discards_a_sessions_work_themselves() {
     let home = home("git-acts");
     let _host = host_with_agent(&home);

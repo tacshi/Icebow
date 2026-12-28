@@ -1987,11 +1987,14 @@
       "zoom_pane": "放大窗格"
     },
     "widgets_agents": {
+      "add_agent": "添加代理",
       "add_another_agent": "添加其他智能体",
       "agents": "智能体",
       "hide_its_settings": "隐藏其设置",
       "left_quota_left": "剩余额度 %{left}",
       "new_sessions_start_with_it": "，新会话默认使用它",
+      "none_added": "尚未添加代理",
+      "none_added_about": "安装内置编程代理，或连接任意兼容 ACP 的命令行工具。",
       "selected": "已选中",
       "show_its_settings": "显示其设置",
       "use_in_icebow": "在 Icebow 中使用"
@@ -3038,6 +3041,7 @@
         "switch_about": "重新登录可切换账号，将在 Icebow 终端中运行。",
         "title": "账号"
       },
+      "add_title": "添加代理",
       "another_agent": "其他智能体",
       "another_agent_about": "支持 Agent Client Protocol 的任意智能体，通过你指定的命令启动。",
       "asking_choices": "正在向 %{agent} 查询可选项…",
@@ -3122,6 +3126,10 @@
       "own_copy": "Icebow 托管副本",
       "own_copy_update": "Icebow 托管副本，%{version} 已发布",
       "own_settings": "自身设置",
+      "picker_available": "内置代理",
+      "picker_custom": "自定义",
+      "picker_installable": "通过 Icebow 安装",
+      "picker_local_only": "使用你自己的安装",
       "pin": {
         "default": "默认运行适配器内置的 Claude Code。填写具体版本号或 latest 可指定运行对应版本。",
         "fetching": "正在从 Claude Agent SDK %{release} 获取 Claude Code…",
@@ -3145,6 +3153,7 @@
         "sign_in": "登录后将在此显示额度。",
         "unsupported": "%{name} 暂不支持在此显示实时额度。"
       },
+      "search_placeholder": "搜索代理",
       "sign_out_a11y": "退出 %{name} 登录",
       "signed_in": "已登录",
       "source": {

@@ -270,6 +270,23 @@ pub(super) fn host_status_text(entry: &HostPluginEntry, platforms: &[String]) ->
     }
 }
 
+/// The platforms a synced plugin runs on. A built-in goes by the catalog, as its record keeps the
+/// platforms from when it was installed and does not follow later versions.
+fn merged_platforms(
+    canonical: &PluginSummary,
+    meta: Option<&SyncedPlugin>,
+    built_ins: &[BuiltInPlugin],
+) -> Vec<String> {
+    let is_built_in = match meta.and_then(|m| m.source.as_ref()) {
+        Some(source) => matches!(source, SyncedPluginSource::BuiltIn),
+        None => canonical.source.kind == PluginSourceKind::BuiltIn,
+    };
+    if is_built_in && let Some(bundled) = built_ins.iter().find(|b| b.id == canonical.id) {
+        return bundled.platforms.clone();
+    }
+    meta.map(|m| &m.platforms).filter(|p| !p.is_empty()).unwrap_or(&canonical.platforms).clone()
+}
+
 pub(super) fn merge_plugin_snapshots(
     cfg: &SharedConfig,
     snapshots: &[HostSnapshot],
@@ -435,8 +452,7 @@ pub(super) fn merge_plugin_snapshots(
         };
 
         let fleet_enabled = meta.map_or(canonical.enabled, |m| m.enabled);
-        let platforms =
-            meta.map(|m| m.platforms.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| canonical.platforms.clone());
+        let platforms = merged_platforms(&canonical, meta, built_ins);
         let schedule_host = meta.and_then(|m| m.schedule_host.clone());
 
         out.push(MergedPlugin {
@@ -727,6 +743,43 @@ mod tests {
         let linear = merged.iter().find(|m| m.id == "linear").unwrap();
         assert!(!linear.any_error);
         assert_eq!(linear.divergence_note, "Local conflict on ROCKYPC");
+    }
+
+    #[test]
+    fn built_in_platforms_come_from_the_catalog_and_not_an_outdated_record() {
+        let entry = |source| SyncedPlugin {
+            updated_ms: 100,
+            source: Some(source),
+            platforms: vec!["macos".into()],
+            enabled: true,
+            ..Default::default()
+        };
+        let catalog = [BuiltInPlugin {
+            id: "tv-remote".into(),
+            name: "TV Remote".into(),
+            version: "0.1.0".into(),
+            description: String::new(),
+            tier: PluginTier::Declarative,
+            commands: Vec::new(),
+            skills: Vec::new(),
+            sources: Vec::new(),
+            canvases: Vec::new(),
+            tools: Vec::new(),
+            schedules: Vec::new(),
+            secrets: Vec::new(),
+            connectors: Vec::new(),
+            platforms: vec!["macos".into(), "windows".into()],
+        }];
+        let platforms_of = |source| {
+            let mut cfg = SharedConfig::default();
+            cfg.plugins.insert("tv-remote".into(), entry(source));
+            merge_plugin_snapshots(&cfg, &[], &catalog, None).remove(0).platforms
+        };
+
+        assert_eq!(platforms_of(SyncedPluginSource::BuiltIn), ["macos", "windows"]);
+        // Another plugin that took the same id keeps the platforms it was shared with.
+        let github = SyncedPluginSource::GitHub { repo: "someone/tv-remote".into(), subdir: None };
+        assert_eq!(platforms_of(github), ["macos"]);
     }
 
     #[test]

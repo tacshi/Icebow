@@ -20,6 +20,8 @@ use crate::{
 
 const FOUND: usize = 6;
 const MOST_DRAWN: usize = 256 * 1024;
+/// What `icebow_proto::valid_canvas_slug` takes, for an agent that gave something else.
+const CANVAS_SLUG: &str = "1-64 lowercase letters, digits, `-` or `_`";
 
 impl Sessions {
     pub(in crate::host) async fn find(
@@ -86,7 +88,7 @@ impl Sessions {
             bail!("Session `canvas_open` must use producer `{}`.", icebow_proto::CANVAS_PRODUCER_AGENT);
         }
         if !icebow_proto::valid_canvas_slug(id) {
-            bail!("Canvas id `{id}` must use lowercase letters, digits, `-`, or `_`.");
+            bail!("Canvas id `{id}` must be {CANVAS_SLUG}.");
         }
         if html.len() > icebow_proto::MAX_CANVAS_HTML {
             bail!("Canvas HTML is too large: keep it under {} KB.", icebow_proto::MAX_CANVAS_HTML / 1024);
@@ -152,11 +154,11 @@ impl Sessions {
     ) -> Result<Value> {
         let producer = producer.trim();
         let id = id.trim();
-        if producer != icebow_proto::CANVAS_PRODUCER_AGENT || !icebow_proto::valid_canvas_slug(id) {
-            bail!(
-                "Session `canvas_update` requires producer `{}` and a valid canvas id.",
-                icebow_proto::CANVAS_PRODUCER_AGENT
-            );
+        if producer != icebow_proto::CANVAS_PRODUCER_AGENT {
+            bail!("Session `canvas_update` must use producer `{}`.", icebow_proto::CANVAS_PRODUCER_AGENT);
+        }
+        if !icebow_proto::valid_canvas_slug(id) {
+            bail!("Canvas id `{id}` must be {CANVAS_SLUG}.");
         }
         let scope = icebow_proto::CanvasScope::session(session.clone());
         let canvas = self.stage.update(CanvasMutation { scope: &scope, producer, id, title, html, patches, state })?;

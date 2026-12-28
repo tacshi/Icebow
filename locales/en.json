@@ -1987,11 +1987,14 @@
       "zoom_pane": "Zoom pane"
     },
     "widgets_agents": {
+      "add_agent": "Add agent",
       "add_another_agent": "Add another agent",
       "agents": "Agents",
       "hide_its_settings": "Hide its settings",
       "left_quota_left": "%{left} quota left",
       "new_sessions_start_with_it": ", new sessions start with it",
+      "none_added": "No agents added yet",
+      "none_added_about": "Install a built-in coding agent or connect any ACP-compatible CLI.",
       "selected": "Selected",
       "show_its_settings": "Show its settings",
       "use_in_icebow": "Use in Icebow"
@@ -3038,6 +3041,7 @@
         "switch_about": "Signing in again can switch its account. It runs in Icebow’s terminal.",
         "title": "Account"
       },
+      "add_title": "Add an agent",
       "another_agent": "Another agent",
       "another_agent_about": "Any agent that speaks the Agent Client Protocol, started by a command you give.",
       "asking_choices": "Asking %{agent} what it lets you choose…",
@@ -3122,6 +3126,10 @@
       "own_copy": "Icebow’s own copy",
       "own_copy_update": "Icebow’s own copy, %{version} is out",
       "own_settings": "Its own settings",
+      "picker_available": "Built-in agents",
+      "picker_custom": "Custom",
+      "picker_installable": "Install with Icebow",
+      "picker_local_only": "Use your own install",
       "pin": {
         "default": "Runs the Claude Code its adapter was built with. Name a release, or latest, to run that one instead.",
         "fetching": "Getting Claude Code from Claude Agent SDK %{release}…",
@@ -3145,6 +3153,7 @@
         "sign_in": "Quota shows here once it is signed in.",
         "unsupported": "%{name} does not share live quota here yet."
       },
+      "search_placeholder": "Search agents",
       "sign_out_a11y": "Sign out of %{name}",
       "signed_in": "Signed in",
       "source": {

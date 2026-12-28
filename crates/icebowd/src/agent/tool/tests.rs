@@ -85,11 +85,39 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             START_REX,
             BOARD,
             FORGE,
+            LIST_SCHEDULES,
+            MANAGE_SCHEDULE,
             PROPOSE_PLUGIN,
         ]
     );
     let unknown = answer(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }), none).unwrap();
     assert_eq!(unknown["error"]["code"], -32601);
+}
+
+/// An agent is given all of this at the start of each session, used or not. Before raising a number
+/// here, see whether a detail can go into the error a wrong call gets, or into what the tool answers.
+#[test]
+fn the_tools_take_up_little_of_what_an_agent_can_hold_in_mind() {
+    const ALL: usize = 27_500;
+    const ONE: usize = 1_900;
+    let tools = tools();
+    let sizes: Vec<(usize, &str)> =
+        tools.as_array().unwrap().iter().map(|tool| (tool.to_string().len(), tool["name"].as_str().unwrap())).collect();
+    let all: usize = sizes.iter().map(|(size, _)| size).sum();
+    assert!(all <= ALL, "all tools together take {all} bytes, more than {ALL}: {sizes:?}");
+    for (size, name) in sizes {
+        assert!(size <= ONE, "{name} takes {size} bytes, more than {ONE}");
+    }
+}
+
+/// Some agents are shown only the beginning of each description until they look for a tool.
+#[test]
+fn each_tool_says_what_it_is_for_in_a_short_first_sentence() {
+    for tool in tools().as_array().unwrap() {
+        let says = tool["description"].as_str().unwrap();
+        let first = says.split_once(". ").map_or(says, |(first, _)| first);
+        assert!((20..=220).contains(&first.len()), "{}: {} bytes: {first}", tool["name"], first.len());
+    }
 }
 
 #[test]

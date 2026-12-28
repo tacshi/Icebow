@@ -138,6 +138,8 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::ProposePlugin { .. }
             | Call::Survey { .. }
             | Call::ListAgents { .. }
+            | Call::ListSchedules { .. }
+            | Call::ActOnSchedule { .. }
             | Call::Errand { .. }
             | Call::AwaitErrand { .. }
             | Call::Claim { .. }
@@ -1211,6 +1213,8 @@ impl Connection {
                 | Call::Errand { .. }
                 | Call::Survey { .. }
                 | Call::ListAgents { .. }
+                | Call::ListSchedules { .. }
+                | Call::ActOnSchedule { .. }
                 | Call::AwaitErrand { .. }
                 | Call::RunOnComputer { .. }
                 | Call::AwaitRemoteJob { .. }
@@ -1441,6 +1445,15 @@ impl Connection {
             Call::ListAgents { computer, agent, refresh } => {
                 errands_only()?;
                 Ok(errand::list_agents(&host, &computer, agent.as_deref(), refresh).await?)
+            }
+            Call::ListSchedules { computer, id } => {
+                errands_only()?;
+                Ok(json!({ "told": errand::schedules::list(&host, &computer, id.as_deref()).await? }))
+            }
+            Call::ActOnSchedule { session, computer, act, wait } => {
+                errands_only()?;
+                host.reject_if_read_only_role(&session, "manage_schedule")?;
+                Ok(json!({ "told": errand::schedules::act(&host, &session, &computer, act, wait).await? }))
             }
             Call::AwaitErrand { errand, wait } => {
                 Ok(json!({ "errand": errands_only()?.standing(&errand, wait).await? }))

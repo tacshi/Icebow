@@ -5,6 +5,7 @@ mod dispatch;
 mod forge;
 mod format;
 mod plugin_mcp;
+mod schedules;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -17,7 +18,7 @@ use std::{
 use icebow_proto::{Call, Errand, SessionId};
 use serde_json::{Value, json};
 
-pub(crate) use format::load_now;
+pub(crate) use format::{format_elapsed, load_now};
 pub(crate) use plugin_mcp::sync_plugin_tool_policies;
 
 pub(super) const SERVER: &str = "icebow";
@@ -63,6 +64,8 @@ const READ_MAIN_FILE: &str = "read_main_file";
 const BROWSE_MAIN_FILES: &str = "browse_main_files";
 const BOARD: &str = "board";
 const FORGE: &str = forge::FORGE;
+const LIST_SCHEDULES: &str = schedules::LIST_SCHEDULES;
+const MANAGE_SCHEDULE: &str = schedules::MANAGE_SCHEDULE;
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 pub(crate) const READ_PLUGIN_SKILL: &str = plugin_mcp::READ_PLUGIN_SKILL;
 
@@ -157,7 +160,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 42] = [
+const BUSY: [(&str, &str); 44] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -198,6 +201,8 @@ const BUSY: [(&str, &str); 42] = [
     (BROWSE_MAIN_FILES, "Browsing main session files\u{2026}"),
     (BOARD, "Updating team board\u{2026}"),
     (FORGE, forge::FORGE_BUSY),
+    (LIST_SCHEDULES, "Looking at your schedules\u{2026}"),
+    (MANAGE_SCHEDULE, "Asking you about a schedule\u{2026}"),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
     (READ_PLUGIN_SKILL, plugin_mcp::READ_PLUGIN_SKILL_BUSY),
 ];
@@ -221,6 +226,7 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
             | READ_REX
             | CI_LOGS
             | FORGE
+            | LIST_SCHEDULES
             | LIST_SIDECARS
             | READ_SIDECAR
             | READ_MAIN

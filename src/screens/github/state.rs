@@ -208,6 +208,11 @@ impl Open {
         }
     }
 
+    /// Whether any host currently has a GitHub list or detail fetch in flight.
+    pub(super) fn is_refreshing(self) -> bool {
+        self.desk.hosts().into_iter().any(|host| host.github().with(|g| g.list_loading || g.detail_loading))
+    }
+
     /// From a pull request or an issue shown instead of the list back to the list; else the
     /// overlay closes.
     pub(super) fn back(self) {
