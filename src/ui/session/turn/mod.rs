@@ -15,15 +15,15 @@ use nsh_core::prelude::*;
 mod card_blocks;
 mod compaction;
 mod drawing;
-mod finding;
 mod hand_back;
 mod notice;
+mod places;
 mod said;
 mod work;
 
 pub use card_blocks::KeptInputs;
-pub use finding::Finding;
 pub use hand_back::HandBack;
+pub use places::{Finding, Marks};
 use said::{said, swipe_to_quote};
 pub use work::Unfolded;
 use work::work;
@@ -541,20 +541,18 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
         });
     });
 
-    if let Some(finding) = use_context::<Finding>() {
-        finding.follow(blocks);
-        // What is found may be among the earlier messages not shown yet.
-        effect(move || {
-            let Some(place) = finding.shown() else { return };
-            let needed = total_blocks.get().saturating_sub(place);
-            if rendered_limit.get_untracked() < needed {
-                batch(|| {
-                    target_limit.update(|limit| *limit = (*limit).max(needed));
-                    rendered_limit.set(needed);
-                });
-            }
-        });
-    }
+    let gone_to = places::gone_to(blocks);
+    // It may be among the earlier messages not shown yet.
+    effect(move || {
+        let Some(place) = gone_to() else { return };
+        let needed = total_blocks.get().saturating_sub(place);
+        if rendered_limit.get_untracked() < needed {
+            batch(|| {
+                target_limit.update(|limit| *limit = (*limit).max(needed));
+                rendered_limit.set(needed);
+            });
+        }
+    });
 
     // A background pane can pause hydration before the target is reached.
     let hidden_count = computed(move || total_blocks.get().saturating_sub(rendered_limit.get()));
@@ -577,7 +575,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
     let block = move |block: ReadSignal<((usize, Shape), Block)>, _| {
         let said_of =
             move || block.with(|(_, block)| if let Block::Said(said) = block { Some(said.clone()) } else { None });
-        provide_context(finding::Place(block.with_untracked(|((at, _), _)| *at)));
+        provide_context(places::Place(block.with_untracked(|((at, _), _)| *at)));
         match block.with_untracked(|((_, shape), _)| *shape) {
             Shape::Said => {
                 let animate_enter = block.with_untracked(|((at, _), _)| *at >= initial_total.get());

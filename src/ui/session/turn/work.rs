@@ -333,7 +333,8 @@ fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'stati
         .child(seen)
 }
 
-fn summed(stretch: &Work) -> SharedString {
+/// What came of a stretch of work, in a line: how long it took and its steps.
+pub(super) fn summed(stretch: &Work) -> SharedString {
     let took =
         (stretch.from_ms > 0 && stretch.to_ms >= stretch.from_ms).then(|| lasted(stretch.to_ms - stretch.from_ms));
     let head = match (stretch.stands, took) {

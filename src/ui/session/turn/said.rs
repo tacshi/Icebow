@@ -6,6 +6,7 @@ use nsh_base::{text_view, text_view::MarkdownOptions, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::{
+    Marks,
     prose::{Raised, numbered_code_blocks, quotable},
     words,
 };
@@ -47,6 +48,7 @@ pub(super) fn said(
     let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
     let raised = Raised::provide();
+    let marks = Marks::current();
     let bubble = when(has_bubble, move || {
         let raised = Raised::provide();
         view()
@@ -61,6 +63,7 @@ pub(super) fn said(
             .duration(if motion::is_reduced() { 0.0 } else { motion::INSTANT })
             .ease_out()
             .style_when(is_sending, |s| s.opacity(0.88))
+            .child(marks.map(Marks::light))
             .child(each(
                 about_keyed,
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
@@ -131,7 +134,11 @@ pub(super) fn said(
     } else {
         turn
     };
-    swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index())
+    let row = swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index());
+    match marks {
+        Some(marks) => marks.place(row),
+        None => row,
+    }
 }
 
 const QUICK_QUOTE_MAX_CHARS: usize = 280;

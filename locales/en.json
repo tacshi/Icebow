@@ -472,6 +472,8 @@
       "focus_pane_up": "Focus pane up",
       "focus_the_session_search_field": "Focus the session search field.",
       "forward": "Forward",
+      "go_back_to_the_message_you_sent_before": "Go back to the message you sent before.",
+      "go_on_to_the_message_you_sent_next": "Go on to the message you sent next.",
       "inspect_card_details": "Inspect card details",
       "jump_straight_to_the_next_session_waitin": "Jump straight to the next session waiting for your input.",
       "move_keyboard_focus_into_or_out_of_the_l": "Move keyboard focus into or out of the message box.",
@@ -487,6 +489,7 @@
       "new_session": "New session",
       "new_terminal_tab": "New Terminal tab",
       "next_card": "Next card",
+      "next_message_you_sent": "Next message you sent",
       "next_question": "Next question",
       "next_session": "Next session",
       "next_stage_tab": "Next side panel tab",
@@ -509,6 +512,7 @@
       "pin_or_unpin_the_currently_open_session": "Pin or unpin the currently open session.",
       "pin_unpin_session": "Pin / unpin session",
       "previous_card": "Previous card",
+      "previous_message_you_sent": "Previous message you sent",
       "previous_question": "Previous question",
       "previous_session": "Previous session",
       "previous_stage_tab": "Previous side panel tab",
@@ -2909,6 +2913,9 @@
         "show_earlier_one": "Show 1 earlier item"
       },
       "look_at": "Look at %{name}",
+      "marks": {
+        "yours": "Your messages"
+      },
       "notice": {
         "auto_woke": "Auto-woke",
         "computer_offline": "Computer is offline",

@@ -1714,7 +1714,7 @@ fn following_stops_when_scrolled_up_and_resumes_auto_scroll_when_scrolled_back_t
         let grow = button(Variant::Ghost, ButtonSize::Sm, "Append")
             .test_id("append-msg")
             .on_press(move || count.update(|n| *n += 3));
-        view().flex_1().min_h(px(0.0)).child(grow).child(following(rows, || Some(1), || true, || false))
+        view().flex_1().min_h(px(0.0)).child(grow).child(following(Reading::new(), rows, || Some(1), || true, || false))
     }
 
     let mut cfg = EngineConfig::new(Root::of::<FollowingBench>());

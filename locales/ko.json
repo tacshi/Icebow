@@ -472,6 +472,8 @@
       "focus_pane_up": "위쪽 창으로 이동",
       "focus_the_session_search_field": "세션 검색란으로 이동합니다.",
       "forward": "앞으로",
+      "go_back_to_the_message_you_sent_before": "바로 전에 보낸 메시지로 돌아갑니다.",
+      "go_on_to_the_message_you_sent_next": "그다음에 보낸 메시지로 이동합니다.",
       "inspect_card_details": "카드 세부 정보 보기",
       "jump_straight_to_the_next_session_waitin": "입력을 기다리는 다음 세션으로 바로 이동합니다.",
       "move_keyboard_focus_into_or_out_of_the_l": "키보드 포커스를 입력창 안팎으로 옮깁니다.",
@@ -487,6 +489,7 @@
       "new_session": "새 세션",
       "new_terminal_tab": "새 터미널 탭",
       "next_card": "다음 카드",
+      "next_message_you_sent": "다음에 보낸 메시지",
       "next_question": "다음 질문",
       "next_session": "다음 세션",
       "next_stage_tab": "다음 측면 패널 탭",
@@ -509,6 +512,7 @@
       "pin_or_unpin_the_currently_open_session": "현재 열린 세션을 고정하거나 해제합니다.",
       "pin_unpin_session": "세션 고정 / 해제",
       "previous_card": "이전 카드",
+      "previous_message_you_sent": "이전에 보낸 메시지",
       "previous_question": "이전 질문",
       "previous_session": "이전 세션",
       "previous_stage_tab": "이전 측면 패널 탭",
@@ -2909,6 +2913,9 @@
         "show_earlier_one": "이전 항목 1개 보기"
       },
       "look_at": "%{name} 보기",
+      "marks": {
+        "yours": "내 메시지"
+      },
       "notice": {
         "auto_woke": "자동 깨우기됨",
         "computer_offline": "컴퓨터 오프라인",

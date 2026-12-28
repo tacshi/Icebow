@@ -472,6 +472,8 @@
       "focus_pane_up": "聚焦上方窗格",
       "focus_the_session_search_field": "聚焦工作階段搜尋欄。",
       "forward": "前進",
+      "go_back_to_the_message_you_sent_before": "回到你傳送的上一則訊息。",
+      "go_on_to_the_message_you_sent_next": "前往你傳送的下一則訊息。",
       "inspect_card_details": "查看卡片詳情",
       "jump_straight_to_the_next_session_waitin": "直接跳到下一個等待你輸入的工作階段。",
       "move_keyboard_focus_into_or_out_of_the_l": "將鍵盤焦點移入或移出輸入列。",
@@ -487,6 +489,7 @@
       "new_session": "新增工作階段",
       "new_terminal_tab": "新增終端機分頁",
       "next_card": "下一張卡片",
+      "next_message_you_sent": "你傳送的下一則訊息",
       "next_question": "下一個問題",
       "next_session": "下一個工作階段",
       "next_stage_tab": "下一個側邊面板分頁",
@@ -509,6 +512,7 @@
       "pin_or_unpin_the_currently_open_session": "釘選或取消釘選目前的工作階段。",
       "pin_unpin_session": "釘選 / 取消釘選工作階段",
       "previous_card": "上一張卡片",
+      "previous_message_you_sent": "你傳送的上一則訊息",
       "previous_question": "上一個問題",
       "previous_session": "上一個工作階段",
       "previous_stage_tab": "上一個側邊面板分頁",
@@ -2909,6 +2913,9 @@
         "show_earlier_one": "顯示較早的 1 筆項目"
       },
       "look_at": "檢視 %{name}",
+      "marks": {
+        "yours": "你的訊息"
+      },
       "notice": {
         "auto_woke": "已自動喚醒",
         "computer_offline": "電腦已離線",

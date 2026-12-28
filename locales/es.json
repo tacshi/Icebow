@@ -472,6 +472,8 @@
       "focus_pane_up": "Ir al panel superior",
       "focus_the_session_search_field": "Ir al campo de búsqueda de sesiones.",
       "forward": "Adelante",
+      "go_back_to_the_message_you_sent_before": "Volver al mensaje que enviaste antes.",
+      "go_on_to_the_message_you_sent_next": "Ir al siguiente mensaje que enviaste.",
       "inspect_card_details": "Ver detalles de la tarjeta",
       "jump_straight_to_the_next_session_waitin": "Saltar a la siguiente sesión que espera tu respuesta.",
       "move_keyboard_focus_into_or_out_of_the_l": "Llevar el foco del teclado dentro o fuera del cuadro de mensaje.",
@@ -487,6 +489,7 @@
       "new_session": "Nueva sesión",
       "new_terminal_tab": "Nueva pestaña de terminal",
       "next_card": "Tarjeta siguiente",
+      "next_message_you_sent": "Mensaje siguiente que enviaste",
       "next_question": "Pregunta siguiente",
       "next_session": "Sesión siguiente",
       "next_stage_tab": "Pestaña del panel lateral siguiente",
@@ -509,6 +512,7 @@
       "pin_or_unpin_the_currently_open_session": "Fijar o soltar la sesión abierta.",
       "pin_unpin_session": "Fijar / soltar sesión",
       "previous_card": "Tarjeta anterior",
+      "previous_message_you_sent": "Mensaje anterior que enviaste",
       "previous_question": "Pregunta anterior",
       "previous_session": "Sesión anterior",
       "previous_stage_tab": "Pestaña del panel lateral anterior",
@@ -2909,6 +2913,9 @@
         "show_earlier_one": "Mostrar 1 elemento anterior"
       },
       "look_at": "Ver %{name}",
+      "marks": {
+        "yours": "Tus mensajes"
+      },
       "notice": {
         "auto_woke": "Autoactivada",
         "computer_offline": "El equipo está sin conexión",
