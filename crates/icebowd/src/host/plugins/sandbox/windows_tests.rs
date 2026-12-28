@@ -1,7 +1,7 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
-use crate::host::plugins::manifest::{NetworkPermission, PermissionsSpec};
+use crate::host::plugins::manifest::NetworkPermission;
 
 #[test]
 fn parses_node_permission_flag_across_node_versions() {
@@ -648,6 +648,29 @@ process.stdout.write(`${dep} ${lib} ${outside}`);
     drop(child.tree);
     let _ = std::fs::remove_dir_all(&tmp);
     assert_eq!(out, "dep lib blocked", "{err}");
+}
+
+#[test]
+fn only_a_program_windows_starts_unlimited_reads_user_files() {
+    let dir = std::env::temp_dir().join(format!("icebow-win-reads-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tool.cmd"), "").unwrap();
+    let reads = |program: &str, filesystem: &str, network: NetworkPermission| {
+        let perms = PermissionsSpec { network, filesystem: filesystem.into(), secrets: Vec::new(), auth: Vec::new() };
+        reads_user_files(program, &perms, &dir)
+    };
+    let open = || NetworkPermission::Unrestricted;
+    assert!(reads("cmd.exe", "worktree_read", open()));
+    assert!(reads("cmd", "worktree_write", open()));
+    // Kept from them, refused, or not found.
+    assert!(!reads("node", "worktree_read", open()));
+    assert!(!reads("cmd.exe", "none", open()));
+    assert!(!reads("cmd.exe", "worktree_read", NetworkPermission::Blocked));
+    assert!(!reads("tool", "worktree_read", open()));
+    assert!(!reads("no-such-program", "worktree_read", open()));
+    // It asked for every file.
+    assert!(!reads("cmd.exe", "host", open()));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 const LEGACY_AC_SID: &str = "S-1-15-2-1732125029-1172485447-455639235-2602297491-614206955-1411567730-2610280474";

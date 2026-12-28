@@ -263,6 +263,28 @@ pub(in crate::host::plugins) fn sandbox_disabled_by_env() -> bool {
     disabled
 }
 
+/// What to tell the user of a plugin for which [`reads_user_files`] holds.
+pub(in crate::host::plugins) const READS_USER_FILES: &str =
+    "Can read any file you can, not only your projects: Windows cannot limit this plugin's program.";
+
+/// Whether `command` can read whatever the user can, though its plugin asks for project files at
+/// most. Only on Windows, for a program other than Node.js.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub(in crate::host::plugins) fn reads_user_files(
+    command: &[String],
+    permissions: &PermissionsSpec,
+    plugin_dir: &Path,
+) -> bool {
+    #[cfg(windows)]
+    {
+        command.first().is_some_and(|program| windows::reads_user_files(program, permissions, plugin_dir))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Reports whether the platform plugin sandbox is unavailable (when not explicitly disabled).
 pub(in crate::host::plugins) fn availability_trouble() -> Option<&'static str> {
     if sandbox_disabled_by_env() {

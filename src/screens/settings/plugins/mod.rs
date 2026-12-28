@@ -32,8 +32,8 @@ use badges::{
 };
 use details::plugin_details;
 use fleet::{
-    MergedPlugin, connected_plugin_hosts, merged_built_ins, merged_plugins, stage_host_for_plugin,
-    target_host_for_plugin,
+    MergedPlugin, connected_plugin_hosts, hosts_reading_user_files, merged_built_ins, merged_plugins,
+    stage_host_for_plugin, target_host_for_plugin,
 };
 
 pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
@@ -378,6 +378,18 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
         });
 
+        let readers = move || item.with(|plugin| hosts_reading_user_files(&plugin.hosts));
+        let reads_banner = when(
+            move || !readers().is_empty(),
+            move || {
+                view().pb_2().pl(px(15.0)).child(
+                    label(move || tr_args("settings.plugins.reads_files", &[("hosts", &readers())]), Type::Micro)
+                        .text_pretty()
+                        .text_color(|| ink(Ink::AttentionText)),
+                )
+            },
+        );
+
         let id_for_rule = stored(id.clone());
         let details = when(is_open, move || {
             plugin_details(desk, open, connect, item, id_stored.get(), expanded, previewing_update, applying_update)
@@ -388,6 +400,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             .child(header)
             .child(row_body)
             .child(trouble_banner)
+            .child(reads_banner)
             .child(details)
             .child(when(move || !is_last_plugin(), rule))
     };

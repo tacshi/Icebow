@@ -229,6 +229,11 @@ impl PluginSlot {
             enabled: self.enabled,
             running,
             sandboxed,
+            reads_user_files: sandbox::reads_user_files(
+                &self.manifest.runtime.command,
+                &self.manifest.permissions,
+                &self.dir,
+            ),
             inject: self.manifest.inject.clone(),
             tools: scope.tool_names(),
             canvases: scope.canvas_ids(),

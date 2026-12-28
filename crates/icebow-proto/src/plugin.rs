@@ -716,6 +716,10 @@ pub struct PluginSummary {
     pub running: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sandboxed: bool,
+    /// Its program can read whatever the user can on this host, though the plugin asks only for
+    /// project files: the host's system cannot limit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_user_files: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inject: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

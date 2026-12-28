@@ -97,7 +97,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
+use super::{super::manifest::PermissionsSpec, FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
 use crate::machine::{
     acl::{apply_sddl_security, leave_only_inherited, strip_verbatim_prefix},
     terminals::job::Tree,
@@ -1034,6 +1034,17 @@ fn required_node_permission_flag(
         );
     };
     Ok(Some(flag))
+}
+
+/// Whether `spawn_sandboxed` would start `program` with nothing to keep it from the user's files,
+/// though `permissions` ask for project files only. What it refuses to start reads nothing.
+pub(super) fn reads_user_files(program: &str, permissions: &PermissionsSpec, plugin_dir: &Path) -> bool {
+    let asks_for_projects =
+        matches!(FsMode::parse(&permissions.filesystem), FsMode::WorktreeRead | FsMode::WorktreeWrite);
+    asks_for_projects
+        && permissions.network.is_allowed()
+        && resolve_program(program, &strip_verbatim_prefix(plugin_dir), &BTreeMap::new())
+            .is_ok_and(|resolved| !is_node_exe(&resolved) && !is_batch_script(&resolved))
 }
 
 fn is_sensitive_windows_user_entry(name: &str) -> bool {

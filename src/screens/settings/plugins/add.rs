@@ -14,8 +14,8 @@ use crate::{
     desk::Desk,
     i18n::{Tr, l, tr, tr_string},
     ui::{
-        NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, label, note, pick,
-        plugin_install_bar, plugin_source_card, segmented,
+        Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, ink, label,
+        note, pick, plugin_install_bar, plugin_source_card, segmented,
     },
 };
 
@@ -160,6 +160,16 @@ const MCP_COMMAND_EXAMPLE: &str = if cfg!(windows) {
 } else {
     "npx -y @sentry/mcp-server"
 };
+
+/// Whether an MCP server run by `command` could read any file of the user's on Windows, which limits
+/// only Node.js. What its host refuses to start, as `npx`, is left out.
+fn reads_user_files_on_windows(command: &[String]) -> bool {
+    let Some(program) = command.first() else { return false };
+    let name = program.rsplit(['\\', '/']).next().unwrap_or(program).to_ascii_lowercase();
+    let is_batch = name.ends_with(".cmd") || name.ends_with(".bat");
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    !is_batch && !matches!(name, "" | "node" | "npx" | "npm")
+}
 
 /// Splits a command line into its words, honoring quotes, or `None` when one is left open. On
 /// `windows` a backslash is part of a path, and elsewhere it escapes what follows, as in a shell.
@@ -514,6 +524,13 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                         tr("settings.plugins.add.mcp_stdio_note")
                     }
                 };
+                let warns_of_reads = move || {
+                    cfg!(windows)
+                        && mcp_transport.get() == MCP_STDIO
+                        && mcp_command
+                            .with(|raw| split_command_line(raw.trim(), true))
+                            .is_some_and(|command| reads_user_files_on_windows(&command))
+                };
                 view()
                     .gap_2()
                     .p_3()
@@ -526,6 +543,12 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                     .child(stdio_row)
                     .child(http_row)
                     .child(note(mcp_note))
+                    .child(when(warns_of_reads, || {
+                        label(Tr("settings.plugins.add.mcp_reads_files_note"), Type::Step)
+                            .text_pretty()
+                            .text_color(|| ink(Ink::AttentionText))
+                            .test_id("plugins-mcp-reads-files")
+                    }))
             },
         );
 
@@ -598,6 +621,18 @@ mod tests {
             );
             assert!(words("   ", windows).is_empty());
             assert_eq!(split_command_line(r#"node "open"#, windows), None);
+        }
+    }
+
+    #[test]
+    fn warns_of_programs_windows_does_not_limit() {
+        let reads = |raw: &str| reads_user_files_on_windows(&split_command_line(raw, true).unwrap());
+        for raw in ["uvx mcp-server-git", r"C:\Python313\python.exe server.py", r#""C:\My Tools\server.exe""#] {
+            assert!(reads(raw), "{raw}");
+        }
+        for raw in ["", r"node C:\mcp\index.js", r#""C:\Program Files\nodejs\node.exe" a.js"#, "npx -y pkg", "tool.cmd"]
+        {
+            assert!(!reads(raw), "{raw}");
         }
     }
 
