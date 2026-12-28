@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    checks::{graphql_checks, graphql_checks_unread, parse_checks_array, rollup_checks},
+    checks::{graphql_checks, graphql_checks_to_come, graphql_checks_unread, parse_checks_array, rollup_checks},
     git, word,
 };
 
@@ -662,10 +662,11 @@ query($owner: String!, $name: String!, $number: Int!) {
     squashMergeAllowed
     rebaseMergeAllowed
     defaultBranchRef { name }
+    recent: pullRequests(last: 10) { nodes { commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }
     pullRequest(number: $number) {
       id number title url state body isDraft isCrossRepository
       headRefName baseRefName headRefOid mergeable reviewDecision
-      additions deletions changedFiles updatedAt
+      additions deletions changedFiles createdAt updatedAt
       viewerCanDeleteHeadRef headRef { id }
       author { login }
       labels(first: 20) { nodes { name } }
@@ -678,6 +679,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       commits(last: 1) {
         nodes {
           commit {
+            committedDate
             statusCheckRollup {
               contexts(first: 100) {
                 pageInfo { hasNextPage }
@@ -1558,6 +1560,7 @@ fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
         additions: pr["additions"].as_u64().unwrap_or(0) as u32,
         deletions: pr["deletions"].as_u64().unwrap_or(0) as u32,
         changed_files: pr["changedFiles"].as_u64().unwrap_or(0) as u32,
+        checks_to_come: checks.is_empty() && graphql_checks_to_come(repo_node, now_ms()),
         checks,
         threads,
         comments,

@@ -16,7 +16,7 @@ use std::{
 
 use icebow_proto::{
     Base, Branching, Call, CheckItem, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, IssueDetail, IssueSummary,
-    ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying, SessionId,
+    Mergeability, ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying, SessionId,
 };
 use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange};
 use nsh_core::{
@@ -49,6 +49,8 @@ use super::{
 
 const READING: f32 = GH_READING;
 const PR_DETAIL_POLL_INTERVAL: Duration = Duration::from_secs(15);
+/// How often a pull request is looked at while its first check is about to show up.
+const CHECKS_TO_COME_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DetailKind {
@@ -782,19 +784,24 @@ fn pull_detail_view(
             refresh_detail_quietly(host, proj_stored.get(), GitHubKind::PullRequest, number);
         }
     });
-    set_interval(PR_DETAIL_POLL_INTERVAL, move || {
+    let poll = move || {
         if untracked(lifecycle) == nsh_core::platform::Lifecycle::Background {
             return;
         }
         let needs = pull.with_untracked(|p| {
             p.as_ref().is_some_and(|d| {
                 let live_now = live.get_untracked();
-                pull_needs_auto_poll(d, &live_now)
+                pull_needs_auto_poll(d, &live_now, host.clock().now_ms() as u64)
             })
         });
         if needs {
             refresh_detail_quietly(host, proj_stored.get(), GitHubKind::PullRequest, number);
         }
+    };
+    let checks_to_come = computed(move || pull.with(|p| p.as_ref().is_some_and(|d| d.checks_to_come)));
+    effect(move || {
+        let every = if checks_to_come.get() { CHECKS_TO_COME_POLL_INTERVAL } else { PR_DETAIL_POLL_INTERVAL };
+        set_interval(every, poll);
     });
 
     let files_key = computed(move || {
@@ -901,12 +908,13 @@ fn pull_detail_view(
                 (
                     d.summary.state.clone(),
                     d.summary.draft,
-                    d.summary.mergeable,
+                    // That there are no conflicts, and which sessions are linked, may only be known
+                    // while a merge is being confirmed, which stays in place.
+                    d.summary.mergeable == Mergeability::Conflicting,
                     d.summary.head_sha.clone(),
                     d.summary.base_branch.clone(),
                     d.summary.head_branch.clone(),
                     d.summary.fork,
-                    d.summary.linked_sessions.clone(),
                     d.branch,
                     d.allowed_merge_methods.clone(),
                 )
@@ -1067,20 +1075,21 @@ fn pull_detail_view(
             let d = p.as_ref()?;
             let mut sorted = d.checks.clone();
             sorted.sort_by_key(check_sort_rank);
-            Some((d.summary.head_sha.clone(), sorted, forge_can(d, |can| can.check_logs)))
+            Some((d.summary.head_sha.clone(), sorted, d.checks_to_come, forge_can(d, |can| can.check_logs)))
         })
     });
     let checks_body = focus_scope(zone, checks_active, false, None, move || {
         dynamic(move || {
-            let Some((head_sha, sorted_checks, has_logs)) = checks_state.get() else {
+            let Some((head_sha, sorted_checks, to_come, has_logs)) = checks_state.get() else {
                 return view().into_element();
             };
             if sorted_checks.is_empty() {
-                detail_column(
-                    mode,
-                    view().child(quiet(tr("app.github_detail.no_checks_reported_for_this_pull_request"))),
-                )
-                .into_element()
+                let says = if to_come {
+                    tr("app.github_detail.waiting_for_checks_to_start")
+                } else {
+                    tr("app.github_detail.no_checks_reported_for_this_pull_request")
+                };
+                detail_column(mode, view().child(quiet(says))).into_element()
             } else {
                 let summary = checks_summary_status(&sorted_checks, checks_active);
                 let rows: Vec<AnyElement> = sorted_checks

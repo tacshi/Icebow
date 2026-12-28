@@ -317,6 +317,74 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
 }
 
 #[test]
+fn a_pull_request_whose_checks_have_not_started_is_left_to_merge_once_they_pass() -> Result<(), String> {
+    let mut bench = Bench::new("github-checks-to-come");
+    bench.use_fake_gh();
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    on_github(&bench, "tide-tables", true);
+    let folder = bench.home.join("code").join("tide-tables");
+    let commits = |rollup: serde_json::Value| {
+        // Its commit was made just now, as the test began.
+        let made = git(&folder, &["show", "--no-patch", "--format=%cI", "HEAD"]);
+        serde_json::json!({ "nodes": [{ "commit": { "committedDate": made, "statusCheckRollup": rollup } }] })
+    };
+    let told = serde_json::json!({ "data": {
+        "viewer": { "login": "ada" },
+        "repository": {
+            "recent": { "nodes": [{ "commits": commits(serde_json::json!({ "state": "SUCCESS" })) }] },
+            "pullRequest": {
+                "number": 12,
+                "title": "Fix the Tuesday times",
+                "url": "https://github.com/ada/tide-tables/pull/12",
+                "state": "OPEN",
+                "headRefName": "tide-fix",
+                "baseRefName": "main",
+                "headRefOid": git(&folder, &["rev-parse", "HEAD"]),
+                "mergeable": "MERGEABLE",
+                "author": { "login": "ada" },
+                "commits": commits(serde_json::Value::Null)
+            }
+        }
+    } });
+    std::fs::write(folder.join(".git/fake-graphql.json"), told.to_string()).unwrap();
+    app.wait_for("label:Work in tide-tables")?;
+    app.press("label:Work in tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "Look over the tide times")?;
+    let link = icebow_proto::Call::GitHubLink {
+        session: bench.session_id(1),
+        link: icebow_proto::GitHubLink {
+            kind: icebow_proto::GitHubKind::PullRequest,
+            number: 12,
+            title: "Fix the Tuesday times".into(),
+            url: "https://github.com/ada/tide-tables/pull/12".into(),
+            state: "open".into(),
+            repo: "ada/tide-tables".into(),
+            ..icebow_proto::GitHubLink::default()
+        },
+    };
+    let linked = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        icebow_client::ask_once(&bench.home, link.clone()).is_ok()
+    });
+    assert!(linked, "the host never linked #12");
+
+    app.wait_for("id:open-pull-request")?;
+    app.press("id:open-pull-request")?;
+    app.wait_for("id:stage >> text:Checks")?;
+    app.press("id:stage >> text:Checks")?;
+    app.wait_for("id:stage >> text:Waiting for checks to start\u{2026}")?;
+    app.press("id:stage >> text:Merge PR")?;
+    app.wait_for("id:stage >> text:Merge now")?;
+    app.press("id:stage >> text:Merge when checks pass")?;
+    app.wait_for("id:stage >> text:Merges when checks pass")?;
+    assert!(!folder.join(".git/fake-merged").exists(), "it waits for its checks");
+    Ok(())
+}
+
+#[test]
 fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individually() -> Result<(), String> {
     let mut bench = Bench::new("github-multi-pr-chips");
     bench.use_fake_gh();

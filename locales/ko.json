@@ -307,6 +307,7 @@
       "they_must_be_resolved_before_it_can_be_m": "병합하려면 먼저 해결해야 합니다.",
       "total_noun_completed": "%{total}개의 %{noun} 완료",
       "updated_since_review": "검토 후 업데이트됨",
+      "waiting_for_checks_to_start": "검사 시작을 기다리는 중…",
       "work_on_issue": "이슈 작업하기"
     },
     "github_offer": {

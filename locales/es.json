@@ -307,6 +307,7 @@
       "they_must_be_resolved_before_it_can_be_m": "Deben resolverse antes de poder fusionar.",
       "total_noun_completed": "%{total} %{noun} completadas",
       "updated_since_review": "Actualizada tras la revisión",
+      "waiting_for_checks_to_start": "Esperando a que empiecen las comprobaciones…",
       "work_on_issue": "Trabajar en la incidencia"
     },
     "github_offer": {

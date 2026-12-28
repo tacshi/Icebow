@@ -307,6 +307,7 @@
       "they_must_be_resolved_before_it_can_be_m": "需先解決衝突才能合併。",
       "total_noun_completed": "%{total} 項%{noun}已完成",
       "updated_since_review": "審查後有更新",
+      "waiting_for_checks_to_start": "正在等待檢查開始…",
       "work_on_issue": "處理此議題"
     },
     "github_offer": {

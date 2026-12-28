@@ -307,6 +307,7 @@
       "they_must_be_resolved_before_it_can_be_m": "They must be resolved before it can be merged.",
       "total_noun_completed": "%{total} %{noun} completed",
       "updated_since_review": "Updated since review",
+      "waiting_for_checks_to_start": "Waiting for checks to start…",
       "work_on_issue": "Work on issue"
     },
     "github_offer": {
