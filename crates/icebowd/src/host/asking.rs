@@ -458,6 +458,16 @@ impl Asking {
     /// Ends a session's turn, as `state` says. A session that is stopped no longer asks anything;
     /// one that is done while it still asks waits on, to rest once answered, saying `says`.
     pub(super) fn end(&self, session: &SessionId, state: SessionState, says: &str) -> Result<Ended> {
+        self.end_inner(session, state, says, false)
+    }
+
+    /// Finishes `session` as `Done` and archived in one atomic event when no approval is pending,
+    /// suppressing push notifications for quiet-when-clear scheduled runs.
+    pub(super) fn end_quiet(&self, session: &SessionId, says: &str) -> Result<Ended> {
+        self.end_inner(session, SessionState::Done, says, true)
+    }
+
+    fn end_inner(&self, session: &SessionId, state: SessionState, says: &str, archive: bool) -> Result<Ended> {
         let mut asked = self.lock();
         if state == SessionState::Done
             && let Some(asking) = asked.get_mut(session)
@@ -471,7 +481,11 @@ impl Asking {
             return Ok(Ended::Asks);
         }
         asked.remove(session);
-        let ended = self.shared.store().settle(session, state, says)?;
+        let ended = if archive {
+            self.shared.store().settle_archived(session, state, says)?
+        } else {
+            self.shared.store().settle(session, state, says)?
+        };
         drop(asked);
         let Some(event) = ended else { return Ok(Ended::Before) };
         self.shared.tell(Change::Shell(event));

@@ -313,4 +313,19 @@ CREATE TABLE IF NOT EXISTS team_posts (
     body TEXT NOT NULL,
     at_ms INTEGER NOT NULL,
     PRIMARY KEY (root_session_id, seq)
-);";
+);
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id TEXT NOT NULL,
+    session_id TEXT,
+    begun_ms INTEGER NOT NULL,
+    ended_ms INTEGER,
+    outcome TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    commit_sha TEXT NOT NULL DEFAULT '',
+    quiet_reported INTEGER,
+    taken_over INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule ON schedule_runs (schedule_id, begun_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS schedule_runs_by_session ON schedule_runs (session_id);";

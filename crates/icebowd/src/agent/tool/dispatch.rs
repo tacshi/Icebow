@@ -15,8 +15,8 @@ use super::{
     GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SCHEDULES, LIST_SIDECARS, LIST_TERMINALS,
     MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN,
     READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND,
-    WATCH_PR, call_id, forge,
+    REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT,
+    WATCH_BACKGROUND, WATCH_PR, call_id, forge,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -723,6 +723,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         FORGE => Ok((forge::invoke(home, session, given)?, None)),
         LIST_SCHEDULES => Ok((schedules::list(home, given)?, None)),
         MANAGE_SCHEDULE => Ok((schedules::manage(home, session, given)?, None)),
+        SCHEDULE_STATUS => Ok((schedules::status(home, session, given)?, None)),
         other => plugin_mcp::invoke(home, session, other, given),
     }
 }

@@ -93,11 +93,12 @@ pub use session::{
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
-    DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched,
-    HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE, MAX_TEAM_MAX_WAKES, MIN_TEAM_MAX_LIVE,
-    MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, Missed, OptionChoice, OptionKind, PinnedRelease, ProxyMode,
-    ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, Schedule, SignIn, TailscaleLoginRequest,
-    TailscalePeer, TailscaleStatus, Times, active_option_name, match_option_choice,
+    DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, Gate,
+    GateCheck, GateVerdict, HostSettings, HourRange, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE,
+    MAX_TEAM_MAX_WAKES, MIN_TEAM_MAX_LIVE, MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, Memory, Missed, OnMiss,
+    OnOverlap, OptionChoice, OptionKind, PinnedRelease, ProxyMode, ProxySettings, QuotaCredits, QuotaWindow,
+    ResetTicket, ResetTickets, RunOutcome, RunRecord, Schedule, SchedulePolicy, SignIn, TailscaleLoginRequest,
+    TailscalePeer, TailscaleStatus, When, active_option_name, match_option_choice,
 };
 pub use stage::{
     canvas::{

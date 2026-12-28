@@ -140,6 +140,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::ListAgents { .. }
             | Call::ListSchedules { .. }
             | Call::ActOnSchedule { .. }
+            | Call::ReportScheduleOutcome { .. }
             | Call::Errand { .. }
             | Call::AwaitErrand { .. }
             | Call::Claim { .. }
@@ -1261,6 +1262,7 @@ impl Connection {
                 | Call::EditFile { .. }
                 | Call::WriteFile { .. }
                 | Call::BeginSchedule { .. }
+                | Call::TestScheduleGate { .. }
                 | Call::ListArtifacts { .. }
                 | Call::Patch { .. }
                 | Call::StartJob { .. }

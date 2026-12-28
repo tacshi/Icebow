@@ -361,10 +361,24 @@ impl Sessions {
                 self.trust_quota(session);
                 let choice = self.setup.choice_for(session);
                 self.setup.refresh_agent_quota(&choice);
-                self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {
+                let quiet_archive = self.on_schedule_done(session, says);
+                let ended = if quiet_archive {
+                    self.asking.end_quiet(session, says)
+                } else {
+                    self.asking.end(session, SessionState::Done, says)
+                };
+                let mut archived_now = false;
+                let done = ended.and_then(|ended| match ended {
                     Ended::Asks => Ok(()),
-                    Ended::Now | Ended::Before => self.release(session).map(drop),
-                })
+                    Ended::Now | Ended::Before => {
+                        archived_now = quiet_archive;
+                        self.release(session).map(drop)
+                    }
+                });
+                if archived_now {
+                    let _ = self.archive(session, true);
+                }
+                done
             }
             Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
                 if !asked {
