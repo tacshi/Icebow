@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 
 mod branch;
 pub(crate) mod bundle;
+mod checks;
 pub(crate) mod ci;
 mod find;
 pub(crate) mod forge;
@@ -18,10 +19,11 @@ pub(crate) mod managed;
 mod pr_detect;
 mod remote;
 mod worktree;
+mod worktrees;
 
 pub(crate) use branch::{
     Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_work,
-    has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
+    has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk,
 };
 pub(crate) use find::{changed_within, find};
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
@@ -31,7 +33,7 @@ pub(crate) use managed::{
 };
 pub(crate) use pr_detect::is_pr_create_command;
 pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
-pub(crate) use worktree::Worktree;
+pub(crate) use worktree::{Worktree, tidy_landed_branch};
 
 const MOST: usize = 400_000;
 
@@ -344,9 +346,14 @@ pub(crate) fn patch(folder: &Path, before: &str, after: &str) -> Result<(String,
     shown(folder, before, after, None)
 }
 
+/// Asks Git for a diff to be read line by line, whatever the person's own diff settings are: no
+/// colours, no programs of theirs run, and an unchanged blank line keeps the space it starts with.
+pub(crate) const PLAIN_DIFF: [&str; 6] =
+    ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+
 fn shown(folder: &Path, before: &str, after: &str, only: Option<&str>) -> Result<(String, bool)> {
     let mut asked = git(folder);
-    asked.args(["diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", before, after]);
+    asked.args(PLAIN_DIFF).args(["--no-renames", "--unified=3", before, after]);
     if let Some(path) = only {
         asked.args(["--", path]);
     }
@@ -382,22 +389,28 @@ pub(crate) fn first_change(diff: &str) -> Option<u32> {
 const EXACT_BYTES: &str = "* -text\n";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Runs git in `at` as a person with a name, and gives what it said.
+    pub(crate) fn run(at: &Path, args: &[&str]) -> String {
+        let done = git(at)
+            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .env("GIT_SEQUENCE_EDITOR", "echo break >")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    }
 
     fn repository(name: &str) -> (PathBuf, PathBuf) {
         let home = std::env::temp_dir().join(format!("mf-files-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |args: &[&str]| {
-            let done = git(&repo)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
+        let run = |args: &[&str]| run(&repo, args);
         run(&["init", "--quiet"]);
         std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
         std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();
@@ -461,6 +474,13 @@ mod tests {
         assert!(!cut);
         assert!(shown.contains("@@ -1,3 +1,4 @@"), "{shown}");
         assert!(shown.contains("-tue,05:03\n+tue,05:10\n+wed,05:51\n"), "{shown}");
+        out(git(&repo).args(["config", "diff.suppressBlankEmpty", "true"])).unwrap();
+        std::fs::write(repo.join("notes.txt"), "a\n\nb\n").unwrap();
+        let blank = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/3/before").unwrap();
+        std::fs::write(repo.join("notes.txt"), "a\n\nc\n").unwrap();
+        let past = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/3/after").unwrap();
+        assert!(diff(&repo, &blank, &past, "notes.txt").unwrap().0.contains("\n a\n \n-b\n+c\n"));
+        std::fs::write(repo.join("notes.txt"), "spring tide\n").unwrap();
         let same = record(&home.join("tmp"), &repo, "refs/icebow/turns/w1/2/before").unwrap();
         assert_eq!(changed(&repo, &after, &same).unwrap(), []);
         let _ = std::fs::remove_dir_all(home);

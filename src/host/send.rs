@@ -2,6 +2,7 @@ use super::pending::{record_pending_send, rollback_pending_send};
 use super::tree::{Browse, Browser};
 use super::*;
 use crate::i18n::{plugin_command_description, plugin_name, tr, tr_args_string, tr_string};
+use crate::timeline::HostClock;
 
 /// Orders `projects` by when each was last used: the latest `updated_ms` across `sessions` working
 /// in that project, falling back to `project.added_ms` so a newly added folder counts as just used.
@@ -1116,7 +1117,7 @@ impl Host {
                         chosen_names,
                         self.agent.get_untracked().unwrap_or_default(),
                         Self::worktree_branch_of(branching),
-                        unix_ms() as u64,
+                        self.clock().now_ms() as u64,
                     );
                     let starting_id = SessionId(STARTING_ID.to_owned());
                     let has_local =
@@ -1676,8 +1677,14 @@ impl Host {
         self.github
     }
 
+    /// The time on this host's own clock, told anew every half a minute or so.
     pub(crate) fn now_ms(&self) -> f64 {
         self.now_ms.get()
+    }
+
+    /// The clock the times this host tells are of.
+    pub(crate) fn clock(&self) -> HostClock {
+        HostClock::new(self.clock_ahead_ms)
     }
 
     fn enabled_plugins(&self) -> Vec<PluginSummary> {

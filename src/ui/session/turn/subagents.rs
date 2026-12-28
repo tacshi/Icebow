@@ -363,7 +363,7 @@ fn subagent_row(
     at: ReadSignal<usize>,
     is_single: impl Fn() -> bool + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
-    clock: Signal<u64>,
+    clock: Signal<f64>,
     is_open: impl Fn(&StepKey) -> bool + Copy + 'static,
     on_toggle_key: impl Fn(StepKey) + Copy + 'static,
 ) -> View {
@@ -399,7 +399,7 @@ fn subagent_row(
 
     let elapsed_text = move || {
         let is_live = live();
-        let now = if is_live && status() == StepStatus::Running { clock.get() } else { 0 };
+        let now = if is_live && status() == StepStatus::Running { clock.get() as u64 } else { 0 };
         run.with(|r| r.elapsed_ms(now, is_live).map(format_elapsed_ms))
     };
 
@@ -635,7 +635,7 @@ pub(super) fn subagents_card(
     let summary_text = move || summary().0;
     let summary_tone = move || summary().1;
     let cluster_elapsed = move || {
-        let now = if any_running() { clock.get() } else { 0 };
+        let now = if any_running() { clock.get() as u64 } else { 0 };
         cluster_elapsed_ms(&runs(), live(), now).map(format_elapsed_ms)
     };
 

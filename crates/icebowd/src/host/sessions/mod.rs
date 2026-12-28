@@ -1202,9 +1202,11 @@ impl Sessions {
                     return;
                 }
                 let landed = worktree.landed_branch(&[], None).await;
+                let merged = host.store().merged_pr_heads(&session).unwrap_or_default();
+                let head_landed = worktree.head_landed(&merged, None).await;
                 let _ = tokio::task::spawn_blocking(move || {
                     let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if !worktree.remove_settled(false) {
+                    if !worktree.remove_settled(head_landed) {
                         return;
                     }
                     let gone = worktree.forget_branch(landed.as_ref());

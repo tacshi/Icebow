@@ -405,7 +405,7 @@ fn team_member_branch(
     root_host: Host,
     member: ReadSignal<TeamMember>,
     at: ReadSignal<usize>,
-    clock: Signal<u64>,
+    clock: Signal<f64>,
     focused_member: Signal<Option<FocusedMember>>,
 ) -> View {
     let touch = fingers();
@@ -449,7 +449,7 @@ fn team_member_branch(
     });
 
     let elapsed_text = move || {
-        let now = if is_active() { clock.get() } else { 0 };
+        let now = if is_active() { clock.get() as u64 } else { 0 };
         member.with(|m| member_elapsed_ms(m, now).map(format_elapsed_ms))
     };
 
@@ -593,6 +593,7 @@ fn render_team_roster(
     let touch = fingers();
     let members = computed(move || snap().members);
     let any_active = move || members.with(|list| list.iter().any(|m| member_is_active(m.state)));
+    provide_context(root_host.clock());
     let clock = live_clock_ms(any_active);
 
     let attention_strip = dynamic(move || {
@@ -705,7 +706,7 @@ fn render_team_roster(
     let summary_text = move || members.with(|list| team_summary_line(list));
     let summary_tone = move || members.with(|list| team_header_tone(list));
     let cluster_elapsed = move || {
-        let now = if any_active() { clock.get() } else { 0 };
+        let now = if any_active() { clock.get() as u64 } else { 0 };
         members.with(|list| team_elapsed_ms(list, now).map(format_elapsed_ms))
     };
 

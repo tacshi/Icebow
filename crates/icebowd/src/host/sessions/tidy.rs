@@ -385,6 +385,7 @@ impl Sessions {
             }
         }
         for worktree in &left {
+            let mut landed_at = merged_shas.clone();
             if let Some(branch) = worktree.landed_branch(&merged_shas, active_forge).await {
                 if let Some(forge) = active_forge {
                     let _ = forge.delete_merged_ref(&worktree.origin, &branch.name).await;
@@ -392,9 +393,11 @@ impl Sessions {
                 if !sync_folders.contains(&worktree.origin) {
                     sync_folders.push(worktree.origin.clone());
                 }
-                head_landed.insert(worktree.at.clone());
+                landed_at.push(branch.head.clone());
                 landed.insert(worktree.at.clone(), branch);
-            } else if worktree.head_landed(&merged_shas, active_forge).await {
+            }
+            // Asked apart from its branch: the worktree may have moved on to commits of their own.
+            if worktree.head_landed(&landed_at, active_forge).await {
                 head_landed.insert(worktree.at.clone());
             }
         }
@@ -518,8 +521,7 @@ impl Sessions {
                     continue;
                 }
                 let landed_branch = landed.get(&worktree.at);
-                let is_landed = landed_branch.is_some() || head_landed.contains(&worktree.at);
-                if !worktree.remove_settled(is_landed) {
+                if !worktree.remove_settled(head_landed.contains(&worktree.at)) {
                     continue;
                 }
                 let gone = worktree.forget_branch(landed_branch);

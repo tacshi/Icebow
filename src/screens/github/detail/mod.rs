@@ -482,6 +482,7 @@ pub(super) fn check_presentation(item: &CheckItem) -> (Icon, GitHubTone, String)
         }
         "success" => (Icon::Check, GitHubTone::Success, tr_string("app.github_detail.passed")),
         "skipped" | "neutral" | "cancelled" => (Icon::Minus, GitHubTone::Neutral, item.conclusion.clone()),
+        _ if item.status == "expected" => (Icon::Arc, GitHubTone::Warning, tr_string("app.sessions_team.waiting")),
         _ if item.status != "completed" && !item.status.is_empty() => {
             (Icon::Arc, GitHubTone::Warning, tr_string("common.running"))
         }

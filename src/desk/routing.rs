@@ -500,7 +500,7 @@ impl Desk {
     }
 
     /// Deduplicated provider offers and quotas across all connected computers (falling back to
-    /// cached peers when every computer is offline). Reads only host connection/settings signals
+    /// cached peers when every computer is offline). Reads only host connection/settings/clock signals
     /// so streaming session updates never recompute quota views.
     pub(crate) fn fleet_quota_agents(&self) -> Vec<FleetQuotaAgent> {
         let current = self.current();
@@ -514,7 +514,10 @@ impl Desk {
                 is_current: h == current,
                 is_own: own_home.as_ref() == Some(h.place().home()),
                 connected: h.connected(),
-                agents: h.settings().map(|s| s.agents).unwrap_or_default(),
+                agents: quota::by_current_clock(
+                    h.settings().map(|s| s.agents).unwrap_or_default(),
+                    h.clock().ahead_of(current.clock()),
+                ),
             })
             .collect();
         quota::merge_fleet_quota_agents(&hosts)

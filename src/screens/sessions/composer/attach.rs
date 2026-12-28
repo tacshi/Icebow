@@ -104,6 +104,7 @@ pub(super) fn remote_files(
 ) -> impl IntoElement {
     RemoteFilePicker {
         host_name: move || host().computer_name(),
+        now_ms: move || host().clock().now_ms(),
         connected: move || host().connected(),
         listing: move || host().file_listing(),
         on_browse: move |path, show_hidden, sort| host().browse_files(path, show_hidden, sort),

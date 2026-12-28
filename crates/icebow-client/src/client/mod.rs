@@ -1052,6 +1052,7 @@ impl Keeper {
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
         let hello_bytes = try_encode_wire(&hello, false).map_err(|e| e.to_string())?;
+        let asked_ms = wall_now_ms();
         if write.write_all(&hello_bytes).is_err() {
             hang_up();
             return if is_local { Ok(Link::NoHost) } else { Err("The connection to the host was lost.".to_owned()) };
@@ -1186,6 +1187,7 @@ impl Keeper {
         }
         let mut reader = Reader::default();
         let hello_frame = next(&mut stream, &mut reader);
+        let heard_ms = wall_now_ms();
         handshake_done.store(true, Ordering::Release);
         self.shared.notify_watchdog();
         match hello_frame {
@@ -1207,6 +1209,7 @@ impl Keeper {
                 emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
                 emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
                 emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
+                emit(&self.hear, Update::ClockAhead(theirs.clock_ahead_ms(asked_ms, heard_ms)));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     emit(&self.hear, Update::Home(home));

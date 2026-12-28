@@ -51,7 +51,8 @@ impl PatchIndex {
         let mut old_line = 0_usize;
         let mut new_line = 0_usize;
 
-        for raw in patch.split('\n') {
+        let mut lines = patch.split('\n').peekable();
+        while let Some(raw) = lines.next() {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
             if let Some(names) = line.strip_prefix("diff --git ") {
                 in_hunk = false;
@@ -89,7 +90,9 @@ impl PatchIndex {
                 continue;
             }
             let file = new_path.as_deref().or(old_path.as_deref()).unwrap_or("").to_owned();
-            if let Some(rest) = line.strip_prefix(' ') {
+            // Git leaves an unchanged blank line without its space under `diff.suppressBlankEmpty`.
+            let blank = (line.is_empty() && lines.peek().is_some()).then_some("");
+            if let Some(rest) = line.strip_prefix(' ').or(blank) {
                 index.old.push(MappedLine { file: file.clone(), number: old_line, text: rest.to_owned() });
                 index.new.push(MappedLine { file, number: new_line, text: rest.to_owned() });
                 old_line += 1;
@@ -353,6 +356,16 @@ diff --git a/src/b.rs b/src/b.rs
         let sel_b = index.describe(line_range(DiffSide::New, 4, 5), None).unwrap();
         assert_eq!(sel_b.label, "src/b.rs:L1-L2");
         assert_eq!(sel_b.excerpt, "pub fn beta() {}\npub fn gamma() {}");
+    }
+
+    #[test]
+    fn a_blank_line_without_its_space_still_counts() {
+        let bare = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,4 @@\n one\n\n-two\n+2\n three\n";
+        let index = PatchIndex::parse(bare);
+        assert_eq!(index.describe(line_range(DiffSide::New, 2, 2), None).unwrap().label, "a.rs:L3");
+        assert_eq!(index.describe(line_range(DiffSide::Old, 3, 3), None).unwrap().excerpt, "three");
+        assert_eq!(index, PatchIndex::parse(&bare.replace("\n\n", "\n \n")));
+        assert_eq!(index.new.len(), 4, "the end of the text is no line");
     }
 
     #[test]

@@ -2,7 +2,7 @@ use crate::i18n::{Tr, tr, tr_args};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Call, Task, TaskState};
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_core::prelude::*;
 
 use crate::{
     host::Host,
@@ -90,28 +90,7 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
             {
                 host.look_at_task(Some(first.id));
             }
-            let now = signal(unix_ms());
-            let should_tick = computed(move || {
-                lifecycle() != nsh_core::platform::Lifecycle::Background && tasks().iter().any(timeline::live)
-            });
-            let ticking = std::rc::Rc::new(std::cell::Cell::new(false));
-            effect(move || {
-                if !should_tick.get() || ticking.get() {
-                    return;
-                }
-                ticking.set(true);
-                let _ = now.try_set(unix_ms());
-                let ticking_guard = ticking.clone();
-                spawn(async move {
-                    loop {
-                        timer(TICKS).await;
-                        if !should_tick.get_untracked() || !now.try_set(unix_ms()) {
-                            ticking_guard.set(false);
-                            break;
-                        }
-                    }
-                });
-            });
+            let now = host.clock().every(TICKS, move || tasks().iter().any(timeline::live));
             let task_row = move |task: ReadSignal<Task>, idx: ReadSignal<usize>| {
                 let key = task.with_untracked(|task| task.id.clone());
                 let row_num = idx.get_untracked().saturating_add(1).min(u8::MAX as usize) as u8;

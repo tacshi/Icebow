@@ -148,7 +148,7 @@ pub(super) struct Setup {
     /// Cached static hardware, OS, and coarse capability summary for this host.
     machine: Mutex<MachineInfo>,
     /// On-demand, cached sampler for live host resource metrics.
-    resources: crate::machine::resources::ResourceSampler,
+    resources: crate::machine::hardware::ResourceSampler,
 }
 
 impl Setup {
@@ -162,7 +162,7 @@ impl Setup {
         terminals: Arc<Terminals>,
     ) -> Arc<Self> {
         let probes = Mutex::new(HashMap::new());
-        let fast_machine = crate::machine::info::detect_fast();
+        let fast_machine = crate::machine::hardware::detect_fast();
         let setup = Arc::new(Self {
             shared,
             forges,
@@ -179,7 +179,7 @@ impl Setup {
             plugins: std::sync::OnceLock::new(),
             rex: std::sync::OnceLock::new(),
             machine: Mutex::new(fast_machine),
-            resources: crate::machine::resources::ResourceSampler::new(),
+            resources: crate::machine::hardware::ResourceSampler::new(),
         });
         setup.sync_agent_prefs();
         setup.sync_proxy();
@@ -189,7 +189,7 @@ impl Setup {
             crate::install_host_overrides(overrides);
             let Some(setup) = weak.upgrade() else { return };
             let mut snapshot = setup.machine.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if crate::machine::info::enrich(&mut snapshot) {
+            if crate::machine::hardware::enrich(&mut snapshot) {
                 *setup.machine.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
                 setup.tell(Change::Settings);
             }

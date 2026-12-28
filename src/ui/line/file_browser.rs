@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use icebow_proto::{BrowseSort, FileEntry, FileListing};
 use nsh_base::{ButtonElement, dialog, theme};
-use nsh_core::{ModalAnimation, ModalPresentation, SheetDetent, prelude::*, time::unix_ms};
+use nsh_core::{ModalAnimation, ModalPresentation, SheetDetent, prelude::*};
 
 use super::along::file_size;
 use crate::{
@@ -34,8 +34,10 @@ pub struct PickedRemoteFile {
     pub bytes: Option<u64>,
 }
 
-pub struct RemoteFilePicker<HostName, Connected, Listing, Browse, OnAttach, OnLook> {
+pub struct RemoteFilePicker<HostName, Now, Connected, Listing, Browse, OnAttach, OnLook> {
     pub host_name: HostName,
+    /// The time on the computer browsed, which its files' times are of.
+    pub now_ms: Now,
     pub connected: Connected,
     pub listing: Listing,
     pub on_browse: Browse,
@@ -81,10 +83,11 @@ fn leaf_name(path: &str) -> SharedString {
 }
 
 fn format_age(modified_ms: u64, now_ms: u64) -> Option<String> {
-    if modified_ms == 0 || now_ms < modified_ms {
+    // What the other computer's clock says is known to within a moment only.
+    if modified_ms == 0 || modified_ms > now_ms + 60_000 {
         return None;
     }
-    let secs = (now_ms - modified_ms) / 1000;
+    let secs = now_ms.saturating_sub(modified_ms) / 1000;
     let text = if secs < 60 {
         tr_string("app.line_file_browser.just_now")
     } else if secs < 3600 {
@@ -283,6 +286,7 @@ type LookAllFn = Stored<Rc<dyn Fn(Vec<(SharedString, SharedString)>, usize)>>;
 
 struct RemoteFilePickerInner {
     host_name: Stored<Rc<dyn Fn() -> SharedString>>,
+    now_ms: Stored<Rc<dyn Fn() -> f64>>,
     connected: Stored<Rc<dyn Fn() -> bool>>,
     listing: Stored<Rc<dyn Fn() -> Option<FileListing>>>,
     on_browse: BrowseFn,
@@ -291,10 +295,11 @@ struct RemoteFilePickerInner {
     open: Signal<bool>,
 }
 
-impl<HostName, Connected, Listing, Browse, OnAttach, OnLook>
-    RemoteFilePicker<HostName, Connected, Listing, Browse, OnAttach, OnLook>
+impl<HostName, Now, Connected, Listing, Browse, OnAttach, OnLook>
+    RemoteFilePicker<HostName, Now, Connected, Listing, Browse, OnAttach, OnLook>
 where
     HostName: Fn() -> SharedString + Copy + 'static,
+    Now: Fn() -> f64 + Copy + 'static,
     Connected: Fn() -> bool + Copy + 'static,
     Listing: Fn() -> Option<FileListing> + Copy + 'static,
     Browse: Fn(Option<String>, bool, BrowseSort) + Copy + 'static,
@@ -302,9 +307,10 @@ where
     OnLook: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 {
     pub fn build(self) -> AnyElement {
-        let Self { host_name, connected, listing, on_browse, on_attach, on_look, open } = self;
+        let Self { host_name, now_ms, connected, listing, on_browse, on_attach, on_look, open } = self;
         build_remote_file_picker(RemoteFilePickerInner {
             host_name: stored(Rc::new(host_name)),
+            now_ms: stored(Rc::new(now_ms)),
             connected: stored(Rc::new(connected)),
             listing: stored(Rc::new(listing)),
             on_browse: stored(Rc::new(on_browse)),
@@ -316,7 +322,7 @@ where
 }
 
 fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
-    let RemoteFilePickerInner { host_name, connected, listing, on_browse, on_attach, on_look, open } = picker;
+    let RemoteFilePickerInner { host_name, now_ms, connected, listing, on_browse, on_attach, on_look, open } = picker;
     let host_name = move || host_name.get()();
     let connected = move || connected.get()();
     let listing = move || listing.get()();
@@ -510,7 +516,7 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
                 Some(listed) => {
                     let root_view = listed.at.is_none();
                     let door_from = listed.from.clone();
-                    let now_ms = unix_ms().max(0.0) as u64;
+                    let now_ms = untracked(|| now_ms.get()()).max(0.0) as u64;
                     let rows = move || {
                         let entries = filtered_entries.get();
                         let searching = !query.with(String::is_empty);
@@ -1029,6 +1035,9 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
 mod tests {
     use super::*;
 
+    /// A time long past on this device, as a computer whose clock is far behind tells it.
+    const BENCH_NOW_MS: u64 = 1_000_000_000_000;
+
     #[component]
     fn RemoteFilePickerBench() -> impl IntoElement {
         let open = signal(true);
@@ -1071,6 +1080,7 @@ mod tests {
                         name: "logs".into(),
                         path: "/Users/me/Desktop/logs".into(),
                         is_dir: true,
+                        modified_ms: BENCH_NOW_MS - 600_000,
                         ..FileEntry::default()
                     },
                 ];
@@ -1096,6 +1106,7 @@ mod tests {
         let content = move || {
             let picker = RemoteFilePicker {
                 host_name: || "RockyMac".into(),
+                now_ms: || BENCH_NOW_MS as f64,
                 connected: || true,
                 listing: move || listing.get(),
                 on_browse: browse,
@@ -1134,6 +1145,7 @@ mod tests {
         app.press("label:Open folder Desktop").unwrap();
         app.wait_for("label:Select shot.png").unwrap();
         app.wait_for("label:Attach folder logs").unwrap();
+        app.wait_for("text:Folder \u{b7} 10m ago").unwrap();
 
         // The picture's thumbnail is its own press: looking at it full-screen before confirming
         // neither chooses nor unchooses it.

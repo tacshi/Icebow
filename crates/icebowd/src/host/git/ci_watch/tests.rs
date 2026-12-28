@@ -88,6 +88,33 @@ fn pr_watch_seeds_existing_comments_and_detects_new_conflicts_and_failures() {
 }
 
 #[test]
+fn a_pull_request_is_not_ready_while_a_required_check_has_yet_to_report() {
+    let mut s = snap("sha1");
+    s.review_decision = ReviewDecision::Approved;
+    s.checks.push(CheckItem {
+        name: "test".into(),
+        status: "completed".into(),
+        conclusion: "success".into(),
+        ..Default::default()
+    });
+    s.checks.push(CheckItem { name: "lint".into(), status: "expected".into(), required: true, ..Default::default() });
+    let (waiting, events) = evaluate_pr_watch(&PrWatchRecord::default(), &s);
+    assert!(!waiting.state.ready_to_merge);
+    assert!(!events.iter().any(|event| matches!(event, PrWatchEvent::ReadyToMerge { .. })));
+
+    let it = Merging::new("unreported");
+    let start = Instant::now();
+    assert!(it.poll(&s, start, 0).is_none());
+    assert!(it.poll(&s, start, 60).is_none(), "nor merged by itself");
+
+    s.checks[1].status = "completed".into();
+    s.checks[1].conclusion = "success".into();
+    assert!(evaluate_pr_watch(&waiting, &s).0.state.ready_to_merge);
+    assert!(it.poll(&s, start, 61).is_none());
+    assert!(it.poll(&s, start, 120).is_some());
+}
+
+#[test]
 fn an_offer_handed_to_the_agent_is_not_offered_again_until_the_pull_request_changes() {
     let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
     let mut s = snap("sha1");

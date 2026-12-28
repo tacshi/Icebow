@@ -11,7 +11,7 @@ use icebow_proto::{
     SessionSummary, Shell, SidecarAccess, Task, TerminalId,
 };
 use nsh_base::{PopoverEvent, popover, theme};
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_core::prelude::*;
 
 use super::{
     github::{
@@ -1140,25 +1140,8 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId) -> impl IntoE
     let background = when(
         move || tasks.with(|tasks| tasks.iter().any(timeline::live)),
         move || {
-            let now = signal(unix_ms());
             let pane_active = crate::keybindings::PaneActive::current();
-            let should_tick = computed(move || {
-                pane_active.is_none_or(|gate| gate.get()) && lifecycle() != nsh_core::platform::Lifecycle::Background
-            });
-            effect(move || {
-                if !should_tick.get() {
-                    return;
-                }
-                let _ = now.try_set(unix_ms());
-                spawn(async move {
-                    loop {
-                        timer(TICKS).await;
-                        if !now.try_set(unix_ms()) {
-                            break;
-                        }
-                    }
-                });
-            });
+            let now = host.clock().every(TICKS, move || pane_active.is_none_or(|gate| gate.get()));
             let says = move || SharedString::from(tasks.with(|tasks| running_says(tasks)).unwrap_or_default());
             let lasted = move || tasks.with(|tasks| running_for(tasks, now.get() as u64)).map(SharedString::from);
             running_chip(Running::Task, "app.screens_tray.in_the_background", says, lasted)

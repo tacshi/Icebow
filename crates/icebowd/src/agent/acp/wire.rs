@@ -1,14 +1,14 @@
-//! The JSON-RPC stdio wire to an ACP agent subprocess: spawning, stderr capture, request/response
+//! The JSON-RPC stdio wire to an ACP agent subprocess: stderr capture, request/response
 //! framing, dialect negotiation, and structured error refusal handling.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     ffi::OsString,
     io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -18,9 +18,10 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{ChildStdin, ChildStdout, Command},
 };
 
+use super::process::AgentProcess;
 use crate::agent::{
     dialect::Dialect,
     out::{self, Out},
@@ -33,143 +34,6 @@ const STDERR_HINT: usize = 240;
 const CLI_LOG_TAIL_BYTES: u64 = 32 * 1024;
 const MAX_ACP_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 static CLI_LOG_SEQ: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_AGENT_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
-
-fn active_agent_pids() -> &'static Mutex<HashSet<u32>> {
-    ACTIVE_AGENT_PIDS.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn register_agent_pid(pid: Option<u32>) {
-    if let Some(p) = pid {
-        active_agent_pids().lock().unwrap_or_else(|e| e.into_inner()).insert(p);
-    }
-}
-
-fn unregister_agent_pid(pid: Option<u32>) {
-    if let Some(p) = pid {
-        active_agent_pids().lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn parent_pid_of(pid: u32) -> Option<u32> {
-    let raw_pid = libc::c_int::try_from(pid).ok()?;
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let ret = unsafe {
-        libc::proc_pidinfo(
-            raw_pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            std::ptr::addr_of_mut!(info).cast::<libc::c_void>(),
-            size,
-        )
-    };
-    if ret == size && info.pbi_ppid > 0 { Some(info.pbi_ppid) } else { None }
-}
-
-#[cfg(target_os = "linux")]
-fn parent_pid_of(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_comm = stat.rsplit_once(')')?.1;
-    let ppid = after_comm.split_whitespace().nth(1)?.parse::<u32>().ok()?;
-    (ppid > 0).then_some(ppid)
-}
-
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-fn parent_pid_of(_pid: u32) -> Option<u32> {
-    None
-}
-
-#[cfg(windows)]
-fn windows_process_parents() -> std::collections::HashMap<u32, u32> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-        System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-        },
-    };
-    let mut map = std::collections::HashMap::new();
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
-        return map;
-    }
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
-        loop {
-            map.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
-                break;
-            }
-        }
-    }
-    unsafe {
-        CloseHandle(snap);
-    }
-    map
-}
-
-/// Returns true when `peer_pid` belongs to a live ACP agent subprocess or any descendant in its
-/// process group / parent-PID chain (excluding `icebowd`'s own PID).
-pub(crate) fn is_agent_peer_pid(peer_pid: u32) -> bool {
-    let self_pid = std::process::id();
-    if peer_pid == 0 || peer_pid == self_pid {
-        return false;
-    }
-    let snapshot: HashSet<u32> = {
-        let guard = active_agent_pids().lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_empty() {
-            return false;
-        }
-        if guard.contains(&peer_pid) {
-            return true;
-        }
-        guard.clone()
-    };
-
-    #[cfg(unix)]
-    {
-        if let Ok(raw) = libc::pid_t::try_from(peer_pid) {
-            let pgid = unsafe { libc::getpgid(raw) };
-            if pgid > 0
-                && let Ok(pgid_u32) = u32::try_from(pgid)
-                && snapshot.contains(&pgid_u32)
-            {
-                return true;
-            }
-        }
-        let mut cur = peer_pid;
-        for _ in 0..24 {
-            let Some(ppid) = parent_pid_of(cur) else { break };
-            if ppid <= 1 || ppid == cur || ppid == self_pid {
-                break;
-            }
-            if snapshot.contains(&ppid) {
-                return true;
-            }
-            cur = ppid;
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        let parents = windows_process_parents();
-        let mut cur = peer_pid;
-        for _ in 0..24 {
-            let Some(&ppid) = parents.get(&cur) else { break };
-            if ppid == 0 || ppid == cur || ppid == self_pid {
-                break;
-            }
-            if snapshot.contains(&ppid) {
-                return true;
-            }
-            cur = ppid;
-        }
-    }
-
-    false
-}
 
 /// Reads a single `\n`-terminated JSON-RPC line into `buf` up to `max_bytes`, draining oversized
 /// frames without unbounded allocation (`Ok(Some(false))` = oversized frame skipped,
@@ -342,10 +206,7 @@ pub(super) fn trim_tail(text: &str, max_chars: usize) -> String {
 }
 
 pub(super) struct Wire {
-    _child: Child,
-    child_pid: Option<u32>,
-    #[cfg(windows)]
-    _tree: Option<crate::machine::terminals::job::Tree>,
+    _process: AgentProcess,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     line_buf: Vec<u8>,
@@ -470,20 +331,6 @@ pub(super) enum Heard {
 
 impl Drop for Wire {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        if let Some(tree) = &self._tree {
-            tree.end();
-        }
-        #[cfg(unix)]
-        if let Some(pid) = self.child_pid.and_then(|pid| i32::try_from(pid).ok()) {
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            unsafe {
-                kill(-pid, 9);
-            }
-        }
-        unregister_agent_pid(self.child_pid);
         if let Some(path) = self.cli_log.take() {
             let _ = std::fs::remove_file(path);
         }
@@ -513,22 +360,16 @@ impl Wire {
             .envs(Dialect::merge_spawn_env(command, env))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        child.process_group(0);
+            .stderr(Stdio::piped());
         if let Some(folder) = folder {
             child.current_dir(folder);
         }
-        let mut child = child.spawn().with_context(|| format!("`{program}` could not be started"))?;
-        let child_pid = child.id();
-        register_agent_pid(child_pid);
-        #[cfg(windows)]
-        let tree = crate::machine::terminals::job::Tree::of(child_pid);
-        let stdin = child.stdin.take().context("the agent has no input")?;
-        let stdout = BufReader::new(child.stdout.take().context("the agent has no output")?);
+        let mut process =
+            AgentProcess::start(&mut child).with_context(|| format!("`{program}` could not be started"))?;
+        let (stdin, stdout, err) = process.take_pipes().context("the agent has no input or output")?;
+        let stdout = BufReader::new(stdout);
         let stderr = Arc::new(Mutex::new(String::new()));
-        if let Some(mut err) = child.stderr.take() {
+        if let Some(mut err) = err {
             let buf = Arc::clone(&stderr);
             tokio::spawn(async move {
                 let mut chunk = [0u8; 1024];
@@ -552,10 +393,7 @@ impl Wire {
         let log = std::env::var_os("ICEBOW_WIRE_LOG")
             .and_then(|path| std::fs::OpenOptions::new().create(true).append(true).open(path).ok());
         Ok(Self {
-            _child: child,
-            child_pid,
-            #[cfg(windows)]
-            _tree: tree,
+            _process: process,
             stdin,
             stdout,
             line_buf: Vec::with_capacity(4096),
@@ -706,27 +544,56 @@ impl Wire {
         method: &str,
         params: Value,
         limit: Duration,
+        told: impl FnMut(&Value),
+    ) -> Result<Value> {
+        let asked = self.request(method, params).await?;
+        match tokio::time::timeout(limit, self.answer_to(asked, told)).await {
+            Ok(result) => result,
+            Err(_) => Err(self.took_too_long(method)),
+        }
+    }
+
+    /// Calls `method`, which tells a session over again before it answers. The agent may take as long
+    /// as that needs, so long as it is never quiet for `quiet`.
+    pub(super) async fn call_replaying(
+        &mut self,
+        method: &str,
+        params: Value,
+        quiet: Duration,
         mut told: impl FnMut(&Value),
     ) -> Result<Value> {
         let asked = self.request(method, params).await?;
-        let answer = async {
-            loop {
-                match self.read().await? {
-                    Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::new),
-                    Heard::Answer { id, result } => self.strays.push_back((id, result)),
-                    Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
-                    Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
-                    Heard::Told { .. } => {}
-                }
-            }
+        let heard = tokio::sync::Notify::new();
+        let answer = self.answer_to(asked, |update| {
+            told(update);
+            heard.notify_one();
+        });
+        let went_quiet = async { while tokio::time::timeout(quiet, heard.notified()).await.is_ok() {} };
+        let answered = tokio::select! {
+            biased;
+            result = answer => Some(result),
+            () = went_quiet => None,
         };
-        let out = tokio::time::timeout(limit, answer).await;
-        match out {
-            Ok(result) => result,
-            Err(_) => match self.stderr_hint() {
-                Some(detail) => bail!("The agent took too long to answer {method}: {detail}"),
-                None => bail!("The agent took too long to answer {method}."),
-            },
+        answered.unwrap_or_else(|| Err(self.took_too_long(method)))
+    }
+
+    /// Hears the agent until it answers the request `asked`, saying each update of a session to `told`.
+    async fn answer_to(&mut self, asked: u64, mut told: impl FnMut(&Value)) -> Result<Value> {
+        loop {
+            match self.read().await? {
+                Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::new),
+                Heard::Answer { id, result } => self.strays.push_back((id, result)),
+                Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
+                Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
+                Heard::Told { .. } => {}
+            }
+        }
+    }
+
+    fn took_too_long(&self, method: &str) -> anyhow::Error {
+        match self.stderr_hint() {
+            Some(detail) => anyhow::anyhow!("The agent took too long to answer {method}: {detail}"),
+            None => anyhow::anyhow!("The agent took too long to answer {method}."),
         }
     }
 }
@@ -796,7 +663,7 @@ W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight 
     }
 
     #[tokio::test]
-    async fn read_bounded_acp_line_skips_oversized_frames_and_tracks_agent_child_pids() {
+    async fn read_bounded_acp_line_skips_oversized_frames() {
         let payload = b"{\"ok\":1}\nTOO_BIG_0123456789\n{\"ok\":2}\r\n";
         let mut reader = BufReader::new(&payload[..]);
         let mut buf = Vec::new();
@@ -827,20 +694,27 @@ W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight 
         writer.write_all(b"\"result\":{}}\n").await.unwrap();
         assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 64).await.unwrap(), Some(true));
         assert_eq!(buf, b"{\"id\":2,\"result\":{}}");
+    }
 
-        // Spawn a nested shell child and verify `is_agent_peer_pid` detects both the registered
-        // root PID and its grandchild while never matching `icebowd`'s own PID.
-        #[cfg(unix)]
-        {
-            let mut parent = Command::new("/bin/sh").args(["-c", "sleep 5"]).process_group(0).spawn().unwrap();
-            let parent_pid = parent.id().unwrap();
-            register_agent_pid(Some(parent_pid));
-            assert!(is_agent_peer_pid(parent_pid));
-            assert!(!is_agent_peer_pid(std::process::id()));
-            let _ = parent.kill().await;
-            unregister_agent_pid(Some(parent_pid));
-            assert!(!is_agent_peer_pid(parent_pid));
-        }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_telling_a_long_session_over_is_waited_for_until_it_goes_quiet() {
+        let quiet = Duration::from_millis(1500);
+        let agent = |script: &str| {
+            let update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{}}}"#;
+            let script = format!("read asked; u() {{ sleep 0.5; echo '{update}'; }}; {script}");
+            Wire::start(&["/bin/sh".into(), "-c".into(), script], None, &[]).unwrap()
+        };
+        let answers = r#"u; u; u; u; u; echo '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'; sleep 5"#;
+        let mut heard = 0;
+        let answer = agent(answers).call_replaying("session/load", json!({}), quiet, |_| heard += 1).await.unwrap();
+        assert_eq!((answer["ok"].as_bool(), heard), (Some(true), 5), "it told of the session for longer than `quiet`");
+
+        let why = agent("u; sleep 10").call_replaying("session/load", json!({}), quiet, |_| {}).await.unwrap_err();
+        assert!(why.to_string().contains("too long to answer session/load"), "{why:#}");
+
+        let why = agent(answers).call_hearing("session/new", json!({}), quiet, |_| {}).await.unwrap_err();
+        assert!(why.to_string().contains("too long to answer session/new"), "any other call has only so long: {why:#}");
     }
 
     #[test]

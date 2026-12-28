@@ -1,5 +1,8 @@
+mod clock;
 pub(crate) mod drafts;
 pub(crate) mod naming;
+
+pub(crate) use clock::HostClock;
 
 use crate::i18n::{said, tr_args, tr_args_string, tr_string};
 use std::collections::BTreeMap;

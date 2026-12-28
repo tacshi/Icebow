@@ -2,8 +2,11 @@
 //! and wiring permissions, compaction, and next-prompt predictions over the stdio JSON-RPC wire.
 
 mod compact;
+#[cfg(unix)]
+mod leftovers;
 mod options;
 mod permissions;
+mod process;
 mod session;
 mod speaking;
 #[cfg(test)]
@@ -32,8 +35,8 @@ use self::{
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
 };
 pub(crate) use self::{
+    process::is_agent_peer_pid,
     session::{Probed, TerminalLogin, probe, works},
-    wire::is_agent_peer_pid,
 };
 use super::{
     Ask, Before, Did, Start,

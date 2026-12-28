@@ -202,17 +202,8 @@ impl Sessions {
                 let (diff_text, truncated) = if let Some(ref only_file) = file {
                     let tracked = files::git_output(
                         folder,
-                        &[
-                            "diff",
-                            "--no-renames",
-                            "--no-color",
-                            "--no-ext-diff",
-                            "--no-textconv",
-                            "--unified=3",
-                            base_ref,
-                            "--",
-                            only_file.as_str(),
-                        ],
+                        &[&files::PLAIN_DIFF[..], &["--no-renames", "--unified=3", base_ref, "--", only_file.as_str()]]
+                            .concat(),
                     );
                     if let Some(diff) = tracked {
                         if diff.len() > MAX_READ_MAIN_DIFF_BYTES {
@@ -250,15 +241,7 @@ impl Sessions {
                 } else {
                     let raw = files::git_output(
                         folder,
-                        &[
-                            "diff",
-                            "--no-renames",
-                            "--no-color",
-                            "--no-ext-diff",
-                            "--no-textconv",
-                            "--unified=3",
-                            base_ref,
-                        ],
+                        &[&files::PLAIN_DIFF[..], &["--no-renames", "--unified=3", base_ref]].concat(),
                     )
                     .unwrap_or_default();
                     let (mut body, cut) = if raw.len() > MAX_READ_MAIN_DIFF_BYTES {

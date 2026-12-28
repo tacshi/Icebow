@@ -32,6 +32,15 @@ pub(crate) struct FleetQuotaAgent {
     pub(crate) several_accounts: bool,
 }
 
+/// The `agents` of a computer whose clock is `ahead_ms` ahead of the current one's, with their quotas
+/// checked at the times the current one's showed: only then can it be told which is the freshest.
+pub(crate) fn by_current_clock(mut agents: Vec<AgentOffer>, ahead_ms: f64) -> Vec<AgentOffer> {
+    for quota in agents.iter_mut().filter_map(|agent| agent.quota.as_mut()).filter(|quota| quota.checked_ms > 0) {
+        quota.checked_ms = (quota.checked_ms as f64 - ahead_ms).max(1.0) as u64;
+    }
+    agents
+}
+
 /// Who `offer` is signed in as, the same however its plan is written beside it (an email and a
 /// plan). Empty when it does not say.
 fn who(offer: &AgentOffer) -> String {
@@ -358,6 +367,36 @@ mod tests {
         ]);
         assert_eq!(one.len(), 1);
         assert!(!one[0].several_accounts);
+    }
+
+    #[test]
+    fn a_reading_does_not_win_because_the_clock_of_its_computer_is_ahead() {
+        let host = |name: &'static str, is_current: bool, ahead_ms: f64, reading: AgentQuota| QuotaHost {
+            name: name.into(),
+            is_current,
+            is_own: is_current,
+            connected: true,
+            agents: by_current_clock(
+                vec![offer("agy", "Antigravity", true, false, Some(true), true, Some(reading))],
+                ahead_ms,
+            ),
+        };
+        // Taken five minutes before the Mac's, by a clock ten minutes ahead of it.
+        let merged = merge_fleet_quota_agents(&[
+            host("Mac", true, 0.0, quota(10, 1_000_000)),
+            host("PC", false, 600_000.0, quota(40, 1_300_000)),
+        ]);
+        assert_eq!(merged[0].source_host, "Mac");
+
+        // The same when the Mac's own is the older one, told by the time it was on the Mac.
+        let merged = merge_fleet_quota_agents(&[
+            host("Mac", true, 0.0, quota(40, 1_000_000)),
+            host("PC", false, -600_000.0, quota(10, 700_000)),
+        ]);
+        assert_eq!(merged[0].source_host, "PC");
+        assert_eq!(merged[0].offer.quota.as_ref().unwrap().checked_ms, 1_300_000);
+        let unread = by_current_clock(vec![offer("agy", "", true, false, None, true, Some(quota(1, 0)))], -5.0);
+        assert_eq!(unread[0].quota.as_ref().unwrap().checked_ms, 0, "never checked stays so");
     }
 
     #[test]

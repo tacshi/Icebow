@@ -30,8 +30,9 @@ use super::{
     pattern::{ItemUrlPattern, RemotePattern, sanitize_host_url},
 };
 use crate::files::{
-    self, BranchPr, PrLinkMeta,
-    github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, rollup_checks},
+    self, BranchPr, PLAIN_DIFF, PrLinkMeta,
+    checks::rollup_checks,
+    github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus},
 };
 
 /// Forge plugin RPC deadline (longer than the general 15 s plugin call limit for merges/diffs).
@@ -1053,11 +1054,11 @@ async fn git_diff_commits(folder: &Path, base: &str, head: &str) -> Result<Strin
         }
     }
     let range = format!("{base}...{head}");
-    let triple = run_git_async(folder, &["diff", "--no-ext-diff", &range]).await?;
+    let triple = run_git_async(folder, &[&PLAIN_DIFF[..], &[&range]].concat()).await?;
     if triple.status.success() {
         return Ok(String::from_utf8_lossy(&triple.stdout).into_owned());
     }
-    let direct = run_git_async(folder, &["diff", "--no-ext-diff", base, head]).await?;
+    let direct = run_git_async(folder, &[&PLAIN_DIFF[..], &[base, head]].concat()).await?;
     if direct.status.success() {
         return Ok(String::from_utf8_lossy(&direct.stdout).into_owned());
     }
@@ -1269,6 +1270,14 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, "hello.txt");
         assert_eq!(files[0].additions, 1);
+
+        // Whatever the person's own Git does to its diffs, none of it is run or shown here.
+        std::fs::write(dir.join(".git/info/attributes"), "*.txt diff=shout\n").unwrap();
+        git(&["config", "diff.shout.textconv", "tr a-z A-Z <"]);
+        git(&["config", "color.diff", "always"]);
+        assert!(git(&["diff", &base_sha, &head_sha]).contains("WORLD"), "set up to be converted");
+        let (_, files) = provider.pull_files(&dir, 1, &head_sha).await.unwrap();
+        assert!(files[0].patch.ends_with("\n+world"), "{}", files[0].patch);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

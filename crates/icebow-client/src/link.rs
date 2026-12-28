@@ -361,6 +361,8 @@ pub enum Update {
     SupportsBoard(bool),
     SupportsManagedRepos(bool),
     SupportsAutoMerge(bool),
+    /// How many milliseconds the host's clock is ahead of this device's, or behind when below zero.
+    ClockAhead(i64),
     ForgeRepos {
         search_remote: bool,
         response: Box<icebow_proto::ForgeReposResponse>,

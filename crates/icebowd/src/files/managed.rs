@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 use super::{
     branch::{succeeds, trunk},
     forge::auth::normalize_host,
-    git, out, word,
+    git, out, word, worktrees,
 };
 
 static TMP_CLONE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -630,22 +630,11 @@ pub(crate) async fn ensure_cloned(
     Ok(target)
 }
 
-/// Parses linked worktree paths from `git worktree list --porcelain`, excluding `origin` itself.
+/// The worktrees of the repository at `origin`, but for `origin` itself.
 fn linked_worktrees(origin: &Path) -> Result<Vec<PathBuf>> {
-    let raw = out(git(origin).args(["worktree", "list", "--porcelain"]))
-        .with_context(|| format!("could not list worktrees in {}", origin.display()))?;
-    let canon_origin = std::fs::canonicalize(origin).unwrap_or_else(|_| origin.to_path_buf());
-    let mut result = Vec::new();
-    for line in String::from_utf8_lossy(&raw).lines() {
-        if let Some(path_str) = line.strip_prefix("worktree ") {
-            let path = PathBuf::from(path_str.trim());
-            let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if canon != canon_origin {
-                result.push(path);
-            }
-        }
-    }
-    Ok(result)
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let own = canonical(origin);
+    Ok(worktrees::listed(origin)?.into_iter().map(|one| one.at).filter(|at| canonical(at) != own).collect())
 }
 
 fn dir_bytes(root: &Path) -> u64 {
@@ -737,8 +726,7 @@ pub(crate) fn remove_managed_repo(repo_dir: &Path) -> Result<()> {
         return Ok(());
     }
     for wt in linked_worktrees(repo_dir).unwrap_or_default() {
-        let wt_str = wt.to_string_lossy().into_owned();
-        let _ = git(repo_dir).args(["worktree", "remove", "--force", "--", &wt_str]).output();
+        let _ = git(repo_dir).args(["worktree", "remove", "--force", "--"]).arg(&wt).output();
         if wt.exists() {
             let _ = std::fs::remove_dir_all(&wt);
         }

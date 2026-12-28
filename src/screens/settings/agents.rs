@@ -418,9 +418,11 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
     );
     let checked = move || {
         let list = hosts();
-        let best = list.iter().filter_map(|h| h.settings().map(|s| (h.now_ms(), s.checked_ms))).max_by_key(|x| x.1);
+        let checks = list.iter().filter_map(|h| h.settings().map(|s| (h.now_ms(), s.checked_ms)));
+        // Each by its own computer's clock, so the latest is the one the least time ago.
+        let best = checks.filter(|(_, at)| *at > 0).min_by(|a, b| (a.0 - a.1 as f64).total_cmp(&(b.0 - b.1 as f64)));
         match best {
-            Some((now, at)) if at > 0 => {
+            Some((now, at)) => {
                 let ago = timeline::ago(now, at).to_lowercase();
                 tr_args("settings.agents.checked_ago", &[("ago", &ago)])
             }

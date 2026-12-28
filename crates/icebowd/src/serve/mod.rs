@@ -975,7 +975,8 @@ impl Connection {
         let Incoming::Hello(theirs) = hello_wait else {
             return self.send(&Frame::Bye { reason: "This host expected a hello first.".into() }).await;
         };
-        self.send(&Frame::Hello(ours.clone())).await?;
+        let now_ms = Some(crate::machine::time::now_ms());
+        self.send(&Frame::Hello(Hello { now_ms, ..ours.clone() })).await?;
         if agree(&ours, &theirs).is_none() {
             let reason = "This app and this host speak different versions of Icebow. Update the older one.";
             return self.send(&Frame::Bye { reason: reason.into() }).await;
