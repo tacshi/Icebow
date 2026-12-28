@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{
+    RelayProbe, Transport, proxy,
     relays::{PUBLIC_RELAY_HINT, Relays, is_public_relay_url, relay, relays_of},
     tailscale::{self, is_fake_tun_ip, on_tailnet},
 };
@@ -42,26 +43,6 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
         tailscale::ensure_sigchld_on_altstack(rt.handle());
         rt
     })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Transport {
-    Local,
-    Tailscale,
-    Direct,
-    Relay,
-}
-
-impl Transport {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Transport::Local => "Same network",
-            Transport::Tailscale => "Tailscale",
-            Transport::Direct => "Direct",
-            Transport::Relay => "Relay",
-        }
-    }
 }
 
 pub(crate) const ALPN: &[u8] = b"icebow/link/1";
@@ -444,7 +425,7 @@ pub(crate) async fn endpoint(key: SecretKey, accepts: bool, relays: &Relays, por
         .secret_key(key)
         .relay_mode(relays.mode())
         .path_selector(Arc::new(IcebowPathSelector::new(allow_tailnet)));
-    if let Some(proxy_url) = crate::proxy::iroh_proxy_url(&crate::proxy::proxy(), relays) {
+    if let Some(proxy_url) = proxy::iroh_proxy_url(&proxy::proxy(), relays) {
         builder = builder.proxy_url(proxy_url);
     }
     if *relays == Relays::Public {
@@ -469,7 +450,7 @@ pub(crate) async fn public_client_endpoint(key: SecretKey, with_lookup: bool) ->
         .secret_key(key)
         .relay_mode(RelayMode::Default)
         .path_selector(Arc::new(IcebowPathSelector::new(false)));
-    if let Some(proxy_url) = crate::proxy::iroh_proxy_url(&crate::proxy::proxy(), &Relays::Public) {
+    if let Some(proxy_url) = proxy::iroh_proxy_url(&proxy::proxy(), &Relays::Public) {
         builder = builder.proxy_url(proxy_url);
     }
     if with_lookup {
@@ -486,20 +467,13 @@ pub(crate) async fn relay_probe_endpoint(relays: &Relays) -> Result<Endpoint> {
         .secret_key(SecretKey::generate())
         .relay_mode(relays.mode())
         .clear_ip_transports();
-    if let Some(proxy_url) = crate::proxy::iroh_proxy_url(&crate::proxy::proxy(), relays) {
+    if let Some(proxy_url) = proxy::iroh_proxy_url(&proxy::proxy(), relays) {
         builder = builder.proxy_url(proxy_url);
     }
     Ok(builder.bind().await?)
 }
 
 const RELAY_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// Result of testing connectivity and token authentication against a custom relay URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RelayProbe {
-    pub url: String,
-    pub latency_ms: u64,
-}
 
 /// Probes a custom relay address (`https://<token>@relay.example.com`) using a throwaway
 /// relay-only iroh endpoint, verifying transport reachability, TLS, and token authentication.

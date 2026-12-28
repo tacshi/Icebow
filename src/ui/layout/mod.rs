@@ -1807,6 +1807,7 @@ fn to_the_end(flowing: bool) -> View {
 mod bar;
 mod follow;
 mod lists;
+mod menu;
 mod pages;
 mod pictures;
 mod sheets;
@@ -1814,6 +1815,7 @@ mod stage_scroll;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
 use follow::Follow;
 pub use lists::*;
+pub use menu::system_menu;
 pub use pages::*;
 pub use pictures::*;
 #[cfg(test)]

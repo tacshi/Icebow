@@ -1,12 +1,9 @@
 //! Atomic local persistence for user keybinding profiles, per-action overrides, and display
 //! preferences (`keybindings.json`).
 
-use std::{
-    collections::HashMap,
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{collections::HashMap, path::Path};
 
+use icebow_ground::files::{self, Lasts};
 use nsh_core::platform::Os;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -123,37 +120,16 @@ impl Default for KeybindingsConfig {
 
 impl KeybindingsConfig {
     pub(crate) fn read(folder: &Path) -> Self {
-        let Ok(raw) = std::fs::read_to_string(folder.join(FILE_NAME)) else {
-            return Self::default();
-        };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let kept = files::read(&folder.join(FILE_NAME)).ok();
+        kept.and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default()
     }
 
     pub(crate) fn write(&self, folder: &Path) {
-        let _ = std::fs::create_dir_all(folder);
         let Ok(mut body) = serde_json::to_string_pretty(self) else {
             return;
         };
         body.push('\n');
-        static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
-        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
-        let tmp = folder.join(format!("{FILE_NAME}.tmp.{}.{seq}", std::process::id()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        if let Ok(mut file) = opts.open(&tmp) {
-            if std::io::Write::write_all(&mut file, body.as_bytes()).is_ok() {
-                drop(file);
-                let _ = std::fs::rename(&tmp, folder.join(FILE_NAME));
-            } else {
-                drop(file);
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        let _ = files::keep(&folder.join(FILE_NAME), body.as_bytes(), Lasts::ForGood);
     }
 
     /// Effective bindings for `action` on `os` (user override if present, otherwise preset default).

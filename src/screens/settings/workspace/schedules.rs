@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use super::{Open, per_computer};
 use crate::{
     desk::Desk,
-    host::{Host, off_thread},
+    host::Host,
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     timeline,
     ui::{
@@ -375,12 +375,11 @@ fn form(host: Host, written: Signal<Option<Schedule>>) -> impl IntoElement {
         let asker = host.asker();
         saving.set(true);
         drop(spawn(async move {
-            let answer = off_thread(move || asker.ask(call, SLOW)).await;
+            let answer = asker.answer(call, SLOW).await;
             let _ = saving.try_set(false);
             match answer {
-                Some(Ok(_)) => close(),
-                Some(Err(why)) => host.say(why),
-                None => {}
+                Ok(_) => close(),
+                Err(why) => host.say(why),
             }
         }));
     };

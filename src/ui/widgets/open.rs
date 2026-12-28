@@ -8,8 +8,9 @@ use nsh_core::prelude::*;
 use crate::{
     keybindings::{NavZone, current_focus_scope, focus_scope},
     ui::{
-        button::{NavFocusable, Size, focus_ring, system_menu},
+        button::{NavFocusable, Size, focus_ring},
         icons::{Icon, icon},
+        layout::system_menu,
         motion,
         text::{STRONG, Type, label},
     },

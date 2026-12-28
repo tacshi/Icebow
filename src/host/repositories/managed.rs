@@ -5,7 +5,7 @@ use std::time::Duration;
 use icebow_proto::{Call, ForgeCliStatus, ForgeKind, ForgeRemote, ManagedProjectStatus, ProjectId, SessionId};
 use nsh_core::prelude::*;
 
-use crate::host::{ForgeReposCacheState, Host, canonical_remote_key, off_thread};
+use crate::host::{ForgeReposCacheState, Host, canonical_remote_key};
 
 impl Host {
     pub(crate) fn supports_managed_repos(&self) -> bool {
@@ -238,18 +238,18 @@ impl Host {
         }
         let asker = self.asker();
         self.task(async move {
-            let outcome = off_thread(move || {
-                let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(14))?;
+            let outcome = async {
+                let raw = asker.answer(Call::ProbeForgeCli {}, Duration::from_secs(14)).await?;
                 let val = raw.get("clis").cloned().unwrap_or(raw);
                 serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
-            })
+            }
             .await;
             // Superseded by forget/sign-out (or disposed): leave the slot to its new owner.
             if self.forge_clis_probe.try_with(|probe| *probe == Some(probe_id)) != Some(true) {
                 return;
             }
             let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
-            if let Some(Ok(list)) = outcome {
+            if let Ok(list) = outcome {
                 let changed = self.forge_clis_untracked().is_some_and(|prev| prev != list);
                 let _ = self.forge_clis.try_set(Some(list));
                 if changed {

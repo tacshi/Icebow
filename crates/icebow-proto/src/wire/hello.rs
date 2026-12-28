@@ -50,8 +50,6 @@ pub enum Feature {
     SearchSessions,
     /// The person can commit, push, discard and more themselves (`git.status`, `git.act`).
     GitActs,
-    /// The host opens Icebow in browsers (`web.set`, `web.open`).
-    Web,
 }
 
 impl Feature {
@@ -72,7 +70,6 @@ impl Feature {
             Feature::RewindFiles => "rewind_files",
             Feature::SearchSessions => "search_sessions",
             Feature::GitActs => "git_acts",
-            Feature::Web => "web",
         }
     }
 }
@@ -97,6 +94,12 @@ impl Hello {
     /// Whether this peer said it can do `feature`.
     pub fn has(&self, feature: Feature) -> bool {
         self.features.iter().any(|known| known == feature.word())
+    }
+
+    /// This hello, not saying it can do `feature`.
+    pub fn without(mut self, feature: Feature) -> Self {
+        self.features.retain(|known| known != feature.word());
+        self
     }
 
     /// This hello, saying it can do `feature` too when `enabled`.

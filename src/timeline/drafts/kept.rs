@@ -7,6 +7,10 @@ use std::{
     time::Duration,
 };
 
+use icebow_ground::{
+    files::{self, Lasts},
+    off_thread,
+};
 use icebow_proto::Quote;
 use nsh_core::{element::Owner, prelude::*};
 use serde::{Deserialize, Serialize};
@@ -49,7 +53,7 @@ impl Kept {
     fn unsent(self) -> Unsent {
         let attached = self.attached.into_iter().filter_map(|item| match item {
             // A file removed since cannot be sent.
-            Attached::Local(path) => path.exists().then_some(DraftAttachment::Local(path)),
+            Attached::Local(path) => files::about(&path).map(|_| DraftAttachment::Local(path)),
             Attached::Remote { host, host_name, path, name, is_dir, bytes } => {
                 let (host_name, name) = (host_name.into(), name.into());
                 Some(DraftAttachment::Remote(RemoteAttachment { host, host_name, path, name, is_dir, bytes }))
@@ -65,28 +69,17 @@ impl Kept {
 }
 
 fn read(folder: &Path) -> Unsent {
-    let kept = std::fs::read(folder.join(FILE)).ok().and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok());
+    let kept = files::read(&folder.join(FILE)).ok().and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok());
     kept.unwrap_or_default().unsent()
 }
 
 fn write(folder: &Path, unsent: Unsent) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
-
     let target = folder.join(FILE);
     if unsent == Unsent::default() {
-        let _ = std::fs::remove_file(target);
-        return;
+        return files::forget(&target);
     }
-    let Ok(bytes) = serde_json::to_vec(&Kept::of(unsent)) else { return };
-    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
-    let unfinished = folder.join(format!("{FILE}.tmp.{}.{seq}", std::process::id()));
-    if std::fs::write(&unfinished, bytes).is_ok() {
-        if std::fs::rename(&unfinished, target).is_err() {
-            let _ = std::fs::remove_file(&unfinished);
-        }
-    } else {
-        let _ = std::fs::remove_file(&unfinished);
+    if let Ok(bytes) = serde_json::to_vec(&Kept::of(unsent)) {
+        let _ = files::keep(&target, &bytes, Lasts::ForGood);
     }
 }
 
@@ -143,9 +136,7 @@ pub(crate) fn keep(drafts: Drafts, folder: PathBuf, owner: Owner) {
                 }
                 let now = untracked(|| drafts.new_session());
                 if written.replace(now.clone()) != now {
-                    let _ = std::thread::Builder::new()
-                        .name("icebow-draft-write".into())
-                        .spawn(move || shelf.put(turn, now));
+                    let _ = off_thread(move || shelf.put(turn, now)).await;
                 }
             }));
         });

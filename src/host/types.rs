@@ -67,10 +67,6 @@ impl Place {
     }
 }
 
-pub(crate) async fn off_thread<T: Send + 'static>(session: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    nsh_core::prelude::blocking(session).await.ok()
-}
-
 pub(super) fn from_home(path: &str, home: &str) -> String {
     let home = home.trim_end_matches(['/', '\\']);
     match path.strip_prefix(home).filter(|_| !home.is_empty()) {

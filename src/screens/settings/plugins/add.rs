@@ -555,7 +555,7 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
         let folder_box = when(
             move || add_mode.get() == ADD_FOLDER,
             move || {
-                let browse_clone: Option<Box<dyn Fn()>> = is_desktop().then(|| {
+                let browse_clone: Option<Box<dyn Fn()>> = crate::ui::on_a_computer().then(|| {
                     Box::new(move || {
                         spawn(async move {
                             let dialog = file_dialog()

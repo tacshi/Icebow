@@ -1,6 +1,7 @@
 //! Keeping this computer's host at the version of the app. An update replaces both programs, and
 //! the host that was running goes on from before it until it is started again.
 
+use icebow_ground::off_thread;
 use std::time::Duration;
 
 use icebow_client::Link;
@@ -11,7 +12,7 @@ use super::{
     Desk,
     hosts::{Starting, stop_host_running},
 };
-use crate::host::{Host, off_thread};
+use crate::host::Host;
 
 /// How long a host is heard out before it counts as having nothing under way.
 const SETTLES: Duration = Duration::from_secs(5);

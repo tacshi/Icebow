@@ -1,0 +1,30 @@
+[package]
+name = "icebow-ground"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "What Icebow's app stands on where it runs: threads, files and a process, or a page in a browser."
+
+[dependencies]
+nsh-core = "0.11.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Storage",
+    "Url",
+    "Window",
+] }

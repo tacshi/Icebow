@@ -50,9 +50,35 @@ jobs:
             echo "prerelease=${PRERELEASE}"
           } >> "$GITHUB_OUTPUT"
 
+  site:
+    name: Build Icebow for browsers
+    needs: tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - name: Install clang and brotli
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm brotli
+      - name: Install nsh
+        run: |
+          version="$(awk '$0 == "name = \"nsh-core\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+          cargo install --locked --version "$version" nsh-cli
+      - name: Build the site
+        run: scripts/build-web.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: icebow-web
+          path: build/web/Icebow
+          retention-days: 1
+
   build:
     name: Build (${{ matrix.arch }})
-    needs: tag
+    needs: [tag, site]
     strategy:
       matrix:
         include:
@@ -79,9 +105,14 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: icebow-web
+          path: build/web/Icebow
       - name: Build and pack the host
         env:
           ARCH: ${{ matrix.arch }}
+          ICEBOW_WEB_SITE: ${{ github.workspace }}/build/web/Icebow
         run: scripts/build-linux-host.sh "$ARCH"
       - name: Install it here
         env:
@@ -108,6 +139,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: icebow-host-linux-*
           path: dist
           merge-multiple: true
       - name: Sum the packages

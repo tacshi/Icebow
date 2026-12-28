@@ -14,12 +14,10 @@ use super::menu::{card, heading, row, tick};
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{
-            NavFocusable, Size as ButtonSize, Variant, button, hint_with_detail, pressable, small_icon_button,
-            system_menu,
-        },
+        button::{NavFocusable, Size as ButtonSize, Variant, button, hint_with_detail, pressable, small_icon_button},
         chip::sidecar_option_chip,
         icons::{Icon, icon, icon_of},
+        layout::system_menu,
         motion::{INSTANT, press_scale, words_rise},
         settings::choices::Pick,
         text::{STRONG, Type, label},

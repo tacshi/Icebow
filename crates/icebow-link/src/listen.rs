@@ -18,13 +18,14 @@ use iroh::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
-    Code, Ticket,
+    Invitation, Ticket,
     bridge::{PeerBridgeOpened, PeerBridgeReq, spawn_peer_bridge},
     carrier::{self, ALPN, Hears, Open, Says},
     conn::{ConnId, LinkConn, LinkRecv, LinkSend},
+    dial::{Line, line_from_streams},
     doors::connect_loopback,
-    line::{Line, line_from_streams},
     pairing::Offers,
+    proxy,
     relays::{self, Relays},
     tailscale::{self, TsnetSupervisor},
 };
@@ -144,12 +145,6 @@ pub struct Linked {
     connections: Arc<Mutex<HashMap<ConnId, LinkConn>>>,
     reverse_peers: Arc<Mutex<HashMap<HostId, LinkConn>>>,
     outbound_peers: Arc<Mutex<HashMap<HostId, LinkConn>>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Invitation {
-    pub code: Code,
-    pub long: Ticket,
 }
 
 impl Linked {
@@ -687,6 +682,11 @@ impl Linked {
         Invitation { code, long: Ticket { host: self.host.clone(), reach, secret } }
     }
 
+    /// Spends the code of the last invitation on who typed it, or tells how many tries are left.
+    pub fn take_code(&self, typed: &str) -> Result<(), u8> {
+        self.offers.take(typed)
+    }
+
     pub fn tailnet(&self) -> Vec<IpAddr> {
         carrier::tailnet(&self.endpoint).iter().map(SocketAddr::ip).collect()
     }
@@ -1045,7 +1045,7 @@ async fn listen_with_options(
     let kept = key.with_extension("port");
     let before = std::fs::read_to_string(&kept).ok().and_then(|port| port.trim().parse::<u16>().ok());
     let secret = carrier::identity(key)?;
-    let active_proxy = crate::proxy::proxy();
+    let active_proxy = proxy::proxy();
     let endpoint = bind_with_preferred_port(secret.clone(), relays, before, PORT_REBIND_DELAYS).await?;
     let bound_port = carrier::port_of(&endpoint);
     let port_changed = before.is_some_and(|old| bound_port.is_some_and(|now| now != old));

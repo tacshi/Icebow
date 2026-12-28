@@ -7,9 +7,16 @@ license = "Apache-2.0"
 description = "Native HID TV remote & BLE ATVV voice microphone driver for Icebow's tv-remote plugin."
 
 [dependencies]
+# `std`'s clocks elsewhere; a browser has its own.
+web-time = "1.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true }
 
-[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "rt", "sync", "time"] }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))'.dependencies]
 tokio = { workspace = true, features = ["process", "signal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

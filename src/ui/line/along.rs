@@ -9,8 +9,9 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, platform::Os, pre
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{LINE_BUTTON, NavFocusable, corner_icon_button, focus_ring, icon_button, system_menu},
+        button::{LINE_BUTTON, NavFocusable, corner_icon_button, focus_ring, icon_button},
         icons::{Icon, icon},
+        layout::system_menu,
         motion,
         status::muted_ring,
         text::{STRONG, Type, label},

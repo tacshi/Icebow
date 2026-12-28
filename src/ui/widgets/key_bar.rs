@@ -4,7 +4,8 @@ use crate::ui::room;
 use nsh_base::{ButtonElement, MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
-use crate::ui::button::{focus_ring, frosted_interactive, system_menu};
+use crate::ui::button::{focus_ring, frosted_interactive};
+use crate::ui::layout::system_menu;
 use crate::ui::{
     icons::{Icon, icon, icon_of},
     motion, status,
@@ -116,11 +117,13 @@ pub fn key_bar_divider() -> View {
     view().w(px(1.0)).h(px(16.0)).mx_0p5().flex_shrink_0().bg(|| theme().border.opacity(0.75))
 }
 
-/// Pinned leading attach/paste menu button inside the floating mobile terminal pill.
+/// Pinned leading attach/paste menu button inside the floating mobile terminal pill. `on_shown`
+/// hears a menu the app draws open and go.
 pub fn key_attach_menu_button(
     items: impl Fn() -> Vec<MenuButtonItem> + 'static,
     uploading: impl Fn() -> bool + 'static,
     on_select: impl Fn(&str) + 'static,
+    on_shown: impl Fn(bool) + 'static,
 ) -> View {
     let target = room::touch_target();
     let face = view()
@@ -135,6 +138,7 @@ pub fn key_attach_menu_button(
             if uploading() { status::muted_ring(14.0).into_element() } else { icon(Icon::Attach, 15.0).into_element() }
         }));
     let trigger = system_menu(|| tr("app.widgets_key_bar.attach_or_paste"), items, on_select, face)
+        .on_shown(move |shown: &bool| on_shown(*shown))
         .test_id("terminal-key-bar-attach");
     view().flex_row().items_center().child(trigger).child(key_bar_divider())
 }

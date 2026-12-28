@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use icebow_ground::files::{self, Lasts};
 use icebow_proto::SessionId;
 use nsh_core::prelude::*;
 
@@ -39,7 +40,7 @@ impl KeptCards {
     pub(super) fn forget(self, home: &Path) {
         self.all.with(HashMap::clear);
         self.unwritten.replace(false);
-        let _ = std::fs::remove_file(home.join(FILE));
+        files::forget(&home.join(FILE));
     }
 
     fn filled(self) -> BTreeMap<String, CardInputs> {
@@ -88,20 +89,17 @@ impl Host {
 }
 
 fn read(home: &Path) -> BTreeMap<String, CardInputs> {
-    let kept = std::fs::read(home.join(FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let kept = files::read(&home.join(FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     kept.unwrap_or_default()
 }
 
 fn write(home: &Path, filled: &BTreeMap<String, CardInputs>) {
     let target = home.join(FILE);
     if filled.is_empty() {
-        let _ = std::fs::remove_file(target);
-        return;
+        return files::forget(&target);
     }
-    let Ok(bytes) = serde_json::to_vec(filled) else { return };
-    let unfinished = home.join(format!("{FILE}.tmp"));
-    if std::fs::write(&unfinished, bytes).is_ok() {
-        let _ = std::fs::rename(&unfinished, target);
+    if let Ok(bytes) = serde_json::to_vec(filled) {
+        let _ = files::keep(&target, &bytes, Lasts::ForGood);
     }
 }
 

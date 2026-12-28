@@ -164,6 +164,16 @@ fn svg_sketches_rasterize_to_png_for_copy_and_save() {
     assert_eq!(picture_file_name("", "png"), "Picture.png");
 }
 
+#[test]
+fn a_picture_is_known_as_an_svg_by_its_name_at_an_address() {
+    for svg in ["/results/pass/get/key/sketch.svg", "http://localhost:4720/a/b.SVG?size=2", "plan.svg#top"] {
+        assert!(drawn_as_svg(svg), "{svg}");
+    }
+    for other in ["/results/pass/get/key/sketch.png", "/get/key/svg", "a.svg.png", "/get/shot.png?name=a.svg", ""] {
+        assert!(!drawn_as_svg(other), "{other}");
+    }
+}
+
 fn pending_start(seq: u64, shown: bool) -> PendingStart {
     PendingStart {
         seq,

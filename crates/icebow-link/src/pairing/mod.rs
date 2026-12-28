@@ -14,7 +14,7 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
-    Relays,
+    Code, Given, PairError, Relays,
     carrier::{self, ALPN, Open, endpoint, identity, name_of, resolve_address, runtime, send_open},
     conn::{LinkConn, LinkRecv, LinkSend},
     kept::keep,
@@ -22,12 +22,6 @@ use crate::{
     relays::relays_of,
     tailscale,
 };
-
-mod code;
-mod ticket;
-
-pub use code::Code;
-pub use ticket::{Given, NotACode, Ticket};
 
 const LASTS: Duration = Duration::from_secs(5 * 60);
 const TRIES: u8 = 3;
@@ -315,6 +309,26 @@ impl Offers {
         Ok((password(false, &digits), offer.secret.clone()))
     }
 
+    /// Spends the offer on who gave its digits, or tells how many tries are left. For a browser, whose
+    /// own link to the host already keeps what it types to the two of them.
+    pub(crate) fn take(&self, typed: &str) -> Result<(), u8> {
+        let mut offered = self.offered();
+        let Some(offer) = offered.as_mut().filter(|offer| offer.until > Instant::now()) else { return Err(0) };
+        let Some(code) = &offer.code else { return Err(0) };
+        // What is no code at all is not a try at one.
+        let Some(typed) = Code::parse(typed) else { return Err(offer.tries) };
+        if carrier::same(code.digits().as_bytes(), typed.digits().as_bytes()) {
+            *offered = None;
+            return Ok(());
+        }
+        offer.tries = offer.tries.saturating_sub(1);
+        if offer.tries == 0 {
+            offer.code = None;
+            offer.announced = None;
+        }
+        Err(offer.tries)
+    }
+
     /// Atomically consumes the active offer if it still matches `secret` and has not expired.
     fn claim(&self, secret: &str) -> bool {
         let mut offered = self.offered();
@@ -388,18 +402,6 @@ impl Offers {
         send.finish().await?;
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PairError {
-    NoneNearby,
-    NotAllowed,
-    PassedOver(String),
-    Unreachable,
-    NothingOffered,
-    NotFromHere,
-    Wrong { left: u8 },
-    Device(String),
 }
 
 impl PairError {
@@ -730,6 +732,29 @@ mod tests {
             offers.make(&HostId("host".into()), &[]);
             offers.end();
             assert_eq!(offers.try_one(true, true).err(), Some(NOTHING_OFFERED));
+        });
+    }
+
+    #[test]
+    fn typed_digits_are_taken_once_and_three_wrong_ones_end_them() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let offers = Arc::new(Offers::default());
+            let host = HostId("host".into());
+            let other = |code: &Code| {
+                code.digits().chars().map(|digit| if digit == '0' { '1' } else { '0' }).collect::<String>()
+            };
+            let (code, _) = offers.make(&host, &[]);
+            assert_eq!(offers.take(&other(&code)), Err(2));
+            assert_eq!(offers.take("1234"), Err(2));
+            assert_eq!(offers.take(&code.to_string()), Ok(()));
+            assert_eq!(offers.take(code.digits()), Err(0), "a code lets one in");
+            let (code, _) = offers.make(&host, &[]);
+            for left in [2, 1, 0] {
+                assert_eq!(offers.take(&other(&code)), Err(left));
+            }
+            assert_eq!(offers.take(code.digits()), Err(0));
+            assert!(offers.try_one(false, true).is_err(), "nor does a phone pair with those digits");
         });
     }
 

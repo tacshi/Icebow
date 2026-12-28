@@ -13,18 +13,20 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::SystemTime,
 };
 
 use icebow_proto::{Chosen, MAX_DRAFT_BYTES, Quote, SessionId, SessionSummary};
 use nsh_core::prelude::*;
+use web_time::SystemTime;
 
 static ORIGIN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn fresh_origin() -> String {
     let seq = ORIGIN_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("c-{:x}-{seq:x}-{:x}", std::process::id(), nanos as u64)
+    // A page is no process of its own.
+    let program = if icebow_ground::IN_BROWSER { 0 } else { std::process::id() };
+    format!("c-{program:x}-{seq:x}-{:x}", nanos as u64)
 }
 
 /// Where a draft is written: a host's home, and the session open on it, none for a new one.

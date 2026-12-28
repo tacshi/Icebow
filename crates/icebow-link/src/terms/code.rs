@@ -8,6 +8,7 @@ pub(crate) const LINK: &str = "icebow1:";
 pub struct Code(String);
 
 impl Code {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new() -> Code {
         const CODES: u64 = 10_u64.pow(DIGITS as u32);
         let fair = u64::MAX - u64::MAX % CODES;

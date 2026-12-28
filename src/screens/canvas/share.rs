@@ -152,17 +152,13 @@ pub(super) fn fetch_cloudflare_accounts(
 ) {
     let asker = host.asker();
     spawn(async move {
-        let reply = off_thread(move || {
-            let raw = asker.ask(Call::CanvasShareAccounts {}, Duration::from_secs(20))?;
+        let reply = async {
+            let raw = asker.answer(Call::CanvasShareAccounts {}, Duration::from_secs(20)).await?;
             serde_json::from_value::<Vec<CloudflareAccount>>(raw)
                 .map_err(|why| tr_args_string("app.canvas_share.unexpected_response_from_host_why", &[("why", &why)]))
-        })
+        }
         .await;
-        let outcome = match reply {
-            Some(result) => result,
-            None => Err(tr_string("app.canvas_share.could_not_load_cloudflare_accounts")),
-        };
-        on_done(outcome);
+        on_done(reply);
     });
 }
 
@@ -180,17 +176,13 @@ pub(super) fn share_canvas(
     let asker = host.asker();
     let call = Call::CanvasShare { session: scope.session_id().cloned(), producer, id, theme: Some(theme), account_id };
     spawn(async move {
-        let reply = off_thread(move || {
-            let raw = asker.ask(call, Duration::from_secs(95))?;
+        let reply = async {
+            let raw = asker.answer(call, Duration::from_secs(95)).await?;
             serde_json::from_value::<CanvasShareResult>(raw)
                 .map_err(|why| tr_args_string("app.canvas_share.unexpected_response_from_host_why", &[("why", &why)]))
-        })
+        }
         .await;
-        let outcome = match reply {
-            Some(result) => result,
-            None => Err(tr_string("app.canvas_share.publishing_the_canvas_did_not_complete")),
-        };
-        on_done(outcome);
+        on_done(reply);
     });
 }
 
@@ -206,6 +198,29 @@ pub(super) fn export_canvas_html(
     on_done: impl FnOnce(Result<(PathBuf, String), String>) + 'static,
 ) {
     let preferred_name = if !title.trim().is_empty() { title } else { id };
+    if IN_BROWSER {
+        let file_name = canvas_html_file_name(&preferred_name);
+        // The browser reads what it downloads when it gets to it, which may be after it asked the
+        // person, so the page holds the last one, and lets go of the one before: it has only so much
+        // memory.
+        let folder = Path::new("exported");
+        files::forget(folder);
+        let place = folder.join(&file_name);
+        let outcome = files::keep(&place, html.as_bytes(), Lasts::ForNow)
+            .map_err(|why| tr_args_string("app.canvas_share.could_not_save_canvas_html_why", &[("why", &why)]));
+        match &outcome {
+            Ok(()) => files::download(&files::about(&place).map(|about| about.shown).unwrap_or_default(), &file_name),
+            Err(why) => host.say(why.clone()),
+        }
+        if open_drop && outcome.is_ok() {
+            drop(open_url("https://www.cloudflare.com/drop/"));
+            host.say(tr_args_string(
+                "app.canvas_share.saved_file_name_drag_it_onto_cloudflare",
+                &[("file_name", &file_name)],
+            ));
+        }
+        return on_done(outcome.map(|()| (place, file_name)));
+    }
     let folder = downloads();
     spawn(async move {
         let saved = off_thread(move || write_canvas_html(&folder, &preferred_name, &html)).await;
@@ -894,7 +909,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 .number_of_lines(1)
                                                 .text_color(crate::ui::paint::MUTED_FG),
                                             )
-                                            .child(when(is_desktop, move || {
+                                            .child(when(on_a_computer, move || {
                                                 let reveal_target = reveal_target.clone();
                                                 let reveal_nav = reveal_target.clone();
                                                 button(Variant::Ghost, Size::Xs, Tr("common.show"))

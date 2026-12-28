@@ -10,7 +10,6 @@
       "not_sent": "未发送",
       "open_the_session_it_is_for_then_try_agai": "打开对应的会话后重试。",
       "sending": "正在发送…",
-      "sending_did_not_finish": "发送未完成。",
       "sent_to_chat": "已发送到对话",
       "there_was_nothing_in_it_to_send": "里面没有可发送的内容。"
     },
@@ -20,7 +19,6 @@
       "connect_cloudflare": "连接 Cloudflare",
       "connect_cloudflare_hint": "连接你的 Cloudflare 账号即可直接发布在线链接，无需安装 CLI。",
       "copy_link": "复制链接",
-      "could_not_load_cloudflare_accounts": "无法加载 Cloudflare 账号。",
       "could_not_save_canvas_html": "无法保存 Canvas HTML。",
       "could_not_save_canvas_html_why": "无法保存 Canvas HTML：%{why}",
       "export_open_cloudflare_drop": "导出并打开 Cloudflare Drop",
@@ -36,7 +34,6 @@
       "publishes_a_standalone_snapshot_public_t": "发布永久公开快照（包含 Canvas 状态）。在你在 Cloudflare 中删除对应 Worker 前会一直保持在线。",
       "publishes_to_account_permanent": "将发布到 %{account}。在你在 Cloudflare 中删除对应 Worker 前会一直保持在线。",
       "publishing": "正在发布…",
-      "publishing_the_canvas_did_not_complete": "Canvas 发布未完成。",
       "saved_file_name_drag_it_onto_cloudflare": "已保存 %{file_name}，请拖到 Cloudflare Drop。",
       "saved_file_name_to_folder": "已将 %{file_name} 保存到 %{folder}。",
       "saved_name": "已保存 %{name}",
@@ -1710,6 +1707,9 @@
       "pane_actions": "窗格操作",
       "reconnect_terminal_stream": "重新连接终端流"
     },
+    "stage": {
+      "a_browser_cannot_preview_what_a_computer": "浏览器无法预览电脑仅向自身提供的内容。请使用 Icebow 应用。"
+    },
     "status": {
       "asking": "正在询问…",
       "connecting": "正在连接…",
@@ -1791,7 +1791,6 @@
       "choose_files_title": "上传文件到终端",
       "clipboard_is_empty": "剪贴板为空。",
       "the_file_chooser_could_not_open_why": "无法打开文件选择器：%{why}",
-      "the_file_could_not_be_uploaded": "文件无法上传。",
       "upload_button": "上传",
       "upload_file": "上传文件…",
       "upload_photo": "上传照片…"
@@ -3295,9 +3294,6 @@
       "disconnecting": "正在断开连接…",
       "empty": "尚未添加连接器。可添加 GitHub、GitLab、Linear、Slack 等服务。",
       "error": {
-        "disconnect_account_failed": "无法断开该账号的连接，请重试。",
-        "disconnect_service_failed": "无法断开该服务的连接，请重试。",
-        "discover_failed": "无法自动获取登录配置。",
         "discover_manual": "无法自动获取登录配置，请在“更多选项”中手动填写。",
         "enter_client_id": "请输入客户端 ID 以继续。",
         "enter_domain": "请先输入服务域名。",
@@ -3305,19 +3301,12 @@
         "enter_server": "请先输入服务器地址。",
         "enter_server_open": "请先输入服务器地址，以便 Icebow 打开对应页面。",
         "fill_urls": "请点击“自动获取配置”，或在“更多选项”中填写两个地址。",
-        "finish_sign_in_failed": "无法完成登录，请重试。",
         "github_code_expired": "验证码在 GitHub 确认前已过期，请重新开始以获取新验证码。",
         "github_no_code": "GitHub 未返回登录验证码，请重试。",
-        "github_sign_out_failed": "无法退出 GitHub 登录，请重试。",
-        "github_start_failed": "无法启动 GitHub 登录，请重试。",
-        "import_cli_failed": "无法导入 CLI 登录状态，请重试。",
         "no_host_online": "当前没有在线的已配对电脑。",
         "paste_api_key": "请粘贴你的 API 密钥以继续。",
         "paste_callback": "请粘贴浏览器中的确认链接或授权码。",
-        "paste_sign_in_key": "请粘贴你的登录密钥以继续。",
-        "save_connection_failed": "无法保存该连接，请重试。",
-        "save_key_failed": "无法保存该密钥，请重试。",
-        "start_sign_in_failed": "无法启动登录，请重试。"
+        "paste_sign_in_key": "请粘贴你的登录密钥以继续。"
       },
       "for_custom_plugins": "%{subtitle} · 用于自定义插件",
       "forge": {
@@ -3834,19 +3823,12 @@
     "paired": {
       "add_computer": "添加电脑…",
       "add_help_code": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入其显示的配对码，若跨网络则粘贴长配对码。",
+      "add_help_page": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入其显示的配对码。",
       "add_help_own": "在另一台电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。在此输入配对码，若跨网络则粘贴长配对码。配对后两台电脑可互相查看会话。",
       "add_help_scan": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入或扫描其配对码。此%{device}需处于同一 Wi‑Fi 下。",
       "any_enabled": "任意已启用模型",
       "ask_me_first": "先询问我",
       "away": "离线",
-      "browser": {
-        "about": "会话会在只有这台电脑能访问的地址打开。允许的浏览器会列在你的设备中。",
-        "group": "浏览器",
-        "open": "打开",
-        "open_about": "在这台电脑的浏览器中打开。该地址五分钟内有效，只能使用一次。",
-        "open_title": "允许一个浏览器",
-        "title": "在浏览器中使用 Icebow"
-      },
       "copied_long_code": "已复制。请粘贴到另一台电脑的 Icebow 中，5 分钟内单次有效。",
       "defaults_only": "仅限我的默认设置",
       "devices_group": "手机与其他设备",

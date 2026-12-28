@@ -9,7 +9,7 @@ use icebow_proto::HostId;
 use tokio::io::AsyncReadExt;
 
 use crate::{
-    bridge,
+    DialError, bridge,
     carrier::{
         ALPN, Open, address, allows_ip_for_relays, allows_public_fallback, alternate_relay_urls,
         cached_client_endpoint, default_public_relay_urls, identity, recover_client_endpoint, resolve_address, runtime,
@@ -17,22 +17,19 @@ use crate::{
     },
     conn::{LinkConn, LinkRecv, LinkSend},
     doors::Way,
-    kept,
-    line::{Line, line_from_streams},
-    nearby,
+    kept, nearby,
     relays::{Relays, relays_of},
     tailscale,
 };
 
+mod line;
+
+pub use line::Line;
+pub(crate) use line::line_from_streams;
+
 const PRIMARY_HEAD_START: Duration = Duration::from_secs(3);
 const DISCOVERY_HEAD_START: Duration = Duration::from_millis(1500);
 const FALLBACK_PATIENCE: Duration = Duration::from_secs(14);
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DialError {
-    Unpaired,
-    Unreachable,
-    Device(String),
-}
 
 /// Cooperative cancellation token for an in-flight [`dial_until`] call (e.g. when the OS switches
 /// network routes or the client closes while waiting on stale sockets).

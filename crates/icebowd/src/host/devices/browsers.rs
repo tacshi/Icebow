@@ -2,6 +2,7 @@
 //! minutes. From then on it is a paired device, known by a secret that it keeps.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -36,6 +37,9 @@ pub(crate) struct Browsers {
     shared: Arc<Shared>,
     pairing: Arc<Pairing>,
     keys: Mutex<Vec<(String, Instant)>>,
+    /// What each browser that was let in shows with a result it asks for, which it cannot do with its
+    /// secret: a picture or a download is only an address.
+    passes: Mutex<HashMap<DeviceId, String>>,
     /// Where it is to open, and where it did.
     wanted: watch::Sender<Option<WebDoor>>,
     opened: watch::Sender<Option<WebDoor>>,
@@ -80,7 +84,8 @@ impl Browsers {
     pub(in crate::host) fn new(shared: Arc<Shared>, pairing: Arc<Pairing>) -> Self {
         let kept = Settings::read(&shared, |s| s.get(DOOR)).ok().flatten();
         let door = kept.and_then(|kept| serde_json::from_str(&kept).ok());
-        Self { shared, pairing, keys: Mutex::default(), wanted: watch::channel(door).0, opened: watch::channel(None).0 }
+        let (wanted, opened) = (watch::channel(door).0, watch::channel(None).0);
+        Self { shared, pairing, keys: Mutex::default(), passes: Mutex::default(), wanted, opened }
     }
 
     fn keys(&self) -> MutexGuard<'_, Vec<(String, Instant)>> {
@@ -155,6 +160,17 @@ impl Browsers {
             };
             keys.remove(at);
         }
+        self.trust(name)
+    }
+
+    /// Lets the browser in where the digits of an invitation were typed, as `name`, or tells how many
+    /// tries are left.
+    pub(crate) fn admit_by_code(&self, code: &str, name: &str) -> Result<LetIn, u8> {
+        self.pairing.take_code(code)?;
+        self.trust(name).map_err(|_| 0)
+    }
+
+    fn trust(&self, name: &str) -> Result<LetIn> {
         let name: String = name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME).collect();
         let name = Some(name.trim()).filter(|name| !name.is_empty()).unwrap_or("Browser");
         let secret = secret()?;
@@ -170,6 +186,26 @@ impl Browsers {
         }
         let device = device_of(secret);
         self.pairing.trusts(&device).then_some(LetIn { device, secret: None })
+    }
+
+    /// The pass of the browser that `device` is, the same for as long as this host runs.
+    pub(crate) fn pass(&self, device: &DeviceId) -> Result<String> {
+        let mut passes = self.passes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pass) = passes.get(device) {
+            return Ok(pass.clone());
+        }
+        let pass = secret()?;
+        passes.insert(device.clone(), pass.clone());
+        Ok(pass)
+    }
+
+    /// Whether `pass` is that of a browser that is still paired.
+    pub(crate) fn passes(&self, pass: &str) -> bool {
+        let whose = {
+            let passes = self.passes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            passes.iter().find(|(_, kept)| same(pass, kept)).map(|(device, _)| device.clone())
+        };
+        whose.is_some_and(|device| self.pairing.trusts(&device))
     }
 }
 

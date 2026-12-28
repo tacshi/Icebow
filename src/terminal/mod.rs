@@ -852,9 +852,9 @@ impl Shells {
         let shells = *self;
         self.owner.run(|| {
             drop(spawn(async move {
-                let opened = nsh_core::prelude::blocking(move || local.open(folder, size))
+                let opened = icebow_ground::off_thread(move || local.open(folder, size))
                     .await
-                    .unwrap_or_else(|_| Err("Starting the local shell was interrupted.".to_owned()));
+                    .unwrap_or_else(|| Err("Starting the local shell was interrupted.".to_owned()));
                 if shells.ended.get_untracked() {
                     if let Ok(shell) = opened
                         && let Some(local) = shells.local.with(|l| l.clone())
@@ -1291,6 +1291,14 @@ impl Shells {
             self.scroll_to_bottom(id);
             self.typed(id, text);
             self.clear_input(id);
+        }
+    }
+
+    /// Gives the keyboard focus to the terminal of the pane that is in front, at once.
+    pub(crate) fn focus_front(&self) {
+        let Some(id) = self.tabs.with_untracked(Tabs::focused_shell) else { return };
+        if let Some(api) = self.feeds.with(|feeds| feeds.get(&id).and_then(Feed::api)) {
+            api.focus();
         }
     }
 

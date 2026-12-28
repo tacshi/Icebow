@@ -69,7 +69,7 @@ impl Backdrop {
         let folder = folder.join(FOLDER);
         std::fs::create_dir_all(&folder).map_err(failed)?;
         // Each has a name of its own: the one before may still be drawn, and is remembered by name.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
         let picture = folder.join(format!("{}.{kind}", now.as_millis()));
         std::fs::write(&picture, bytes).map_err(failed)?;
         Ok(Self { picture, shows: AT_FIRST })

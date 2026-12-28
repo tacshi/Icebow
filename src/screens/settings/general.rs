@@ -1,13 +1,14 @@
 //! Settings → General (this computer & app preferences) and Settings → Appearance (theme,
 //! app icon, notifications, quota strip).
 
+use icebow_ground::{IN_BROWSER, off_thread};
 use icebow_proto::{KeepAwake, SessionState};
 use nsh_base::{input, theme};
 use nsh_core::{file_dialog::FileFilter, platform::Os, prelude::*};
 
 use crate::{
     desk::Desk,
-    host::{Host, off_thread},
+    host::Host,
     i18n::{AppLanguage, Tr, l, tr, tr_args, tr_args_string, tr_string},
     prefs::{
         AppIcon, BACKDROP_TYPES, Backdrop, NoBackdrop, Palette, RemoteEditor, TextSize, custom_ssh_uri,
@@ -16,8 +17,8 @@ use crate::{
     presence, timeline,
     ui::{
         Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, confirm_destructive,
-        group_of, label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status,
-        share_slider, swatches, toggle,
+        group_of, label, mono, on_a_computer, pick, quiet_kept_field, row_button, rule, segmented, setting,
+        setting_with_status, share_slider, swatches, toggle,
     },
 };
 
@@ -78,11 +79,11 @@ fn choose_local_host(desk: Desk, on: bool) {
 }
 
 fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
-    if !is_desktop() && own.is_none() {
+    if !on_a_computer() && own.is_none() {
         return None;
     }
 
-    let local_host_row = is_desktop().then(|| {
+    let local_host_row = on_a_computer().then(|| {
         let about = move || -> SharedString {
             if desk.local_host_on() {
                 if let Some(why) = desk.start_failed() {
@@ -620,7 +621,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
     let prefs = desk.prefs();
     let has_tray = matches!(os(), Os::MacOs | Os::Windows);
     let has_writing = os() == Os::MacOs;
-    let has_editor = is_desktop();
+    let has_editor = on_a_computer();
 
     let mut app_rows: Vec<AnyElement> = Vec::new();
     let mut push_row = |el: AnyElement| {
@@ -679,7 +680,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         push_row(local_editor_row(desk, own).into_element());
     }
 
-    if is_desktop() {
+    if on_a_computer() {
         let downloads = row_button(Tr("common.show_folder"), false)
             .on_press(|| drop(open_path(crate::host::downloads())))
             .nav_focus_in_trap(2, 40, false, || {
@@ -916,7 +917,8 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
             view()
                 .child(theme_row)
                 .child(palette_row)
-                .child(backdrop_rows(desk))
+                // It is kept as a picture in a folder, which a page has none of.
+                .child((!IN_BROWSER).then(|| backdrop_rows(desk)))
                 .child(accent_row)
                 .child(text_size_row)
                 .child(icon_row),

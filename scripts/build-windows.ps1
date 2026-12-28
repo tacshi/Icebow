@@ -46,10 +46,10 @@ if ($Mode -notin 'debug', 'release', 'replace' -or $args.Count -gt 1) {
     Stop-Build 'usage: scripts\build-windows.ps1 debug|release (see --help)'
 }
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Stop-Build 'a Windows build runs on Windows.' }
-$NeededTools = if ($Mode -eq 'release') { @('nsh', 'cargo', 'rustc') } else { @('cargo', 'rustc') }
+$NeededTools = if ($Mode -eq 'release') { @('nsh', 'cargo', 'rustc', 'git') } else { @('cargo', 'rustc') }
 foreach ($needed in $NeededTools) {
     if (-not (Get-Command $needed -ErrorAction SilentlyContinue)) {
-        Stop-Build "the $needed command is needed. nsh: https://nsh.dev; Cargo and rustc: https://rustup.rs"
+        Stop-Build "the $needed command is needed. nsh: https://nsh.dev; Cargo and rustc: https://rustup.rs; git: https://git-scm.com"
     }
 }
 
@@ -569,6 +569,38 @@ try {
         } else {
             Write-Warning 'go not found; bundling debug build without built-in Tailscale helper (icebow-tsnet.exe).'
         }
+    }
+
+    # Icebow for a browser, which icebowd serves. scripts/build-web.sh builds it, in Git Bash or on
+    # another computer, whose build/web folder can be copied here.
+    $Site = Join-Path $Out "web\$Name"
+    if ($Mode -eq 'release') {
+        # Git for Windows brings a bash, beside the Git that says what the source is: three folders up
+        # from where its programs are, or where its installer puts it. The bash on PATH may be the one
+        # of Windows itself, which runs in Linux and sees another Git there, if any.
+        $BesideGit = Join-Path "$(& git --exec-path)" '..\..\..\bin\bash.exe'
+        $Installed = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Git\bin\bash.exe' }
+        $Bash = @($BesideGit, $Installed) |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } |
+            Select-Object -First 1
+        if (-not $Bash) {
+            Stop-Build 'Git for Windows is needed, to tell whether Icebow for browsers is of this source.'
+        }
+        $Source = & $Bash 'scripts/web-sources.sh'
+        if ($LASTEXITCODE -ne 0) { Stop-Build 'scripts/web-sources.sh could not tell what Icebow for browsers is made from.' }
+        $MadeFrom = Join-Path $Out 'web\made-from'
+        # A file with nothing in it reads as nothing at all, which has no text to trim.
+        $Made = if (Test-Path -LiteralPath $MadeFrom -PathType Leaf) { "$(Get-Content -LiteralPath $MadeFrom -Raw)".Trim() }
+        if ($Made -ne "$Source".Trim() -or -not (Test-Path -LiteralPath (Join-Path $Site 'index.html') -PathType Leaf)) {
+            Stop-Build "Icebow for browsers in $Site is missing, or made from other source. Build it with scripts/build-web.sh."
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $Site 'index.html') -PathType Leaf) {
+        $SiteHere = Join-Path $Built 'icebow-web'
+        if (Test-Path -LiteralPath $SiteHere) { Remove-Item -LiteralPath $SiteHere -Recurse -Force }
+        Copy-Item -LiteralPath $Site -Destination $SiteHere -Recurse
+    } else {
+        Write-Warning 'This debug build has no Icebow for browsers: scripts/build-web.sh makes it.'
     }
 } finally {
     Pop-Location

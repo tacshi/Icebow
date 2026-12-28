@@ -1,9 +1,15 @@
+//! Results of a host as files of this device's: over the port of this device's own that leads there.
+
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use web_time::Instant;
+
+use super::escaped;
 
 const ANSWERS: Duration = Duration::from_secs(20);
 const TRANSFERS: Duration = Duration::from_secs(60);
@@ -11,38 +17,6 @@ const MAX_TRANSFER_WALL: Duration = Duration::from_secs(300);
 const MAX_HEADER_LINE: usize = 8192;
 const MAX_HEADERS: usize = 100;
 const MAX_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
-
-fn escaped(name: &str) -> String {
-    let mut escaped = String::with_capacity(name.len());
-    for byte in name.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => escaped.push(byte as char),
-            _ => escaped.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    escaped
-}
-
-pub fn asked_by(file: &icebow_proto::HandedFile) -> String {
-    if file.at.is_empty() { file.name.clone() } else { format!("{}/{}", file.at, file.name) }
-}
-
-pub fn address(from: &str, file: &icebow_proto::HandedFile) -> String {
-    format!("{from}{}", escaped(&asked_by(file)))
-}
-
-/// Builds a loopback URL for a linked/handed file under `from`, preserving `/` segment
-/// separators so embedded viewers (such as PDF WebViews) see the real filename and extension.
-pub fn file_url(from: &str, name: &str) -> Option<String> {
-    let rest = from.strip_prefix("http://")?;
-    let (at, path) = rest.split_once('/')?;
-    let addr: SocketAddr = at.parse().ok()?;
-    if !addr.ip().is_loopback() || path.bytes().any(|b| b <= b' ' || b == 0x7f) || name.is_empty() {
-        return None;
-    }
-    let encoded: String = name.split('/').map(escaped).collect::<Vec<_>>().join("/");
-    Some(format!("{from}{encoded}"))
-}
 
 fn destinations<'a>(folder: &'a Path, name: &str) -> impl Iterator<Item = PathBuf> + 'a {
     let name = Path::new(name).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -195,23 +169,6 @@ mod tests {
     fn save_body(mut reply: &[u8], folder: &Path, name: &str) -> io::Result<PathBuf> {
         let length = length_of(&mut reply)?;
         keep(reply, length, folder, name)
-    }
-
-    #[test]
-    fn a_name_is_escaped_for_an_address() {
-        assert_eq!(escaped("tide tables 2.txt"), "tide%20tables%202.txt");
-        assert_eq!(escaped("a/b"), "a%2Fb");
-    }
-
-    #[test]
-    fn file_url_preserves_path_segments_and_requires_loopback() {
-        assert_eq!(
-            file_url("http://127.0.0.1:43210/get/abcdef/", "linked/0123/Soflover A5.pdf").as_deref(),
-            Some("http://127.0.0.1:43210/get/abcdef/linked/0123/Soflover%20A5.pdf")
-        );
-        assert_eq!(file_url("http://192.168.1.2:43210/get/abcdef/", "linked/0123/a.pdf"), None);
-        assert_eq!(file_url("https://127.0.0.1:43210/get/abcdef/", "linked/0123/a.pdf"), None);
-        assert_eq!(file_url("http://127.0.0.1:43210/get/abcdef/", ""), None);
     }
 
     #[test]

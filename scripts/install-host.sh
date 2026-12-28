@@ -81,6 +81,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
         rm -f "$BIN/icebowd"
     fi
     rm -f "$HOST" "$PLACE/icebow-tsnet" "$PLACE/LICENSE" "$PLACE/THIRD-PARTY-NOTICES.txt"
+    rm -rf "$PLACE/icebow-web" "$PLACE/.icebow-web.new" "$PLACE/.icebow-web.old"
     rmdir "$PLACE" 2>/dev/null || true
     say "removed the host. Your sessions and settings are still in ~/.icebow"
     exit 0
@@ -136,6 +137,18 @@ for file in icebowd icebow-tsnet LICENSE THIRD-PARTY-NOTICES.txt; do
     cp "$NEW/$file" "$PLACE/.$file.new"
     mv -f "$PLACE/.$file.new" "$PLACE/$file"
 done
+# Icebow for browsers, which the host serves. An older package has none.
+rm -rf "$PLACE/.icebow-web.new" "$PLACE/.icebow-web.old"
+if [ -d "$NEW/icebow-web" ]; then
+    cp -R "$NEW/icebow-web" "$PLACE/.icebow-web.new"
+fi
+if [ -d "$PLACE/icebow-web" ]; then
+    mv "$PLACE/icebow-web" "$PLACE/.icebow-web.old"
+fi
+if [ -d "$PLACE/.icebow-web.new" ]; then
+    mv "$PLACE/.icebow-web.new" "$PLACE/icebow-web"
+fi
+rm -rf "$PLACE/.icebow-web.old"
 if [ -e "$BIN/icebowd" ] && [ ! -L "$BIN/icebowd" ]; then
     warn "$BIN/icebowd is a program of its own, so it was left alone. The host is at $HOST"
 else

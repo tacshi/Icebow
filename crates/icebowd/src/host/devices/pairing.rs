@@ -754,6 +754,11 @@ impl Pairing {
         Ok(json!({ "code": invitation.code.digits(), "long": invitation.long.to_text() }))
     }
 
+    /// Spends the code last given by [`Self::invite`] on who typed it, or tells how many tries are left.
+    pub(super) fn take_code(&self, typed: &str) -> Result<(), u8> {
+        self.linked_ref().map_or(Err(0), |linked| linked.take_code(typed))
+    }
+
     fn trusts_paired_host(&self, device: &DeviceId) -> bool {
         let host_id = HostId(device.0.clone());
         if !icebow_link::valid_host(&host_id) {

@@ -17,9 +17,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use iroh::{EndpointId, SecretKey};
-use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 
+use crate::TsnetConfig;
 pub use cli::{ICEBOW_TSNET_PORT, default_tsnet_hostname, detect, merge_endpoint_ips};
 pub(crate) use cli::{
     format_host_port, is_fake_tun_ip, magic_dns_entry, on_tailnet, parse_magic_dns, parse_tsnet_entry, tsnet_entry,
@@ -147,17 +147,6 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 const OS_TAILNET_DIAL_TIMEOUT: Duration = Duration::from_secs(8);
-
-/// Persisted built-in Tailscale configuration stored at `<ICEBOW_HOME>/tsnet/config.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TsnetConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hostname: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control_url: Option<String>,
-}
 
 pub fn config_path(root_home: &Path) -> PathBuf {
     tsnet_dir(root_home).join("config.json")

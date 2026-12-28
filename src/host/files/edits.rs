@@ -56,8 +56,8 @@ impl FileEdits {
     }
 }
 
-fn answered<T: serde::de::DeserializeOwned>(asker: &icebow_client::Asker, call: Call) -> Result<T, String> {
-    serde_json::from_value(asker.ask(call, SLOW)?).map_err(|why| why.to_string())
+async fn answered<T: serde::de::DeserializeOwned>(asker: icebow_client::Asker, call: Call) -> Result<T, String> {
+    serde_json::from_value(asker.answer(call, SLOW).await?).map_err(|why| why.to_string())
 }
 
 impl Host {
@@ -91,10 +91,10 @@ impl Host {
         let path = open.loaded.as_ref().map_or_else(|| file.1.clone(), |loaded| loaded.path.clone());
         let call = Call::EditFile { session: file.0.clone(), path: path.clone() };
         self.task(async move {
-            let read = off_thread(move || answered::<FileDraft>(&asker, call)).await;
+            let read = answered::<FileDraft>(asker, call).await;
             host.file_edits.opening.with(|opening| opening.remove(&file));
             match read {
-                Some(Ok(read)) => {
+                Ok(read) => {
                     let text = SharedString::from(read.text);
                     host.file_edits.texts.with(|texts| texts.insert(file.clone(), (text.clone(), text)));
                     let draft = FileEdit {
@@ -107,8 +107,7 @@ impl Host {
                     };
                     host.file_edits.all.update(|all| drop(all.insert(file, draft)));
                 }
-                Some(Err(why)) => host.say(why),
-                None => {}
+                Err(why) => host.say(why),
             }
         });
     }
@@ -138,10 +137,10 @@ impl Host {
         self.file_edits.change(&file, |draft| draft.writing = true);
         let (host, asker) = (*self, self.asker());
         self.task(async move {
-            let written = off_thread(move || answered::<FileWritten>(&asker, call)).await;
+            let written = answered::<FileWritten>(asker, call).await;
             let typed_on = host.file_edits.texts.with(|texts| {
                 let Some((read, typed)) = texts.get_mut(&file) else { return false };
-                if matches!(&written, Some(Ok(FileWritten { written: true, .. }))) {
+                if matches!(&written, Ok(FileWritten { written: true, .. })) {
                     *read = text;
                 }
                 read != typed
@@ -149,14 +148,14 @@ impl Host {
             host.file_edits.change(&file, |draft| {
                 draft.writing = false;
                 match &written {
-                    Some(Ok(FileWritten { written: true, version })) => {
+                    Ok(FileWritten { written: true, version }) => {
                         (draft.version, draft.changed, draft.overtaken) = (version.clone(), typed_on, None);
                     }
-                    Some(Ok(theirs)) => draft.overtaken = Some(theirs.version.clone()),
-                    _ => {}
+                    Ok(theirs) => draft.overtaken = Some(theirs.version.clone()),
+                    Err(_) => {}
                 }
             });
-            if let Some(Err(why)) = written {
+            if let Err(why) = written {
                 host.say(why);
             }
         });

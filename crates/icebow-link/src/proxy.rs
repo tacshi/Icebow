@@ -12,7 +12,10 @@ use std::{
 use icebow_proto::{ProxyMode, ProxySettings};
 use url::Url;
 
-use crate::relays::{Relays, relay_host_of};
+use crate::{
+    SubprocessProxyEnv, SystemProxy,
+    relays::{Relays, relay_host_of},
+};
 
 /// Standard proxy environment variables cleared/managed across subprocesses.
 pub const PROXY_ENV_KEYS: [&str; 8] =
@@ -44,28 +47,9 @@ fn is_http_url(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-/// Detected system/environment proxy configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SystemProxy {
-    pub http: Option<String>,
-    pub https: Option<String>,
-    pub all: Option<String>,
-    pub no_proxy: Option<String>,
-}
-
 impl SystemProxy {
     const fn empty() -> Self {
         Self { http: None, https: None, all: None, no_proxy: None }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.http.is_none() && self.https.is_none() && self.all.is_none()
-    }
-
-    /// Best human-readable proxy URL (credentials redacted) for status display.
-    pub fn primary_display(&self) -> Option<String> {
-        let raw = self.https.as_deref().or(self.http.as_deref()).or(self.all.as_deref())?;
-        Some(ProxySettings::redact_url(raw))
     }
 
     /// Best HTTP(S) proxy URL usable by `iroh` relays (HTTP CONNECT tunnel).
@@ -79,14 +63,6 @@ impl SystemProxy {
         }
         None
     }
-}
-
-/// Environment mutations to apply when spawning a network-using child process.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SubprocessProxyEnv {
-    pub mode: ProxyMode,
-    pub remove: Vec<&'static str>,
-    pub set: Vec<(&'static str, String)>,
 }
 
 impl SubprocessProxyEnv {

@@ -8,11 +8,13 @@
 
 use std::{path::PathBuf, rc::Rc};
 
+use icebow_ground::IN_BROWSER;
 use icebow_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
 
 use crate::{
     host::Host,
+    i18n::tr_string,
     prefs::Prefs,
     ui::{Icon, LineField},
 };
@@ -1406,6 +1408,9 @@ impl Stage {
         };
         let logical_url = format!("http://localhost:{remote_port}{rest}");
         let (load_url, tunneled_remote, tunneled_local) = if host.elsewhere() {
+            if IN_BROWSER {
+                return Err(tr_string("app.stage.a_browser_cannot_preview_what_a_computer"));
+            }
             if !self.prefs.preview_tunnels() {
                 return Err("Turn on \u{201c}Preview remote servers locally\u{201d} in Settings \u{2192} Network to \
                      preview remote servers here."

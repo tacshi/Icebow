@@ -1,19 +1,17 @@
 //! Shared clipboard paste and file/photo upload helpers for built-in Terminal and Rex panes.
 //!
-//! Uploads stage local files onto the paired host via `icebow_client::attach` (`~/.icebow/attached/<id>/<name>`)
+//! Uploads stage local files onto the paired host via `Host::hand_over` (`~/.icebow/attached/<id>/<name>`)
 //! and insert shell-quoted absolute paths at the terminal cursor without auto-pressing Enter so users
 //! can review or pass them directly to shell commands and CLI coding agents.
 
 use crate::i18n::tr_string;
 use crate::i18n::{tr, tr_args_string};
-use std::rc::Rc;
+use icebow_ground::{IN_BROWSER, files};
+use std::{path::PathBuf, rc::Rc};
 
 use nsh_core::{element::desktop::MenuItem, prelude::*};
 
-use crate::{
-    desk::Desk,
-    host::{Host, off_thread},
-};
+use crate::{desk::Desk, host::Host};
 
 /// Source picker for uploading local assets into a terminal pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +163,7 @@ pub(crate) fn upload_and_insert(
     host.spawn_task(async move {
         let picked = match source {
             TerminalUploadSource::Photos => desk.pick_gallery_paths().await,
+            TerminalUploadSource::Files if IN_BROWSER => desk.pick_held(Vec::new()).await.map(Some),
             TerminalUploadSource::Files => file_dialog()
                 .title(tr_string("app.terminal_upload.choose_files_title"))
                 .button_label(tr_string("app.terminal_upload.upload_button"))
@@ -187,18 +186,15 @@ pub(crate) fn upload_and_insert(
         let paths = if !host.elsewhere() {
             files.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()
         } else {
-            let address = host.place().host();
             let _ = uploading.try_set(true);
-            let uploaded = off_thread(move || icebow_client::attach(&address, &files)).await;
+            let uploaded = host.hand_over(files.clone()).await;
             let _ = uploading.try_set(false);
+            // Nothing keeps them for another try if that failed: the person chooses again.
+            files::handed_over(files.iter().map(PathBuf::as_path));
             match uploaded {
-                Some(Ok(paths)) => paths,
-                Some(Err(why)) => {
+                Ok(paths) => paths,
+                Err(why) => {
                     host.say(why);
-                    return;
-                }
-                None => {
-                    host.say(tr("app.terminal_upload.the_file_could_not_be_uploaded"));
                     return;
                 }
             }

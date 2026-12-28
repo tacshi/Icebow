@@ -1446,6 +1446,7 @@ pub(super) fn body(
                 move |bytes| shells.send_to_focused(bytes),
                 move || shells.focused_application_cursor(),
                 move || !shells.focused_is_agent() && shells.focused_has_shell() && shells.is_visible(),
+                move || shells.focus_front(),
             )
             .with_actions(keys::TerminalKeyActions {
                 paste: bar_paste,

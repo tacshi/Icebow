@@ -1,4 +1,5 @@
-use crate::i18n::{tr, tr_args, tr_args_string};
+use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
+use icebow_ground::{IN_BROWSER, files as device_files, off_thread};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -36,8 +37,8 @@ pub(crate) use files::pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image
 pub(crate) use types::{
     Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
     Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
-    canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact,
-    provide_downloads_override, remote_short_name, this_device,
+    canonical_remote_key, device_name, downloads, is_safe_os_open, pick_artifact, provide_downloads_override,
+    remote_short_name, this_device,
 };
 use types::{
     folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases, this_computer,
@@ -370,7 +371,6 @@ pub(crate) struct Host {
     supports_managed_repos: Signal<bool>,
     supports_auto_merge: Signal<bool>,
     rewinds_files: Signal<bool>,
-    opens_in_browsers: Signal<bool>,
     git: repositories::GitActs,
     words: sessions::WordsSaid,
     forge_repos: Signal<ForgeReposCacheState>,
@@ -632,7 +632,6 @@ impl Host {
                 supports_managed_repos: signal(false),
                 supports_auto_merge: signal(false),
                 rewinds_files: signal(false),
-                opens_in_browsers: signal(false),
                 git: repositories::GitActs::new(),
                 words: sessions::WordsSaid::new(),
                 forge_repos: signal(ForgeReposCacheState::default()),
@@ -1704,21 +1703,19 @@ impl Host {
         if !self.elsewhere || files.is_empty() {
             return self.give(make_call(where_they_are(&files)), outgoing);
         }
-        let address = self.place().host();
         let sending = self.begin_sending();
         let host = *self;
         self.task(async move {
-            let uploaded = off_thread(move || icebow_client::attach(&address, &files)).await;
+            let uploaded = host.hand_over(files).await;
             drop(sending);
             match uploaded {
-                Some(Ok(files)) => {
+                Ok(files) => {
                     if let (Some(session_id), Some(seq)) = (&outgoing.line.1, outgoing.pending_follow_up_message) {
                         host.finish_pending_follow_up_upload(session_id, seq);
                     }
                     host.give(make_call(files), outgoing);
                 }
-                Some(Err(why)) => host.put_back(outgoing, why),
-                None => host.put_back(outgoing, tr("app.host.that_could_not_be_sent")),
+                Err(why) => host.put_back(outgoing, why),
             }
         });
     }
@@ -1878,7 +1875,6 @@ impl Host {
     }
 }
 
-mod browsers;
 mod cache;
 mod card_inputs;
 mod files;
@@ -1896,6 +1892,6 @@ use self::pending::{PendingFollowUp, PendingFollowUpMessage, PendingRole, Pendin
 #[cfg(test)]
 use files::pictures::linked_file_name;
 #[cfg(test)]
-use files::pictures::{picture_bytes, picture_data_uri, picture_file_name};
+use files::pictures::{drawn_as_svg, picture_bytes, picture_data_uri, picture_file_name};
 #[cfg(test)]
 mod tests;

@@ -2470,6 +2470,7 @@ dependencies = [
  "getrandom 0.3.4",
  "ghostty-vt",
  "icebow-client",
+ "icebow-ground",
  "icebow-haptics",
  "icebow-link",
  "icebow-proto",
@@ -2508,6 +2509,7 @@ dependencies = [
  "shell-words",
  "sherpa-onnx",
  "tokio",
+ "web-time",
  "windows",
  "windows-core 0.62.2",
 ]
@@ -2530,9 +2532,26 @@ version = "0.1.0"
 dependencies = [
  "icebow-link",
  "icebow-proto",
+ "js-sys",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "icebow-ground"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "nsh-core",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2573,6 +2592,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "url",
+ "web-sys",
  "windows-sys 0.61.2",
  "x509-parser",
  "yamux",
@@ -2613,6 +2633,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "tokio",
+ "web-time",
  "windows",
 ]
 

@@ -156,7 +156,7 @@ pub(in crate::screens::settings) fn about(desk: Desk) -> impl IntoElement {
                     in_flight.replace(true);
                     let path = untracked(log_path);
                     drop(spawn(async move {
-                        let next = crate::host::off_thread(move || read_log_tail(&path, LOG_TAIL_LINES)).await;
+                        let next = icebow_ground::off_thread(move || read_log_tail(&path, LOG_TAIL_LINES)).await;
                         let _ = in_flight.try_with(|v| *v = false);
                         if let Some(next) = next
                             && log_text.get_untracked() != next

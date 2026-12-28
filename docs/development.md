@@ -25,6 +25,10 @@ make test     # unit tests and the headless flows
 make check    # formatting, lints and deslop-please
 ```
 
+`scripts/build-web.sh` builds the app for a browser, which a host built here then serves
+([self-hosting.md](self-hosting.md#icebow-in-a-browser) says how to open it). What a page cannot do is behind
+`icebow_ground::IN_BROWSER`.
+
 ## How the host starts
 
 Nobody needs a terminal to use Icebow. The Mac app carries its host (`icebowd`, beside its own

@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Canvas</title>
+<script>
+  // Becomes the canvas that the frame around it gives, once.
+  addEventListener("message", (event) => {
+    if (event.source !== parent || typeof event.data?.canvas !== "string") return;
+    document.open();
+    document.write(event.data.canvas);
+    document.close();
+  });
+  parent.postMessage({ empty: true }, "*");
+</script>

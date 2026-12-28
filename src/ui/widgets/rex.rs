@@ -16,8 +16,9 @@ use nsh_core::{element::IntoChild, prelude::*};
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button_sized, system_menu},
+        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button_sized},
         icons::{Icon, ToolIcon, icon, icon_of, tool_badge},
+        layout::system_menu,
         motion,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},

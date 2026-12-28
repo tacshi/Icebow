@@ -1050,12 +1050,13 @@ impl Host {
             .map(|item| match item {
                 crate::drafts::DraftAttachment::Local(path) => {
                     let name = item.name();
-                    let is_dir = path.is_dir();
-                    let bytes = (!is_dir).then(|| std::fs::metadata(path).ok().map(|meta| meta.len())).flatten();
+                    let about = device_files::about(path);
+                    let is_dir = about.as_ref().is_some_and(|about| about.folder);
+                    let bytes = about.as_ref().filter(|about| !about.folder).map(|about| about.bytes);
                     let is_picture = !is_dir && timeline::is_picture(&name);
                     timeline::LocalAttachment {
                         name,
-                        local_path: path.to_string_lossy().into_owned().into(),
+                        local_path: about.map(|about| about.shown).unwrap_or_default().into(),
                         bytes,
                         is_dir,
                         is_picture,
@@ -1151,19 +1152,21 @@ impl Host {
         (mentions, remote)
     }
 
-    fn fetch_remote_send_inputs(
+    /// What the host is told of `files`, handed over to it where it `crosses` to another computer, and
+    /// of the sessions `there`, on others.
+    async fn fetch_remote_send_inputs(
+        self,
         crosses: bool,
-        address: &icebow_client::Host,
-        files: &[PathBuf],
-        there: &[(icebow_client::Host, SessionId, String)],
+        files: Vec<PathBuf>,
+        there: Vec<(icebow_client::Host, SessionId, String)>,
     ) -> Result<(Vec<String>, Vec<Brought>), String> {
-        let files = if crosses { icebow_client::attach(address, files)? } else { where_they_are(files) };
-        let told = |(other, session, on): &(icebow_client::Host, SessionId, String)| {
-            let (title, text) = icebow_client::describe(other, session)?;
-            Ok(Brought { title, on: on.clone(), text })
+        let files = if crosses { self.hand_over(files).await? } else { where_they_are(&files) };
+        let told = move |(other, session, on): (icebow_client::Host, SessionId, String)| {
+            let (title, text) = icebow_client::describe(&other, &session)?;
+            Ok(Brought { title, on, text })
         };
-        let brought = there.iter().map(told).collect::<Result<Vec<_>, String>>()?;
-        Ok((files, brought))
+        let brought = off_thread(move || there.into_iter().map(told).collect::<Result<Vec<_>, String>>()).await;
+        Ok((files, brought.unwrap_or_else(|| Err(tr_string("app.host.that_could_not_be_sent")))?))
     }
 
     /// Sends `text` with what goes along with it in the Line, which is left empty, and what the
@@ -1241,18 +1244,16 @@ impl Host {
         if !crosses && there.is_empty() {
             return self.give(said(where_they_are(&local_files), Vec::new()), outgoing);
         }
-        let address = self.place().host();
         let sending = self.begin_sending();
         if crosses {
             self.say_sending(local_files.len());
         }
         let host = *self;
         self.task(async move {
-            let fetched =
-                off_thread(move || Self::fetch_remote_send_inputs(crosses, &address, &local_files, &there)).await;
+            let fetched = host.fetch_remote_send_inputs(crosses, local_files, there).await;
             drop(sending);
             match fetched {
-                Some(Ok((files, brought))) => {
+                Ok((files, brought)) => {
                     if starts {
                         let starting_id = SessionId(STARTING_ID.to_owned());
                         if host
@@ -1271,8 +1272,7 @@ impl Host {
                     }
                     host.give(said(files, brought), outgoing);
                 }
-                Some(Err(why)) => host.put_back(outgoing, why),
-                None => host.put_back(outgoing, tr("app.host.that_could_not_be_sent")),
+                Err(why) => host.put_back(outgoing, why),
             }
         });
     }

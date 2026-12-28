@@ -36,14 +36,17 @@ icebowd name "Studio"   # what this host is called on other devices
 
 ## Icebow in a browser
 
-A host can open its sessions in a browser: begin them, follow and answer them, search them, and read what they
-changed. It is off until you turn it on, in **Settings → Devices → In a browser**, or from a terminal:
+A host can open Icebow in a browser: the same app, with its sessions, files, changes, terminals and settings. It is for
+computers with no Icebow app, such as a Linux desktop. It is off until you turn it on, from a terminal:
 
 ```sh
 icebowd web on   # opens it at http://127.0.0.1:4720; --port chooses another port
 icebowd web      # prints an address that lets one browser in, once, within five minutes
 icebowd web off
 ```
+
+A browser that is not let in yet asks for a code: the 8 digits that **Settings → Devices → Add a device** shows in the app, or
+that `icebowd invite` prints.
 
 Only the computer itself reaches that port. From another computer, bring the same port over with SSH, then open the
 address there:
@@ -55,6 +58,11 @@ ssh -N -L 4720:127.0.0.1:4720 you@server
 Or put a proxy with HTTPS in front of it, such as Caddy or `tailscale serve`, that passes on WebSockets and the
 `Host` it was asked for, and name its address: `icebowd web on --address https://icebow.example.com`. Who reaches that
 address sees only a page that asks to be let in.
+
+A browser works with the host it came from alone. What needs a program of its own on the computer stays with the app:
+previews of a dev server, opening files in your editor, attaching whole folders, and other computers beside this one. Its
+settings and drafts stay in that browser, apart for each host, so the same port may lead to one host today and another
+tomorrow. It is paired with one at a time.
 
 A browser that was let in is one of the host's devices. Remove it in **Settings → Devices**, and it is out at once.
 

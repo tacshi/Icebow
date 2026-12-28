@@ -139,7 +139,7 @@ pub(in crate::screens::settings) fn own_relay_panel(
         probe_seq.set(seq);
         probe.set(ProbeState::Testing);
         drop(spawn(async move {
-            let result = crate::host::off_thread(move || icebow_link::probe_relay(&target)).await;
+            let result = icebow_ground::off_thread(move || icebow_link::probe_relay(&target)).await;
             if probe_seq.get_untracked() != seq {
                 return;
             }

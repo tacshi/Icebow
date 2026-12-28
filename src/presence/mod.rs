@@ -118,7 +118,7 @@ fn watch_widgets(desk: crate::desk::Desk) {
                     let _ = writing.try_with(|w| *w = false);
                     break;
                 };
-                let _ = crate::host::off_thread(move || widgets::sync(&next)).await;
+                let _ = icebow_ground::off_thread(move || widgets::sync(&next)).await;
             }
         });
     });
