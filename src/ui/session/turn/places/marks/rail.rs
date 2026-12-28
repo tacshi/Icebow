@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use nsh_core::prelude::*;
+use nsh_core::{AccessibilityCurrent, AccessibilityState, keymap::When, prelude::*};
 
 use super::{
     Gist, Mark, Marks,
@@ -13,6 +13,7 @@ use crate::{
     i18n::tr,
     timeline::{HostClock, ago},
     ui::{
+        button::focus_ring,
         layout::overlay_presence,
         motion, paint, room,
         text::{STRONG, Type, label},
@@ -30,39 +31,89 @@ const PREVIEW: f32 = 270.0;
 const PREVIEW_ROOM: f32 = 160.0;
 const BESIDE: f32 = 8.0;
 
-/// Whether there is room for lines and something to point at them with.
+/// How much of a line shows while it is pressed.
+const PRESSED: f32 = 0.6;
+
+/// Whether there is room for lines, and something finer than a finger to press them with.
 fn fits() -> bool {
-    !room::compact() && (is_desktop() || room::panes())
+    !room::fingers()
 }
+
+/// How many of `count` lines grow in from the edge as they first show, and do not spring out: all but
+/// the second message sent, whose line comes with that of the first, `alone` until then.
+fn opening(count: usize, alone: bool) -> usize {
+    if alone && count == 2 { 1 } else { count }
+}
+
+/// Which line to go to from another, up to the last.
+type Step = fn(usize, usize) -> usize;
+
+/// The keys that move the keyboard from line `at` to another, up to the `last`.
+const KEYS: [(&str, Step); 4] = [
+    ("up", |at, _| at.saturating_sub(1)),
+    ("down", |at, last| (at + 1).min(last)),
+    ("home", |_, _| 0),
+    ("end", |_, last| last),
+];
 
 impl Marks {
     /// The lines, over the left edge of the pane the conversation is in. The last is alive while the
     /// agent `works`.
     pub fn rail(self, works: impl Fn() -> bool + Copy + 'static) -> AnyElement {
-        let many = computed(move || self.all.with(|all| all.len() > 1));
-        when(move || many.get() && fits(), move || self.lines(works)).into_element()
+        let count = computed(move || self.all.with(Vec::len));
+        let alone = stored(false);
+        effect(move || {
+            if count.get() == 1 {
+                alone.replace(true);
+            }
+        });
+        let many = computed(move || count.get() > 1);
+        when(
+            move || many.get() && fits(),
+            move || self.lines(works, opening(count.get_untracked(), alone.with(|alone| *alone))),
+        )
+        .into_element()
     }
 
-    fn lines(self, works: impl Fn() -> bool + Copy + 'static) -> View {
-        let pane = signal((0.0_f32, 0.0_f32));
+    /// The lines, of which the first `at_first` were there before.
+    fn lines(self, works: impl Fn() -> bool + Copy + 'static, at_first: usize) -> View {
+        let pane = signal(Size::<Points>::default());
         let count = computed(move || self.all.with(Vec::len));
-        let stack = computed(move || Stack::of(count.get(), pane.get().1));
-        let lines = computed(move || Lines::within((pane.get().0 - room::COLUMN) / 2.0));
+        let stack = computed(move || Stack::of(count.get(), pane.get().height.0));
+        let sizes = computed(move || Lines::within((pane.get().width.0 - room::COLUMN) / 2.0));
         let read = computed(move || {
             let read = self.read.get();
             self.all.with(|all| all.iter().position(|mark| Some(mark.place) == read))
         });
         // How far down the stack the pointer is, while it is on it.
         let pointer = signal(None::<f32>);
+        // The line the keyboard is on.
+        let focus = signal(None::<usize>);
+        // The one Tab comes to: the keyboard goes on to the others with the arrow keys.
+        let stop = computed(move || focus.get().or(read.get()).unwrap_or_default());
+        // How far down the stack the line pointed at is, by the pointer or by the keyboard.
+        let aim = computed(move || pointer.get().or_else(|| focus.get().map(|index| stack.get().middle(index))));
+        let by_keyboard = computed(move || focus.get().is_some());
+        effect(move || {
+            if !by_keyboard.get() {
+                return;
+            }
+            for (key, to) in KEYS {
+                let options = KeyOptions { when: When::NotEditing, repeat: true, ..KeyOptions::default() };
+                on_key_with(key, options, move |_: &str| {
+                    let last = count.get_untracked().saturating_sub(1);
+                    focus.update(|at| *at = at.map(|at| to(at, last)));
+                });
+            }
+        });
         let shift = signal(0.0_f32);
         effect(move || {
-            let to = stack.get().shift(read.get().unwrap_or_default());
+            let to = stack.get().shift(stop.get());
             // Lines never move away from under the pointer.
             if pointer.get().is_none() && shift.get_untracked() != to {
                 shift.set(to);
             }
         });
-        let at_first = untracked(|| count.get());
         let row = move |mark: ReadSignal<Mark>, index: ReadSignal<usize>| {
             let place = mark.with_untracked(|mark| mark.place);
             let begins = index.get_untracked();
@@ -72,11 +123,18 @@ impl Marks {
                 motion::mark_sent()
             });
             let here = computed(move || read.get() == Some(index.get()));
-            let near = computed(move || pointer.get().is_some_and(|y| stack.get().nearest(y) == index.get()));
+            let near = computed(move || aim.get().is_some_and(|y| stack.get().nearest(y) == index.get()));
             let alive = computed(move || works() && index.get() + 1 == count.get());
-            let long = computed(move || {
-                lines.get().long(stack.get(), index.get(), here.get(), pointer.get()) / lines.get().most
+            let focused = computed(move || focus.get() == Some(index.get()));
+            let button = element_ref();
+            effect(move || {
+                if focused.get() {
+                    button.focus();
+                }
             });
+            // How much of the longest it may be a line shows.
+            let share =
+                computed(move || sizes.get().long(stack.get(), index.get(), here.get(), aim.get()) / sizes.get().most);
             let was_alive = std::cell::Cell::new(false);
             effect(move || {
                 let now = alive.get();
@@ -86,11 +144,14 @@ impl Marks {
                 if now {
                     let _ = line.play(motion::mark_breathes());
                 } else {
-                    let _ = line.value(MotionChannel::Opacity).timing(1.0, motion::BASE, Easing::EaseOut);
+                    let _ = line.value(MotionChannel::Opacity).timing(
+                        1.0,
+                        motion::duration_ms(motion::BASE),
+                        Easing::EaseOut,
+                    );
                 }
             });
-            let pace =
-                move || motion::duration_ms(if pointer.get().is_some() { motion::INSTANT } else { motion::BASE });
+            let pace = move || motion::duration_ms(if aim.get().is_some() { motion::INSTANT } else { motion::BASE });
             let color = move || {
                 if alive.get() {
                     paint::LIVE()
@@ -100,25 +161,44 @@ impl Marks {
                     tokens::faint_line()
                 }
             };
+            // Not `nsh_base::button()`, which does not tell of the keyboard coming to it.
             view()
+                .element_ref(&button)
                 .h(move || px(stack.get().pitch))
                 .justify_center()
-                .pl(move || px(lines.get().edge))
+                .pl(move || px(sizes.get().edge))
                 .opacity(move || stack.get().shows(index.get(), shift.get()))
+                .active(|s| s.opacity(PRESSED))
                 .accessible(true)
                 .role(AccessibilityRole::Button)
                 .label(move || mark.with(|mark| mark.words.clone()))
-                .focusable(false)
+                .accessibility_state(move || AccessibilityState {
+                    current: here.get().then_some(AccessibilityCurrent::True),
+                    ..AccessibilityState::default()
+                })
+                .focusable(move || stop.get() == index.get())
+                .on_focus(move || {
+                    // A press may give it the keyboard as well, and is no way there by it.
+                    if pointer.get_untracked().is_none() {
+                        focus.set(Some(index.get_untracked()));
+                    }
+                })
+                .on_blur(move || {
+                    if focused.get_untracked() {
+                        focus.set(None);
+                    }
+                })
                 .on_press(move || self.go(place))
                 .child(
                     view().origin_left().bind_motion(&line).child(
                         view()
                             .h(px(THICK))
-                            .w(move || px(lines.get().most))
+                            .w(move || px(sizes.get().most))
                             .rounded_full()
                             .origin_left()
-                            .scale_x(move || long.get())
+                            .scale_x(move || share.get())
                             .bg(color)
+                            .style_when(move || focused.get(), focus_ring)
                             .transition()
                             .duration(pace)
                             .ease_out(),
@@ -126,7 +206,7 @@ impl Marks {
                 )
         };
         let strip = view()
-            .w(move || px(lines.get().strip()))
+            .w(move || px(sizes.get().strip()))
             .h(move || px(stack.get().tall))
             .overflow_hidden()
             .role(AccessibilityRole::List)
@@ -144,28 +224,30 @@ impl Marks {
                     .on_mouse_leave(move |_: &MouseEvent| pointer.set(None))
                     .child(each(move || self.all.get(), |mark: &Mark| mark.place, row)),
             );
-        let near = computed(move || pointer.get().map(|y| stack.get().nearest(y)));
+        let near = computed(move || aim.get().map(|y| stack.get().nearest(y)));
         let down = move |index: usize| {
             let stack = stack.get();
-            (pane.get().1 - stack.tall) / 2.0 + stack.middle(index) - shift.get()
+            (pane.get().height.0 - stack.tall) / 2.0 + stack.middle(index) - shift.get()
         };
-        let beside = move || lines.get().strip() + BESIDE;
-        let wide = move || PREVIEW.min(pane.get().0 - beside() - room::INSET);
+        let beside = move || sizes.get().strip() + BESIDE;
+        let wide = move || PREVIEW.min(pane.get().width.0 - beside() - room::INSET);
         view()
             .absolute()
             .inset_0()
             .justify_center()
             .items_start()
             .pointer_events(PointerEvents::BoxNone)
-            .on_layout(move |bounds: &Bounds<Points>| pane.set((bounds.size.width.0, bounds.size.height.0)))
+            .on_layout(move |bounds: &Bounds<Points>| pane.set(bounds.size))
             .child(strip)
-            .child(self.preview(near, down, beside, wide))
+            .child(self.preview(near, move || by_keyboard.get_untracked(), down, beside, wide))
     }
 
-    /// What the message whose line is `near` the pointer was about, moving along with it.
+    /// What the message whose line is `near`est to what points at them was about, moving along with it.
+    /// It shows `at_once` for the keyboard, which does not pass by as a pointer does.
     fn preview(
         self,
         near: Memo<Option<usize>>,
+        at_once: impl Fn() -> bool + 'static,
         down: impl Fn(usize) -> f32 + Copy + 'static,
         beside: impl Fn() -> f32 + Copy + 'static,
         wide: impl Fn() -> f32 + Copy + 'static,
@@ -179,7 +261,9 @@ impl Marks {
                 return;
             };
             picked.set(index);
-            if !up.get_untracked() {
+            if at_once() {
+                up.set(true);
+            } else if !up.get_untracked() {
                 drop(set_timeout(REST, move || {
                     if untracked(|| near.try_get()).flatten().is_some() {
                         up.set(true);
@@ -247,5 +331,17 @@ impl Marks {
                 )
         })
         .into_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opening;
+
+    #[test]
+    fn the_second_message_sent_springs_out_beside_the_first() {
+        assert_eq!(opening(2, true), 1);
+        assert_eq!(opening(2, false), 2, "both were there as the conversation opened");
+        assert_eq!(opening(9, true), 9, "its earlier messages came in late");
     }
 }

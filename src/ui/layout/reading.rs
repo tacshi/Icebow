@@ -12,15 +12,20 @@ const LAST_STRETCH: f32 = 0.5;
 /// How far off still counts as there, as offsets are rounded to the screen's pixels.
 const ROUNDED: f32 = 1.0;
 
-/// What shows of a conversation: how far down it is scrolled, how much shows, and how far down it goes.
+/// What shows of a conversation: how far down it is scrolled, how much shows, and how tall all of it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Seen {
     pub at: f32,
     pub height: f32,
-    pub end: f32,
+    pub all: f32,
 }
 
 impl Seen {
+    /// How far down it goes.
+    pub fn end(&self) -> f32 {
+        (self.all - self.height).max(0.0)
+    }
+
     pub fn is_at(&self, at: f32) -> bool {
         (self.at - at).abs() <= ROUNDED
     }
@@ -30,6 +35,8 @@ impl Seen {
 struct Trip {
     id: u64,
     to: f32,
+    /// Whether it goes down there.
+    down: bool,
     arrived: Box<dyn FnOnce()>,
 }
 
@@ -93,7 +100,7 @@ impl Reading {
             let (was_wide, was_tall) = was.replace((width, height));
             let resized = |was: f32, now: f32| was > 0.0 && (was - now).abs() > 0.5;
             let keeps_up = settle_now(Follow::layout_changed);
-            self.grew(height);
+            self.laid_out(Seen { all: height, ..self.seen.get_untracked() }, keeps_up);
             if keeps_up {
                 let both = resized(was_wide, width) && resized(was_tall, height);
                 self.list.scroll_to_end(both && motion::pane_animating());
@@ -103,6 +110,10 @@ impl Reading {
         scroll
             .element_ref(&self.list)
             .event_throttle(50.0)
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let keeps_up = untracked(|| self.follows()) && !untracked(paused);
+                self.laid_out(Seen { height: bounds.size.height.0, ..self.seen.get_untracked() }, keeps_up);
+            })
             .on_wheel(move |wheel: &WheelEvent| {
                 let down = wheel.delta.points(Points(1.0)).y.0;
                 self.taken(|follow| follow.wheel(down));
@@ -148,36 +159,38 @@ impl Reading {
     }
 
     fn moved(self, scrolled: &ScrollEvent) {
-        let (height, all) = (scrolled.size.height.0, scrolled.content_size.height.0);
-        let end = (all - height).max(0.0);
+        let seen = Seen { at: 0.0, height: scrolled.size.height.0, all: scrolled.content_size.height.0 };
         let at = self.settle(|follow| {
-            follow.moved(scrolled.offset.y.0, end);
+            follow.moved(scrolled.offset.y.0, seen.end());
             follow.at
         });
-        self.show(Seen { at, height, end });
+        self.show(Seen { at, ..seen });
     }
 
     /// It came to rest `at` points down.
     fn rested(self, at: f32) {
         let seen = self.seen.get_untracked();
-        self.show(Seen { at: at.clamp(0.0, seen.end), ..seen });
+        self.show(Seen { at: at.clamp(0.0, seen.end()), ..seen });
     }
 
-    /// What it holds is `all` points tall now.
-    fn grew(self, all: f32) {
-        let seen = self.seen.get_untracked();
-        if seen.height > 0.0 {
-            self.show(Seen { end: (all - seen.height).max(0.0), ..seen });
-        }
+    /// It or what it holds is as tall as in `seen` now, and no scroll tells of that. It is about to be
+    /// at its end when it `keeps_up` with that.
+    fn laid_out(self, seen: Seen, keeps_up: bool) {
+        let at = if keeps_up { seen.end() } else { seen.at.min(seen.end()) };
+        self.show(Seen { at, ..seen });
     }
 
     /// `seen` is what shows now. A trip is over once it is there: not every platform tells of the end
-    /// of a scroll that no one's hand began.
+    /// of a scroll that no one's hand began. One down to where the conversation ended is over as well
+    /// once that grew and was kept up with.
     fn show(self, seen: Seen) {
         if self.seen.get_untracked() != seen {
             self.seen.set(seen);
         }
-        let there = self.trip.with(|trip| trip.take_if(|trip| seen.is_at(trip.to)));
+        let follows = self.follows.get_untracked();
+        let there = self
+            .trip
+            .with(|trip| trip.take_if(|trip| seen.is_at(trip.to) || (follows && trip.down && seen.at > trip.to)));
         if let Some(trip) = there {
             (trip.arrived)();
         }
@@ -206,10 +219,11 @@ impl Reading {
     /// Glides to `to` points down and says so with `arrived`, unless the person takes it elsewhere
     /// before. Most of a long way is cut short, out of sight, so that every way takes about as long.
     pub fn go_to(self, to: f32, arrived: impl FnOnce() + 'static) {
-        let Seen { at, height, end } = self.seen.get_untracked();
-        let to = to.clamp(0.0, end);
-        let stays = !self.on_the_way() && (to - at).abs() <= ROUNDED;
-        self.taken(|follow| follow.go_to(to));
+        let seen = self.seen.get_untracked();
+        let Seen { at, height, .. } = seen;
+        let to = to.clamp(0.0, seen.end());
+        let stays = !self.on_the_way() && seen.is_at(to);
+        self.taken(|follow| follow.go_to(at, to, seen.end()));
         if stays {
             arrived();
             return;
@@ -218,7 +232,7 @@ impl Reading {
             *trips += 1;
             *trips
         });
-        self.trip.replace(Some(Trip { id, to, arrived: Box::new(arrived) }));
+        self.trip.replace(Some(Trip { id, to, down: to > at, arrived: Box::new(arrived) }));
         let way = to - at;
         if reduce_motion() || way.abs() <= height * NEAR_BY {
             let _ = self.shade.timing(1.0, motion::duration_ms(motion::INSTANT), Easing::EaseOut);

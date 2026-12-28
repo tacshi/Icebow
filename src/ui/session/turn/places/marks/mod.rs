@@ -10,7 +10,7 @@ use nsh_base::text_view::Parser;
 use nsh_core::prelude::*;
 
 use super::{
-    super::{said_by_person, work::summed},
+    super::{said_by_person, work::summed_up},
     Place,
 };
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
     timeline::{Block, Said, SentFile},
     ui::{
         layout::{Reading, Seen},
-        motion,
+        motion, paint,
         tokens::{self, Ink},
     },
 };
@@ -45,7 +45,7 @@ struct Gist {
     words: SharedString,
     /// How the first answer to it begins.
     reply: Option<SharedString>,
-    /// The work done for it first, in a line.
+    /// The work done for it, in a line.
     work: Option<SharedString>,
     at: u64,
 }
@@ -87,7 +87,12 @@ impl Marks {
         let read = computed(move || {
             let seen = reading.seen();
             let stays = reached.get().filter(|(_, at)| seen.is_at(*at)).map(|(place, _)| place);
-            stays.or_else(|| spots.with(|spots| being_read(spots.iter().map(|(place, spot)| (*place, spot.top)), seen)))
+            // What others said has a spot as well, but none to go to: it is part of what followed.
+            let sent = |spots: &BTreeMap<usize, Spot>| {
+                let top = |mark: &Mark| Some((mark.place, spots.get(&mark.place)?.top));
+                all.with(|all| being_read(all.iter().filter_map(top), seen))
+            };
+            stays.or_else(|| spots.with(sent))
         });
         effect(move || {
             let _ = all.with(Vec::len);
@@ -118,11 +123,12 @@ impl Marks {
         let Some(Place(place)) = use_context::<Place>() else { return turn };
         let message = element_ref();
         cleanup(move || {
-            if untracked(|| self.spots.try_get()).is_some_and(|spots| spots.contains_key(&place)) {
+            // The marks may be gone first, with all of theirs.
+            let lives = untracked(|| self.lit.try_get()).is_some();
+            let is_this = |spots: &BTreeMap<usize, Spot>| spots.get(&place).is_some_and(|spot| spot.message == message);
+            if lives && self.spots.with_untracked(is_this) {
                 self.spots.update(|spots| {
-                    if spots.get(&place).is_some_and(|spot| spot.message == message) {
-                        spots.remove(&place);
-                    }
+                    spots.remove(&place);
                 });
             }
         });
@@ -138,18 +144,24 @@ impl Marks {
 
     /// What lights up behind the words of the message at the [`Place`] here once it is gone to.
     pub(in crate::ui::session::turn) fn light(self) -> AnyElement {
+        self.lights(|light| light.rounded(paint::CORNER_LG).bg(|| tokens::ink(Ink::LiveWash)))
+    }
+
+    /// What lights up around the pictures or files of the message at the [`Place`] here, sent without
+    /// words, once it is gone to.
+    pub(in crate::ui::session::turn) fn ring(self) -> AnyElement {
+        self.lights(|light| light.rounded(paint::CORNER_MD))
+    }
+
+    fn lights(self, look: fn(View) -> View) -> AnyElement {
         let Some(Place(place)) = use_context::<Place>() else { return view().into_element() };
         when(
             move || self.lit.get() == Some(place),
-            || {
+            move || {
                 let lands = motion().entering(motion::mark_lands());
-                view()
-                    .absolute()
-                    .inset_0()
-                    .rounded(crate::ui::paint::CORNER_LG)
+                look(view().absolute().inset_0())
                     .border_2()
-                    .border_color(crate::ui::paint::LIVE)
-                    .bg(|| tokens::ink(Ink::LiveWash))
+                    .border_color(paint::LIVE)
                     .pointer_events(PointerEvents::None)
                     .bind_motion(&lands)
                     .test_id("mark-landed")
@@ -184,7 +196,7 @@ impl Marks {
         }));
     }
 
-    /// Goes to the message before the one read, or after it for `later`: after the last is the end.
+    /// Goes to the message before the one read, or after it for `later`, where there is one.
     fn step(self, later: bool) -> bool {
         let on_the_way = self.wanted.get_untracked().filter(|_| self.reading.on_the_way());
         let read = on_the_way.or(self.read.get_untracked());
@@ -193,12 +205,11 @@ impl Marks {
             on_the_way.is_none()
                 && self.spots.with_untracked(|spots| spots.get(&place).is_some_and(|spot| spot.top < seen.at))
         };
-        match self.all.with_untracked(|all| next(all, read, later, above)) {
-            Some(place) => self.go(place),
-            None if later => self.reading.to_end(),
-            None => return false,
+        let to = self.all.with_untracked(|all| next(all, read, later, above));
+        if let Some(place) = to {
+            self.go(place);
         }
-        true
+        to.is_some()
     }
 
     fn gist(self, index: usize) -> Option<Gist> {
@@ -209,7 +220,7 @@ impl Marks {
 
 /// The message read: the last to have come up to where one is read, or the last of all at the end.
 fn being_read(tops: impl DoubleEndedIterator<Item = (usize, f32)>, seen: Seen) -> Option<usize> {
-    let line = if seen.end - seen.at <= AT_END { f32::INFINITY } else { seen.at + seen.height * READ_AT };
+    let line = if seen.end() - seen.at <= AT_END { f32::INFINITY } else { seen.at + seen.height * READ_AT };
     let mut first = None;
     for (place, top) in tops.rev() {
         if top <= line {
@@ -242,11 +253,12 @@ fn sent_in(blocks: &[Block]) -> Vec<Mark> {
 
 fn gist(blocks: &[Block], place: usize) -> Option<Gist> {
     let Block::Said(said) = blocks.get(place)? else { return None };
-    let after =
-        || blocks[place + 1..].iter().take_while(|block| !matches!(block, Block::Said(said) if said_by_person(said)));
-    let work = after().find_map(|block| if let Block::Work(work) = block { Some(summed(work)) } else { None });
+    // What follows the next message is about that one, whoever sent it.
+    let after = || blocks[place + 1..].iter().take_while(|block| !matches!(block, Block::Said(_)));
+    let work: Vec<_> =
+        after().filter_map(|block| if let Block::Work(work) = block { Some(work) } else { None }).collect();
     let reply = after().find_map(|block| if let Block::Answer(answer) = block { begins(&answer.text) } else { None });
-    Some(Gist { words: named(said), reply, work, at: said.at })
+    Some(Gist { words: named(said), reply, work: summed_up(&work), at: said.at })
 }
 
 /// A message in one line: its words, or else what was sent without any.

@@ -334,21 +334,27 @@ fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'stati
 }
 
 /// What came of a stretch of work, in a line: how long it took and its steps.
-pub(super) fn summed(stretch: &Work) -> SharedString {
-    let took =
-        (stretch.from_ms > 0 && stretch.to_ms >= stretch.from_ms).then(|| lasted(stretch.to_ms - stretch.from_ms));
-    let head = match (stretch.stands, took) {
+fn summed(stretch: &Work) -> SharedString {
+    summed_up(&[stretch]).unwrap_or_default()
+}
+
+/// What came of all of `stretches`, one after the other, in a line. `None` when there are none.
+pub(super) fn summed_up(stretches: &[&Work]) -> Option<SharedString> {
+    let last = stretches.last()?;
+    let timed = |work: &&Work| (work.from_ms > 0 && work.to_ms >= work.from_ms).then(|| work.to_ms - work.from_ms);
+    let took = stretches.iter().filter_map(timed).reduce(|all, one| all + one).map(lasted);
+    let head = match (last.stands, took) {
         (Stands::Live, _) => tr_string("sessions.turn.work.working"),
         (Stands::Stopped, Some(took)) => tr_args_string("sessions.turn.work.stopped_after", &[("took", &took)]),
         (Stands::Stopped, None) => tr_string("tray.status.stopped"),
         (Stands::Done, Some(took)) => tr_args_string("sessions.turn.work.worked_for", &[("took", &took)]),
         (Stands::Done, None) => tr_string("sessions.turn.work.worked"),
     };
-    match stretch.steps() {
+    Some(match stretches.iter().map(|work| work.steps()).sum::<u32>() {
         0 => head.into(),
         1 => tr_args("sessions.turn.work.steps_one", &[("head", &head)]),
         steps => tr_args("sessions.turn.work.steps_many", &[("head", &head), ("steps", &steps)]),
-    }
+    })
 }
 
 /// Space above and below each row on the steps' rail; between two rows it adds up to the gap the

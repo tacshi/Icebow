@@ -90,6 +90,8 @@ pub(super) fn said(
                 },
             ))
     });
+    // Without a bubble, what was sent instead of words lights up.
+    let ring = move || when(move || !has_bubble(), move || marks.map(Marks::ring)).into_element();
     let sending_status = when(is_sending, || {
         let arrives = motion().entering(motion::line_arrives());
         view()
@@ -123,8 +125,14 @@ pub(super) fn said(
                 .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
-        .child(sent_pictures(move || of().pictures, on_look))
-        .child(went_along(along))
+        .child(sent_pictures(move || of().pictures, on_look, ring))
+        .child(
+            view()
+                .max_w_full()
+                .style_when(move || along().is_empty(), |s| s.hidden())
+                .child(went_along(along))
+                .child(ring()),
+        )
         .child(bubble)
         .child(sending_status)
         .child(ready_acts);
@@ -401,6 +409,7 @@ fn sent_picture_placeholder(failed: bool) -> View {
 fn sent_pictures(
     all: impl Fn() -> Vec<SentPicture> + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    ring: impl Fn() -> AnyElement + 'static,
 ) -> impl IntoElement {
     let keyed = move || all().into_iter().enumerate().collect::<Vec<_>>();
     let one = move |picture: ReadSignal<(usize, SentPicture)>, _| {
@@ -543,11 +552,14 @@ fn sent_pictures(
     when(
         move || !all().is_empty(),
         move || {
-            view().flex_row().flex_wrap().justify_end().gap_1p5().max_w(relative(BUBBLE)).child(each(
-                keyed,
-                |(at, picture): &(usize, SentPicture)| (*at, picture.name.clone()),
-                one,
-            ))
+            view()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .gap_1p5()
+                .max_w(relative(BUBBLE))
+                .child(each(keyed, |(at, picture): &(usize, SentPicture)| (*at, picture.name.clone()), one))
+                .child(ring())
         },
     )
 }
