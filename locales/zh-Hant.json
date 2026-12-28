@@ -1676,6 +1676,9 @@
     },
     "settings_sessions": {
       "bring_back_title": "恢復 %{title}",
+      "clear_archived": "清空已封存工作階段",
+      "clear_archived_kept_one": "保留了 1 個已封存工作階段，因為它仍有工作樹、未合併分支或分支工作階段相依。",
+      "clear_archived_kept_many": "保留了 %{count} 個已封存工作階段，因為它們仍有工作樹、未合併分支或分支工作階段相依。",
       "it": "它",
       "open_title": "打開 %{title}",
       "unexpected_sign_in_response_why": "登入傳回未預期的回應：%{why}"
@@ -4367,6 +4370,9 @@
     "delete_branch_about": "這將在遠端儲存庫中刪除 PR #%{number} 的來源分支。",
     "revert_pr_title": "還原 PR #%{number}？",
     "revert_pr_about": "這將建立還原 Pull Request 以撤銷 PR #%{number} 已合併的變更。",
+    "clear_archived_title_one": "清空 1 個已封存工作階段？",
+    "clear_archived_title_many": "清空 %{count} 個已封存工作階段？",
+    "clear_archived_about": "這將永久刪除這些已封存工作階段、其歷史記錄以及移交與接收的檔案。仍有工作樹、未合併分支或分支工作階段相依的工作階段將被保留。此操作無法復原。",
     "reset_shortcuts_title": "重設所有自訂快捷鍵？",
     "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。",
     "stop_hosting_title": "不再在這台電腦上執行工作階段？",

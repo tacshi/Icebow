@@ -1007,6 +1007,8 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
         ),
         (Call::SetWeb { web: None }, "web.set", json!({ "web": null })),
         (Call::OpenWeb {}, "web.open", json!({})),
+        (Call::ClearArchived { sessions: Vec::new() }, "sessions.clearArchived", json!({})),
+        (Call::ClearArchived { sessions: vec![session()] }, "sessions.clearArchived", json!({ "sessions": ["w1"] })),
         (Call::BeginSchedule { id: "a1".into() }, "schedules.begin", json!({ "id": "a1" })),
         (
             Call::TestScheduleGate {

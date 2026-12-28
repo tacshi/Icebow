@@ -403,3 +403,48 @@ fn machine_info_summary_and_wire_compat() {
     assert!(decoded.machine.is_empty());
     assert_eq!(decoded.machine.summary(&decoded.system), "macOS");
 }
+
+#[test]
+fn effort_xhigh_labels_normalize_to_extra_high() {
+    assert_eq!(normalize_effort_choice_name("xhigh", "Extra"), Some("Extra High"));
+    assert_eq!(normalize_effort_choice_name("xhigh", "Xhigh"), Some("Extra High"));
+    assert_eq!(normalize_effort_choice_name("extra_high", "Extra High"), Some("Extra High"));
+    assert_eq!(normalize_effort_choice_name("high", "High"), None);
+    assert_eq!(normalize_effort_choice_name("other", "Extra"), None);
+
+    let mut agy_effort = AgentOption {
+        id: "thought_level".into(),
+        name: "Thinking Level".into(),
+        about: String::new(),
+        category: "thought_level".into(),
+        choices: vec![
+            OptionChoice { value: "low".into(), name: "Low".into(), about: String::new() },
+            OptionChoice { value: "high".into(), name: "High".into(), about: String::new() },
+            OptionChoice { value: "xhigh".into(), name: "Extra".into(), about: String::new() },
+        ],
+        current: "xhigh".into(),
+        chosen: String::new(),
+    };
+
+    assert_eq!(active_option_name(&agy_effort, &[]), "Extra High");
+    assert_eq!(OptionKind::Effort.display_name(std::slice::from_ref(&agy_effort), Some("xhigh")), "Extra High");
+    assert_eq!(OptionKind::Effort.display_name(std::slice::from_ref(&agy_effort), Some("Extra High")), "Extra High");
+    assert_eq!(match_option_choice(&agy_effort, "Extra High").map(|c| c.value.as_str()), Some("xhigh"));
+    assert_eq!(match_option_choice(&agy_effort, "extra_high").map(|c| c.value.as_str()), Some("xhigh"));
+
+    agy_effort.normalize_effort_names();
+    assert_eq!(agy_effort.choices[2].name, "Extra High");
+
+    // Non-effort options with a choice named "Extra" are untouched.
+    let mut non_effort = AgentOption {
+        id: "tier".into(),
+        name: "Tier".into(),
+        about: String::new(),
+        category: String::new(),
+        choices: vec![OptionChoice { value: "xhigh".into(), name: "Extra".into(), about: String::new() }],
+        current: "xhigh".into(),
+        chosen: String::new(),
+    };
+    non_effort.normalize_effort_names();
+    assert_eq!(non_effort.choices[0].name, "Extra");
+}

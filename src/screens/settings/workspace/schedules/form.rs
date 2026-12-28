@@ -56,7 +56,12 @@ fn option_row(
             return view().into_element();
         };
         let opt_id = stored(opt.id.clone());
-        let choices = stored(opt.choices.clone());
+        let choices = stored(
+            opt.choices
+                .iter()
+                .map(|c| (c.value.clone(), opt.choice_display_name(c).to_owned(), c.about.clone()))
+                .collect::<Vec<_>>(),
+        );
         let all_picks = move || {
             let default = Pick {
                 key: SharedString::default(),
@@ -64,10 +69,10 @@ fn option_row(
                 about: SharedString::default(),
             };
             std::iter::once(default)
-                .chain(choices.get().into_iter().map(|c| Pick {
-                    key: c.value.into(),
-                    name: said(&c.name),
-                    about: said(&c.about),
+                .chain(choices.get().into_iter().map(|(value, name, about)| Pick {
+                    key: value.into(),
+                    name: said(&name),
+                    about: said(&about),
                 }))
                 .collect::<Vec<_>>()
         };

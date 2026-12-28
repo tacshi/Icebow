@@ -641,6 +641,22 @@ pub enum OptionKind {
     Effort,
 }
 
+/// Normalizes vendor-specific labels for the `xhigh` effort level (such as Antigravity's
+/// `"Extra"` or Claude Code / Codex's `"Xhigh"`) to `"Extra High"`, matching Antigravity's own
+/// UI and Icebow's `host.extra_high` translations.
+pub fn normalize_effort_choice_name(value: &str, name: &str) -> Option<&'static str> {
+    let v = value.trim();
+    let n = name.trim();
+    let is_xhigh_value =
+        v.eq_ignore_ascii_case("xhigh") || v.eq_ignore_ascii_case("extra_high") || v.eq_ignore_ascii_case("extra-high");
+    let is_xhigh_name = n.eq_ignore_ascii_case("xhigh")
+        || n.eq_ignore_ascii_case("extra high")
+        || n.eq_ignore_ascii_case("extra_high")
+        || n.eq_ignore_ascii_case("extra-high")
+        || (is_xhigh_value && n.eq_ignore_ascii_case("extra"));
+    (is_xhigh_name || (is_xhigh_value && n.is_empty())).then_some("Extra High")
+}
+
 impl AgentOption {
     /// What this option sets, if it is one Icebow reads by meaning.
     pub fn kind(&self) -> Option<OptionKind> {
@@ -655,6 +671,28 @@ impl AgentOption {
             || ["thought", "reason", "effort", "think"].iter().any(|word| id.contains(word))
             || ["reason", "thought", "effort", "think"].iter().any(|word| name.contains(word));
         effort.then_some(OptionKind::Effort)
+    }
+
+    /// Display label for `choice`, normalizing known effort level synonyms (e.g. `xhigh` -> `"Extra High"`).
+    pub fn choice_display_name<'a>(&self, choice: &'a OptionChoice) -> &'a str {
+        if self.kind() == Some(OptionKind::Effort)
+            && let Some(normalized) = normalize_effort_choice_name(&choice.value, &choice.name)
+        {
+            return normalized;
+        }
+        &choice.name
+    }
+
+    /// Normalizes known effort level display labels in place.
+    pub fn normalize_effort_names(&mut self) {
+        if self.kind() != Some(OptionKind::Effort) {
+            return;
+        }
+        for choice in &mut self.choices {
+            if let Some(normalized) = normalize_effort_choice_name(&choice.value, &choice.name) {
+                choice.name = normalized.to_owned();
+            }
+        }
     }
 }
 
@@ -673,8 +711,7 @@ impl OptionKind {
         options
             .iter()
             .find(|o| o.kind() == Some(self))
-            .and_then(|opt| match_option_choice(opt, raw))
-            .map(|choice| choice.name.clone())
+            .and_then(|opt| match_option_choice(opt, raw).map(|choice| opt.choice_display_name(choice).to_owned()))
             .unwrap_or_else(|| raw.to_owned())
     }
 }
@@ -692,6 +729,12 @@ pub fn match_option_choice<'a>(option: &'a AgentOption, wanted: &str) -> Option<
         .find(|choice| choice.value == wanted)
         .or_else(|| option.choices.iter().find(|choice| choice.value.eq_ignore_ascii_case(wanted)))
         .or_else(|| option.choices.iter().find(|choice| choice.name.eq_ignore_ascii_case(wanted)))
+        .or_else(|| {
+            let wanted_norm = (option.kind() == Some(OptionKind::Effort))
+                .then(|| normalize_effort_choice_name(wanted, wanted))
+                .flatten()?;
+            option.choices.iter().find(|choice| option.choice_display_name(choice).eq_ignore_ascii_case(wanted_norm))
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -706,7 +749,11 @@ pub fn active_option_name(option: &AgentOption, chosen: &[Chosen]) -> String {
     let Some(value) = resolve_option_value(option, chosen) else {
         return String::new();
     };
-    option.choices.iter().find(|c| c.value == value).map_or_else(|| value.to_owned(), |c| c.name.clone())
+    option
+        .choices
+        .iter()
+        .find(|c| c.value == value)
+        .map_or_else(|| value.to_owned(), |c| option.choice_display_name(c).to_owned())
 }
 
 fn resolve_option_value<'a>(option: &'a AgentOption, chosen: &'a [Chosen]) -> Option<&'a str> {

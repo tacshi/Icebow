@@ -689,6 +689,10 @@ impl Host {
             let next = sessions.iter().find(|s| s.id == *open_id).map(sig);
             next.is_some() && prev != next
         });
+        let close_cleared_archived = self.open.get_untracked().is_some_and(|open_id| {
+            self.sessions.with_untracked(|prev| prev.iter().any(|s| s.id == open_id && s.archived))
+                && !sessions.iter().any(|s| s.id == open_id)
+        });
         self.prune_session_caches(&sessions);
         let started_known = self.starting.with_untracked(|starting| {
             starting
@@ -697,6 +701,9 @@ impl Host {
                 .is_some_and(|id| Self::is_session_known(&sessions, id))
         });
         batch(|| {
+            if close_cleared_archived {
+                self.open.set(None);
+            }
             if started_known {
                 self.starting.set(None);
             }

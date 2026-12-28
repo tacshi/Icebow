@@ -367,8 +367,10 @@ impl On {
             .map(|chosen| {
                 offer
                     .and_then(|o| o.options.iter().find(|opt| opt.id == chosen.id))
-                    .and_then(|opt| match_option_choice(opt, &chosen.value))
-                    .map_or_else(|| chosen.value.clone(), |choice| choice.name.clone())
+                    .and_then(|opt| {
+                        match_option_choice(opt, &chosen.value).map(|choice| opt.choice_display_name(choice).to_owned())
+                    })
+                    .unwrap_or_else(|| chosen.value.clone())
             })
             .collect()
     }

@@ -98,7 +98,7 @@ pub use settings::{
     MAX_TEAM_MAX_WAKES, MIN_TEAM_MAX_LIVE, MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, Memory, Missed, OnMiss,
     OnOverlap, OptionChoice, OptionKind, PinnedRelease, ProxyMode, ProxySettings, QuotaCredits, QuotaWindow,
     ResetTicket, ResetTickets, RunOutcome, RunRecord, Schedule, SchedulePolicy, SignIn, TailscaleLoginRequest,
-    TailscalePeer, TailscaleStatus, When, active_option_name, match_option_choice,
+    TailscalePeer, TailscaleStatus, When, active_option_name, match_option_choice, normalize_effort_choice_name,
 };
 pub use stage::{
     canvas::{

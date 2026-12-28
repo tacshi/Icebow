@@ -301,7 +301,8 @@ impl Schedules {
     /// from automated overlap cancellation, timeout kills, and quiet archiving.
     fn is_human_taken_over(&self, session: &SessionId) -> bool {
         let store = self.shared.store();
-        store.is_schedule_run_taken_over(session).unwrap_or(false) || store.has_human_said(session).unwrap_or(false)
+        store.schedule_run_for_session(session).ok().flatten().is_some_and(|r| r.taken_over)
+            || store.has_human_said(session).unwrap_or(false)
     }
 
     /// True while `session` is still working, waiting, retrying, quota-paused, or running finite
@@ -327,17 +328,7 @@ impl Schedules {
         };
         let now = now_ms();
         for row in open_rows {
-            let Some(ref session) = row.session_id else {
-                let _ = self.shared.store().finish_schedule_run_by_id(
-                    row.id,
-                    now,
-                    RunOutcome::Missed,
-                    "Host restarted before session began.",
-                    "",
-                );
-                let _ = self.apply_outcome(&row.schedule_id, OutcomeUpdate::RefreshRecent);
-                continue;
-            };
+            let Some(ref session) = row.session_id else { continue };
             if self.is_session_active(session) {
                 continue;
             }
@@ -349,8 +340,8 @@ impl Schedules {
                     }
                 }
                 Some(s) if s.says.trim() == Sessions::interrupted_says() => {
-                    let _ = self.shared.store().finish_schedule_run_by_id(
-                        row.id,
+                    let _ = self.shared.store().finish_schedule_run_by_session(
+                        session,
                         now,
                         RunOutcome::Missed,
                         "Interrupted by host restart.",
@@ -362,8 +353,8 @@ impl Schedules {
                     self.on_session_stopped(session, &s.says);
                 }
                 None => {
-                    let _ = self.shared.store().finish_schedule_run_by_id(
-                        row.id,
+                    let _ = self.shared.store().finish_schedule_run_by_session(
+                        session,
                         now,
                         RunOutcome::Missed,
                         "Session no longer exists.",

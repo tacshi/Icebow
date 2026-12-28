@@ -1676,6 +1676,9 @@
     },
     "settings_sessions": {
       "bring_back_title": "%{title} 다시 가져오기",
+      "clear_archived": "보관된 세션 비우기",
+      "clear_archived_kept_one": "워크트리, 병합되지 않은 브랜치 또는 포크가 남아 있어 보관된 세션 1개를 유지했습니다.",
+      "clear_archived_kept_many": "워크트리, 병합되지 않은 브랜치 또는 포크가 남아 있어 보관된 세션 %{count}개를 유지했습니다.",
       "it": "이 항목",
       "open_title": "%{title} 열기",
       "unexpected_sign_in_response_why": "예상치 못한 로그인 응답: %{why}"
@@ -4367,6 +4370,9 @@
     "delete_branch_about": "원격 저장소에서 PR #%{number}의 헤드 브랜치를 삭제합니다.",
     "revert_pr_title": "PR #%{number}을(를) 되돌리시겠습니까?",
     "revert_pr_about": "PR #%{number}의 병합된 변경 사항을 취소하는 되돌리기 PR을 생성합니다.",
+    "clear_archived_title_one": "보관된 세션 1개를 비우시겠습니까?",
+    "clear_archived_title_many": "보관된 세션 %{count}개를 비우시겠습니까?",
+    "clear_archived_about": "이 보관된 세션과 기록, 그리고 전달·수신한 파일이 영구적으로 삭제됩니다. 워크트리, 병합되지 않은 브랜치 또는 포크가 남아 있는 세션은 유지됩니다. 이 작업은 되돌릴 수 없습니다.",
     "reset_shortcuts_title": "모든 사용자 지정 단축키를 초기화하시겠습니까?",
     "reset_shortcuts_about": "사용자 지정 키보드 및 리모컨 바인딩이 현재 프리셋 기본값으로 복원됩니다.",
     "stop_hosting_title": "이 컴퓨터에서 세션 실행을 중지하시겠습니까?",

@@ -22,6 +22,9 @@ pub(crate) mod plugins;
 mod schedules;
 mod schema;
 mod sessions;
+pub(crate) use sessions::ClearArchivedResult;
+#[cfg(test)]
+mod clear_archived_tests;
 mod team;
 #[cfg(test)]
 mod tests;

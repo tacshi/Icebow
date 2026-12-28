@@ -681,6 +681,7 @@ impl Setup {
             let mut options: Vec<AgentOption> =
                 said.and_then(|said| serde_json::from_str(&said).ok()).unwrap_or_default();
             for option in &mut options {
+                option.normalize_effort_names();
                 let chosen = s.get(&format!("{OPTION}{agent}:{}", option.id))?;
                 option.chosen = chosen
                     .filter(|value| option.choices.iter().any(|choice| choice.value == *value))
@@ -693,10 +694,19 @@ impl Setup {
 
     pub(super) fn keep_options(&self, agent: &str, said: &[AgentOption]) -> Result<()> {
         let key = format!("{OFFERS}{agent}");
+        let prev_raw = self.setting(&key);
         let existing: Vec<AgentOption> =
-            self.setting(&key).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-        let merged = merge_live_options(existing, said);
-        self.set_setting(&key, &serde_json::to_string(&merged)?)
+            prev_raw.as_deref().and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
+        let mut merged = merge_live_options(existing, said);
+        for option in &mut merged {
+            option.normalize_effort_names();
+        }
+        let next_raw = serde_json::to_string(&merged)?;
+        if prev_raw.as_deref() != Some(next_raw.as_str()) {
+            self.set_setting(&key, &next_raw)?;
+            self.tell(Change::Settings);
+        }
+        Ok(())
     }
 
     fn commands_of(&self, agent: &str) -> Vec<AgentCommand> {

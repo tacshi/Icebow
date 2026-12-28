@@ -874,8 +874,7 @@ pub(super) fn automated_card_with(
                 .child(header)
                 .child(
                     label(summary, Type::Step)
-                        .number_of_lines(4_u32)
-                        .text_pretty()
+                        .number_of_lines(1_u32)
                         .text_color(move || if sending() { theme().muted_foreground } else { theme().foreground }),
                 )
                 .child(toggle)
@@ -1230,5 +1229,71 @@ mod tests {
         app.wait_for("Starting").unwrap();
         app.wait_for("id:open-claude").unwrap();
         assert_eq!(app.screen().count("text:/^Sending$/").unwrap(), 0);
+    }
+
+    #[test]
+    fn automated_card_summary_stays_single_line_without_height_jump() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn HeightBench() -> impl IntoElement {
+            let long = signal(false);
+            let notice_card = move || AutomatedNotice {
+                source: SharedString::from("@claude"),
+                subject: Some(SharedString::from("Claude Code")),
+                badge: Some(SharedString::from("Working")),
+                summary: if long.get() {
+                    SharedString::from(
+                        "Row ids here aren't AUTOINCREMENT, so a deleted id can be reused. \
+                         That makes any missed or deliberately kept reference matter across the entire store.",
+                    )
+                } else {
+                    SharedString::from("Reading store.rs")
+                },
+                prompt: SharedString::from("Review the changes"),
+                tone: Tone::Live,
+                icon: Icon::Claude,
+                tag: SharedString::default(),
+                action: Some(CardAction::Viewing),
+            };
+            let content = move || {
+                view()
+                    .w(px(460.0))
+                    .gap_2()
+                    .child(view().test_id("card-wrap").child(automated_card(
+                        notice_card,
+                        |_| {},
+                        view(),
+                        signal(false),
+                        Some(Rc::new(|| {})),
+                    )))
+                    .child(
+                        nsh_base::button()
+                            .test_id("toggle-long")
+                            .on_press(move || long.set(true))
+                            .child(label(|| SharedString::from("Long"), Type::Meta)),
+                    )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(content)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<HeightBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(600.0), Points(400.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Reading store.rs").unwrap();
+        let short_h = app.screen().layout("id:card-wrap").unwrap().unwrap().bounds.size.height.0;
+
+        app.press("id:toggle-long").unwrap();
+        app.wait_for("text:/Row ids here/").unwrap();
+        let long_h = app.screen().layout("id:card-wrap").unwrap().unwrap().bounds.size.height.0;
+
+        assert!(
+            (short_h - long_h).abs() < 0.5,
+            "automated card height must not jump when summary grows: short={short_h}, long={long_h}"
+        );
     }
 }

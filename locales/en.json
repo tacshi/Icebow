@@ -1676,6 +1676,9 @@
     },
     "settings_sessions": {
       "bring_back_title": "Bring back %{title}",
+      "clear_archived": "Clear archived sessions",
+      "clear_archived_kept_one": "1 archived session was kept because it still has a worktree, unmerged branch, or fork.",
+      "clear_archived_kept_many": "%{count} archived sessions were kept because they still have a worktree, unmerged branch, or fork.",
       "it": "It",
       "open_title": "Open %{title}",
       "unexpected_sign_in_response_why": "Unexpected sign-in response: %{why}"
@@ -4367,6 +4370,9 @@
     "delete_branch_about": "This deletes the head branch for PR #%{number} on the remote repository.",
     "revert_pr_title": "Revert PR #%{number}?",
     "revert_pr_about": "This opens a revert pull request undoing the merged changes from PR #%{number}.",
+    "clear_archived_title_one": "Clear 1 archived session?",
+    "clear_archived_title_many": "Clear %{count} archived sessions?",
+    "clear_archived_about": "This permanently deletes these archived sessions, their history, and their handed-over and received files. Sessions with an active worktree, unmerged branch, or fork are kept. This cannot be undone.",
     "reset_shortcuts_title": "Reset all custom shortcuts?",
     "reset_shortcuts_about": "All custom keyboard and remote bindings will return to the active preset defaults.",
     "stop_hosting_title": "Stop running sessions on this computer?",

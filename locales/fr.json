@@ -1676,6 +1676,9 @@
     },
     "settings_sessions": {
       "bring_back_title": "Restaurer %{title}",
+      "clear_archived": "Effacer les sessions archivées",
+      "clear_archived_kept_one": "1 session archivée a été conservée car elle possède encore un worktree, une branche non fusionnée ou un fork.",
+      "clear_archived_kept_many": "%{count} sessions archivées ont été conservées car elles possèdent encore un worktree, une branche non fusionnée ou un fork.",
       "it": "Il",
       "open_title": "Ouvrir %{title}",
       "unexpected_sign_in_response_why": "Réponse de connexion inattendue : %{why}"
@@ -4367,6 +4370,9 @@
     "delete_branch_about": "Cela supprime la branche source de la PR #%{number} sur le dépôt distant.",
     "revert_pr_title": "Annuler la PR #%{number} ?",
     "revert_pr_about": "Cela ouvre une PR d’annulation qui défait les modifications fusionnées de la PR #%{number}.",
+    "clear_archived_title_one": "Effacer 1 session archivée ?",
+    "clear_archived_title_many": "Effacer %{count} sessions archivées ?",
+    "clear_archived_about": "Cela supprime définitivement ces sessions archivées, leur historique ainsi que leurs fichiers remis et reçus. Les sessions ayant encore un worktree, une branche non fusionnée ou un fork sont conservées. Cette action est irréversible.",
     "reset_shortcuts_title": "Réinitialiser tous les raccourcis personnalisés ?",
     "reset_shortcuts_about": "Tous les raccourcis clavier et télécommande personnalisés reviendront aux valeurs par défaut du profil actif.",
     "stop_hosting_title": "Ne plus exécuter de sessions sur cet ordinateur ?",

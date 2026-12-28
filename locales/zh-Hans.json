@@ -1676,6 +1676,9 @@
     },
     "settings_sessions": {
       "bring_back_title": "恢复 %{title}",
+      "clear_archived": "清空已归档会话",
+      "clear_archived_kept_one": "保留了 1 个已归档会话，因为它仍有工作树、未合并分支或分支会话依赖。",
+      "clear_archived_kept_many": "保留了 %{count} 个已归档会话，因为它们仍有工作树、未合并分支或分支会话依赖。",
       "it": "它",
       "open_title": "打开 %{title}",
       "unexpected_sign_in_response_why": "登录返回了意外响应：%{why}"
@@ -4367,6 +4370,9 @@
     "delete_branch_about": "这将在远程仓库中删除 PR #%{number} 的源分支。",
     "revert_pr_title": "回滚 PR #%{number}？",
     "revert_pr_about": "这将创建一个回滚拉取请求以撤销 PR #%{number} 已合并的更改。",
+    "clear_archived_title_one": "清空 1 个已归档会话？",
+    "clear_archived_title_many": "清空 %{count} 个已归档会话？",
+    "clear_archived_about": "这将永久删除这些已归档会话、其历史记录以及移交和接收的文件。仍有工作树、未合并分支或分支会话依赖的会话将被保留。此操作无法撤销。",
     "reset_shortcuts_title": "重置所有自定义快捷键？",
     "reset_shortcuts_about": "所有自定义键盘与遥控器绑定都将恢复为当前预设的默认值。",
     "stop_hosting_title": "不再在此电脑上运行会话？",
