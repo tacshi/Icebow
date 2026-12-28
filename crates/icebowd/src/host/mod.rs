@@ -1473,6 +1473,7 @@ impl Host {
             }
             call @ (Call::TeamRead { .. }
             | Call::BoardPost { .. }
+            | Call::BoardTask { .. }
             | Call::TeamDeliverRemote { .. }
             | Call::TeamRemoteSync { .. }
             | Call::TeamRegisterRemote { .. }) => {

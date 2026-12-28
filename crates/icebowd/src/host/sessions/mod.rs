@@ -480,6 +480,16 @@ impl Sessions {
         self.store().summary(session)
     }
 
+    pub(super) fn reject_if_read_only_role(&self, session: &SessionId, tool: &str) -> Result<()> {
+        if let Some(summary) = self.summary(session)?
+            && let Some(sidecar) = summary.role
+            && sidecar.access == icebow_proto::SidecarAccess::ReadOnly
+        {
+            bail!("Read-only sidecar `@{}` cannot call `{tool}`.", sidecar.handle);
+        }
+        Ok(())
+    }
+
     pub(super) fn hops(&self, session: &SessionId) -> Result<u32> {
         self.store().hops(session)
     }

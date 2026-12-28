@@ -19,12 +19,14 @@ impl Keeper {
     pub(super) fn greeted(&mut self, theirs: Hello, asked_ms: u64, heard_ms: u64) {
         self.shared.compress.store(theirs.has(Feature::Deflate), Ordering::Relaxed);
         self.shared.light_errand.store(theirs.has(Feature::LightErrand), Ordering::Relaxed);
+        self.shared.team_tasks.store(theirs.has(Feature::TeamTasks), Ordering::Relaxed);
         self.shared.said_once.store(theirs.has(Feature::SaidOnce), Ordering::Relaxed);
         emit(&self.hear, Update::ShowsScreen(theirs.has(Feature::Screen)));
         emit(&self.hear, Update::ScreenControl(theirs.has(Feature::ScreenControl)));
         emit(&self.hear, Update::ChoosesBranches(theirs.has(Feature::Branches)));
         emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
         emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
+        emit(&self.hear, Update::SupportsTeamTasks(theirs.has(Feature::TeamTasks)));
         emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
         emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
         emit(&self.hear, Update::RewindsFiles(theirs.has(Feature::RewindFiles)));

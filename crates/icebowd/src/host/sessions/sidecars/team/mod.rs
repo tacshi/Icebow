@@ -8,6 +8,7 @@
 //! updates run asynchronously off `Shared::listen()` so `tell()` never re-locks `Store`.
 
 mod board;
+mod tasks;
 
 pub(in crate::host::sessions) use board::Wakes;
 
@@ -45,6 +46,64 @@ struct EndedTurn {
     text: String,
     /// The member told its parent the result itself.
     told: bool,
+}
+
+/// Who asks for a change on a team's board, as the connection it came over shows.
+#[derive(Clone, Copy)]
+enum Caller<'a> {
+    /// The person, in the app.
+    Person,
+    /// The agent of a session on this computer.
+    Agent,
+    /// The agent of `member`, which runs on the paired computer `peer`.
+    Far { member: &'a SessionId, peer: &'a HostId },
+}
+
+impl<'a> Caller<'a> {
+    /// Who a call says it is from, if where it came from may say so: only the person's own app
+    /// speaks for the person, and another computer only for a session it names. `local` is whether
+    /// it came from this computer.
+    fn of(
+        from_user: bool,
+        author_session: Option<&'a SessionId>,
+        peer: Option<&'a HostId>,
+        is_user_client: bool,
+        local: bool,
+    ) -> Result<Self> {
+        match (from_user, author_session, peer) {
+            (true, None, _) if is_user_client => Ok(Self::Person),
+            (true, ..) => bail!("Only an authenticated Icebow UI client can use the board as `user`."),
+            (false, Some(member), Some(peer)) => Ok(Self::Far { member, peer }),
+            (false, Some(_), None) => {
+                bail!("`author_session` is reserved for authenticated paired computers hosting a team member.")
+            }
+            (false, None, None) if local => Ok(Self::Agent),
+            (false, None, _) => bail!("Another computer has to say which of its sessions uses the board."),
+        }
+    }
+
+    /// Refuses all but an agent here on the board of a team that is rooted on another computer: the
+    /// others ask that computer themselves.
+    fn needs_own_agent(self) -> Result<()> {
+        match self {
+            Self::Agent => Ok(()),
+            _ => bail!("What is for the board of a remote team must be sent directly on the root session."),
+        }
+    }
+}
+
+/// Who a change on a team's board is by.
+struct Speaker {
+    /// `"user"`, or the member's session ID.
+    id: String,
+    title: String,
+    parent: Option<SessionId>,
+}
+
+impl Speaker {
+    fn is_person(&self) -> bool {
+        self.id == "user"
+    }
 }
 
 impl Sessions {
@@ -121,18 +180,25 @@ impl Sessions {
         let Some(root_host) = member.root_host else {
             return Ok(());
         };
+        let val = self
+            .ask_team_host(&root_host, Call::TeamRead { session: member.root, since_post: Some(u64::MAX) })
+            .await
+            .context("Could not reach the team's root computer to verify the team live-session limit.")?;
+        Self::enforce_remote_team_live_limit(&val, self.setup.team_max_live())
+    }
+
+    /// Asks the computer a team is rooted on.
+    async fn ask_team_host(&self, root_host: &HostId, call: Call) -> Result<Value> {
         let home = self.shared.home().to_path_buf();
         let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
-        let val = crate::vouch::ask_timeout(
-            &home,
-            &root_host,
-            own_name,
-            Call::TeamRead { session: member.root, since_post: Some(u64::MAX) },
-            PEER_TEAM_TIMEOUT,
-        )
-        .await
-        .context("Could not reach the team's root computer to verify the team live-session limit.")?;
-        Self::enforce_remote_team_live_limit(&val, self.setup.team_max_live())
+        crate::vouch::ask_timeout(&home, root_host, own_name, call, PEER_TEAM_TIMEOUT).await
+    }
+
+    fn show_team(&self, root: &SessionId) -> Result<()> {
+        if let Some(snap) = self.query_team_snapshot(root, None)? {
+            self.shared.tell(Change::Team(Box::new(snap)));
+        }
+        Ok(())
     }
 
     /// Resets the team's automatic board wake counter when the user directly messages any team
@@ -276,6 +342,7 @@ impl Sessions {
         model: Option<&str>,
         effort: Option<&str>,
         branch: Option<&str>,
+        task: Option<u32>,
     ) {
         let existing = self.query_team_membership(parent).ok().flatten();
         if let Some(member) = existing.as_ref()
@@ -295,18 +362,22 @@ impl Sessions {
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
                 branch: branch.map(str::to_owned),
+                task,
             };
             let root_host = root_host.clone();
+            let child = child.clone();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    let _ = crate::vouch::ask_timeout(&home, &root_host, own_name, call, PEER_TEAM_TIMEOUT).await;
+                    let asked = crate::vouch::ask_timeout(&home, &root_host, own_name, call, PEER_TEAM_TIMEOUT);
+                    if let Err(why) = asked.await {
+                        crate::host_log!("{} was not registered with its team's computer: {why:#}", child.0);
+                    }
                 });
             }
             return;
         }
 
         let root = existing.map(|m| m.root).unwrap_or_else(|| parent.clone());
-        let max_wakes = self.setup.team_max_wakes();
         if target_host.0 == THIS_COMPUTER {
             if let Ok(TeamMut::RegisteredLocal(events)) =
                 self.store().team_mutate(TeamOp::RegisterLocal { root: &root, parent, member: child })
@@ -314,9 +385,6 @@ impl Sessions {
                 for ev in events {
                     self.shared.tell(Change::Shell(ev));
                 }
-            }
-            if let Ok(Some(snap)) = self.query_team_snapshot(&root, None) {
-                self.shared.tell(Change::Team(Box::new(snap)));
             }
         } else {
             let reg = RemoteMemberRegistration {
@@ -331,15 +399,16 @@ impl Sessions {
                 effort,
                 branch,
             };
-            if let Ok(TeamMut::Updated { snap, event }) =
-                self.store().team_mutate(TeamOp::RegisterRemote { root: &root, reg: &reg, max_wakes })
+            if let Ok(TeamMut::RegisteredRemote(Some(ev))) =
+                self.store().team_mutate(TeamOp::RegisterRemote { root: &root, reg: &reg })
             {
-                if let Some(ev) = event {
-                    self.shared.tell(Change::Shell(ev));
-                }
-                self.shared.tell(Change::Team(Box::new(snap)));
+                self.shared.tell(Change::Shell(ev));
             }
         }
+        if let Some(task) = task {
+            self.hand_task(&root, parent, child, task);
+        }
+        let _ = self.show_team(&root);
     }
 
     /// Dispatches all Team & Board RPCs for `Host::answer_team_on` / `Host::answer_on`.
@@ -353,18 +422,17 @@ impl Sessions {
     ) -> Result<Value> {
         let caller_peer = from.and_then(|d| crate::vouch::computer_screened_by(home, d));
         let is_user_client = !agent_peer && (ui_client || caller_peer.is_none());
+        let peer = caller_peer.as_ref();
+        let caller_of = |from_user, author| Caller::of(from_user, author, peer, is_user_client, from.is_none());
         match call {
             Call::TeamRead { session, since_post } => self.team_read_async(&session, since_post).await,
             Call::BoardPost { session, body, from_user, author_session } => {
-                self.board_post_async(
-                    &session,
-                    &body,
-                    from_user,
-                    author_session.as_ref(),
-                    caller_peer.as_ref(),
-                    is_user_client,
-                )
-                .await
+                let caller = caller_of(from_user, author_session.as_ref())?;
+                self.board_post_async(&session, &body, caller).await
+            }
+            Call::BoardTask { session, edit, from_user, author_session } => {
+                let caller = caller_of(from_user, author_session.as_ref())?;
+                self.board_task(&session, edit, caller).await
             }
             Call::TeamDeliverRemote { session, prompt, from, report } => {
                 let peer = caller_peer.ok_or_else(|| {
@@ -439,6 +507,7 @@ impl Sessions {
                 model,
                 effort,
                 branch,
+                task,
             } => {
                 let peer = caller_peer.ok_or_else(|| {
                     anyhow::anyhow!("Remote team registration requires an authenticated paired computer.")
@@ -465,16 +534,11 @@ impl Sessions {
                             self.shared.tell(Change::Shell(ev));
                         }
                     }
-                    let snap = self
-                        .query_team_snapshot(&root, None)?
-                        .ok_or_else(|| anyhow::anyhow!("team missing after local grandchild registration"))?;
-                    self.shared.tell(Change::Team(Box::new(snap.clone())));
-                    return Ok(json!({ "team": snap }));
+                    return self.took_grandchild(&root, &parent_session, &member_session, task);
                 }
                 if target_peer != peer && !icebow_link::paired(&icebow_link::other(home, &target_peer)) {
                     bail!("Target computer `{}` is not paired with the team's root computer.", target_peer.0);
                 }
-                let max_wakes = self.setup.team_max_wakes();
                 let reg = RemoteMemberRegistration {
                     member_session: &member_session,
                     parent_session: &parent_session,
@@ -487,19 +551,36 @@ impl Sessions {
                     effort: effort.as_deref(),
                     branch: branch.as_deref(),
                 };
-                let TeamMut::Updated { snap, event } =
-                    self.store().team_mutate(TeamOp::RegisterRemote { root: &root, reg: &reg, max_wakes })?
+                let TeamMut::RegisteredRemote(event) =
+                    self.store().team_mutate(TeamOp::RegisterRemote { root: &root, reg: &reg })?
                 else {
                     bail!("unexpected remote team registration outcome");
                 };
                 if let Some(ev) = event {
                     self.shared.tell(Change::Shell(ev));
                 }
-                self.shared.tell(Change::Team(Box::new(snap.clone())));
-                Ok(json!({ "team": snap }))
+                self.took_grandchild(&root, &parent_session, &member_session, task)
             }
             _ => bail!("not a team call"),
         }
+    }
+
+    /// Ends taking in `child`, which `parent` started on or from another computer.
+    fn took_grandchild(
+        &self,
+        root: &SessionId,
+        parent: &SessionId,
+        child: &SessionId,
+        task: Option<u32>,
+    ) -> Result<Value> {
+        if let Some(task) = task {
+            self.hand_task(root, parent, child, task);
+        }
+        let snap = self
+            .query_team_snapshot(root, None)?
+            .ok_or_else(|| anyhow::anyhow!("team missing after a member of it was registered"))?;
+        self.shared.tell(Change::Team(Box::new(snap.clone())));
+        Ok(json!({ "team": snap }))
     }
 
     /// Reads the team roster and shared board posts for `session` (proxying to `root_host` if called
@@ -511,17 +592,10 @@ impl Sessions {
     ) -> Result<Value> {
         if let Some(member) = self.query_team_membership(session)? {
             if let Some(ref root_host) = member.root_host {
-                let home = self.shared.home().to_path_buf();
-                let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
-                return crate::vouch::ask_timeout(
-                    &home,
-                    root_host,
-                    own_name,
-                    Call::TeamRead { session: member.root, since_post },
-                    PEER_TEAM_TIMEOUT,
-                )
-                .await
-                .context("Could not reach the team's root computer to read the board.");
+                return self
+                    .ask_team_host(root_host, Call::TeamRead { session: member.root, since_post })
+                    .await
+                    .context("Could not reach the team's root computer to read the board.");
             }
             if let Some(snap) = self.query_team_snapshot(&member.root, since_post)? {
                 let live_count = match self.store().team_query(TeamQuery::LiveCount(&member.root))? {
@@ -540,6 +614,7 @@ impl Sessions {
             title: summary.title,
             members: Vec::new(),
             posts: Vec::new(),
+            tasks: Vec::new(),
             wakes_paused: false,
             updated_ms: summary.updated_ms,
         };
@@ -548,16 +623,7 @@ impl Sessions {
 
     /// Posts a message to the team board (proxying to `root_host` if called from a remote member)
     /// and reactively wakes any `@mentioned` team members, enforcing host wake limits and peer auth.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::host) async fn board_post_async(
-        self: &Arc<Self>,
-        session: &SessionId,
-        body: &str,
-        from_user: bool,
-        author_session: Option<&SessionId>,
-        caller_peer: Option<&HostId>,
-        is_user_client: bool,
-    ) -> Result<Value> {
+    async fn board_post_async(self: &Arc<Self>, session: &SessionId, body: &str, caller: Caller<'_>) -> Result<Value> {
         let body = body.trim();
         if body.is_empty() {
             bail!("Board message cannot be empty.");
@@ -567,25 +633,17 @@ impl Sessions {
         if let Some(ref member) = membership
             && let Some(ref root_host) = member.root_host
         {
-            if author_session.is_some() || from_user {
-                bail!("Board posts to a remote team must be sent directly on the root session.");
-            }
-            let home = self.shared.home().to_path_buf();
-            let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
-            let answer = crate::vouch::ask_timeout(
-                &home,
-                root_host,
-                own_name,
-                Call::BoardPost {
-                    session: member.root.clone(),
-                    body: body.to_owned(),
-                    from_user: false,
-                    author_session: Some(session.clone()),
-                },
-                PEER_TEAM_TIMEOUT,
-            )
-            .await
-            .context("Could not reach the team's root computer to post on the board.")?;
+            caller.needs_own_agent()?;
+            let call = Call::BoardPost {
+                session: member.root.clone(),
+                body: body.to_owned(),
+                from_user: false,
+                author_session: Some(session.clone()),
+            };
+            let answer = self
+                .ask_team_host(root_host, call)
+                .await
+                .context("Could not reach the team's root computer to post on the board.")?;
             let parent = member.parent.as_ref().unwrap_or(&member.root);
             if answer["woken"].as_array().is_some_and(|woken| woken.iter().any(|id| *id == parent.0)) {
                 self.returns.told(session, parent);
@@ -593,48 +651,10 @@ impl Sessions {
             return Ok(answer);
         }
 
-        let root = match membership.as_ref() {
-            Some(m) => m.root.clone(),
-            None => {
-                if self.store().summary(session)?.is_none() {
-                    bail!("That session is no longer on this host.");
-                }
-                if let TeamMut::Ensured(Some(ev)) = self.store().team_mutate(TeamOp::Ensure(session))? {
-                    self.shared.tell(Change::Shell(ev));
-                }
-                session.clone()
-            }
-        };
-
+        let root = self.team_rooted_here(session, membership.as_ref())?;
         let members = self.query_team_members(&root)?;
-        let root_title = self.store().summary(&root)?.map(|s| s.title).unwrap_or_default();
-
-        let (author, author_title, author_parent) = if from_user {
-            if !is_user_client || author_session.is_some() {
-                bail!("Only an authenticated Icebow UI client can post on the board as `user`.");
-            }
-            ("user".to_owned(), "You".to_owned(), None)
-        } else if let Some(remote_sid) = author_session {
-            let Some(peer_id) = caller_peer else {
-                bail!("`author_session` is reserved for authenticated paired computers hosting a team member.");
-            };
-            let Some(found) =
-                members.iter().find(|m| m.session == *remote_sid && m.remote_host.as_ref() == Some(peer_id))
-            else {
-                bail!("Paired computer is not authorized to post on the board as `{}`.", remote_sid.0);
-            };
-            (remote_sid.0.clone(), found.title.clone(), found.parent.clone())
-        } else if *session == root {
-            (root.0.clone(), root_title.clone(), None)
-        } else {
-            let found = members.iter().find(|m| m.session == *session);
-            let title = found
-                .map(|m| m.title.clone())
-                .or_else(|| self.store().summary(session).ok().flatten().map(|s| s.title))
-                .unwrap_or_default();
-            let parent = found.and_then(|m| m.parent.clone());
-            (session.0.clone(), title, parent)
-        };
+        let Speaker { id: author, title: author_title, parent: author_parent } =
+            self.speaker(&root, session, &members, caller)?;
 
         let post = self.post_to_board(&root, &author, &author_title, body)?;
 
@@ -659,10 +679,53 @@ impl Sessions {
             self.returns.told(session, &parent);
         }
 
-        if let Some(snap) = self.query_team_snapshot(&root, None)? {
-            self.shared.tell(Change::Team(Box::new(snap)));
-        }
+        self.show_team(&root)?;
         Ok(json!({ "post": post, "woken": woken.as_deref().unwrap_or_default(), "wake_capped": woken.is_none() }))
+    }
+
+    /// The session leading the team of `session`, which is rooted on this computer. A session that
+    /// was in none leads its own from now on.
+    fn team_rooted_here(&self, session: &SessionId, membership: Option<&TeamMembership>) -> Result<SessionId> {
+        if let Some(member) = membership {
+            return Ok(member.root.clone());
+        }
+        if self.store().summary(session)?.is_none() {
+            bail!("That session is no longer on this host.");
+        }
+        if let TeamMut::Ensured(Some(ev)) = self.store().team_mutate(TeamOp::Ensure(session))? {
+            self.shared.tell(Change::Shell(ev));
+        }
+        Ok(session.clone())
+    }
+
+    /// Who `caller`, which asks on `session`, is on the board of `root`.
+    fn speaker(
+        &self,
+        root: &SessionId,
+        session: &SessionId,
+        members: &[TeamMemberRow],
+        caller: Caller<'_>,
+    ) -> Result<Speaker> {
+        let member = |found: &TeamMemberRow| Speaker {
+            id: found.session.0.clone(),
+            title: found.title.clone(),
+            parent: found.parent.clone(),
+        };
+        match caller {
+            Caller::Person => Ok(Speaker { id: "user".to_owned(), title: "You".to_owned(), parent: None }),
+            Caller::Far { member: far, peer } => members
+                .iter()
+                .find(|m| m.session == *far && m.remote_host.as_ref() == Some(peer))
+                .map(member)
+                .with_context(|| format!("Paired computer is not authorized to use the board as `{}`.", far.0)),
+            Caller::Agent => match members.iter().find(|m| m.session == *session && session != root) {
+                Some(found) => Ok(member(found)),
+                None => {
+                    let title = self.store().summary(session)?.map(|summary| summary.title).unwrap_or_default();
+                    Ok(Speaker { id: session.0.clone(), title, parent: None })
+                }
+            },
+        }
     }
 
     /// Logs a member's turn that ended on the board of `root`, and tells its parent if it does not
@@ -695,10 +758,7 @@ impl Sessions {
             host: parent.and_then(|m| m.remote_host.clone()),
         };
         self.post_report(parent, &member.title, &body, report, told).await?;
-        if let Some(snap) = self.query_team_snapshot(root, None)? {
-            self.shared.tell(Change::Team(Box::new(snap)));
-        }
-        Ok(())
+        self.show_team(root)
     }
 
     /// Peer RPC handler: wakes/steers a remote team member session on this computer after verifying

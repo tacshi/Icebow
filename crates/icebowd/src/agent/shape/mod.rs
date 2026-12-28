@@ -155,7 +155,7 @@ fn bind_subagent_id_in_calls(
         calls
             .iter()
             .filter(|(_, call)| {
-                call.is_running_async_subagent()
+                call.is_running_subagent()
                     && call.subagent_agent_id().is_none()
                     && call.subagent_role().is_some_and(|r| r.eq_ignore_ascii_case(role))
             })
@@ -271,7 +271,8 @@ fn apply_async_task_update_in_calls(calls: &mut HashMap<String, Call>, update: &
             })
         })
         .collect();
-    if updates.is_empty() && parsed.status != StepStatus::Running {
+    let of_subagent = update["taskType"].as_str().is_some_and(is_subagent_task_type);
+    if updates.is_empty() && parsed.status != StepStatus::Running && !of_subagent {
         let unbound: Vec<String> =
             calls.iter().filter(|(_, call)| call.is_unbound_running_command()).map(|(k, _)| k.clone()).collect();
         if unbound.len() == 1
@@ -1067,8 +1068,14 @@ impl Turn {
                     return (None, Vec::new());
                 };
                 let has_tracked_subagents = self.calls.values().any(Call::is_subagent_spawn);
+                let awaited = subagent::awaited(update);
+                let shown_already = |id: &String| self.calls.values().any(|call| call.subagent_agent_id() == Some(id));
+                let awaits_shown = !awaited.is_empty() && awaited.iter().all(shown_already);
                 let order = self.calls.len();
                 let call = self.calls.entry(id.to_owned()).or_insert_with(|| Call::new(id.to_owned(), order));
+                if awaits_shown {
+                    call.fold();
+                }
                 let emitted = call.hear(kind, update, proposed(update).is_some());
                 let is_poll = call.is_subagent_poll();
                 let poll_raw = if is_poll { call.raw_output().to_owned() } else { String::new() };

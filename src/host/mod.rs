@@ -19,7 +19,7 @@ use icebow_proto::{
     FolderListing, ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
     HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, Patched, Permissions, PluginSourceItem,
     PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
-    ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot,
+    ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot, TeamTaskEdit,
 };
 use nsh_core::{element::create_root, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -368,6 +368,7 @@ pub(crate) struct Host {
     branches: Signal<Option<Branches>>,
     chooses_branches: Signal<bool>,
     supports_board: Signal<bool>,
+    supports_team_tasks: Signal<bool>,
     supports_managed_repos: Signal<bool>,
     supports_auto_merge: Signal<bool>,
     rewinds_files: Signal<bool>,
@@ -629,6 +630,7 @@ impl Host {
                 branches: signal(None),
                 chooses_branches: signal(false),
                 supports_board: signal(false),
+                supports_team_tasks: signal(false),
                 supports_managed_repos: signal(false),
                 supports_auto_merge: signal(false),
                 rewinds_files: signal(false),
@@ -1354,6 +1356,11 @@ impl Host {
 
     pub(crate) fn supports_board(&self) -> bool {
         self.supports_board.get()
+    }
+
+    /// Whether the teams it keeps have tasks, which an older Icebow does not know.
+    pub(crate) fn supports_team_tasks(&self) -> bool {
+        self.supports_team_tasks.get()
     }
 
     pub(crate) fn team_for(&self, root: &SessionId) -> Option<TeamSnapshot> {

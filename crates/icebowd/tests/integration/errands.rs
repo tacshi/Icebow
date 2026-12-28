@@ -8,7 +8,7 @@ use std::{
 
 use common::{Person, connected, device, home, scripted_agent, sessions_when, until};
 use icebow_client::{By, Client, Update};
-use icebow_proto::{Asker, Call, Request, Saying, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Asker, Call, Request, Saying, SessionId, SessionState, SessionSummary, TeamTaskStatus};
 use icebowd::{Config, KnownAgent, Program, Running};
 
 fn first_is(state: SessionState) -> impl Fn(&[SessionSummary]) -> bool {
@@ -656,6 +656,7 @@ fn withdrawing_a_delegated_message_ends_only_that_errand() {
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 1,
     });
     let sessions = sessions_when(&updates, |s| s.iter().any(|s| s.id == target && !s.held.is_empty()));
@@ -693,6 +694,7 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 5,
     });
     assert_eq!(result["errand"]["state"], "done", "{result}");
@@ -750,6 +752,38 @@ fn settling_a_session_cascades_to_pure_helper_children_and_grandchildren_only() 
     assert!(find(&after, &grandchild_id).settled, "resting pure helper grandchild should settle transitively");
     assert!(!find(&after, &child2_id).settled, "child with a human-authored turn must not auto-settle");
     assert!(!find(&after, &existing_id).settled, "existing session messaged via message_session must not auto-settle");
+}
+
+#[test]
+fn a_lead_hands_a_task_to_the_session_it_starts_which_marks_it_done() {
+    let (home, _host, own, updates) = on_its_own("errand-task");
+    assert!(own.does(Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true }));
+    let task = |given: serde_json::Value| format!("use icebow.board {given}");
+    let ends = task(serde_json::json!({ "action": "task", "task": 1, "status": "done" }));
+    let first = task(serde_json::json!({ "action": "task", "title": "Store drafts", "details": ends }));
+    let second = task(serde_json::json!({ "action": "task", "title": "Send drafts", "after": [1] }));
+    let hands = serde_json::json!({ "report": false, "task": 1, "request": "Do this one." });
+    assert!(own.send(&format!("{first}\n{second}\nuse icebow.start_session {hands}"), &[], None, None));
+
+    let team = until(&updates, |update| match update {
+        Update::Team(team) if team.tasks.iter().any(|task| task.status == TeamTaskStatus::Done) => Some(team.clone()),
+        _ => None,
+    });
+    let child = &team.members[0].session;
+    let tasks: Vec<_> = team.tasks.iter().map(|task| (task.title.as_str(), task.status, task.owner.as_ref())).collect();
+    assert_eq!(
+        tasks,
+        [("Store drafts", TeamTaskStatus::Done, Some(child)), ("Send drafts", TeamTaskStatus::Todo, None)]
+    );
+    let told = &team.members[0].title;
+    assert!(told.contains("This is task 1 on your team's board") && told.contains(&ends), "{told}");
+
+    // Each chat tells of what its own agent did.
+    let led = steps(&home, &team.root, 3);
+    let said = |line: &str| led.iter().any(|step| step == line);
+    assert!(said("Added task 1: Store drafts") && said("Added task 2: Send drafts"), "{led:?}");
+    assert!(said("Started task 1: Store drafts"), "{led:?}");
+    assert!(steps(&home, child, 2).contains(&"Finished task 1: Store drafts".to_owned()));
 }
 
 #[test]
@@ -1011,6 +1045,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 10,
     });
     assert_eq!(routed["errand"]["state"], "done", "{routed}");
@@ -1048,6 +1083,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 10,
     });
     assert_eq!(back_to_quill["errand"]["state"], "done", "{back_to_quill}");
@@ -1070,6 +1106,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 5,
     });
     assert_eq!(bad_cap["errand"]["state"], "failed", "{bad_cap}");
@@ -1126,6 +1163,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 20,
     });
     assert_eq!(retried["errand"]["state"], "done", "{retried}");
@@ -1151,6 +1189,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 25,
     });
     assert_eq!(failed_over["errand"]["state"], "done", "{failed_over}");
@@ -1181,6 +1220,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 0,
     });
     let normal_req_id = format!("errand-{}", normal["errand"]["id"].as_str().unwrap());
@@ -1203,6 +1243,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         chosen: Vec::new(),
         branching: None,
         report: true,
+        task: None,
         wait: 1,
     });
     assert_eq!(guarded["errand"]["state"], "asking", "{guarded}");

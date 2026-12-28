@@ -80,6 +80,9 @@ pub use session::sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
     valid_sidecar_handle,
 };
+pub use session::team::task::{
+    MAX_TASK_DETAILS_BYTES, MAX_TASK_TITLE_CHARS, MAX_TEAM_TASKS, TeamTask, TeamTaskEdit, TeamTaskStatus,
+};
 pub use session::team::{
     BoardPost, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, SessionTeam, TeamMember, TeamMemberState, TeamSnapshot,
     TurnReport, parse_board_mentions,

@@ -47,6 +47,9 @@ struct Agent {
     /// no steering request, and a prompt that comes while a turn runs ends that turn's prompt at
     /// once and carries the work on.
     antigravity: bool,
+    /// Given `--grok`, it answers every prompt by delegating to two subagents and tells of them as
+    /// Grok Build does: it waits for the first, and the second ends after its turn did.
+    grok: bool,
     /// Given `--no-models`, `session/new` omits the `model` option and drops `auto` mode, matching
     /// Antigravity when its remote model catalog cannot be loaded (e.g. network/region failure).
     no_models: bool,
@@ -78,6 +81,7 @@ struct Agent {
 
 const LOGIN: &str = "--login";
 const ANTIGRAVITY: &str = "--antigravity";
+const GROK: &str = "--grok";
 const NO_MODELS: &str = "--no-models";
 const V2: &str = "--v2";
 const STRICT_V1: &str = "--strict-v1";
@@ -326,6 +330,10 @@ impl Agent {
 
     fn prompt(&mut self, id: &Value, params: &Value) {
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
+        if self.grok {
+            self.delegate_as_grok(id);
+            return;
+        }
         if self.antigravity
             && let Some(earlier) = self.waiting.take()
         {
@@ -1131,7 +1139,13 @@ test tides ... ok
                 },
                 "agentInfo": { "name": "scripted", "version": "0" },
                 "authMethods": self.logins(),
-                "_meta": if self.antigravity { json!({}) } else { json!({ "steering": { "supported": true } }) }
+                "_meta": if self.antigravity {
+                    json!({})
+                } else if self.grok {
+                    json!({ "grokShell": true })
+                } else {
+                    json!({ "steering": { "supported": true } })
+                }
             }),
         );
     }
@@ -1212,6 +1226,69 @@ test tides ... ok
             "content": [{ "type": "text", "text": format!("**V2 reply.** Handled: {asked}. {mode_line}") }]
         }));
         self.update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+    }
+
+    fn delegate_as_grok(&self, id: &Value) {
+        let tool = |name: &str, kind: &str| json!({ "x.ai/tool": { "name": name, "kind": kind } });
+        let notify = |session: &str, update: Value| {
+            let params = json!({ "sessionId": session, "update": update });
+            send(&json!({ "jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": params }));
+        };
+        let finished = |child: &str, output: &str| {
+            json!({ "sessionUpdate": "subagent_finished", "subagent_id": child, "child_session_id": child,
+                "status": "completed", "output": output })
+        };
+        let start = |call: &str, name: &str, background: bool| {
+            let input = json!({ "description": name, "prompt": "Count its lines.", "background": background });
+            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": call, "title": "spawn_subagent",
+                "rawInput": input, "_meta": tool("spawn_subagent", "task") }));
+            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": call, "kind": "other",
+                "title": name, "_meta": tool("spawn_subagent", "task"),
+                "rawInput": { "variant": "Task", "description": name, "prompt": "Count its lines.",
+                    "run_in_background": background } }));
+        };
+        let reads = |child: &str, name: &str, file: &str| {
+            notify(
+                &self.session,
+                json!({ "sessionUpdate": "subagent_spawned", "subagent_id": child, "child_session_id": child,
+                    "subagent_type": "general-purpose", "description": name }),
+            );
+            let (call, path) = (format!("{child}-read"), std::path::Path::new(&self.place).join(file));
+            self.update_for(
+                child,
+                json!({ "sessionUpdate": "tool_call", "toolCallId": call, "title": "read_file",
+                    "rawInput": { "target_file": path }, "_meta": tool("read_file", "read") }),
+            );
+            self.update_for(
+                child,
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": call, "kind": "read",
+                    "title": format!("Read `{}`", path.display()), "_meta": tool("read_file", "read") }),
+            );
+        };
+
+        start("call-waited", "Count lines in b.txt", false);
+        reads("child-waited", "Count lines in b.txt", "b.txt");
+        notify(&self.session, finished("child-waited", "LINES: 3"));
+        let notes = "LINES: 3\n\n<subagent_meta>id=child-waited, tool_calls=1</subagent_meta>";
+        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call-waited", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": notes } }],
+            "rawOutput": { "type": "SubagentCompleted", "output": "LINES: 3", "subagent_id": "child-waited" } }));
+
+        start("call-left", "Count lines in a.txt", true);
+        let receipt = "Subagent started in background.\nsubagent_id: child-left\ndescription: Count lines in a.txt";
+        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call-left", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": receipt } }],
+            "rawOutput": { "type": "Text", "text": receipt } }));
+        reads("child-left", "Count lines in a.txt", "a.txt");
+        self.says("Counting the other one.");
+        answer(id, json!({ "stopReason": "end_turn" }));
+
+        let (session, ended) = (self.session.clone(), finished("child-left", "LINES: 2"));
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let params = json!({ "sessionId": session, "update": ended });
+            send(&json!({ "jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": params }));
+        });
     }
 
     fn background(&mut self, id: &Value, name: &str, keep: bool) {
@@ -1649,6 +1726,7 @@ fn main() {
         signs_in: None,
         terminal_auth: false,
         antigravity: false,
+        grok: false,
         no_models: false,
         v2: false,
         strict_v1: false,
@@ -1662,6 +1740,7 @@ fn main() {
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);
+    agent.grok = args.iter().any(|arg| arg == GROK);
     agent.no_models = args.iter().any(|arg| arg == NO_MODELS);
     agent.v2 = args.iter().any(|arg| arg == V2);
     agent.strict_v1 = args.iter().any(|arg| arg == STRICT_V1);

@@ -40,6 +40,7 @@ impl Host {
         model: Option<&str>,
         effort: Option<&str>,
         branch: Option<&str>,
+        task: Option<u32>,
     ) {
         self.sessions.register_team_child(
             parent,
@@ -52,7 +53,32 @@ impl Host {
             model,
             effort,
             branch,
+            task,
         );
+    }
+
+    /// The task `id` of the team of `asker`, for a session it is about to start.
+    pub(crate) async fn task_to_hand(&self, asker: &SessionId, id: u32) -> Result<icebow_proto::TeamTask> {
+        self.sessions.task_to_hand(asker, id).await
+    }
+
+    /// Takes `task` for `asker` while it starts a session for it. Gives the task as it is now.
+    pub(crate) async fn take_task(
+        &self,
+        asker: &SessionId,
+        task: &icebow_proto::TeamTask,
+    ) -> Result<icebow_proto::TeamTask> {
+        self.sessions.take_task(asker, task).await
+    }
+
+    /// Puts a task that was `taken` back to how it `was`, for no session was started for it.
+    pub(crate) async fn give_back_task(
+        &self,
+        asker: &SessionId,
+        was: &icebow_proto::TeamTask,
+        taken: &icebow_proto::TeamTask,
+    ) {
+        self.sessions.give_back_task(asker, was, taken).await;
     }
 
     /// Follows an errand of `asker`, so that what comes of it reaches each session once.
@@ -155,13 +181,7 @@ impl Host {
     }
 
     pub(crate) fn reject_if_read_only_role(&self, session: &SessionId, tool: &str) -> Result<()> {
-        if let Some(summary) = self.sessions.summary(session)?
-            && let Some(sidecar) = summary.role
-            && sidecar.access == icebow_proto::SidecarAccess::ReadOnly
-        {
-            bail!("Read-only sidecar `@{}` cannot call `{tool}`.", sidecar.handle);
-        }
-        Ok(())
+        self.sessions.reject_if_read_only_role(session, tool)
     }
 
     pub(crate) fn raise_with_overrides(

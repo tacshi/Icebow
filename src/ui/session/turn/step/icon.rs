@@ -227,7 +227,7 @@ pub(in crate::ui::session) fn classify_doing(text: &str, kind: Option<StepKind>)
 /// Resolves the semantic visual kind for a timeline step or live `busy` indicator.
 pub(in crate::ui::session) fn classify_step(text: &str, detail: Option<&StepDetail>, is_moment: bool) -> StepGlyphKind {
     if is_moment {
-        return StepGlyphKind::Moment;
+        return detail.and_then(|d| d.kind).map_or(StepGlyphKind::Moment, Into::into);
     }
     let trimmed = text.trim();
     let subject = trimmed.strip_prefix("Waiting on ").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(trimmed);
@@ -1052,6 +1052,14 @@ mod tests {
             ..StepDetail::default()
         };
         assert_eq!(classify_step("Auditor", Some(&sub), false), StepGlyphKind::Subagent);
+    }
+
+    #[test]
+    fn a_moment_has_the_icon_of_the_kind_it_names() {
+        let planned = StepDetail { kind: Some(StepKind::Plan), ..StepDetail::default() };
+        assert_eq!(classify_step("Finished task 1: Store drafts", Some(&planned), true), StepGlyphKind::Plan);
+        assert_eq!(classify_step("Finished", Some(&StepDetail::default()), true), StepGlyphKind::Moment);
+        assert_eq!(classify_step("Finished", None, true), StepGlyphKind::Moment);
     }
 
     #[test]

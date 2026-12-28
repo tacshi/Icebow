@@ -1267,6 +1267,9 @@ pub enum Call {
         /// mentioning the starting session when the child completes a turn.
         #[serde(default = "default_rex_submit", skip_serializing_if = "is_true_flag")]
         report: bool,
+        /// The team's task that the new session is to do.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u32>,
         #[serde(default)]
         wait: u64,
     },
@@ -1754,6 +1757,16 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author_session: Option<SessionId>,
     },
+    /// Adds or changes a task of the team, as the person or as a member session, like `BoardPost`.
+    #[serde(rename = "board.task")]
+    BoardTask {
+        session: SessionId,
+        edit: crate::TeamTaskEdit,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_user: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author_session: Option<SessionId>,
+    },
     /// Peer RPC: wakes/steers a remote team member on this computer with a board update.
     #[serde(rename = "team.deliver_remote")]
     TeamDeliverRemote {
@@ -1833,6 +1846,9 @@ pub enum Call {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        /// The team's task it was started for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u32>,
     },
 }
 

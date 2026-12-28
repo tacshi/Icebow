@@ -39,6 +39,8 @@ pub(crate) struct Dialect {
     /// Whether the agent takes appended system prompt words as `_meta.rules`, as Grok Build does in
     /// place of ACP `systemPrompt`.
     pub(super) append_meta_rules: bool,
+    /// Whether the agent tells when its subagents start and end beside ACP, as Grok Build does.
+    pub(super) tells_of_subagents: bool,
     /// Whether the agent advertised native `session/compact` RPC support in `agentCapabilities`
     /// (ACP v1) or `capabilities` (ACP v2).
     pub(super) native_compact_rpc: bool,
@@ -141,6 +143,7 @@ impl Dialect {
             } else {
                 Steering::Waits
             };
+        let is_grok = agent["_meta"]["grokShell"] == true;
         let native_compact_rpc = caps["session"]["compaction"].is_object()
             || caps["sessionCapabilities"]["compaction"].is_object()
             || caps["session"]["compact"].is_object()
@@ -155,7 +158,8 @@ impl Dialect {
             is_antigravity,
             powershell_on_windows: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
-            append_meta_rules: agent["_meta"]["grokShell"] == true,
+            append_meta_rules: is_grok,
+            tells_of_subagents: is_grok,
             native_compact_rpc,
             confirm_model_on_open: is_antigravity,
         }

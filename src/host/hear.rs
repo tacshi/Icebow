@@ -209,6 +209,7 @@ impl Host {
             Update::ScreenControl(control) => self.screen_control.set(control),
             Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
             Update::SupportsBoard(yes) => self.supports_board.set(yes),
+            Update::SupportsTeamTasks(yes) => self.supports_team_tasks.set(yes),
             Update::SupportsManagedRepos(yes) => self.supports_managed_repos.set(yes),
             Update::ClockAhead(ms) => {
                 self.clock_ahead_ms.set(ms as f64);
@@ -1689,6 +1690,16 @@ impl Host {
         if !self.ask(Call::BoardPost { session: session.clone(), body, from_user: true, author_session: None }) {
             self.say(tr("common.host_did_not_hear"));
         }
+    }
+
+    /// Adds a task to the team led by `root`, or changes one. Says whether the host could be asked.
+    pub(crate) fn change_task(&self, root: &SessionId, edit: TeamTaskEdit) -> bool {
+        let call = Call::BoardTask { session: root.clone(), edit, from_user: true, author_session: None };
+        let asked = untracked(|| self.connected()) && self.ask(call);
+        if !asked {
+            self.say(tr("common.host_did_not_hear"));
+        }
+        asked
     }
 
     fn hear_refused(&self, why: String) {

@@ -56,9 +56,9 @@ pub(crate) use line::{
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{
-    BASE, INSTANT, SwipeRule, animate_popover, glides, pager_spring, palette_closes, palette_opens, press_scale,
-    refresh_spin, remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves, swipe_committed,
-    swipe_exit, swipe_spring, words_rise,
+    BASE, INSTANT, SwipeRule, animate_popover, glides, line_arrives, pager_spring, palette_closes, palette_opens,
+    press_scale, refresh_spin, remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves,
+    swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
 pub(crate) use room::{
     BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, on_a_computer, small,
