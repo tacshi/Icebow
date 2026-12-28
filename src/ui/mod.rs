@@ -49,9 +49,9 @@ pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
     CloudReposPicker, CloudReposStatus, CloudReposView, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
     Given, Line, LineField, MachinePicker, Offer, OfferPin, PhoneComposerMenu, PickedRemoteFile, Place, QuickAction,
-    QuickActionKind, QuickActionsBar, RemoteFilePicker, SessionContextPicker, SessionPlace, Shown, SidecarAccessPicker,
-    SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, afloat,
-    afloat_surface, agent_tag, along_row, context_nudge_reason, file_size, just_chat_row, offer_list,
+    QuickActionKind, QuickActionsBar, RemoteFilePicker, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
+    Shown, SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker,
+    add_menu, afloat, afloat_surface, agent_tag, along_row, context_nudge_reason, file_size, just_chat_row, offer_list,
     offer_list_pinnable, quotes_going, this_device_label,
 };
 pub(crate) use line::{Mentions, Named};

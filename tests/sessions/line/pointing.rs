@@ -62,6 +62,54 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
 }
 
 #[test]
+fn a_session_is_named_in_what_is_said_about_quoted_words() -> Result<(), String> {
+    let bench = Bench::new("point-in-quote");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let script = bench.home.join("code/tide-tables/example.sh");
+    std::fs::write(&script, "echo first\necho selected\n").unwrap();
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    say(&mut app, "Chart the tides for Whitby")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    let s1 = bench.session_id(1);
+    app.press("label:New session")?;
+    say(&mut app, &format!("Inspect [example.sh]({}).", file_address(&script)))?;
+    app.wait_for("text:example.sh >> nth=0")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("text:example.sh >> nth=0")?;
+    app.press("id:file-view >> text:/selected/")?;
+    app.press_keys(&["mod+left", "mod+shift+right"])?;
+    app.press("label:Quote this and say something about it")?;
+
+    // Typing `w-` offers the session as the Line does, and a return picks it rather than quoting.
+    let reply = "label:What you say about the quoted words";
+    let offer = format!("label:Point at {}", s1.0);
+    let chip = format!("label:Session {}: Chart the tides for Whitby", s1.0);
+    app.wait_for(reply)?;
+    app.type_text(reply, "As in w-")?;
+    app.wait_for(&offer)?;
+    app.press_key("enter")?;
+    app.wait_for(&chip)?;
+    app.wait_for_gone(&offer, GONE)?;
+    app.press_key("enter")?;
+    app.wait_for_gone(reply, GONE)?;
+    app.wait_for("text:/^“echo selected”$/")?;
+    app.wait_for(&format!("text:/^As in {}$/", s1.0))?;
+
+    // Sent, it is a chip under the quoted words, and the agent is told what the session is about.
+    app.press("id:stage >> label:Close file")?;
+    app.wait_for_gone("id:file-view", GONE)?;
+    app.press("label:Send")?;
+    app.wait_for("text:/The person points at another piece of their work in Icebow/")?;
+    app.press(&format!("{chip} >> nth=0"))?;
+    app.wait_for("id:stage-session-swap")?;
+    Ok(())
+}
+
+#[test]
 fn an_at_lists_the_session_begun_last_first_whichever_changed_since() -> Result<(), String> {
     let bench = Bench::new("at-order");
     let _host = bench.host(5);

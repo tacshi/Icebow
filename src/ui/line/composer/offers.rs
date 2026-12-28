@@ -68,7 +68,22 @@ where
     At: Fn() -> usize + Copy + 'static,
     By: Fn(isize) + Copy + 'static,
 {
-    offer_list_inner(does, offers, choosing, on_pick, None)
+    offer_list_inner(does, offers, choosing, on_pick, None, afloat)
+}
+
+/// Same as [`offer_list`], for a field in a card of its own: the offers are a part of that card,
+/// on a phone too, where the Line's float above it.
+pub(super) fn offer_list_in_card<At, By>(
+    does: impl Fn() -> SharedString + Copy + 'static,
+    offers: impl Fn() -> Vec<Offer> + Copy + 'static,
+    choosing: Choosing<At, By>,
+    on_pick: impl Fn(&SharedString) + Copy + 'static,
+) -> impl IntoElement
+where
+    At: Fn() -> usize + Copy + 'static,
+    By: Fn(isize) + Copy + 'static,
+{
+    offer_list_inner(does, offers, choosing, on_pick, None, || false)
 }
 
 /// Same as [`offer_list`], with an optional trailing pin toggle button on rows where `pin.can_pin`
@@ -95,7 +110,7 @@ where
         at_limit: Rc::new(pin.at_limit),
         on_toggle: Rc::new(pin.on_toggle),
     };
-    offer_list_inner(does, offers, choosing, on_pick, Some(hooks))
+    offer_list_inner(does, offers, choosing, on_pick, Some(hooks), afloat)
 }
 
 fn offer_list_inner<At, By>(
@@ -104,6 +119,7 @@ fn offer_list_inner<At, By>(
     choosing: Choosing<At, By>,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
     pin: Option<PinHooks>,
+    floats: fn() -> bool,
 ) -> impl IntoElement
 where
     At: Fn() -> usize + Copy + 'static,
@@ -260,7 +276,7 @@ where
     when(
         move || gathered.with(|offers| !offers.is_empty()),
         move || {
-            field.offers_shown();
+            field.takes_soft_return();
             let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
             let steps = KeyOptions { repeat: true, ..takes };
             field.bind_while_focused(move || {
@@ -283,7 +299,7 @@ where
                 .keyboard_taps(KeyboardTaps::Always)
                 .label(does)
                 .child(view().gap_0p5().child(each(offers, |offer: &Offer| offer.key.clone(), row)));
-            if afloat() {
+            if floats() {
                 afloat_surface(view().p_1().rounded(crate::ui::paint::CORNER_LG).child(list))
             } else {
                 view().pb_1p5().border_b_1().border_color(crate::ui::paint::BORDER).child(list)

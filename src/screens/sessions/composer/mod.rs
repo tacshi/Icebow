@@ -20,18 +20,18 @@ use super::{
     inbox::when_line,
 };
 use crate::{
-    desk::{self, AttachKind, Desk, Offered, ProviderOffer},
+    desk::{self, AttachKind, Desk, Listed, Offered, ProviderOffer},
     host::Host,
     keybindings::NavZone,
     timeline::{self, naming},
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
         FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer, OfferPin,
-        PhoneComposerMenu, Place, SessionContextPicker, SessionPlace, SidecarOptionChoice, SidecarRouteBar,
-        Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat, afloat_surface, branch_mark, button,
-        compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list, offer_list_pinnable, place_mark,
-        quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card, where_chip, where_chip_group,
-        worktree_check,
+        PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace, SidecarOptionChoice,
+        SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat, afloat_surface,
+        branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list,
+        offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card,
+        where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -200,6 +200,31 @@ pub(super) fn session_offer_under(title: &str, computer: Option<&str>, when: &st
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ").into()
 }
 
+/// What a session offer says under its id, as [`session_offer_under`] puts it.
+fn session_offer_details(desk: Desk, listed: &Listed) -> SharedString {
+    let computer = desk.several().then(|| listed.host.computer_name());
+    session_offer_under(&listed.session.title, computer.as_deref(), &when_line(&listed.session, listed.host.now_ms()))
+}
+
+/// Tells a session offered from the others, which on another computer may have the same id.
+fn session_offer_key(listed: &Listed) -> String {
+    format!("{} {}", listed.host.place().home().display(), listed.session.id.0)
+}
+
+/// What the replies to quotes can name: the sessions the Line can, which they are sent from.
+pub(super) fn reply_names(desk: Desk) -> ReplyNames {
+    let offer = move |listed: Listed| SessionOffer {
+        key: session_offer_key(&listed).into(),
+        under: session_offer_details(desk, &listed),
+        on: desk.session_on(&listed),
+        id: listed.session.id.0.into(),
+    };
+    ReplyNames {
+        naming: Rc::new(Known::for_composer(desk)),
+        offers: Rc::new(move |asked, written| desk.session_offers(written, asked).into_iter().map(offer).collect()),
+    }
+}
+
 fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let known = |offered: &Offered| match offered {
         Offered::Provider(offer) => match &offer.preset_model {
@@ -208,11 +233,10 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         },
         Offered::SourceTrigger(src) => format!("srctrig {}", src.prefix),
         Offered::SourceItem(item) => format!("srcitem {}:{}", item.prefix, item.id),
-        Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
+        Offered::Session(listed) => session_offer_key(listed),
         Offered::File(file) => format!("file {}", file.path),
     };
     let offers = move || {
-        let several = desk.several();
         let now = desk.current().now_ms();
         let offer = |offered: Offered| {
             let key = known(&offered).into();
@@ -274,9 +298,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     }
                 }
                 Offered::Session(listed) => {
-                    let when = when_line(&listed.session, listed.host.now_ms());
-                    let computer = several.then(|| listed.host.computer_name());
-                    let under = session_offer_under(&listed.session.title, computer.as_deref(), &when);
+                    let under = session_offer_details(desk, &listed);
                     Offer { key, glyph: Icon::At, title: listed.session.id.0.into(), under }
                 }
                 Offered::File(file) => {
