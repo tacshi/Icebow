@@ -25,6 +25,9 @@ pub(super) const PROMPT_CACHE_TTL: Duration = Duration::from_millis(500);
 #[cfg(any(target_os = "macos", windows))]
 pub(super) const MAX_CLIPBOARD_BYTES: usize = 512 * 1024;
 
+/// How long after a prompt is first found to look whether it is still there.
+const SETTLES: Duration = Duration::from_secs(2);
+
 /// Whether this computer's system is asking to allow something, and whether it keeps the prompt
 /// for a person at the computer (as Windows does for UAC and elevated prompts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -60,6 +63,30 @@ impl Asking {
             2 => Self::AtComputer,
             _ => Self::No,
         }
+    }
+}
+
+/// What two looks in a row for a prompt come to. A prompt is told of once both find it, so that one
+/// that closes by itself, or is answered at the computer right away, calls nobody; that it is gone
+/// is told at once.
+#[derive(Default)]
+struct Looks {
+    found: Asking,
+    told: Asking,
+}
+
+impl Looks {
+    fn take(&mut self, now: Asking) -> Asking {
+        if now == Asking::No || now == self.found {
+            self.told = now;
+        }
+        self.found = now;
+        self.told
+    }
+
+    /// How long to wait for the next look, when looks are `pace` apart.
+    fn wait(&self, pace: Duration) -> Duration {
+        if self.found == self.told { pace } else { pace.min(SETTLES) }
     }
 }
 
@@ -290,6 +317,8 @@ fn inside(view: Area, width: f64, height: f64) -> Option<Area> {
     (right - x >= 1.0 && bottom - y >= 1.0).then_some(Area { x, y, width: right - x, height: bottom - y })
 }
 
+/// Looks for a prompt every `pace`, or not at all while it is `None`, and tells `heard` how things
+/// stand after each look, until `heard` returns false.
 pub(crate) fn watch(
     pace: impl Fn() -> Option<Duration> + Send + 'static,
     heard: impl Fn(Asking) -> bool + Send + 'static,
@@ -298,22 +327,19 @@ pub(crate) fn watch(
         return;
     }
     tokio::spawn(async move {
-        let mut last = Asking::No;
+        let mut looks = Looks::default();
         loop {
-            let Some(wait) = pace() else {
-                if last != Asking::No {
-                    last = Asking::No;
-                    if !heard(Asking::No) {
-                        return;
-                    }
+            let Some(pace) = pace() else {
+                let told = std::mem::take(&mut looks).told;
+                if told != Asking::No && !heard(Asking::No) {
+                    return;
                 }
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 continue;
             };
-            tokio::time::sleep(wait).await;
-            let asking = tokio::task::spawn_blocking(system::asking).await.unwrap_or(Asking::No);
-            last = asking;
-            if !heard(asking) {
+            tokio::time::sleep(looks.wait(pace)).await;
+            let found = tokio::task::spawn_blocking(system::asking).await.unwrap_or(Asking::No);
+            if !heard(looks.take(found)) {
                 return;
             }
         }
@@ -387,6 +413,25 @@ mod tests {
         let area = Area { x: 10.0, y: 20.0, width: 100.0, height: 50.0 };
         assert!(holds(&area, 10.0, 20.0) && holds(&area, 109.5, 69.5));
         assert!(!holds(&area, 110.0, 30.0) && !holds(&area, 50.0, 70.0) && !holds(&area, 9.0, 30.0));
+    }
+
+    #[test]
+    fn a_prompt_is_told_of_once_a_second_look_finds_it() {
+        let pace = Duration::from_secs(8);
+        let mut looks = Looks::default();
+        assert_eq!(looks.wait(pace), pace);
+        assert_eq!(looks.take(Asking::Remote), Asking::No);
+        assert_eq!(looks.wait(pace), SETTLES, "looked for again soon");
+        assert_eq!(looks.take(Asking::Remote), Asking::Remote);
+        assert_eq!(looks.wait(pace), pace);
+        assert_eq!(looks.take(Asking::No), Asking::No, "gone is told at once");
+    }
+
+    #[test]
+    fn a_prompt_gone_by_the_second_look_is_never_told_of() {
+        let mut looks = Looks::default();
+        let told = [Asking::Remote, Asking::No, Asking::Remote, Asking::No].map(|found| looks.take(found));
+        assert_eq!(told, [Asking::No; 4]);
     }
 
     #[test]
