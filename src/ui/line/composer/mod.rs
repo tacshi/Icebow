@@ -189,6 +189,18 @@ impl LineField {
         ok
     }
 
+    /// Replaces the `/` command the words end in with the command `name`. What comes before it, as
+    /// the chip of the provider it is for, stays as it is.
+    pub fn insert_command(&self, name: &str) -> bool {
+        let Some(session) = self.session.get() else { return false };
+        let ok = insert_command(&session, name);
+        if ok {
+            self.sync();
+            self.focus();
+        }
+        ok
+    }
+
     /// Replaces `@<partial>` at the caret with `@<prefix>:` so the person can type a query.
     pub fn insert_source_prefix(&self, prefix: &str) -> bool {
         let Some(session) = self.session.get() else { return false };
@@ -592,6 +604,30 @@ fn insert_chip(session: &EditorSession, name: &str, given: &[(&str, &str)]) -> b
     let caret = from + usize::from(leading_space) + 2;
     let mut tr = state.tr();
     if tr.replace_with(from, to, Fragment::from(nodes)).is_err() {
+        return false;
+    }
+    let sel = TextSelection::create(tr.doc(), caret, None);
+    tr.set_selection(sel);
+    session.dispatch(tr).is_ok()
+}
+
+/// Replaces the `/` command the last line ends in with `/name` and a space, the caret after it.
+fn insert_command(session: &EditorSession, name: &str) -> bool {
+    let state = session.state();
+    let doc = state.doc();
+    let Some(line) = doc.child_count().checked_sub(1).map(|at| doc.child(at)) else { return false };
+    if !line.is_textblock() || line.ty().spec().code {
+        return false;
+    }
+    let words = text_before_caret(line, line.content().size(), &MarkdownNames::default().hard_break);
+    let Some(at) = words.rfind('/') else { return false };
+    // The line ends where the document does, less its own closing.
+    let to = doc.content().size() - 1;
+    let from = to - utf16_len(&words[at..]);
+    let command = format!("/{name} ");
+    let caret = from + utf16_len(&command);
+    let mut tr = state.tr();
+    if tr.replace_with(from, to, Fragment::from(vec![state.schema().text(&command, Vec::new())])).is_err() {
         return false;
     }
     let sel = TextSelection::create(tr.doc(), caret, None);

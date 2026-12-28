@@ -315,6 +315,121 @@ fn consult_wait_returns_reply_and_applies_model_override() {
 }
 
 #[test]
+fn a_command_reaches_a_sidecar_alone_and_what_it_was_not_told_follows_with_the_next_words() {
+    let home = home("sidecars-command");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+    assert!(client.send("Chart the tides", &[], None, None));
+    let parent = until(&updates, |u| match u {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+    let ask = |text: &str| {
+        let asked = ConsultSidecar {
+            session: Some(parent.clone()),
+            agent: "second".into(),
+            context_mode: SidecarContextMode::RecentSummary,
+            text: text.into(),
+            wait_seconds: Some(30),
+            ..ConsultSidecar::default()
+        };
+        let answer = icebow_client::ask_once(&home, Call::Consult(asked)).unwrap();
+        (answer["child"].as_str().unwrap().to_owned(), answer["reply"].as_str().unwrap().to_owned())
+    };
+    let (child, reply) = ask("/review echo prompt");
+    assert_eq!(reply, "/review echo prompt", "an agent runs a command only when nothing comes before it");
+
+    let (same, reply) = ask("echo prompt: and the harbour?");
+    assert_eq!(same, child);
+    assert!(reply.contains("Chart the tides"), "it hears of the main session now: {reply}");
+    assert!(reply.ends_with("User request:\necho prompt: and the harbour?"), "{reply}");
+
+    let (_, reply) = ask("echo prompt: and the moon?");
+    assert_eq!(reply, "echo prompt: and the moon?", "it is told once");
+
+    // What the main session does meanwhile waits for the words after a command too, also when those
+    // are said in the sidecar itself.
+    assert!(client.does(Call::Send(Saying {
+        session: Some(parent.clone()),
+        text: "Now the storms".into(),
+        ..Saying::default()
+    })));
+    sessions_once(&home, |list| list.iter().any(|s| s.id == parent && s.turns == 2 && s.state == SessionState::Done));
+    assert_eq!(ask("/review echo prompt").1, "/review echo prompt");
+    assert_eq!(ask("/tidy echo prompt").1, "/tidy echo prompt");
+    let reply = said_in(&home, &child, "echo prompt: anything new?");
+    assert_eq!(reply.matches("Updates in main session since your last turn:").count(), 1, "{reply}");
+    assert!(reply.contains("User in main session:\nNow the storms"), "{reply}");
+    assert!(reply.ends_with("User request:\necho prompt: anything new?"), "{reply}");
+}
+
+/// What a sidecar answers `text`, said in the sidecar itself.
+fn said_in(home: &Path, child: &str, text: &str) -> String {
+    let child = icebow_proto::SessionId(child.to_owned());
+    let (client, updates) = device(home);
+    connected(&updates);
+    assert!(client.watch(&child));
+    until(&updates, |u| match u {
+        Update::Steps { session, .. } if *session == child => Some(()),
+        _ => None,
+    });
+    assert!(client.does(Call::Send(Saying { session: Some(child.clone()), text: text.into(), ..Saying::default() })));
+    until(&updates, |u| match u {
+        Update::Message { session, text: said, .. } if *session == child && said.contains(text) => Some(said.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_command_for_another_computers_sidecar_is_said_alone_and_the_person_is_told_what_was_not_copied() {
+    let home = home("sidecars-command-far");
+    let _host = sidecar_host(&home);
+    let (_client, updates) = device(&home);
+    connected(&updates);
+    let asked = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            agent: "second".into(),
+            text: "/review echo prompt".into(),
+            wait_seconds: Some(30),
+            remote_parent: Some(icebow_proto::SessionId("w-parent-remote".into())),
+            remote_parent_host: Some(icebow_proto::HostId("a".repeat(64))),
+            remote_parent_computer: Some("RockyMac".into()),
+            remote_context: Some("Full goal and diff pack".into()),
+            remote_missed: vec![icebow_proto::MissedMirror {
+                name: "tides".into(),
+                why: "it is too large to copy".into(),
+            }],
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(asked["reply"], "/review echo prompt", "{asked}");
+    let child = asked["child"].as_str().unwrap().to_owned();
+
+    // The sidecar cannot be told that what it reads may be old, so the person is.
+    let (viewer, seen) = device(&home);
+    connected(&seen);
+    assert!(viewer.watch(&icebow_proto::SessionId(child.clone())));
+    let notice =
+        "tides was not copied here for this command, so the answer may be out of date: it is too large to copy.";
+    until(&seen, |u| match u {
+        Update::Steps { steps, .. } => steps.iter().any(|step| step.text == notice).then_some(()),
+        _ => None,
+    });
+
+    // Its parent's computer is not asked for what comes next, and still it is told all of it.
+    let reply = said_in(&home, &child, "echo prompt: and now?");
+    assert!(reply.starts_with("Parent session w-parent-remote on RockyMac."), "{reply}");
+    assert!(reply.ends_with("Full goal and diff pack\n\nUser request:\necho prompt: and now?"), "{reply}");
+    let reply = said_in(&home, &child, "echo prompt: and then?");
+    assert_eq!(reply, "echo prompt: and then?", "it is told once");
+}
+
+#[test]
 fn consult_current_main_provider_applies_effort_alone_and_with_model_without_touching_main() {
     let home = home("sidecars-same-provider-effort");
     let mut cmd = scripted_agent();

@@ -1327,6 +1327,79 @@ fn fresh_handoff_compaction_resets_agent_session_and_seeds_next_turn_from_summar
     assert!(!echoed.contains("First request about tides"), "pre-compaction message should not be repeated: {echoed}");
 }
 
+/// A session whose agent is to begin afresh in it, with what came before to be told.
+fn handed_off(device: &Client, updates: &Receiver<Update>, project: &Project) -> SessionId {
+    device.send("First request about tides", std::slice::from_ref(&project.id), None, None);
+    let session = started(updates);
+    done_after(updates, &session, 1);
+    assert!(device.compact(session.clone(), None, icebow_proto::CompactMode::FreshHandoff));
+    done_after(updates, &session, 2);
+    session
+}
+
+fn done_after(updates: &Receiver<Update>, session: &SessionId, turns: u64) {
+    sessions_when(updates, |sessions| {
+        sessions.iter().any(|s| s.id == *session && s.turns == turns && s.state == SessionState::Done)
+    });
+}
+
+#[test]
+fn words_said_while_a_command_runs_carry_what_came_before() {
+    let (_home, _host, device, updates, storefront) = bench("command-steered-recap");
+    let session = handed_off(&device, &updates, &storefront);
+    device.send("/review slowly", &[], Some(&session), None);
+    steps_of(&updates, &session, |steps| steps.iter().any(|step| step.text.contains("sleep 600")));
+    device.send("echo prompt: and the moon", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: and the moon");
+    assert!(told.contains("Summary of earlier work (from session compaction):"), "{told}");
+    done_after(&updates, &session, 3);
+    device.send("echo prompt: go on", &[], Some(&session), None);
+    assert_eq!(answer_of(&updates, &session, "echo prompt: go on"), "echo prompt: go on", "it is told once");
+}
+
+#[test]
+fn an_agent_yet_to_be_told_what_came_before_is_told_it_to_compact_it() {
+    let (_home, _host, device, updates, storefront) = bench("compact-untold");
+    let session = handed_off(&device, &updates, &storefront);
+    // Left to its own `/compact`, it would sum up a session with nothing in it.
+    device.send("/compact keep the tide tables", &[], Some(&session), None);
+    let steps = steps_of(&updates, &session, |steps| {
+        steps.iter().filter_map(|step| step.compacted.as_ref()).any(|compacted| {
+            compacted.status == icebow_proto::CompactionStatus::Completed
+                && compacted.summary.contains("keep the tide tables")
+        })
+    });
+    let last = steps.iter().rev().find_map(|step| step.compacted.as_ref()).unwrap();
+    assert_eq!(last.trigger, icebow_proto::CompactionTrigger::HostHandoff, "{last:?}");
+    done_after(&updates, &session, 3);
+    device.send("echo prompt: go on", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: go on");
+    assert!(told.contains("Handoff summary preserving: keep the tide tables"), "{told}");
+}
+
+#[test]
+fn a_command_first_leaves_what_came_before_for_the_next_words_even_after_a_restart() {
+    let (home, host, device, updates, storefront) = bench("command-before-recap");
+    let session = handed_off(&device, &updates, &storefront);
+
+    // The agent begins afresh with a command, which it runs only when nothing comes before it.
+    device.send("/review echo prompt", &[], Some(&session), None);
+    assert_eq!(answer_of(&updates, &session, "/review echo prompt"), "/review echo prompt");
+    done_after(&updates, &session, 3);
+
+    // Its session is taken up again as it is, and it still has to hear what came before.
+    drop(host);
+    let _host = host_with_agent(&home);
+    connected(&updates);
+    device.send("echo prompt: go on", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: go on");
+    assert!(told.contains("Summary of earlier work (from session compaction):"), "{told}");
+    done_after(&updates, &session, 4);
+    device.send("echo prompt: and on", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: and on");
+    assert_eq!(told, "echo prompt: and on", "it is told once");
+}
+
 #[test]
 fn acp_v2_session_completes_via_state_update_and_renders_plan_update_todos() {
     let home = home("acp-v2-end-to-end");

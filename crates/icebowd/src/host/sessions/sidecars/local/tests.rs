@@ -5,8 +5,8 @@ use icebow_proto::{
 };
 
 use super::{
-    READ_ONLY_DISABLED_TOOLS, SIDECAR_DISABLED_TOOLS, Sessions, Shared, build_diff_pack, build_goal_summary, diff_hash,
-    format_main_delta, resolve_context_mode,
+    MAX_UNTOLD_CHARS, READ_ONLY_DISABLED_TOOLS, SIDECAR_DISABLED_TOOLS, Sessions, Shared, build_diff_pack,
+    build_goal_summary, diff_hash, format_main_delta, latest_untold, resolve_context_mode,
 };
 use crate::store::{Taken, Timed};
 
@@ -107,7 +107,7 @@ fn a_followup_refreshes_each_mirror_by_name_and_keeps_new_ones() {
     }
 
     let parent = SessionId("w-parent".into());
-    let (places, _) = sessions.apply_remote_mirrors(&parent, None, &[sent("api", 1), sent("web", 2)]);
+    let (places, ..) = sessions.apply_remote_mirrors(&parent, None, &[sent("api", 1), sent("web", 2)]);
     let role = SessionSidecar {
         agent_id: "agy".into(),
         handle: "agy".into(),
@@ -125,7 +125,7 @@ fn a_followup_refreshes_each_mirror_by_name_and_keeps_new_ones() {
 
     // `api` did not change, so only `web` and the newly added `docs` are sent.
     commit("web", "web two");
-    let (places, _) = sessions.apply_remote_mirrors(&parent, Some(&child), &[sent("web", 3), sent("docs", 4)]);
+    let (places, ..) = sessions.apply_remote_mirrors(&parent, Some(&child), &[sent("web", 3), sent("docs", 4)]);
     assert!(sessions.store().add_session_places(&child, &places).unwrap().is_some());
     assert!(sessions.store().add_session_places(&child, &places).unwrap().is_none());
 
@@ -136,9 +136,10 @@ fn a_followup_refreshes_each_mirror_by_name_and_keeps_new_ones() {
 
     // One that cannot be unpacked is told to the sidecar, not left to look current.
     let broken = SidecarMirror { name: "web".into(), head: "0".repeat(40), ..Default::default() };
-    let (places, notes) = sessions.apply_remote_mirrors(&parent, Some(&child), &[broken]);
+    let (places, notes, missed) = sessions.apply_remote_mirrors(&parent, Some(&child), &[broken]);
     assert!(places.is_empty());
     assert!(notes[0].contains("may be out of date"), "{notes:?}");
+    assert_eq!(missed.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["web"]);
 
     // The probe answers by name too, and tells a host that sends no names of no mirror.
     let probe = |names: &[String]| {
@@ -356,4 +357,13 @@ fn committed_branch_changes_trigger_diff_and_goal_and_pack_commits_and_diff() {
     assert_ne!(diff_hash(&pack), diff_hash(&pack2));
 
     let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn what_waits_for_the_next_words_keeps_its_latest_when_it_grows_too_long() {
+    let short = "Session goal".to_owned();
+    assert_eq!(latest_untold(short.clone()), short);
+    let long = latest_untold(format!("oldest{}latest", "\u{e9}".repeat(MAX_UNTOLD_CHARS)));
+    assert!(long.starts_with("[Earlier updates omitted") && long.ends_with("latest"));
+    assert!(!long.contains("oldest"));
 }

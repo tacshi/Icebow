@@ -869,15 +869,12 @@ impl Sessions {
         if let Some(asker) = &said.from {
             asked = format!("{}\n\n{asked}", attached::asked_by(asker));
         }
-        let sidecar_sync = if said.session.is_some() {
-            self.prepare_sidecar_followup(&session, None).map_err(fail_back)?
-        } else {
-            None
+        let telling = match &said.session {
+            Some(_) => Some(self.tell_followup(&session, None, &asked).map_err(fail_back)?),
+            None => None,
         };
-        if let Some(ref sync) = sidecar_sync
-            && !sync.addon.is_empty()
-        {
-            asked = format!("{}\n\nUser request:\n{asked}", sync.addon);
+        if let Some(telling) = &telling {
+            asked.clone_from(&telling.asked);
         }
         if let Some(turn) = steering {
             let steered = {
@@ -900,8 +897,8 @@ impl Sessions {
                 }
             };
             if steered {
-                if let Some(ref sync) = sidecar_sync {
-                    self.commit_sidecar_sync(sync);
+                if let Some(telling) = &telling {
+                    self.commit_telling(telling);
                 }
                 return Ok(Sent { session, turn: Some(turn), held: None });
             }
@@ -917,8 +914,8 @@ impl Sessions {
             self.ask(&session, &asked, files, Some(of), origin_plugin.clone()).inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
-            if let Some(ref sync) = sidecar_sync {
-                self.commit_sidecar_sync(sync);
+            if let Some(telling) = &telling {
+                self.commit_telling(telling);
             }
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
@@ -937,8 +934,8 @@ impl Sessions {
         }
         let (turn_of, ask) = self.turn_ask(&session, &asked, files, of, origin_plugin).map_err(fail_back)?;
         self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
-        if let Some(ref sync) = sidecar_sync {
-            self.commit_sidecar_sync(sync);
+        if let Some(telling) = &telling {
+            self.commit_telling(telling);
         }
         Ok(Sent { session, turn: Some(turn), held: None })
     }
@@ -1297,12 +1294,13 @@ impl Sessions {
                 Ask::Turn { of, .. } => *of,
                 _ => None,
             };
-            let (opening, conversation) = {
+            let (opening, conversation, waits) = {
                 let store = self.store();
                 let (text, files) = store.opening(session)?;
-                (recap::Opening { text, files }, store.conversation(session)?)
+                (recap::Opening { text, files }, store.conversation(session)?, store.before_waits(session)?)
             };
             recap::told(self.shared.home(), Some(opening), conversation, now)
+                .map(|before| agent::Before { waits, ..before })
         } else {
             None
         };

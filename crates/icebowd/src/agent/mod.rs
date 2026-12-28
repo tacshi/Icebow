@@ -46,6 +46,15 @@ pub(crate) use tool::{
     format_elapsed, load_now, sync_plugin_tool_policies,
 };
 
+/// Whether `asked` begins with a `/` command, which an agent runs only when nothing comes before it.
+/// A path (`/usr/bin`) is not one.
+pub(crate) fn is_command(asked: &str) -> bool {
+    let Some(typed) = asked.trim_start().strip_prefix('/') else { return false };
+    let name = typed.split(char::is_whitespace).next().unwrap_or_default();
+    name.starts_with(|first: char| first.is_ascii_alphabetic())
+        && name.chars().all(|letter| letter.is_alphanumeric() || matches!(letter, '-' | '_' | ':' | '.'))
+}
+
 pub(crate) async fn run(
     command: Option<Vec<String>>,
     pace: Duration,
@@ -92,6 +101,8 @@ pub(crate) async fn probe(
 pub(crate) struct Before {
     pub text: String,
     pub files: Vec<PathBuf>,
+    /// Whether the agent's session, though not opened afresh now, was never told it.
+    pub waits: bool,
 }
 
 #[derive(Debug, Default)]
@@ -352,6 +363,8 @@ pub(crate) enum Did {
         option: String,
     },
     AgentSession(String),
+    /// Whether the agent's session is still to be told what came before.
+    BeforeWaits(bool),
     Named(String),
     Finished(String),
     Offers(Vec<AgentOption>),
@@ -418,6 +431,7 @@ impl Did {
             self,
             Self::Saying(_)
                 | Self::AgentSession(_)
+                | Self::BeforeWaits(_)
                 | Self::Named(_)
                 | Self::Offers(_)
                 | Self::Switched { .. }

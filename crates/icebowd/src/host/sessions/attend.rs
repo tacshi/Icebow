@@ -195,6 +195,7 @@ impl Sessions {
                                 | Did::Offers(_)
                                 | Did::Commands(_)
                                 | Did::AgentSession(_)
+                                | Did::BeforeWaits(_)
                                 | Did::Named(_)
                                 | Did::Forks(_)
                                 | Did::Replayed(_)
@@ -322,6 +323,7 @@ impl Sessions {
             Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
             Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
+            Did::BeforeWaits(waits) => self.store().keep_before_waits(session, waits),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
             Did::ApprovedPreviewEval => {
                 let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());

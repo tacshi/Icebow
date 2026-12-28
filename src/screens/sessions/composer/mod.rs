@@ -23,7 +23,7 @@ use crate::{
     desk::{self, AttachKind, Desk, Offered, ProviderOffer},
     host::Host,
     keybindings::NavZone,
-    timeline::{self, naming},
+    timeline,
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
         FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer, OfferPin,
@@ -308,7 +308,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         };
         desk.commands().into_iter().map(command).collect::<Vec<_>>()
     };
-    let using = move |name: &SharedString| desk.use_command(name);
+    let using = move |name: &SharedString| use_command(desk, field, name);
     let last_artifact_load = stored(None::<(std::path::PathBuf, SessionId)>);
     let last_artifact_query = stored(None::<String>);
     effect(move || {
@@ -359,7 +359,8 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             Choosing { at, by, field },
             using,
             OfferPin {
-                can_pin: |name: &SharedString| valid_pinned_spell(name),
+                // What is pinned is said to the open session.
+                can_pin: move |name: &SharedString| valid_pinned_spell(name) && !desk.commands_are_for_provider(),
                 is_pinned: move |name: &SharedString| desk.is_spell_pinned(name),
                 at_limit: move |name: &SharedString| desk.pinned_spell_at_limit(name),
                 on_toggle: move |name: &SharedString| {
@@ -455,6 +456,13 @@ fn dock(desk: Desk) -> impl IntoElement {
     }))
 }
 
+fn use_command(desk: Desk, field: LineField, name: &str) {
+    match field.insert_command(name) {
+        true => desk.reset_offered(),
+        false => desk.use_command(name),
+    }
+}
+
 fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     let inserted = match offered {
         Offered::Provider(offer) => {
@@ -479,24 +487,7 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
 
 /// Leading `@provider` currently typed in the draft (used to display the minimal sidecar route bar).
 fn leading_provider_in_draft(desk: Desk) -> Option<ProviderOffer> {
-    // Gathering the providers copies every agent and its options: only a draft that starts with
-    // `@` can name one, so the rest of what is typed skips it.
-    if !desk.drafts().draft().with(|draft| draft.trim_start().starts_with('@')) {
-        return None;
-    }
-    let draft = desk.drafts().draft().get();
-    let providers = desk.providers();
-    let mut tokens: Vec<&str> = Vec::new();
-    for p in &providers {
-        tokens.push(p.handle.as_str());
-        for alias in &p.aliases {
-            if !tokens.contains(&alias.as_str()) {
-                tokens.push(alias.as_str());
-            }
-        }
-    }
-    let matched = naming::leading_role(&draft, &tokens)?.0.to_owned();
-    Desk::match_provider(&matched, &providers).cloned()
+    desk.provider_named_first(&desk.drafts().draft().get())
 }
 
 fn sidecar_option_choices(
@@ -1382,7 +1373,9 @@ pub(super) fn bar(
             has_files: Some(Box::new(move || desk.drafts().has_attached())),
             on_files: Some(Box::new(move |given: Given| desk.attach_given(desk.to_line(), given))),
             on_choose_files: Some(Box::new(move || desk.choose_attachment(desk.to_line(), AttachKind::Files))),
-            takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
+            takes_return: Some(Box::new(move || {
+                desk.take_offered(|name| use_command(desk, field, name), |offered| take_offered(desk, field, offered))
+            })),
             naming: Some(Rc::new(Known::for_composer(desk))),
             spell_check: Some(Rc::new(move || desk.prefs().spell_check())),
             picture_at: Some(Rc::new(move |address: &str| {

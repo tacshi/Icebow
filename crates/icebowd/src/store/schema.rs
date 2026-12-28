@@ -95,6 +95,14 @@ CREATE TABLE IF NOT EXISTS session_pending_prepare (
     preferred_base TEXT,
     prompt_json TEXT NOT NULL
 );
+-- What an agent is left to be told with its next words, as a command it was asked is said alone: a
+-- sidecar's news of its main session, and whether what came before in the session waits too.
+-- It goes with its session, whose row a later one may get.
+CREATE TABLE IF NOT EXISTS session_untold (
+    session_id INTEGER PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+    text TEXT NOT NULL DEFAULT '',
+    before_waits INTEGER NOT NULL DEFAULT 0
+);
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.
 CREATE TABLE IF NOT EXISTS inherited_pictures (

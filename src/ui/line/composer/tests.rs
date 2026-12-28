@@ -205,6 +205,25 @@ fn inserting_a_chip_at_the_caret_keeps_following_lines_and_caret_position() {
 }
 
 #[test]
+fn a_command_picked_replaces_what_is_typed_of_it_and_keeps_the_chip_before_it() {
+    let session = editor_with("@co");
+    move_caret(&session, 1 + 3);
+    assert!(insert_chip(&session, ROLE, &[(HANDLE, "codex")]));
+    type_in(&session, "/re");
+    assert!(insert_command(&session, "review"));
+    let doc = session.state().doc().clone();
+    assert_eq!(markdown_of(&doc), "@codex /review ");
+    assert_eq!(doc.child(0).child(0).ty().name(), ROLE);
+    type_in(&session, "the diff");
+    assert_eq!(markdown_of(session.state().doc()), "@codex /review the diff");
+
+    let alone = editor_with("/");
+    assert!(insert_command(&alone, "review"));
+    assert_eq!(markdown_of(alone.state().doc()), "/review ");
+    assert!(!insert_command(&editor_with("no command"), "review"));
+}
+
+#[test]
 fn pasting_a_copied_message_chips_known_sessions_and_preserves_selection() {
     let naming: Naming = Rc::new(Knows(&[("w12", None), ("w7", Some("The studio PC"))]));
     let session = editor_with("");

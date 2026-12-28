@@ -1867,3 +1867,31 @@ fn words_said_are_found_in_the_latest_message_that_still_stands() {
     drop(store);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn what_an_agent_is_left_to_be_told_is_kept_until_it_is_told_and_goes_along_with_a_fork() {
+    let (_, mut store) = fresh("untold");
+    let session = begun(&mut store, "Chart the tides").id;
+    assert_eq!((store.untold(&session).unwrap(), store.before_waits(&session).unwrap()), (String::new(), false));
+    store.set_untold(&session, "Main moved on").unwrap();
+    store.keep_before_waits(&session, true).unwrap();
+    let Event::Session { session: fork, .. } = store.fork(&session, None, "abc", "Forked").unwrap() else {
+        panic!("a fork is a session");
+    };
+
+    store.set_untold(&session, "").unwrap();
+    assert!(store.before_waits(&session).unwrap(), "one is told without the other");
+    store.keep_before_waits(&session, false).unwrap();
+    assert_eq!((store.untold(&session).unwrap(), store.before_waits(&session).unwrap()), (String::new(), false));
+    let of_fork = (store.untold(&fork.id).unwrap(), store.before_waits(&fork.id).unwrap());
+    assert_eq!(of_fork, ("Main moved on".to_owned(), true));
+
+    // A session made once the fork is deleted gets its row, and nothing of what it was to be told.
+    let row = store.row(&fork.id).unwrap();
+    store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
+    store.db.execute("DELETE FROM items WHERE session_id = ?1", [row]).unwrap();
+    store.db.execute("DELETE FROM sessions WHERE id = ?1", [row]).unwrap();
+    let next = begun(&mut store, "Name the storms").id;
+    assert_eq!(store.row(&next).unwrap(), row);
+    assert_eq!((store.untold(&next).unwrap(), store.before_waits(&next).unwrap()), (String::new(), false));
+}
