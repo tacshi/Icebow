@@ -1067,8 +1067,9 @@ impl Stage {
         });
     }
 
-    /// Reveals the main session composer after quoting from a Right Stage surface: closes the
-    /// Stage sheet when single-pane, or exits Full mode back to Docked when side-by-side.
+    /// Reveals Main and its composer, as after quoting or opening a session from a Right Stage
+    /// surface: closes the Stage sheet when single-pane, or exits Full mode back to Docked when
+    /// side-by-side.
     pub(crate) fn reveal_main_composer(&self) {
         if !crate::ui::panes() {
             self.close();

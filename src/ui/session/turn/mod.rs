@@ -34,6 +34,7 @@ mod subagents;
 pub(in crate::ui) mod todos;
 mod words;
 
+pub(crate) use notice::StartedCards;
 pub use notice::{RoleCardStatus, RoleCards};
 
 use self::{
@@ -834,21 +835,15 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
                         },
                     })
                 };
-                let roles = use_context::<RoleCards>();
-                let kept = stored(roles.clone());
+                let started = use_context::<StartedCards>();
+                let kept = stored(started.clone());
                 let notice = move || {
                     let card = shown();
-                    let status =
-                        card.here.then(|| kept.get().and_then(|roles| (roles.status)(&card.child, None))).flatten();
+                    let status = kept.get().and_then(|started| (started.status)(&card));
                     spawned_notice(&card, status.as_ref())
                 };
-                let open = roles.map(|roles| {
-                    let open: Rc<dyn Fn()> = Rc::new(move || {
-                        let card = untracked(shown);
-                        if card.here {
-                            (roles.open_started)(&card.child);
-                        }
-                    });
+                let open = started.map(|started| {
+                    let open: Rc<dyn Fn()> = Rc::new(move || (started.open)(&untracked(shown)));
                     open
                 });
                 automated_card(notice, on_ask, view(), signal(false), open).into_element()

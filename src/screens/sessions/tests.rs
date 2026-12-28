@@ -1330,35 +1330,27 @@ fn a_canvas_still_opens_by_itself_with_its_session_when_nothing_is_quoted() -> R
 }
 
 #[test]
-fn the_card_of_a_started_session_opens_it_in_main_and_leaves_the_stage_to_it() {
+fn the_card_of_a_started_session_opens_it_in_main_on_whichever_computer_it_is() {
     use icebow_client::{By, SpawnedRef, Step, Update};
-    use icebow_proto::{SessionId, SessionState, SessionSummary};
+    use icebow_proto::{SessionId, SessionSidecar, SessionState, SessionSummary, SidecarAccess};
     use nsh_core::{platform::Os, prelude::*};
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
 
-    use super::{feed::opened_feed, inbox::gone};
+    use super::{beside::SessionSurface, feed::opened_feed, inbox::gone};
     use crate::{desk::Desk, screens::settings::Opener, ui::LineField};
 
-    #[component]
-    fn StartedCardHarness() -> impl IntoElement {
-        let home = std::env::temp_dir().join(format!("icebow-started-card-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
-        let host = desk.hosts().into_iter().next().expect("test host");
-        let listed = |id: &str| SessionSummary { state: SessionState::Done, turns: 1, ..gone(&SessionId(id.into())) };
-        host.hear_for_test(Update::Link(Link::Connected));
-        host.hear_for_test(Update::Sessions(vec![listed("w-asker"), listed("w-alone")]));
-        let started = SpawnedRef {
-            child: SessionId("w-alone".into()),
-            computer: String::new(),
-            here: true,
+    fn started(seq: u64, child: &str, computer: &str) -> Step {
+        let spawned = SpawnedRef {
+            child: SessionId(child.into()),
+            computer: computer.into(),
+            here: computer.is_empty(),
             agent: "Codex".into(),
             model: String::new(),
             effort: String::new(),
             swapped_from: String::new(),
         };
-        let step = Step {
+        Step {
             text: "Review the change".into(),
             by: By::Spawned,
             about: Vec::new(),
@@ -1367,34 +1359,93 @@ fn the_card_of_a_started_session_opens_it_in_main_and_leaves_the_stage_to_it() {
             canvas: None,
             plugin_card: None,
             role: None,
-            spawned: Some(started),
+            spawned: Some(spawned),
             compacted: None,
             detail: None,
             files: Vec::new(),
             mentions: Vec::new(),
             todos: Vec::new(),
             at: 1_700_000_000_000,
-            seq: 1,
+            seq,
             point: None,
-        };
-        host.hear_for_test(Update::Steps { session: SessionId("w-asker".into()), steps: vec![step] });
-        host.open(&SessionId("w-asker".into()));
-        let gh = crate::screens::github::Open::new(desk, Opener::new(signal(None)));
-        let main = move || {
-            let open = desk.current().open_session().map_or_else(|| "none".to_owned(), |session| session.id.0);
-            SharedString::from(format!("Main: {open}, stage {}", desk.stage().is_open()))
-        };
-        nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            let feed = opened_feed(desk, host, SessionId("w-asker".into()), LineField::default(), gh, false);
-            view().flex_1().child(text(main)).child(feed)
-        })
+        }
     }
 
-    let mut config = EngineConfig::new(Root::of::<StartedCardHarness>());
-    config.environment.os = Os::MacOs;
-    config.viewport = Size::new(Points(900.0), Points(720.0));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for("text:Main: w-asker, stage false").unwrap();
-    app.press("id:open-w-alone").unwrap();
-    app.wait_for("text:Main: w-alone, stage false").unwrap();
+    #[component]
+    fn StartedCardHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-started-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let desk = Desk::test_with_homes(&[root.join("mac"), root.join("pc")]);
+        let hosts = desk.hosts();
+        let (mac, pc) = (hosts[0], hosts[1]);
+        let listed = |id: &str| SessionSummary { state: SessionState::Done, turns: 1, ..gone(&SessionId(id.into())) };
+        mac.hear_for_test(Update::Link(Link::Connected));
+        let role = SessionSidecar {
+            parent: SessionId("w-alone".into()),
+            parent_host: None,
+            agent_id: "agy".into(),
+            handle: "antigravity".into(),
+            label: "Antigravity".into(),
+            access: SidecarAccess::ReadOnly,
+            model: None,
+            effort: None,
+        };
+        let its_side_chat = SessionSummary { role: Some(role), ..listed("w-alone-side") };
+        let known = vec![listed("w-asker"), listed("w-alone"), listed("w-side"), its_side_chat];
+        mac.hear_for_test(Update::Sessions(known));
+        pc.hear_for_test(Update::Link(Link::Connected));
+        pc.hear_for_test(Update::Host("ROCKYPC".into()));
+        pc.hear_for_test(Update::Sessions(vec![listed("w-far")]));
+        let steps = vec![started(1, "w-alone", ""), started(2, "w-far", "RockyPC"), started(3, "w-lost", "Old laptop")];
+        let asker = SessionId("w-asker".into());
+        mac.hear_for_test(Update::Steps { session: asker.clone(), steps });
+        let gh = crate::screens::github::Open::new(desk, Opener::new(signal(None)));
+        let stage = desk.stage();
+        stage.register(SessionSurface::new(desk, gh));
+        // Left with its side chat open, which opening it brings back.
+        desk.open_sidecar(&mac, &SessionId("w-alone-side".into()));
+        // The Stage over all of Main: full in a window, a sheet on a phone.
+        let cover = {
+            let asker = asker.clone();
+            move || {
+                desk.open_on(&mac, &asker);
+                stage.open_beside(mac, &mac, &SessionId("w-side".into()));
+                if is_desktop() && !untracked(|| stage.is_full()) {
+                    stage.toggle_full();
+                }
+            }
+        };
+        let main = move || {
+            let open = desk.current().open_session().map_or_else(|| "none".to_owned(), |session| session.id.0);
+            let covered = stage.is_full() || (!is_desktop() && stage.is_open());
+            SharedString::from(format!("Main: {open}, covered {covered}"))
+        };
+        let body = move || {
+            let feed = opened_feed(desk, mac, asker.clone(), LineField::default(), gh, false);
+            let cover = nsh_base::button().test_id("cover").on_press(cover.clone()).child(text("Cover"));
+            view().flex_1().child(text(main)).child(cover).child(feed)
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    for (os, width) in [(Os::MacOs, 1200.0), (Os::Ios, 390.0)] {
+        let mut config = EngineConfig::new(Root::of::<StartedCardHarness>());
+        config.environment.os = os;
+        config.viewport = Size::new(Points(width), Points(840.0));
+        let mut app = Headless::start(config).unwrap();
+        for (child, card) in [("w-alone", "w-alone"), ("w-far", "w-far · RockyPC")] {
+            app.wait_for("id:cover").unwrap();
+            app.press("id:cover").unwrap();
+            app.wait_for("text:Main: w-asker, covered true").unwrap();
+            app.press(&format!("id:open-{card}")).unwrap();
+            app.wait_for(&format!("text:Main: {child}, covered false")).unwrap();
+        }
+        app.wait_for("text:w-lost · Old laptop").unwrap();
+        let lost = app.screen().count("id:open-w-lost · Old laptop").unwrap();
+        assert_eq!(lost, 0, "its computer is not paired here");
+    }
 }
