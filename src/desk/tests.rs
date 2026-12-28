@@ -1061,6 +1061,34 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
     assert_eq!(step(Some("s1"), 1, true, true), Some("s2"));
     assert_eq!(step(Some("s1"), -1, true, true), Some("done_old"));
 
+    // One started session stays right under the one that started it, however many began in between,
+    // and the two hold the newer one's place. Under Done they come as given.
+    let mut pairs = vec![
+        make("asker", icebow_proto::SessionState::Running, false, false, false, 100, 500, None),
+        make("between", icebow_proto::SessionState::Running, false, false, false, 200, 900, None),
+        make("started", icebow_proto::SessionState::Running, false, false, false, 300, 950, Some("asker")),
+        make("newest", icebow_proto::SessionState::Running, false, false, false, 400, 400, None),
+        make("done_asker", icebow_proto::SessionState::Done, false, false, false, 10, 300, None),
+        make("done_between", icebow_proto::SessionState::Done, false, false, false, 20, 310, None),
+        make("done_started", icebow_proto::SessionState::Done, false, false, false, 30, 320, Some("done_asker")),
+    ];
+    pairs.sort_by_key(|s| std::cmp::Reverse(s.updated_ms));
+    let listed = ["newest", "asker", "started", "between", "done_between", "done_asker", "done_started"];
+    for (at, next) in listed.iter().zip(&listed[1..]) {
+        let below = super::order::pick_step_session(
+            &pairs,
+            Some(&(*at).to_owned()),
+            1,
+            false,
+            |s| s.id.0.clone(),
+            |s| s,
+            |_, asker| Some(asker.session.0.clone()),
+            |_, role| Some(role.parent.0.clone()),
+            |_, _| false,
+        );
+        assert_eq!(below.map(|s| s.id.0.as_str()), Some(*next), "down from {at}");
+    }
+
     // When zero active sessions exist, stepping falls back to Settled sessions even when collapsed.
     let only_settled = vec![
         make("s1", icebow_proto::SessionState::Done, true, false, false, 0, 20, None),

@@ -24,7 +24,7 @@ use crate::{
         Desk, Listed, begun as session_begun,
         order::{
             InboxBucket, SessionKey, SidecarActivity, ended, group_session_threads, in_done, in_pinned, in_settled,
-            in_working, led_team, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary, thread_begun,
+            in_working, led_team, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary,
         },
     },
     host::Host,
@@ -144,12 +144,6 @@ impl SessionThread {
     fn contains_open(&self, desk: Desk) -> bool {
         desk.is_open(&self.root.host, &self.root.session.id)
             || self.children.iter().any(|c| desk.is_open(&c.listed.host, &c.listed.session.id))
-    }
-
-    fn begun(&self) -> u64 {
-        let sidecar_begun =
-            self.children.iter().map(|c| c.sidecars.working_begun).fold(self.sidecars.working_begun, u64::max);
-        thread_begun(&self.root.session, self.children.iter().map(|c| &c.listed.session), sidecar_begun)
     }
 }
 
@@ -469,11 +463,6 @@ fn build_inbox(
     let thread_rows = move |bucket: InboxBucket, in_pinned: bool| {
         each(threads_in(bucket), SessionThread::key, threaded_row(desk, rex_open, open_row, in_pinned, nav))
     };
-    let working_threads = move || {
-        let mut all = threads_in(InboxBucket::Working)();
-        all.sort_by_key(|thread| std::cmp::Reverse(thread.begun()));
-        all
-    };
     let bucket_count =
         move |bucket: InboxBucket| move || all_threads.with(|all| all.iter().filter(|t| t.bucket == bucket).count());
     let needs_total = bucket_count(InboxBucket::NeedsYou);
@@ -636,9 +625,13 @@ fn build_inbox(
         .child(when(
             move || working_total() > 0,
             move || {
-                let body =
-                    each(working_threads, SessionThread::key, threaded_row(desk, rex_open, open_row, false, nav));
-                group(Tr("sessions.group.working"), Tone::Live, working_total, None, body)
+                group(
+                    Tr("sessions.group.working"),
+                    Tone::Live,
+                    working_total,
+                    None,
+                    thread_rows(InboxBucket::Working, false),
+                )
             },
         ))
         .child(when(
@@ -1089,7 +1082,7 @@ fn build_inbox(
             };
             push_threads(threads_in(InboxBucket::NeedsYou)(), &mut out);
             push_threads(threads_in(InboxBucket::Pinned)(), &mut out);
-            push_threads(working_threads(), &mut out);
+            push_threads(threads_in(InboxBucket::Working)(), &mut out);
             let done_items = threads_in(InboxBucket::Done)();
             let done_cap = if show_all_done.get() { done_items.len() } else { INBOX_PAGE_CAP };
             push_threads(done_items.into_iter().take(done_cap).collect(), &mut out);

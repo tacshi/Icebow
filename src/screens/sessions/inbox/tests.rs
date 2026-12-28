@@ -468,8 +468,6 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
     assert_eq!((t_1320.bucket, t_1320.children.len()), (InboxBucket::Settled, 0));
     let t_1321 = by_root("w1321").expect("one started session is a row of its own");
     assert_eq!((t_1321.bucket, t_1321.children.len()), (InboxBucket::NeedsYou, 0));
-    let at = |id: &str| threads.iter().position(|t| t.root.1 == id).unwrap();
-    assert_eq!(at("w1321"), at("w1320") + 1, "right after the one that started it");
 
     let t_1350 = by_root("w1350").expect("w1350 chain root");
     assert_eq!(t_1350.bucket, InboxBucket::Done);
