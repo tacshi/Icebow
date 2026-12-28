@@ -113,8 +113,8 @@
       "count_need_you": "%{count} 件があなたの対応待ち",
       "count_needs_you": "%{count} 件があなたの対応待ち",
       "count_working": "%{count} 件が作業中",
-      "sidecar_needs_you": "サイドカーがあなたの対応を待っています",
-      "sidecar_working": "サイドカーが作業中",
+      "sidecar_needs_you": "サイドチャットがあなたの対応を待っています",
+      "sidecar_working": "サイドチャットが作業中",
       "who_needs_you": "@%{who} があなたの対応を待っています",
       "who_working": "@%{who} が作業中"
     },
@@ -203,6 +203,34 @@
       "share": "共有",
       "show_in_folder": "フォルダーで表示",
       "show_in_folder_name": "フォルダーで %{name} を表示"
+    },
+    "find": {
+      "about": "開いている会話の中の言葉を探します",
+      "at_of_all": "%{at}/%{all}",
+      "earlier": "前の一致",
+      "in_conversation": "会話内を検索",
+      "later": "次の一致",
+      "none": "一致なし"
+    },
+    "git_acts": {
+      "all_committed": "すべてコミット済み",
+      "commit": "コミット",
+      "commit_and_push": "コミットしてプッシュ",
+      "commit_message": "コミットメッセージ",
+      "discard": "破棄",
+      "discard_about": "最後のコミットの状態に戻り、新しいファイルは削除されます。",
+      "discard_all": "すべての変更を破棄",
+      "discard_file": "このファイルの変更を破棄",
+      "discard_title": "%{which} の変更を破棄しますか？",
+      "n_files": "%{n} 個のファイル",
+      "no_branch": "ブランチなし",
+      "not_committed": "未コミット %{n} 件",
+      "not_pushed": "未プッシュ",
+      "open_pull": "プルリクエストを作成",
+      "push": "プッシュ",
+      "put_aside": "退避した変更があります",
+      "stash": "変更を退避",
+      "unstash": "変更を戻す"
     },
     "github_detail": {
       "all_total_noun_passed": "%{total} 件の%{noun}がすべて成功",
@@ -429,14 +457,14 @@
       "choose_never_allow_when_offered_on_a_per": "権限カードに「今後も許可しない」がある場合に選びます。",
       "close_escape": "閉じる / Escape",
       "close_focused_pane_or_tab": "選択中のペインまたはタブを閉じる",
-      "close_overlays_exit_full_screen_stage_or": "オーバーレイを閉じる、全画面ステージを終了する、入力欄から抜ける。",
-      "close_right_stage": "右ステージを閉じる",
-      "close_right_stage_2": "右ステージを閉じます。",
-      "close_the_focused_terminal_pane_rex_pane": "選択中のターミナルペイン、Rex ペイン、右ステージのタブを閉じます。それ以外はウインドウを閉じます。",
+      "close_overlays_exit_full_screen_stage_or": "オーバーレイを閉じる、全画面サイドパネルを終了する、入力欄から抜ける。",
+      "close_right_stage": "サイドパネルを閉じる",
+      "close_right_stage_2": "サイドパネルを閉じます。",
+      "close_the_focused_terminal_pane_rex_pane": "選択中のターミナルペイン、Rex ペイン、サイドパネルのタブを閉じます。それ以外はウインドウを閉じます。",
       "command_palette": "コマンドパレット",
       "composer_voice": "入力欄と音声",
-      "cycle_to_the_next_open_right_stage_tab": "右ステージの次のタブに切り替えます。",
-      "cycle_to_the_previous_open_right_stage_t": "右ステージの前のタブに切り替えます。",
+      "cycle_to_the_next_open_right_stage_tab": "サイドパネルの次のタブに切り替えます。",
+      "cycle_to_the_previous_open_right_stage_t": "サイドパネルの前のタブに切り替えます。",
       "deny_a_permission_keep_planning_skip_a_q": "権限を拒否する、計画を続ける、質問カードをスキップする、提案を無視する。",
       "fill_and_immediately_send_the_predicted": "予測した次のプロンプトを入れてすぐ送信します。",
       "fill_the_composer_with_the_predicted_fol": "予測した次のプロンプトを入力欄に入れます。",
@@ -464,20 +492,20 @@
       "next_card": "次のカード",
       "next_question": "次の質問",
       "next_session": "次のセッション",
-      "next_stage_tab": "次のステージタブ",
+      "next_stage_tab": "次のサイドパネルタブ",
       "next_terminal_tab": "次のターミナルタブ",
       "next_waiting_session": "次の待機中セッション",
       "open_a_new_terminal_tab_or_rex_window": "新しいターミナルタブまたは Rex ウインドウを開きます。",
       "open_changes": "変更を開く",
       "open_github": "プルリクエストと Issue",
-      "open_handed_files": "受け渡しファイルを開く",
+      "open_handed_files": "受け取ったファイルを開く",
       "open_handed_files_for_the_current_sessio": "現在のセッションで受け渡されたファイルを開きます。",
       "open_icebow_settings": "Icebow の設定を開きます。",
       "open_or_close_the_linked_pull_request_fo": "現在のセッションに紐づくプルリクエストを開閉します。",
       "open_pull_request": "プルリクエストを開く",
       "open_settings": "設定を開く",
       "open_the_command_palette": "コマンドパレットを開きます。",
-      "open_the_current_sessions_file_diff_in_r": "現在のセッションのファイル差分を右ステージで開きます。",
+      "open_the_current_sessions_file_diff_in_r": "現在のセッションのファイル差分をサイドパネルで開きます。",
       "open_the_next_session_in_the_inbox": "受信箱の次のセッションを開きます。",
       "open_the_previous_session_in_the_inbox": "受信箱の前のセッションを開きます。",
       "open_the_quick_session_switcher": "セッションのクイック切り替えを開きます。",
@@ -486,13 +514,15 @@
       "previous_card": "前のカード",
       "previous_question": "前の質問",
       "previous_session": "前のセッション",
-      "previous_stage_tab": "前のステージタブ",
+      "previous_stage_tab": "前のサイドパネルタブ",
       "previous_terminal_tab": "前のターミナルタブ",
       "primary_card_action": "カードの主操作",
       "quick_switcher": "クイック切り替え",
       "read_the_whole_plan_toggle_details_swap": "計画全文を読む、詳細を切り替える、タスクのモデルを変える、カードのプロンプトを表示する。",
       "reject_dismiss_card": "拒否 / カードを閉じる",
-      "right_stage_terminal": "右ステージとターミナル",
+      "right_stage_terminal": "サイドパネルとターミナル",
+      "save_file": "ファイルを保存",
+      "save_the_file_being_edited": "セッションの横で編集中のファイルを保存します",
       "scroll_conversation_down": "会話を下にスクロール",
       "scroll_conversation_up": "会話を上にスクロール",
       "scroll_the_active_conversation_down": "現在の会話を下にスクロールします。",
@@ -502,16 +532,16 @@
       "send_message": "メッセージを送信",
       "send_the_current_draft_in_the_line": "入力欄の下書きを送信します。",
       "sessions_navigation": "セッションと移動",
-      "settle_session": "セッションを片付ける",
-      "settle_the_currently_open_session": "開いているセッションを片付けます。",
+      "settle_session": "セッションを完了にする",
+      "settle_the_currently_open_session": "開いているセッションを完了にします。",
       "show_or_hide_the_glance_grid_of_active_s": "実行中セッションの一覧グリッドを表示または非表示にします。",
       "show_or_hide_the_left_session_list": "左のセッション一覧を表示または非表示にします。",
       "show_or_hide_the_on_screen_button_cheat": "画面上のボタン早見表を表示または非表示にします。",
-      "show_or_hide_the_open_sessions_files_in": "開いているセッションのファイルを右ステージに表示または非表示にします。",
-      "show_or_hide_the_terminal_in_right_stage": "右ステージのターミナルを表示または非表示にします。",
+      "show_or_hide_the_open_sessions_files_in": "開いているセッションのファイルをサイドパネルに表示または非表示にします。",
+      "show_or_hide_the_terminal_in_right_stage": "サイドパネルのターミナルを表示または非表示にします。",
       "skip_question": "質問をスキップ",
       "skip_the_current_optional_question": "現在の任意の質問をスキップします。",
-      "split_or_unsplit_right_stage_vertically": "右ステージを縦に分割または解除します。",
+      "split_or_unsplit_right_stage_vertically": "サイドパネルを縦に分割または解除します。",
       "split_terminal_down": "ターミナルを下に分割",
       "split_terminal_right": "ターミナルを右に分割",
       "split_the_focused_terminal_or_rex_pane_s": "選択中のターミナルまたは Rex ペインを左右に分割します。",
@@ -528,17 +558,17 @@
       "target_the_next_interactive_card_in_the": "会話内の次の操作カードを対象にします。",
       "target_the_previous_interactive_card_in": "会話内の前の操作カードを対象にします。",
       "toggle_files": "ファイルを切り替え",
-      "toggle_full_screen_right_stage_reopening": "右ステージの全画面を切り替えます（閉じていれば直前のタブを開き直します）。",
+      "toggle_full_screen_right_stage_reopening": "サイドパネルの全画面を切り替えます（閉じていれば直前のタブを開き直します）。",
       "toggle_full_tab_zoom_on_the_focused_term": "選択中のターミナルまたは Rex ペインのタブ全体表示を切り替えます。",
-      "toggle_glance": "一覧表示を切り替え",
+      "toggle_glance": "一覧を切り替え",
       "toggle_navigate_mode": "ナビゲートモードを切り替え",
       "toggle_remote_guide": "リモコンガイドを切り替え",
       "toggle_rex": "Rex を切り替え",
       "toggle_sessions_sidebar": "セッションのサイドバーを切り替え",
       "toggle_spatial_navigate_mode_for_browsin": "セッションや操作部品をたどる空間ナビゲートモードを切り替えます。",
-      "toggle_stage_mode": "ステージモードを切り替え",
-      "toggle_stage_mode_for_scrolling_and_swit": "右ステージのスクロールとタブ切り替えを行うステージモードを切り替えます。",
-      "toggle_stage_split": "ステージの分割を切り替え",
+      "toggle_stage_mode": "サイドパネルのキーボード操作を切り替え",
+      "toggle_stage_mode_for_scrolling_and_swit": "スクロールとタブ切り替えのためのサイドパネルのキーボード操作を切り替えます。",
+      "toggle_stage_split": "サイドパネルの分割を切り替え",
       "toggle_terminal": "ターミナルを切り替え",
       "toggle_voice_dictation_when_supported_on": "この端末が対応していれば音声入力を切り替えます。",
       "trigger_button_1_or_toggle_option_1_on_t": "アクティブなカードのボタン 1 を押すか、選択肢 1 を切り替えます。",
@@ -546,7 +576,7 @@
       "trigger_button_3_or_toggle_option_3_on_t": "アクティブなカードのボタン 3 を押すか、選択肢 3 を切り替えます。",
       "trigger_button_4_or_toggle_option_4_on_t": "アクティブなカードのボタン 4 を押すか、選択肢 4 を切り替えます。",
       "trigger_button_5_or_toggle_option_5_on_t": "アクティブなカードのボタン 5 を押すか、選択肢 5 を切り替えます。",
-      "zoom_right_stage": "右ステージを拡大",
+      "zoom_right_stage": "サイドパネルを拡大",
       "zoom_terminal_pane": "ターミナルペインを拡大"
     },
     "layout_lists": {
@@ -926,15 +956,21 @@
     "panels_file": {
       "as_seen_at_this_step_at_of_of_place": "このステップ時点 · %{at}/%{of} · %{place}",
       "binary_file": "バイナリファイル",
+      "changed_meanwhile": "編集を始めた後にこのファイルが変更されました。あなたの変更は保存されていません。",
       "could_not_download_this_file_try_again": "このファイルをダウンロードできませんでした。もう一度お試しください。",
       "could_not_preview_this_image_here_try_ag": "この画像はここでプレビューできません。再試行するかダウンロードしてください。",
       "could_not_preview_this_pdf_here_download": "この PDF はここでプレビューできません。ダウンロードするか開いてください。",
+      "discard": "変更を破棄",
+      "discard_about": "このファイルに入力した内容は保存されていません。",
+      "discard_title": "変更を破棄しますか？",
       "download": "ダウンロード",
       "download_and_open": "ダウンロードして開く",
       "download_failed_try_again": "ダウンロード失敗 — 再試行",
       "downloading": "ダウンロード中…",
+      "edit": "編集",
       "executable_files_are_not_opened_directly": "実行ファイルは Icebow から直接開きません。フォルダーで表示するか、ダウンロードして確認してください。",
       "image": "画像",
+      "keep_mine": "自分の内容で上書き保存",
       "large_images_are_not_loaded_automaticall": "大きい画像は自動で読み込みません。ここでプレビューするかダウンロードしてください。",
       "large_pdfs_are_not_loaded_automatically": "大きい PDF は自動で読み込みません。ここでプレビューするかダウンロードしてください。",
       "loading_image": "画像を読み込み中…",
@@ -950,12 +986,16 @@
       "previous_picture": "前の画像",
       "quote_this_and_say_something_about_it": "引用してコメントする",
       "run": "実行",
+      "save": "保存",
       "saved_to_folder": "%{folder} に保存しました。",
       "saved_to_folder_as_saved": "%{folder} に %{saved} として保存しました。",
       "show_saved": "保存先を表示",
       "show_saved_file": "保存したファイルを表示",
+      "stop_editing": "編集を終了",
+      "take_theirs": "自分の変更を破棄",
       "this_device": "このデバイス",
       "try_preview_again": "プレビューを再試行",
+      "unsaved": "未保存",
       "upper_disk_image": "%{upper} ディスクイメージ",
       "zoom_name": "%{name} を拡大"
     },
@@ -1069,8 +1109,8 @@
       "muted": "ミュート中",
       "pinned": "ピン留め",
       "quiet": "応答なし",
-      "sidecar": "@%{name} サイドカー %{what}",
-      "sidecars": "サイドカー %{count} 件 %{what}",
+      "sidecar": "@%{name} サイドチャット %{what}",
+      "sidecars": "サイドチャット %{count} 件 %{what}",
       "sub_session": "サブセッション",
       "sub_sessions": "サブセッション",
       "working": "作業中"
@@ -1209,7 +1249,7 @@
       "send_to_the_line_on_the_current_computer": "現在のコンピューターの入力欄に送る",
       "sessions": "セッション",
       "show_all_repos": "すべてのリポジトリを表示",
-      "sidecar_name": "サイドカー · %{name}",
+      "sidecar_name": "サイドチャット · %{name}",
       "start_session_trimmed": "セッションを開始：「%{trimmed}」",
       "top_cap_of_n_type_to_filter": "%{n} 件中上位 %{cap} 件 · 入力で絞り込み"
     },
@@ -1324,7 +1364,7 @@
       "needs_you": "要対応",
       "new_reply": "新しい返信",
       "open_beside": "横に表示中",
-      "settle": "片付ける"
+      "settle": "完了にする"
     },
     "sessions_bars": {
       "all": "すべて",
@@ -1354,17 +1394,17 @@
     },
     "sessions_beside": {
       "close_side_session": "サイドセッションを閉じる",
-      "close_sidecar": "サイドカーを閉じる",
-      "main": "メイン",
-      "main_runs_on_another_computer_this_devic": "メインは別のコンピューターで実行中で、このデバイスからは今は接続できません。",
+      "close_sidecar": "サイドチャットを閉じる",
+      "main": "メインチャット",
+      "main_runs_on_another_computer_this_devic": "メインチャットは別のコンピューターで実行中で、このデバイスからは今は接続できません。",
       "reply_to_side_session": "サイドセッションに返信",
       "reply_to_this_session": "このセッションに返信…",
-      "reset_sidecar_for_a_fresh_start": "サイドカーをリセットして最初から",
+      "reset_sidecar_for_a_fresh_start": "サイドチャットをリセットして最初から",
       "session": "セッション",
-      "sidecar_for_parent_name": "%{parent_name} のサイドカー",
+      "sidecar_for_parent_name": "%{parent_name} のサイドチャット",
       "swap_with_main_session": "メインセッションと入れ替え",
-      "switch_sidecar_to_handle": "サイドカーを @%{handle} に切り替え",
-      "switch_sidecar_to_handle_new_reply": "サイドカーを @%{handle} に切り替え、新しい返信あり"
+      "switch_sidecar_to_handle": "サイドチャットを @%{handle} に切り替え",
+      "switch_sidecar_to_handle_new_reply": "サイドチャットを @%{handle} に切り替え、新しい返信あり"
     },
     "sessions_chrome": {
       "disconnected": "切断されました",
@@ -1380,13 +1420,13 @@
       "dictated_tap_ok_to_send": "音声入力 · OK をタップして送信",
       "discard": "破棄",
       "for_the_next_session": "次のセッション用",
-      "fresh_sidecar": "新規サイドカー",
+      "fresh_sidecar": "新規サイドチャット",
       "handed": "受け取ったファイル",
       "keep_what_you_said": "元の発言を残す",
       "listening_src_release_mic_to_finish": "聞き取り中（%{src}）· マイクを離して終了",
       "listening_src_tap_mic_to_finish": "聞き取り中（%{src}）· マイクをタップして終了",
       "mac_mic": "Mac のマイク",
-      "main": "メイン",
+      "main": "メインチャット",
       "pc_mic": "PC のマイク",
       "point_at": "指し示す",
       "quick_branch_and_pr": "ブランチ作成と PR",
@@ -1489,7 +1529,7 @@
     },
     "sessions_glance": {
       "blocked": "ブロック中",
-      "close_glance": "グランスを閉じる",
+      "close_glance": "一覧を閉じる",
       "glance_at_the_sessions": "セッションを一覧",
       "icebow_and_rex_sessions_that_work_or_nee": "作業中または対応が必要な Icebow と Rex のセッションがここにタイル表示されます。",
       "its_pull_request_needs_you": "プルリクエストの対応が必要です",
@@ -1511,10 +1551,10 @@
     },
     "sessions_pages": {
       "add_another_computer": "別のコンピューターを追加",
+      "add_project_folder": "プロジェクトフォルダーを追加",
       "all_projects_n": "すべてのプロジェクト（%{n}）",
       "connecting_to_only": "%{only} に接続中…",
       "connecting_to_your_computers": "コンピューターに接続中…",
-      "find_the_largest_files_in_my_downloads_f": "ダウンロードフォルダーで最も大きいファイルを探して",
       "icebows_host_did_not_start": "Icebow のホストを起動できませんでした",
       "needs_no_folder": "フォルダーを使わない質問や作業に",
       "needs_no_folder_best_computer": "フォルダーを使わない作業に · 最適なコンピューターを選択",
@@ -1524,7 +1564,6 @@
       "starting_icebows_host": "Icebow のホストを起動中…",
       "still_trying_it_may_be_asleep_or_on_anot": "接続を試みています。スリープ中か別のネットワークにある可能性があります。",
       "still_trying_they_may_be_asleep_or_on_an": "接続を試みています。スリープ中か別のネットワークにある可能性があります。",
-      "summarise_the_pdfs_in_my_documents_folde": "ドキュメントフォルダーの PDF を要約して",
       "the_host_cannot_be_reached": "ホストに接続できません",
       "what_can_you_do_for_me_here": "ここで何をしてくれますか？",
       "what_should_we_work_on": "何に取り組みましょうか？",
@@ -1821,8 +1860,8 @@
       "pull_request_state": "プルリクエスト、%{state}",
       "runs_in_folder": "%{folder} で実行",
       "runs_in_no_folder": "フォルダなしで実行",
-      "sidecar_what": "サイドカー %{what}",
-      "sidecar_what_extra": "サイドカー %{what}、%{extra}",
+      "sidecar_what": "サイドチャット %{what}",
+      "sidecar_what_extra": "サイドチャット %{what}、%{extra}",
       "switch_to_no_project": "プロジェクトなしに切り替え",
       "where_foldersbranchon": "場所: %{folders}%{branch}%{on}",
       "works_on_a_branch_in_a_folder_of_its_own": "専用フォルダのブランチで作業",
@@ -2073,6 +2112,7 @@
     "copied": "コピーしました",
     "copy": "コピー",
     "default": "デフォルト",
+    "delete": "削除",
     "disconnect": "切断",
     "done": "完了",
     "edit": "編集",
@@ -2194,7 +2234,7 @@
     "checking_available_models": "利用可能なモデルを確認中…",
     "checking_on_subagents": "サブエージェントを確認中…",
     "checking_rex_servers": "Rex サーバーを確認中…",
-    "checking_right_side_sidecars": "右側のサイドカーを確認中…",
+    "checking_right_side_sidecars": "サイドチャットを確認中…",
     "choose_called_under_recently_requested": "**Recently Requested** で **%{called}** を選ぶ",
     "choose_folders_gives_only_the_folders_yo": "**Choose Folders** の場合は選んだフォルダだけが対象になります。",
     "claimed_what": "%{what} を確保しました",
@@ -2300,7 +2340,7 @@
     "reading_plugin_skill": "プラグインのスキルを読み取り中…",
     "reading_preview_console": "プレビューのコンソールを読み取り中…",
     "reading_rex_terminal": "Rex ターミナルを読み取り中…",
-    "reading_sidecar_output": "サイドカーの出力を読み取り中…",
+    "reading_sidecar_output": "サイドチャットの出力を読み取り中…",
     "reading_terminal_output": "ターミナルの出力を読み取り中…",
     "reasoning_effort": "推論レベル",
     "reject": "却下",
@@ -2426,7 +2466,7 @@
         "title": "診断とライブログを開く"
       },
       "files": {
-        "title": "引き渡しファイルを開く"
+        "title": "受け取ったファイルを開く"
       },
       "github": {
         "sub": "プルリクエストと Issue を閲覧",
@@ -2434,7 +2474,7 @@
       },
       "glance": {
         "sub": "実行中および待機中のセッションを一覧表示",
-        "title": "グランスを切り替え"
+        "title": "一覧を切り替え"
       },
       "mute": {
         "sub": "このセッションの通知とバッジを停止",
@@ -2456,7 +2496,7 @@
         "title": "プルリクエストを開く"
       },
       "preview": {
-        "sub": "右ステージでローカル開発サーバーをプレビュー",
+        "sub": "サイドパネルでローカル開発サーバーをプレビュー",
         "title": "開発プレビューを開く"
       },
       "rex": {
@@ -2662,7 +2702,7 @@
           "title": "プレビュートンネル"
         }
       },
-      "description": "ローカル開発サーバーを HTTPS で公開します。tailnet 向けの非公開（Tailscale Serve）または一般公開（Cloudflare Quick Tunnel / Tailscale Funnel）に対応し、ライブの右ステージ操作パネルを備えています。",
+      "description": "ローカル開発サーバーを HTTPS で公開します。tailnet 向けの非公開（Tailscale Serve）または一般公開（Cloudflare Quick Tunnel / Tailscale Funnel）に対応し、ライブのサイドパネル操作パネルを備えています。",
       "dock": {
         "panel": {
           "label": "トンネル"
@@ -2719,7 +2759,7 @@
     "canvas": "キャンバス",
     "checks": "チェック",
     "dev_server": "開発サーバー",
-    "handed": "引き渡し",
+    "handed": "受け取ったファイル",
     "issue": "Issue",
     "pr_auto_wake": "PR 自動再開",
     "pull_request": "プルリクエスト"
@@ -2807,6 +2847,12 @@
       "read_whole": "プラン全文を読む",
       "read_whole_a11y": "プラン全文を読む: %{name}"
     },
+    "rewind": {
+      "about": "このセッションがそれ以降に変更したファイルも、直前の状態に戻せます。コミットと、変更していないファイルはそのまま残ります。",
+      "conversation": "会話のみ",
+      "files": "会話とファイル",
+      "title": "このメッセージまで戻りますか？"
+    },
     "rex": {
       "active": "アクティブ",
       "active_count": "アクティブ (%{count})"
@@ -2834,8 +2880,8 @@
         "fork_from_here": "ここから分岐",
         "fork_reply_about": "ここから新しいセッションを続けます。このセッションはそのまま残ります。",
         "fork_said_about": "この直前から新しいセッションを続けます。このセッションはそのまま残ります。",
-        "quote_in_main": "メインに引用",
-        "quote_in_main_a11y": "メインの入力欄に返信を引用",
+        "quote_in_main": "メインチャットに引用",
+        "quote_in_main_a11y": "メインチャットの入力欄に返信を引用",
         "quoted": "引用済み",
         "rewind_about": "このメッセージとそれ以降のやり取りを会話から取り除きます。",
         "rewind_to_here": "ここまで巻き戻す"
@@ -3143,14 +3189,27 @@
     },
     "appearance": {
       "app_icon": "アプリアイコン",
+      "backdrop": {
+        "about": "文字が読みやすいように、うっすらと表示されます。",
+        "change": "変更…",
+        "choose": "選択…",
+        "not_a_picture": "このファイルは JPEG、PNG、WebP の画像ではありません。",
+        "not_kept": "画像を保存できませんでした: %{why}",
+        "pictures": "画像",
+        "shows": "画像の濃さ",
+        "title": "アプリの背景画像",
+        "too_large": "この画像は大きすぎます。もっと小さい画像を選んでください。"
+      },
       "cmd_key": {
         "about": "モバイル端末のターミナルツールバーに ⌘ 修飾キーを表示します。",
         "title": "ターミナルバーに Command キーを表示"
       },
+      "colors": "カラー",
       "cursor_blink": {
         "about": "ターミナルおよび Rex ペインに適用されます。",
         "title": "ターミナルカーソルを点滅"
       },
+      "high_contrast": "ハイコントラスト",
       "icon": {
         "frost": "フロスト",
         "glacier": "グレイシャー",
@@ -3546,6 +3605,7 @@
       "permissions": "権限",
       "plugins": "プラグイン",
       "projects": "プロジェクト",
+      "schedules": "スケジュール",
       "sessions": "セッション",
       "shortcuts": "ショートカット"
     },
@@ -3770,6 +3830,14 @@
       "any_enabled": "有効なモデルすべて",
       "ask_me_first": "事前に確認する",
       "away": "オフライン",
+      "browser": {
+        "about": "このコンピュータからだけ届くアドレスでセッションを開きます。許可したブラウザはデバイスと一緒に表示されます。",
+        "group": "ブラウザ",
+        "open": "開く",
+        "open_about": "このコンピュータのブラウザで開きます。アドレスは5分間、1回だけ使えます。",
+        "open_title": "ブラウザを許可",
+        "title": "ブラウザで Icebow を使う"
+      },
       "copied_long_code": "コピーしました。もう一台のコンピュータの Icebow に貼り付けてください。5 分間、1 回のみ有効です。",
       "defaults_only": "デフォルトのみ",
       "devices_group": "スマートフォンとその他のデバイス",
@@ -3842,7 +3910,7 @@
         "secret_set": "シークレット設定済み",
         "skill_many": "スキル %{count} 件",
         "skill_one": "スキル %{count} 件",
-        "stage": "ステージ: %{name}",
+        "stage": "サイドパネル: %{name}",
         "syncing": "%{name} 同期中",
         "tool_many": "ツール %{count} 件",
         "tool_one": "ツール %{count} 件",
@@ -3899,8 +3967,8 @@
       },
       "install_path_a11y": "プラグインのフォルダパスまたはリモート URL",
       "installed": "インストール済みプラグイン",
-      "open_stage": "ステージを開く",
-      "open_stage_named": "ステージを開く: %{name}",
+      "open_stage": "サイドパネルを開く",
+      "open_stage_named": "サイドパネルを開く: %{name}",
       "reconnect_name": "%{name} に再接続",
       "reads_files": "%{hosts} では、このプラグインはプロジェクトだけでなく、あなたが読めるすべてのファイルを読み取れます。信頼できる場合にのみ残してください。",
       "reload": "再読み込み",
@@ -3954,7 +4022,7 @@
         "pinned": "クイックアクションにピン留め済み: /%{name}"
       },
       "starter": {
-        "deploy": "デプロイ用ステージキャンバス",
+        "deploy": "デプロイ用サイドパネルのキャンバス",
         "linear": "@linear: Issue 検索",
         "morning_ci": "朝の CI スケジュール",
         "release_notes": "/release-notes"
@@ -3997,6 +4065,54 @@
       "managed_repos": "管理リポジトリ",
       "pair_first": "プロジェクトを管理するには、まずコンピュータをペアリングしてください。",
       "stop_active_first": "先にアクティブなセッションを停止してください。"
+    },
+    "schedules": {
+      "about": "このコンピュータの時計で指定した時刻になると、新しいセッションが自動で始まります。スリープ中や Icebow が動いていないときは、可能になり次第、一度だけ始まります。",
+      "agent": "エージェント",
+      "daily": "毎日",
+      "day": "曜日",
+      "days": {
+        "friday": "金曜日",
+        "monday": "月曜日",
+        "saturday": "土曜日",
+        "sunday": "日曜日",
+        "thursday": "木曜日",
+        "tuesday": "火曜日",
+        "wednesday": "水曜日"
+      },
+      "did_not_start": "始められませんでした: %{why}",
+      "edit": "%{title} を編集",
+      "empty": "このコンピュータにはまだスケジュールがありません。",
+      "hour": "時",
+      "hourly": "毎時",
+      "minute": "分",
+      "new": "新しいスケジュール",
+      "next": "次は %{wait} 後",
+      "no_project": "プロジェクトなし",
+      "open_last": "前回のセッション",
+      "own_branch": "専用のブランチで作業",
+      "own_branch_about": "別のフォルダで作業するので、手元のファイルは変わりません。",
+      "paused": "一時停止中",
+      "project": "プロジェクト",
+      "remove_about": "今後セッションは開始されません。すでに開始されたものは残ります。",
+      "remove_title": "このスケジュールを削除しますか？",
+      "repeats": "繰り返し",
+      "says": {
+        "daily": "毎日 %{time}",
+        "hourly": "毎時 %{minute} 分",
+        "weekdays": "平日 %{time}",
+        "weekly": "毎週%{days} %{time}"
+      },
+      "start_now": "今すぐ開始",
+      "still_going": "前のセッションが続いていたため、前回は見送りました",
+      "time": "時刻",
+      "title": "スケジュール",
+      "update_that_icebow": "ここで作業をスケジュールするには、このコンピュータの Icebow をアップデートしてください。",
+      "usual_agent": "いつものエージェント",
+      "weekdays": "平日",
+      "weekly": "毎週",
+      "what": "エージェントに何をさせますか？",
+      "what_for_example": "新しく失敗したテストを探して直す"
     },
     "search_empty": "設定に一致する項目はありません。",
     "sessions": {
@@ -4079,8 +4195,12 @@
         "title": "エージェントに許可することを選ぶ"
       },
       "phone": {
-        "about": "スマートフォンで Icebow を開き、このコンピュータとペアリングしてください。どこからでもセッションを確認でき、対応が必要なときに通知が届きます。",
+        "about": "icebow.dev/download からスマートフォンに Icebow を入れ、このコンピュータとペアリングしてください。どこからでもセッションを確認でき、対応が必要なときに通知が届きます。",
         "title": "どこへでも持ち歩く"
+      },
+      "projects": {
+        "about": "エージェントが作業するフォルダーを追加します。それぞれがプロジェクトになり、そこでセッションを始められます。",
+        "title": "何に取り組んでいますか？"
       },
       "role": {
         "about": "「設定 › 一般」でいつでも変更できます。",

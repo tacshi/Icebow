@@ -16,6 +16,7 @@ use nsh_core::prelude::*;
 
 pub(super) use pictures::shown_in as pictures_in;
 
+use super::Finding;
 use crate::ui::line::{Fill, Naming};
 
 /// How the views below read their words, as [`provide`] gives it: what they may name, if anything.
@@ -50,10 +51,17 @@ pub(super) fn reading(
     fill: Fill,
 ) -> TextViewElement {
     let shown = shown.options(options).extensions(extensions.clone());
-    let Some(Reader { naming }) = use_context::<Reader>() else {
-        return shown.markdown(move || Some(words()));
-    };
     let words = computed(words);
+    let finding = use_context::<Finding>();
+    let parser = Parser::new().options(options).extensions(extensions.clone());
+    let as_written = move || parser.markdown(&words.get());
+    let Some(Reader { naming }) = use_context::<Reader>() else {
+        let shown = shown.markdown(move || Some(words.get()));
+        return match finding {
+            Some(finding) => finding.mark(shown, as_written),
+            None => shown,
+        };
+    };
     let names = naming.is_some();
     let whole = move |words: &str| (names && mention::may_name(words)) || pictures::may_show(words);
     let plain = move || words.with(|words| (!whole(words)).then(|| words.clone()));
@@ -78,5 +86,9 @@ pub(super) fn reading(
             document
         })
     });
-    shown.markdown(plain).document(move || read.get())
+    let shown = shown.markdown(plain).document(move || read.get());
+    match finding {
+        Some(finding) => finding.mark(shown, move || read.get().unwrap_or_else(&as_written)),
+        None => shown,
+    }
 }

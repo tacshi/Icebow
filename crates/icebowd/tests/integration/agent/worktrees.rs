@@ -273,7 +273,9 @@ fn a_same_repo_pr_works_when_its_branch_is_checked_out_and_worktree_errors_keep_
     assert_eq!(heard, said);
     let why = why.expect("checked-out branch conflict should be refused");
     assert!(why.contains("could not make a worktree"), "{why}");
-    assert!(why.contains("already used by worktree"), "RPC error should preserve git cause: {why}");
+    // Git before 2.42 says it is checked out there.
+    let cause = ["already used by worktree", "already checked out at"];
+    assert!(cause.iter().any(|said| why.contains(said)), "RPC error should preserve git cause: {why}");
 
     // A same-repo PR on that same already-checked-out branch falls back to a detached worktree.
     let pr_review = icebow_proto::Saying {
@@ -626,4 +628,130 @@ fn switching_branches_in_a_worktree_to_create_new_prs_cleans_up_worktree_and_bra
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|s| s.id == session && s.settled && s.worktree_branch.is_none())
     });
+}
+
+#[test]
+fn a_person_commits_pushes_and_discards_a_sessions_work_themselves() {
+    let home = home("git-acts");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let repo = home.join("code/tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = real(&repo);
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["config", "user.name", "Ada"]);
+    git(&repo, &["config", "user.email", "ada@example.com"]);
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    let there = home.join("there.git");
+    git(&home, &["init", "--quiet", "--bare", there.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", there.to_str().unwrap()]);
+    git(&repo, &["push", "--quiet", "origin", "main"]);
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    let apart = icebow_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(apart)));
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+
+    let asked = |call| -> Result<icebow_proto::Checkout, String> {
+        let answer = icebow_client::ask_once(&home, call)?;
+        let mut all: Vec<icebow_proto::Checkout> = serde_json::from_value(answer["checkouts"].clone()).unwrap();
+        assert_eq!(all.len(), 1);
+        Ok(all.remove(0))
+    };
+    let act = |act| asked(Call::GitAct { session: session.clone(), at: 0, act });
+    let loose = |checkout: &icebow_proto::Checkout| checkout.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+    let now = asked(Call::GitStatus { session: session.clone() }).unwrap();
+    assert_eq!((loose(&now), now.branch.as_deref()), (vec!["notes.txt".to_owned()], Some(session.0.as_str())));
+    let changed = || -> Vec<String> {
+        let call = Call::Patch { session: session.clone(), turn: None, all_turns: true, project: None, file: None };
+        let answer = icebow_client::ask_once(&home, call).unwrap();
+        let patched: icebow_proto::Patched = serde_json::from_value(answer["patched"].clone()).unwrap();
+        patched.projects[0].files.iter().map(|file| file.path.clone()).collect()
+    };
+    let tree = home.join("worktrees").join(&session.0).join("tide-tables");
+    std::fs::write(tree.join("mine.txt"), "the person's own").unwrap();
+    assert_eq!(changed(), ["notes.txt"]);
+    let put_aside = act(icebow_proto::GitAct::Stash).unwrap();
+    assert_eq!((loose(&put_aside), put_aside.stashes), (vec![], 1));
+    assert!(changed().is_empty(), "what is put aside is not shown as changed");
+    let back = act(icebow_proto::GitAct::Unstash).unwrap();
+    assert_eq!((loose(&back), back.stashes), (vec!["mine.txt".to_owned(), "notes.txt".to_owned()], 0));
+    assert_eq!(changed(), ["notes.txt"], "nor is what the person changed ever counted in");
+    assert!(act(icebow_proto::GitAct::Commit { message: " ".into(), push: false }).is_err());
+
+    let pushed = act(icebow_proto::GitAct::Commit { message: "Note it".into(), push: true }).unwrap();
+    assert!(pushed.files.is_empty() && !pushed.work.has_unshipped(), "{pushed:?}");
+    assert_eq!(git(&there, &["log", "-1", "--format=%s", &session.0]), "Note it");
+    let known = sessions_when(&updates, |all| all.iter().any(|one| one.id == session && one.git_work.is_none()));
+    assert!(known.iter().any(|one| one.id == session));
+
+    std::fs::write(tree.join("notes.txt"), "spoiled").unwrap();
+    let clean = act(icebow_proto::GitAct::Discard { paths: vec!["notes.txt".into()] }).unwrap();
+    assert!(clean.files.is_empty());
+    assert!(act(icebow_proto::GitAct::Discard { paths: vec!["notes.txt".into()] }).is_err(), "nothing is left to");
+    assert!(std::fs::read_to_string(tree.join("notes.txt")).unwrap().starts_with("Noted in turn 1."));
+}
+
+#[test]
+fn a_person_edits_a_file_of_a_session_but_never_over_what_changed_meanwhile() {
+    let home = home("edit-file");
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    let folder = home.join("code/tide-tables");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = real(&folder);
+    let tides = folder.join("tides.csv");
+    std::fs::write(&tides, "mon,04:12\r\ntue,05:03\r\n").unwrap();
+    std::fs::write(home.join("elsewhere.txt"), "not of the session").unwrap();
+    device.add_project(folder.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Look around", &[project.id], None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+
+    let ask = |call| icebow_client::ask_once(&home, call);
+    let path = || "tides.csv".to_owned();
+    let shown = ask(Call::ReadFile { session: session.clone(), path: path() }).unwrap();
+    assert_eq!(shown["file"]["can_edit"], true);
+    let edit = || -> icebow_proto::FileDraft {
+        serde_json::from_value(ask(Call::EditFile { session: session.clone(), path: path() }).unwrap()).unwrap()
+    };
+    let write = |text: &str, version: &str| -> icebow_proto::FileWritten {
+        let call =
+            Call::WriteFile { session: session.clone(), path: path(), text: text.into(), version: version.into() };
+        serde_json::from_value(ask(call).unwrap()).unwrap()
+    };
+    let read = edit();
+    assert_eq!(read.text, "mon,04:12\ntue,05:03\n");
+    let first = write("mon,04:15\ntue,05:03\n", &read.version);
+    assert!(first.written);
+    assert_eq!(std::fs::read(&tides).unwrap(), b"mon,04:15\r\ntue,05:03\r\n", "its lines end as they did");
+
+    std::fs::write(&tides, "the agent's\n").unwrap();
+    let refused = write("mine\n", &first.version);
+    assert!(!refused.written);
+    assert_eq!(std::fs::read(&tides).unwrap(), b"the agent's\n");
+    assert!(write("mine\n", &refused.version).written, "once the person has seen it");
+    let mine = edit();
+    assert_eq!(mine.text, "mine\n");
+    assert!(write("mine\r\nand more\r\n", &mine.version).written);
+    assert_eq!(std::fs::read(&tides).unwrap(), b"mine\nand more\n", "its lines end as they did");
+    std::fs::write(&tides, b"\xff\xfe not text").unwrap();
+    let call =
+        Call::WriteFile { session: session.clone(), path: path(), text: "mine\n".into(), version: String::new() };
+    let now = ask(call).unwrap()["version"].as_str().unwrap().to_owned();
+    let call = Call::WriteFile { session: session.clone(), path: path(), text: "mine\n".into(), version: now };
+    assert!(ask(call).is_err(), "what is not text is not written over");
+    assert_eq!(std::fs::read(&tides).unwrap(), b"\xff\xfe not text");
+
+    let outside = home.join("elsewhere.txt").to_string_lossy().into_owned();
+    assert!(ask(Call::EditFile { session: session.clone(), path: outside }).is_err());
 }

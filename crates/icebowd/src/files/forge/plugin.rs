@@ -25,7 +25,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider,
+    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
     common::{BranchTip, ensure_head, merged_branch, split_unified_diff},
     pattern::{ItemUrlPattern, RemotePattern, sanitize_host_url},
 };
@@ -783,6 +783,17 @@ impl ForgeProvider for PluginForgeProvider {
                 .await
                 .map_err(|e| anyhow!("{e}"))?;
             Ok(())
+        })
+    }
+
+    fn opens_pulls(&self, _folder: &Path) -> bool {
+        false
+    }
+
+    fn create_pull<'a>(&'a self, folder: &'a Path, _new: &'a NewPull) -> ForgeFuture<'a, Result<OpenedPull>> {
+        Box::pin(async move {
+            let (decl, _) = self.target_folder(folder)?;
+            bail!("Icebow cannot open pull requests on {} itself. Ask the agent to.", decl.name)
         })
     }
 

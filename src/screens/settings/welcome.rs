@@ -1,6 +1,6 @@
 //! Setting Icebow up, a step at a time, the first time it opens on a computer: where the person's
-//! agents work, the agents themselves, the sessions they had in the agents' own apps, what agents
-//! may do on this computer, and a phone. Each step is a part of Settings shown in its turn: any can
+//! agents work, the agents themselves, the sessions they had in the agents' own apps, the folders
+//! they work in, what agents may do on this computer, and a phone. Each step is a part of Settings shown in its turn: any can
 //! be passed by, and none is asked twice. A computer that only looks in sets up a new computer it
 //! pairs with from here too, but for what only that computer's own screen may allow. Phones and
 //! tablets skip this flow and go straight to Sessions (agents and import remain in Settings).
@@ -18,7 +18,7 @@ use super::{
     agents::{agent_rows, guardian_setting, sign_in, signs_in},
     paired::copy_long,
     permissions::permissions,
-    workspace::{Open, called},
+    workspace::{Open, called, project_folders},
 };
 use crate::{
     desk::Desk,
@@ -33,6 +33,7 @@ use crate::{
 const ROLE: &str = "role";
 const AGENTS: &str = "agents";
 const HISTORY: &str = "history";
+const PROJECTS: &str = "projects";
 const PERMISSIONS: &str = "permissions";
 const PHONE: &str = "phone";
 
@@ -50,7 +51,7 @@ fn steps(desk: Desk) -> Vec<&'static str> {
         return Vec::new();
     }
     if let Some(own) = desk.own() {
-        return if own.settings().is_some() { vec![AGENTS, HISTORY, PERMISSIONS, PHONE] } else { Vec::new() };
+        return if own.settings().is_some() { vec![AGENTS, HISTORY, PROJECTS, PERMISSIONS, PHONE] } else { Vec::new() };
     }
     let host = desk.current();
     let new = host.has_host() && host.settings().is_some() && !host.has_sessions();
@@ -60,7 +61,14 @@ fn steps(desk: Desk) -> Vec<&'static str> {
 /// The step to show now, if any is left.
 pub(crate) fn step(desk: Desk) -> Option<&'static str> {
     let prefs = desk.prefs();
-    steps(desk).into_iter().find(|step| !prefs.welcomed(step))
+    due(&steps(desk), |step| prefs.welcomed(step))
+}
+
+/// The first of `steps` not yet done. One added to the setup later is not asked of a person who has
+/// been through what comes after it.
+fn due(steps: &[&'static str], done: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let last = steps.iter().rposition(|step| done(step));
+    steps.iter().enumerate().find(|(at, step)| !done(step) && (**step != PROJECTS || last < Some(*at))).map(|(_, s)| *s)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,6 +363,14 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
     match step {
         AGENTS => agents(host, open, counted, done).into_element(),
         HISTORY => history(host, counted, done).into_element(),
+        PROJECTS => page(
+            counted,
+            Tr("settings.welcome.projects.title"),
+            Tr("settings.welcome.projects.about"),
+            group_of(Tr("settings.projects.folders"), spaced(project_folders(host))),
+            Some(projects_foot(host, done)),
+        )
+        .into_element(),
         PERMISSIONS => page(
             counted,
             Tr("settings.welcome.permissions.title"),
@@ -365,6 +381,12 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
         .into_element(),
         _ => phone(host, counted, done).into_element(),
     }
+}
+
+/// Goes on once there is a project to work in; until then the step can only be passed by.
+fn projects_foot(host: Host, done: impl Fn() + Copy + 'static) -> impl IntoElement {
+    let none = move || host.projects().is_empty();
+    foot(move || if none() { tr("common.skip") } else { tr("common.continue") }, done, None)
 }
 
 /// What a step asks and its body, scrolling.
@@ -699,6 +721,17 @@ fn phone(host: Host, counted: Option<(usize, usize)>, done: impl Fn() + Copy + '
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_projects_step_is_asked_on_a_first_run_only() {
+        let all = [AGENTS, HISTORY, PROJECTS, PERMISSIONS, PHONE];
+        let after = |done: &'static [&'static str]| due(&all, |step| done.contains(&step));
+        assert_eq!(after(&[]), Some(AGENTS));
+        assert_eq!(after(&[AGENTS, HISTORY]), Some(PROJECTS));
+        assert_eq!(after(&[AGENTS, HISTORY, PROJECTS]), Some(PERMISSIONS));
+        assert_eq!(after(&[AGENTS, HISTORY, PERMISSIONS]), Some(PHONE));
+        assert_eq!(after(&[AGENTS, HISTORY, PERMISSIONS, PHONE]), None);
+    }
 
     #[test]
     fn footer_stays_pressable_when_step_body_is_tall() {

@@ -49,7 +49,8 @@ use crate::{
         STRONG, Top, Type, across, action_tooltip, away_mark, bar, bar_room, bar_row, bindable, border_glow, for_form,
         frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
         provide_keyboard_accessory, quick_bind_overlay, resolve_glow, room_below, side_list, side_list_with_pull,
-        side_search_with, sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        side_search_with, sidebar_icon_button, small_icon_button, stack, stacked_over_picture, steps_aside, toast,
+        way_button,
     },
 };
 
@@ -1005,6 +1006,18 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 dismiss_keyboard();
             }
         });
+        kb.register_action(ActionId::SessionFind, move || {
+            let host = desk.current();
+            let Some(session) = untracked(|| host.open_session()).filter(|_| !untracked(|| ways.over())) else {
+                return kb.dispatch_action(ActionId::SessionSearch);
+            };
+            // The conversation is behind a side panel over the whole window.
+            if untracked(|| desk.stage().is_full()) {
+                desk.stage().exit_full();
+            }
+            desk.show_find(&host, &session.id);
+            true
+        });
         kb.register_action(ActionId::SessionSearch, move || {
             if untracked(|| desk.has_sessions() || beside(desk)) {
                 open_search(desk, finder);
@@ -1255,8 +1268,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             tablet_foot(desk, bars.side_dock()),
             move || ways.palette.set(Some(palette::Mode::All)),
         );
-        let side = stacked("side", Some(bars.side()), || {}, list);
-        let pane = stacked("pane", Some(bars.pane()), || {}, pane(desk, field, ways.gh, ways.rex, composing, open));
+        let side = stacked_over_picture("side", Some(bars.side()), || {}, list);
+        let pane = stacked_over_picture(
+            "pane",
+            Some(bars.pane()),
+            || {},
+            pane(desk, field, ways.gh, ways.rex, composing, open),
+        );
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
         let line = steps_aside(move || ways.rex.is_active(), line);
@@ -1619,6 +1637,7 @@ fn install_desktop_application_menu(kb: crate::keybindings::Keybindings) {
             build_action(ActionId::SessionNew),
             build_action(ActionId::NavPaletteSessions),
             build_action(ActionId::NavPaletteCommands),
+            build_action(ActionId::SessionFind),
             build_action(ActionId::SessionSearch),
         ];
         if !is_mac {

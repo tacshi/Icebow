@@ -1619,5 +1619,7 @@ pub(super) fn body(
     let mobile_keys = (!is_desktop() && shared_keys.is_none()).then(|| {
         when(move || !shells.focused_is_agent() && shells.focused_has_shell(), move || keys::bar(shells, modifiers))
     });
-    view().flex_1().min_h(px(0.0)).child(panes_area).child(minimized_bar).child(mobile_dock).child(mobile_keys)
+    // Programs choose their colours for a plain ground, so no picture shows through.
+    let ground = view().flex_1().min_h(px(0.0)).bg(crate::ui::paint::BACKGROUND);
+    ground.child(panes_area).child(minimized_bar).child(mobile_dock).child(mobile_keys)
 }

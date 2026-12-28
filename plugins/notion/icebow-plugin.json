@@ -2,7 +2,7 @@
   "id": "notion",
   "name": "Notion Pages & Search",
   "version": "0.1.0",
-  "description": "Search @notion: pages and databases in the Line, read page content, append notes, and create pages using your Notion connector.",
+  "description": "Search @notion: pages and databases in the message box, read page content, append notes, and create pages using your Notion connector.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {

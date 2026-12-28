@@ -26,6 +26,15 @@ pub fn eventually<T>(found: impl Fn() -> Option<T>) -> T {
     }
 }
 
+/// Whether this computer can be kept awake at all: a Linux without systemd, as in a container, not.
+pub fn stays_awake() -> bool {
+    !cfg!(target_os = "linux")
+        || std::process::Command::new("systemd-inhibit")
+            .args(["--what=idle", "--mode=block", "true"])
+            .output()
+            .is_ok_and(|done| done.status.success())
+}
+
 pub trait Person {
     fn does(&self, call: Call) -> bool;
 

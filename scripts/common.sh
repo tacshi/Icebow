@@ -303,3 +303,28 @@ build_tsnet_mobile() {
     echo "Note: go not found; building without built-in Tailscale (libicebow_tsnet)." >&2
   fi
 }
+
+# Makes a folder with a `zig` that leaves out what rustc asks of a linker and Zig does not take, for
+# the front of PATH: -Wl,-O1, which Zig >= 0.15 warns is deprecated, and the Cortex-A53 workaround
+# of arm64 Linux, which it refuses. Real linker diagnostics still surface, RUSTFLAGS stay as they
+# are and so does Cargo's cache.
+make_zig_shim() {
+  local real_zig dir
+  real_zig="$(command -v zig)"
+  dir="$(mktemp -d)"
+  cat >"$dir/zig" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == cc || "\${1:-}" == c++ ]]; then
+  sub="\$1"; shift
+  args=()
+  for arg in "\$@"; do
+    [[ "\$arg" == -Wl,-O1 || "\$arg" == -Wl,--fix-cortex-a53-843419 ]] && continue
+    args+=("\$arg")
+  done
+  exec $(printf '%q' "$real_zig") "\$sub" \${args[@]+"\${args[@]}"}
+fi
+exec $(printf '%q' "$real_zig") "\$@"
+EOF
+  chmod +x "$dir/zig"
+  echo "$dir"
+}

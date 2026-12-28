@@ -57,6 +57,10 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
     app.wait_for("Pick up where you left off")?;
     app.wait_for("text:/^Bring in 1 session$/")?;
     app.press("id:welcome-go")?;
+    app.wait_for("What are you working on?")?;
+    app.wait_for("text:/^tide-tables$/")?;
+    app.wait_for("text:/^Continue$/")?;
+    app.press("id:welcome-go")?;
     app.wait_for("Choose what agents may do")?;
     app.press("id:welcome-go")?;
     app.wait_for("Take it with you")?;

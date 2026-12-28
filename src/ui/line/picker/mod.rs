@@ -865,7 +865,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
                         let name = active_name();
                         SharedString::from(format!("{name} \u{00B7} {count}"))
                     } else {
-                        let title = tr("app.line_files.projects");
+                        let title = tr("app.line_file_browser.projects");
                         SharedString::from(format!("{title} \u{00B7} {count}"))
                     }
                 };

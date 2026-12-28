@@ -7,17 +7,17 @@ use nsh_core::{file_dialog::FileFilter, platform::Os, prelude::*};
 
 use crate::{
     desk::Desk,
-    host::Host,
+    host::{Host, off_thread},
     i18n::{AppLanguage, Tr, l, tr, tr_args, tr_args_string, tr_string},
     prefs::{
-        AppIcon, RemoteEditor, TextSize, custom_ssh_uri, detected_remote_editors, inspect_editor_app,
-        quota_strip_hideable,
+        AppIcon, BACKDROP_TYPES, Backdrop, NoBackdrop, Palette, RemoteEditor, TextSize, custom_ssh_uri,
+        detected_remote_editors, inspect_editor_app, quota_strip_hideable,
     },
     presence, timeline,
     ui::{
         Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, confirm_destructive,
         group_of, label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status,
-        swatches, toggle,
+        share_slider, swatches, toggle,
     },
 };
 
@@ -703,6 +703,101 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         .child(pinned_quick_actions_group(desk))
 }
 
+/// The picture behind the app: choosing one, how much of it shows, and taking it away.
+fn backdrop_rows(desk: Desk) -> impl IntoElement {
+    let prefs = desk.prefs();
+    let there = computed(move || prefs.backdrop().is_some());
+    let trouble = signal(SharedString::default());
+    let choose = move || {
+        drop(spawn(async move {
+            let picked = if is_desktop() {
+                let pictures = FileFilter::new(tr_string("settings.appearance.backdrop.pictures"), BACKDROP_TYPES);
+                file_dialog().title(tr_string("settings.appearance.backdrop.title")).filter(pictures).open_file().await
+            } else {
+                desk.pick_gallery_paths().await.map(|files| files.and_then(|files| files.into_iter().next()))
+            };
+            let from = match picked {
+                Ok(Some(from)) => from,
+                Ok(None) => return,
+                Err(why) => {
+                    let _ = trouble.try_set(why.into());
+                    return;
+                }
+            };
+            let folder = prefs.backdrop_folder();
+            let says = match off_thread(move || Backdrop::kept(&folder, &from)).await {
+                Some(Ok(kept)) => {
+                    prefs.set_backdrop(Some(kept));
+                    SharedString::default()
+                }
+                Some(Err(NoBackdrop::NotAPicture)) => tr("settings.appearance.backdrop.not_a_picture"),
+                Some(Err(NoBackdrop::TooLarge)) => tr("settings.appearance.backdrop.too_large"),
+                Some(Err(NoBackdrop::NotKept(why))) => {
+                    tr_args("settings.appearance.backdrop.not_kept", &[("why", &why)])
+                }
+                None => return,
+            };
+            let _ = trouble.try_set(says);
+        }));
+    };
+    let remove = move || {
+        trouble.set(SharedString::default());
+        prefs.set_backdrop(None);
+    };
+    let choose_says = computed(move || {
+        tr(if there.get() { "settings.appearance.backdrop.change" } else { "settings.appearance.backdrop.choose" })
+    });
+    let buttons = view()
+        .flex_row()
+        .gap_2()
+        .child(when(
+            move || there.get(),
+            move || {
+                row_button(Tr("common.remove"), false).on_press(remove).nav_focus_in_trap(2, 41, false, move || {
+                    remove();
+                    true
+                })
+            },
+        ))
+        .child(row_button(move || choose_says.get(), false).on_press(choose).nav_focus_in_trap(
+            2,
+            42,
+            false,
+            move || {
+                choose();
+                true
+            },
+        ));
+    let about = move || {
+        let trouble = trouble.get();
+        if trouble.is_empty() { tr("settings.appearance.backdrop.about") } else { trouble }
+    };
+    let shows = when(
+        move || there.get(),
+        move || {
+            let shown = move || prefs.backdrop().map_or(100, |behind| behind.shows);
+            setting(
+                Tr("settings.appearance.backdrop.shows"),
+                "",
+                view().w(px(180.0)).child(share_slider(
+                    Tr("settings.appearance.backdrop.shows"),
+                    shown,
+                    move |shows| {
+                        if let Some(behind) = prefs.backdrop() {
+                            prefs.set_backdrop(Some(Backdrop { shows, ..behind }));
+                        }
+                    },
+                )),
+                false,
+            )
+        },
+    );
+    view()
+        .child(rule())
+        .child(setting(Tr("settings.appearance.backdrop.title"), about, buttons, crate::ui::compact()))
+        .child(shows)
+}
+
 pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     let prefs = desk.prefs();
     let chosen = move || match prefs.look() {
@@ -727,6 +822,15 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         "",
         segmented("app.settings_general.theme", SegmentedStyle::Standard, looks, chosen, choose),
         crate::ui::compact(),
+    );
+    let palettes = Palette::ALL.map(|one| (one.key(), move || one.name(), crate::ui::palette_picture(one))).to_vec();
+    let choose_palette = move |key: &str| prefs.set_palette(Palette::from_key(key).unwrap_or_default());
+    let palette_row = view().child(rule()).child(
+        view()
+            .py_3()
+            .gap_2p5()
+            .child(label(Tr("settings.appearance.colors"), Type::Body).font_weight(FontWeight::MEDIUM))
+            .child(swatches("settings.appearance.colors", palettes, move || prefs.palette().key(), choose_palette)),
     );
     let accent_row = when(
         move || accent_color().is_some(),
@@ -809,7 +913,13 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     view()
         .child(group_of(
             Tr("settings.appearance.theme.group"),
-            view().child(theme_row).child(accent_row).child(text_size_row).child(icon_row),
+            view()
+                .child(theme_row)
+                .child(palette_row)
+                .child(backdrop_rows(desk))
+                .child(accent_row)
+                .child(text_size_row)
+                .child(icon_row),
         ))
         .child(group_of(
             Tr("settings.appearance.interface"),

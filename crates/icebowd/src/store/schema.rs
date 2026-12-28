@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS turns (
     files INTEGER NOT NULL DEFAULT 0,
     branch TEXT,
     head TEXT,
+    -- The message that began the turn: none for one that went on by itself.
+    said INTEGER,
+    -- What is left of `after` once a person took some of it away again.
+    shown TEXT,
     PRIMARY KEY (session_id, turn, position)
 );
 CREATE TABLE IF NOT EXISTS projects (
@@ -131,6 +135,10 @@ WHEN NEW.state IN ('done', 'stopped')
 BEGIN
     DELETE FROM claims WHERE session_id = NEW.id;
 END;
+-- What was said, and what took some of it back: found by its first letters, as each item is kept with
+-- its kind first. What agents did, most of what is kept, stays out (`store::words`).
+CREATE INDEX IF NOT EXISTS said_items ON items (session_id, seq)
+    WHERE substr(body, 1, 12) IN ('{\"item\":\"mes', '{\"item\":\"sai', '{\"item\":\"rew');
 CREATE INDEX IF NOT EXISTS claims_by_session ON claims (session_id);
 CREATE INDEX IF NOT EXISTS turns_by_path ON turns (path);
 CREATE INDEX IF NOT EXISTS session_projects_by_path ON session_projects (path);

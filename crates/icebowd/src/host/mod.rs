@@ -40,13 +40,13 @@ use self::{
     activity::Activity,
     bridge::open_plugins_with_bridge,
     claims::Claims,
-    devices::{Pairing, Pushes, RexBridge, RexSessionDelivery, Simulators},
+    devices::{Browsers, Pairing, Pushes, RexBridge, RexSessionDelivery, Simulators},
     git::{
         branches,
         ci_watch::{CiHook, CiWatch, Merge},
     },
     github::GitHub,
-    jobs::{Jobs, StartRequest},
+    jobs::{Jobs, Schedules, StartRequest},
     plugins::{HostConnectors, PluginManager, fence_untrusted},
     preview::PreviewHub,
     results::Results,
@@ -66,8 +66,9 @@ use crate::{
     machine::{editors::Editor, program::Program, screen, terminals::Terminals},
     store::Timed,
 };
+pub use devices::door_at;
 pub(crate) use devices::{
-    RexBlockKey, RexHubEvent, RexJobRequest, RexStreamGuard, RexStreamSubscription, icebow_client_actions,
+    LetIn, RexBlockKey, RexHubEvent, RexJobRequest, RexStreamGuard, RexStreamSubscription, icebow_client_actions,
 };
 pub use git::credential::run_git_credential;
 
@@ -78,14 +79,17 @@ pub(crate) struct Host {
     forge_repos: Arc<git::forge::ForgeReposCache>,
     connectors: Arc<HostConnectors>,
     sessions: Arc<Sessions>,
+    schedules: Arc<Schedules>,
     plugins: Arc<PluginManager>,
     pairing: Arc<Pairing>,
+    browsers: Browsers,
     rex: Arc<RexBridge>,
     setup: Arc<Setup>,
     results: Arc<Results>,
     jobs: Arc<Jobs>,
     ci: Arc<CiWatch>,
     github: Arc<GitHub>,
+    git: git::acts::GitActs,
     simulators: Arc<Simulators>,
     claims: Arc<Claims>,
     activity: Arc<Activity>,
@@ -146,6 +150,7 @@ impl Host {
         let jobs = Jobs::new(shared.clone());
         let ci = CiWatch::new(shared.clone(), forge.clone());
         let github = GitHub::new(shared.clone(), forge.clone());
+        let git = git::acts::GitActs::new(shared.clone(), forge.clone());
         let simulators = Simulators::new(shared.clone());
         let preview = Arc::new(PreviewHub::default());
         let (plugins, plugin_bridge) =
@@ -242,17 +247,21 @@ impl Host {
             })
         }));
         let claims = Claims::new(shared.clone(), sessions.clone());
+        let browsers = Browsers::new(shared.clone(), pairing.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
         rex.attach_pushes(&pushes);
         let asking = AtomicU8::new(screen::Asking::No.as_u8());
+        let schedules = Arc::new(Schedules::new(shared.clone(), sessions.clone()));
         Ok(Arc::new(Self {
             shared,
+            schedules,
             forges,
             forge,
             forge_repos,
             connectors,
             sessions,
             plugins,
+            browsers,
             pairing,
             rex,
             setup,
@@ -260,6 +269,7 @@ impl Host {
             jobs,
             ci,
             github,
+            git,
             simulators,
             claims,
             activity,
@@ -294,6 +304,7 @@ impl Host {
         self.sessions.watch_landings();
         self.sessions.watch_waiting();
         self.sessions.watch_kept();
+        self.schedules.watch();
         self.sessions.watch_logos();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
@@ -660,7 +671,11 @@ impl Host {
                 sessions.compact(&session, instructions, mode).map(|turn| json!({ "turn": turn }))
             }
             Call::Fork { session, before } => sessions.fork(&session, before).await,
-            Call::Rewind { session, to, then } => sessions.rewind(&session, to, then, screen).await,
+            Call::Rewind { session, to, then, files } => sessions.rewind(&session, to, then, files, screen).await,
+            Call::GitStatus { session } => {
+                Ok(json!({ "session": session, "checkouts": self.git.checkouts(&session).await? }))
+            }
+            Call::GitAct { session, at, act } => self.git_act(&session, at, act).await,
             Call::TaskOutput { session, task } => sessions.task_output(&session, &task),
             Call::StopTask { session, task } => sessions.stop_task(&session, &task).map(done),
             Call::WatchBackground {
@@ -701,6 +716,7 @@ impl Host {
                     )
                     .await
             }
+            Call::SearchSessions { query } => sessions.search(query).await,
             Call::Find { session, projects, query } => sessions.find(session.as_ref(), &projects, query).await,
             Call::Patch { session, turn, all_turns, project, file } => {
                 results.patched(&session, turn, all_turns, project, file).await
@@ -1471,6 +1487,16 @@ impl Host {
                 tokio::task::spawn_blocking(move || results.open_file(&session, &path, screen)).await??;
                 Ok(Value::Null)
             }
+            Call::EditFile { session, path } => {
+                let results = results.clone();
+                let draft = tokio::task::spawn_blocking(move || results.edit_file(&session, &path)).await??;
+                Ok(json!(draft))
+            }
+            Call::WriteFile { session, path, text, version } => {
+                let results = results.clone();
+                let write = move || results.write_file(&session, &path, &text, &version);
+                Ok(json!(tokio::task::spawn_blocking(write).await??))
+            }
             Call::ReadFile { session, path } => {
                 let worker = results.clone();
                 let of = session.clone();
@@ -1556,6 +1582,28 @@ impl Host {
                 let mut answer = pairing.invite().await?;
                 answer["devices"] = json!(pairing.devices()?);
                 Ok(answer)
+            }
+            Call::SetWeb { web } => {
+                own_screen(screen, "Icebow is opened in browsers")?;
+                self.browsers.set_door(web)?;
+                Ok(json!({ "settings": self.settings_for(screen) }))
+            }
+            Call::OpenWeb {} => {
+                own_screen(screen, "Browsers are let in")?;
+                Ok(json!({ "web": self.browsers.invite().await? }))
+            }
+            Call::SaveSchedule { schedule } => {
+                self.schedules.save(schedule)?;
+                Ok(json!({ "settings": self.settings_for(screen) }))
+            }
+            Call::RemoveSchedule { id } => {
+                self.schedules.remove(&id)?;
+                Ok(json!({ "settings": self.settings_for(screen) }))
+            }
+            Call::BeginSchedule { id } => {
+                let schedules = Arc::clone(&self.schedules);
+                tokio::task::spawn_blocking(move || schedules.begin(&id)).await??;
+                Ok(json!({ "settings": self.settings_for(screen) }))
             }
             Call::RemoveDevice { device } => {
                 own_screen(screen, "Devices are added and removed")?;

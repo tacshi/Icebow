@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{rex::RexHostStatus, sync::SharedConfig};
+use crate::{Branching, ProjectId, SessionId, rex::RexHostStatus, sync::SharedConfig};
 
 pub const AGENT_AUTO: &str = "auto";
 pub const AGENT_CUSTOM: &str = "custom";
@@ -722,6 +722,61 @@ fn resolve_option_value<'a>(option: &'a AgentOption, chosen: &'a [Chosen]) -> Op
         .or_else(|| (!option.current.is_empty()).then_some(option.current.as_str()))
 }
 
+/// The days and the time of day something is done, by the clock of the host's computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Times {
+    /// Monday is 0 and Sunday 6. Empty is every day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<u8>,
+    /// Every hour when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u8>,
+    #[serde(default)]
+    pub minute: u8,
+}
+
+/// A request that begins a new session at its times.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// The host names it: empty in one it does not have yet.
+    #[serde(default)]
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub projects: Vec<ProjectId>,
+    /// The agent it is for, or the host's own choice then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branching: Option<Branching>,
+    pub times: Times,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// What follows is the host's to say: when it is next begun, and how it went last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub begun_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<Missed>,
+}
+
+/// Why a schedule began nothing the last time it was due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Missed {
+    /// The session it began before was still going, or waiting for the person.
+    StillGoing,
+    Failed {
+        why: String,
+    },
+    /// A reason from a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HostSettings {
     #[serde(default)]
@@ -784,6 +839,12 @@ pub struct HostSettings {
     /// Whether paired devices may tunnel unprivileged localhost ports (e.g. dev servers) on this host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_tunnels: bool,
+    /// Where this host opens Icebow in browsers, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<crate::device::WebDoor>,
+    /// The work it begins by itself, the next first: none from a host too old to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<Vec<Schedule>>,
     /// Whether paused sessions automatically hand over to the next healthy agent in `failover_order`
     /// when their agent hits a usage limit (with a reset > 5 minutes away) or stops working.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

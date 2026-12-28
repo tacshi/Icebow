@@ -120,11 +120,24 @@ pub(in crate::host) const AGENT_PIN: &str = "agent-pin:";
 
 #[derive(Debug, Clone)]
 enum Probe {
-    Asking,
+    /// It is being asked, and `signed_out` when that is what it said before.
+    Asking {
+        signed_out: bool,
+    },
     Heard,
     /// It said it must be signed in first.
     SignedOut,
     Failed(String),
+}
+
+impl Probe {
+    fn signed_in(&self) -> Option<bool> {
+        match self {
+            Self::Heard => Some(true),
+            Self::SignedOut | Self::Asking { signed_out: true } => Some(false),
+            Self::Asking { signed_out: false } | Self::Failed(_) => None,
+        }
+    }
 }
 
 pub(super) struct Setup {
@@ -555,11 +568,7 @@ impl Setup {
             .offers()
             .into_iter()
             .map(|offer| {
-                let probed = match probes.get(&offer.name) {
-                    Some(Probe::Heard) => Some(true),
-                    Some(Probe::SignedOut) => Some(false),
-                    _ => None,
-                };
+                let probed = probes.get(&offer.name).and_then(Probe::signed_in);
                 AgentOffer {
                     options: self.options_of(&offer.name),
                     signed_in: offer.signed_in.or(probed),
@@ -1007,11 +1016,7 @@ impl Setup {
         let machine_line = self.machine_line_of(&machine);
         let disabled = self.disabled_agents();
         let agents = self.agents.offers().into_iter().map(|offer| {
-            let probed = match self.probes().get(&offer.name) {
-                Some(Probe::Heard) => Some(true),
-                Some(Probe::SignedOut) => Some(false),
-                _ => None,
-            };
+            let probed = self.probes().get(&offer.name).and_then(Probe::signed_in);
             let signed_in = offer.signed_in.or(probed);
             let is_disabled = disabled.contains(&offer.id);
             let can_sign_out = offer.found && signed_in != Some(false) && self.agents.can_sign_out(&offer.id);
@@ -1044,7 +1049,7 @@ impl Setup {
             options: taking.as_deref().map(|agent| self.options_of(agent)).unwrap_or_default(),
             commands: taking.as_deref().map(|agent| self.commands_of(agent)).unwrap_or_default(),
             taking,
-            asking: probe.as_ref().is_some_and(|probe| matches!(probe, Probe::Asking)),
+            asking: probe.as_ref().is_some_and(|probe| matches!(probe, Probe::Asking { .. })),
             unheard: match probe {
                 Some(Probe::Failed(why)) => why,
                 _ => String::new(),
@@ -1066,6 +1071,9 @@ impl Setup {
             keep_awake: self.keep_awake(),
             awake_now: self.wake.active(),
             allow_tunnels: self.allow_tunnels(),
+            // The host adds it, as it does its plugins.
+            schedules: None,
+            web: None,
             auto_failover: self.auto_failover(),
             compact_at: self.compact_at().unwrap_or(0),
             failover_order: self.failover_order(),

@@ -5,9 +5,14 @@
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::collections::HashSet;
 
-use icebow_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
-use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, DiffView, DiffViewApi, diff_view, input, theme};
-use nsh_core::prelude::*;
+use icebow_proto::{FileChangeKind, Patched, PatchedFile, PatchedProject, PatchedTurn};
+use nsh_base::{
+    DiffAnnotation, DiffLayout, DiffLineRange, DiffView, DiffViewApi, DiffViewStyles, diff_view, input, theme,
+};
+use nsh_core::{
+    element::{Style, StyleRefinement},
+    prelude::*,
+};
 
 use super::diff_comment;
 use crate::{
@@ -93,16 +98,22 @@ impl ChangesTab {
         let identity = computed(move || current.get().map(|(home, session, _)| (home, session)));
         dynamic(move || {
             let _ = identity.get();
-            let Some((_, _, host)) = current.get_untracked() else {
+            let Some((_, session, host)) = current.get_untracked() else {
                 return view().into_element();
             };
             untracked(|| {
                 let state = ChangesState::new();
+                let looked_at = move || {
+                    let path = state.selected_file.get()?;
+                    let folder = host.patched()?.projects.get(state.at.get())?.at;
+                    Some((folder, path))
+                };
                 view()
                     .flex_1()
                     .min_h(px(0.0))
                     .relative()
                     .test_id("changes-view")
+                    .child(super::git::panel(host, session, looked_at))
                     .child(when(move || host.patched().is_none(), || waiting(tr("app.sessions_feed.opening"))))
                     .child(when(move || host.patched().is_some(), move || changed(desk, host, ctx, state)))
                     .into_element()
@@ -110,6 +121,16 @@ impl ChangesTab {
         })
         .into_element()
     }
+}
+
+/// The numbers stand on what is behind the diff, and a picked line's tint, which is laid over its
+/// words, lets them through: the theme's own selection color is solid.
+fn diff_styles() -> DiffViewStyles {
+    let filled = |color| Some(Style::from(StyleRefinement::default().bg(color)).into());
+    let mut styles = DiffViewStyles::default();
+    styles.gutter = filled(AdaptiveColor::TRANSPARENT);
+    styles.line_selected = filled(ink(Ink::Live).opacity(0.22));
+    styles
 }
 
 pub(super) fn kind_letter(kind: FileChangeKind) -> &'static str {
@@ -190,6 +211,12 @@ fn step_file(files: &[PatchedFile], current: Option<&str>, delta: isize) -> Opti
     files.get(next).map(|f| f.path.clone())
 }
 
+/// Whether `shown`, asked for the changes of the file `picked` alone, does not list it among them.
+fn no_longer_changed(shown: &Patched, picked: Option<String>) -> bool {
+    let of_it = shown.projects.iter().find(|project| project.file.is_some() && project.file == picked);
+    of_it.is_some_and(|project| !project.files.iter().any(|file| Some(&file.path) == picked.as_ref()))
+}
+
 fn viewed_key(project_at: u32, path: &str) -> String {
     format!("{project_at}:{path}")
 }
@@ -241,6 +268,22 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
         selected_file.set(path.clone());
         host.show_patch(current_turn(), all_turns(), project_at, path);
     };
+
+    // What the person does to the repository changes what is shown here.
+    let acts_done = stored(untracked(|| host.git_acts_done()));
+    effect(move || {
+        let done = host.git_acts_done();
+        if acts_done.replace(done) != done {
+            untracked(|| choose_file(selected_file.get()));
+        }
+    });
+    // The file looked at may have no changes left then.
+    effect(move || {
+        let gone = patched.with(|p| p.as_ref().is_some_and(|p| no_longer_changed(p, selected_file.get_untracked())));
+        if gone {
+            untracked(|| choose_file(None));
+        }
+    });
 
     let toggle_viewed = move |project_at: u32, path: String| {
         let key = viewed_key(project_at, &path);
@@ -553,7 +596,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .flex_shrink_0()
                 .border_r_1()
                 .border_color(|| theme().border.opacity(0.6))
-                .bg(crate::ui::paint::BACKGROUND)
+                .bg(crate::ui::ground)
                 .pt_2p5()
                 .gap_2()
                 .child(
@@ -920,6 +963,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
         .soft_wrap(wrap)
         .content_inset(EdgeInsets { top: px(8.0), right: px(12.0), bottom: px(16.0), left: px(12.0) })
         .select_line_on_press(true)
+        .styles(diff_styles)
         .decorations(decorations)
         .annotations(annotations)
         .render_annotation(comment_box)

@@ -1,6 +1,5 @@
 mod about;
 mod agents;
-mod archived;
 mod connectors;
 mod general;
 mod instructions;
@@ -20,7 +19,6 @@ use nsh_core::{ModalPresentation, prelude::*};
 
 use about::about;
 pub(super) use agents::arrived;
-use archived::archived;
 use general::{appearance, general};
 use instructions::instructions;
 use network::network;
@@ -28,7 +26,7 @@ use paired::{paired_elsewhere, paired_here};
 use permissions::permissions;
 pub(crate) use welcome::{role, step as welcome_step, welcome};
 pub(crate) use workspace::Open;
-use workspace::{per_computer, projects};
+use workspace::{archived, per_computer, projects, schedules};
 
 use crate::{
     desk::Desk,
@@ -46,7 +44,8 @@ pub(crate) const SHORTCUTS: &str = "shortcuts";
 const AGENT: &str = "agent";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
-const PROJECTS: &str = "projects";
+pub(crate) const PROJECTS: &str = "projects";
+const SCHEDULES: &str = "schedules";
 pub(crate) const CONNECTORS: &str = "connectors";
 const PLUGINS: &str = "plugins";
 const SESSIONS: &str = "sessions";
@@ -155,6 +154,15 @@ fn parts(desk: Desk) -> Vec<Part> {
         workspace,
         "sessions archived sessions restore bring back hidden put away import bring in history claude code codex earlier past apps",
     ));
+    if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.schedules.is_some())) {
+        parts.push(part(
+            SCHEDULES,
+            "settings.nav.schedules",
+            Icon::Calendar,
+            workspace,
+            "schedules scheduled schedule automation automatic recurring repeat every hour day week cron timer time later",
+        ));
+    }
     let system = Some("settings.group.system");
     let (paired, glyph) =
         if own { ("settings.nav.devices", Icon::Phone) } else { ("settings.nav.computers", Icon::Computer) };
@@ -221,6 +229,7 @@ fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<Strin
         (CONNECTORS, _) => connectors::page(desk, open, connect).into_element(),
         (PLUGINS, _) => plugins::page(desk, open, connect).into_element(),
         (SESSIONS, _) => sessions_page(desk, open).into_element(),
+        (SCHEDULES, _) => schedules(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
         (NETWORK, own) => network(desk, own, open).into_element(),

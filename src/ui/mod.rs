@@ -37,12 +37,13 @@ pub(crate) use icons::{Icon, ProviderLogo, ToolIcon, icon, icon_of, is_shell_com
 pub(crate) use layout::server_group;
 pub(crate) use layout::{
     BAR, BarAction, BarButton, BarTitle, PageBar, PaneSwipes, Shot, SidebarTabBadge, Top, arriving, bar, bar_row,
-    capsule, capsule_button, column_list, column_list_with_pull, connecting_notice, dialog_frame, filling, fold,
-    following, following_in_stage, foot_aside_signal, foot_menu_button, for_form, frame, frame_with_sub,
+    capsule, capsule_button, column_list, column_list_with_pull, connecting_notice, dialog_frame, filling, find_field,
+    fold, following, following_in_stage, foot_aside_signal, foot_menu_button, for_form, frame, frame_with_sub,
     frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with, nav_bar_tabs, nav_bar_title,
     notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search, result_frame_with,
     result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list, side_list_with_pull,
-    side_search_with, sidebar_tabs, stack, stacked, stage_scroll, stage_scroll_when, toast, waiting,
+    side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll, stage_scroll_when, toast,
+    waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
@@ -70,7 +71,7 @@ pub(crate) use session::turn::{
     todos::todos_card,
 };
 pub(crate) use session::{
-    Act, Answers, ErrandSelection, Face, Glanced, HandBack, InlineCanvasRenderer, NestedSessionRow, Origin,
+    Act, Answers, ErrandSelection, Face, Finding, Glanced, HandBack, InlineCanvasRenderer, NestedSessionRow, Origin,
     RoleCardStatus, RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge, SidecarRowState,
     Spot, SwipeAct, SwipeTone, TreeStep, TreeStepStatus, TreeTone, Waiting, asking_card, auto_collapse_hold,
     branch_status_mark, concise_outcome, disclosure_chevron, errand_request_body, format_elapsed_ms, glance, glanced,
@@ -80,11 +81,11 @@ pub(crate) use session::{
 };
 pub(crate) use settings::{
     HostStatus, Part,
-    choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways},
+    choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, share_slider, swatches, ways},
     confirm_destructive,
     fields::{
         SecretDrawerCopy, TextDrawerCopy, draft_differs, kept_field, kept_words_with, quiet_kept_field,
-        secret_edit_drawer, settings_input, text_edit_drawer,
+        secret_edit_drawer, settings_input, text_edit_drawer, words_input,
     },
     grouped_page,
     instructions::{habits, workings},
@@ -100,7 +101,10 @@ pub(crate) use status::{
     Tone, away_mark, crisp_ring, news_strip, offline_peers_strip, project_mark, show_project_logos, tell_projects_apart,
 };
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
-pub(crate) use tokens::{Corner, Ink, corner, grouped, grouped_here, ink, paint, take_the_systems_colours};
+pub(crate) use tokens::{
+    Corner, Ink, corner, ground, grouped, grouped_here, ink, paint, palette_picture, pictured_panel,
+    take_the_systems_colours,
+};
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::dictation::{Heard, held_mic};
 pub(crate) use widgets::github::{

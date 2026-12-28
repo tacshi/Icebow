@@ -374,7 +374,7 @@ fn open_session_commands_reflect_pin_mute_and_results() {
     assert!(toggled.iter().any(|e| e.title == "Unmute session"));
     assert!(toggled.iter().any(|e| e.title == "Open Changes"));
     assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
-    assert!(toggled.iter().any(|e| e.title == "Open Handed Files"));
+    assert!(toggled.iter().any(|e| e.title == "Open files for you"));
     assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
 }
 

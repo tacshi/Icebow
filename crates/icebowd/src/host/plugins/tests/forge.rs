@@ -4,7 +4,7 @@ use icebow_proto::{CheckRollup, ForgeKind, ForgeRemote, GitHubKind, MergeMethod,
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 
 use super::*;
@@ -28,6 +28,25 @@ fn init_repo(dir: &Path, remote_url: &str) {
 type MockRoutes = Arc<Mutex<Vec<(String, String, u16, String)>>>;
 type SeenRequests = Arc<Mutex<Vec<(String, String, String)>>>;
 
+/// A request with all of its body, which may come after its head.
+async fn whole_request(sock: &mut TcpStream) -> String {
+    let mut got = Vec::new();
+    loop {
+        let came = sock.read_buf(&mut got).await.unwrap_or(0);
+        let text = String::from_utf8_lossy(&got);
+        let is_whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+            let length = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok())?
+            });
+            body.len() >= length.unwrap_or(0)
+        });
+        if came == 0 || is_whole {
+            return text.into_owned();
+        }
+    }
+}
+
 async fn spawn_mock_bb(routes: MockRoutes, seen: SeenRequests) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -36,9 +55,7 @@ async fn spawn_mock_bb(routes: MockRoutes, seen: SeenRequests) -> String {
             let routes = routes.clone();
             let seen = seen.clone();
             tokio::spawn(async move {
-                let mut buf = vec![0_u8; 32_768];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = whole_request(&mut sock).await;
                 let first = req.lines().next().unwrap_or("");
                 let mut parts = first.split_whitespace();
                 let method = parts.next().unwrap_or("").to_owned();

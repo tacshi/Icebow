@@ -1021,3 +1021,92 @@ fn retry_backoff_scales_exponentially_and_relaxes_in_background() {
     assert_eq!(retry_backoff(5, true), Duration::from_secs(120));
     assert_eq!(retry_backoff(20, true), Duration::from_secs(120));
 }
+
+/// A client on a line whose host the test plays: what it asks can be read, and answered.
+struct Played {
+    client: Client,
+    asks: std::io::PipeReader,
+    says: std::io::PipeWriter,
+    reader: Reader,
+    updates: mpsc::Receiver<Update>,
+    runner: std::thread::JoinHandle<()>,
+}
+
+impl Played {
+    fn begin(name: &str) -> Self {
+        let (asks, client_write) = std::io::pipe().unwrap();
+        let (client_read, says) = std::io::pipe().unwrap();
+        let host = Host::Here(PathBuf::from(format!("/tmp/icebow-pipe-{name}")));
+        let shared = test_shared();
+        let client = Client { host: host.clone(), shared: Arc::clone(&shared) };
+        let (heard, updates) = mpsc::channel();
+        let mut keeper = Keeper {
+            host,
+            subscribe: SubscribeMode::None,
+            shared,
+            hear: Arc::new(Mutex::new(Box::new(move |event| drop(heard.send(event))))),
+            sessions: Sessions::default(),
+            timelines: HashMap::new(),
+            dialed: None,
+            watchdog: WatchdogConfig::default(),
+            subscribe_synced: None,
+            last_link: None,
+        };
+        let runner = std::thread::spawn(move || {
+            let (read, write) = (Box::new(client_read), Box::new(client_write));
+            let _ = keeper.run_line(Line { read, write, hang_up: Box::new(|| {}), way: None });
+        });
+        let mut played = Self { client, asks, says, reader: Reader::default(), updates, runner };
+        assert!(matches!(next(&mut played.asks, &mut played.reader), Ok(Frame::Hello(_))));
+        played.say(Frame::Hello(Hello::ours("test")));
+        while !matches!(played.hears(), Update::Link(Link::Connected)) {}
+        played
+    }
+
+    fn say(&mut self, frame: Frame) {
+        let frame = serde_json::to_value(frame).unwrap();
+        self.says.write_all(&try_encode_wire(&frame, false).unwrap()).unwrap();
+    }
+
+    fn hears(&self) -> Update {
+        self.updates.recv_timeout(Duration::from_secs(3)).unwrap()
+    }
+
+    fn answers(&mut self, call: Call, answer: Answer) -> Update {
+        assert!(self.client.ask(call));
+        let Ok(Frame::Req { id, .. }) = next(&mut self.asks, &mut self.reader) else { panic!("it asked nothing") };
+        self.say(Frame::Res { id, answer });
+        self.hears()
+    }
+
+    fn end(self) {
+        self.client.close();
+        drop((self.says, self.asks));
+        self.runner.join().unwrap();
+    }
+}
+
+#[test]
+fn how_a_sessions_repositories_stand_never_opens_that_session() {
+    let mut host = Played::begin("git-acts");
+    let session = SessionId("w1".into());
+    let status = || Call::GitStatus { session: SessionId("w1".into()) };
+    let push = || Call::GitAct { session: SessionId("w1".into()), at: 0, act: icebow_proto::GitAct::Push };
+    let stands = || Answer::Ok(serde_json::json!({ "session": "w1", "checkouts": [{ "at": 0, "name": "tides" }] }));
+
+    // The first thing heard is what it is: nothing began, and nothing is to be shown.
+    let heard = host.answers(status(), stands());
+    assert!(matches!(heard, Update::Checkouts { session: of, checkouts } if of == session && checkouts.len() == 1));
+    let heard = host.answers(push(), stands());
+    assert!(matches!(heard, Update::GitActed { session: of, done: Ok(all) } if of == session && all.len() == 1));
+    let heard = host.answers(push(), Answer::Error("git said: no".into()));
+    assert!(matches!(heard, Update::GitActed { session: of, done: Err(why) } if of == session && why.contains("no")));
+
+    // One it looked for by itself that failed is not news to the person.
+    assert!(host.client.ask(status()));
+    let Ok(Frame::Req { id, .. }) = next(&mut host.asks, &mut host.reader) else { panic!("it asked nothing") };
+    host.say(Frame::Res { id, answer: Answer::Error("gone".into()) });
+    let heard = host.answers(status(), stands());
+    assert!(matches!(heard, Update::Checkouts { .. }), "{heard:?}");
+    host.end();
+}

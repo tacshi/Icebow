@@ -157,6 +157,7 @@ fn a_session_waits_to_settle_on_the_branch_it_last_left_in_each_repository_it_ch
         path: PathBuf::from(path),
         before: "b".to_owned(),
         after: None,
+        shown: None,
         files: 0,
     };
     let left = |files: u32, branch: Option<&str>, head: &str| Left {
@@ -165,8 +166,8 @@ fn a_session_waits_to_settle_on_the_branch_it_last_left_in_each_repository_it_ch
         branch: branch.map(str::to_owned),
         head: branch.map(|_| head.to_owned()),
     };
-    store.keep_before(&session, 1, &kept(0, "/code/web")).unwrap();
-    store.keep_before(&session, 1, &kept(1, "/code/docs")).unwrap();
+    store.keep_before(&session, 1, None, &kept(0, "/code/web")).unwrap();
+    store.keep_before(&session, 1, None, &kept(1, "/code/docs")).unwrap();
     store.keep_after(&session, 1, 0, &left(2, Some("tide-fix"), "c1")).unwrap();
     store.keep_after(&session, 1, 1, &left(0, Some("notes"), "d1")).unwrap();
     assert!(store.unsettled().unwrap().is_empty(), "a running session is not waiting to settle");
@@ -174,7 +175,7 @@ fn a_session_waits_to_settle_on_the_branch_it_last_left_in_each_repository_it_ch
     assert_eq!(store.unsettled().unwrap(), std::slice::from_ref(&session));
     let landings = store.landings(&session).unwrap();
     assert_eq!(landings, [Landing { path: "/code/web".into(), branch: "tide-fix".into(), head: "c1".into() }]);
-    store.keep_before(&session, 2, &kept(0, "/code/web")).unwrap();
+    store.keep_before(&session, 2, None, &kept(0, "/code/web")).unwrap();
     store.keep_after(&session, 2, 0, &left(0, Some("tide-fix"), "c2")).unwrap();
     assert_eq!(store.landings(&session).unwrap()[0].head, "c2");
     store.settled(&session).unwrap();
@@ -186,15 +187,22 @@ fn a_session_waits_to_settle_on_the_branch_it_last_left_in_each_repository_it_ch
 fn a_settled_session_taken_up_again_stays_done_until_a_later_turn_leaves_work() {
     let (folder, mut store) = fresh("settled-again");
     let session = begun(&mut store, "Fix the tides").id;
-    let kept =
-        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
+    let kept = Kept {
+        position: 0,
+        name: "web".into(),
+        path: "/code/web".into(),
+        before: "b".into(),
+        after: None,
+        shown: None,
+        files: 0,
+    };
     let left = |files: u32, head: &str| Left {
         after: "a".into(),
         files,
         branch: Some("tide-fix".into()),
         head: Some(head.into()),
     };
-    store.keep_before(&session, 1, &kept).unwrap();
+    store.keep_before(&session, 1, None, &kept).unwrap();
     store.keep_after(&session, 1, 0, &left(2, "c1")).unwrap();
     store.settle(&session, SessionState::Done, "Done.").unwrap();
     store.settled(&session).unwrap();
@@ -203,13 +211,13 @@ fn a_settled_session_taken_up_again_stays_done_until_a_later_turn_leaves_work() 
     let taken = || Taken { agent: "", choice: "", hops: 0 };
     store.again(&session, asked("What did you change?"), "Starting", taken(), None).unwrap();
     let turn = store.turn(&session).unwrap();
-    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_before(&session, turn, None, &kept).unwrap();
     store.keep_after(&session, turn, 0, &left(0, "c1")).unwrap();
     store.settle(&session, SessionState::Done, "Done.").unwrap();
     assert!(store.unsettled().unwrap().is_empty(), "what it left had landed: it stays done");
     store.again(&session, asked("Fix Monday too"), "Starting", taken(), None).unwrap();
     let turn = store.turn(&session).unwrap();
-    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_before(&session, turn, None, &kept).unwrap();
     store.keep_after(&session, turn, 0, &left(1, "c2")).unwrap();
     store.settle(&session, SessionState::Done, "Done.").unwrap();
     assert_eq!(store.unsettled().unwrap(), [session], "new work waits to land, and settles once it does");
@@ -825,8 +833,15 @@ fn light_and_recent_snapshots_bound_session_payloads() {
 fn continuing_a_settled_session_ignores_pre_settle_branches_and_pull_requests() {
     let (folder, mut store) = fresh("continued-settled-stays-done");
     let session = begun(&mut store, "Fix the tides").id;
-    let kept =
-        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
+    let kept = Kept {
+        position: 0,
+        name: "web".into(),
+        path: "/code/web".into(),
+        before: "b".into(),
+        after: None,
+        shown: None,
+        files: 0,
+    };
     let left = |files: u32, branch: Option<&str>, head: Option<&str>| Left {
         after: "a".into(),
         files,
@@ -838,7 +853,7 @@ fn continuing_a_settled_session_ignores_pre_settle_branches_and_pull_requests() 
     let taken = || Taken { agent: "", choice: "", hops: 0 };
 
     // Turn 1: branch commit c1 + linked PR #42, then merged & settled.
-    store.keep_before(&session, 1, &kept).unwrap();
+    store.keep_before(&session, 1, None, &kept).unwrap();
     store.keep_after(&session, 1, 0, &left(2, Some("tide-fix"), Some("c1"))).unwrap();
     store
         .link_github_item(
@@ -863,7 +878,7 @@ fn continuing_a_settled_session_ignores_pre_settle_branches_and_pull_requests() 
     // Must stay Done: must NOT fall back to turn 1's merged branch or old merged PR #42.
     store.again(&session, asked("Also update docs on main"), "Starting", taken(), None).unwrap();
     let turn = store.turn(&session).unwrap();
-    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_before(&session, turn, None, &kept).unwrap();
     store.keep_after(&session, turn, 0, &left(1, None, None)).unwrap();
     store.settle(&session, SessionState::Done, "Updated docs.").unwrap();
     let summary = store.summary(&session).unwrap().unwrap();
@@ -877,7 +892,7 @@ fn continuing_a_settled_session_ignores_pre_settle_branches_and_pull_requests() 
     // Must NOT treat old commit c1 as a new landing.
     store.again(&session, asked("Tweak formatting"), "Starting", taken(), None).unwrap();
     let turn = store.turn(&session).unwrap();
-    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_before(&session, turn, None, &kept).unwrap();
     store.keep_after(&session, turn, 0, &left(1, Some("tide-fix"), Some("c1"))).unwrap();
     store.settle(&session, SessionState::Done, "Formatted.").unwrap();
     assert!(store.landings(&session).unwrap().is_empty(), "pre-settle commit c1 must not trigger landing");
@@ -885,7 +900,7 @@ fn continuing_a_settled_session_ignores_pre_settle_branches_and_pull_requests() 
     // Turn 4: new commit c2 on a branch DOES register as a fresh landing waiting to merge.
     store.again(&session, asked("Commit the fix"), "Starting", taken(), None).unwrap();
     let turn = store.turn(&session).unwrap();
-    store.keep_before(&session, turn, &kept).unwrap();
+    store.keep_before(&session, turn, None, &kept).unwrap();
     store.keep_after(&session, turn, 0, &left(1, Some("tide-fix-2"), Some("c2"))).unwrap();
     store.settle(&session, SessionState::Done, "Committed.").unwrap();
     assert_eq!(
@@ -916,9 +931,16 @@ fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
     };
 
     // Turn 1: open PR #10 linked, then manually settled before PR #10 merged.
-    let kept =
-        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
-    store.keep_before(&session, 1, &kept).unwrap();
+    let kept = Kept {
+        position: 0,
+        name: "web".into(),
+        path: "/code/web".into(),
+        before: "b".into(),
+        after: None,
+        shown: None,
+        files: 0,
+    };
+    store.keep_before(&session, 1, None, &kept).unwrap();
     store
         .keep_after(
             &session,
@@ -980,9 +1002,16 @@ fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
 fn continuing_a_legacy_settled_session_without_settled_turns_keeps_it_done() {
     let (folder, mut store) = fresh("legacy-settled-null-turns");
     let session = begun(&mut store, "Old settled work").id;
-    let kept =
-        Kept { position: 0, name: "web".into(), path: "/code/web".into(), before: "b".into(), after: None, files: 0 };
-    store.keep_before(&session, 1, &kept).unwrap();
+    let kept = Kept {
+        position: 0,
+        name: "web".into(),
+        path: "/code/web".into(),
+        before: "b".into(),
+        after: None,
+        shown: None,
+        files: 0,
+    };
+    store.keep_before(&session, 1, None, &kept).unwrap();
     store
         .keep_after(
             &session,
@@ -1610,10 +1639,10 @@ fn managed_projects_and_pending_prepare_persist_and_migrate_from_v1() {
 
     let git_work =
         icebow_proto::GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: true, has_forge: true };
-    assert!(store.set_git_work(&session, Some(&git_work)).unwrap().is_some());
-    assert!(store.set_git_work(&session, Some(&git_work)).unwrap().is_none(), "unchanged git_work skips event");
+    assert!(store.set_git_work(&session, &[git_work]).unwrap().is_some());
+    assert!(store.set_git_work(&session, &[git_work]).unwrap().is_none(), "unchanged git_work skips event");
     assert_eq!(store.summary(&session).unwrap().unwrap().git_work, Some(git_work));
-    assert!(store.set_git_work(&session, None).unwrap().is_some());
+    assert!(store.set_git_work(&session, &[]).unwrap().is_some());
     assert_eq!(store.summary(&session).unwrap().unwrap().git_work, None);
 
     // Untouched shared checkout is not eligible for git_work until this session edits files in it,
@@ -1627,12 +1656,14 @@ fn managed_projects_and_pending_prepare_persist_and_migrate_from_v1() {
         .keep_before(
             &shared_session,
             turn1,
+            None,
             &Kept {
                 position: 0,
                 name: "Shared".into(),
                 path: shared_repo.clone(),
                 before: "b1".into(),
                 after: None,
+                shown: None,
                 files: 0,
             },
         )
@@ -1725,5 +1756,114 @@ fn a_card_action_is_checked_against_the_card_as_it_stands() {
     assert_eq!(refused.to_string(), "Fill in the required fields first.");
     let old_app = store.check_card_action(&session, "ops", "release", "send", &serde_json::Value::Null);
     assert!(old_app.unwrap_err().to_string().starts_with("Update Icebow"));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn files_taken_back_to_a_message_leave_only_what_earlier_turns_changed() {
+    let (folder, mut store) = fresh("took-back");
+    let session = begun(&mut store, "Fix the tides").id;
+    let kept = |before: &str| Kept {
+        position: 0,
+        name: "web".into(),
+        path: "/code/web".into(),
+        before: before.into(),
+        after: None,
+        shown: None,
+        files: 0,
+    };
+    let left = |files| Left { after: "after".into(), files, branch: None, head: None };
+    for (turn, said, files) in [(1, Some(1), 2), (2, Some(5), 3), (3, None, 1)] {
+        store.keep_before(&session, turn, said, &kept(&format!("b{turn}"))).unwrap();
+        store.keep_after(&session, turn, 0, &left(files)).unwrap();
+        store.changes(&session, &icebow_proto::Changes { turn, files, projects: vec!["web".into()] }).unwrap();
+    }
+    let before = |said| store.kept_from(&session, said).unwrap().into_iter().map(|k| k.before).collect::<Vec<_>>();
+    assert_eq!(before(5), ["b2", "b3"], "the turn that went on by itself is one of them");
+    assert!(before(7).is_empty(), "no turn began with that message");
+
+    store.took_back(&session, 5).unwrap();
+    let changes = store.summary(&session).unwrap().unwrap().changes.unwrap();
+    assert_eq!((changes.turn, changes.files), (1, 2));
+    assert_eq!(store.kept(&session, None).unwrap().len(), 1);
+    store.took_back(&session, 1).unwrap();
+    assert!(store.summary(&session).unwrap().unwrap().changes.is_none());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn what_a_person_takes_away_is_told_without_changing_what_the_turns_did() {
+    let (folder, mut store) = fresh("left-over");
+    let session = begun(&mut store, "Fix the tides").id;
+    let kept = |before: &str| Kept { name: "web".into(), before: before.into(), ..Kept::default() };
+    for (turn, files) in [(1, 2), (2, 1)] {
+        store.keep_before(&session, turn, Some(turn), &kept(&format!("b{turn}"))).unwrap();
+        let left = Left { after: format!("a{turn}"), files, branch: None, head: None };
+        store.keep_after(&session, turn, 0, &left).unwrap();
+    }
+    let counted = |store: &Store| store.summary(&session).unwrap().unwrap().changes.map(|c| (c.turn, c.files));
+    let left = |shown: Option<&str>, of_turn, in_all| LeftOver { shown: shown.map(str::to_owned), of_turn, in_all };
+
+    store.keep_left(&session, 2, 0, &left(Some("s"), 0, 2)).unwrap();
+    assert_eq!(counted(&store), Some((1, 2)), "only what the turn before changed is left");
+    let after = |store: &Store| store.kept_from(&session, 2).unwrap().remove(0).after;
+    assert_eq!(after(&store).as_deref(), Some("a2"), "going back still knows what the turn did");
+    assert_eq!(store.kept(&session, None).unwrap()[0].1.shown.as_deref(), Some("s"));
+
+    store.keep_left(&session, 2, 0, &left(Some("s"), 0, 0)).unwrap();
+    assert_eq!(counted(&store), Some((2, 0)));
+    store.keep_left(&session, 2, 0, &left(None, 1, 3)).unwrap();
+    assert_eq!(counted(&store), Some((2, 1)), "brought back");
+
+    store.moved_on(&session, 2, 0, Some(("tide-fix".into(), "c1".into()))).unwrap();
+    assert_eq!(store.landings(&session).unwrap()[0].head, "c1");
+    assert_eq!(after(&store).as_deref(), Some("a2"));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn words_said_are_found_in_the_latest_message_that_still_stands() {
+    let (folder, mut store) = fresh("said-in");
+    let database = folder.join("state.sqlite");
+    let first = begun(&mut store, "Tide tables").id;
+    let second = begun(&mut store, "Harbour map").id;
+    store.append_any(&first, &Item::Message { text: "The tide turns at noon.".into(), turn: 1 }).unwrap();
+    store
+        .append_any(&first, &Item::Step { text: "Read the tide of the harbour".into(), moment: false, detail: None })
+        .unwrap();
+    store.append_any(&second, &Item::Message { text: "The Tide\nis high, by the moon.".into(), turn: 1 }).unwrap();
+
+    let found = said_in(&database, "tide").unwrap();
+    let sessions: std::collections::BTreeSet<_> = found.iter().map(|one| one.session.0.clone()).collect();
+    assert_eq!((found.len(), sessions.len()), (2, 2), "{found:?}");
+    let high = said_in(&database, "MOON tide").unwrap();
+    assert_eq!(high.len(), 1);
+    assert_eq!((&high[0].session, high[0].excerpt.as_str()), (&second, "The Tide is high, by the moon."));
+    assert!(said_in(&database, "read harbour").unwrap().is_empty(), "what agents did is not searched");
+    assert!(said_in(&database, "  ").unwrap().is_empty());
+
+    // What it was asked first is kept with the session, and what was taken back is no longer there.
+    let more = Item::Said {
+        delivery: None,
+        text: "Add the lighthouse".into(),
+        about: Vec::new(),
+        from: None,
+        files: Vec::new(),
+    };
+    store.append_any(&second, &more).unwrap();
+    let asked = "UPDATE sessions SET asked = 'Chart the shallows' WHERE public_id = ?1";
+    store.db.execute(asked, [&second.0]).unwrap();
+    let begun_so = said_in(&database, "shallows").unwrap();
+    assert_eq!((begun_so.len(), begun_so[0].seq.0, begun_so[0].by_person), (1, 0, true));
+    let lit = said_in(&database, "lighthouse").unwrap();
+    store.append_any(&second, &Item::Rewound { to: lit[0].seq.0 }).unwrap();
+    assert!(said_in(&database, "lighthouse").unwrap().is_empty());
+    assert_eq!(said_in(&database, "moon").unwrap().len(), 1, "what came before it stands");
+    store.db.execute("UPDATE sessions SET role_meta = '{}' WHERE public_id = ?1", [&second.0]).unwrap();
+    for words in ["moon", "shallows"] {
+        assert!(said_in(&database, words).unwrap().is_empty(), "a side session is not listed on its own");
+    }
+
+    drop(store);
     let _ = std::fs::remove_dir_all(&folder);
 }

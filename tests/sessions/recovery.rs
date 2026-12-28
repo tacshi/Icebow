@@ -56,6 +56,6 @@ fn verified_completion_keeps_changed_and_delivered_files_across_a_retried_turn()
     app.wait_for("id:stage >> label:Changes, 1")?;
     app.press("id:stage >> label:Close files")?;
     results(&mut app)?;
-    app.wait_for("id:results >> label:/^Handed, 1 file/")?;
+    app.wait_for("id:results >> label:/^Files for you, 1 file/")?;
     Ok(())
 }

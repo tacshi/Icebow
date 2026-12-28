@@ -1,0 +1,373 @@
+//! Puts a repository's files back as an earlier snapshot has them. Only the files that changed in
+//! the spans given are touched, so what anyone else changed meanwhile stays as it is, and so do the
+//! branch, its commits and what is staged.
+
+use std::{
+    collections::HashSet,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
+use anyhow::{Context, Result, bail};
+
+use super::{changed, git, keep, out, record, scratch_index, word};
+
+/// The kind Git gives another repository kept inside this one, whose files are not this one's.
+const SUBMODULE: &str = "160000";
+
+/// A stretch of work: the snapshots from before and after it, with no `after` for one cut short.
+pub(crate) struct Span {
+    pub before: String,
+    pub after: Option<String>,
+}
+
+/// Whether `folder` still holds the snapshot `commit`.
+pub(crate) fn has_snapshot(folder: &Path, commit: &str) -> bool {
+    out(git(folder).args(["cat-file", "-e", &format!("{commit}^{{tree}}")])).is_ok()
+}
+
+/// A repository to put back: what changed there over `spans`, the first being the earliest.
+pub(crate) struct Repository {
+    pub folder: PathBuf,
+    pub spans: Vec<Span>,
+}
+
+/// What was put back in a repository: how it was until then, how it is since, and which files.
+struct Done<'a> {
+    folder: &'a Path,
+    was: String,
+    is: &'a str,
+    touched: HashSet<String>,
+}
+
+/// Puts back what changed in `repositories`, as it was before it all, and says how many files that
+/// was. How the files were until now is kept first, at `name`; should it fail half way, in any of
+/// them, they all return to that.
+pub(crate) fn put_back(scratch: &Path, repositories: &[Repository], name: &str) -> Result<u32> {
+    let (mut count, mut done) = (0, Vec::<Done>::new());
+    for Repository { folder, spans } in repositories {
+        let Some(first) = spans.first() else { continue };
+        let one = || -> Result<(u32, Done)> {
+            let was = record(scratch, folder, name)?;
+            let touched = touched(folder, spans, &was)?;
+            let count = take_to(scratch, folder, &was, &first.before, &touched)?;
+            Ok((count, Done { folder, was, is: &first.before, touched }))
+        };
+        match one() {
+            Ok((files, one)) => {
+                count += files;
+                done.push(one);
+            }
+            Err(why) => {
+                let mut why = why.context(format!("in {}", folder.display()));
+                for Done { folder, was, is, touched } in done.iter().rev() {
+                    if let Err(also) = take_to(scratch, folder, is, was, touched) {
+                        why = why.context(format!("{} was put back, and stays so: {also:#}", folder.display()));
+                    }
+                }
+                return Err(why);
+            }
+        }
+    }
+    Ok(count)
+}
+
+/// The files that changed over `spans`, the last of which may still go on, as `now` has it.
+fn touched(folder: &Path, spans: &[Span], now: &str) -> Result<HashSet<String>> {
+    let mut touched = HashSet::new();
+    for span in spans {
+        let after = span.after.as_deref().unwrap_or(now);
+        touched.extend(changed(folder, &span.before, after)?.into_iter().map(|file| file.path));
+    }
+    Ok(touched)
+}
+
+/// The files as the last of `spans` left them, but with all that changed over them as it is now: so
+/// without what a person took away since, and without what they changed besides. It is kept at
+/// `name`; there is none while all of it still is as it was left.
+pub(crate) fn what_is_left(scratch: &Path, folder: &Path, spans: &[Span], name: &str) -> Result<Option<String>> {
+    let Some(after) = spans.last().and_then(|span| span.after.as_deref()) else { return Ok(None) };
+    let touched = touched(folder, spans, after)?;
+    let now = record(scratch, folder, name)?;
+    let left = laid_over(scratch, folder, after, &now, &touched)?;
+    if left == word(git(folder).args(["rev-parse", &format!("{after}^{{tree}}")]))? {
+        out(git(folder).args(["update-ref", "-d", name]))?;
+        return Ok(None);
+    }
+    keep(folder, &left, name).map(Some)
+}
+
+/// The files as `base` has them, but those `only` names as `over` does.
+pub(crate) fn laid_over(
+    scratch: &Path,
+    folder: &Path,
+    base: &str,
+    over: &str,
+    only: &HashSet<String>,
+) -> Result<String> {
+    let entries: Vec<u8> = differing(folder, base, over, only)?
+        .into_iter()
+        .flat_map(|file| format!("{} {}\t{}\0", file.kind, file.object, file.path).into_bytes())
+        .collect();
+    let index = scratch_index(scratch)?;
+    let with = |args: &[&str]| {
+        let mut git = git(folder);
+        git.env("GIT_INDEX_FILE", &index).args(args);
+        git
+    };
+    let laid = || -> Result<String> {
+        out(&mut with(&["read-tree", base]))?;
+        fed(&mut with(&["update-index", "-z", "--index-info"]), &entries)?;
+        word(&mut with(&["write-tree"]))
+    };
+    let laid = laid();
+    let _ = std::fs::remove_file(&index);
+    laid
+}
+
+/// A file two snapshots do not have alike, as the second of them has it.
+struct Differing {
+    path: String,
+    /// The kind Git gives it, and what it holds: all zeros when it is not there.
+    kind: String,
+    object: String,
+    gone: bool,
+}
+
+/// The files `only` names that `from` and `to` do not have alike.
+fn differing(folder: &Path, from: &str, to: &str, only: &HashSet<String>) -> Result<Vec<Differing>> {
+    let raw = out(git(folder).args(["diff-tree", "-r", "-z", "--raw", "--no-renames", from, to]))?;
+    let mut fields = raw.split(|byte| *byte == 0).map(String::from_utf8_lossy);
+    let mut all = Vec::new();
+    while let (Some(said), Some(path)) = (fields.next(), fields.next()) {
+        let parts: Vec<&str> = said.trim_start_matches(':').split(' ').collect();
+        let [was, kind, _, object, how] = parts.as_slice() else { continue };
+        if only.contains(path.as_ref()) && *was != SUBMODULE && *kind != SUBMODULE {
+            let (kind, object) = ((*kind).to_owned(), (*object).to_owned());
+            all.push(Differing { path: path.into_owned(), kind, object, gone: *how == "D" });
+        }
+    }
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(all)
+}
+
+/// Runs git with `input` to read.
+fn fed(git: &mut std::process::Command, input: &[u8]) -> Result<()> {
+    let git = git.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut running = git.spawn().context("git could not be run")?;
+    // Git stopping early shows in how it ends, below.
+    let _ = running.stdin.take().map(|mut stdin| stdin.write_all(input));
+    let done = running.wait_with_output().context("git could not be run")?;
+    if !done.status.success() {
+        bail!("git said: {}", String::from_utf8_lossy(&done.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Makes the files `only` names, which are as the snapshot `now` has them, as `to` has them, and says
+/// how many were not. When that fails half way, they return to how they were.
+pub(super) fn take_to(scratch: &Path, folder: &Path, now: &str, to: &str, only: &HashSet<String>) -> Result<u32> {
+    let steps = Steps::between(folder, now, to, only)?;
+    let Err(why) = steps.take(scratch, folder, to) else { return Ok(steps.count()) };
+    let undone = Steps::between(folder, to, now, only).and_then(|back| back.take(scratch, folder, now));
+    Err(match undone {
+        Ok(()) => why.context("The files stay as they were"),
+        Err(_) => why.context(format!("Some files were put back and some were not. They are kept as {now}")),
+    })
+}
+
+/// What makes the files as one snapshot has them out of how another does.
+struct Steps {
+    remove: Vec<String>,
+    write: Vec<String>,
+}
+
+impl Steps {
+    fn between(folder: &Path, from: &str, to: &str, only: &HashSet<String>) -> Result<Self> {
+        let (remove, write): (Vec<_>, Vec<_>) =
+            differing(folder, from, to, only)?.into_iter().partition(|file| file.gone);
+        let paths = |all: Vec<Differing>| all.into_iter().map(|file| file.path).collect();
+        Ok(Self { remove: paths(remove), write: paths(write) })
+    }
+
+    fn count(&self) -> u32 {
+        (self.remove.len() + self.write.len()) as u32
+    }
+
+    fn take(&self, scratch: &Path, folder: &Path, to: &str) -> Result<()> {
+        for path in &self.remove {
+            remove(folder, path)?;
+        }
+        for path in &self.write {
+            let at = folder.join(path);
+            // Git would clear what is in a file's way: a folder with all it holds, what it ignores too,
+            // or a file where one of the folders it is in was.
+            if at.symlink_metadata().is_ok_and(|there| there.is_dir()) && std::fs::remove_dir(&at).is_err() {
+                bail!("{path} is a folder now, with other files in it.")
+            }
+            let mut above = at.ancestors().skip(1).take_while(|above| *above != folder);
+            if let Some(above) = above.find(|above| above.symlink_metadata().is_ok_and(|there| !there.is_dir())) {
+                bail!("{path} was in a folder that is a file now: {}.", above.display())
+            }
+        }
+        if self.write.is_empty() {
+            return Ok(());
+        }
+        let index = scratch_index(scratch)?;
+        let written = self.write_from(folder, &index, to);
+        let _ = std::fs::remove_file(&index);
+        written
+    }
+
+    fn write_from(&self, folder: &Path, index: &Path, to: &str) -> Result<()> {
+        out(git(folder).env("GIT_INDEX_FILE", index).args(["read-tree", to]))?;
+        let paths: Vec<u8> = self.write.iter().flat_map(|path| path.bytes().chain([0])).collect();
+        fed(git(folder).env("GIT_INDEX_FILE", index).args(["checkout-index", "--force", "-z", "--stdin"]), &paths)
+    }
+}
+
+/// Removes a file, and the folders it leaves empty.
+fn remove(folder: &Path, path: &str) -> Result<()> {
+    let at = folder.join(path);
+    if at.symlink_metadata().is_ok_and(|there| there.is_dir()) {
+        return Ok(());
+    }
+    match std::fs::remove_file(&at) {
+        Ok(()) => {}
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+        Err(why) => return Err(why).with_context(|| format!("could not remove {path}")),
+    }
+    let above = |at: &Path| at.parent().filter(|parent| *parent != folder).map(PathBuf::from);
+    let mut parent = above(&at);
+    while let Some(empty) = parent.filter(|parent| std::fs::remove_dir(parent).is_ok()) {
+        parent = above(&empty);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::*, *};
+
+    fn write(repo: &Path, path: &str, text: &str) {
+        std::fs::create_dir_all(repo.join(path).parent().unwrap()).unwrap();
+        std::fs::write(repo.join(path), text).unwrap();
+    }
+
+    fn read(repo: &Path, path: &str) -> Option<String> {
+        std::fs::read_to_string(repo.join(path)).ok().map(|text| text.replace("\r\n", "\n"))
+    }
+
+    #[test]
+    fn what_changed_is_put_back_and_all_else_is_left_alone() {
+        let (home, repo) = repository("put-back");
+        let scratch = home.join("tmp");
+        let kept = |name: &str| record(&scratch, &repo, &format!("refs/icebow/turns/w1/{name}")).unwrap();
+        write(&repo, "README.md", "# mine, not committed\n");
+        let before = kept("1/before");
+        write(&repo, "tides.csv", "changed\n");
+        write(&repo, "notes/deep/new.txt", "made\n");
+        std::fs::remove_file(repo.join("README.md")).unwrap();
+        let after = kept("1/after");
+        write(&repo, "theirs.txt", "someone else's, between the turns\n");
+        let second = kept("2/before");
+        write(&repo, "tides.csv", "changed again\n");
+        write(&repo, "build/out.bin", "ignored\n");
+        run(&repo, &["add", "tides.csv"]);
+        run(&repo, &["commit", "--quiet", "-m", "agent"]);
+        let head = run(&repo, &["rev-parse", "HEAD"]);
+
+        assert!(has_snapshot(&repo, &before));
+        assert!(!has_snapshot(&repo, &"0".repeat(40)));
+        let spans = [Span { before, after: Some(after) }, Span { before: second, after: None }];
+        let name = "refs/icebow/turns/w1/rewound/1";
+        let all = [Repository { folder: repo.clone(), spans: spans.into() }];
+        assert_eq!(put_back(&scratch, &all, name).unwrap(), 3);
+
+        assert_eq!(read(&repo, "tides.csv").as_deref(), Some("day,high\nmon,04:12\ntue,05:03\n"));
+        assert_eq!(read(&repo, "README.md").as_deref(), Some("# mine, not committed\n"));
+        assert!(!repo.join("notes").exists(), "the folders left empty go too");
+        assert!(read(&repo, "theirs.txt").is_some());
+        assert_eq!(read(&repo, "build/out.bin").as_deref(), Some("ignored\n"));
+        assert_eq!(run(&repo, &["rev-parse", "HEAD"]), head, "commits stay");
+        assert_eq!(run(&repo, &["show", &format!("{name}:tides.csv")]), "changed again");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_folder_in_a_files_way_that_holds_ignored_files_stops_it_and_all_returns() {
+        let (home, repo) = repository("in-the-way");
+        let scratch = home.join("tmp");
+        write(&repo, "output", "a file\n");
+        let before = record(&scratch, &repo, "refs/icebow/turns/w1/1/before").unwrap();
+        std::fs::remove_file(repo.join("output")).unwrap();
+        write(&repo, "output/build/kept.bin", "ignored\n");
+        write(&repo, "output/seen.txt", "seen\n");
+        write(&repo, "tides.csv", "changed\n");
+
+        let all = [Repository { folder: repo.clone(), spans: vec![Span { before, after: None }] }];
+        let why = put_back(&scratch, &all, "refs/icebow/turns/w1/rewound/1");
+        assert!(format!("{:#}", why.unwrap_err()).contains("stay as they were"));
+        assert_eq!(read(&repo, "output/build/kept.bin").as_deref(), Some("ignored\n"));
+        assert_eq!(read(&repo, "output/seen.txt").as_deref(), Some("seen\n"));
+        assert_eq!(read(&repo, "tides.csv").as_deref(), Some("changed\n"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_file_where_a_folder_was_is_not_cleared_and_what_was_put_back_elsewhere_returns() {
+        let (home, repo) = repository("folder-was");
+        let (other_home, other) = repository("folder-was-other");
+        let scratch = home.join("tmp");
+        let kept = |repo: &Path, name: &str| record(&scratch, repo, &format!("refs/icebow/turns/w1/{name}")).unwrap();
+        write(&repo, "notes/day.txt", "one\n");
+        let (before, other_before) = (kept(&repo, "1/before"), kept(&other, "1/before"));
+        std::fs::remove_dir_all(repo.join("notes")).unwrap();
+        write(&other, "tides.csv", "changed\n");
+        let (after, other_after) = (kept(&repo, "1/after"), kept(&other, "1/after"));
+        write(&repo, "notes", "someone else's\n");
+
+        let all = [
+            Repository { folder: other.clone(), spans: vec![Span { before: other_before, after: Some(other_after) }] },
+            Repository { folder: repo.clone(), spans: vec![Span { before, after: Some(after) }] },
+        ];
+        let why = put_back(&scratch, &all, "refs/icebow/turns/w1/rewound/1").unwrap_err();
+        assert!(format!("{why:#}").contains("is a file now"), "{why:#}");
+        assert_eq!(read(&repo, "notes").as_deref(), Some("someone else's\n"));
+        assert_eq!(read(&other, "tides.csv").as_deref(), Some("changed\n"), "one is not put back without the other");
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(other_home);
+    }
+
+    #[test]
+    fn what_is_left_of_the_work_leaves_out_what_was_taken_away_and_never_counts_what_else_changed() {
+        let (home, repo) = repository("left");
+        let scratch = home.join("tmp");
+        let kept = |name: &str| record(&scratch, &repo, &format!("refs/icebow/turns/w1/{name}")).unwrap();
+        let first = kept("1/before");
+        write(&repo, "tides.csv", "changed\n");
+        let after_first = kept("1/after");
+        write(&repo, "made.txt", "made\n");
+        let after_second = kept("2/after");
+        let spans = [
+            Span { before: first.clone(), after: Some(after_first.clone()) },
+            Span { before: after_first, after: Some(after_second.clone()) },
+        ];
+        let name = "refs/icebow/turns/w1/2/shown";
+        write(&repo, "theirs.txt", "the person's own\n");
+        assert_eq!(what_is_left(&scratch, &repo, &spans, name).unwrap(), None, "all of it is there");
+
+        run(&repo, &["checkout", "--quiet", "--", "tides.csv"]);
+        let left = what_is_left(&scratch, &repo, &spans, name).unwrap().unwrap();
+        let paths = |from: &str, to: &str| -> Vec<String> {
+            changed(&repo, from, to).unwrap().into_iter().map(|file| file.path).collect()
+        };
+        assert_eq!(paths(&first, &left), ["made.txt"]);
+        let alone = laid_over(&scratch, &repo, &after_second, &left, &HashSet::from(["made.txt".to_owned()])).unwrap();
+        assert!(paths(&after_second, &alone).is_empty(), "the file another turn changed is not of this one");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(home);
+    }
+}

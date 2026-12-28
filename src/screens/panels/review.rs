@@ -133,12 +133,7 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
         .style_when(move || !is_full(), |s| s.px_4().py_3().gap_2())
         .child(inline_composer)
         .child(row);
-    view()
-        .flex_shrink_0()
-        .border_t_1()
-        .border_color(|| theme().border.opacity(0.6))
-        .bg(crate::ui::paint::BACKGROUND)
-        .child(foot)
+    view().flex_shrink_0().border_t_1().border_color(|| theme().border.opacity(0.6)).bg(crate::ui::ground).child(foot)
 }
 
 impl Surface for PlanSurface {

@@ -1337,7 +1337,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                ("Handed".to_owned(), "2 files \u{b7} 10 bytes".to_owned(), false),
+                ("Files for you".to_owned(), "2 files \u{b7} 10 bytes".to_owned(), false),
                 ("Attached".to_owned(), "1 file \u{b7} 10 bytes".to_owned(), false),
                 ("Checks".to_owned(), "PR #12 \u{b7} Passed".to_owned(), false),
                 ("Background".to_owned(), "1 running \u{b7} 1 ended".to_owned(), true),
@@ -1511,7 +1511,7 @@ mod tests {
         ];
 
         let art_rows = artifact_rows(&artifacts);
-        assert_eq!(art_rows.len(), 2, "handed files are summarized in the Handed row");
+        assert_eq!(art_rows.len(), 2, "handed files are summarized in one row");
         assert_eq!(art_rows[0].kind.name().as_ref(), "implementation_plan.md");
         assert_eq!(art_rows[0].says, "Artifact \u{b7} 2.0 KB");
         assert!(!art_rows[0].kind.leaves());
@@ -1520,7 +1520,7 @@ mod tests {
 
         let merged = merge_session_rows(rows(&s), art_rows);
         let labels: Vec<String> = merged.iter().map(|r| r.kind.name().to_string()).collect();
-        assert_eq!(labels, vec!["implementation_plan.md", "walkthrough.md", "Handed", "Attached", "Background"]);
+        assert_eq!(labels, vec!["implementation_plan.md", "walkthrough.md", "Files for you", "Attached", "Background"]);
     }
 
     #[test]

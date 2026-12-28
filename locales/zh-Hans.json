@@ -204,6 +204,34 @@
       "show_in_folder": "在文件夹中显示",
       "show_in_folder_name": "在文件夹中显示 %{name}"
     },
+    "find": {
+      "about": "在打开的对话中查找文字",
+      "at_of_all": "第 %{at} 处，共 %{all} 处",
+      "earlier": "上一处",
+      "in_conversation": "在对话中查找",
+      "later": "下一处",
+      "none": "没有匹配项"
+    },
+    "git_acts": {
+      "all_committed": "已全部提交",
+      "commit": "提交",
+      "commit_and_push": "提交并推送",
+      "commit_message": "提交说明",
+      "discard": "放弃",
+      "discard_about": "文件会恢复到上次提交的状态，新文件会被删除。",
+      "discard_all": "放弃所有更改",
+      "discard_file": "放弃此文件的更改",
+      "discard_title": "放弃对 %{which} 的更改？",
+      "n_files": "%{n} 个文件",
+      "no_branch": "无分支",
+      "not_committed": "%{n} 个未提交",
+      "not_pushed": "未推送",
+      "open_pull": "创建拉取请求",
+      "push": "推送",
+      "put_aside": "有搁置的更改",
+      "stash": "搁置更改",
+      "unstash": "恢复搁置的更改"
+    },
     "github_detail": {
       "all_total_noun_passed": "全部 %{total} 项%{noun}通过",
       "approved": "已批准",
@@ -429,14 +457,14 @@
       "choose_never_allow_when_offered_on_a_per": "当权限卡片提供“永不允许”时选择它。",
       "close_escape": "关闭 / 退出",
       "close_focused_pane_or_tab": "关闭当前窗格或标签页",
-      "close_overlays_exit_full_screen_stage_or": "关闭浮层、退出全屏舞台或离开输入框。",
-      "close_right_stage": "关闭右侧舞台",
-      "close_right_stage_2": "关闭右侧舞台。",
-      "close_the_focused_terminal_pane_rex_pane": "关闭当前终端窗格、Rex 窗格或右侧舞台标签页；否则关闭当前窗口。",
+      "close_overlays_exit_full_screen_stage_or": "关闭浮层、退出全屏侧边面板或离开输入框。",
+      "close_right_stage": "关闭侧边面板",
+      "close_right_stage_2": "关闭侧边面板。",
+      "close_the_focused_terminal_pane_rex_pane": "关闭当前终端窗格、Rex 窗格或侧边面板标签页；否则关闭当前窗口。",
       "command_palette": "命令面板",
       "composer_voice": "输入框与语音",
-      "cycle_to_the_next_open_right_stage_tab": "切换到右侧舞台的下一个标签页。",
-      "cycle_to_the_previous_open_right_stage_t": "切换到右侧舞台的上一个标签页。",
+      "cycle_to_the_next_open_right_stage_tab": "切换到侧边面板的下一个标签页。",
+      "cycle_to_the_previous_open_right_stage_t": "切换到侧边面板的上一个标签页。",
       "deny_a_permission_keep_planning_skip_a_q": "拒绝权限、继续规划、跳过提问卡片或忽略建议。",
       "fill_and_immediately_send_the_predicted": "填入并立即发送预测的后续提示词。",
       "fill_the_composer_with_the_predicted_fol": "用预测的后续提示词填入输入框。",
@@ -464,7 +492,7 @@
       "next_card": "下一张卡片",
       "next_question": "下一个问题",
       "next_session": "下一个会话",
-      "next_stage_tab": "下一个舞台标签页",
+      "next_stage_tab": "下一个侧边面板标签页",
       "next_terminal_tab": "下一个终端标签页",
       "next_waiting_session": "下一个等待中的会话",
       "open_a_new_terminal_tab_or_rex_window": "打开新的终端标签页或 Rex 窗口。",
@@ -477,7 +505,7 @@
       "open_pull_request": "打开拉取请求",
       "open_settings": "打开设置",
       "open_the_command_palette": "打开命令面板。",
-      "open_the_current_sessions_file_diff_in_r": "在右侧舞台打开当前会话的文件差异。",
+      "open_the_current_sessions_file_diff_in_r": "在侧边面板中打开当前会话的文件差异。",
       "open_the_next_session_in_the_inbox": "打开收件箱中的下一个会话。",
       "open_the_previous_session_in_the_inbox": "打开收件箱中的上一个会话。",
       "open_the_quick_session_switcher": "打开会话快速切换器。",
@@ -486,13 +514,15 @@
       "previous_card": "上一张卡片",
       "previous_question": "上一个问题",
       "previous_session": "上一个会话",
-      "previous_stage_tab": "上一个舞台标签页",
+      "previous_stage_tab": "上一个侧边面板标签页",
       "previous_terminal_tab": "上一个终端标签页",
       "primary_card_action": "卡片主要操作",
       "quick_switcher": "快速切换",
       "read_the_whole_plan_toggle_details_swap": "阅读完整计划、展开详情、更换任务模型或显示卡片提示词。",
       "reject_dismiss_card": "拒绝 / 关闭卡片",
-      "right_stage_terminal": "右侧舞台与终端",
+      "right_stage_terminal": "侧边面板与终端",
+      "save_file": "保存文件",
+      "save_the_file_being_edited": "保存会话旁正在编辑的文件",
       "scroll_conversation_down": "向下滚动对话",
       "scroll_conversation_up": "向上滚动对话",
       "scroll_the_active_conversation_down": "向下滚动当前对话。",
@@ -502,16 +532,16 @@
       "send_message": "发送消息",
       "send_the_current_draft_in_the_line": "发送输入栏中的当前草稿。",
       "sessions_navigation": "会话与导航",
-      "settle_session": "归置会话",
-      "settle_the_currently_open_session": "归置当前打开的会话。",
+      "settle_session": "完结会话",
+      "settle_the_currently_open_session": "完结当前打开的会话。",
       "show_or_hide_the_glance_grid_of_active_s": "显示或隐藏活跃会话概览网格。",
       "show_or_hide_the_left_session_list": "显示或隐藏左侧会话列表。",
       "show_or_hide_the_on_screen_button_cheat": "显示或隐藏屏幕按键速查表。",
-      "show_or_hide_the_open_sessions_files_in": "在右侧舞台显示或隐藏当前会话的文件。",
-      "show_or_hide_the_terminal_in_right_stage": "在右侧舞台显示或隐藏终端。",
+      "show_or_hide_the_open_sessions_files_in": "在侧边面板中显示或隐藏当前会话的文件。",
+      "show_or_hide_the_terminal_in_right_stage": "在侧边面板中显示或隐藏终端。",
       "skip_question": "跳过问题",
       "skip_the_current_optional_question": "跳过当前的可选问题。",
-      "split_or_unsplit_right_stage_vertically": "垂直拆分或合并右侧舞台。",
+      "split_or_unsplit_right_stage_vertically": "垂直拆分或合并侧边面板。",
       "split_terminal_down": "向下拆分终端",
       "split_terminal_right": "向右拆分终端",
       "split_the_focused_terminal_or_rex_pane_s": "将当前终端或 Rex 窗格左右拆分。",
@@ -528,7 +558,7 @@
       "target_the_next_interactive_card_in_the": "选中对话中的下一张交互卡片。",
       "target_the_previous_interactive_card_in": "选中对话中的上一张交互卡片。",
       "toggle_files": "显示/隐藏文件",
-      "toggle_full_screen_right_stage_reopening": "切换全屏右侧舞台（如已关闭则重新打开上一个标签页）。",
+      "toggle_full_screen_right_stage_reopening": "切换全屏侧边面板（如已关闭则重新打开上一个标签页）。",
       "toggle_full_tab_zoom_on_the_focused_term": "将当前终端或 Rex 窗格放大到整个标签页或还原。",
       "toggle_glance": "显示/隐藏概览",
       "toggle_navigate_mode": "切换导航模式",
@@ -536,9 +566,9 @@
       "toggle_rex": "切换 Rex",
       "toggle_sessions_sidebar": "显示/隐藏会话边栏",
       "toggle_spatial_navigate_mode_for_browsin": "切换用于浏览会话和控件的空间导航模式。",
-      "toggle_stage_mode": "切换舞台模式",
-      "toggle_stage_mode_for_scrolling_and_swit": "切换舞台模式，以便在右侧舞台滚动和切换标签页。",
-      "toggle_stage_split": "拆分/合并舞台",
+      "toggle_stage_mode": "切换侧边面板键盘操作",
+      "toggle_stage_mode_for_scrolling_and_swit": "切换侧边面板键盘操作，以便在侧边面板中滚动和切换标签页。",
+      "toggle_stage_split": "拆分/合并侧边面板",
       "toggle_terminal": "显示/隐藏终端",
       "toggle_voice_dictation_when_supported_on": "在设备支持时开关语音听写。",
       "trigger_button_1_or_toggle_option_1_on_t": "触发当前卡片的按钮 1 或切换选项 1。",
@@ -546,7 +576,7 @@
       "trigger_button_3_or_toggle_option_3_on_t": "触发当前卡片的按钮 3 或切换选项 3。",
       "trigger_button_4_or_toggle_option_4_on_t": "触发当前卡片的按钮 4 或切换选项 4。",
       "trigger_button_5_or_toggle_option_5_on_t": "触发当前卡片的按钮 5 或切换选项 5。",
-      "zoom_right_stage": "放大右侧舞台",
+      "zoom_right_stage": "放大侧边面板",
       "zoom_terminal_pane": "放大终端窗格"
     },
     "layout_lists": {
@@ -926,15 +956,21 @@
     "panels_file": {
       "as_seen_at_this_step_at_of_of_place": "此步骤时所见 · 第 %{at}/%{of} 个 · %{place}",
       "binary_file": "二进制文件",
+      "changed_meanwhile": "你开始编辑后，此文件已被更改。你的内容尚未保存。",
       "could_not_download_this_file_try_again": "无法下载此文件。请重试。",
       "could_not_preview_this_image_here_try_ag": "无法在此预览该图片。请重试或改为下载。",
       "could_not_preview_this_pdf_here_download": "无法在此预览该 PDF。请改为下载或打开。",
+      "discard": "放弃更改",
+      "discard_about": "你在此文件中输入的内容尚未保存。",
+      "discard_title": "放弃你的更改？",
       "download": "下载",
       "download_and_open": "下载并打开",
       "download_failed_try_again": "下载失败，请重试",
       "downloading": "正在下载…",
+      "edit": "编辑",
       "executable_files_are_not_opened_directly": "Icebow 不会直接打开可执行文件。请在文件夹中显示或下载后检查。",
       "image": "图片",
+      "keep_mine": "用我的覆盖保存",
       "large_images_are_not_loaded_automaticall": "大图片不会自动加载。可在此预览或下载。",
       "large_pdfs_are_not_loaded_automatically": "大型 PDF 不会自动加载。可在此预览或下载。",
       "loading_image": "正在加载图片…",
@@ -950,12 +986,16 @@
       "previous_picture": "上一张图片",
       "quote_this_and_say_something_about_it": "引用并评论这段内容",
       "run": "运行",
+      "save": "保存",
       "saved_to_folder": "已保存到 %{folder}。",
       "saved_to_folder_as_saved": "已保存到 %{folder}，文件名 %{saved}。",
       "show_saved": "显示已保存文件",
       "show_saved_file": "显示已保存的文件",
+      "stop_editing": "停止编辑",
+      "take_theirs": "放弃我的更改",
       "this_device": "本设备",
       "try_preview_again": "重新尝试预览",
+      "unsaved": "未保存",
       "upper_disk_image": "%{upper} 磁盘映像",
       "zoom_name": "缩放 %{name}"
     },
@@ -1069,8 +1109,8 @@
       "muted": "已静音",
       "pinned": "已置顶",
       "quiet": "无动静",
-      "sidecar": "@%{name} 边车会话 %{what}",
-      "sidecars": "%{count} 个边车会话 %{what}",
+      "sidecar": "@%{name} 副会话 %{what}",
+      "sidecars": "%{count} 个副会话 %{what}",
       "sub_session": "个子会话",
       "sub_sessions": "个子会话",
       "working": "工作中"
@@ -1209,7 +1249,7 @@
       "send_to_the_line_on_the_current_computer": "发送到当前电脑的输入栏",
       "sessions": "会话",
       "show_all_repos": "显示所有仓库",
-      "sidecar_name": "边车会话 · %{name}",
+      "sidecar_name": "副会话 · %{name}",
       "start_session_trimmed": "开始会话：“%{trimmed}”",
       "top_cap_of_n_type_to_filter": "显示前 %{cap} 个（共 %{n} 个）· 输入以筛选"
     },
@@ -1252,7 +1292,7 @@
       "fill_the_window": "铺满窗口",
       "hide_panel": "隐藏面板",
       "split_below": "向下分屏",
-      "stage_surfaces": "侧栏面板",
+      "stage_surfaces": "侧边面板",
       "unsplit_panel": "取消分屏"
     },
     "screens_terminal": {
@@ -1324,7 +1364,7 @@
       "needs_you": "需要你处理",
       "new_reply": "新回复",
       "open_beside": "已在旁侧打开",
-      "settle": "归整"
+      "settle": "完结"
     },
     "sessions_bars": {
       "all": "全部",
@@ -1354,17 +1394,17 @@
     },
     "sessions_beside": {
       "close_side_session": "关闭侧边会话",
-      "close_sidecar": "关闭边车会话",
+      "close_sidecar": "关闭副会话",
       "main": "主会话",
       "main_runs_on_another_computer_this_devic": "主会话运行在另一台电脑上，本设备目前无法连接。",
       "reply_to_side_session": "回复侧边会话",
       "reply_to_this_session": "回复此会话…",
-      "reset_sidecar_for_a_fresh_start": "重置边车会话，重新开始",
+      "reset_sidecar_for_a_fresh_start": "重置副会话，重新开始",
       "session": "会话",
-      "sidecar_for_parent_name": "%{parent_name} 的边车会话",
+      "sidecar_for_parent_name": "%{parent_name} 的副会话",
       "swap_with_main_session": "与主会话互换",
-      "switch_sidecar_to_handle": "切换边车会话到 @%{handle}",
-      "switch_sidecar_to_handle_new_reply": "切换边车会话到 @%{handle}，有新回复"
+      "switch_sidecar_to_handle": "切换副会话到 @%{handle}",
+      "switch_sidecar_to_handle_new_reply": "切换副会话到 @%{handle}，有新回复"
     },
     "sessions_chrome": {
       "disconnected": "已断开",
@@ -1380,7 +1420,7 @@
       "dictated_tap_ok_to_send": "听写内容 · 点按确定发送",
       "discard": "放弃",
       "for_the_next_session": "用于下一个会话",
-      "fresh_sidecar": "全新边车会话",
+      "fresh_sidecar": "全新副会话",
       "handed": "交付文件",
       "keep_what_you_said": "保留原话",
       "listening_src_release_mic_to_finish": "正在聆听（%{src}）· 松开麦克风结束",
@@ -1461,8 +1501,8 @@
       "stop": "停止",
       "that_computer_is_offline_right_now": "那台电脑目前离线。",
       "the_agent_has_not_responded_yet_keep_wai": "智能体还没有回应。继续等待，还是重启本轮？",
-      "the_agent_writes_it_icebow_follows_its_c": "由智能体撰写。Icebow 会跟踪检查结果，并在合并后归置此会话",
-      "the_agent_writes_it_icebow_follows_its_c_2": "由智能体撰写。Icebow 会跟踪检查结果，并在合并后归置此会话。",
+      "the_agent_writes_it_icebow_follows_its_c": "由智能体撰写。Icebow 会跟踪检查结果，并在合并后完结此会话",
+      "the_agent_writes_it_icebow_follows_its_c_2": "由智能体撰写。Icebow 会跟踪检查结果，并在合并后完结此会话。",
       "the_next_agent_picks_up_from_what_came_b": "下一个智能体会接着之前的内容继续。",
       "this_computer": "这台电脑",
       "turn_has_gone_quiet": "本轮没有动静了",
@@ -1511,10 +1551,10 @@
     },
     "sessions_pages": {
       "add_another_computer": "添加另一台电脑",
+      "add_project_folder": "添加项目文件夹",
       "all_projects_n": "全部项目（%{n}）",
       "connecting_to_only": "正在连接 %{only}…",
       "connecting_to_your_computers": "正在连接你的电脑…",
-      "find_the_largest_files_in_my_downloads_f": "找出我下载文件夹里最大的文件",
       "icebows_host_did_not_start": "Icebow 的主机未能启动",
       "needs_no_folder": "适合不需要文件夹的问题和任务",
       "needs_no_folder_best_computer": "适合不需要文件夹的任务 · 自动选择最合适的电脑",
@@ -1524,7 +1564,6 @@
       "starting_icebows_host": "正在启动 Icebow 的主机…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在尝试。它可能在休眠或处于其他网络。",
       "still_trying_they_may_be_asleep_or_on_an": "仍在尝试。它们可能在休眠或处于其他网络。",
-      "summarise_the_pdfs_in_my_documents_folde": "总结我文稿文件夹里的 PDF",
       "the_host_cannot_be_reached": "无法连接主机",
       "what_can_you_do_for_me_here": "在这里你能帮我做什么？",
       "what_should_we_work_on": "我们来做点什么？",
@@ -2073,6 +2112,7 @@
     "copied": "已复制",
     "copy": "复制",
     "default": "默认",
+    "delete": "删除",
     "disconnect": "断开连接",
     "done": "完成",
     "edit": "编辑",
@@ -2194,7 +2234,7 @@
     "checking_available_models": "正在检查可用模型…",
     "checking_on_subagents": "正在查看子智能体…",
     "checking_rex_servers": "正在检查 Rex 服务器…",
-    "checking_right_side_sidecars": "正在查看右侧副会话…",
+    "checking_right_side_sidecars": "正在查看副会话…",
     "choose_called_under_recently_requested": "在 **Recently Requested** 下选择 **%{called}**",
     "choose_folders_gives_only_the_folders_yo": "**Choose Folders** 则只授予你挑选的文件夹。",
     "claimed_what": "已占用 %{what}",
@@ -2426,7 +2466,7 @@
         "title": "打开诊断与实时日志"
       },
       "files": {
-        "title": "打开移交文件"
+        "title": "打开交付文件"
       },
       "github": {
         "sub": "浏览拉取请求和议题",
@@ -2434,7 +2474,7 @@
       },
       "glance": {
         "sub": "总览运行中和等待中的会话",
-        "title": "切换速览"
+        "title": "显示/隐藏概览"
       },
       "mute": {
         "sub": "静音此会话的通知和角标",
@@ -2456,7 +2496,7 @@
         "title": "打开拉取请求"
       },
       "preview": {
-        "sub": "在右侧舞台预览本地开发服务器",
+        "sub": "在侧边面板中预览本地开发服务器",
         "title": "打开开发预览"
       },
       "rex": {
@@ -2662,7 +2702,7 @@
           "title": "预览隧道"
         }
       },
-      "description": "通过 HTTPS 开放本地开发服务器，支持仅限 tailnet 私密访问（Tailscale Serve）或公开访问（Cloudflare Quick Tunnel 或 Tailscale Funnel），并提供实时右侧舞台控制面板。",
+      "description": "通过 HTTPS 开放本地开发服务器，支持仅限 tailnet 私密访问（Tailscale Serve）或公开访问（Cloudflare Quick Tunnel 或 Tailscale Funnel），并提供实时侧边面板控制面板。",
       "dock": {
         "panel": {
           "label": "隧道"
@@ -2719,7 +2759,7 @@
     "canvas": "画布",
     "checks": "检查",
     "dev_server": "开发服务器",
-    "handed": "移交文件",
+    "handed": "交付文件",
     "issue": "议题",
     "pr_auto_wake": "PR 自动唤醒",
     "pull_request": "拉取请求"
@@ -2806,6 +2846,12 @@
       "default_name": "计划",
       "read_whole": "查看完整计划",
       "read_whole_a11y": "查看完整计划：%{name}"
+    },
+    "rewind": {
+      "about": "此会话在那之后更改的文件也可以恢复到这条消息之前的状态。提交会保留，未更改的文件也不受影响。",
+      "conversation": "仅对话",
+      "files": "对话和文件",
+      "title": "回到这条消息？"
     },
     "rex": {
       "active": "活跃",
@@ -3143,14 +3189,27 @@
     },
     "appearance": {
       "app_icon": "应用图标",
+      "backdrop": {
+        "about": "图片会淡淡显示，文字仍然清晰易读。",
+        "change": "更换…",
+        "choose": "选择…",
+        "not_a_picture": "该文件不是 JPEG、PNG 或 WebP 图片。",
+        "not_kept": "无法保存图片：%{why}",
+        "pictures": "图片",
+        "shows": "图片显示程度",
+        "title": "应用背景图片",
+        "too_large": "该图片太大，请选择更小的图片。"
+      },
       "cmd_key": {
         "about": "在移动端终端工具栏中显示 ⌘ 修饰键。",
         "title": "在终端栏显示 Command 键"
       },
+      "colors": "配色",
       "cursor_blink": {
         "about": "适用于终端和 Rex 窗格。",
         "title": "终端光标闪烁"
       },
+      "high_contrast": "高对比度",
       "icon": {
         "frost": "霜白",
         "glacier": "冰川",
@@ -3546,6 +3605,7 @@
       "permissions": "权限",
       "plugins": "插件",
       "projects": "项目",
+      "schedules": "定时任务",
       "sessions": "会话",
       "shortcuts": "快捷键"
     },
@@ -3770,6 +3830,14 @@
       "any_enabled": "任意已启用模型",
       "ask_me_first": "先询问我",
       "away": "离线",
+      "browser": {
+        "about": "会话会在只有这台电脑能访问的地址打开。允许的浏览器会列在你的设备中。",
+        "group": "浏览器",
+        "open": "打开",
+        "open_about": "在这台电脑的浏览器中打开。该地址五分钟内有效，只能使用一次。",
+        "open_title": "允许一个浏览器",
+        "title": "在浏览器中使用 Icebow"
+      },
       "copied_long_code": "已复制。请粘贴到另一台电脑的 Icebow 中，5 分钟内单次有效。",
       "defaults_only": "仅限我的默认设置",
       "devices_group": "手机与其他设备",
@@ -3842,7 +3910,7 @@
         "secret_set": "已设置密钥",
         "skill_many": "%{count} 项技能",
         "skill_one": "%{count} 项技能",
-        "stage": "舞台：%{name}",
+        "stage": "侧边面板：%{name}",
         "syncing": "正在同步 %{name}",
         "tool_many": "%{count} 个工具",
         "tool_one": "%{count} 个工具",
@@ -3899,8 +3967,8 @@
       },
       "install_path_a11y": "插件文件夹路径或远程 URL",
       "installed": "已安装插件",
-      "open_stage": "打开舞台",
-      "open_stage_named": "打开舞台：%{name}",
+      "open_stage": "打开侧边面板",
+      "open_stage_named": "打开侧边面板：%{name}",
       "reconnect_name": "重新连接 %{name}",
       "reads_files": "在 %{hosts} 上，此插件能读取你可以读取的任何文件，而不仅是你的项目。请仅在信任它时保留。",
       "reload": "重新加载",
@@ -3954,7 +4022,7 @@
         "pinned": "已固定为快捷操作：/%{name}"
       },
       "starter": {
-        "deploy": "部署舞台画布",
+        "deploy": "部署侧边面板画布",
         "linear": "@linear: 议题查询",
         "morning_ci": "每日早间 CI 定时任务",
         "release_notes": "/release-notes"
@@ -3997,6 +4065,54 @@
       "managed_repos": "托管仓库",
       "pair_first": "请先配对电脑以管理其项目。",
       "stop_active_first": "请先停止运行中的会话。"
+    },
+    "schedules": {
+      "about": "到了设定的时间（以这台电脑的时钟为准），会自动开始一个新会话。如果当时电脑在睡眠或 Icebow 未运行，会在可以时补上一次。",
+      "agent": "智能体",
+      "daily": "每天",
+      "day": "星期",
+      "days": {
+        "friday": "星期五",
+        "monday": "星期一",
+        "saturday": "星期六",
+        "sunday": "星期日",
+        "thursday": "星期四",
+        "tuesday": "星期二",
+        "wednesday": "星期三"
+      },
+      "did_not_start": "未能开始：%{why}",
+      "edit": "编辑 %{title}",
+      "empty": "这台电脑上还没有定时任务。",
+      "hour": "时",
+      "hourly": "每小时",
+      "minute": "分",
+      "new": "新建定时任务",
+      "next": "%{wait}后开始",
+      "no_project": "不选项目",
+      "open_last": "上次的会话",
+      "own_branch": "在单独的分支上工作",
+      "own_branch_about": "在另一个文件夹中进行，不会动你的文件。",
+      "paused": "已暂停",
+      "project": "项目",
+      "remove_about": "之后不再启动新会话。已启动的会话会保留。",
+      "remove_title": "移除这个定时任务？",
+      "repeats": "重复",
+      "says": {
+        "daily": "每天 %{time}",
+        "hourly": "每小时的 %{minute} 分",
+        "weekdays": "工作日 %{time}",
+        "weekly": "每%{days} %{time}"
+      },
+      "start_now": "立即开始",
+      "still_going": "上次已跳过，因为前一个会话还在进行",
+      "time": "时间",
+      "title": "定时任务",
+      "update_that_icebow": "请先更新这台电脑上的 Icebow，才能在上面安排任务。",
+      "usual_agent": "平时用的那个",
+      "weekdays": "工作日",
+      "weekly": "每周",
+      "what": "要让智能体做什么？",
+      "what_for_example": "查找新出现的测试失败并修复"
     },
     "search_empty": "设置中未找到匹配项。",
     "sessions": {
@@ -4079,8 +4195,12 @@
         "title": "选择智能体可以做什么"
       },
       "phone": {
-        "about": "在手机上打开 Icebow 并与此电脑配对：随时随地查看会话，并在需要你处理时收到提醒。",
+        "about": "从 icebow.dev/download 在手机上安装 Icebow，并与此电脑配对：随时随地查看会话，并在需要你处理时收到提醒。",
         "title": "随身携带"
+      },
+      "projects": {
+        "about": "添加智能体要在其中工作的文件夹。每个文件夹都会成为一个项目，你可以在里面开始会话。",
+        "title": "你在做什么项目？"
       },
       "role": {
         "about": "你可以随时在“设置 › 通用”中更改。",

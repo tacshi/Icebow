@@ -12,6 +12,7 @@ icebow-haptics = { path = "../icebow-haptics" }
 icebow-link = { path = "../icebow-link" }
 icebow-proto = { path = "../icebow-proto" }
 anyhow = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { workspace = true }
 httparse = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }

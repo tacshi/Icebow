@@ -36,7 +36,9 @@ impl KnownAgent {
     /// registry. Antigravity's there is a server of its own, signed in apart from `agy` and only
     /// through ACP `authenticate`, which Icebow does not call, so Icebow's copy of Antigravity is
     /// `agy` itself, from Google's releases as its installer gets it, and shares the person's
-    /// sign-in to `agy`, which is kept with the system's passwords.
+    /// sign-in to `agy`, which is kept with the system's passwords. Those only looked for on the
+    /// computer are ones Icebow cannot get safely: they are not in the registry, or it gives no
+    /// checksum of their downloads.
     pub fn known() -> Vec<KnownAgent> {
         let registry = |id: &str| Listing::Registry { registry: ACP_REGISTRY.to_owned(), id: id.to_owned() };
         let agy = Listing::Releases {
@@ -70,6 +72,16 @@ impl KnownAgent {
             listed("amp-acp", "Amp", &["amp-acp"], registry("amp-acp")),
             local("traecli", "Trae", &["traecli", "acp", "serve"]),
             local("omp", "OMP", &["omp", "acp"]),
+            listed("gemini", "Gemini CLI", &["gemini", "--acp"], registry("gemini")),
+            listed("kiro-cli", "Kiro", &["kiro-cli", "acp"], registry("kiro")),
+            listed("qwen", "Qwen Code", &["qwen", "--acp"], registry("qwen-code")),
+            listed("kimi", "Kimi Code", &["kimi", "acp"], registry("kimi-code")),
+            listed("cline", "Cline", &["cline", "--acp"], registry("cline")),
+            listed("auggie", "Auggie", &["auggie", "--acp"], registry("auggie")),
+            listed("kilo", "Kilo Code", &["kilo", "acp"], registry("kilo")),
+            local("junie", "Junie", &["junie", "--acp=true"]),
+            listed("vibe-acp", "Mistral Vibe", &["vibe-acp"], registry("mistral-vibe")),
+            local("devin", "Devin", &["devin", "acp"]),
         ]
     }
 }
@@ -678,7 +690,8 @@ impl Agents {
                 found,
                 version,
                 latest: latest.map(|offered| offered.version.clone()).unwrap_or_default(),
-                installable: agent.listed.is_some(),
+                // Some have no package for this system, which is known once the registry has answered.
+                installable: agent.listed.is_some() && offered.is_none_or(Offered::has_package),
                 installing: now.installing.contains(&agent.id),
                 fetched: now.fetched.get(&agent.id).copied(),
                 trouble: now.trouble.get(&agent.id).cloned().unwrap_or_default(),
@@ -1176,6 +1189,7 @@ mod tests {
         assert_eq!(called("/usr/local/bin/amp-acp").as_deref(), Some("Amp"));
         assert_eq!(called("traecli acp serve").as_deref(), Some("Trae"));
         assert_eq!(called("omp acp").as_deref(), Some("OMP"));
+        assert_eq!(called("/opt/homebrew/bin/gemini --acp").as_deref(), Some("Gemini CLI"));
         assert_eq!(called("npx @xai-official/grok agent stdio").as_deref(), Some("Grok Build"));
         assert_eq!(called("/Users/agyeman/bin/quill-acp"), None);
         assert_eq!(called("legacy-acp"), None);

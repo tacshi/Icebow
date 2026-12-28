@@ -142,7 +142,7 @@ fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forget
     assert!(full.contains("Remembered: First\n"), "{full}");
 
     let instead = icebow_proto::Saying { text: "What do you remember now?".into(), ..icebow_proto::Saying::default() };
-    assert!(device.ask(Call::Rewind { session: session.clone(), to: said, then: Some(instead) }));
+    assert!(device.ask(Call::Rewind { session: session.clone(), to: said, then: Some(instead), files: false }));
     let full = answer_of(&updates, &session, "You said: What do you remember now?");
     assert!(full.contains("Remembered: First\n"), "Second was taken out: {full}");
     let now = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.text == "What do you remember now?"));
@@ -182,7 +182,7 @@ fn what_is_said_is_heard_as_taken_or_as_not_sent_with_why_even_when_the_connecti
     ended(&updates, &session, SessionState::Done);
     let gate = Path::new(&storefront.path).join("hold-rewind");
     std::fs::write(&gate, "").unwrap();
-    let instead = Call::Rewind { session: session.clone(), to, then: Some(saying("Instead")) };
+    let instead = Call::Rewind { session: session.clone(), to, then: Some(saying("Instead")), files: false };
     let said = device.say(instead).unwrap();
     common::eventually(|| gate.with_file_name("rewind-received").is_file().then_some(()));
     device.close();
@@ -204,7 +204,7 @@ fn a_second_device_cannot_replace_a_pending_rewind() {
 
     let gate = Path::new(&project.path).join("hold-rewind");
     std::fs::write(&gate, "").unwrap();
-    let rewind = Call::Rewind { session: session.clone(), to, then: None };
+    let rewind = Call::Rewind { session: session.clone(), to, then: None, files: false };
     std::thread::scope(|scope| {
         let first = scope.spawn(|| icebow_client::ask_once(&home, rewind.clone()));
         let received = gate.with_file_name("rewind-received");
@@ -221,6 +221,48 @@ fn a_second_device_cannot_replace_a_pending_rewind() {
     device.send("What do you remember now?", &[], Some(&session), None);
     let answer = answer_of(&updates, &session, "Remembered:");
     assert!(answer.contains("Remembered: First\n"), "{answer}");
+}
+
+#[test]
+fn going_back_to_a_message_puts_the_files_back_too_when_asked() {
+    let home = home("files-back");
+    let repo = folder(&home, "storefront", false);
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"];
+        assert!(
+            std::process::Command::new("git").arg("-C").arg(&repo).args(who).args(args).status().unwrap().success()
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(repo.to_str().unwrap()));
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    device.send("note this", std::slice::from_ref(&project.id), None, None);
+    let session = started(&updates);
+    ended(&updates, &session, SessionState::Done);
+    let own = home.join("worktrees").join(&session.0).join("storefront");
+    let at = if own.is_dir() { own } else { repo.clone() };
+    let notes = || std::fs::read_to_string(at.join("notes.txt")).unwrap();
+    let was = notes();
+    device.send("note that", &[], Some(&session), None);
+    let steps = steps_of(&updates, &session, |s| s.iter().any(|s| s.text == "note that" && s.point.is_some()));
+    let to = steps.iter().find(|s| s.text == "note that").unwrap().seq;
+    ended(&updates, &session, SessionState::Done);
+    assert_ne!(notes(), was);
+    std::fs::write(at.join("mine.txt"), "written meanwhile").unwrap();
+
+    let back = |files| Call::Rewind { session: session.clone(), to, then: None, files };
+    let answer = icebow_client::ask_once(&home, back(true)).unwrap();
+    assert_eq!(answer["files"], 1, "{answer}");
+    assert_eq!(notes(), was);
+    assert!(at.join("mine.txt").is_file(), "what the session did not change stays");
+    device.send("What do you remember now?", &[], Some(&session), None);
+    let answer = answer_of(&updates, &session, "Remembered:");
+    assert!(!answer.contains("note that"), "{answer}");
 }
 
 #[test]
@@ -1143,6 +1185,9 @@ fn a_running_session_keeps_the_host_awake_until_it_stops() {
         })
     };
     awake(false);
+    if !common::stays_awake() {
+        return;
+    }
     device.send("slow", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     ended(&updates, &session, SessionState::Running);

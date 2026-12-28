@@ -410,3 +410,55 @@ fn a_real_agent_hears_what_is_said_while_it_waits_on_a_command_and_answers_both_
     }
     panic!("no answer came");
 }
+
+#[test]
+#[ignore = "downloads and starts the agents ICEBOW_AGENTS names, or all there are: pass --ignored"]
+fn each_agent_is_installed_and_answers() {
+    use icebow_proto::{AgentOffer, Call, HostSettings};
+
+    let home = std::env::temp_dir().join(format!("icebow-each-agent-{}", std::process::id()));
+    let _host = icebowd::start(icebowd::Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: icebowd::KnownAgent::known(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let ask = |call: Call| common::eventually(|| icebow_client::ask_once(&home, call.clone()).ok());
+    let offers = || -> Vec<AgentOffer> {
+        let settings = ask(Call::Settings {})["settings"].clone();
+        serde_json::from_value::<HostSettings>(settings).unwrap().agents
+    };
+    let named = std::env::var("ICEBOW_AGENTS").unwrap_or_default();
+    let named: Vec<&str> = named.split_whitespace().collect();
+    let mut failed = Vec::new();
+    for agent in offers().into_iter().filter(|one| one.installable && (named.is_empty() || named.contains(&&*one.id))) {
+        let id = agent.id;
+        icebow_client::ask_once(&home, Call::InstallAgent { agent: id.clone() }).unwrap();
+        let until = std::time::Instant::now() + 2 * PATIENCE;
+        let heard = loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = offers().into_iter().find(|one| one.id == id).unwrap();
+            let answered = now.signed_in.is_some() || !now.options.is_empty() || !now.trouble.is_empty();
+            if (!now.installing && answered) || std::time::Instant::now() > until {
+                break now;
+            }
+        };
+        let ways: Vec<_> = heard.sign_ins.iter().map(|way| way.name.as_str()).collect();
+        println!(
+            "{id} {}: signed in {:?}, by {ways:?}, {} options, {}",
+            heard.version,
+            heard.signed_in,
+            heard.options.len(),
+            heard.trouble
+        );
+        if !heard.trouble.is_empty() || heard.signed_in.is_none() {
+            failed.push(id);
+        }
+    }
+    assert!(failed.is_empty(), "did not answer: {failed:?}");
+}

@@ -113,8 +113,8 @@
       "count_need_you": "%{count} te necesitan",
       "count_needs_you": "%{count} te necesita",
       "count_working": "%{count} trabajando",
-      "sidecar_needs_you": "El sidecar te necesita",
-      "sidecar_working": "El sidecar está trabajando",
+      "sidecar_needs_you": "La sesión auxiliar te necesita",
+      "sidecar_working": "La sesión auxiliar está trabajando",
       "who_needs_you": "@%{who} te necesita",
       "who_working": "@%{who} trabajando"
     },
@@ -195,7 +195,7 @@
       "bytes_saved": "%{bytes} · guardado",
       "bytes_saved_as_saved": "%{bytes} · guardado como %{saved}",
       "close_attached_files": "Cerrar archivos adjuntos",
-      "close_handed_files": "Cerrar archivos entregados",
+      "close_handed_files": "Cerrar archivos para ti",
       "files": "Archivos",
       "look_at_name": "Ver %{name}",
       "open_name": "Abrir %{name}",
@@ -203,6 +203,34 @@
       "share": "Compartir",
       "show_in_folder": "Mostrar en la carpeta",
       "show_in_folder_name": "Mostrar %{name} en la carpeta"
+    },
+    "find": {
+      "about": "Busca palabras en la conversación abierta",
+      "at_of_all": "%{at} de %{all}",
+      "earlier": "Coincidencia anterior",
+      "in_conversation": "Buscar en la conversación",
+      "later": "Coincidencia siguiente",
+      "none": "Sin coincidencias"
+    },
+    "git_acts": {
+      "all_committed": "Todo confirmado",
+      "commit": "Hacer commit",
+      "commit_and_push": "Commit y push",
+      "commit_message": "Mensaje del commit",
+      "discard": "Descartar",
+      "discard_about": "Vuelven a como están en el último commit, y los archivos nuevos se eliminan.",
+      "discard_all": "Descartar todos los cambios",
+      "discard_file": "Descartar los cambios de este archivo",
+      "discard_title": "¿Descartar los cambios de %{which}?",
+      "n_files": "%{n} archivos",
+      "no_branch": "Sin rama",
+      "not_committed": "%{n} sin commit",
+      "not_pushed": "Sin push",
+      "open_pull": "Abrir pull request",
+      "push": "Hacer push",
+      "put_aside": "Cambios apartados",
+      "stash": "Apartar los cambios",
+      "unstash": "Recuperar los cambios"
     },
     "github_detail": {
       "all_total_noun_passed": "Las %{total} %{noun} han pasado",
@@ -429,14 +457,14 @@
       "choose_never_allow_when_offered_on_a_per": "Elegir «No permitir nunca» cuando una tarjeta de permiso lo ofrezca.",
       "close_escape": "Cerrar / Escape",
       "close_focused_pane_or_tab": "Cerrar panel o pestaña activa",
-      "close_overlays_exit_full_screen_stage_or": "Cerrar capas, salir del escenario a pantalla completa o de la redacción.",
-      "close_right_stage": "Cerrar escenario derecho",
-      "close_right_stage_2": "Cerrar el escenario derecho.",
+      "close_overlays_exit_full_screen_stage_or": "Cerrar capas, salir del panel lateral a pantalla completa o de la redacción.",
+      "close_right_stage": "Cerrar panel lateral",
+      "close_right_stage_2": "Cerrar el panel lateral.",
       "close_the_focused_terminal_pane_rex_pane": "Cerrar el panel de terminal, el panel Rex o la pestaña activa; si no, la ventana activa.",
       "command_palette": "Paleta de comandos",
       "composer_voice": "Redacción y voz",
-      "cycle_to_the_next_open_right_stage_tab": "Pasar a la siguiente pestaña del escenario derecho.",
-      "cycle_to_the_previous_open_right_stage_t": "Volver a la pestaña anterior del escenario derecho.",
+      "cycle_to_the_next_open_right_stage_tab": "Pasar a la siguiente pestaña del panel lateral.",
+      "cycle_to_the_previous_open_right_stage_t": "Volver a la pestaña anterior del panel lateral.",
       "deny_a_permission_keep_planning_skip_a_q": "Denegar un permiso, seguir planificando, omitir una pregunta o ignorar una propuesta.",
       "fill_and_immediately_send_the_predicted": "Rellenar y enviar de inmediato la sugerencia prevista.",
       "fill_the_composer_with_the_predicted_fol": "Rellenar la redacción con la sugerencia prevista.",
@@ -449,7 +477,7 @@
       "forward": "Adelante",
       "inspect_card_details": "Ver detalles de la tarjeta",
       "jump_straight_to_the_next_session_waitin": "Saltar a la siguiente sesión que espera tu respuesta.",
-      "move_keyboard_focus_into_or_out_of_the_l": "Llevar el foco del teclado dentro o fuera de la línea de entrada.",
+      "move_keyboard_focus_into_or_out_of_the_l": "Llevar el foco del teclado dentro o fuera del cuadro de mensaje.",
       "move_to_the_terminal_or_rex_pane_down": "Ir al panel de terminal o Rex de abajo.",
       "move_to_the_terminal_or_rex_pane_left": "Ir al panel de terminal o Rex de la izquierda.",
       "move_to_the_terminal_or_rex_pane_right": "Ir al panel de terminal o Rex de la derecha.",
@@ -464,20 +492,20 @@
       "next_card": "Tarjeta siguiente",
       "next_question": "Pregunta siguiente",
       "next_session": "Sesión siguiente",
-      "next_stage_tab": "Pestaña de escenario siguiente",
+      "next_stage_tab": "Pestaña del panel lateral siguiente",
       "next_terminal_tab": "Pestaña de terminal siguiente",
       "next_waiting_session": "Siguiente sesión en espera",
       "open_a_new_terminal_tab_or_rex_window": "Abrir una pestaña de terminal o una ventana Rex.",
       "open_changes": "Abrir cambios",
       "open_github": "Pull requests e issues",
-      "open_handed_files": "Abrir archivos entregados",
+      "open_handed_files": "Abrir archivos para ti",
       "open_handed_files_for_the_current_sessio": "Abrir los archivos entregados de la sesión actual.",
       "open_icebow_settings": "Abrir los ajustes de Icebow.",
       "open_or_close_the_linked_pull_request_fo": "Abrir o cerrar la pull request vinculada a la sesión actual.",
       "open_pull_request": "Abrir pull request",
       "open_settings": "Abrir Ajustes",
       "open_the_command_palette": "Abrir la paleta de comandos.",
-      "open_the_current_sessions_file_diff_in_r": "Abrir las diferencias de la sesión actual en el escenario derecho.",
+      "open_the_current_sessions_file_diff_in_r": "Abrir las diferencias de la sesión actual en el panel lateral.",
       "open_the_next_session_in_the_inbox": "Abrir la siguiente sesión de la bandeja.",
       "open_the_previous_session_in_the_inbox": "Abrir la sesión anterior de la bandeja.",
       "open_the_quick_session_switcher": "Abrir el selector rápido de sesiones.",
@@ -486,13 +514,15 @@
       "previous_card": "Tarjeta anterior",
       "previous_question": "Pregunta anterior",
       "previous_session": "Sesión anterior",
-      "previous_stage_tab": "Pestaña de escenario anterior",
+      "previous_stage_tab": "Pestaña del panel lateral anterior",
       "previous_terminal_tab": "Pestaña de terminal anterior",
       "primary_card_action": "Acción principal de la tarjeta",
       "quick_switcher": "Selector rápido",
       "read_the_whole_plan_toggle_details_swap": "Leer el plan completo, mostrar detalles, cambiar el modelo del encargo o ver el prompt de la tarjeta.",
       "reject_dismiss_card": "Rechazar / descartar tarjeta",
-      "right_stage_terminal": "Escenario derecho y terminal",
+      "right_stage_terminal": "Panel lateral y terminal",
+      "save_file": "Guardar archivo",
+      "save_the_file_being_edited": "Guardar el archivo que se edita junto a la sesión",
       "scroll_conversation_down": "Bajar en la conversación",
       "scroll_conversation_up": "Subir en la conversación",
       "scroll_the_active_conversation_down": "Bajar en la conversación activa.",
@@ -507,16 +537,16 @@
       "show_or_hide_the_glance_grid_of_active_s": "Mostrar u ocultar la cuadrícula de sesiones activas.",
       "show_or_hide_the_left_session_list": "Mostrar u ocultar la lista de sesiones de la izquierda.",
       "show_or_hide_the_on_screen_button_cheat": "Mostrar u ocultar la chuleta de botones en pantalla.",
-      "show_or_hide_the_open_sessions_files_in": "Mostrar u ocultar los archivos de la sesión en el escenario derecho.",
-      "show_or_hide_the_terminal_in_right_stage": "Mostrar u ocultar el terminal en el escenario derecho.",
+      "show_or_hide_the_open_sessions_files_in": "Mostrar u ocultar los archivos de la sesión en el panel lateral.",
+      "show_or_hide_the_terminal_in_right_stage": "Mostrar u ocultar el terminal en el panel lateral.",
       "skip_question": "Omitir pregunta",
       "skip_the_current_optional_question": "Omitir la pregunta opcional actual.",
-      "split_or_unsplit_right_stage_vertically": "Dividir o unir verticalmente el escenario derecho.",
+      "split_or_unsplit_right_stage_vertically": "Dividir o unir verticalmente el panel lateral.",
       "split_terminal_down": "Dividir terminal hacia abajo",
       "split_terminal_right": "Dividir terminal a la derecha",
       "split_the_focused_terminal_or_rex_pane_s": "Dividir en columnas el panel de terminal o Rex activo.",
       "split_the_focused_terminal_or_rex_pane_t": "Dividir en filas el panel de terminal o Rex activo.",
-      "start_a_fresh_session_in_the_line": "Empezar una sesión nueva en la línea de entrada.",
+      "start_a_fresh_session_in_the_line": "Empezar una sesión nueva en el cuadro de mensaje.",
       "step_to_the_next_question_on_a_multi_que": "Ir a la pregunta siguiente en una tarjeta con varias preguntas.",
       "step_to_the_previous_question_on_a_multi": "Ir a la pregunta anterior en una tarjeta con varias preguntas.",
       "stop_agent": "Detener agente",
@@ -528,17 +558,17 @@
       "target_the_next_interactive_card_in_the": "Seleccionar la siguiente tarjeta interactiva de la conversación.",
       "target_the_previous_interactive_card_in": "Seleccionar la tarjeta interactiva anterior de la conversación.",
       "toggle_files": "Mostrar/ocultar archivos",
-      "toggle_full_screen_right_stage_reopening": "Alternar el escenario derecho a pantalla completa (reabre la última pestaña si está cerrado).",
+      "toggle_full_screen_right_stage_reopening": "Alternar el panel lateral a pantalla completa (reabre la última pestaña si está cerrado).",
       "toggle_full_tab_zoom_on_the_focused_term": "Ampliar o restaurar el panel de terminal o Rex activo en toda la pestaña.",
-      "toggle_glance": "Mostrar/ocultar vistazo",
+      "toggle_glance": "Mostrar/ocultar vista general",
       "toggle_navigate_mode": "Alternar modo Navegación",
       "toggle_remote_guide": "Mostrar/ocultar guía del mando",
       "toggle_rex": "Mostrar/ocultar Rex",
       "toggle_sessions_sidebar": "Mostrar/ocultar barra de sesiones",
       "toggle_spatial_navigate_mode_for_browsin": "Alternar el modo de navegación espacial para recorrer sesiones y controles.",
-      "toggle_stage_mode": "Alternar modo Escenario",
-      "toggle_stage_mode_for_scrolling_and_swit": "Alternar el modo Escenario para desplazarte y cambiar de pestaña.",
-      "toggle_stage_split": "Dividir/unir escenario",
+      "toggle_stage_mode": "Alternar control con el teclado del panel lateral",
+      "toggle_stage_mode_for_scrolling_and_swit": "Alternar el control con el teclado del panel lateral para desplazarte y cambiar de pestaña.",
+      "toggle_stage_split": "Dividir/unir panel lateral",
       "toggle_terminal": "Mostrar/ocultar terminal",
       "toggle_voice_dictation_when_supported_on": "Activar o detener el dictado si el dispositivo lo permite.",
       "trigger_button_1_or_toggle_option_1_on_t": "Pulsar el botón 1 o marcar la opción 1 de la tarjeta activa.",
@@ -546,7 +576,7 @@
       "trigger_button_3_or_toggle_option_3_on_t": "Pulsar el botón 3 o marcar la opción 3 de la tarjeta activa.",
       "trigger_button_4_or_toggle_option_4_on_t": "Pulsar el botón 4 o marcar la opción 4 de la tarjeta activa.",
       "trigger_button_5_or_toggle_option_5_on_t": "Pulsar el botón 5 o marcar la opción 5 de la tarjeta activa.",
-      "zoom_right_stage": "Ampliar escenario derecho",
+      "zoom_right_stage": "Ampliar panel lateral",
       "zoom_terminal_pane": "Ampliar panel de terminal"
     },
     "layout_lists": {
@@ -611,7 +641,7 @@
       "on_this_mac": "En este Mac",
       "photos_and_videos": "Fotos y vídeos",
       "pin_limit_reached": "Hasta 3 comandos fijados",
-      "pin_title": "Fijar %{title} sobre la Línea",
+      "pin_title": "Fijar %{title} sobre el cuadro de mensaje",
       "pointed_at_name": "Señalado: %{name}",
       "sent_name": "Enviado: %{name}",
       "take_off_name": "Quitar %{name}",
@@ -926,15 +956,21 @@
     "panels_file": {
       "as_seen_at_this_step_at_of_of_place": "Como se vio en este paso · %{at} de %{of} · %{place}",
       "binary_file": "Archivo binario",
+      "changed_meanwhile": "Este archivo cambió después de que empezaras a editarlo. Tu versión no se ha guardado.",
       "could_not_download_this_file_try_again": "No se pudo descargar este archivo. Inténtalo de nuevo.",
       "could_not_preview_this_image_here_try_ag": "No se puede previsualizar esta imagen aquí. Inténtalo de nuevo o descárgala.",
       "could_not_preview_this_pdf_here_download": "No se puede previsualizar este PDF aquí. Descárgalo o ábrelo.",
+      "discard": "Descartar cambios",
+      "discard_about": "Lo que escribiste en este archivo no se ha guardado.",
+      "discard_title": "¿Descartar tus cambios?",
       "download": "Descargar",
       "download_and_open": "Descargar y abrir",
       "download_failed_try_again": "Error al descargar: reintentar",
       "downloading": "Descargando…",
+      "edit": "Editar",
       "executable_files_are_not_opened_directly": "Icebow no abre directamente archivos ejecutables. Muéstralo en la carpeta o descárgalo para revisarlo.",
       "image": "Imagen",
+      "keep_mine": "Guardar la mía encima",
       "large_images_are_not_loaded_automaticall": "Las imágenes grandes no se cargan solas. Previsualiza aquí o descarga.",
       "large_pdfs_are_not_loaded_automatically": "Los PDF grandes no se cargan solos. Previsualiza aquí o descarga.",
       "loading_image": "Cargando imagen…",
@@ -950,12 +986,16 @@
       "previous_picture": "Imagen anterior",
       "quote_this_and_say_something_about_it": "Citar esto y comentarlo",
       "run": "Ejecutar",
+      "save": "Guardar",
       "saved_to_folder": "Guardado en %{folder}.",
       "saved_to_folder_as_saved": "Guardado en %{folder} como %{saved}.",
       "show_saved": "Ver guardado",
       "show_saved_file": "Mostrar archivo guardado",
+      "stop_editing": "Dejar de editar",
+      "take_theirs": "Descartar la mía",
       "this_device": "este dispositivo",
       "try_preview_again": "Reintentar vista previa",
+      "unsaved": "Sin guardar",
       "upper_disk_image": "Imagen de disco %{upper}",
       "zoom_name": "Ampliar %{name}"
     },
@@ -1206,7 +1246,7 @@
       "palette_scope": "Ámbito de la paleta",
       "plugin_app_name": "App de plugin · %{name}",
       "rex_panes": "Paneles de Rex",
-      "send_to_the_line_on_the_current_computer": "Enviar a la línea de entrada del equipo actual",
+      "send_to_the_line_on_the_current_computer": "Enviar al cuadro de mensaje del equipo actual",
       "sessions": "Sesiones",
       "show_all_repos": "Mostrar todos los repositorios",
       "sidecar_name": "Sesión auxiliar · %{name}",
@@ -1381,7 +1421,7 @@
       "discard": "Descartar",
       "for_the_next_session": "Para la próxima sesión",
       "fresh_sidecar": "Sesión auxiliar nueva",
-      "handed": "Entregados",
+      "handed": "Archivos para ti",
       "keep_what_you_said": "Conservar lo que dijiste",
       "listening_src_release_mic_to_finish": "Escuchando (%{src}) · Suelta el micrófono para terminar",
       "listening_src_tap_mic_to_finish": "Escuchando (%{src}) · Toca el micrófono para terminar",
@@ -1489,8 +1529,8 @@
     },
     "sessions_glance": {
       "blocked": "Bloqueado",
-      "close_glance": "Cerrar el vistazo",
-      "glance_at_the_sessions": "Vistazo a las sesiones",
+      "close_glance": "Cerrar la vista general",
+      "glance_at_the_sessions": "Vista general de las sesiones",
       "icebow_and_rex_sessions_that_work_or_nee": "Las sesiones de Icebow y Rex que trabajan o te necesitan aparecen aquí como mosaicos.",
       "its_pull_request_needs_you": "Su pull request te necesita",
       "nothing_at_work": "Nada en marcha",
@@ -1511,10 +1551,10 @@
     },
     "sessions_pages": {
       "add_another_computer": "Añadir otro equipo",
+      "add_project_folder": "Añadir una carpeta de proyecto",
       "all_projects_n": "Todos los proyectos (%{n})",
       "connecting_to_only": "Conectando con %{only}…",
       "connecting_to_your_computers": "Conectando con tus equipos…",
-      "find_the_largest_files_in_my_downloads_f": "Busca los archivos más grandes de mi carpeta Descargas",
       "icebows_host_did_not_start": "El host de Icebow no se inició",
       "needs_no_folder": "Para preguntas y tareas que no necesitan carpeta",
       "needs_no_folder_best_computer": "Para tareas sin carpeta · elige el mejor equipo",
@@ -1524,7 +1564,6 @@
       "starting_icebows_host": "Iniciando el host de Icebow…",
       "still_trying_it_may_be_asleep_or_on_anot": "Sigue intentándolo. Puede que esté en reposo o en otra red.",
       "still_trying_they_may_be_asleep_or_on_an": "Sigue intentándolo. Puede que estén en reposo o en otra red.",
-      "summarise_the_pdfs_in_my_documents_folde": "Resume los PDF de mi carpeta Documentos",
       "the_host_cannot_be_reached": "No se puede conectar con el host",
       "what_can_you_do_for_me_here": "¿Qué puedes hacer por mí aquí?",
       "what_should_we_work_on": "¿En qué trabajamos?",
@@ -2073,6 +2112,7 @@
     "copied": "Copiado",
     "copy": "Copiar",
     "default": "Predeterminado",
+    "delete": "Eliminar",
     "disconnect": "Desconectar",
     "done": "Listo",
     "edit": "Editar",
@@ -2426,7 +2466,7 @@
         "title": "Abrir diagnóstico y registros en vivo"
       },
       "files": {
-        "title": "Abrir archivos entregados"
+        "title": "Abrir archivos para ti"
       },
       "github": {
         "sub": "Explorar pull requests e issues",
@@ -2434,14 +2474,14 @@
       },
       "glance": {
         "sub": "Vista general de sesiones activas y en espera",
-        "title": "Alternar Vista rápida"
+        "title": "Mostrar/ocultar vista general"
       },
       "mute": {
         "sub": "Silenciar notificaciones y avisos de esta sesión",
         "title": "Silenciar sesión"
       },
       "new": {
-        "sub": "Iniciar una nueva sesión en la Línea",
+        "sub": "Iniciar una nueva sesión en el cuadro de mensaje",
         "title": "Nueva sesión"
       },
       "new_tab": {
@@ -2456,7 +2496,7 @@
         "title": "Abrir pull request"
       },
       "preview": {
-        "sub": "Previsualizar un servidor local en el panel derecho",
+        "sub": "Previsualizar un servidor local en el panel lateral",
         "title": "Abrir vista previa dev"
       },
       "rex": {
@@ -2575,7 +2615,7 @@
           "label": "Clave de equipo predeterminada"
         }
       },
-      "description": "Busca incidencias @linear: en la Línea, ejecuta /linear-triage, gestiona proyectos e incidencias, publica tarjetas interactivas y trabaja desde el tablero de Linear usando tu conector de Linear.",
+      "description": "Busca incidencias @linear: en el cuadro de mensaje, ejecuta /linear-triage, gestiona proyectos e incidencias, publica tarjetas interactivas y trabaja desde el tablero de Linear usando tu conector de Linear.",
       "dock": {
         "board": {
           "label": "Linear"
@@ -2646,7 +2686,7 @@
       "name": "Instalador OTA móvil"
     },
     "notion": {
-      "description": "Busca páginas y bases de datos @notion: en la Línea, lee contenido de páginas, añade notas y crea páginas usando tu conector de Notion.",
+      "description": "Busca páginas y bases de datos @notion: en el cuadro de mensaje, lee contenido de páginas, añade notas y crea páginas usando tu conector de Notion.",
       "name": "Páginas y búsqueda de Notion",
       "sources": {
         "notion": {
@@ -2662,7 +2702,7 @@
           "title": "Túnel de vista previa"
         }
       },
-      "description": "Abre servidores locales de desarrollo por HTTPS, en privado para tu tailnet (Tailscale Serve) o públicamente (Cloudflare Quick Tunnel o Tailscale Funnel), con un panel de control en vivo en el Escenario derecho.",
+      "description": "Abre servidores locales de desarrollo por HTTPS, en privado para tu tailnet (Tailscale Serve) o públicamente (Cloudflare Quick Tunnel o Tailscale Funnel), con un panel de control en vivo en el panel lateral.",
       "dock": {
         "panel": {
           "label": "Túneles"
@@ -2695,7 +2735,7 @@
           "label": "Captura exclusiva del mando"
         },
         "voice_release": {
-          "description": "Revisa el texto dictado en la Línea y pulsa OK para enviar, o envíalo automáticamente tras 1,2 s.",
+          "description": "Revisa el texto dictado en el cuadro de mensaje y pulsa OK para enviar, o envíalo automáticamente tras 1,2 s.",
           "label": "Al soltar el botón de voz",
           "options": {
             "auto_send": {
@@ -2703,7 +2743,7 @@
               "name": "Envío automático"
             },
             "confirm": {
-              "about": "Deja la transcripción en la Línea para que pulses OK para enviar o Atrás para descartar.",
+              "about": "Deja la transcripción en el cuadro de mensaje para que pulses OK para enviar o Atrás para descartar.",
               "name": "Confirmar con OK"
             }
           }
@@ -2719,7 +2759,7 @@
     "canvas": "Lienzo",
     "checks": "Comprobaciones",
     "dev_server": "Servidor dev",
-    "handed": "Entregados",
+    "handed": "Archivos para ti",
     "issue": "Issue",
     "pr_auto_wake": "Autoaviso de PR",
     "pull_request": "Pull request"
@@ -2807,6 +2847,12 @@
       "read_whole": "Leer el plan completo",
       "read_whole_a11y": "Leer el plan completo: %{name}"
     },
+    "rewind": {
+      "about": "Los archivos que esta sesión cambió desde entonces también pueden volver a como estaban justo antes. Los commits se conservan, y también los archivos que no cambió.",
+      "conversation": "Solo la conversación",
+      "files": "Conversación y archivos",
+      "title": "¿Volver a este mensaje?"
+    },
     "rex": {
       "active": "Activas",
       "active_count": "Activas (%{count})"
@@ -2834,8 +2880,8 @@
         "fork_from_here": "Bifurcar desde aquí",
         "fork_reply_about": "Una nueva sesión continúa desde aquí. Esta se queda como está.",
         "fork_said_about": "Una nueva sesión continúa justo antes de esto. Esta se queda como está.",
-        "quote_in_main": "Citar en Principal",
-        "quote_in_main_a11y": "Citar respuesta en el redactor Principal",
+        "quote_in_main": "Citar en la principal",
+        "quote_in_main_a11y": "Citar respuesta en el mensaje de la sesión principal",
         "quoted": "Citado",
         "rewind_about": "Quita este mensaje y todos los posteriores de la conversación.",
         "rewind_to_here": "Retroceder hasta aquí"
@@ -3143,14 +3189,27 @@
     },
     "appearance": {
       "app_icon": "Icono de la app",
+      "backdrop": {
+        "about": "Se ve tenue para que el texto siga siendo fácil de leer.",
+        "change": "Cambiar…",
+        "choose": "Elegir…",
+        "not_a_picture": "Ese archivo no es una imagen JPEG, PNG ni WebP.",
+        "not_kept": "No se pudo guardar la imagen: %{why}",
+        "pictures": "Imágenes",
+        "shows": "Cuánto se ve",
+        "title": "Imagen detrás de la app",
+        "too_large": "Esa imagen es demasiado grande. Elige una más pequeña."
+      },
       "cmd_key": {
         "about": "Muestra la tecla modificadora ⌘ en la barra de la terminal móvil.",
         "title": "Tecla Comando en la barra de terminal"
       },
+      "colors": "Colores",
       "cursor_blink": {
         "about": "En los paneles de Terminal y Rex.",
         "title": "Parpadeo del cursor de terminal"
       },
+      "high_contrast": "Alto contraste",
       "icon": {
         "frost": "Escarcha",
         "glacier": "Glaciar",
@@ -3546,6 +3605,7 @@
       "permissions": "Permisos",
       "plugins": "Complementos",
       "projects": "Proyectos",
+      "schedules": "Programación",
       "sessions": "Sesiones",
       "shortcuts": "Atajos"
     },
@@ -3770,6 +3830,14 @@
       "any_enabled": "Cualquiera habilitado",
       "ask_me_first": "Preguntarme primero",
       "away": "Ausente",
+      "browser": {
+        "about": "Las sesiones se abren en una dirección a la que solo llega este ordenador. Los navegadores que dejes entrar aparecen con tus dispositivos.",
+        "group": "En un navegador",
+        "open": "Abrir",
+        "open_about": "Se abre en el navegador de este ordenador. La dirección sirve una vez, durante cinco minutos.",
+        "open_title": "Dejar entrar a un navegador",
+        "title": "Usar Icebow en un navegador"
+      },
       "copied_long_code": "Copiado. Pégalo en Icebow en el otro equipo. Funciona una vez durante cinco minutos.",
       "defaults_only": "Solo mis predeterminados",
       "devices_group": "Teléfonos y otros dispositivos",
@@ -3842,7 +3910,7 @@
         "secret_set": "Secreto configurado",
         "skill_many": "%{count} habilidades",
         "skill_one": "%{count} habilidad",
-        "stage": "Escenario: %{name}",
+        "stage": "Panel lateral: %{name}",
         "syncing": "Sincronizando %{name}",
         "tool_many": "%{count} herramientas",
         "tool_one": "%{count} herramienta",
@@ -3899,8 +3967,8 @@
       },
       "install_path_a11y": "Ruta de carpeta del complemento o URL remota",
       "installed": "Complementos instalados",
-      "open_stage": "Abrir Escenario",
-      "open_stage_named": "Abrir Escenario: %{name}",
+      "open_stage": "Abrir panel lateral",
+      "open_stage_named": "Abrir panel lateral: %{name}",
       "reconnect_name": "Reconectar %{name}",
       "reads_files": "En %{hosts}, este plugin puede leer cualquier archivo que tú puedas leer, no solo tus proyectos. Consérvalo solo si confías en él.",
       "reload": "Recargar",
@@ -3954,7 +4022,7 @@
         "pinned": "Acción rápida fijada: /%{name}"
       },
       "starter": {
-        "deploy": "Lienzo de despliegue en Escenario",
+        "deploy": "Lienzo de despliegue en el panel lateral",
         "linear": "@linear: consulta de issues",
         "morning_ci": "Programación de CI matutino",
         "release_notes": "/release-notes"
@@ -3997,6 +4065,54 @@
       "managed_repos": "Repos gestionados",
       "pair_first": "Vincula primero un equipo para gestionar sus proyectos.",
       "stop_active_first": "Detén primero la sesión activa."
+    },
+    "schedules": {
+      "about": "A cada una de estas horas, según el reloj de este ordenador, empieza sola una sesión nueva. Si el ordenador está en reposo o Icebow no está abierto, empieza una sola vez en cuanto pueda.",
+      "agent": "Agente",
+      "daily": "Cada día",
+      "day": "Día",
+      "days": {
+        "friday": "viernes",
+        "monday": "lunes",
+        "saturday": "sábado",
+        "sunday": "domingo",
+        "thursday": "jueves",
+        "tuesday": "martes",
+        "wednesday": "miércoles"
+      },
+      "did_not_start": "no empezó: %{why}",
+      "edit": "Editar %{title}",
+      "empty": "Todavía no hay nada programado en este ordenador.",
+      "hour": "Hora",
+      "hourly": "Cada hora",
+      "minute": "Minuto",
+      "new": "Nueva programación",
+      "next": "próxima en %{wait}",
+      "no_project": "Sin proyecto",
+      "open_last": "Última sesión",
+      "own_branch": "Trabajar en su propia rama",
+      "own_branch_about": "En una carpeta aparte, para que tus archivos sigan como están.",
+      "paused": "en pausa",
+      "project": "Proyecto",
+      "remove_about": "No iniciará más sesiones. Las que ya inició se quedan.",
+      "remove_title": "¿Quitar esta programación?",
+      "repeats": "Se repite",
+      "says": {
+        "daily": "Cada día a las %{time}",
+        "hourly": "Cada hora, en el minuto %{minute}",
+        "weekdays": "De lunes a viernes a las %{time}",
+        "weekly": "Cada %{days} a las %{time}"
+      },
+      "start_now": "Empezar ahora",
+      "still_going": "se omitió la última vez porque la sesión anterior seguía en curso",
+      "time": "Hora",
+      "title": "Programación",
+      "update_that_icebow": "Actualiza Icebow en este ordenador para programar trabajo en él.",
+      "usual_agent": "El habitual",
+      "weekdays": "De lunes a viernes",
+      "weekly": "Cada semana",
+      "what": "¿Qué debe hacer el agente?",
+      "what_for_example": "Busca pruebas que fallen y corrígelas"
     },
     "search_empty": "Nada en Ajustes coincide con eso.",
     "sessions": {
@@ -4079,8 +4195,12 @@
         "title": "Elige qué pueden hacer los agentes"
       },
       "phone": {
-        "about": "Abre Icebow en tu teléfono y vincúlalo con este equipo: ve tus sesiones desde cualquier lugar y te avisa cuando alguna te necesita.",
+        "about": "Consigue Icebow para tu teléfono en icebow.dev/download y vincúlalo con este equipo: ve tus sesiones desde cualquier lugar y te avisa cuando alguna te necesita.",
         "title": "Llévalo contigo"
+      },
+      "projects": {
+        "about": "Añade las carpetas en las que trabajarán tus agentes. Cada una será un proyecto en el que iniciar sesiones.",
+        "title": "¿En qué estás trabajando?"
       },
       "role": {
         "about": "Puedes cambiar esto en cualquier momento en Ajustes › General.",

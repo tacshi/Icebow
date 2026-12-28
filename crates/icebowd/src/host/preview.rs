@@ -111,7 +111,7 @@ impl PreviewHub {
                 if self.preview_clients.load(Ordering::Relaxed) == 0 {
                     bail!(
                         "No live dev preview is open in Icebow. Call `preview_open` with a \
-                         `http://localhost:<port>` URL first (or open a dev server in Right Stage)."
+                         `http://localhost:<port>` URL first (or open a dev server in the side panel)."
                     );
                 }
                 QUERY_TIMEOUT
@@ -141,7 +141,7 @@ impl PreviewHub {
             Ok(Err(_)) => bail!("Preview request was cancelled before a client replied."),
             Err(_) => bail!(
                 "No Icebow UI client replied to the preview request within {}s. \
-                 Make sure the Right Stage Preview is open and responsive, or fall back to a headless browser.",
+                 Make sure the side panel Preview is open and responsive, or fall back to a headless browser.",
                 timeout.as_secs()
             ),
         }

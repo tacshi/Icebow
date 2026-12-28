@@ -305,14 +305,14 @@ fn search_narrows_the_list_to_the_sessions_with_every_word_typed_until_it_is_sto
 }
 
 #[test]
-fn on_a_computer_command_f_searches_the_sessions() -> Result<(), String> {
+fn on_a_computer_command_shift_f_searches_the_sessions() -> Result<(), String> {
     let bench = Bench::new("search-key");
     let _host = bench.host(5);
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Check the tide table")?;
     app.wait_for(FOLDED)?;
-    app.press_key("mod+f")?;
+    app.press_key("mod+shift+f")?;
     app.wait_for(SEARCHED)?;
     app.wait_for_gone(FOLDED, GONE)?;
     app.type_text(SEARCHED, "tide")?;
@@ -369,7 +369,7 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
     app.wait_for_gone("id:inbox >> text:/^Found$/", GONE)?;
     app.wait_for("id:inbox >> Plan the harbour walk")?;
     app.wait_for(SEARCHED)?;
-    app.press_key("mod+f")?;
+    app.press_key("mod+shift+f")?;
     type_keys(&mut app, "harbour")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
     app.wait_for_gone("id:inbox >> Check the tide table", GONE)?;
@@ -379,11 +379,11 @@ fn on_a_computer_the_list_beside_the_session_has_its_search_field_and_new_sessio
     app.wait_for_gone("id:inbox", GONE)?;
     assert!(in_the_bar(app.screen(), NEW), "New session stays in the bar when the list hides");
     assert_eq!(app.screen().count(SEARCH)?, 0, "search is hidden with the list, the bar does not take it");
-    app.press_key("mod+f")?;
+    app.press_key("mod+shift+f")?;
     app.wait_for("id:inbox")?;
     type_keys(&mut app, "tide")?;
     app.wait_for("id:inbox >> text:/^Found$/")?;
-    assert!(in_the_bar(app.screen(), NEW), "Command-F brings the list back while New session stays in the bar");
+    assert!(in_the_bar(app.screen(), NEW), "Command-Shift-F brings the list back while New session stays in the bar");
     Ok(())
 }
 
@@ -1327,8 +1327,8 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Build it and deliver the build")?;
     results(&mut app)?;
-    app.wait_for("id:results >> label:/^Handed, 1 file/")?;
-    app.press("id:results >> label:/^Handed, 1 file/")?;
+    app.wait_for("id:results >> label:/^Files for you, 1 file/")?;
+    app.press("id:results >> label:/^Files for you, 1 file/")?;
     app.wait_for("id:stage >> id:handed-files")?;
     app.wait_for("text:/^17 bytes$/ >> nth=0")?;
     app.wait_for("label:Save tide tables 1.txt")?;
@@ -1336,12 +1336,12 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     app.wait_for("label:Show in folder tide tables 1.txt")?;
     app.wait_for("text:/^Saved tide tables 1.txt to downloads\\.$/")?;
     assert_eq!(std::fs::read_to_string(downloads.join("tide tables 1.txt")).unwrap(), "Built in turn 1.\n");
-    app.press("id:stage >> label:Close handed files")?;
+    app.press("id:stage >> label:Close files for you")?;
     app.wait_for_gone("id:handed-files", GONE)?;
     say(&mut app, "Now deliver the second build")?;
     results(&mut app)?;
-    app.wait_for("id:results >> label:/^Handed, 2 files/")?;
-    app.press("id:results >> label:/^Handed, 2 files/")?;
+    app.wait_for("id:results >> label:/^Files for you, 2 files/")?;
+    app.press("id:results >> label:/^Files for you, 2 files/")?;
     app.wait_for("id:stage >> id:handed-files")?;
     app.wait_for("label:Save tide tables 2.txt")?;
     app.press("id:stage >> text:/^Save all$/")?;
@@ -1541,5 +1541,90 @@ fn visible_done_sessions_sync_before_opening_so_clicking_never_flashes_an_empty_
         app.screen().count("text:/^Opening/")? == 0,
         "already-visible Done session must render its synced conversation immediately"
     );
+    Ok(())
+}
+
+#[test]
+fn words_are_found_in_every_session_and_in_the_open_conversation() -> Result<(), String> {
+    let bench = Bench::new("find-words");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "Please note it")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+
+    // In the conversation shown.
+    app.press_key("mod+f")?;
+    app.wait_for("id:find-in-conversation")?;
+    type_keys(&mut app, "looked")?;
+    app.wait_for("id:find-in-conversation >> text:/^1 of 1$/")?;
+    type_keys(&mut app, " nowhere")?;
+    app.wait_for("id:find-in-conversation >> text:/^No matches$/")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:find-in-conversation", GONE)?;
+    // Asked for again while the keyboard is elsewhere, its field takes it.
+    app.press_key("mod+f")?;
+    app.wait_for("id:find-in-conversation")?;
+    app.type_text(LINE, "elsewhere")?;
+    app.press_key("mod+f")?;
+    type_keys(&mut app, "looked")?;
+    app.wait_for("id:find-in-conversation >> text:/^1 of 1$/")?;
+    app.press("id:find-in-conversation >> label:Later match")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:find-in-conversation", GONE)?;
+
+    // In every session, by what only its agent said: it opens where that was said.
+    app.press_key("mod+n")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    app.press_key("mod+shift+f")?;
+    type_keys(&mut app, "looked")?;
+    app.wait_for("id:inbox >> text:/^Found$/")?;
+    app.wait_for("id:inbox >> text:/Looked\\. This is turn 1/")?;
+    app.press("id:inbox >> text:/^Please note it$/")?;
+    app.wait_for("id:find-in-conversation >> text:/^1 of 1$/")?;
+    Ok(())
+}
+
+#[test]
+fn a_file_of_the_session_is_edited_and_saved_from_the_folder() -> Result<(), String> {
+    let bench = Bench::new("edit-file");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let tides = bench.home.join("code/tide-tables/tides.csv");
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+
+    app.press("id:files-button")?;
+    app.wait_for("id:folder-tree >> text:/^tides.csv$/")?;
+    app.press("id:folder-tree >> text:/^tides.csv$/")?;
+    app.wait_for("id:file-view")?;
+    app.press("label:Edit")?;
+    app.wait_for("id:file-editor")?;
+    type_keys(&mut app, "x")?;
+    app.wait_for("id:file-unsaved")?;
+    app.press_key("mod+s")?;
+    app.wait_for_gone("id:file-unsaved", GONE)?;
+    let saved = || std::fs::read_to_string(&tides).unwrap();
+    assert!(saved().starts_with("xday,high\n"), "{}", saved());
+
+    // The agent changes it too: neither is lost before the person chooses.
+    app.press("id:file-editor-room")?;
+    type_keys(&mut app, "y")?;
+    std::fs::write(&tides, "the agent's\n").unwrap();
+    app.press("label:Save")?;
+    app.wait_for("id:file-overtaken")?;
+    assert_eq!(saved(), "the agent's\n");
+    app.press("text:/^Save mine over it$/")?;
+    app.wait_for_gone("id:file-overtaken", GONE)?;
+    assert!(saved().starts_with("xyday,high\n"), "{}", saved());
+
+    app.press("label:Stop editing")?;
+    app.wait_for("id:file-view")?;
     Ok(())
 }

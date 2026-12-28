@@ -149,7 +149,7 @@ impl Setup {
                 None => !self.heard(&name),
                 Some(Probe::Failed(_)) => usual.as_ref() == Some(&name) && !self.heard(&name),
                 Some(Probe::SignedOut) => true,
-                Some(Probe::Asking | Probe::Heard) => false,
+                Some(Probe::Asking { .. } | Probe::Heard) => false,
             };
             if again {
                 self.probe(name, command, env);
@@ -203,7 +203,11 @@ impl Setup {
         command: Vec<String>,
         env: BTreeMap<String, String>,
     ) -> tokio::task::JoinHandle<()> {
-        self.probes().insert(name.clone(), Probe::Asking);
+        {
+            let mut probes = self.probes();
+            let signed_out = probes.get(&name).and_then(Probe::signed_in) == Some(false);
+            probes.insert(name.clone(), Probe::Asking { signed_out });
+        }
         let host = self.clone();
         tokio::spawn(async move {
             let folder = host.shared.home().join("probe");

@@ -4,7 +4,7 @@
 use crate::ui::room;
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, tab, tabs, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, SliderValue, popover, tab, tabs, theme};
 use nsh_core::{geometry::Axis, platform::Os, prelude::*};
 use nsh_system_controls::{SegmentedControlItem, segmented_control};
 
@@ -282,6 +282,33 @@ pub fn scope_pick(
             .into_element()
     });
     if grouped() { view().mt_2().mb_4().child(control) } else { view().mb_5().child(control) }
+}
+
+/// A slider from 5 to 100 in steps of 5, named `name`: `on_choose` hears each step as it is passed.
+pub fn share_slider(
+    name: impl IntoReactive<SharedString>,
+    shown: impl Fn() -> u8 + Copy + 'static,
+    on_choose: impl Fn(u8) + Copy + 'static,
+) -> impl IntoElement {
+    let name = name.into_reactive();
+    nsh_base::slider()
+        .value(move || Some(SliderValue::Single(f64::from(shown()))))
+        .min(5.0)
+        .max(100.0)
+        .step(5.0)
+        .accessibility_label(move || Some(name.get()))
+        .on_change(move |value: &SliderValue| on_choose(value.end().round().clamp(5.0, 100.0) as u8))
+        .track_style(|s| s.h(px(20.0)).justify_center())
+        .indicator_style(|s| s.h(px(4.0)).w_full().rounded_full().bg(crate::ui::paint::BORDER))
+        .range_style(|s| s.rounded_full().bg(crate::ui::paint::PRIMARY))
+        .thumb_style(|s| {
+            s.size(px(16.0))
+                .rounded_full()
+                .bg(crate::ui::paint::CARD)
+                .border_2()
+                .border_color(crate::ui::paint::PRIMARY)
+                .shadow_xs()
+        })
 }
 
 const SWATCH: f32 = 52.0;

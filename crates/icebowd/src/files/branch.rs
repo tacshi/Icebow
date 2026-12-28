@@ -346,6 +346,11 @@ pub(crate) fn has_commits(folder: &Path) -> bool {
 /// Returns `None` when `folder` is not a working git checkout or has nothing waiting to be
 /// committed or pushed.
 pub(crate) fn git_work(folder: &Path, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
+    git_state(folder, has_forge, merged_heads).filter(GitWork::has_unshipped)
+}
+
+/// How `folder` stands, as [`git_work`] says it, with nothing waiting too.
+pub(crate) fn git_state(folder: &Path, has_forge: bool, merged_heads: &[String]) -> Option<GitWork> {
     if !super::is_repository(folder) || is_managed_origin(folder) {
         return None;
     }
@@ -357,9 +362,6 @@ pub(crate) fn git_work(folder: &Path, has_forge: bool, merged_heads: &[String]) 
         _ => true,
     };
     let unpushed = has_remote && has_unpushed_commits(folder, branch.as_deref(), on_trunk_now, merged_heads);
-    if !dirty && !unpushed {
-        return None;
-    }
     Some(GitWork { dirty, unpushed, on_trunk: on_trunk_now, has_remote, has_forge: has_remote && has_forge })
 }
 
@@ -472,7 +474,8 @@ pub(crate) fn fast_forward_trunk(folder: &Path, unstrand: Option<&str>, busy: &[
     }
 }
 
-pub(super) fn trunk(folder: &Path) -> Option<String> {
+/// The branch others are merged into, by its short name.
+pub(crate) fn trunk(folder: &Path) -> Option<String> {
     let origin = word(git(folder).args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]));
     if let Some((_, name)) = origin.ok().as_deref().and_then(|origin| origin.split_once('/')) {
         return Some(name.to_owned());

@@ -16,14 +16,14 @@
     {
       "key": "voice_release",
       "label": "Voice button on release",
-      "description": "Review dictated text in the Line and tap OK to send, or auto-send after 1.2 s.",
+      "description": "Review dictated text in the message box and tap OK to send, or auto-send after 1.2 s.",
       "kind": "select",
       "default_value": "confirm",
       "options": [
         {
           "value": "confirm",
           "name": "Confirm with OK",
-          "about": "Land the transcript in the Line so you can tap OK to send or Back to discard."
+          "about": "Land the transcript in the message box so you can tap OK to send or Back to discard."
         },
         {
           "value": "auto_send",

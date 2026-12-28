@@ -113,8 +113,8 @@
       "count_need_you": "%{count} ont besoin de vous",
       "count_needs_you": "%{count} a besoin de vous",
       "count_working": "%{count} au travail",
-      "sidecar_needs_you": "Un side-car a besoin de vous",
-      "sidecar_working": "Un side-car travaille",
+      "sidecar_needs_you": "Une session annexe a besoin de vous",
+      "sidecar_working": "Une session annexe travaille",
       "who_needs_you": "@%{who} a besoin de vous",
       "who_working": "@%{who} au travail"
     },
@@ -195,7 +195,7 @@
       "bytes_saved": "%{bytes} · enregistré",
       "bytes_saved_as_saved": "%{bytes} · enregistré sous %{saved}",
       "close_attached_files": "Fermer les fichiers joints",
-      "close_handed_files": "Fermer les fichiers remis",
+      "close_handed_files": "Fermer les fichiers pour vous",
       "files": "Fichiers",
       "look_at_name": "Voir %{name}",
       "open_name": "Ouvrir %{name}",
@@ -203,6 +203,34 @@
       "share": "Partager",
       "show_in_folder": "Afficher dans le dossier",
       "show_in_folder_name": "Afficher %{name} dans le dossier"
+    },
+    "find": {
+      "about": "Cherche des mots dans la conversation ouverte",
+      "at_of_all": "%{at} sur %{all}",
+      "earlier": "Résultat précédent",
+      "in_conversation": "Rechercher dans la conversation",
+      "later": "Résultat suivant",
+      "none": "Aucun résultat"
+    },
+    "git_acts": {
+      "all_committed": "Tout est validé",
+      "commit": "Valider",
+      "commit_and_push": "Valider et pousser",
+      "commit_message": "Message du commit",
+      "discard": "Abandonner",
+      "discard_about": "Ils reviennent à l'état du dernier commit, et les nouveaux fichiers sont supprimés.",
+      "discard_all": "Abandonner toutes les modifications",
+      "discard_file": "Abandonner les modifications de ce fichier",
+      "discard_title": "Abandonner les modifications de %{which} ?",
+      "n_files": "%{n} fichiers",
+      "no_branch": "Aucune branche",
+      "not_committed": "%{n} non validés",
+      "not_pushed": "Non poussé",
+      "open_pull": "Ouvrir une pull request",
+      "push": "Pousser",
+      "put_aside": "Modifications mises de côté",
+      "stash": "Mettre les modifications de côté",
+      "unstash": "Reprendre les modifications"
     },
     "github_detail": {
       "all_total_noun_passed": "Les %{total} %{noun} ont réussi",
@@ -429,14 +457,14 @@
       "choose_never_allow_when_offered_on_a_per": "Choisir « Ne jamais autoriser » quand une carte d’autorisation le propose.",
       "close_escape": "Fermer / Échap",
       "close_focused_pane_or_tab": "Fermer le volet ou l’onglet actif",
-      "close_overlays_exit_full_screen_stage_or": "Fermer les superpositions, quitter la scène plein écran ou la saisie.",
-      "close_right_stage": "Fermer la scène droite",
-      "close_right_stage_2": "Fermer la scène droite.",
-      "close_the_focused_terminal_pane_rex_pane": "Fermer le volet terminal, le volet Rex ou l’onglet de scène actif ; sinon, la fenêtre active.",
+      "close_overlays_exit_full_screen_stage_or": "Fermer les superpositions, quitter le panneau latéral plein écran ou la saisie.",
+      "close_right_stage": "Fermer le panneau latéral",
+      "close_right_stage_2": "Fermer le panneau latéral.",
+      "close_the_focused_terminal_pane_rex_pane": "Fermer le volet terminal, le volet Rex ou l’onglet du panneau latéral actif ; sinon, la fenêtre active.",
       "command_palette": "Palette de commandes",
       "composer_voice": "Saisie et voix",
-      "cycle_to_the_next_open_right_stage_tab": "Passer à l’onglet suivant de la scène droite.",
-      "cycle_to_the_previous_open_right_stage_t": "Revenir à l’onglet précédent de la scène droite.",
+      "cycle_to_the_next_open_right_stage_tab": "Passer à l’onglet suivant du panneau latéral.",
+      "cycle_to_the_previous_open_right_stage_t": "Revenir à l’onglet précédent du panneau latéral.",
       "deny_a_permission_keep_planning_skip_a_q": "Refuser une autorisation, continuer à planifier, passer une question ou ignorer une proposition.",
       "fill_and_immediately_send_the_predicted": "Remplir et envoyer immédiatement la suggestion.",
       "fill_the_composer_with_the_predicted_fol": "Remplir la saisie avec la suggestion suivante.",
@@ -464,20 +492,20 @@
       "next_card": "Carte suivante",
       "next_question": "Question suivante",
       "next_session": "Session suivante",
-      "next_stage_tab": "Onglet de scène suivant",
+      "next_stage_tab": "Onglet du panneau latéral suivant",
       "next_terminal_tab": "Onglet de terminal suivant",
       "next_waiting_session": "Session en attente suivante",
       "open_a_new_terminal_tab_or_rex_window": "Ouvrir un nouvel onglet de terminal ou une fenêtre Rex.",
       "open_changes": "Ouvrir les modifications",
       "open_github": "Pull requests et issues",
-      "open_handed_files": "Ouvrir les fichiers remis",
+      "open_handed_files": "Ouvrir les fichiers pour vous",
       "open_handed_files_for_the_current_sessio": "Ouvrir les fichiers remis de la session en cours.",
       "open_icebow_settings": "Ouvrir les réglages d’Icebow.",
       "open_or_close_the_linked_pull_request_fo": "Ouvrir ou fermer la pull request liée à la session en cours.",
       "open_pull_request": "Ouvrir la pull request",
       "open_settings": "Ouvrir les réglages",
       "open_the_command_palette": "Ouvrir la palette de commandes.",
-      "open_the_current_sessions_file_diff_in_r": "Ouvrir les différences de la session en cours dans la scène droite.",
+      "open_the_current_sessions_file_diff_in_r": "Ouvrir les différences de la session en cours dans le panneau latéral.",
       "open_the_next_session_in_the_inbox": "Ouvrir la session suivante de la boîte de réception.",
       "open_the_previous_session_in_the_inbox": "Ouvrir la session précédente de la boîte de réception.",
       "open_the_quick_session_switcher": "Ouvrir le sélecteur rapide de sessions.",
@@ -486,13 +514,15 @@
       "previous_card": "Carte précédente",
       "previous_question": "Question précédente",
       "previous_session": "Session précédente",
-      "previous_stage_tab": "Onglet de scène précédent",
+      "previous_stage_tab": "Onglet du panneau latéral précédent",
       "previous_terminal_tab": "Onglet de terminal précédent",
       "primary_card_action": "Action principale de la carte",
       "quick_switcher": "Sélecteur rapide",
       "read_the_whole_plan_toggle_details_swap": "Lire le plan complet, afficher les détails, changer le modèle de la tâche ou montrer l’invite de la carte.",
       "reject_dismiss_card": "Refuser / ignorer la carte",
-      "right_stage_terminal": "Scène droite et terminal",
+      "right_stage_terminal": "Panneau latéral et terminal",
+      "save_file": "Enregistrer le fichier",
+      "save_the_file_being_edited": "Enregistrer le fichier modifié à côté de la session",
       "scroll_conversation_down": "Faire défiler la conversation vers le bas",
       "scroll_conversation_up": "Faire défiler la conversation vers le haut",
       "scroll_the_active_conversation_down": "Faire défiler la conversation active vers le bas.",
@@ -502,21 +532,21 @@
       "send_message": "Envoyer le message",
       "send_the_current_draft_in_the_line": "Envoyer le brouillon en cours.",
       "sessions_navigation": "Sessions et navigation",
-      "settle_session": "Classer la session",
-      "settle_the_currently_open_session": "Classer la session ouverte.",
+      "settle_session": "Clore la session",
+      "settle_the_currently_open_session": "Clore la session ouverte.",
       "show_or_hide_the_glance_grid_of_active_s": "Afficher ou masquer la grille des sessions actives.",
       "show_or_hide_the_left_session_list": "Afficher ou masquer la liste des sessions à gauche.",
       "show_or_hide_the_on_screen_button_cheat": "Afficher ou masquer l’aide-mémoire des boutons.",
-      "show_or_hide_the_open_sessions_files_in": "Afficher ou masquer les fichiers de la session dans la scène droite.",
-      "show_or_hide_the_terminal_in_right_stage": "Afficher ou masquer le terminal dans la scène droite.",
+      "show_or_hide_the_open_sessions_files_in": "Afficher ou masquer les fichiers de la session dans le panneau latéral.",
+      "show_or_hide_the_terminal_in_right_stage": "Afficher ou masquer le terminal dans le panneau latéral.",
       "skip_question": "Passer la question",
       "skip_the_current_optional_question": "Passer la question facultative en cours.",
-      "split_or_unsplit_right_stage_vertically": "Scinder ou réunir verticalement la scène droite.",
+      "split_or_unsplit_right_stage_vertically": "Scinder ou réunir verticalement le panneau latéral.",
       "split_terminal_down": "Diviser le terminal vers le bas",
       "split_terminal_right": "Diviser le terminal à droite",
       "split_the_focused_terminal_or_rex_pane_s": "Diviser côte à côte le volet terminal ou Rex actif.",
       "split_the_focused_terminal_or_rex_pane_t": "Diviser de haut en bas le volet terminal ou Rex actif.",
-      "start_a_fresh_session_in_the_line": "Démarrer une nouvelle session depuis la ligne de saisie.",
+      "start_a_fresh_session_in_the_line": "Démarrer une nouvelle session depuis la zone de message.",
       "step_to_the_next_question_on_a_multi_que": "Passer à la question suivante d’une carte à plusieurs questions.",
       "step_to_the_previous_question_on_a_multi": "Revenir à la question précédente d’une carte à plusieurs questions.",
       "stop_agent": "Arrêter l’agent",
@@ -528,7 +558,7 @@
       "target_the_next_interactive_card_in_the": "Cibler la carte interactive suivante de la conversation.",
       "target_the_previous_interactive_card_in": "Cibler la carte interactive précédente de la conversation.",
       "toggle_files": "Afficher/masquer les fichiers",
-      "toggle_full_screen_right_stage_reopening": "Basculer la scène droite en plein écran (rouvre le dernier onglet si elle est fermée).",
+      "toggle_full_screen_right_stage_reopening": "Basculer le panneau latéral en plein écran (rouvre le dernier onglet s’il est fermé).",
       "toggle_full_tab_zoom_on_the_focused_term": "Agrandir ou réduire le volet terminal ou Rex actif sur tout l’onglet.",
       "toggle_glance": "Afficher/masquer la vue d’ensemble",
       "toggle_navigate_mode": "Activer/désactiver le mode Navigation",
@@ -536,9 +566,9 @@
       "toggle_rex": "Afficher/masquer Rex",
       "toggle_sessions_sidebar": "Afficher/masquer la barre des sessions",
       "toggle_spatial_navigate_mode_for_browsin": "Activer ou quitter le mode Navigation spatiale pour parcourir sessions et commandes.",
-      "toggle_stage_mode": "Activer/désactiver le mode Scène",
-      "toggle_stage_mode_for_scrolling_and_swit": "Activer ou quitter le mode Scène pour défiler et changer d’onglet.",
-      "toggle_stage_split": "Scinder/réunir la scène",
+      "toggle_stage_mode": "Activer/désactiver le contrôle au clavier du panneau latéral",
+      "toggle_stage_mode_for_scrolling_and_swit": "Activer ou quitter le contrôle au clavier du panneau latéral pour défiler et changer d’onglet.",
+      "toggle_stage_split": "Scinder/réunir le panneau latéral",
       "toggle_terminal": "Afficher/masquer le terminal",
       "toggle_voice_dictation_when_supported_on": "Activer ou arrêter la dictée vocale si l’appareil le permet.",
       "trigger_button_1_or_toggle_option_1_on_t": "Activer le bouton 1 ou cocher l’option 1 de la carte active.",
@@ -546,7 +576,7 @@
       "trigger_button_3_or_toggle_option_3_on_t": "Activer le bouton 3 ou cocher l’option 3 de la carte active.",
       "trigger_button_4_or_toggle_option_4_on_t": "Activer le bouton 4 ou cocher l’option 4 de la carte active.",
       "trigger_button_5_or_toggle_option_5_on_t": "Activer le bouton 5 ou cocher l’option 5 de la carte active.",
-      "zoom_right_stage": "Agrandir la scène droite",
+      "zoom_right_stage": "Agrandir le panneau latéral",
       "zoom_terminal_pane": "Agrandir le volet du terminal"
     },
     "layout_lists": {
@@ -611,7 +641,7 @@
       "on_this_mac": "Sur ce Mac",
       "photos_and_videos": "Photos et vidéos",
       "pin_limit_reached": "Jusqu’à 3 commandes épinglées",
-      "pin_title": "Épingler %{title} au-dessus de la Ligne",
+      "pin_title": "Épingler %{title} au-dessus de la zone de message",
       "pointed_at_name": "Désigné : %{name}",
       "sent_name": "Envoyé : %{name}",
       "take_off_name": "Retirer %{name}",
@@ -926,15 +956,21 @@
     "panels_file": {
       "as_seen_at_this_step_at_of_of_place": "Tel que vu à cette étape · %{at} sur %{of} · %{place}",
       "binary_file": "Fichier binaire",
+      "changed_meanwhile": "Ce fichier a changé depuis que vous avez commencé à le modifier. Votre version n’a pas été enregistrée.",
       "could_not_download_this_file_try_again": "Impossible de télécharger ce fichier. Réessayez.",
       "could_not_preview_this_image_here_try_ag": "Impossible de prévisualiser cette image ici. Réessayez ou téléchargez-la.",
       "could_not_preview_this_pdf_here_download": "Impossible de prévisualiser ce PDF ici. Téléchargez-le ou ouvrez-le.",
+      "discard": "Abandonner les modifications",
+      "discard_about": "Ce que vous avez saisi dans ce fichier n’a pas été enregistré.",
+      "discard_title": "Abandonner vos modifications ?",
       "download": "Télécharger",
       "download_and_open": "Télécharger et ouvrir",
       "download_failed_try_again": "Échec du téléchargement — réessayez",
       "downloading": "Téléchargement…",
+      "edit": "Modifier",
       "executable_files_are_not_opened_directly": "Icebow n’ouvre pas directement les fichiers exécutables. Affichez-les dans le dossier ou téléchargez-les pour les examiner.",
       "image": "Image",
+      "keep_mine": "Enregistrer la mienne par-dessus",
       "large_images_are_not_loaded_automaticall": "Les grandes images ne se chargent pas automatiquement. Prévisualisez ici ou téléchargez.",
       "large_pdfs_are_not_loaded_automatically": "Les PDF volumineux ne se chargent pas automatiquement. Prévisualisez ici ou téléchargez.",
       "loading_image": "Chargement de l’image…",
@@ -950,12 +986,16 @@
       "previous_picture": "Image précédente",
       "quote_this_and_say_something_about_it": "Citer ceci et commenter",
       "run": "Exécuter",
+      "save": "Enregistrer",
       "saved_to_folder": "Enregistré dans %{folder}.",
       "saved_to_folder_as_saved": "Enregistré dans %{folder} sous %{saved}.",
       "show_saved": "Voir le fichier enregistré",
       "show_saved_file": "Afficher le fichier enregistré",
+      "stop_editing": "Arrêter la modification",
+      "take_theirs": "Abandonner la mienne",
       "this_device": "cet appareil",
       "try_preview_again": "Réessayer l’aperçu",
+      "unsaved": "Non enregistré",
       "upper_disk_image": "Image disque %{upper}",
       "zoom_name": "Zoomer sur %{name}"
     },
@@ -1206,7 +1246,7 @@
       "palette_scope": "Portée de la palette",
       "plugin_app_name": "Appli de plugin · %{name}",
       "rex_panes": "Volets Rex",
-      "send_to_the_line_on_the_current_computer": "Envoyer à la ligne de saisie de l’ordinateur actuel",
+      "send_to_the_line_on_the_current_computer": "Envoyer à la zone de message de l’ordinateur actuel",
       "sessions": "Sessions",
       "show_all_repos": "Afficher tous les dépôts",
       "sidecar_name": "Session annexe · %{name}",
@@ -1324,7 +1364,7 @@
       "needs_you": "vous attend",
       "new_reply": "nouvelle réponse",
       "open_beside": "ouverte à côté",
-      "settle": "Classer"
+      "settle": "Clore"
     },
     "sessions_bars": {
       "all": "Tout",
@@ -1381,7 +1421,7 @@
       "discard": "Abandonner",
       "for_the_next_session": "Pour la prochaine session",
       "fresh_sidecar": "Nouvelle session annexe",
-      "handed": "Fichiers remis",
+      "handed": "Fichiers pour vous",
       "keep_what_you_said": "Garder votre message",
       "listening_src_release_mic_to_finish": "Écoute (%{src}) · Relâchez le micro pour terminer",
       "listening_src_tap_mic_to_finish": "Écoute (%{src}) · Touchez le micro pour terminer",
@@ -1489,8 +1529,8 @@
     },
     "sessions_glance": {
       "blocked": "Bloqué",
-      "close_glance": "Fermer l’aperçu",
-      "glance_at_the_sessions": "Aperçu des sessions",
+      "close_glance": "Fermer la vue d’ensemble",
+      "glance_at_the_sessions": "Vue d’ensemble des sessions",
       "icebow_and_rex_sessions_that_work_or_nee": "Les sessions Icebow et Rex au travail ou qui vous attendent apparaissent ici en tuiles.",
       "its_pull_request_needs_you": "Sa pull request vous attend",
       "nothing_at_work": "Rien en cours",
@@ -1511,10 +1551,10 @@
     },
     "sessions_pages": {
       "add_another_computer": "Ajouter un autre ordinateur",
+      "add_project_folder": "Ajouter un dossier de projet",
       "all_projects_n": "Tous les projets (%{n})",
       "connecting_to_only": "Connexion à %{only}…",
       "connecting_to_your_computers": "Connexion à vos ordinateurs…",
-      "find_the_largest_files_in_my_downloads_f": "Trouve les plus gros fichiers de mon dossier Téléchargements",
       "icebows_host_did_not_start": "L’hôte d’Icebow n’a pas démarré",
       "needs_no_folder": "Pour les questions et tâches sans dossier",
       "needs_no_folder_best_computer": "Pour les tâches sans dossier · choisit le meilleur ordinateur",
@@ -1524,7 +1564,6 @@
       "starting_icebows_host": "Démarrage de l’hôte d’Icebow…",
       "still_trying_it_may_be_asleep_or_on_anot": "Nouvelle tentative en cours. Il est peut-être en veille ou sur un autre réseau.",
       "still_trying_they_may_be_asleep_or_on_an": "Nouvelle tentative en cours. Ils sont peut-être en veille ou sur un autre réseau.",
-      "summarise_the_pdfs_in_my_documents_folde": "Résume les PDF de mon dossier Documents",
       "the_host_cannot_be_reached": "Impossible de joindre l’hôte",
       "what_can_you_do_for_me_here": "Que peux-tu faire pour moi ici ?",
       "what_should_we_work_on": "Sur quoi travaillons-nous ?",
@@ -2073,6 +2112,7 @@
     "copied": "Copié",
     "copy": "Copier",
     "default": "Par défaut",
+    "delete": "Supprimer",
     "disconnect": "Déconnecter",
     "done": "Terminé",
     "edit": "Modifier",
@@ -2426,7 +2466,7 @@
         "title": "Ouvrir les diagnostics et journaux"
       },
       "files": {
-        "title": "Ouvrir les fichiers transmis"
+        "title": "Ouvrir les fichiers pour vous"
       },
       "github": {
         "sub": "Parcourir les pull requests et issues",
@@ -2434,14 +2474,14 @@
       },
       "glance": {
         "sub": "Vue d’ensemble des sessions actives et en attente",
-        "title": "Basculer Aperçu"
+        "title": "Afficher/masquer la vue d’ensemble"
       },
       "mute": {
         "sub": "Couper les notifications et le badge de cette session",
         "title": "Mettre la session en sourdine"
       },
       "new": {
-        "sub": "Démarrer une nouvelle session dans la Ligne",
+        "sub": "Démarrer une nouvelle session dans la zone de message",
         "title": "Nouvelle session"
       },
       "new_tab": {
@@ -2456,7 +2496,7 @@
         "title": "Ouvrir la pull request"
       },
       "preview": {
-        "sub": "Prévisualiser un serveur local dans le panneau droit",
+        "sub": "Prévisualiser un serveur local dans le panneau latéral",
         "title": "Ouvrir l’aperçu dev"
       },
       "rex": {
@@ -2575,7 +2615,7 @@
           "label": "Clé d'équipe par défaut"
         }
       },
-      "description": "Recherchez les tickets @linear: dans la Ligne, lancez /linear-triage, gérez les projets et tickets, publiez des cartes interactives et travaillez depuis le tableau Linear avec votre connecteur Linear.",
+      "description": "Recherchez les tickets @linear: dans la zone de message, lancez /linear-triage, gérez les projets et tickets, publiez des cartes interactives et travaillez depuis le tableau Linear avec votre connecteur Linear.",
       "dock": {
         "board": {
           "label": "Linear"
@@ -2646,7 +2686,7 @@
       "name": "Installateur OTA mobile"
     },
     "notion": {
-      "description": "Recherchez des pages et bases de données @notion: dans la Ligne, lisez leur contenu, ajoutez des notes et créez des pages avec votre connecteur Notion.",
+      "description": "Recherchez des pages et bases de données @notion: dans la zone de message, lisez leur contenu, ajoutez des notes et créez des pages avec votre connecteur Notion.",
       "name": "Pages et recherche Notion",
       "sources": {
         "notion": {
@@ -2662,7 +2702,7 @@
           "title": "Tunnel d'aperçu"
         }
       },
-      "description": "Expose les serveurs de développement locaux en HTTPS, en privé sur votre tailnet (Tailscale Serve) ou publiquement (Cloudflare Quick Tunnel ou Tailscale Funnel), avec un panneau de contrôle en direct sur la scène droite.",
+      "description": "Expose les serveurs de développement locaux en HTTPS, en privé sur votre tailnet (Tailscale Serve) ou publiquement (Cloudflare Quick Tunnel ou Tailscale Funnel), avec un panneau de contrôle en direct dans le panneau latéral.",
       "dock": {
         "panel": {
           "label": "Tunnels"
@@ -2695,7 +2735,7 @@
           "label": "Capture exclusive de la télécommande"
         },
         "voice_release": {
-          "description": "Relisez le texte dicté dans la Ligne et appuyez sur OK pour envoyer, ou envoyez automatiquement après 1,2 s.",
+          "description": "Relisez le texte dicté dans la zone de message et appuyez sur OK pour envoyer, ou envoyez automatiquement après 1,2 s.",
           "label": "Au relâchement du bouton vocal",
           "options": {
             "auto_send": {
@@ -2703,7 +2743,7 @@
               "name": "Envoi automatique"
             },
             "confirm": {
-              "about": "Place la transcription dans la Ligne pour appuyer sur OK afin d'envoyer ou sur Retour pour annuler.",
+              "about": "Place la transcription dans la zone de message pour appuyer sur OK afin d'envoyer ou sur Retour pour annuler.",
               "name": "Confirmer avec OK"
             }
           }
@@ -2719,7 +2759,7 @@
     "canvas": "Canevas",
     "checks": "Vérifications",
     "dev_server": "Serveur dev",
-    "handed": "Transmis",
+    "handed": "Fichiers pour vous",
     "issue": "Issue",
     "pr_auto_wake": "Réveil auto PR",
     "pull_request": "Pull request"
@@ -2807,6 +2847,12 @@
       "read_whole": "Lire tout le plan",
       "read_whole_a11y": "Lire tout le plan : %{name}"
     },
+    "rewind": {
+      "about": "Les fichiers que cette session a modifiés depuis peuvent aussi revenir à leur état juste avant. Les commits restent, tout comme les fichiers qu'elle n'a pas modifiés.",
+      "conversation": "Conversation seule",
+      "files": "Conversation et fichiers",
+      "title": "Revenir à ce message ?"
+    },
     "rex": {
       "active": "Actives",
       "active_count": "Actives (%{count})"
@@ -2834,8 +2880,8 @@
         "fork_from_here": "Bifurquer à partir d’ici",
         "fork_reply_about": "Une nouvelle session continue à partir d’ici. Celle-ci reste intacte.",
         "fork_said_about": "Une nouvelle session continue juste avant ce message. Celle-ci reste intacte.",
-        "quote_in_main": "Citer dans Principal",
-        "quote_in_main_a11y": "Citer la réponse dans la zone de saisie principale",
+        "quote_in_main": "Citer dans la principale",
+        "quote_in_main_a11y": "Citer la réponse dans la zone de message principale",
         "quoted": "Cité",
         "rewind_about": "Retire ce message et tous ceux qui l’ont suivi de la conversation.",
         "rewind_to_here": "Revenir à ce point"
@@ -3143,14 +3189,27 @@
     },
     "appearance": {
       "app_icon": "Icône de l’app",
+      "backdrop": {
+        "about": "Elle reste discrète pour que le texte soit facile à lire.",
+        "change": "Changer…",
+        "choose": "Choisir…",
+        "not_a_picture": "Ce fichier n’est pas une image JPEG, PNG ou WebP.",
+        "not_kept": "L’image n’a pas pu être conservée : %{why}",
+        "pictures": "Images",
+        "shows": "Visibilité de l’image",
+        "title": "Image derrière l’app",
+        "too_large": "Cette image est trop grande. Choisissez-en une plus petite."
+      },
       "cmd_key": {
         "about": "Affiche une touche de modification ⌘ dans la barre du terminal mobile.",
         "title": "Touche Commande dans la barre terminal"
       },
+      "colors": "Couleurs",
       "cursor_blink": {
         "about": "Dans les volets Terminal et Rex.",
         "title": "Clignotement du curseur terminal"
       },
+      "high_contrast": "Contraste élevé",
       "icon": {
         "frost": "Givre",
         "glacier": "Glacier",
@@ -3546,6 +3605,7 @@
       "permissions": "Autorisations",
       "plugins": "Extensions",
       "projects": "Projets",
+      "schedules": "Planification",
       "sessions": "Sessions",
       "shortcuts": "Raccourcis"
     },
@@ -3770,6 +3830,14 @@
       "any_enabled": "Tout modèle activé",
       "ask_me_first": "Me demander d’abord",
       "away": "Absent",
+      "browser": {
+        "about": "Les sessions s’ouvrent à une adresse que seul cet ordinateur peut joindre. Les navigateurs autorisés figurent parmi vos appareils.",
+        "group": "Dans un navigateur",
+        "open": "Ouvrir",
+        "open_about": "S’ouvre dans le navigateur de cet ordinateur. L’adresse sert une fois, pendant cinq minutes.",
+        "open_title": "Autoriser un navigateur",
+        "title": "Utiliser Icebow dans un navigateur"
+      },
       "copied_long_code": "Copié. Collez-le dans Icebow sur l’autre ordinateur. Valide une seule fois pendant cinq minutes.",
       "defaults_only": "Mes valeurs par défaut uniquement",
       "devices_group": "Téléphones et autres appareils",
@@ -3842,7 +3910,7 @@
         "secret_set": "Secret défini",
         "skill_many": "%{count} compétences",
         "skill_one": "%{count} compétence",
-        "stage": "Scène : %{name}",
+        "stage": "Panneau latéral : %{name}",
         "syncing": "Synchronisation de %{name}",
         "tool_many": "%{count} outils",
         "tool_one": "%{count} outil",
@@ -3899,8 +3967,8 @@
       },
       "install_path_a11y": "Chemin du dossier ou URL distante de l’extension",
       "installed": "Extensions installées",
-      "open_stage": "Ouvrir la scène",
-      "open_stage_named": "Ouvrir la scène : %{name}",
+      "open_stage": "Ouvrir le panneau latéral",
+      "open_stage_named": "Ouvrir le panneau latéral : %{name}",
       "reconnect_name": "Reconnecter %{name}",
       "reads_files": "Sur %{hosts}, ce plugin peut lire tous les fichiers auxquels vous avez accès, pas seulement vos projets. Ne le gardez que si vous lui faites confiance.",
       "reload": "Recharger",
@@ -3954,7 +4022,7 @@
         "pinned": "Action rapide épinglée : /%{name}"
       },
       "starter": {
-        "deploy": "Canevas Scène de déploiement",
+        "deploy": "Canevas de déploiement dans le panneau latéral",
         "linear": "Recherche de tickets @linear:",
         "morning_ci": "Planification CI matinale",
         "release_notes": "/release-notes"
@@ -3997,6 +4065,54 @@
       "managed_repos": "Dépôts gérés",
       "pair_first": "Jumelez d’abord un ordinateur pour gérer ses projets.",
       "stop_active_first": "Arrêtez d’abord la session active."
+    },
+    "schedules": {
+      "about": "Une nouvelle session démarre d’elle-même à chacune de ces heures, selon l’horloge de cet ordinateur. S’il est en veille ou si Icebow n’est pas lancé, elle démarre une seule fois, dès que possible.",
+      "agent": "Agent",
+      "daily": "Tous les jours",
+      "day": "Jour",
+      "days": {
+        "friday": "vendredi",
+        "monday": "lundi",
+        "saturday": "samedi",
+        "sunday": "dimanche",
+        "thursday": "jeudi",
+        "tuesday": "mardi",
+        "wednesday": "mercredi"
+      },
+      "did_not_start": "n’a pas démarré : %{why}",
+      "edit": "Modifier %{title}",
+      "empty": "Rien n’est encore planifié sur cet ordinateur.",
+      "hour": "Heure",
+      "hourly": "Toutes les heures",
+      "minute": "Minute",
+      "new": "Nouvelle planification",
+      "next": "prochaine dans %{wait}",
+      "no_project": "Aucun projet",
+      "open_last": "Dernière session",
+      "own_branch": "Travailler sur sa propre branche",
+      "own_branch_about": "Dans un dossier à part, pour laisser vos fichiers tels quels.",
+      "paused": "en pause",
+      "project": "Projet",
+      "remove_about": "Elle ne lancera plus de sessions. Celles déjà lancées restent.",
+      "remove_title": "Retirer cette planification ?",
+      "repeats": "Répétition",
+      "says": {
+        "daily": "Tous les jours à %{time}",
+        "hourly": "Toutes les heures, à la minute %{minute}",
+        "weekdays": "En semaine à %{time}",
+        "weekly": "Chaque %{days} à %{time}"
+      },
+      "start_now": "Démarrer maintenant",
+      "still_going": "ignorée la dernière fois, car la session précédente était encore en cours",
+      "time": "Heure",
+      "title": "Planification",
+      "update_that_icebow": "Mettez Icebow à jour sur cet ordinateur pour y planifier du travail.",
+      "usual_agent": "L’agent habituel",
+      "weekdays": "En semaine",
+      "weekly": "Toutes les semaines",
+      "what": "Que doit faire l’agent ?",
+      "what_for_example": "Cherche les nouveaux tests en échec et corrige-les"
     },
     "search_empty": "Aucun réglage ne correspond.",
     "sessions": {
@@ -4079,8 +4195,12 @@
         "title": "Choisissez ce que les agents peuvent faire"
       },
       "phone": {
-        "about": "Ouvrez Icebow sur votre téléphone et jumelez-le avec cet ordinateur : il voit vos sessions de partout et vous prévient dès que l’une a besoin de vous.",
+        "about": "Installez Icebow sur votre téléphone depuis icebow.dev/download et jumelez-le avec cet ordinateur : il voit vos sessions de partout et vous prévient dès que l’une a besoin de vous.",
         "title": "Emportez-le partout"
+      },
+      "projects": {
+        "about": "Ajoutez les dossiers où vos agents travailleront. Chacun devient un projet où démarrer des sessions.",
+        "title": "Sur quoi travaillez-vous ?"
       },
       "role": {
         "about": "Vous pouvez modifier cela à tout moment dans Réglages › Général.",

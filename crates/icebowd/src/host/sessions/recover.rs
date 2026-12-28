@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Changes, GitWork, Item, Recovery, SessionId, SessionState, SessionSummary, StallWarning, StepKind, StepStatus,
+    Changes, Item, Recovery, SessionId, SessionState, SessionSummary, StallWarning, StepKind, StepStatus,
     THIS_COMPUTER, notice,
 };
 
@@ -24,7 +24,7 @@ use crate::{
     agent::{Ask, Did},
     files,
     host::asking::Ended,
-    store::{Interrupted, Left},
+    store::{Interrupted, Kept, Left, LeftOver},
 };
 
 /// Retries Icebow makes of a turn before it leaves the session to the person.
@@ -886,7 +886,8 @@ impl Sessions {
         });
     }
 
-    pub(super) async fn keep_before(&self, session: &SessionId, turn: u64, continues: bool) {
+    /// Keeps how each repository is as `turn` begins, with the message `said` that began it.
+    pub(super) async fn keep_before(&self, session: &SessionId, turn: u64, said: Option<u64>, continues: bool) {
         let (places, inherited) = {
             let store = self.store();
             let places = store.places(session).unwrap_or_default();
@@ -923,7 +924,7 @@ impl Sessions {
                 Ok(Ok((commit, remotes))) => {
                     place.before = commit;
                     self.ci.remember(session, &place.path, remotes);
-                    let _ = self.store().keep_before(session, turn, &place);
+                    let _ = self.store().keep_before(session, turn, said, &place);
                 }
                 Ok(Err(why)) => crate::host_log!("{} was not kept before a turn: {why:#}", place.path.display()),
                 Err(_) => {}
@@ -1028,8 +1029,7 @@ impl Sessions {
                 .unwrap_or_default();
                 pushes.extend(extra_pushes);
             }
-            let combined = combine_git_work(&work_states);
-            if let Ok(Some(event)) = self.store().set_git_work(session, combined.as_ref()) {
+            if let Ok(Some(event)) = self.store().set_git_work(session, &work_states) {
                 self.tell(super::Change::Shell(event));
             }
         }
@@ -1039,6 +1039,57 @@ impl Sessions {
             self.tell(super::Change::Shell(event));
         }
         pushes
+    }
+
+    /// Looks again at the repositories of a resting session after a person did something to the one at
+    /// `position` themselves, so what is told of its work, and of what waits to be committed or
+    /// pushed, is still so. For `files` they took some of the work away there, or brought it back.
+    pub(in crate::host) async fn work_changed(
+        &self,
+        session: &SessionId,
+        position: u32,
+        files: bool,
+        checkouts: &[icebow_proto::Checkout],
+    ) {
+        if let Err(why) = self.look_at_what_is_left(session, position, files).await {
+            crate::host_log!("what is left of the work of {} was not kept: {why:#}", session.0);
+        }
+        let work: Vec<_> = checkouts.iter().map(|checkout| checkout.work).collect();
+        if let Ok(Some(event)) = self.store().set_git_work(session, &work) {
+            self.tell(super::Change::Shell(event));
+        }
+    }
+
+    async fn look_at_what_is_left(&self, session: &SessionId, position: u32, files: bool) -> Result<()> {
+        let mut kept = self.store().kept_at(session, position)?;
+        let Some((turn, last)) = kept.first().cloned() else { return Ok(()) };
+        kept.reverse();
+        let scratch = self.shared.home().join("tmp");
+        let name = format!("refs/icebow/turns/{}/{turn}/shown", session.0);
+        let (own, left) = files::aside(&last.path.clone(), move |folder| {
+            let own = files::Branch::of_its_own(folder);
+            if !files || last.after.is_none() {
+                return Ok((own, None));
+            }
+            let first = kept.first().map(|(_, first)| first.before.clone()).unwrap_or_default();
+            let span = |(_, kept): (u64, Kept)| files::Span { before: kept.before, after: kept.after };
+            let spans: Vec<files::Span> = kept.into_iter().map(span).collect();
+            let shown = files::what_is_left(&scratch, folder, &spans, &name)?;
+            let left = Kept { shown, ..last };
+            let changed = |from: &str, to: Option<String>| -> Result<u32> {
+                to.map_or(Ok(0), |to| Ok(files::changed(folder, from, &to)?.len() as u32))
+            };
+            let of_turn = changed(&left.before, left.stands(&scratch, false))?;
+            let in_all = changed(&first, left.stands(&scratch, true))?;
+            Ok((own, Some(LeftOver { shown: left.shown, of_turn, in_all })))
+        })
+        .await?;
+        let mut store = self.store();
+        store.moved_on(session, turn, position, own.map(|own| (own.name, own.head)))?;
+        let event = left.map(|left| store.keep_left(session, turn, position, &left)).transpose()?.flatten();
+        drop(store);
+        event.into_iter().for_each(|event| self.tell(super::Change::Shell(event)));
+        Ok(())
     }
 
     pub(in crate::host) fn resume(self: &Arc<Self>, session: &SessionId) -> Result<()> {
@@ -1070,22 +1121,6 @@ impl Sessions {
     }
 }
 
-/// Combines per-repository unshipped git states for a session. Returns `None` when no repository
-/// has uncommitted or unpushed work.
-fn combine_git_work(states: &[GitWork]) -> Option<GitWork> {
-    let active: Vec<&GitWork> = states.iter().filter(|w| w.has_unshipped()).collect();
-    if active.is_empty() {
-        return None;
-    }
-    Some(GitWork {
-        dirty: active.iter().any(|w| w.dirty),
-        unpushed: active.iter().any(|w| w.unpushed),
-        on_trunk: active.iter().any(|w| w.on_trunk),
-        has_remote: active.iter().all(|w| w.has_remote),
-        has_forge: active.iter().all(|w| w.has_forge),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use icebow_proto::StepDetail;
@@ -1100,30 +1135,6 @@ mod tests {
         assert_eq!(cut.chars().count(), WHY_CHARS + 1);
         assert!(cut.ends_with('\u{2026}'));
         assert_eq!(brief("  Overloaded. "), "Overloaded.");
-    }
-
-    #[test]
-    fn combine_git_work_aggregates_multiple_repositories_conservatively() {
-        assert_eq!(combine_git_work(&[]), None);
-        assert_eq!(combine_git_work(&[GitWork::default()]), None);
-
-        let dirty_feature =
-            GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: true, has_forge: true };
-        let unpushed_trunk =
-            GitWork { dirty: false, unpushed: true, on_trunk: true, has_remote: true, has_forge: false };
-        let clean = GitWork { dirty: false, unpushed: false, on_trunk: false, has_remote: false, has_forge: false };
-
-        // Clean repos are ignored; active repos union dirty/unpushed/on_trunk and intersect remote/forge.
-        assert_eq!(
-            combine_git_work(&[dirty_feature, clean, unpushed_trunk]),
-            Some(GitWork { dirty: true, unpushed: true, on_trunk: true, has_remote: true, has_forge: false })
-        );
-
-        let local_only = GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: false, has_forge: false };
-        assert_eq!(
-            combine_git_work(&[dirty_feature, local_only]),
-            Some(GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: false, has_forge: false })
-        );
     }
 
     #[test]

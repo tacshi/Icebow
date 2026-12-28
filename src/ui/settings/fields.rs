@@ -547,6 +547,33 @@ pub fn draft_differs(typed: Signal<Option<String>>, kept: impl Fn() -> SharedStr
     typed.with(|value| value.as_ref().is_some_and(|text| text.trim() != kept().trim()))
 }
 
+/// A field of several lines called `name`, showing `shown`.
+pub fn words_input(
+    shown: impl Fn() -> SharedString + 'static,
+    on_type: impl Fn(&str) + 'static,
+    name: SharedString,
+    invites: impl IntoReactive<String>,
+) -> Input {
+    input()
+        .multiline(true)
+        .value(move || shown().to_string())
+        .on_change(move |text: &str| on_type(text))
+        .placeholder(invites)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label(name)
+        .min_h(px(WORDS.0))
+        .max_h(px(WORDS.1))
+        .px_3()
+        .py_2()
+        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }))
+        .rounded(crate::ui::paint::CORNER_MD)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .focus(|s| s.border_color(crate::ui::paint::RING))
+        .bg(crate::ui::paint::BACKGROUND)
+}
+
 /// Words the person may change, in a field of several lines called `name`: Save keeps what they
 /// typed and Cancel lets it go; once their words differ from `icebows`, Icebow's own (none for
 /// words wholly theirs), a button puts Icebow's back, and `leading` sits at the start of the same
@@ -570,24 +597,7 @@ pub fn kept_words_with<E>(
         label(move || tr_args("settings.instructions.shorten", &[("limit", &limit())]), Type::Step)
             .text_color(crate::ui::paint::DESTRUCTIVE)
     });
-    let field = input()
-        .multiline(true)
-        .value(move || typing.shown())
-        .on_change(move |text: &str| typing.type_in(text))
-        .placeholder(invites)
-        .placeholder_color(|| color(theme().muted_foreground))
-        .caret_color(|| color(theme().ring))
-        .label(name)
-        .min_h(px(WORDS.0))
-        .max_h(px(WORDS.1))
-        .px_3()
-        .py_2()
-        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }))
-        .rounded(crate::ui::paint::CORNER_MD)
-        .border_1()
-        .border_color(crate::ui::paint::BORDER)
-        .focus(|s| s.border_color(crate::ui::paint::RING))
-        .bg(crate::ui::paint::BACKGROUND);
+    let field = words_input(move || typing.shown().into(), move |text| typing.type_in(text), name, invites);
     let theirs = move || !icebows().is_empty() && kept().trim() != icebows().trim();
     let back = when(
         move || theirs() && !typing.differs(),

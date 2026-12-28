@@ -15,9 +15,9 @@ mod wire;
 
 pub use control::checks;
 pub use control::{
-    Answer, Brought, Call, ConsultSidecar, Delivery, Frame, Item, MAX_SUBAGENT_STEPS, Mention, Point, PushKind, Quote,
-    STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer,
-    StepStatus, StepSubagent, SubagentStep, Todo, TodoState,
+    Answer, Brought, Call, Checkout, ConsultSidecar, Delivery, Frame, GitAct, Item, LooseFile, MAX_SUBAGENT_STEPS,
+    Mention, Point, PushKind, Quote, STEP_PROMPT_INLINE_CHARS, Saying, SessionMatch, SidecarMirror, StepDetail,
+    StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent, SubagentStep, Todo, TodoState,
 };
 pub use control::{
     PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
@@ -26,15 +26,15 @@ pub use control::{
 pub use device::{
     Area, ClipboardContent, Display, Edge, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,
     Permissions, Picture, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot,
-    System, Touch,
+    System, Touch, WebDoor,
 };
 pub use errand::{
     Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GpuUtilization, JobId, JobShell,
     JobState, JobStatus, JobSummary, JobSync, MachineResources, MemoryPressure, RemoteJob, THIS_COMPUTER,
 };
 pub use files::{
-    ArtifactFile, BrowseSort, FileEntry, FileListing, FileStatus, FolderEntry, FolderListing, Found, FoundFile,
-    HandedFile, ShownFile, change_pictures, shows_kept_pictures,
+    ArtifactFile, BrowseSort, FileDraft, FileEntry, FileListing, FileStatus, FileWritten, FolderEntry, FolderListing,
+    Found, FoundFile, HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
 pub use git::{
     AutoMerge, AutoMergeStop, Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeAnswer,
@@ -94,9 +94,9 @@ pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
     DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched,
     HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE, MAX_TEAM_MAX_WAKES, MIN_TEAM_MAX_LIVE,
-    MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, OptionChoice, OptionKind, PinnedRelease, ProxyMode, ProxySettings,
-    QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, SignIn, TailscaleLoginRequest, TailscalePeer,
-    TailscaleStatus, active_option_name, match_option_choice,
+    MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, Missed, OptionChoice, OptionKind, PinnedRelease, ProxyMode,
+    ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, Schedule, SignIn, TailscaleLoginRequest,
+    TailscalePeer, TailscaleStatus, Times, active_option_name, match_option_choice,
 };
 pub use stage::{
     canvas::{

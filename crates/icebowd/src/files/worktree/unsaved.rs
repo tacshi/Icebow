@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::files::{
     branch::{in_its_trunk, on_branch},
     git, git_dir, out, word,
-    worktrees::listed,
+    worktree::listed,
 };
 
 /// What git keeps in a worktree's own folder while an operation there waits to be gone on with.

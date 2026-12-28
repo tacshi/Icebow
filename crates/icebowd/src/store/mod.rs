@@ -24,12 +24,14 @@ mod sessions;
 mod team;
 #[cfg(test)]
 mod tests;
+mod words;
 
 pub(crate) use claims::{Claimed, Holding};
 pub(crate) use github::PrWatchRecord;
 pub(crate) use team::{RemoteMemberRegistration, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery};
 
 use schema::SCHEMA;
+pub(crate) use words::said_in;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Repository {
     pub branch: Option<String>,
@@ -110,6 +112,16 @@ impl Timed {
     pub(crate) fn frame(self, session: SessionId) -> icebow_proto::Frame {
         icebow_proto::Frame::Item { session, seq: self.seq, at: self.at, item: self.item }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftOver {
+    /// The files with that taken away, when they are not as the last turn left them.
+    pub shown: Option<String>,
+    /// How many files the last turn changed that still are.
+    pub of_turn: u32,
+    /// How many files all turns together changed that still are.
+    pub in_all: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,14 +209,31 @@ impl RawMadePlace {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub position: u32,
     pub name: String,
     pub path: PathBuf,
     pub before: String,
     pub after: Option<String>,
+    /// What is left of it, once a person took some of what the session changed away again.
+    pub shown: Option<String>,
     pub files: u32,
+}
+
+impl Kept {
+    /// The files as they stand since the turn, which it is compared with: for `all_turns`, also what a
+    /// person took away since that earlier ones changed, and else only what this one did.
+    pub(crate) fn stands(&self, scratch: &Path, all_turns: bool) -> Option<String> {
+        let after = self.after.as_ref()?;
+        let Some(shown) = &self.shown else { return Some(after.clone()) };
+        if all_turns {
+            return Some(shown.clone());
+        }
+        let of_it = crate::files::changed(&self.path, &self.before, after).ok()?;
+        let of_it = of_it.into_iter().map(|file| file.path).collect();
+        crate::files::laid_over(scratch, &self.path, after, shown, &of_it).ok()
+    }
 }
 
 /// Outcome of detaching a project folder from an open session.
@@ -664,7 +693,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 3;
+const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -672,6 +701,7 @@ fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite
         "pr_reviews" => "PRAGMA table_info(pr_reviews)",
         "projects" => "PRAGMA table_info(projects)",
         "sessions" => "PRAGMA table_info(sessions)",
+        "turns" => "PRAGMA table_info(turns)",
         _ => return Ok(false),
     };
     let mut stmt = tx.prepare(pragma)?;
@@ -773,6 +803,14 @@ fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 
     if version < 3 && !table_has_column(tx, "sessions", "git_work")? {
         tx.execute("ALTER TABLE sessions ADD COLUMN git_work TEXT", [])?;
+    }
+
+    if version < 4 {
+        for (column, kind) in [("said", "INTEGER"), ("shown", "TEXT")] {
+            if !table_has_column(tx, "turns", column)? {
+                tx.execute(&format!("ALTER TABLE turns ADD COLUMN {column} {kind}"), [])?;
+            }
+        }
     }
 
     if version < CURRENT_SCHEMA_VERSION {

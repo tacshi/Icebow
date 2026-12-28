@@ -95,3 +95,36 @@ fn a_branch_pushed_offers_a_pull_request_that_its_agent_opens_and_whose_checks_s
     assert_eq!(opened, "https://github.com/ada/storefront/pull/7", "its line opens the pull request");
     Ok(())
 }
+
+#[test]
+fn a_person_commits_puts_aside_and_discards_a_sessions_changes_themselves() -> Result<(), String> {
+    let mut bench = Bench::new("git-acts");
+    bench.use_fake_gh();
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.pushed_repository("tide-tables");
+    app.wait_for("label:Where: tide-tables")?;
+    app.wait_for(NEW_FROM_MAIN)?;
+    say(&mut app, "Please note it")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> label:Changes, 2")?;
+    app.press("id:files-tab-changes")?;
+    app.wait_for("id:git-acts >> text:/^2 not committed$/")?;
+
+    app.press("id:git-acts >> label:Put changes aside")?;
+    app.wait_for("id:git-acts >> text:/^Changes put aside$/")?;
+    app.press("id:git-acts >> text:/^Bring back changes$/")?;
+    app.wait_for("id:git-acts >> text:/^2 not committed$/")?;
+    app.wait_for("id:stage >> text:/^notes\\.txt$/")?;
+
+    let both = "id:git-acts >> text:/^Commit and push$/";
+    app.wait_until("the changes to be back", GONE, |screen| screen.enabled(both).unwrap_or(false))?;
+    app.press(both)?;
+    app.wait_for_gone("id:git-acts", Duration::from_secs(20))?;
+    let remote = bench.home.join("tide-tables.git");
+    let said = git(&remote, &["log", "-1", "--all", "--format=%s"]);
+    assert_eq!(said, "Please note it", "named after the session");
+    Ok(())
+}

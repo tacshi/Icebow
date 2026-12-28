@@ -19,7 +19,9 @@ use crate::{
 
 impl Sessions {
     pub(in crate::host) fn busy_paths(&self) -> Vec<PathBuf> {
-        self.store().active_folders().unwrap_or_default()
+        let mut busy = self.store().active_folders().unwrap_or_default();
+        busy.extend(self.file_locks.all().iter().cloned());
+        busy
     }
 
     /// Puts a new session in a folder of its own: in each repository it works in, on a new branch

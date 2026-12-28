@@ -31,8 +31,8 @@ use crate::{
 };
 
 #[cfg(test)]
-pub(crate) use pictures::image_preview_url_with;
-pub(crate) use pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image_path};
+pub(crate) use files::pictures::image_preview_url_with;
+pub(crate) use files::pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image_path};
 pub(crate) use types::{
     Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
     Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
@@ -369,6 +369,10 @@ pub(crate) struct Host {
     supports_board: Signal<bool>,
     supports_managed_repos: Signal<bool>,
     supports_auto_merge: Signal<bool>,
+    rewinds_files: Signal<bool>,
+    opens_in_browsers: Signal<bool>,
+    git: repositories::GitActs,
+    words: sessions::WordsSaid,
     forge_repos: Signal<ForgeReposCacheState>,
     managed_statuses: Signal<HashMap<ProjectId, ManagedProjectStatus>>,
     managed_errors: Signal<HashMap<ProjectId, SharedString>>,
@@ -378,7 +382,8 @@ pub(crate) struct Host {
     listing: Signal<Option<FolderListing>>,
     file_listing: Signal<Option<FileListing>>,
     tree: Signal<FileTree>,
-    browse_queue: Stored<VecDeque<tree::Browse>>,
+    browse_queue: Stored<VecDeque<files::tree::Browse>>,
+    file_edits: files::edits::FileEdits,
     rex_peers: Signal<Vec<icebow_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
     rex_list: Signal<Option<icebow_proto::RexListSnapshot>>,
@@ -626,6 +631,10 @@ impl Host {
                 supports_board: signal(false),
                 supports_managed_repos: signal(false),
                 supports_auto_merge: signal(false),
+                rewinds_files: signal(false),
+                opens_in_browsers: signal(false),
+                git: repositories::GitActs::new(),
+                words: sessions::WordsSaid::new(),
                 forge_repos: signal(ForgeReposCacheState::default()),
                 managed_statuses: signal(HashMap::new()),
                 managed_errors: signal(HashMap::new()),
@@ -635,6 +644,7 @@ impl Host {
                 listing: signal(None),
                 file_listing: signal(None),
                 tree: signal(FileTree::default()),
+                file_edits: files::edits::FileEdits::new(),
                 browse_queue: stored(VecDeque::new()),
                 rex_peers: signal(Vec::new()),
                 rex_peers_loading: signal(false),
@@ -976,6 +986,7 @@ impl Host {
         self.shown.set(None);
         self.reviewing.set(None);
         self.opened_file.set(None);
+        self.file_edits.retain(|_| false);
         self.pending_picture_file.replace(None);
         self.read_file_in_flight.replace(0);
         self.saved_linked.set(HashMap::new());
@@ -1330,6 +1341,11 @@ impl Host {
 
     pub(crate) fn role_invoked(&self) -> Option<RoleInvocation> {
         self.role_invoked.get()
+    }
+
+    /// Whether going back to a message can put the files back too.
+    pub(crate) fn rewinds_files(&self) -> bool {
+        self.rewinds_files.get_untracked()
     }
 
     /// Whether it merges a pull request by itself once checks pass.
@@ -1857,128 +1873,29 @@ impl Host {
         }
     }
 
-    pub(crate) fn open_files(&self, session: &SessionId, attached: bool) {
-        let open = Files { session: session.clone(), from: None, files: Vec::new(), attached };
-        let asks = open.asks();
-        self.files.set(Some(open));
-        if !self.ask(asks) {
-            self.files.set(None);
-            self.say(tr("common.host_did_not_hear"));
-        }
-    }
-
-    pub(crate) fn files(&self) -> Option<Files> {
-        self.files.get()
-    }
-
-    pub(crate) fn close_files(&self) {
-        self.files.set(None);
-    }
-
-    fn saved_key(&self, name: &str) -> Option<(SessionId, bool, String)> {
-        self.files.with_untracked(|files| {
-            files.as_ref().map(|files| (files.session.clone(), files.attached, name.to_owned()))
-        })
-    }
-
-    pub(crate) fn saved(&self, name: &str) -> Option<Saved> {
-        let key = self.saved_key(name)?;
-        self.saved.with(|saved| saved.get(&key).cloned())
-    }
-
-    fn open_files_entry(&self) -> Option<(SessionId, bool, String)> {
-        self.files.with_untracked(|files| {
-            files.as_ref().and_then(|files| Some((files.session.clone(), files.attached, files.from.clone()?)))
-        })
-    }
-
-    fn saved_outcome(called: &str, fetched: Option<Result<PathBuf, String>>) -> (Saved, Option<PathBuf>, String) {
-        match fetched {
-            Some(Ok(place)) => {
-                let says = tr_args_string(
-                    "app.host.saved_file_to_folder",
-                    &[("file", &called), ("folder", &folder_name(&place))],
-                );
-                (Saved::At(place.clone()), Some(place), says)
-            }
-            Some(Err(why)) => (Saved::Failed, None, why),
-            None => (Saved::Failed, None, tr_args_string("app.host.name_could_not_be_saved", &[("name", &called)])),
-        }
-    }
-
-    pub(crate) fn save(&self, name: &str) {
-        let Some((session, attached, from)) = self.open_files_entry() else {
-            return;
-        };
-        let key = (session, attached, name.to_owned());
-        let (host, name) = (*self, name.to_owned());
-        let folder = downloads();
-        self.saved.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
-        self.task(async move {
-            let (asked, called) = (from, name.clone());
-            let fetched = off_thread(move || icebow_client::save(&asked, &called, &folder)).await;
-            let short = name.rsplit('/').next().unwrap_or(&name);
-            let (now, share_place, says) = Self::saved_outcome(short, fetched);
-            if cfg!(any(target_os = "ios", target_os = "android"))
-                && let Some(place) = &share_place
-            {
-                let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
-            }
-            host.saved.update(|saved| drop(saved.insert(key, now)));
-            host.say(says);
-        });
-    }
-
-    pub(crate) fn show_saved(&self, name: &str) {
-        let Some(Saved::At(place)) = self.saved(name) else { return };
-        if cfg!(any(target_os = "ios", target_os = "android")) {
-            self.task(async move {
-                let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
-            });
-        } else {
-            drop(reveal_path(place));
-        }
-    }
-
-    pub(crate) fn open_saved(&self, name: &str) {
-        let Some(Saved::At(place)) = self.saved(name) else { return };
-        if is_desktop() && is_safe_os_open(&place) {
-            drop(open_path(place));
-        } else {
-            self.show_saved(name);
-        }
-    }
-
-    /// Opens `path`, a file the words of `session` name, in the editor this computer opens things in.
-    pub(crate) fn open_file(&self, session: &SessionId, path: &str) {
-        if !self.ask(Call::OpenFile { session: session.clone(), path: path.to_owned() }) {
-            self.say(tr("common.host_did_not_hear"));
-        }
-    }
-
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
         self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
     }
 }
 
+mod browsers;
 mod cache;
 mod card_inputs;
+mod files;
+pub(crate) use files::{edits::FileEdit, tree::FileTree};
 mod hear;
-mod managed;
 mod pending;
-mod pictures;
+mod repositories;
 mod rex;
 pub(crate) use rex::{RexServerIdentity, RexSizeMismatch, is_local_rex_endpoint, layout_resize_split};
 mod send;
 mod sessions;
-mod tree;
-pub(crate) use tree::FileTree;
 mod tunnels;
 mod types;
 use self::pending::{PendingFollowUp, PendingFollowUpMessage, PendingRole, PendingSidecarMessage, PendingStart};
 #[cfg(test)]
-use pictures::linked_file_name;
+use files::pictures::linked_file_name;
 #[cfg(test)]
-use pictures::{picture_bytes, picture_data_uri, picture_file_name};
+use files::pictures::{picture_bytes, picture_data_uri, picture_file_name};
 #[cfg(test)]
 mod tests;

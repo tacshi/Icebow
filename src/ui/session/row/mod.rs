@@ -1020,11 +1020,14 @@ mod tests {
             Some(SidecarRowBadge { handle: "claude".into(), state: SidecarRowState::Unread, count: 1 });
         assert_eq!(
             row_name(&sidecar_row),
-            "Onboarding experience design, Icebow w114, Running, @claude sidecar new reply"
+            "Onboarding experience design, Icebow w114, Running, @claude side chat new reply"
         );
         sidecar_row.sidecar =
             Some(SidecarRowBadge { handle: "claude".into(), state: SidecarRowState::Attention, count: 2 });
-        assert_eq!(row_name(&sidecar_row), "Onboarding experience design, Icebow w114, Running, 2 sidecars needs you");
+        assert_eq!(
+            row_name(&sidecar_row),
+            "Onboarding experience design, Icebow w114, Running, 2 side chats needs you"
+        );
 
         #[component]
         fn RowHarness() -> impl IntoElement {

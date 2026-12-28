@@ -149,6 +149,25 @@ pub struct ArtifactFile {
     pub source: String,
 }
 
+/// A text file as it is, to be edited. Its lines end in `\n`, however they do in the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDraft {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    /// What tells this text of the file from another.
+    pub version: String,
+}
+
+/// What came of writing a file back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileWritten {
+    /// Not when the file was changed since it was read to be edited: then it is left as it is.
+    pub written: bool,
+    /// The version it is at now.
+    pub version: String,
+}
+
 /// A file read from the host to display or download in Icebow, such as an agent artifact
 /// (`walkthrough.md`), a handed-over media/document file, or a file linked from a session's
 /// folders.
@@ -170,6 +189,9 @@ pub struct ShownFile {
     /// File size in bytes on the host.
     #[serde(default)]
     pub bytes: u64,
+    /// Whether it is a text file of a folder the session works in, shown whole: one to edit here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_edit: bool,
     /// `true` when the file is binary, non-UTF-8, or too large to render inline, so Icebow shows a
     /// download/open card instead of text content.
     #[serde(default)]
@@ -388,6 +410,7 @@ mod tests {
         assert!(legacy.download.is_empty());
 
         let binary = ShownFile {
+            can_edit: false,
             name: "1796651007-降噪.m4a".into(),
             path: "/Users/shibang/.icebow/handed/w1322/1796651007-降噪.m4a".into(),
             text: String::new(),

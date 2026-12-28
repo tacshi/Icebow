@@ -215,6 +215,14 @@ impl Host {
                 self.now_ms.set(self.clock().now_ms());
             }
             Update::SupportsAutoMerge(yes) => self.supports_auto_merge.set(yes),
+            Update::RewindsFiles(yes) => self.rewinds_files.set(yes),
+            Update::OpensInBrowsers(yes) => self.opens_in_browsers.set(yes),
+            Update::WebAddress(address) => self.hear_web_address(address),
+            Update::ActsOnGit(yes) => self.git.hear_can(yes),
+            Update::SearchesSessions(yes) => self.words.hear_can(yes),
+            Update::SessionMatches { query, matches } => self.hear_where_it_was_said(&query, matches),
+            Update::Checkouts { session, checkouts } => self.hear_checkouts(session, checkouts),
+            Update::GitActed { session, done } => self.hear_git_acted(session, done),
             Update::ForgeRepos { search_remote, response } => self.hear_forge_repos(search_remote, *response),
             Update::ForgeReposFailed { search_remote, why } => {
                 self.forge_repos.update(|state| {
@@ -485,6 +493,7 @@ impl Host {
         // Whatever the computer's system was asking may be answered before the link is back.
         self.asking.set(false);
         self.asking_at_computer.set(false);
+        self.git.let_go();
         self.activity.set(HostActivity::default());
         self.fleeting.with(|all| {
             for (id, sig) in all.iter() {
@@ -630,6 +639,7 @@ impl Host {
         if self.artifacts.with_untracked(|all| all.keys().any(|id| !known.contains(id))) {
             self.artifacts.update(|all| all.retain(|id, _| known.contains(id)));
         }
+        self.file_edits.retain(|id| known.contains(id) || open_now.as_ref() == Some(id));
         self.session_by_id.with(|all| {
             all.retain(|id, sig| {
                 let keep = known.contains(id) || open_now.as_ref() == Some(id);

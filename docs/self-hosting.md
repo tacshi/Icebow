@@ -5,13 +5,58 @@ copies of the two services Icebow runs.
 
 ## A host with no screen
 
-Set it up from a terminal, as the app's Settings do it:
+On a Linux computer or server, install the host as yourself, not with `sudo`, as it works with your own agents, Git and
+keys:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-host.sh | sh
+```
+
+It puts `icebowd` in `~/.local/share/icebow-host`, linked from `~/.local/bin`, and prints a code to pair it with. Where
+there is systemd, the host is a service of yours, `icebow-host`, that starts again if it stops and keeps running after you
+log out. If your system does not allow that last part, it prints the command that does. Run the installer again to
+update, or with `--uninstall` to remove it, which leaves your sessions in `~/.icebow`. For more options:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-host.sh | sh -s -- --help
+```
+
+It needs `git`, and `bubblewrap` to run plugins. Ubuntu 24.04 and some others keep `bubblewrap` from making its sandbox, and
+plugins then do not start: `bwrap --ro-bind / / true` says `Permission denied`. An AppArmor profile for `bwrap` that allows
+`userns` lets it. To build it from source, on a Mac too, use `scripts/build-linux-host.sh`,
+and install what it makes with `scripts/install-host.sh --from <file>`.
+
+Set a host up from a terminal, as the app's Settings do it:
 
 ```sh
 icebowd invite          # a pairing code: 8 digits for this network, and a long code for another
 icebowd pair 1234 5678  # pair this host with the computer showing those digits (or give its long code)
 icebowd name "Studio"   # what this host is called on other devices
 ```
+
+## Icebow in a browser
+
+A host can open its sessions in a browser: begin them, follow and answer them, search them, and read what they
+changed. It is off until you turn it on, in **Settings → Devices → In a browser**, or from a terminal:
+
+```sh
+icebowd web on   # opens it at http://127.0.0.1:4720; --port chooses another port
+icebowd web      # prints an address that lets one browser in, once, within five minutes
+icebowd web off
+```
+
+Only the computer itself reaches that port. From another computer, bring the same port over with SSH, then open the
+address there:
+
+```sh
+ssh -N -L 4720:127.0.0.1:4720 you@server
+```
+
+Or put a proxy with HTTPS in front of it, such as Caddy or `tailscale serve`, that passes on WebSockets and the
+`Host` it was asked for, and name its address: `icebowd web on --address https://icebow.example.com`. Who reaches that
+address sees only a page that asks to be let in.
+
+A browser that was let in is one of the host's devices. Remove it in **Settings → Devices**, and it is out at once.
 
 ## A relay of your own
 

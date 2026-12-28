@@ -130,6 +130,8 @@ pub fn run_helper(_pipe_name: &str) -> Result<()> {
     anyhow::bail!("The screen helper is only used on Windows.")
 }
 
+/// Made only where the screen is shown.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub(crate) enum LookOutcome {
     Picture(Picture),
     Unchanged { clipboard_seq: Option<u64> },

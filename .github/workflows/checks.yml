@@ -130,6 +130,39 @@ jobs:
       - name: Test the host
         run: cargo test --workspace --exclude icebow --no-fail-fast
 
+  linux-host:
+    name: Linux · Clippy & host
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      # The plugin sandbox hides /tmp from what it runs, so the tests' folders are kept elsewhere.
+      TMPDIR: ${{ github.workspace }}/target/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what the host is built and tested with
+        run: |
+          sudo env TMPDIR=/tmp apt-get update -qq
+          sudo env TMPDIR=/tmp apt-get install -y -qq bubblewrap cmake
+          # Ubuntu keeps programs without a profile of their own, bubblewrap among them, from making a sandbox.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          mkdir -p "$TMPDIR"
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          cache-on-failure: true
+          env-vars: CARGO_PROFILE_DEV_DEBUG
+      - name: Clippy
+        run: cargo clippy -p icebowd --all-targets -- -D warnings
+      - name: Build the host and what its tests start
+        run: mkdir -p "$TMPDIR" && cargo build -p icebowd --bins --examples
+      - name: Test the host
+        run: cargo test -p icebowd --lib --test integration --no-fail-fast
+
   mac-app-unit:
     name: Mac · App unit
     needs: changes

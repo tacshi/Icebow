@@ -70,6 +70,16 @@ fn canonical_order(id: &str) -> usize {
         "amp-acp" | "amp" => 8,
         "traecli" | "trae" => 9,
         "omp" => 10,
+        "gemini" => 11,
+        "kiro-cli" => 12,
+        "qwen" => 13,
+        "kimi" => 14,
+        "cline" => 15,
+        "auggie" => 16,
+        "kilo" => 17,
+        "junie" => 18,
+        "vibe-acp" => 19,
+        "devin" => 20,
         _ => usize::MAX,
     }
 }

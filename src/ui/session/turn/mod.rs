@@ -15,12 +15,14 @@ use nsh_core::prelude::*;
 mod card_blocks;
 mod compaction;
 mod drawing;
+mod finding;
 mod hand_back;
 mod notice;
 mod said;
 mod work;
 
 pub use card_blocks::KeptInputs;
+pub use finding::Finding;
 pub use hand_back::HandBack;
 use said::{said, swipe_to_quote};
 pub use work::Unfolded;
@@ -239,7 +241,7 @@ fn said_acts(
     let rewinds = move || back().is_some_and(|back| back.rewind);
     let rewind = when(rewinds, move || {
         message_act(|| Icon::Rewind, "sessions.turn.act.rewind_to_here", Some(REWIND))
-            .on_press(move || on_go(Going::Rewind(said())))
+            .on_press(move || on_go(Going::Rewind { to: said(), files: false }))
     });
     let edit = when(rewinds, move || {
         message_act(|| Icon::Edit, "common.edit", Some(EDIT)).on_press(move || on_go(Going::Edit(said(), words())))
@@ -539,6 +541,21 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
         });
     });
 
+    if let Some(finding) = use_context::<Finding>() {
+        finding.follow(blocks);
+        // What is found may be among the earlier messages not shown yet.
+        effect(move || {
+            let Some(place) = finding.shown() else { return };
+            let needed = total_blocks.get().saturating_sub(place);
+            if rendered_limit.get_untracked() < needed {
+                batch(|| {
+                    target_limit.update(|limit| *limit = (*limit).max(needed));
+                    rendered_limit.set(needed);
+                });
+            }
+        });
+    }
+
     // A background pane can pause hydration before the target is reached.
     let hidden_count = computed(move || total_blocks.get().saturating_sub(rendered_limit.get()));
     let show_earlier = move || {
@@ -560,6 +577,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
     let block = move |block: ReadSignal<((usize, Shape), Block)>, _| {
         let said_of =
             move || block.with(|(_, block)| if let Block::Said(said) = block { Some(said.clone()) } else { None });
+        provide_context(finding::Place(block.with_untracked(|((at, _), _)| *at)));
         match block.with_untracked(|((_, shape), _)| *shape) {
             Shape::Said => {
                 let animate_enter = block.with_untracked(|((at, _), _)| *at >= initial_total.get());
