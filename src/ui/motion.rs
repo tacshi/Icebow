@@ -338,8 +338,9 @@ impl RefreshSpin {
         spin
     }
 
-    pub fn angle(&self) -> &AnimatedValue {
-        &self.angle
+    /// Binds this spin's clockwise rotation directly onto `element`.
+    pub fn bind_to(self, element: View) -> View {
+        element.bind_rotate(&self.angle)
     }
 
     pub fn is_spinning(&self) -> bool {

@@ -909,14 +909,10 @@ pub fn sized_icon_button(
 }
 
 fn refresh_glyph(glyph_size: f32, spin: motion::RefreshSpin) -> View {
-    view()
-        .size(px(glyph_size))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .pointer_events(PointerEvents::None)
-        .bind_rotate(spin.angle())
-        .child(icon(Icon::Refresh, glyph_size))
+    spin.bind_to(
+        view().size(px(glyph_size)).flex_shrink_0().items_center().justify_center().pointer_events(PointerEvents::None),
+    )
+    .child(icon(Icon::Refresh, glyph_size))
 }
 
 /// Compact refresh icon button whose glyph rotates smoothly around its center when triggered,
