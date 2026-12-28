@@ -332,6 +332,49 @@ fn a_step_done_again_and_again_is_one_line_that_counts() {
 }
 
 #[test]
+fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
+    let board_detail = StepDetail { kind: Some(StepKind::Comment), ..StepDetail::default() };
+    let board_read = |at| Step { detail: Some(board_detail.clone()), ..step(By::Agent, "Read the team board", at) };
+    let computers = |at| step(By::Agent, "Checked your computers", at);
+    let failed_detail = StepDetail {
+        status: icebow_proto::StepStatus::Failed,
+        kind: Some(StepKind::Read),
+        output: Some("No linked pull request.".into()),
+        ..StepDetail::default()
+    };
+    let failed = |at| Step {
+        detail: Some(failed_detail.clone()),
+        ..step(By::Agent, "Could not read CI logs: No linked pull request.", at)
+    };
+    let steps = [board_read(1), board_read(2), board_read(3), computers(4), computers(5), failed(6), failed(7)];
+    let blocks = build(&steps, Now::default(), None);
+    let Block::Work(work) = &blocks[0] else { panic!("work") };
+    assert_eq!(work.entries.len(), 4);
+    assert_eq!(
+        work.entries[0],
+        Entry::Step { text: "Read the team board".into(), times: 3, detail: Some(board_detail) }
+    );
+    assert_eq!(work.entries[1], Entry::Step { text: "Checked your computers".into(), times: 2, detail: None });
+    assert_eq!(
+        work.entries[2],
+        Entry::Step {
+            text: "Could not read CI logs: No linked pull request.".into(),
+            times: 1,
+            detail: Some(failed_detail.clone()),
+        }
+    );
+    assert_eq!(
+        work.entries[3],
+        Entry::Step {
+            text: "Could not read CI logs: No linked pull request.".into(),
+            times: 1,
+            detail: Some(failed_detail),
+        }
+    );
+    assert_eq!(work.steps(), 7);
+}
+
+#[test]
 fn a_running_turn_ends_in_live_work_that_thinks_until_it_does_something() {
     let now = |since_ms| Now { live: true, since_ms, begun_ms: 1_000, ..Now::default() };
     let blocks = build(&[], now(1_000), first());

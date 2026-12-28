@@ -310,15 +310,38 @@ impl Agent {
         for (at, (tool, given)) in std::mem::take(&mut self.errands).into_iter().enumerate() {
             let named = format!("mcp__icebow__{tool}");
             let id = if at == 0 { "t-errand".to_owned() } else { format!("t-errand-{at}") };
-            self.tool(&id, "other", &named, &named);
+            self.update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "title": named,
+                "kind": "other",
+                "rawInput": given,
+                "status": "in_progress"
+            }));
             let came = match &self.tools {
                 Some((program, arguments)) => use_tool(program, arguments, &tool, given, self.waits),
                 None => Err("I was given no tools of Icebow\u{2019}s.".to_owned()),
             };
             let between = if at == 0 { "" } else { "\n\n" };
             match came {
-                Ok(said) => self.says(&format!("{between}**Asked.** {said}")),
-                Err(why) => self.says(&format!("{between}**Could not ask.** {why}")),
+                Ok(said) => {
+                    self.update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": id,
+                        "status": "completed",
+                        "rawOutput": said
+                    }));
+                    self.says(&format!("{between}**Asked.** {said}"));
+                }
+                Err(why) => {
+                    self.update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": id,
+                        "status": "failed",
+                        "rawOutput": why
+                    }));
+                    self.says(&format!("{between}**Could not ask.** {why}"));
+                }
             }
         }
         if std::mem::take(&mut self.holds_on) {
