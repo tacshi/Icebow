@@ -3997,7 +3997,8 @@
         "staged_one": "v%{version} preparada (1 archivo)",
         "update_to": "Actualizar a v%{version}",
         "updating": "Actualizando"
-      }
+      },
+      "waits_for_node": "Descargando Node.js en %{hosts}. Este plugin se iniciará cuando termine."
     },
     "projects": {
       "checking_work": "Comprobando trabajo local…",

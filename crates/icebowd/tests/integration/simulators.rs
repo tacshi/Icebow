@@ -65,6 +65,7 @@ fn a_running_emulator_is_listed_to_a_device_that_sees_it_and_taps_it() {
     let home = home("simulators");
     let mut overrides = icebowd::HostOverrides::new();
     overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
     overrides.adb_server_port = Some(port);
     icebowd::set_host_overrides(&home, overrides);
     let _host = host(&home, 10);

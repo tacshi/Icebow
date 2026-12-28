@@ -3,6 +3,7 @@ mod forge;
 mod haptics;
 mod jobs;
 mod mcp_app;
+mod node;
 mod remote;
 mod sync;
 

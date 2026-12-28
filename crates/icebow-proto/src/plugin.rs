@@ -720,6 +720,9 @@ pub struct PluginSummary {
     /// project files: the host's system cannot limit it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_user_files: bool,
+    /// It starts once the host has downloaded the Node.js it runs on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_node: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inject: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

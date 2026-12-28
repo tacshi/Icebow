@@ -159,6 +159,7 @@ pub(super) fn stub_summary_from_synced(id: &str, synced: &SyncedPlugin, built_in
         running: false,
         sandboxed: false,
         reads_user_files: false,
+        waits_for_node: false,
         inject: Vec::new(),
         tools: Vec::new(),
         canvases: Vec::new(),
@@ -194,11 +195,11 @@ pub(super) fn format_host_list(names: &[&str]) -> String {
     }
 }
 
-/// The computers among `hosts` on which their plugin can read any file of the user's, or nothing.
-pub(super) fn hosts_reading_user_files(hosts: &[HostPluginEntry]) -> String {
+/// The computers among `hosts` on which `holds` is true of their plugin, or nothing.
+pub(super) fn hosts_where(hosts: &[HostPluginEntry], holds: fn(&PluginSummary) -> bool) -> String {
     let names: Vec<&str> = hosts
         .iter()
-        .filter(|entry| entry.summary.as_ref().is_some_and(|summary| summary.reads_user_files))
+        .filter(|entry| entry.summary.as_ref().is_some_and(holds))
         .map(|entry| entry.name.as_str())
         .collect();
     format_host_list(&names)
@@ -615,6 +616,7 @@ mod tests {
             running: false,
             sandboxed: true,
             reads_user_files: false,
+            waits_for_node: false,
             inject: Vec::new(),
             tools: Vec::new(),
             canvases: Vec::new(),
@@ -756,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn names_only_the_computers_where_a_plugin_reads_user_files() {
+    fn names_only_the_computers_where_something_holds_of_a_plugin() {
         let entry = |name: &str, reads_user_files: bool| {
             let mut summary = sample_summary("git", "Git", PluginSourceKind::LocalDir);
             summary.reads_user_files = reads_user_files;
@@ -774,7 +776,7 @@ mod tests {
         let mut missing = entry("Old PC", true);
         missing.summary = None;
         let hosts = [entry("This Mac", false), entry("Work PC", true), missing];
-        assert_eq!(hosts_reading_user_files(&hosts), "Work PC");
-        assert_eq!(hosts_reading_user_files(&hosts[..1]), "");
+        assert_eq!(hosts_where(&hosts, |plugin| plugin.reads_user_files), "Work PC");
+        assert_eq!(hosts_where(&hosts[..1], |plugin| plugin.reads_user_files), "");
     }
 }

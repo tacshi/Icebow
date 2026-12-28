@@ -1,5 +1,6 @@
 #[cfg(windows)]
 pub(crate) mod acl;
+pub(crate) mod disk;
 pub(crate) mod editors;
 pub(crate) mod history;
 pub(crate) mod info;

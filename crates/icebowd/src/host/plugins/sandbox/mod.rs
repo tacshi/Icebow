@@ -7,8 +7,8 @@
 //! - **Control-socket & `<ICEBOW_HOME>` isolation:** macOS Seatbelt and Linux `bwrap` mask the
 //!   entire `<ICEBOW_HOME>` directory (`icebowd.sock`, `icebowd.local`, `state.sqlite*`, `roles.json`,
 //!   `plugins/secrets`, and sibling plugins), re-exposing only the plugin's own code folder
-//!   (read-only) and `ICEBOW_PLUGIN_DATA_DIR` (read-write), plus workspace roots (including
-//!   `<ICEBOW_HOME>/worktrees`) when permitted. Windows seals `<ICEBOW_HOME>` files and private
+//!   and [`RUNTIMES`] (read-only) and `ICEBOW_PLUGIN_DATA_DIR` (read-write), plus workspace roots
+//!   (including `<ICEBOW_HOME>/worktrees`) when permitted. Windows seals `<ICEBOW_HOME>` files and private
 //!   directories, isolates per-plugin code and `plugins\data\<id>` folders via per-plugin
 //!   Restricted SIDs and Protected DACLs without ever touching user repository NTFS ACLs/SACLs,
 //!   and enforces network lockdown when `permissions.network` is blocked.
@@ -39,6 +39,10 @@ use super::manifest::PermissionsSpec;
 use crate::machine::terminals::job::Tree;
 
 pub(in crate::host::plugins) const SANDBOX_ENV: &str = "ICEBOW_PLUGIN_SANDBOX";
+
+/// The folder of `<ICEBOW_HOME>` for the programs Icebow downloads to run plugins on. Every plugin
+/// may read it and none may write to it.
+pub(in crate::host::plugins) const RUNTIMES: &str = "runtimes";
 
 pub(in crate::host::plugins) const PASSTHROUGH_OS_ENV: &[&str] = &[
     "PATH",
@@ -708,6 +712,9 @@ pub(in crate::host::plugins) fn build_macos_sbpl(
     allow_ancestor_metadata(&mut rules, paths.icebow_home, paths.plugin_dir);
     allow_ancestor_metadata(&mut rules, paths.icebow_home, paths.data_dir);
     rules.push_str(&format!("(allow file-read* (subpath \"{plugin_escaped}\"))\n"));
+    let runtimes = paths.icebow_home.join(RUNTIMES);
+    allow_ancestor_metadata(&mut rules, paths.icebow_home, &runtimes);
+    rules.push_str(&format!("(allow file-read* (subpath \"{}\"))\n", sbpl_escape(&runtimes)));
     rules.push_str(&format!("(allow file-read* file-write* (subpath \"{data_escaped}\"))\n"));
     if fs_mode != FsMode::None {
         let mut opened_worktrees_root = false;
@@ -896,6 +903,11 @@ pub(in crate::host::plugins) fn build_linux_bwrap_args(
     if paths.plugin_dir.exists() {
         wrapped.extend(["--ro-bind".to_owned(), pd.clone(), pd]);
     }
+    let runtimes = paths.icebow_home.join(RUNTIMES);
+    if runtimes.is_dir() {
+        let at = runtimes.to_string_lossy().into_owned();
+        wrapped.extend(["--ro-bind".to_owned(), at.clone(), at]);
+    }
     if paths.data_dir.exists() {
         wrapped.extend(["--bind".to_owned(), dd.clone(), dd]);
     }
@@ -1069,6 +1081,38 @@ mod tests {
         assert!(tmpfs_ssh_idx > ro_home_idx, "bwrap must mask ~/.ssh after binding $HOME workspace_root");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_plugin_may_read_what_plugins_run_on_and_not_change_it() {
+        let home = std::env::temp_dir().join(format!("icebow-sbx-runtimes-{}", std::process::id()));
+        let (runtimes, plugin_dir, data_dir) =
+            (home.join(RUNTIMES), home.join("plugins/p"), home.join("plugins/data/p"));
+        for dir in [&runtimes, &plugin_dir, &data_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let paths =
+            SandboxPaths { icebow_home: &home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+        for filesystem in ["none", "worktree_write", "host"] {
+            let perms = PermissionsSpec {
+                network: NetworkPermission::Blocked,
+                filesystem: filesystem.into(),
+                secrets: Vec::new(),
+                auth: Vec::new(),
+            };
+            let sbpl = build_macos_sbpl(&perms, &paths, None);
+            let sealed = format!("(deny file-read* file-write* (subpath \"{}\"))", sbpl_escape(&home));
+            let opened = format!("(subpath \"{}\")", sbpl_escape(&runtimes));
+            let rules: Vec<&str> = sbpl.lines().filter(|line| line.contains(&opened)).collect();
+            assert_eq!(rules, [format!("(allow file-read* {opened})")], "{filesystem}");
+            assert!(sbpl.find(&sealed).unwrap() < sbpl.find(&opened).unwrap(), "{filesystem}");
+
+            let bwrap = build_linux_bwrap_args("node", &[], &perms, &paths, None, None);
+            let at = |path: &Path| bwrap.iter().position(|arg| *arg == path.to_string_lossy()).unwrap();
+            assert!(at(&home) < at(&runtimes), "{filesystem}");
+            assert_eq!(bwrap[at(&runtimes) - 1], "--ro-bind", "{filesystem}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

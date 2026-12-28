@@ -1,4 +1,4 @@
-//! Moving and removing a plugin's folder just after its program was stopped. Windows lets go of a
+//! Moving and removing a folder just after a program in it was stopped. Windows lets go of a
 //! stopped program's files and working folder a moment later, and a virus scanner may hold them for
 //! another moment, so both are tried again for a short while before they count as failed.
 
@@ -11,12 +11,12 @@ const FIRST_WAIT: Duration = Duration::from_millis(10);
 const LONGEST_WAIT: Duration = Duration::from_millis(400);
 
 /// Moves `from` to `to`.
-pub(in crate::host::plugins) async fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) async fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
     patiently(|| std::fs::rename(from, to)).await
 }
 
 /// Removes `dir` and all in it. A folder that isn't there counts as removed.
-pub(in crate::host::plugins) async fn remove_folder(dir: &Path) -> io::Result<()> {
+pub(crate) async fn remove_folder(dir: &Path) -> io::Result<()> {
     patiently(|| match std::fs::remove_dir_all(dir) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,

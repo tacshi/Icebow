@@ -84,6 +84,7 @@ fn offers(session: &SessionSummary) -> bool {
 fn configure_ci_host(home: &Path, fake_ci: Option<&str>) {
     let mut overrides = icebowd::HostOverrides::new();
     overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
     overrides.gh = Some(fake_gh().into());
     overrides.fake_ci = fake_ci.map(str::to_owned);
     icebowd::set_host_overrides(home, overrides);

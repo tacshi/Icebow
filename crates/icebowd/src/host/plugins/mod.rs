@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use super::shared::Shared;
 use crate::{
     files::forge::{ForgeCallError, ForgeConnectors},
-    machine::vault::SecretVault,
+    machine::{disk::folders, vault::SecretVault},
 };
 
 pub(crate) use self::runtime::forge::enabled_plugin_forge_for_host;
@@ -61,7 +61,7 @@ use self::{
     extensions::ProviderQuotaStore,
     intercept::TURN_INTERCEPT_TIMEOUT,
     lifecycle::{
-        builtin, folders, sync,
+        builtin, sync,
         updates::{self, copy_plugin_source_to_staging, hash_plugin_dir},
     },
     manifest::{
@@ -71,6 +71,7 @@ use self::{
     outbox::Outbox,
     runtime::{
         mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
+        node::NodeRuntime,
         subprocess::{
             self, CALL_TIMEOUT, DeclaredToolPolicy, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess,
             RpcCallError, is_plugin_peer, sanitize_plugin_link,
@@ -165,6 +166,7 @@ struct PluginSlot {
     secrets: Arc<SecretVault>,
     connectors: Arc<HostConnectors>,
     pgids: PgidRegistry,
+    node: Arc<NodeRuntime>,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
 }
 
@@ -234,6 +236,7 @@ impl PluginSlot {
                 &self.manifest.permissions,
                 &self.dir,
             ),
+            waits_for_node: self.waits_for_node(),
             inject: self.manifest.inject.clone(),
             tools: scope.tool_names(),
             canvases: scope.canvas_ids(),
@@ -341,17 +344,11 @@ impl PluginSlot {
                 existing.terminate();
             }
         }
+        let command = self.node.command(&self.manifest.runtime.command).map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
-        let spawned = PluginProcess::spawn(
-            icebow_home,
-            &self.dir,
-            &self.manifest.runtime.command,
-            &child_env,
-            &self.manifest.permissions,
-            ctx,
-        )
-        .await?;
+        let spawned =
+            PluginProcess::spawn(icebow_home, &self.dir, &command, &child_env, &self.manifest.permissions, ctx).await?;
         *guard = SlotBackend::Subprocess { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
         Ok(spawned)
     }
@@ -384,17 +381,12 @@ impl PluginSlot {
                 existing.terminate();
             }
         }
+        let command = self.node.command(&self.manifest.runtime.command).map_err(RpcCallError::App)?;
         let ctx = self.build_host_context(bridge, triggers);
         let child_env = self.manifest.runtime.resolve_child_env(&self.manifest.id, &self.secrets);
-        let spawned = McpBridgeProcess::spawn(
-            icebow_home,
-            &self.dir,
-            &self.manifest.runtime.command,
-            &child_env,
-            &self.manifest.permissions,
-            ctx,
-        )
-        .await?;
+        let spawned =
+            McpBridgeProcess::spawn(icebow_home, &self.dir, &command, &child_env, &self.manifest.permissions, ctx)
+                .await?;
         *guard = SlotBackend::Mcp { proc: spawned.clone(), secret_gen: cur_secret_gen, roots: cur_roots };
         Ok(spawned)
     }
@@ -495,12 +487,20 @@ impl PluginSlot {
             .map_err(|e| anyhow!("{e}"))
     }
 
+    /// Whether it starts once the Node.js it runs on is downloaded.
+    fn waits_for_node(&self) -> bool {
+        self.enabled && self.node.is_awaited_by(&self.manifest.runtime.command)
+    }
+
     async fn ensure_warm(
         &self,
         icebow_home: &Path,
         bridge: &Arc<dyn HostBridge>,
         triggers: &Arc<Schedules>,
     ) -> Result<()> {
+        if self.enabled {
+            self.node.command(&self.manifest.runtime.command).map_err(|why| anyhow!(why))?;
+        }
         if !self.should_prewarm() {
             return Ok(());
         }
@@ -597,6 +597,7 @@ pub(crate) struct PluginManager {
     forges: std::sync::OnceLock<Arc<ForgeConnectors>>,
     quotas: Arc<ProviderQuotaStore>,
     pgids: PgidRegistry,
+    node: Arc<NodeRuntime>,
     bridge: Arc<dyn HostBridge>,
     outbox: Arc<Outbox>,
     triggers: Arc<Schedules>,
@@ -624,6 +625,16 @@ impl PluginManager {
         shared: Arc<Shared>,
         connectors: Arc<HostConnectors>,
     ) -> Result<Arc<Self>> {
+        Self::open_on(NodeRuntime::open(home), home, bridge, shared, connectors)
+    }
+
+    fn open_on(
+        node: Arc<NodeRuntime>,
+        home: &Path,
+        bridge: Arc<dyn HostBridge>,
+        shared: Arc<Shared>,
+        connectors: Arc<HostConnectors>,
+    ) -> Result<Arc<Self>> {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
         let secrets = Arc::new(SecretVault::open(&plugins_root)?);
@@ -638,6 +649,7 @@ impl PluginManager {
             forges: std::sync::OnceLock::new(),
             quotas: Arc::new(ProviderQuotaStore::default()),
             pgids: PgidRegistry::default(),
+            node,
             bridge,
             outbox: Arc::new(Outbox::new(shared.clone())),
             triggers: Arc::new(Schedules::new(shared)),
@@ -702,20 +714,12 @@ impl PluginManager {
                 true
             })
         });
-        let warm_slots: Vec<Arc<PluginSlot>> = self
-            .slots
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .filter(|s| s.should_prewarm())
-            .cloned()
-            .collect();
+        let warm_slots: Vec<Arc<PluginSlot>> =
+            self.slots.read().unwrap_or_else(|p| p.into_inner()).values().filter(|s| s.enabled).cloned().collect();
         for slot in warm_slots {
-            let home = self.icebow_home.clone();
-            let bridge = self.bridge.clone();
-            let triggers = self.triggers.clone();
+            let mgr = self.clone();
             tokio::spawn(async move {
-                if let Err(why) = slot.ensure_warm(&home, &bridge, &triggers).await {
+                if let Err(why) = mgr.warm(&slot).await {
                     slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
                 }
             });
@@ -724,6 +728,43 @@ impl PluginManager {
         self.triggers.nudge();
         self.spawn_update_checker();
         self.spawn_sync_reconciler();
+    }
+
+    /// Starts what `slot` keeps running. While Node.js is being downloaded, one that has none to
+    /// run on, or that does not start on the one there is, starts once that is done, which the
+    /// caller does not wait for.
+    async fn warm(&self, slot: &Arc<PluginSlot>) -> Result<()> {
+        if slot.enabled {
+            let _begins_the_download = slot.node.command(&slot.manifest.runtime.command);
+        }
+        let is_coming = slot.enabled && slot.node.is_coming_for(&slot.manifest.runtime.command);
+        let started = if slot.waits_for_node() {
+            None
+        } else {
+            Some(slot.ensure_warm(&self.icebow_home, &self.bridge, &self.triggers).await)
+        };
+        if !is_coming || matches!(started, Some(Ok(()))) {
+            return started.unwrap_or(Ok(()));
+        }
+        let slot = slot.clone();
+        let home = self.icebow_home.clone();
+        let bridge = self.bridge.clone();
+        let triggers = self.triggers.clone();
+        let outbox = self.outbox.clone();
+        tokio::spawn(async move {
+            slot.node.settled().await;
+            if slot.decommissioned.load(Ordering::SeqCst) {
+                return;
+            }
+            let trouble = match slot.ensure_warm(&home, &bridge, &triggers).await {
+                Ok(()) => String::new(),
+                Err(why) => format!("{why:#}"),
+            };
+            slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(trouble);
+            outbox.nudge();
+            bridge.on_settings_changed();
+        });
+        started.unwrap_or(Ok(()))
     }
 
     fn discover_installed(&self) {
@@ -777,6 +818,7 @@ impl PluginManager {
             secrets: self.secrets.clone(),
             connectors: self.connectors.clone(),
             pgids: self.pgids.clone(),
+            node: self.node.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
         });
         Ok((slot, seeds))
@@ -953,6 +995,7 @@ impl PluginManager {
                     && !s.decommissioned.load(Ordering::SeqCst)
                     && s.manifest.tier == PluginTier::Subprocess
                     && s.scope.lock().unwrap_or_else(|p| p.into_inner()).has_any_hooks()
+                    && !s.waits_for_node()
             })
             .cloned()
             .collect()
@@ -1192,7 +1235,7 @@ impl PluginManager {
         if let Some(old) = prev {
             old.stop_process().await;
         }
-        if target_enabled && let Err(why) = slot.ensure_warm(&self.icebow_home, &self.bridge, &self.triggers).await {
+        if target_enabled && let Err(why) = self.warm(&slot).await {
             slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
         }
         self.outbox.nudge();
@@ -1287,7 +1330,7 @@ impl PluginManager {
             old.stop_process().await;
         }
         if fresh.enabled {
-            fresh.ensure_warm(&self.icebow_home, &self.bridge, &self.triggers).await?;
+            self.warm(&fresh).await?;
         }
         self.outbox.nudge();
         self.triggers.nudge();
@@ -1361,7 +1404,7 @@ impl PluginManager {
             old.stop_process().await;
         }
         if enabled {
-            if let Err(why) = fresh.ensure_warm(&self.icebow_home, &self.bridge, &self.triggers).await {
+            if let Err(why) = self.warm(&fresh).await {
                 fresh.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
             }
             self.outbox.nudge();

@@ -38,6 +38,7 @@ fn stage_repo_plugin(name: &str, dst: &Path) {
 fn configure_plugin_host(home: &std::path::Path) {
     let mut overrides = icebowd::HostOverrides::new();
     overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
     overrides.allow_local_oauth = true;
     overrides.plugin_sandbox_off = cfg!(not(any(target_os = "macos", target_os = "linux", target_os = "windows")));
     icebowd::set_host_overrides(home, overrides);

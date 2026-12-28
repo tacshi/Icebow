@@ -7,7 +7,14 @@ How to run Icebow from source, what each part is, and how each platform is built
 ## Run it
 
 It needs Rust (stable) and the [NSH](https://nsh.dev) command line at the version in `Cargo.toml`. Go
-is needed for the built-in Tailscale helper, and Node for the tests of the two services.
+is needed for the built-in Tailscale helper, and Node for the tests of the two services and of the
+plugins.
+
+Plugins run on a Node.js that `icebowd` downloads when one that needs it is enabled. Which release is
+in `crates/icebowd/src/host/plugins/runtime/node.rs`, with its hashes: update both together, from the
+`SHASUMS256.txt` of the release once its signature is checked, then run the test that downloads it
+with `cargo test -p icebowd --lib plugins::tests::node -- --ignored`. `ICEBOW_NODE` names another
+`node` to run them on.
 
 ```sh
 make daemon   # the host on this machine, in this terminal. It runs the agent chosen in

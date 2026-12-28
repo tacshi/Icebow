@@ -105,6 +105,7 @@ impl Bench {
 
         let mut overrides = HostOverrides::new();
         overrides.isolate_process_proxy = true;
+        overrides.no_node_download = true;
         overrides.gh = Some(home.join("no-such-gh"));
         icebowd::set_host_overrides(&home, overrides.clone());
 
