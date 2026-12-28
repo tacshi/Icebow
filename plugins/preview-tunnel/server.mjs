@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { createInterface } from 'node:readline';
+
+import { hostCall, serve } from './sdk.mjs';
 
 const TAILSCALE_HTTPS_PORTS = [8443, 10000, 443];
 const PROVIDER_CACHE_MS = 15000;
@@ -8,8 +9,6 @@ const MAX_MINUTES = 24 * 60;
 // How a tunnel reaches Tailscale: private to the person's own devices, or public.
 const TAILSCALE_WAYS = { 'tailscale-private': 'serve', tailscale: 'funnel' };
 
-let nextRpcId = 1;
-const pendingHostCalls = new Map();
 const tunnels = new Map(); // port -> { port, httpsPort, label, session, provider, url, status, expiresAt, logs, child, timer, expiry }
 const detectedServers = new Map(); // `${session}:${port}` -> { session, port, name, url }
 
@@ -53,32 +52,6 @@ function detectProviders({ force = false } = {}) {
   };
   cachedProvidersAt = now;
   return cachedProviders;
-}
-
-function hostCall(method, params, timeoutMs = 30000) {
-  return new Promise((resolve, reject) => {
-    if (stdinClosed) {
-      reject(new Error('Host stdin closed'));
-      return;
-    }
-    const id = nextRpcId++;
-    const timer = setTimeout(() => {
-      if (pendingHostCalls.delete(id)) {
-        reject(new Error(`Host RPC ${method} timed out`));
-      }
-    }, timeoutMs);
-    pendingHostCalls.set(id, {
-      resolve: (val) => {
-        clearTimeout(timer);
-        resolve(val);
-      },
-      reject: (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    });
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  });
 }
 
 function serializeState() {
@@ -550,110 +523,22 @@ async function handleHook(event, payload) {
   return { ok: true };
 }
 
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-let inFlight = 0;
-let stdinClosed = false;
-let shuttingDown = false;
-
-function shutdownAndExit() {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  stopAllTunnels();
-  process.exit(0);
-}
-
-function rejectAllPendingHostCalls() {
-  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
-    pendingHostCalls.delete(id);
-    pending.reject(new Error('Host stdin closed'));
-  }
-}
-
-function maybeExitOnEof() {
-  if (stdinClosed && inFlight === 0) {
-    shutdownAndExit();
-  }
-}
-
-rl.on('close', () => {
-  stdinClosed = true;
-  rejectAllPendingHostCalls();
-  maybeExitOnEof();
-});
-process.stdin.on('end', () => {
-  stdinClosed = true;
-  rejectAllPendingHostCalls();
-  maybeExitOnEof();
-});
-
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-  let frame;
-  try {
-    frame = JSON.parse(line);
-  } catch {
-    return;
-  }
-
-  if (!frame.method) {
-    if (frame.id != null && pendingHostCalls.has(frame.id)) {
-      const pending = pendingHostCalls.get(frame.id);
-      pendingHostCalls.delete(frame.id);
-      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-      else pending.resolve(frame.result);
-    }
-    return;
-  }
-
-  inFlight += 1;
-  const hasId = frame.id !== undefined && frame.id !== null;
-  const reply = (result) => {
-    if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
-  };
-  const fail = (err) => {
-    if (!hasId) return;
-    process.stdout.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: frame.id,
-        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
-      }) + '\n',
-    );
-  };
-
-  try {
-    if (frame.method === 'plugin.initialize') {
-      reply({ protocol: 'icebow-plugin/1' });
+serve(
+  {
+    initialize: () => {
       setImmediate(() => {
         detectProviders({ force: true });
         pushCanvasState();
       });
-    } else if (frame.method === 'plugin.call') {
-      reply(await handleAction(frame.params?.method, frame.params?.params, frame.params?.session));
-    } else if (frame.method === 'plugin.tool_call') {
-      reply(await handleAction(frame.params?.tool, frame.params?.arguments, frame.params?.session));
-    } else if (frame.method === 'plugin.hook') {
-      reply(await handleHook(frame.params?.event, frame.params?.payload));
-    } else if (frame.method === 'plugin.canvas_event') {
-      if (frame.params?.action === 'stop' && frame.params?.payload?.port) {
-        stopTunnel(Number(frame.params.payload.port));
-        await pushCanvasState();
-      }
-      reply({ ok: true });
-    } else if (frame.method === 'plugin.shutdown') {
-      stopAllTunnels();
-      reply({ ok: true });
-      setTimeout(() => shutdownAndExit(), 30);
-    } else {
-      fail(new Error(`Unsupported RPC: ${frame.method}`));
-    }
-  } catch (err) {
-    fail(err);
-  } finally {
-    inFlight -= 1;
-    maybeExitOnEof();
-  }
-});
-
-process.on('SIGTERM', shutdownAndExit);
-process.on('SIGINT', shutdownAndExit);
+    },
+    call: ({ method, params, session }) => handleAction(method, params, session),
+    tool_call: ({ tool, arguments: args, session }) => handleAction(tool, args, session),
+    hook: ({ event, payload }) => handleHook(event, payload),
+    canvas_event: async ({ action, payload }) => {
+      if (action !== 'stop' || !payload?.port) return;
+      stopTunnel(Number(payload.port));
+      await pushCanvasState();
+    },
+  },
+  { strict: true, onExit: stopAllTunnels },
+);

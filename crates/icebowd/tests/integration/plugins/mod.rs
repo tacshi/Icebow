@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use icebow_client::Update;
 use icebow_proto::{
@@ -13,18 +17,28 @@ use crate::common::SOON;
 
 mod mobile_ota;
 
-fn repo_plugin_dir(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("plugins")
-        .join(name)
+/// Copies the repository's plugin `name` into `dst` as `icebowd` installs it, `sdk.mjs` included.
+fn stage_repo_plugin(name: &str, dst: &Path) {
+    fn copy_dir(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap().map(Result::unwrap) {
+            let to = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    copy_dir(&plugins.join(name), dst);
+    std::fs::copy(plugins.join("sdk.mjs"), dst.join("sdk.mjs")).unwrap();
 }
 
 fn configure_plugin_host(home: &std::path::Path) {
     let mut overrides = icebowd::HostOverrides::new();
     overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
     overrides.allow_local_oauth = true;
     overrides.plugin_sandbox_off = cfg!(not(any(target_os = "macos", target_os = "linux", target_os = "windows")));
     icebowd::set_host_overrides(home, overrides);
@@ -55,7 +69,8 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     icebow_client::ask_once(&home, Call::AddProject { path: ws_dir.to_string_lossy().into_owned() }).unwrap();
 
     // 1. Install preview-tunnel into the live host over icebow/2.
-    let tunnel_dir = repo_plugin_dir("preview-tunnel");
+    let tunnel_dir = ext_dir.join("preview-tunnel-src");
+    stage_repo_plugin("preview-tunnel", &tunnel_dir);
     let added_tunnel =
         icebow_client::ask_once(&home, Call::AddPlugin { path: tunnel_dir.to_string_lossy().into_owned() }).unwrap();
     let tunnel_summary: PluginSummary = serde_json::from_value(added_tunnel["plugin"].clone()).unwrap();
@@ -159,13 +174,10 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     assert!(!checklist_sum.running);
 
     let mock_linear_url = spawn_sync_mock_linear_graphql("Bearer lin_oauth_integration_xyz");
-    let linear_src = repo_plugin_dir("linear");
     let linear_dir = ext_dir.join("linear-live");
-    std::fs::create_dir_all(linear_dir.join("ui")).unwrap();
-    std::fs::copy(linear_src.join("server.mjs"), linear_dir.join("server.mjs")).unwrap();
-    std::fs::copy(linear_src.join("ui/board.html"), linear_dir.join("ui/board.html")).unwrap();
+    stage_repo_plugin("linear", &linear_dir);
     let mut linear_manifest: Value =
-        serde_json::from_str(&std::fs::read_to_string(linear_src.join("icebow-plugin.json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(linear_dir.join("icebow-plugin.json")).unwrap()).unwrap();
     linear_manifest["runtime"]["env"] = json!({ "LINEAR_API_URL": mock_linear_url });
     std::fs::write(linear_dir.join("icebow-plugin.json"), serde_json::to_string_pretty(&linear_manifest).unwrap())
         .unwrap();

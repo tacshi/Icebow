@@ -37,6 +37,20 @@ fn may_run(_: &std::fs::Metadata) -> bool {
     true
 }
 
+/// The program called `name` on this computer's `PATH`.
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
+    std::env::split_paths(&path)
+        .flat_map(|folder| endings.iter().map(move |ending| folder.join(format!("{name}{ending}"))))
+        .find(|program| is_executable(program))
+}
+
+/// Whether this is a Linux whose C library is musl, which programs built for glibc do not run on.
+pub(crate) fn runs_musl() -> bool {
+    cfg!(target_os = "linux") && Path::new(&format!("/lib/libc.musl-{}.so.1", std::env::consts::ARCH)).exists()
+}
+
 /// Has macOS read this program's bundle now, while the path it was started from is still there.
 /// Its frameworks read it from that path the first time they need it, as the window server's does
 /// when the host first looks for the system's prompts, and crash if the program's folder has been

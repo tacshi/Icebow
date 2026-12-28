@@ -1200,7 +1200,7 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
             let ans = icebow_client::ask_once(&home, Call::AddPlugin { path: spec })?;
             let p: icebow_proto::PluginSummary =
                 serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
-            Ok(format!("Installed plugin `{}` ({}) v{}.", p.id, p.name, p.version))
+            Ok(format!("Installed plugin `{}` ({}) v{}.{}", p.id, p.name, p.version, reads_user_files_warning(&p)))
         }
         [sub, rest @ ..] if sub == "check-updates" => {
             let mut json_out = false;
@@ -1291,7 +1291,8 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
             )?;
             let p: icebow_proto::PluginSummary =
                 serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
-            Ok(format!("Mounted MCP server `{}` ({}) with {} tool(s).", p.id, p.name, p.tools.len()))
+            let warning = reads_user_files_warning(&p);
+            Ok(format!("Mounted MCP server `{}` ({}) with {} tool(s).{warning}", p.id, p.name, p.tools.len()))
         }
         [sub, id] if sub == "reload" => {
             let ans = icebow_client::ask_once(&home, Call::ReloadPlugin { plugin: id.clone() })?;
@@ -1321,6 +1322,15 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
             "usage: icebowd plugin <ls [--json] | builtins [--json] | add-builtin <id> | add <folder|github:owner/repo[:subdir]|https://.../release.json> | add-mcp <id> [--name <label>] [--env K=V]... [--secret-env ENV=SECRET]... -- <cmd...> | check-updates [<id>] [--json] | update <id> [--yes] | reload <id> | enable <id> | disable <id> | rm <id>>"
                 .into(),
         ),
+    }
+}
+
+/// A line to print after adding `plugin`, or nothing.
+fn reads_user_files_warning(plugin: &icebow_proto::PluginSummary) -> &'static str {
+    if plugin.reads_user_files {
+        "\nWarning: Windows cannot limit this plugin's program. It can read any file you can, not only your projects."
+    } else {
+        ""
     }
 }
 

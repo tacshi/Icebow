@@ -158,6 +158,8 @@ pub(super) fn stub_summary_from_synced(id: &str, synced: &SyncedPlugin, built_in
         enabled: synced.enabled,
         running: false,
         sandboxed: false,
+        reads_user_files: false,
+        waits_for_node: false,
         inject: Vec::new(),
         tools: Vec::new(),
         canvases: Vec::new(),
@@ -191,6 +193,16 @@ pub(super) fn format_host_list(names: &[&str]) -> String {
             tr_args_string("settings.plugins.fleet.hosts_more", &[("first", first), ("count", &rest.len())])
         }
     }
+}
+
+/// The computers among `hosts` on which `holds` is true of their plugin, or nothing.
+pub(super) fn hosts_where(hosts: &[HostPluginEntry], holds: fn(&PluginSummary) -> bool) -> String {
+    let names: Vec<&str> = hosts
+        .iter()
+        .filter(|entry| entry.summary.as_ref().is_some_and(holds))
+        .map(|entry| entry.name.as_str())
+        .collect();
+    format_host_list(&names)
 }
 
 pub(super) fn host_has_error(entry: &HostPluginEntry) -> bool {
@@ -603,6 +615,8 @@ mod tests {
             enabled: true,
             running: false,
             sandboxed: true,
+            reads_user_files: false,
+            waits_for_node: false,
             inject: Vec::new(),
             tools: Vec::new(),
             canvases: Vec::new(),
@@ -741,5 +755,28 @@ mod tests {
         summary.scorecard.p50_latency_ms = 14;
         entry.summary = Some(summary);
         assert_eq!(host_status_text(&entry, &[]), "Running \u{00b7} 14ms");
+    }
+
+    #[test]
+    fn names_only_the_computers_where_something_holds_of_a_plugin() {
+        let entry = |name: &str, reads_user_files: bool| {
+            let mut summary = sample_summary("git", "Git", PluginSourceKind::LocalDir);
+            summary.reads_user_files = reads_user_files;
+            HostPluginEntry {
+                home: PathBuf::from("/").join(name),
+                host_id: name.into(),
+                name: name.into(),
+                is_own: false,
+                connected: true,
+                summary: Some(summary),
+                sync_state: None,
+                missing_secret: false,
+            }
+        };
+        let mut missing = entry("Old PC", true);
+        missing.summary = None;
+        let hosts = [entry("This Mac", false), entry("Work PC", true), missing];
+        assert_eq!(hosts_where(&hosts, |plugin| plugin.reads_user_files), "Work PC");
+        assert_eq!(hosts_where(&hosts[..1], |plugin| plugin.reads_user_files), "");
     }
 }

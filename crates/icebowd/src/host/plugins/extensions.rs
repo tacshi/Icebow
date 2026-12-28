@@ -23,6 +23,7 @@ use super::{
     CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
     manifest::{DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, PluginSource, is_safe_relative},
+    sandbox,
     triggers::now_unix_ms,
 };
 use crate::machine::vault::SecretVault;
@@ -681,6 +682,9 @@ pub(crate) fn build_plugin_save_request(
         "Sandbox permissions: network={net} \u{00b7} filesystem={}",
         describe_fs_mode(&m.permissions.filesystem)
     ));
+    if sandbox::reads_user_files(&m.runtime.command, &m.permissions, &staged.dir) {
+        lines.push(format!("\u{26a0} {}", sandbox::READS_USER_FILES));
+    }
     if !m.permissions.secrets.is_empty() {
         lines.push(format!("Secrets requested: {}", m.permissions.secrets.join(", ")));
     }

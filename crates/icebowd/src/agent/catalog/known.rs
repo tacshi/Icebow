@@ -11,10 +11,10 @@ use icebow_proto::{AgentOffer, AgentQuota, AgentSource, Fetched, PinnedRelease};
 use super::{
     account::{self, Account},
     codex,
-    install::{ACP_REGISTRY, CLAUDE_CODE, Installed, Listing, Lists, Offered, claude_code, newer, on_path},
+    install::{ACP_REGISTRY, CLAUDE_CODE, Installed, Listing, Lists, Offered, claude_code, newer},
     quota,
 };
-use crate::machine::program::is_executable;
+use crate::machine::program::{is_executable, on_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownAgent {

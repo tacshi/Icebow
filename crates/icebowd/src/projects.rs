@@ -96,7 +96,8 @@ const WINDOWS_TEMP: [&str; 3] = ["AppData", "Local", "Temp"];
 
 /// Icebow internal subdirectories under `~/.icebow` that are never user projects
 /// (while allowing `~/.icebow/plugins/<name>` for plugin authoring).
-const ICEBOW_INTERNAL_SUBDIRS: [&str; 7] = ["worktrees", "repos", "attached", "handed", "received", "agents", "logs"];
+const ICEBOW_INTERNAL_SUBDIRS: [&str; 8] =
+    ["worktrees", "repos", "attached", "handed", "received", "agents", "logs", "runtimes"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PathRoot {

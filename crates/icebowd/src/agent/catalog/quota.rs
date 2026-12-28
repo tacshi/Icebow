@@ -23,11 +23,8 @@ use tokio::{
     process::Command,
 };
 
-use super::{
-    account::{AGY, CLAUDE, CODEX, claude_cli_candidates, codex_cli},
-    install::on_path,
-};
-use crate::{projects::home_dir, time::parse_rfc3339_ms};
+use super::account::{AGY, CLAUDE, CODEX, claude_cli_candidates, codex_cli};
+use crate::{machine::program::on_path, projects::home_dir, time::parse_rfc3339_ms};
 
 const ASKED_FOR: Duration = Duration::from_secs(20);
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";

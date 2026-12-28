@@ -1432,6 +1432,7 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
     let at_outside = outside.to_string_lossy().into_owned();
     let mut overrides = icebowd::HostOverrides::new();
     overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
     overrides.agent_history = Some(apps.clone());
     icebowd::set_host_overrides(&home, overrides);
     kept_file(
