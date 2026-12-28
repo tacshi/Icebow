@@ -2,6 +2,7 @@ mod card;
 pub mod checks;
 mod git_act;
 mod items;
+mod schedule_act;
 mod search;
 
 pub use card::{
@@ -16,6 +17,7 @@ pub use items::{
     SubagentStep, Todo, TodoState,
 };
 use items::{default_canvas_producer, is_false};
+pub use schedule_act::{ScheduleAct, ScheduleWords};
 pub use search::SessionMatch;
 
 use std::collections::BTreeMap;
@@ -702,6 +704,25 @@ pub enum Call {
     /// Begins it now, once more than its times say.
     #[serde(rename = "schedules.begin")]
     BeginSchedule { id: String },
+    /// What is scheduled on `computer`, in words for an agent: all of it, or the one of `id` in full.
+    #[serde(rename = "schedules.list")]
+    ListSchedules {
+        #[serde(default)]
+        computer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Does something to a schedule on `computer` for the agent of `session`, once the person, asked
+    /// for up to `wait` seconds, allows it.
+    #[serde(rename = "schedules.act")]
+    ActOnSchedule {
+        session: SessionId,
+        #[serde(default)]
+        computer: String,
+        act: ScheduleAct,
+        #[serde(default)]
+        wait: u64,
+    },
     #[serde(rename = "devices.remove")]
     RemoveDevice { device: DeviceId },
     #[serde(rename = "devices.name")]

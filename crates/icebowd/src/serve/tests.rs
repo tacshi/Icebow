@@ -121,6 +121,10 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             from_user: false,
             author_session: Some(SessionId("w2".into())),
         },
+        // An agent's change to a schedule goes by way of the person.
+        Call::SaveSchedule { schedule: icebow_proto::Schedule::default() },
+        Call::RemoveSchedule { id: "a1".into() },
+        Call::BeginSchedule { id: "a1".into() },
         Call::TeamDeliverRemote {
             session: SessionId("w2".into()),
             prompt: "drive arbitrary session".into(),
@@ -155,6 +159,13 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             task: None,
         },
         Call::ForgeQuery { session: SessionId("w1".into()), query: icebow_proto::ForgeQuery::Hosts },
+        Call::ListSchedules { computer: String::new(), id: None },
+        Call::ActOnSchedule {
+            session: SessionId("w1".into()),
+            computer: String::new(),
+            act: icebow_proto::ScheduleAct::Start { id: "a1".into() },
+            wait: 0,
+        },
         Call::TeamRead { session: SessionId("w1".into()), since_post: None },
         Call::BoardPost {
             session: SessionId("w1".into()),

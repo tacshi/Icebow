@@ -1220,3 +1220,59 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
     let guarded_res = ask(Call::AwaitErrand { errand: guarded_id, wait: 5 });
     assert_eq!(guarded_res["errand"]["state"], "refused", "{guarded_res}");
 }
+
+#[test]
+fn an_agent_changes_schedules_only_as_the_person_allows() {
+    let (home, _host, own, updates) = on_its_own("errand-schedules");
+    // Also where agents start sessions unasked: a schedule outlives the session that makes it.
+    icebow_client::ask_once(&home, Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true }).unwrap();
+    let kept = || {
+        let answer = icebow_client::ask_once(&home, Call::Settings {}).unwrap();
+        serde_json::from_value::<Vec<icebow_proto::Schedule>>(answer["settings"]["schedules"].clone()).unwrap()
+    };
+    let ended = |of: &SessionId| {
+        sessions_when(&updates, |sessions| {
+            sessions.iter().any(|session| session.id == *of && session.state == SessionState::Done)
+        });
+        last_message(&home, of)
+    };
+    let answers = |given: serde_json::Value, title: &str, choice: &str| {
+        assert!(own.send(&format!("use icebow.manage_schedule {given}"), &[], None, None));
+        let (asking, request) = asked(&updates);
+        assert_eq!(request.title, title);
+        assert!(own.choose(&asking, &request.id, choice));
+        ended(&asking)
+    };
+    let create = serde_json::json!({
+        "action": "create", "request": "Look around", "time": "09:30", "days": ["mon"], "agent": "Wren"
+    });
+
+    let said = answers(create.clone(), "Do this on a schedule on this computer?", "no");
+    assert!(said.contains("The person said no. No schedule was changed."), "{said}");
+    assert!(kept().is_empty());
+
+    let said = answers(create, "Do this on a schedule on this computer?", "ask");
+    let made = kept().remove(0);
+    assert!(said.contains(&format!("{}: every Monday at 09:30, in no project, with Wren", made.id)), "{said}");
+    assert_eq!((made.text.as_str(), made.agent.as_deref()), ("Look around", Some("wren-acp")));
+
+    assert!(own.send("use icebow.list_schedules {}", &[], None, None));
+    let listing = sessions_when(&updates, |sessions| {
+        sessions.iter().any(|it| it.title.contains("list_schedules") && it.state == SessionState::Done)
+    });
+    let listing = listing.into_iter().find(|it| it.title.contains("list_schedules")).unwrap();
+    assert!(last_message(&home, &listing.id).contains(&made.id), "it is read without asking");
+
+    let pause = serde_json::json!({ "action": "update", "id": made.id, "paused": true });
+    answers(pause, "Change this schedule on this computer?", "ask");
+    assert!(kept()[0].paused && kept()[0].next_ms.is_none());
+
+    let start = serde_json::json!({ "action": "start", "id": made.id });
+    let said = answers(start, "Start this scheduled work on this computer now?", "ask");
+    let begun = kept()[0].session.clone().expect("it began a session");
+    assert!(said.contains(&format!("as session {}", begun.0)), "{said}");
+
+    let remove = serde_json::json!({ "action": "remove", "id": made.id });
+    answers(remove, "Remove this schedule from this computer?", "ask");
+    assert!(kept().is_empty());
+}

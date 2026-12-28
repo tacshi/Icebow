@@ -17,7 +17,7 @@ Icebow's first release, for Mac and Windows, with a host for Linux, and iPhone, 
 - **Undo and ship.** Go back to an earlier message with the files as they were then, and commit, push, open a pull
   request, discard or stash without asking the agent.
 - **Find it again.** Search in a conversation, or in all of them.
-- **Work on a schedule.** Icebow begins a session at the times you choose.
+- **Work on a schedule.** Icebow begins a session at the times you choose, set by you or by an agent you ask.
 - **Asks before it matters.** Guardian lets safe local work through and asks you about the rest.
 - **Beside the session:** terminals, files you can edit, changes, a preview of your dev server, Canvases, and pull requests
   on GitHub, GitLab, Codeberg, Gitea, Forgejo and Bitbucket.

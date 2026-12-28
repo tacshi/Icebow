@@ -504,7 +504,10 @@ impl Sessions {
         }
         let plugin_id = proposal.id.trim().to_ascii_lowercase();
         if !valid_plugin_id(&plugin_id) {
-            bail!("Invalid plugin id `{plugin_id}`.");
+            bail!(
+                "Invalid plugin id `{plugin_id}`: use 1-40 lowercase letters, digits, `-` or `_`, starting with a \
+                 letter, with no `__` and no `_` at the end, and not a name Icebow keeps for itself."
+            );
         }
         let existing = self.plugins.summary_of(&plugin_id);
         let folders = self.folders(session).unwrap_or_default();

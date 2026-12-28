@@ -173,10 +173,12 @@ fn the_diff_pack_shows_new_files_git_does_not_track_yet() {
     assert_eq!(diff_hash(&pack), diff_hash(&pack));
     assert_ne!(diff_hash(&pack), diff_hash("different"));
     assert!(SIDECAR_DISABLED_TOOLS.contains(&"consult"));
-    assert!(READ_ONLY_DISABLED_TOOLS.contains(&"message_rex"));
-    assert!(READ_ONLY_DISABLED_TOOLS.contains(&"start_rex"));
-    assert!(!READ_ONLY_DISABLED_TOOLS.contains(&"list_rex"));
-    assert!(!READ_ONLY_DISABLED_TOOLS.contains(&"read_rex"));
+    for hidden in ["message_rex", "start_rex", "canvas_open", "preview_act", "start_dev_server", "wait_for_session"] {
+        assert!(READ_ONLY_DISABLED_TOOLS.contains(&hidden), "{hidden}");
+    }
+    for shown in ["list_rex", "read_rex", "canvas_read", "preview_inspect", "preview_console", "draw"] {
+        assert!(!READ_ONLY_DISABLED_TOOLS.contains(&shown), "{shown}");
+    }
     let _ = std::fs::remove_dir_all(&repo);
 }
 
