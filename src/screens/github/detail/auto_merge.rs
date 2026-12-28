@@ -42,9 +42,10 @@ pub(super) fn auto_merging(all: &[SessionSummary], pr: &PullSummary) -> AutoMerg
     }
 }
 
-/// Whether there is something to wait for: checks still run, and none has failed.
-pub(super) fn checks_running(detail: &PullDetail) -> bool {
-    detail.checks.iter().any(|c| check_sort_rank(c) == 2) && !detail.checks.iter().any(|c| check_sort_rank(c) == 0)
+/// Whether there is something to wait for: checks still run or are about to start, and none has failed.
+pub(super) fn awaits_checks(detail: &PullDetail) -> bool {
+    let any = |rank| detail.checks.iter().any(|c| check_sort_rank(c) == rank);
+    detail.checks_to_come || (any(2) && !any(0))
 }
 
 pub(super) fn method_into(method: MergeMethod) -> SharedString {

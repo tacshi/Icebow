@@ -512,21 +512,33 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         ..PullDetail::default()
     };
 
+    let now = 1_798_000_000_000;
     let empty_live = pr_live_signal(&[], "tacshi/hostknot", 5);
-    assert!(pull_needs_auto_poll(&open_pr, &empty_live), "open PR with running checks must auto-poll");
+    assert!(pull_needs_auto_poll(&open_pr, &empty_live, now), "open PR with running checks must auto-poll");
 
     let mut settled_pr = open_pr.clone();
     settled_pr.checks[1].status = "completed".into();
     settled_pr.checks[1].conclusion = "success".into();
-    assert!(!pull_needs_auto_poll(&settled_pr, &empty_live), "settled PR with known mergeable stops polling");
+    assert!(!pull_needs_auto_poll(&settled_pr, &empty_live, now), "settled PR with known mergeable stops polling");
 
     let mut unknown_mergeable = settled_pr.clone();
     unknown_mergeable.summary.mergeable = Mergeability::Unknown;
-    assert!(pull_needs_auto_poll(&unknown_mergeable, &empty_live), "unknown mergeable keeps polling");
+    assert!(pull_needs_auto_poll(&unknown_mergeable, &empty_live, now), "unknown mergeable keeps polling");
+
+    let mut no_checks = settled_pr.clone();
+    no_checks.checks.clear();
+    assert!(!pull_needs_auto_poll(&no_checks, &empty_live, now), "a repository without checks is not polled for them");
+    no_checks.checks_to_come = true;
+    assert!(pull_needs_auto_poll(&no_checks, &empty_live, now), "checks about to start are looked for");
+    no_checks.checks_to_come = false;
+    no_checks.summary.updated_ms = now - 20_000;
+    assert!(pull_needs_auto_poll(&no_checks, &empty_live, now), "also where the code host does not tell of them");
+    no_checks.summary.updated_ms = now - 10 * 60 * 1000;
+    assert!(!pull_needs_auto_poll(&no_checks, &empty_live, now), "but not without end");
 
     let mut merged_pr = open_pr.clone();
     merged_pr.summary.state = "merged".into();
-    assert!(!pull_needs_auto_poll(&merged_pr, &empty_live), "merged PR never auto-polls");
+    assert!(!pull_needs_auto_poll(&merged_pr, &empty_live, now), "merged PR never auto-polls");
 
     // Linked session CI transitioning Running -> Passed changes `pr_live_signal` (triggering immediate refresh)
     // and moving head SHA also requests polling until detail catches up.
@@ -541,7 +553,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         pr: Some(PullRequest { number: 5, url: "https://github.com/tacshi/hostknot/pull/5".into() }),
     });
     let live_running = pr_live_signal(std::slice::from_ref(&s_running), "tacshi/hostknot", 5);
-    assert!(pull_needs_auto_poll(&settled_pr, &live_running), "running session CI keeps polling");
+    assert!(pull_needs_auto_poll(&settled_pr, &live_running, now), "running session CI keeps polling");
 
     let mut s_passed = s_running.clone();
     s_passed.ci.as_mut().unwrap().state = CiState::Passed;
@@ -556,7 +568,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         ..PrWatchState::default()
     });
     let live_new_head = pr_live_signal(std::slice::from_ref(&s_new_head), "tacshi/hostknot", 5);
-    assert!(pull_needs_auto_poll(&settled_pr, &live_new_head), "newer PR Watch head_sha triggers poll");
+    assert!(pull_needs_auto_poll(&settled_pr, &live_new_head, now), "newer PR Watch head_sha triggers poll");
 
     // Different repo with the same PR number must be ignored.
     let other_repo = pr_live_signal(std::slice::from_ref(&s_running), "tacshi/other-repo", 5);
@@ -769,6 +781,118 @@ fn draft_pull_request_disables_merge_button_and_updates_in_place() {
     app.wait_for_gone("text:Confirm merge", std::time::Duration::from_secs(2)).unwrap();
     app.wait_for("text:Mark it ready for review before it can be merged.").unwrap();
     assert!(app.press("text:Merge PR").is_err(), "Merge PR must be disabled again after reverting to draft");
+}
+
+#[test]
+fn a_merge_being_confirmed_offers_to_wait_for_checks_that_only_now_show_up() {
+    use icebow_client::Update;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn LateChecksHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-late-checks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        host.hear_for_test(Update::SupportsAutoMerge(true));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            id: SessionId("s1".into()),
+            ..super::pulls_tests::session()
+        }]));
+
+        let make_pr = |mergeable, linked: &[&str], checks_to_come, checks: &[&str]| {
+            let running =
+                |name: &&str| CheckItem { name: (*name).into(), status: "in_progress".into(), ..Default::default() };
+            GitHubDetail::Pull(Box::new(PullDetail {
+                summary: PullSummary {
+                    number: 760,
+                    title: "Late checks".into(),
+                    state: "open".into(),
+                    repo: "tacshi/Icebow".into(),
+                    head_branch: "late".into(),
+                    base_branch: "main".into(),
+                    head_sha: "d4eeb8c1234567".into(),
+                    mergeable,
+                    linked_sessions: linked.iter().map(|id| SessionId((*id).into())).collect(),
+                    ..PullSummary::default()
+                },
+                checks: checks.iter().map(running).collect(),
+                checks_to_come,
+                ..PullDetail::default()
+            }))
+        };
+        let detail_sig = signal(Some(make_pr(Mergeability::Unknown, &[], false, &[])));
+        let detail_memo = computed(move || detail_sig.get());
+        let loading = computed(|| false);
+        let turns = move |says: &'static str, id: &'static str, to: GitHubDetail| {
+            button(Variant::Default, Size::Sm, says).test_id(id).on_press(move || detail_sig.set(Some(to.clone())))
+        };
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(turns("None", "none", make_pr(Mergeability::Mergeable, &["s1"], false, &[])))
+                        .child(turns("To come", "to-come", make_pr(Mergeability::Mergeable, &["s1"], true, &[])))
+                        .child(turns(
+                            "Running",
+                            "running",
+                            make_pr(Mergeability::Mergeable, &["s1"], false, &["Windows"]),
+                        )),
+                )
+                .child(item_detail_view(
+                    host,
+                    DetailMode::Browser(open),
+                    ProjectId("p1".into()),
+                    GitHubKind::PullRequest,
+                    760,
+                    detail_memo,
+                    loading,
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<LateChecksHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(720.0), Points(640.0));
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:Checks").unwrap();
+    app.press("text:Checks").unwrap();
+    app.wait_for("text:No checks reported for this pull request.").unwrap();
+    app.press("text:Merge PR").unwrap();
+    app.wait_for("text:Confirm merge").unwrap();
+
+    // Learning that nothing conflicts, and which session it is linked to, leaves the question open.
+    app.press("id:none").unwrap();
+    app.wait_for("text:Confirm merge").unwrap();
+    assert_eq!(app.screen().count("text:Merge PR").unwrap(), 0);
+
+    // The checks show up under the open question, which now offers to wait for them.
+    app.pause_clock().unwrap();
+    app.press("id:running").unwrap();
+    app.wait_for("text:Merge when checks pass").unwrap();
+    app.wait_for("text:Merge now").unwrap();
+    assert_eq!(app.screen().count("text:Confirm merge").unwrap(), 0);
+    assert!(app.press("text:Merge now").is_err(), "it came to be where another button was pressed");
+    app.run_for(std::time::Duration::from_secs(1)).unwrap();
+    app.press("text:Merge now").unwrap();
+    app.resume_clock().unwrap();
+
+    // Checks that are only about to start can be waited for from the first.
+    app.press("text:Cancel").unwrap();
+    app.press("id:to-come").unwrap();
+    app.wait_for("text:Waiting for checks to start\u{2026}").unwrap();
+    app.press("text:Merge PR").unwrap();
+    app.wait_for("text:Merge when checks pass").unwrap();
+    app.wait_for("text:Merge now").unwrap();
 }
 
 #[test]

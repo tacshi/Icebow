@@ -307,6 +307,7 @@
       "they_must_be_resolved_before_it_can_be_m": "マージするには解決が必要です。",
       "total_noun_completed": "%{total} 件の%{noun}が完了",
       "updated_since_review": "レビュー後に更新",
+      "waiting_for_checks_to_start": "チェックの開始を待っています…",
       "work_on_issue": "このイシューに取り組む"
     },
     "github_offer": {

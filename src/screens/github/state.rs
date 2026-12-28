@@ -545,13 +545,19 @@ pub(super) fn check_sort_rank(item: &CheckItem) -> u8 {
     }
 }
 
-/// Whether an open pull request detail view should periodically poll GitHub for updated check or
-/// mergeability status.
-pub(super) fn pull_needs_auto_poll(detail: &PullDetail, live: &PrLiveSignal) -> bool {
+/// How long after a pull request changed its first check is looked for.
+const FIRST_CHECK_MS: u64 = 3 * 60 * 1000;
+
+/// Whether an open pull request detail view should periodically poll its code host at `now_ms`, by the
+/// host's clock, for updated check or mergeability status. Not every one tells that checks are to
+/// come, so without any they are looked for while it changed a moment ago.
+pub(super) fn pull_needs_auto_poll(detail: &PullDetail, live: &PrLiveSignal, now_ms: u64) -> bool {
     if !detail.summary.state.eq_ignore_ascii_case("open") {
         return false;
     }
-    detail.checks.iter().any(|c| check_sort_rank(c) == 2)
+    detail.checks_to_come
+        || (detail.checks.is_empty() && now_ms.abs_diff(detail.summary.updated_ms) < FIRST_CHECK_MS)
+        || detail.checks.iter().any(|c| check_sort_rank(c) == 2)
         || detail.summary.mergeable == Mergeability::Unknown
         || live.has_running_ci()
         || live.head_sha_differs_from(&detail.summary.head_sha)
