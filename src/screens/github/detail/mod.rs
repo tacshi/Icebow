@@ -34,7 +34,7 @@ use crate::{
         Variant, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card, gh_comment_composer,
         gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage, gh_file_diff_card, gh_meta_pill,
         gh_review_thread_card, gh_section_toggle, gh_session_link, gh_state, gh_status, gh_status_when, icon, ink,
-        label, swipe_committed,
+        label, stage_scroll_when, swipe_committed,
     },
 };
 
@@ -652,7 +652,9 @@ fn issue_detail_view(
     });
 
     let body = detail_column(mode, view().gap_4().child(content).child(comment_composer));
-    let page = scroll().flex_1().min_h(px(0.0)).keyboard_dismiss_mode(KeyboardDismissMode::Interactive).child(body);
+    let page = stage_scroll_when(Some(computed(move || mode.is_stage())))
+        .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
+        .child(body);
     view().flex_1().min_h(px(0.0)).child(head).child(page).child(foot)
 }
 
@@ -749,6 +751,7 @@ fn pull_detail_view(
 ) -> View {
     let proj_stored = stored(project.clone());
     let active_tab = signal("conversation");
+    let tab_shown = move |tab: &'static str| Some(computed(move || mode.is_stage() && active_tab.get() == tab));
     let show_resolved = signal(false);
     let expanded_checks: Signal<HashSet<(String, String)>> = signal(HashSet::new());
 
@@ -1364,27 +1367,21 @@ fn pull_detail_view(
             }
         })
         .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
+            stage_scroll_when(tab_shown("conversation"))
                 .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(16.0) })
                 .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "conversation", |s| s.hidden())
                 .child(conversation_body),
         )
         .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
+            stage_scroll_when(tab_shown("checks"))
                 .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(16.0) })
                 .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "checks", |s| s.hidden())
                 .child(checks_body),
         )
         .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
+            stage_scroll_when(tab_shown("files"))
                 .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(16.0) })
                 .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
                 .style_when(move || active_tab.get() != "files", |s| s.hidden())

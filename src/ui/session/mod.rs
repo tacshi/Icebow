@@ -22,7 +22,7 @@ pub use row::{
     Act, Face, NestedSessionRow, Origin, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge,
     SidecarRowState, SwipeAct, SwipeTone, is_own_worktree_branch, nested_tree, offering,
 };
-pub use turn::{InlineCanvasRenderer, RoleCardStatus, RoleCards};
+pub use turn::{HandBack, InlineCanvasRenderer, RoleCardStatus, RoleCards};
 
 use crate::ui::{
     button::{NavFocusable, small_icon_button},

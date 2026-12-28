@@ -1604,18 +1604,20 @@ pub fn following<M>(
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    following_with(content, sent, live, hide_latest, true, "feed")
+    following_with(content, sent, live, hide_latest, || {}, true, "feed")
 }
 
 /// Like [`following`], for a session feed docked inside the Right Stage (which has its own reply
-/// bar below the scroll view rather than floating the global Line over it).
+/// bar below the scroll view rather than floating the global Line over it). `on_moved` hears that
+/// what shows of it changed.
 pub fn following_in_stage<M>(
     content: impl IntoChild<M>,
     sent: impl Fn() -> Option<usize> + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
+    on_moved: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    following_with(content, sent, live, hide_latest, false, "stage-session-feed")
+    following_with(content, sent, live, hide_latest, on_moved, false, "stage-session-feed")
 }
 
 fn following_with<M>(
@@ -1623,6 +1625,7 @@ fn following_with<M>(
     sent: impl Fn() -> Option<usize> + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
+    on_moved: impl Fn() + Copy + 'static,
     under_line: bool,
     test_id: &'static str,
 ) -> impl IntoElement {
@@ -1685,17 +1688,23 @@ fn following_with<M>(
             if should_scroll.get() {
                 list.scroll_to_end(width_changed && height_changed && motion::pane_animating());
             }
+            on_moved();
         },
     );
     if under_line {
         runs_underneath(list);
-        if let Some(kb) = crate::keybindings::current_keybindings() {
-            let (settle, follow) = (settle.clone(), follow.clone());
-            kb.set_feed_scroll(move |delta: f32| {
-                settle(&|follow| follow.step(delta));
-                let to = follow.borrow().at;
-                list.scroll_to_offset(Points(to), false);
-            });
+    }
+    if let Some(kb) = crate::keybindings::current_keybindings() {
+        let (settle, follow) = (settle.clone(), follow.clone());
+        let step = move |delta: f32| {
+            settle(&|follow| follow.step(delta));
+            let to = follow.borrow().at;
+            list.scroll_to_offset(Points(to), false);
+        };
+        if under_line {
+            kb.set_feed_scroll(step);
+        } else {
+            kb.set_stage_scroll(step);
         }
     }
     let (wheeled, held, let_go) = (settle.clone(), settle.clone(), settle.clone());
@@ -1733,6 +1742,7 @@ fn following_with<M>(
                 follow.set_paused(paused);
                 follow.moved(moved.offset.y.0, end);
             });
+            on_moved();
         })
         .child(body);
     let latest = when(
@@ -1800,6 +1810,7 @@ mod lists;
 mod pages;
 mod pictures;
 mod sheets;
+mod stage_scroll;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
 use follow::Follow;
 pub use lists::*;
@@ -1808,6 +1819,7 @@ pub use pictures::*;
 #[cfg(test)]
 use pictures::{dismiss_exit, fitted, on_picture, picture_swiped_away};
 pub use sheets::*;
+pub use stage_scroll::*;
 
 #[cfg(test)]
 mod tests;
