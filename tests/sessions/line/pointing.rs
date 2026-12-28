@@ -228,3 +228,61 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.wait_for("id:stage-session-body")?;
     Ok(())
 }
+
+#[test]
+fn a_provider_named_first_is_offered_its_own_commands_and_runs_the_one_chosen() -> Result<(), String> {
+    let bench = Bench::new("at-provider-command");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let known = |id: &str, name: &str| icebowd::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: vec![scripted.clone()],
+        found: true,
+        listed: None,
+    };
+    let _host = icebowd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("agy", "Antigravity"), known("codex-acp", "Codex")],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+
+    // Codex has run no session yet, and is offered what it said it can do.
+    app.type_text(LINE, "@codex /")?;
+    app.wait_for("id:sidecar-route-pill")?;
+    app.wait_for("label:Use /review")?;
+    app.wait_for("label:Use /compact")?;
+    assert_eq!(app.screen().count("label:Use /btw")?, 0, "Icebow's own commands are for the open session");
+    assert_eq!(app.screen().count("id:offer-pin-review")?, 0, "a pinned command is said to the open session");
+
+    app.type_text(LINE, "re")?;
+    app.wait_for_gone("label:Use /compact", GONE)?;
+    app.press_key("return")?;
+    app.wait_for_gone("label:Use /review", GONE)?;
+    app.wait_for("id:sidecar-route-pill")?;
+    app.type_text(LINE, "echo prompt")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/^\\/review echo prompt$/ >> nth=1")?;
+    assert_eq!(app.screen().count("id:stage-session-body >> text:/User request/")?, 0, "it is said alone");
+
+    // Picked rather than typed, the provider stays the chip it is as its command is picked.
+    app.type_text(LINE, "@co")?;
+    app.press("label:Point at @codex")?;
+    app.type_text(LINE, "/re")?;
+    app.press("label:Use /review")?;
+    app.wait_for_gone("label:Use /review", GONE)?;
+    app.wait_for("id:sidecar-route-pill")?;
+    app.type_text(LINE, "echo prompt twice")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/^\\/review echo prompt twice$/ >> nth=1")?;
+    Ok(())
+}

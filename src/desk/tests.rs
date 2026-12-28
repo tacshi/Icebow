@@ -4,7 +4,7 @@ use icebow_proto::{AgentCommand, Project, ProjectId};
 
 use super::{
     composer::{
-        OwnCommand, ProviderOffer, artifact_asked, asked_for, finish_staged, found_by, fresh_slot,
+        OwnCommand, ProviderOffer, artifact_asked, asked_for, command_asked, finish_staged, found_by, fresh_slot,
         merge_non_empty_offers, named_offer_rank, pasted_name, pick_bare_session, pick_empty_at_offers,
         pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier, with_own,
         without_active_query, written_in,
@@ -217,6 +217,19 @@ fn a_command_is_found_by_how_its_name_begins_then_by_its_name_then_by_what_it_do
     assert_eq!(found_by(&review, "review"), Some(1));
     assert_eq!(found_by(&review, "fixed point"), Some(2));
     assert_eq!(found_by(&review, "deploy"), None);
+}
+
+#[test]
+fn a_command_is_asked_for_at_the_start_or_after_the_one_provider_it_is_for() {
+    assert_eq!(command_asked("/"), Some(("", "")));
+    assert_eq!(command_asked("/re"), Some(("", "re")));
+    assert_eq!(command_asked("@claude /"), Some(("@claude ", "")));
+    assert_eq!(command_asked(" @claude:  /Re"), Some((" @claude:  ", "Re")));
+    for other in
+        ["", "re", "/review ", "/usr/bin", "see /re", "@claude", "@claude/re", "@claude /re the", "@claude see /re"]
+    {
+        assert_eq!(command_asked(other), None, "{other}");
+    }
 }
 
 #[test]

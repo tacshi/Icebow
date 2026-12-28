@@ -243,6 +243,7 @@ impl Watch {
             | Did::Offers(_)
             | Did::Commands(_)
             | Did::AgentSession(_)
+            | Did::BeforeWaits(_)
             | Did::Named(_)
             | Did::Forks(_)
             | Did::Replayed(_)

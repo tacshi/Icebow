@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use icebow_proto::MissedMirror;
 use sha2::{Digest, Sha256};
 
 use super::{git, is_repository, out, word};
@@ -216,11 +217,18 @@ pub(crate) fn distinct_mirror_names(names: &[String]) -> Vec<String> {
 }
 
 /// What a sidecar on another computer is told of a repository it has no current copy of.
-pub(crate) fn missed_mirror(name: &str, why: &str) -> String {
+pub(crate) fn told_missed(missed: &MissedMirror) -> String {
+    let MissedMirror { name, why } = missed;
     format!(
         "The parent's workspace \"{name}\" was not copied here for this request: {why}. A copy of it here, if any, \
          may be out of date: say so when your answer depends on it."
     )
+}
+
+/// What the person is told of it, when the sidecar was asked a command and cannot be.
+pub(crate) fn shown_missed(missed: &MissedMirror) -> String {
+    let MissedMirror { name, why } = missed;
+    format!("{name} was not copied here for this command, so the answer may be out of date: {why}.")
 }
 
 /// Collects known commit SHAs in `repo` (`HEAD`, `origin/HEAD`, trunk refs) so a parent host can

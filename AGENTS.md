@@ -11,9 +11,9 @@ with ease, while two can push a busy 16 GB machine into swap. Go by what is free
   (`cargo test -p icebowd claims`). Run workspace-wide commands (`cargo test --workspace`,
   `cargo clippy --workspace`, `make lint`, `make check`, `make test`, `make pr`) only when a change
   reaches across most of the code, or when asked.
-- Check the load before a heavy build or clippy run: `list_computers` (`computer: "here"` or this
-  computer's name, `running_only: true`) or the reply of `claim` says how much RAM is free. With about
-  7 GB free, start yours alongside other builds; when RAM is short, wait for them to finish.
+- Decide for yourself whether to start a heavy build or clippy run now or wait for others to finish:
+  `list_computers` (`computer: "here"` or this computer's name, `running_only: true`) and the reply of
+  `claim` say how much RAM is free.
 - Leave locking to Cargo: don't `claim` the Cargo target folder, as that holds every other session back
   for the whole build. A build that prints `Blocking waiting for file lock` is queued, not hung: let it
   wait, and don't kill it or start a second one.

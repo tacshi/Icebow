@@ -17,16 +17,16 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    AGENT_AUTO, AgentOffer, Branching, BrowseSort, Call, ConsultSidecar, Event, HandedFile, HostId, Item, OptionKind,
-    Project, ProjectId, ProviderHandle, Quote, Saying, SessionId, SessionSidecar, SessionState, SidecarAccess,
-    SidecarContextMode, SidecarMirror, match_option_choice, provider_handles, resolve_provider_handle,
+    AGENT_AUTO, AgentOffer, Branching, BrowseSort, Call, ConsultSidecar, Event, HandedFile, HostId, Item, MissedMirror,
+    OptionKind, Project, ProjectId, ProviderHandle, Quote, Saying, SessionId, SessionSidecar, SessionState,
+    SidecarAccess, SidecarContextMode, SidecarMirror, match_option_choice, provider_handles, resolve_provider_handle,
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::super::{Sessions, recap};
 use crate::{
-    agent::Ask,
+    agent::{self, Ask},
     attached, files,
     host::shared::{Change, Screen, Settings, Shared},
     store::{Kept, Taken},
@@ -44,6 +44,8 @@ pub(super) const MAX_SIDECAR_INJECT_CHARS: usize = 16_000;
 const MAX_MAIN_DELTA_CHARS: usize = 12_000;
 /// Maximum characters kept for a single Main message inside a sidecar delta or initial goal pack.
 const MAX_MAIN_DELTA_ENTRY_CHARS: usize = 6_000;
+/// Maximum characters kept for a sidecar's next words while all it is asked is commands.
+const MAX_UNTOLD_CHARS: usize = 64_000;
 pub(super) const MAX_CONSULT_WAIT_SECS: u64 = 600;
 
 /// Icebow MCP tools always hidden from read-only sidecars: those that change something, which the
@@ -305,13 +307,34 @@ pub(super) enum BoundSidecar {
 }
 
 #[derive(Debug, Clone)]
-pub(in crate::host::sessions) struct SidecarSync {
+pub(super) struct SidecarSync {
     pub(super) parent: SessionId,
     pub(super) role: String,
-    pub(in crate::host::sessions) addon: String,
+    pub(super) addon: String,
     pub(super) next_seen_seq: u64,
     pub(super) next_context_mode: Option<SidecarContextMode>,
     pub(super) next_diff_hash: Option<String>,
+}
+
+/// What a sidecar is asked, with what it is told first, and what there is to keep of that once it
+/// was asked.
+pub(in crate::host::sessions) struct Telling {
+    child: SessionId,
+    pub(in crate::host::sessions) asked: String,
+    /// What it is now left to be told with its next words, when that changes.
+    untold: Option<String>,
+    sync: Option<SidecarSync>,
+}
+
+/// The end of `untold`, within what a sidecar can be told at once: the latest matters most.
+fn latest_untold(untold: String) -> String {
+    let Some(over) = untold.chars().count().checked_sub(MAX_UNTOLD_CHARS).filter(|over| *over > 0) else {
+        return untold;
+    };
+    let kept: String = untold.chars().skip(over).collect();
+    format!(
+        "[Earlier updates omitted \u{2014} call `read_main(include_history: true)` and `read_main_diff` for all of them.]\n{kept}"
+    )
 }
 
 impl Sessions {
@@ -458,7 +481,7 @@ impl Sessions {
 
     /// Computes unseen Main conversation follow-ups and changed workspace diffs for a follow-up
     /// sent to a bound sidecar (from either Right Stage or `@provider` in Main).
-    pub(in crate::host::sessions) fn prepare_sidecar_followup(
+    fn prepare_sidecar_followup(
         &self,
         child: &SessionId,
         requested_mode: Option<SidecarContextMode>,
@@ -500,7 +523,43 @@ impl Sessions {
         )))
     }
 
-    pub(in crate::host::sessions) fn commit_sidecar_sync(&self, sync: &SidecarSync) {
+    /// Tells sidecar `child` what is new in Main before `asked`, a follow-up. Any other session is
+    /// asked it as it is.
+    pub(in crate::host::sessions) fn tell_followup(
+        &self,
+        child: &SessionId,
+        requested_mode: Option<SidecarContextMode>,
+        asked: &str,
+    ) -> Result<Telling> {
+        let sync = self.prepare_sidecar_followup(child, requested_mode)?;
+        let context = sync.as_ref().map(|sync| sync.addon.clone()).unwrap_or_default();
+        Ok(Telling { sync, ..self.telling(child, &context, asked)? })
+    }
+
+    /// Tells sidecar `child` what it was left to be told and `context` before `asked`. An agent runs a
+    /// command only when nothing comes before it, so one is asked alone and they wait for the next
+    /// words.
+    fn telling(&self, child: &SessionId, context: &str, asked: &str) -> Result<Telling> {
+        let kept = self.store().untold(child)?;
+        let told =
+            [kept.as_str(), context].into_iter().filter(|told| !told.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let (asked, left) = if agent::is_command(asked) {
+            (asked.to_owned(), latest_untold(told))
+        } else if told.is_empty() {
+            (asked.to_owned(), String::new())
+        } else {
+            (format!("{told}\n\nUser request:\n{asked}"), String::new())
+        };
+        let untold = (left != kept).then_some(left);
+        Ok(Telling { child: child.clone(), asked, untold, sync: None })
+    }
+
+    /// Keeps what `telling` comes to, once the sidecar was asked it.
+    pub(in crate::host::sessions) fn commit_telling(&self, telling: &Telling) {
+        if let Some(untold) = &telling.untold {
+            let _ = self.store().set_untold(&telling.child, untold);
+        }
+        let Some(sync) = &telling.sync else { return };
         let _ = Self::update_sidecar_sync(
             &self.shared,
             &sync.parent,
@@ -590,21 +649,23 @@ impl Sessions {
 
     /// Unpacks or refreshes ephemeral read-only mirror worktrees for `mirrors` uploaded from a
     /// parent host. Always deletes temporary uploaded bundle/patch files after unpacking.
-    /// Returns `(mirrored_places, prompt_notes)`.
+    /// Returns the mirrored places, what the sidecar is told of all of them, and those there is no
+    /// current copy of.
     fn apply_remote_mirrors(
         &self,
         remote_parent: &SessionId,
         existing_child: Option<&SessionId>,
         mirrors: &[SidecarMirror],
-    ) -> (Vec<Kept>, Vec<String>) {
+    ) -> (Vec<Kept>, Vec<String>, Vec<MissedMirror>) {
         if mirrors.is_empty() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         }
         let home = self.shared.home();
         let mut existing_mirrors = existing_child.map(|id| self.sidecar_mirrors(id)).unwrap_or_default();
 
         let mut kept = Vec::new();
         let mut notes = Vec::new();
+        let mut missed = Vec::new();
         for mirror in mirrors {
             let label = if mirror.name.is_empty() { "repo" } else { mirror.name.as_str() };
             let bundle_path = match (&mirror.bundle_id, &mirror.bundle_name) {
@@ -679,11 +740,13 @@ impl Sessions {
                         mirror.name,
                         remote_parent.0
                     );
-                    notes.push(files::bundle::missed_mirror(label, "its copy could not be unpacked"));
+                    let one = MissedMirror { name: label.to_owned(), why: "its copy could not be unpacked".to_owned() };
+                    notes.push(files::bundle::told_missed(&one));
+                    missed.push(one);
                 }
             }
         }
-        (kept, notes)
+        (kept, notes, missed)
     }
 
     fn matching_local_projects_for_repos(&self, remote_repos: &[String]) -> Vec<Kept> {
@@ -802,9 +865,8 @@ impl Sessions {
         let names: Vec<String> =
             files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect();
 
-        let (parent, effective_access, child, of, asked_for_sidecar, pending_sync) = if let Some(remote_parent) =
-            req.remote_parent.clone()
-        {
+        let mut missed = req.remote_missed.clone();
+        let (parent, effective_access, child, of, telling) = if let Some(remote_parent) = req.remote_parent.clone() {
             let existing = req.remote_child.as_ref().and_then(|id| {
                 let summary = self.store().summary(id).ok().flatten()?;
                 (!summary.archived && !summary.settled && summary.agent == agent_name).then(|| {
@@ -820,8 +882,9 @@ impl Sessions {
                 if existing_access != req.access {
                     self.apply_sidecar_access_in_place(&child_id, req.access)?;
                 }
-                let (places, mirror_notes) =
+                let (places, mirror_notes, unpacked) =
                     self.apply_remote_mirrors(&remote_parent, Some(&child_id), &req.remote_mirrors);
+                missed.extend(unpacked);
                 if let Some(event) = self.store().add_session_places(&child_id, &places)? {
                     self.tell(Change::Shell(event));
                 }
@@ -840,15 +903,13 @@ impl Sessions {
                 if let Some(ctx) = remote_ctx {
                     prefix_parts.push(ctx.to_owned());
                 }
-                let full = if prefix_parts.is_empty() {
-                    prompt.clone()
-                } else {
-                    format!("{}\n\nUser request:\n{prompt}", prefix_parts.join("\n\n"))
-                };
-                (remote_parent, req.access, child_id, Some(of), full, None)
+                let telling = self.telling(&child_id, &prefix_parts.join("\n\n"), &prompt)?;
+                (remote_parent, req.access, child_id, Some(of), telling)
             } else {
                 let access = req.access;
-                let (mut places, mirror_notes) = self.apply_remote_mirrors(&remote_parent, None, &req.remote_mirrors);
+                let (mut places, mirror_notes, unpacked) =
+                    self.apply_remote_mirrors(&remote_parent, None, &req.remote_mirrors);
+                missed.extend(unpacked);
                 if places.is_empty() {
                     places = self.matching_local_projects_for_repos(&req.remote_repos);
                 }
@@ -892,9 +953,8 @@ impl Sessions {
                     }
                     prefix.push_str(ctx);
                 }
-                let full =
-                    if prefix.is_empty() { prompt.clone() } else { format!("{prefix}\n\nUser request:\n{prompt}") };
-                (remote_parent, access, child_id, None, full, None)
+                let telling = self.telling(&child_id, &prefix, &prompt)?;
+                (remote_parent, access, child_id, None, telling)
             }
         } else {
             let parent = match &req.session {
@@ -924,11 +984,11 @@ impl Sessions {
 
             let folders = self.folders(&parent)?;
             let existing = self.bound_sidecar(&parent, &offer.id, &agent_name)?;
-            let (child, of, asked_for_sidecar, pending_sync) = if let Some((child_id, existing_access)) = existing {
+            let (child, of, telling) = if let Some((child_id, existing_access)) = existing {
                 if existing_access != req.access {
                     self.apply_sidecar_access_in_place(&child_id, req.access)?;
                 }
-                let sync = self.prepare_sidecar_followup(&child_id, Some(req.context_mode))?;
+                let telling = self.tell_followup(&child_id, Some(req.context_mode), &prompt)?;
                 let said = Item::Said {
                     delivery: None,
                     text: prompt.clone(),
@@ -937,11 +997,7 @@ impl Sessions {
                     files: kept.clone(),
                 };
                 let of = self.again(&child_id, said, 0, None, false)?;
-                let full = match sync.as_ref().filter(|s| !s.addon.is_empty()) {
-                    Some(sync) => format!("{}\n\nUser request:\n{prompt}", sync.addon),
-                    None => prompt.clone(),
-                };
-                (child_id, Some(of), full, sync)
+                (child_id, Some(of), telling)
             } else {
                 let places = self.store().places(&parent)?;
                 let (context, initial_seen_seq, initial_diff_hash) =
@@ -995,11 +1051,10 @@ impl Sessions {
                     self.tell(Change::Shell(event));
                 }
 
-                let full =
-                    if context.is_empty() { prompt.clone() } else { format!("{context}\n\nUser request:\n{prompt}") };
-                (child_id, None, full, None)
+                let telling = self.telling(&child_id, &context, &prompt)?;
+                (child_id, None, telling)
             };
-            (parent, req.access, child, of, asked_for_sidecar, pending_sync)
+            (parent, req.access, child, of, telling)
         };
 
         let fail_back = |why: anyhow::Error| -> anyhow::Error {
@@ -1018,11 +1073,14 @@ impl Sessions {
         if !names.is_empty() {
             self.moment(&child, &format!("Attached {}", attached::listed(&names)));
         }
-        let (turn_of, ask) = self.turn_ask(&child, &asked_for_sidecar, files, of, None).map_err(fail_back)?;
-        self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
-        if let Some(ref sync) = pending_sync {
-            self.commit_sidecar_sync(sync);
+        if agent::is_command(&prompt) {
+            for one in &missed {
+                self.moment(&child, &files::bundle::shown_missed(one));
+            }
         }
+        let (turn_of, ask) = self.turn_ask(&child, &telling.asked, files, of, None).map_err(fail_back)?;
+        self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
+        self.commit_telling(&telling);
 
         Ok(invoked(&parent, &child, effective_access))
     }

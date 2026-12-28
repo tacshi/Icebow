@@ -1065,6 +1065,50 @@ impl Store {
         Ok(())
     }
 
+    /// What `session` is left to be told with its next words; empty when nothing is.
+    pub(crate) fn untold(&self, session: &SessionId) -> Result<String> {
+        Ok(self.left_untold(session, "text")?.unwrap_or_default())
+    }
+
+    pub(crate) fn set_untold(&mut self, session: &SessionId, text: &str) -> Result<()> {
+        self.leave_untold(session, "text", text)
+    }
+
+    /// Whether the agent's session is still to be told what came before in `session`.
+    pub(crate) fn before_waits(&self, session: &SessionId) -> Result<bool> {
+        Ok(self.left_untold(session, "before_waits")?.unwrap_or_default())
+    }
+
+    pub(crate) fn keep_before_waits(&mut self, session: &SessionId, waits: bool) -> Result<()> {
+        self.leave_untold(session, "before_waits", waits)
+    }
+
+    fn left_untold<T: rusqlite::types::FromSql>(&self, session: &SessionId, column: &'static str) -> Result<Option<T>> {
+        let Some(id) = lookup_row(&self.db, session)? else { return Ok(None) };
+        let of = format!("SELECT {column} FROM session_untold WHERE session_id = ?1");
+        Ok(self.db.query_row(&of, [id], |row| row.get(0)).optional()?)
+    }
+
+    fn leave_untold(
+        &mut self,
+        session: &SessionId,
+        column: &'static str,
+        value: impl rusqlite::types::ToSql,
+    ) -> Result<()> {
+        let tx = immediate_tx(&mut self.db)?;
+        let id = row_in(&tx, session)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO session_untold (session_id, {column}) VALUES (?1, ?2)
+                 ON CONFLICT (session_id) DO UPDATE SET {column} = excluded.{column}"
+            ),
+            params![id, value],
+        )?;
+        tx.execute("DELETE FROM session_untold WHERE session_id = ?1 AND text = '' AND before_waits = 0", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn set_prepare_failure(
         &mut self,
         session: &SessionId,

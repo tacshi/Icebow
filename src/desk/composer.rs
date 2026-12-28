@@ -208,8 +208,15 @@ async fn choose_gallery(
 #[cfg(target_os = "ios")]
 use super::ios::choose as choose_gallery;
 
-fn command_asked(draft: &str) -> Option<&str> {
-    draft.strip_prefix('/').filter(|typed| !typed.contains(char::is_whitespace))
+/// What is typed of the `/` command `draft` ends in, and what comes before that `/`: nothing, or the
+/// `@provider` the command is for.
+pub(super) fn command_asked(draft: &str) -> Option<(&str, &str)> {
+    let (before, typed) = draft.split_at(draft.rfind('/')?);
+    let typed = &typed[1..];
+    let named = before.trim();
+    let for_one = named.starts_with('@') && !named.contains(char::is_whitespace);
+    let begins = before.is_empty() || for_one && before.ends_with(char::is_whitespace);
+    (begins && !typed.contains(char::is_whitespace)).then_some((before, typed))
 }
 
 /// Icebow's own `/` commands. They are offered beside the ones the session's agent and the plugins
@@ -781,6 +788,18 @@ impl Desk {
         providers
             .iter()
             .find(|p| p.handle == t || p.agent.id.eq_ignore_ascii_case(&t) || p.aliases.iter().any(|a| a == &t))
+    }
+
+    /// The provider `text` is for, which it begins by naming.
+    pub(crate) fn provider_named_first(&self, text: &str) -> Option<ProviderOffer> {
+        // Gathering the providers copies every agent and its options: only words that start with `@`
+        // can name one, so the rest of what is typed skips it.
+        if !text.trim_start().starts_with('@') {
+            return None;
+        }
+        let providers = self.providers();
+        let (named, _) = naming::leading_role(text, &Self::provider_tokens(&providers))?;
+        Self::match_provider(named, &providers).cloned()
     }
 
     fn provider_tokens(providers: &[ProviderOffer]) -> Vec<&str> {
@@ -1376,15 +1395,21 @@ impl Desk {
         with_own(host.agent_commands(), host.open_session().as_ref())
     }
 
-    /// The commands offered for what is typed after a `/`.
+    /// The commands offered for what is typed after a `/`: the provider's own when the draft begins by
+    /// naming one, as its sidecar is told what it is asked and nothing of Icebow's or the plugins'.
     pub(crate) fn commands(&self) -> Vec<AgentCommand> {
-        let asked = self.drafts.draft().with(|draft| command_asked(draft).map(str::to_lowercase));
-        let Some(asked) = asked else { return Vec::new() };
-        let mut found: Vec<(u8, AgentCommand)> = self
-            .usable_commands()
-            .into_iter()
-            .filter_map(|command| Some((found_by(&command, &asked)?, command)))
-            .collect();
+        let asked = self
+            .drafts
+            .draft()
+            .with(|draft| command_asked(draft).map(|(before, typed)| (before.to_owned(), typed.to_lowercase())));
+        let Some((before, asked)) = asked else { return Vec::new() };
+        let usable = if before.is_empty() {
+            self.usable_commands()
+        } else {
+            self.provider_named_first(&before).map(|offer| offer.agent.commands).unwrap_or_default()
+        };
+        let mut found: Vec<(u8, AgentCommand)> =
+            usable.into_iter().filter_map(|command| Some((found_by(&command, &asked)?, command))).collect();
         found.sort_by_key(|(rank, _)| *rank);
         found.into_iter().map(|(_, command)| command).take(OFFERED).collect()
     }
@@ -1414,8 +1439,16 @@ impl Desk {
         self.stage.open_file_in_stage(host, &session.id, path);
     }
 
+    /// Whether the commands offered are for a provider named first, not for the open session.
+    pub(crate) fn commands_are_for_provider(&self) -> bool {
+        self.drafts.draft().with(|draft| command_asked(draft).is_some_and(|(before, _)| !before.is_empty()))
+    }
+
+    /// Writes the command `name` in the draft, after the provider it is for when that is named.
     pub(crate) fn use_command(&self, name: &str) {
-        self.drafts.draft().set(format!("/{name} "));
+        let draft = self.drafts.draft().get_untracked();
+        let before = command_asked(&draft).map_or("", |(before, _)| before);
+        self.drafts.draft().set(format!("{before}/{name} "));
         self.offered.set(0);
     }
 
@@ -1435,11 +1468,13 @@ impl Desk {
         }
     }
 
-    pub(crate) fn take_offered(&self, take: impl FnOnce(&Offered)) -> bool {
+    /// Takes the chosen offer as Return does: a command through `using`, anything pointed at through
+    /// `take`. Whether there was one.
+    pub(crate) fn take_offered(&self, using: impl FnOnce(&str), take: impl FnOnce(&Offered)) -> bool {
         let at = self.offered.get_untracked();
         let commands = untracked(|| self.commands());
         if let Some(command) = commands.get(at).or(commands.first()) {
-            self.use_command(&command.name);
+            using(&command.name);
             return true;
         }
         let artifacts = untracked(|| self.artifact_offers());

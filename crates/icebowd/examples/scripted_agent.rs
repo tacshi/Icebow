@@ -1292,7 +1292,8 @@ test tides ... ok
         };
         answer(id, json!({ "outcome": "injected" }));
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
-        let said = asked.rsplit("\n\n").next().unwrap_or_default();
+        let last = asked.rsplit("\n\n").next().unwrap_or_default();
+        let said = if last.contains("echo prompt") { asked } else { last };
         self.tool("t-heard", "read", "Read", "Read the message");
         self.says(&format!("**Carried on.** Heard while working: {said}"));
         answer(&prompt, json!({ "stopReason": "end_turn" }));

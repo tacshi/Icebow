@@ -1628,6 +1628,11 @@ fn copy_forked_relations(
          SELECT ?2, position, name, path, origin, branch, made FROM session_projects WHERE session_id = ?1",
         params![source, id],
     )?;
+    tx.execute(
+        "INSERT INTO session_untold (session_id, text, before_waits)
+         SELECT ?2, text, before_waits FROM session_untold WHERE session_id = ?1",
+        params![source, id],
+    )?;
     for (owner, name) in pictures {
         tx.execute(
             "INSERT OR IGNORE INTO inherited_pictures (session_id, owner, name) VALUES (?1, ?2, ?3)",

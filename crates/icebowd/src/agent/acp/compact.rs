@@ -64,6 +64,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.doing = Doing::Idle;
         self.opened().await?;
         self.choose().await;
+        // An agent cannot sum up what it was never told, and its summary stands for all that came
+        // before: it is told that first, which only a handoff does.
+        let mode = if self.untold.owes_before() { CompactMode::FreshHandoff } else { mode };
         let has_rpc = self.session.as_ref().is_some_and(|s| s.wire.dialect().native_compact_rpc);
         let has_slash = self.has_compact_command();
         match mode {
@@ -204,7 +207,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 // context window seeded with this structured handoff summary.
                 self.session = None;
                 self.start.agent_session = None;
-                self.before = None;
                 (self.did)(
                     turn,
                     Did::Compaction(CompactionEvent {
@@ -303,13 +305,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         compaction_id: String,
         instructions: Option<String>,
     ) -> Result<()> {
-        let mut prompt = handoff_compact_prompt(instructions.as_deref());
-        let mut files = Vec::new();
-        if let Some(before) = self.before.take() {
-            prompt = format!("{}\n\n{}", before.text, prompt);
-            files = before.files;
-        }
-        let said = Said { turn, of: None, text: prompt, files, wakes: false };
+        let text = handoff_compact_prompt(instructions.as_deref());
+        let mut said = Said { turn, of: None, text, files: Vec::new(), wakes: false };
+        self.untold.go_before(&mut said, &self.did);
         let session = self.session.as_mut().context("an agent session was just opened")?;
         let is_v2 = session.wire.dialect().is_v2();
         (self.did)(
