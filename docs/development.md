@@ -67,7 +67,7 @@ scripts\build-windows.ps1 release  # build\Icebow-<version>-windows-<arch>-setup
 | `crates/icebow-link` | How a device reaches a host: pairing, the local network, relays, Tailscale |
 | `crates/icebow-relay` | A relay of one's own, for a server |
 | `tailscale-bridge/` | The built-in Tailscale helper, in Go |
-| `plugins/` | The plugins that come with Icebow |
+| `plugins/` | The plugins that come with Icebow, and `sdk.mjs`, which `icebowd` copies into each as it installs it |
 | `services/push`, `services/auth` | The two Cloudflare Workers: notices to phones, and browser sign-in for connectors |
 | `patches/` | Changed copies of crates Icebow builds on |
 | `packaging/`, `scripts/` | What each platform's build needs, and the builds |

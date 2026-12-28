@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -30,6 +29,7 @@ import {
   stripWindowsVerbatimPrefix,
   suggestPaths,
 } from './projects.mjs';
+import { hostCall as callHost, serve } from './sdk.mjs';
 import {
   SHARE_HEADER,
   attachTunnelProcess,
@@ -81,8 +81,6 @@ const DEFAULT_CONFIG = {
   default_ttl: '30',
 };
 
-let nextRpcId = 1;
-const pendingHostCalls = new Map();
 const shares = new Map();
 const rememberedShares = new Map();
 
@@ -99,31 +97,9 @@ let cachedProjectSummaries = [];
 let cachedProjectScanAt = 0;
 let activeBuild = null;
 
-let hostCallImpl = (method, params) =>
-  new Promise((resolve, reject) => {
-    if (stdinClosed) {
-      reject(new Error('Host stdin closed'));
-      return;
-    }
-    const id = nextRpcId++;
-    const timeoutMs = method === 'jobs.start' || method === 'jobs.status' || method === 'sessions.request_approval' ? 120000 : 30000;
-    const timer = setTimeout(() => {
-      if (pendingHostCalls.delete(id)) {
-        reject(new Error(`Host RPC ${method} timed out`));
-      }
-    }, timeoutMs);
-    pendingHostCalls.set(id, {
-      resolve: (val) => {
-        clearTimeout(timer);
-        resolve(val);
-      },
-      reject: (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    });
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  });
+const SLOW_HOST_CALLS = new Set(['jobs.start', 'jobs.status', 'sessions.request_approval']);
+
+let hostCallImpl = (method, params) => callHost(method, params, SLOW_HOST_CALLS.has(method) ? 120000 : undefined);
 
 function hostCall(method, params) {
   return hostCallImpl(method, params);
@@ -1765,144 +1741,53 @@ async function handleHook(event, payload) {
   return { ok: true };
 }
 
-let inFlight = 0;
-let stdinClosed = false;
-let shuttingDown = false;
-
-function shutdownAndExit() {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  stopAllShares();
-  process.exit(0);
-}
-
-function rejectAllPendingHostCalls() {
-  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
-    pendingHostCalls.delete(id);
-    pending.reject(new Error('Host stdin closed'));
-  }
-}
-
-function maybeExitOnEof() {
-  if (stdinClosed && inFlight === 0) shutdownAndExit();
+function withContext({ all_projects, projects, folders }) {
+  return { all_projects, projects, folders };
 }
 
 function startStdioServer() {
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-  rl.on('close', () => {
-    stdinClosed = true;
-    rejectAllPendingHostCalls();
-    maybeExitOnEof();
-  });
-  process.stdin.on('end', () => {
-    stdinClosed = true;
-    rejectAllPendingHostCalls();
-    maybeExitOnEof();
-  });
-
-  rl.on('line', async (line) => {
-    if (!line.trim()) return;
-    let frame;
-    try {
-      frame = JSON.parse(line);
-    } catch {
-      return;
-    }
-
-    if (!frame.method) {
-      if (frame.id != null && pendingHostCalls.has(frame.id)) {
-        const pending = pendingHostCalls.get(frame.id);
-        pendingHostCalls.delete(frame.id);
-        if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-        else pending.resolve(frame.result);
-      }
-      return;
-    }
-
-    inFlight += 1;
-    const hasId = frame.id !== undefined && frame.id !== null;
-    const reply = (result) => {
-      if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
-    };
-    const fail = (err) => {
-      if (!hasId) return;
-      process.stdout.write(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: frame.id,
-          error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
-        }) + '\n',
-      );
-    };
-
-    try {
-      if (frame.method === 'plugin.initialize') {
+  serve(
+    {
+      initialize: ({ config, project_config }) => {
         const prov = detectProviders({ force: true });
-        if (frame.params?.config) setCachedConfig(frame.params.config);
-        if (frame.params?.project_config) setCachedProjectConfigs(frame.params.project_config);
-        reply({
-          protocol: 'icebow-plugin/1',
-          ready: true,
-          providers: { tailscale: prov.tailscale, cloudflared: prov.cloudflared, lan: prov.lan },
-        });
+        if (config) setCachedConfig(config);
+        if (project_config) setCachedProjectConfigs(project_config);
         setImmediate(async () => {
           await ensureStorageLoaded();
           discoverProjects([], [], { force: true });
           await pushCanvasState();
           await syncDockBadge();
         });
-      } else if (frame.method === 'plugin.config_changed') {
-        if (frame.params && 'config' in frame.params) setCachedConfig(frame.params.config);
-        if (frame.params && 'project_config' in frame.params) setCachedProjectConfigs(frame.params.project_config);
-        if (typeof frame.params?.updated_project === 'string' && frame.params.updated_project.trim()) {
-          void saveSelectedProject(frame.params.updated_project.trim());
+        return {
+          protocol: 'icebow-plugin/1',
+          ready: true,
+          providers: { tailscale: prov.tailscale, cloudflared: prov.cloudflared, lan: prov.lan },
+        };
+      },
+      config_changed: (params) => {
+        if ('config' in params) setCachedConfig(params.config);
+        if ('project_config' in params) setCachedProjectConfigs(params.project_config);
+        if (typeof params.updated_project === 'string' && params.updated_project.trim()) {
+          void saveSelectedProject(params.updated_project.trim());
         }
         if (cachedProjectSummaries.length === 0) {
           discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
         }
-        reply({ ok: true });
-        void pushCanvasState();
-      } else if (frame.method === 'plugin.call') {
-        reply(
-          await handleAction(frame.params?.method, frame.params?.params, frame.params?.session, {
-            all_projects: frame.params?.all_projects,
-            projects: frame.params?.projects,
-            folders: frame.params?.folders,
-          }),
-        );
-      } else if (frame.method === 'plugin.tool_call') {
-        reply(
-          await handleAction(frame.params?.tool, frame.params?.arguments, frame.params?.session, {
-            all_projects: frame.params?.all_projects,
-            projects: frame.params?.projects,
-            folders: frame.params?.folders,
-          }),
-        );
-      } else if (frame.method === 'plugin.card_action') {
-        reply(await handleCardAction(frame.params));
-      } else if (frame.method === 'plugin.hook') {
-        reply(await handleHook(frame.params?.event, frame.params?.payload));
-      } else if (frame.method === 'plugin.shutdown') {
+        setImmediate(pushCanvasState);
+      },
+      call: (params) => handleAction(params.method, params.params, params.session, withContext(params)),
+      tool_call: (params) => handleAction(params.tool, params.arguments, params.session, withContext(params)),
+      card_action: handleCardAction,
+      hook: ({ event, payload }) => handleHook(event, payload),
+      shutdown: async () => {
         stopAllShares();
         if (activeBuild && activeBuild.status === 'building' && activeBuild.jobId) {
           await hostCall('jobs.stop', { job_id: activeBuild.jobId }).catch(() => {});
         }
-        reply({ ok: true });
-        setTimeout(() => shutdownAndExit(), 30);
-      } else {
-        fail(new Error(`Unsupported RPC: ${frame.method}`));
-      }
-    } catch (err) {
-      fail(err);
-    } finally {
-      inFlight -= 1;
-      maybeExitOnEof();
-    }
-  });
-
-  process.on('SIGTERM', shutdownAndExit);
-  process.on('SIGINT', shutdownAndExit);
+      },
+    },
+    { strict: true, onExit: stopAllShares },
+  );
 }
 
 function isMainModule() {

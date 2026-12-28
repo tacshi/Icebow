@@ -448,3 +448,81 @@ async fn retired_built_in_plugins_are_removed_when_unmodified_and_detached_when_
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Runs `script`, which imports `./sdk.mjs`, gives it `input` and closes its stdin. Returns the
+/// frames it wrote and whether it ended well.
+fn run_with_sdk(name: &str, script: &str, input: &str) -> (Vec<Value>, bool) {
+    use std::io::Write;
+
+    let dir = std::env::temp_dir().join(format!("icebow-sdk-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    builtin::stage("slack", &dir).unwrap();
+    std::fs::write(dir.join("server.mjs"), script).unwrap();
+    let mut child = std::process::Command::new("node")
+        .arg("server.mjs")
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let frames = String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    (frames, out.status.success())
+}
+
+#[test]
+fn sdk_answers_each_request_and_ends_with_the_host() {
+    let (frames, ended_well) = run_with_sdk(
+        "answers",
+        r#"import { serve } from './sdk.mjs';
+serve({
+  call: ({ method }) => ({ method }),
+  forge: () => null,
+  tool_call: () => { throw new Error('no such tool'); },
+}, { strict: true });
+"#,
+        concat!(
+            r#"{"id":1,"method":"plugin.initialize","params":{}}"#,
+            "\nnot json\n\n",
+            r#"{"id":2,"method":"plugin.call","params":{"method":"list"}}"#,
+            "\n",
+            r#"{"id":3,"method":"plugin.forge"}"#,
+            "\n",
+            r#"{"id":4,"method":"plugin.tool_call"}"#,
+            "\n",
+            r#"{"id":5,"method":"plugin.constructor"}"#,
+            "\n",
+            r#"{"method":"plugin.call","params":{"method":"no reply wanted"}}"#,
+            "\n",
+        ),
+    );
+    assert!(ended_well);
+    let of = |id: u64| frames.iter().find(|f| f["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {frames:?}"));
+    assert_eq!(frames.len(), 5, "{frames:?}");
+    assert_eq!(of(1)["result"]["protocol"], "icebow-plugin/1");
+    assert_eq!(of(2)["result"]["method"], "list");
+    assert!(of(3).get("result").is_some_and(Value::is_null), "a handler's null must reach the host: {frames:?}");
+    assert_eq!(of(4)["error"]["message"], "no such tool");
+    assert_eq!(of(5)["error"]["message"], "Unsupported RPC: plugin.constructor");
+}
+
+#[test]
+fn sdk_fails_open_host_calls_when_the_host_goes_and_cleans_up_once() {
+    let (frames, ended_well) = run_with_sdk(
+        "host-gone",
+        r#"import fs from 'node:fs';
+import { hostCall, serve } from './sdk.mjs';
+serve({
+  call: () => hostCall('config.get', {}),
+}, { onExit: () => fs.writeSync(1, '{"cleaned":true}\n') });
+"#,
+        "{\"id\":7,\"method\":\"plugin.call\"}\n",
+    );
+    assert!(ended_well);
+    assert_eq!(frames.iter().filter(|f| f["method"] == "config.get").count(), 1, "{frames:?}");
+    let reply = frames.iter().find(|f| f["id"] == 7 && f.get("error").is_some()).expect("the open request must fail");
+    assert_eq!(reply["error"]["message"], "Host stdin closed");
+    assert_eq!(frames.iter().filter(|f| f["cleaned"] == true).count(), 1, "{frames:?}");
+}
