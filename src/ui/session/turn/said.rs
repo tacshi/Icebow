@@ -6,6 +6,7 @@ use nsh_base::{text_view, text_view::MarkdownOptions, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::{
+    Marks,
     prose::{Raised, numbered_code_blocks, quotable},
     words,
 };
@@ -47,6 +48,7 @@ pub(super) fn said(
     let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
     let raised = Raised::provide();
+    let marks = Marks::current();
     let bubble = when(has_bubble, move || {
         let raised = Raised::provide();
         view()
@@ -61,6 +63,7 @@ pub(super) fn said(
             .duration(if motion::is_reduced() { 0.0 } else { motion::INSTANT })
             .ease_out()
             .style_when(is_sending, |s| s.opacity(0.88))
+            .child(marks.map(Marks::light))
             .child(each(
                 about_keyed,
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
@@ -68,6 +71,8 @@ pub(super) fn said(
             ))
             .child(when(move || !words().trim().is_empty(), move || in_own_words(words, on_ask)))
     });
+    // Without a bubble, what was sent instead of words lights up.
+    let ring = move || when(move || !has_bubble(), move || marks.map(Marks::ring)).into_element();
     let sending_status = when(is_sending, || {
         let arrives = motion().entering(motion::line_arrives());
         view()
@@ -101,8 +106,14 @@ pub(super) fn said(
                 .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
-        .child(sent_pictures(move || of().pictures, on_look))
-        .child(went_along(along))
+        .child(sent_pictures(move || of().pictures, on_look, ring))
+        .child(
+            view()
+                .max_w_full()
+                .style_when(move || along().is_empty(), |s| s.hidden())
+                .child(went_along(along))
+                .child(ring()),
+        )
         .child(bubble)
         .child(sending_status)
         .child(ready_acts);
@@ -112,7 +123,11 @@ pub(super) fn said(
     } else {
         turn
     };
-    swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index())
+    let row = swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index());
+    match marks {
+        Some(marks) => marks.place(row),
+        None => row,
+    }
 }
 
 /// Words the person wrote, in the Line or about a quote: read as Markdown with the line breaks they
@@ -388,6 +403,7 @@ fn sent_picture_placeholder(failed: bool) -> View {
 fn sent_pictures(
     all: impl Fn() -> Vec<SentPicture> + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    ring: impl Fn() -> AnyElement + 'static,
 ) -> impl IntoElement {
     let keyed = move || all().into_iter().enumerate().collect::<Vec<_>>();
     let one = move |picture: ReadSignal<(usize, SentPicture)>, _| {
@@ -530,11 +546,14 @@ fn sent_pictures(
     when(
         move || !all().is_empty(),
         move || {
-            view().flex_row().flex_wrap().justify_end().gap_1p5().max_w(relative(BUBBLE)).child(each(
-                keyed,
-                |(at, picture): &(usize, SentPicture)| (*at, picture.name.clone()),
-                one,
-            ))
+            view()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .gap_1p5()
+                .max_w(relative(BUBBLE))
+                .child(each(keyed, |(at, picture): &(usize, SentPicture)| (*at, picture.name.clone()), one))
+                .child(ring())
         },
     )
 }

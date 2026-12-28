@@ -1597,14 +1597,15 @@ const CLOSER: f32 = 52.0;
 
 /// A conversation that follows its end as new turns arrive, and offers `Latest` when scrolled up
 /// unless `hide_latest` holds (such as while quoting). `sent` counts what the person said in it,
-/// `None` while it loads: saying more goes back to the end.
+/// `None` while it loads: saying more goes back to the end. `reading` goes elsewhere in it.
 pub fn following<M>(
+    reading: Reading,
     content: impl IntoChild<M>,
     sent: impl Fn() -> Option<usize> + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    following_with(content, sent, live, hide_latest, || {}, true, "feed")
+    following_with(reading, content, sent, live, hide_latest, || {}, true, "feed")
 }
 
 /// Like [`following`], for a session feed docked inside the Right Stage (which has its own reply
@@ -1617,10 +1618,12 @@ pub fn following_in_stage<M>(
     hide_latest: impl Fn() -> bool + Copy + 'static,
     on_moved: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    following_with(content, sent, live, hide_latest, on_moved, false, "stage-session-feed")
+    following_with(Reading::new(), content, sent, live, hide_latest, on_moved, false, "stage-session-feed")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn following_with<M>(
+    reading: Reading,
     content: impl IntoChild<M>,
     sent: impl Fn() -> Option<usize> + 'static,
     live: impl Fn() -> bool + Copy + 'static,
@@ -1629,127 +1632,36 @@ fn following_with<M>(
     under_line: bool,
     test_id: &'static str,
 ) -> impl IntoElement {
-    let list = element_ref();
-    let pinned = signal(true);
-    let follow = std::rc::Rc::new(std::cell::RefCell::new(Follow::default()));
-    let settle = {
-        let follow = follow.clone();
-        move |change: &dyn Fn(&mut Follow)| {
-            let follows = {
-                let mut follow = follow.borrow_mut();
-                change(&mut follow);
-                follow.follows()
-            };
-            if pinned.get_untracked() != follows {
-                pinned.set(follows);
-            }
-        }
-    };
-    let to_end = {
-        let settle = settle.clone();
-        std::rc::Rc::new(move || {
-            settle(&Follow::resume_following);
-            list.scroll_to_end(!reduce_motion());
-        })
-    };
     let counted = std::cell::Cell::new(None::<usize>);
-    effect({
-        let settle = settle.clone();
-        move || {
-            let paused = hide_latest();
-            settle(&|follow| follow.set_paused(paused));
-        }
-    });
-    effect({
-        let to_end = to_end.clone();
-        move || {
-            let Some(now) = sent() else { return };
-            if counted.replace(Some(now)).is_some_and(|was| was < now) {
-                to_end();
-            }
+    effect(move || {
+        let Some(now) = sent() else { return };
+        if counted.replace(Some(now)).is_some_and(|was| was < now) {
+            reading.to_end();
         }
     });
     let room = room_below();
     let below = move || if under_line { room() } else { 0.0 };
-    let last_size = std::cell::Cell::new((0.0_f32, 0.0_f32));
-    let (laid_out, settle_layout) = (follow.clone(), settle.clone());
-    let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below()))).on_layout(
-        move |bounds: &Bounds<Points>| {
-            let (prev_w, prev_h) = last_size.replace((bounds.size.width.0, bounds.size.height.0));
-            let width_changed = prev_w > 0.0 && (prev_w - bounds.size.width.0).abs() > 0.5;
-            let height_changed = prev_h > 0.0 && (prev_h - bounds.size.height.0).abs() > 0.5;
-            let paused = untracked(hide_latest);
-            let should_scroll = std::cell::Cell::new(false);
-            settle_layout(&|follow| {
-                follow.set_paused(paused);
-                should_scroll.set(follow.layout_changed());
-            });
-            let _ = &laid_out;
-            if should_scroll.get() {
-                list.scroll_to_end(width_changed && height_changed && motion::pane_animating());
-            }
-            on_moved();
-        },
-    );
+    let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below())));
     if under_line {
-        runs_underneath(list);
+        runs_underneath(reading.list);
     }
     if let Some(kb) = crate::keybindings::current_keybindings() {
-        let (settle, follow) = (settle.clone(), follow.clone());
-        let step = move |delta: f32| {
-            settle(&|follow| follow.step(delta));
-            let to = follow.borrow().at;
-            list.scroll_to_offset(Points(to), false);
-        };
+        let step = move |delta: f32| reading.step(delta);
         if under_line {
             kb.set_feed_scroll(step);
         } else {
             kb.set_stage_scroll(step);
         }
     }
-    let (wheeled, held, let_go) = (settle.clone(), settle.clone(), settle.clone());
-    let (coasts, rests, settle_scroll) = (settle.clone(), settle.clone(), settle);
-    let settled = follow;
     let scroll = scrolling()
         .test_id(test_id)
         .label(Tr("app.ui_layout.conversation"))
-        .element_ref(&list)
-        .fading_edge_length(move || if under_line { touch_bottom_fade() } else { FadingEdge::default() })
-        .event_throttle(50.0)
-        .on_wheel(move |wheel: &WheelEvent| {
-            let down = wheel.delta.points(Points(1.0)).y.0;
-            wheeled(&|follow| follow.wheel(down));
-        })
-        .on_scroll_drag_start(move |_: &Point<Points>| held(&Follow::drag_started))
-        .on_scroll_drag_end(move |_: &Point<Points>| let_go(&Follow::drag_ended))
-        .on_momentum_start(move |_: &Point<Points>| coasts(&Follow::momentum_started))
-        .on_momentum_end(move |_: &Point<Points>| rests(&Follow::momentum_ended))
-        .on_scroll_end(move |_: &Point<Points>| {
-            let paused = untracked(hide_latest);
-            let should_scroll = {
-                let mut follow = settled.borrow_mut();
-                follow.set_paused(paused);
-                follow.settled()
-            };
-            if should_scroll {
-                list.scroll_to_end(!reduce_motion());
-            }
-        })
-        .on_scroll(move |moved: &ScrollEvent| {
-            let paused = untracked(hide_latest);
-            let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
-            settle_scroll(&|follow| {
-                follow.set_paused(paused);
-                follow.moved(moved.offset.y.0, end);
-            });
-            on_moved();
-        })
-        .child(body);
+        .fading_edge_length(move || if under_line { touch_bottom_fade() } else { FadingEdge::default() });
+    let scroll = reading.holds(scroll, body, hide_latest, on_moved);
     let latest = when(
-        move || !pinned.get() && !hide_latest(),
+        move || !reading.follows() && !hide_latest(),
         move || {
             let arrives = motion().entering(motion::line_arrives());
-            let (to_end, press) = (to_end.clone(), to_end.clone());
             nsh_base::button()
                 .bind_motion(&arrives)
                 .size(px(32.0))
@@ -1763,9 +1675,9 @@ fn following_with<M>(
                 .hover(|s| s.bg(crate::ui::paint::MUTED))
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(tr("app.ui_layout.scroll_to_the_latest")))
-                .on_press(move || press())
+                .on_press(move || reading.to_end())
                 .nav_focus_in_scope(15, 50, false, move || {
-                    to_end();
+                    reading.to_end();
                     true
                 })
                 .child(hint_on(tr("app.ui_layout.scroll_to_the_latest"), Placement::Top))
@@ -1810,16 +1722,17 @@ mod lists;
 mod menu;
 mod pages;
 mod pictures;
+mod reading;
 mod sheets;
 mod stage_scroll;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
-use follow::Follow;
 pub use lists::*;
 pub use menu::system_menu;
 pub use pages::*;
 pub use pictures::*;
 #[cfg(test)]
 use pictures::{dismiss_exit, fitted, on_picture, picture_swiped_away};
+pub use reading::{Reading, Seen};
 pub use sheets::*;
 pub use stage_scroll::*;
 

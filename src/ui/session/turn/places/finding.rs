@@ -12,10 +12,10 @@ use nsh_base::{
 };
 use nsh_core::prelude::*;
 
-use super::is_automated;
+use super::{super::is_automated, Place};
 use crate::timeline::{Block, Entry};
 
-/// What is looked for in the conversation of the [`history`](super::history) below it.
+/// What is looked for in the conversation of the [`history`](crate::ui::history) below it.
 #[derive(Clone, Copy)]
 pub struct Finding {
     /// In lower case: none while nothing is looked for.
@@ -27,10 +27,6 @@ pub struct Finding {
     /// brings it there.
     brought: Stored<Option<(Vec<String>, usize)>>,
 }
-
-/// The place of the message the views below are part of.
-#[derive(Clone, Copy)]
-pub(super) struct Place(pub usize);
 
 impl Finding {
     /// Has the conversation below look for what `typed` says, `None` while nothing is looked for.
@@ -98,7 +94,11 @@ impl Finding {
 
     /// `view`, which shows `document`, with what is looked for marked in it, brought into view when
     /// its message is the one shown.
-    pub(super) fn mark(self, view: TextViewElement, document: impl Fn() -> Document + 'static) -> TextViewElement {
+    pub(in crate::ui::session::turn) fn mark(
+        self,
+        view: TextViewElement,
+        document: impl Fn() -> Document + 'static,
+    ) -> TextViewElement {
         let Some(Place(place)) = use_context::<Place>() else { return view };
         let has = computed(move || self.found.with(|found| found.contains(&place)));
         let ranges = computed(move || {

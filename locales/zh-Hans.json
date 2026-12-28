@@ -472,6 +472,8 @@
       "focus_pane_up": "聚焦上方窗格",
       "focus_the_session_search_field": "聚焦会话搜索框。",
       "forward": "前进",
+      "go_back_to_the_message_you_sent_before": "回到你发送的上一条消息。",
+      "go_on_to_the_message_you_sent_next": "前往你发送的下一条消息。",
       "inspect_card_details": "查看卡片详情",
       "jump_straight_to_the_next_session_waitin": "直接跳到下一个等待你输入的会话。",
       "move_keyboard_focus_into_or_out_of_the_l": "将键盘焦点移入或移出输入栏。",
@@ -487,6 +489,7 @@
       "new_session": "新建会话",
       "new_terminal_tab": "新建终端标签页",
       "next_card": "下一张卡片",
+      "next_message_you_sent": "你发送的下一条消息",
       "next_question": "下一个问题",
       "next_session": "下一个会话",
       "next_stage_tab": "下一个侧边面板标签页",
@@ -509,6 +512,7 @@
       "pin_or_unpin_the_currently_open_session": "置顶或取消置顶当前会话。",
       "pin_unpin_session": "置顶 / 取消置顶会话",
       "previous_card": "上一张卡片",
+      "previous_message_you_sent": "你发送的上一条消息",
       "previous_question": "上一个问题",
       "previous_session": "上一个会话",
       "previous_stage_tab": "上一个侧边面板标签页",
@@ -2919,6 +2923,9 @@
         "show_earlier_one": "显示更早的 1 项"
       },
       "look_at": "查看 %{name}",
+      "marks": {
+        "yours": "你的消息"
+      },
       "notice": {
         "auto_woke": "已自动唤醒",
         "computer_offline": "电脑已离线",

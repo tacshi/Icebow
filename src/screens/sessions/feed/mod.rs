@@ -23,9 +23,9 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going},
     ui::{
-        Finding, HandBack, Icon, KeptInputs, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting,
-        RoleCardStatus, RoleCards, Size, Unfolded, Variant, Waiting, action_button, bindable, button, following,
-        following_in_stage, history, icon_action_button, note, offer_card, panes, row, said_by_person,
+        Finding, HandBack, Icon, KeptInputs, LineField, Marks, Mentions, Named, NavFocusable, OpenLink, QuotaTone,
+        Quoting, Reading, RoleCardStatus, RoleCards, Size, Unfolded, Variant, Waiting, action_button, bindable, button,
+        following, following_in_stage, history, icon_action_button, note, offer_card, panes, row, said_by_person,
         stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
     },
 };
@@ -1190,6 +1190,9 @@ fn opened_feed_live(
     );
     let sought = move || desk.finding(&host, &id());
     let finding = Finding::provide(sought);
+    let reading = Reading::new();
+    // A sidecar beside the conversation is short, and has the pane's divider where its lines would be.
+    let marks = (!in_stage).then(|| Marks::provide(reading, move || blocks.with(|blocks| Rc::clone(&blocks.0))));
     let quoting = Quoting::new();
     provide_context(quoting);
     provide_context(Unfolded::dynamic(move || host.unfolded(&id())));
@@ -1376,7 +1379,7 @@ fn opened_feed_live(
         };
         following_in_stage(unfolded(detail), sent, live, hide_latest, looked).into_element()
     } else {
-        following(unfolded(detail), sent, live, hide_latest).into_element()
+        following(reading, unfolded(detail), sent, live, hide_latest).into_element()
     };
     view()
         .element_ref(&page)
@@ -1384,6 +1387,7 @@ fn opened_feed_live(
         .min_h(px(0.0))
         .relative()
         .child(feed)
+        .child(marks.map(|marks| marks.rail(move || is_active() && state() == SessionState::Running)))
         .child(when(
             move || sought().is_some(),
             move || {

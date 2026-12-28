@@ -472,6 +472,8 @@
       "focus_pane_up": "Aller au volet du haut",
       "focus_the_session_search_field": "Placer le curseur dans la recherche de sessions.",
       "forward": "Suivant",
+      "go_back_to_the_message_you_sent_before": "Revenir au message que vous avez envoyé avant.",
+      "go_on_to_the_message_you_sent_next": "Aller au message que vous avez envoyé ensuite.",
       "inspect_card_details": "Examiner les détails de la carte",
       "jump_straight_to_the_next_session_waitin": "Aller directement à la prochaine session qui attend votre réponse.",
       "move_keyboard_focus_into_or_out_of_the_l": "Placer le curseur dans la saisie ou l’en sortir.",
@@ -487,6 +489,7 @@
       "new_session": "Nouvelle session",
       "new_terminal_tab": "Nouvel onglet de terminal",
       "next_card": "Carte suivante",
+      "next_message_you_sent": "Votre message suivant",
       "next_question": "Question suivante",
       "next_session": "Session suivante",
       "next_stage_tab": "Onglet du panneau latéral suivant",
@@ -509,6 +512,7 @@
       "pin_or_unpin_the_currently_open_session": "Épingler ou détacher la session ouverte.",
       "pin_unpin_session": "Épingler / détacher la session",
       "previous_card": "Carte précédente",
+      "previous_message_you_sent": "Votre message précédent",
       "previous_question": "Question précédente",
       "previous_session": "Session précédente",
       "previous_stage_tab": "Onglet du panneau latéral précédent",
@@ -2919,6 +2923,9 @@
         "show_earlier_one": "Afficher 1 élément précédent"
       },
       "look_at": "Voir %{name}",
+      "marks": {
+        "yours": "Vos messages"
+      },
       "notice": {
         "auto_woke": "Réveil auto",
         "computer_offline": "L’ordinateur est hors ligne",

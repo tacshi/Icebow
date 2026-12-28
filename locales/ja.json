@@ -472,6 +472,8 @@
       "focus_pane_up": "上のペインへ移動",
       "focus_the_session_search_field": "セッション検索欄にフォーカスします。",
       "forward": "進む",
+      "go_back_to_the_message_you_sent_before": "1つ前に送信したメッセージに戻ります。",
+      "go_on_to_the_message_you_sent_next": "次に送信したメッセージに進みます。",
       "inspect_card_details": "カードの詳細を見る",
       "jump_straight_to_the_next_session_waitin": "入力を待っている次のセッションへ移動します。",
       "move_keyboard_focus_into_or_out_of_the_l": "キーボードフォーカスを入力欄に出し入れします。",
@@ -487,6 +489,7 @@
       "new_session": "新規セッション",
       "new_terminal_tab": "新しいターミナルタブ",
       "next_card": "次のカード",
+      "next_message_you_sent": "次に送信したメッセージ",
       "next_question": "次の質問",
       "next_session": "次のセッション",
       "next_stage_tab": "次のサイドパネルタブ",
@@ -509,6 +512,7 @@
       "pin_or_unpin_the_currently_open_session": "開いているセッションをピン留めまたは解除します。",
       "pin_unpin_session": "セッションをピン留め / 解除",
       "previous_card": "前のカード",
+      "previous_message_you_sent": "前に送信したメッセージ",
       "previous_question": "前の質問",
       "previous_session": "前のセッション",
       "previous_stage_tab": "前のサイドパネルタブ",
@@ -2919,6 +2923,9 @@
         "show_earlier_one": "前の 1 件を表示"
       },
       "look_at": "%{name} を表示",
+      "marks": {
+        "yours": "自分のメッセージ"
+      },
       "notice": {
         "auto_woke": "自動起動",
         "computer_offline": "コンピュータがオフラインです",
