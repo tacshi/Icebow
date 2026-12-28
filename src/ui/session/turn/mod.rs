@@ -41,7 +41,7 @@ use self::{
         AutomatedNotice, Tone, automated_card, automated_card_with, parse_automated, role_notice, spawned_notice,
     },
     plugin_card::plugin_card,
-    prose::{quotable, runnable},
+    prose::{Raised, quotable, runnable},
 };
 use super::error_card::executor_error_card;
 use crate::{
@@ -80,14 +80,6 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
         let card = shown();
         if card.title.is_empty() { card.id } else { card.title }
     };
-    let subtitle = move || {
-        let rev = shown().rev;
-        if rev > 1 {
-            tr_args("sessions.turn.canvas.rev", &[("rev", &rev)])
-        } else {
-            tr("sessions.turn.canvas.interactive")
-        }
-    };
     let card_btn = nsh_base::button()
         .w_full()
         .flex_row()
@@ -121,14 +113,7 @@ fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(G
                 .min_w_0()
                 .flex_1()
                 .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Canvas, 16.0)))
-                .child(
-                    view()
-                        .min_w_0()
-                        .flex_1()
-                        .gap_0p5()
-                        .child(label(title, Type::Step).font_weight(STRONG))
-                        .child(label(subtitle, Type::Meta).text_color(crate::ui::paint::MUTED_FG)),
-                ),
+                .child(label(title, Type::Step).font_weight(STRONG).min_w_0().flex_1()),
         )
         .child(
             view()
@@ -495,6 +480,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
     let chip_layout = ChipSurface::provide();
     words::provide(sessions, on_look_rc);
     provide_context(parts());
+    let raised = Raised::provide();
     const INITIAL_WINDOW: usize = 24;
     const HYDRATE_STEP: usize = 24;
     const DEFAULT_WINDOW: usize = 120;
@@ -605,13 +591,16 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
                 let reply = move || answer_of().and_then(|answer| answer.reply);
                 let shown = signal(false);
                 let acts = when(move || reply().is_some(), move || reply_acts(reply, now, shown, on_go));
+                let raised = Raised::provide();
                 let body = view()
                     .group()
                     .gap_1()
                     .on_long_press(move || shown.update(|shown| *shown = !*shown))
                     .child(answer(words, on_ask, on_run))
                     .child(acts);
-                swipe_to_quote(body, words, on_ask, "swipe-quote-answer").into_element()
+                swipe_to_quote(body, words, on_ask, "swipe-quote-answer")
+                    .z_index(move || raised.z_index())
+                    .into_element()
             }
             Shape::Error => {
                 let answer_of = move || {
@@ -876,6 +865,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
         }
     };
     view()
+        .z_index(move || raised.z_index())
         .gap_4()
         .on_layout(chip_layout)
         .child(when(

@@ -1850,9 +1850,6 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 .border_color(crate::ui::paint::BORDER)
                 .bg(|| theme().muted.opacity(0.35))
                 .child(
-                    label(crate::i18n::Tr("palette.footer.hints"), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
-                )
-                .child(
                     label(
                         move || {
                             let kb = actions.desk.keybindings();
@@ -1868,12 +1865,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             } else {
                                 cmds.as_ref()
                             };
-                            let close = actions
-                                .desk
-                                .plugins()
-                                .back_stand_in()
-                                .map_or_else(String::new, |back| format!("{back} Close \u{00b7} "));
-                            SharedString::from(format!("{close}{sw} Switch \u{00b7} {cmds} Commands"))
+                            tr_args("palette.footer.hints", &[("switch", &sw), ("commands", &cmds)])
                         },
                         Type::Micro,
                     )

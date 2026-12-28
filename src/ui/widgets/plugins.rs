@@ -1,4 +1,4 @@
-//! Styled `ui`-layer controls for `Settings → Plugins` (write-only secrets, scorecard pills,
+//! Styled `ui`-layer controls for `Settings → Plugins` (write-only secrets, trouble strips,
 //! and local plugin folder installation).
 
 use crate::ui::room;
@@ -9,7 +9,7 @@ use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::{
-    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
+    i18n::{Tr, tr, tr_args},
     ui::{
         button::{NavFocusable, Size, Variant, button},
         motion,
@@ -91,67 +91,35 @@ pub(crate) fn plugin_secret_field(
     view().gap_2().child(top).child(drawer)
 }
 
-/// Formats the compact scorecard summary line for a plugin's runtime status and metrics.
-pub(crate) fn plugin_scorecard_summary(enabled: bool, running: bool, sc: &PluginScorecard) -> String {
+/// What a plugin's details say of its runtime: that it stopped, or how many calls failed. Empty
+/// while all goes well, or while it is turned off.
+pub(crate) fn plugin_trouble(enabled: bool, sc: &PluginScorecard) -> SharedString {
     if !enabled {
-        return tr_string("settings.plugins.scorecard.disabled");
+        return SharedString::default();
     }
-    if running {
-        if sc.calls_ok == 0 && sc.calls_err == 0 {
-            return tr_string("settings.plugins.scorecard.running_zero");
-        }
-        return tr_args_string(
-            "settings.plugins.scorecard.running_stats",
-            &[
-                ("ok", &sc.calls_ok),
-                ("err", &sc.calls_err),
-                ("p50", &sc.p50_latency_ms),
-                ("p95", &sc.p95_latency_ms),
-                ("restarts", &sc.restarts),
-            ],
-        );
+    if sc.breaker_open {
+        return tr("settings.plugins.scorecard.breaker_open");
     }
-    if sc.calls_ok == 0 && sc.calls_err == 0 {
-        return tr_string("settings.plugins.scorecard.idle_zero");
+    match sc.calls_err {
+        0 => SharedString::default(),
+        1 => tr("settings.plugins.scorecard.error_one"),
+        n => tr_args("settings.plugins.scorecard.error_many", &[("count", &n)]),
     }
-    tr_args_string(
-        "settings.plugins.scorecard.idle_stats",
-        &[
-            ("ok", &sc.calls_ok),
-            ("err", &sc.calls_err),
-            ("p50", &sc.p50_latency_ms),
-            ("p95", &sc.p95_latency_ms),
-            ("restarts", &sc.restarts),
-        ],
-    )
 }
 
-/// Compact scorecard strip summarizing plugin calls, latency percentiles, and circuit breaker state.
-pub(crate) fn plugin_scorecard_strip(
-    enabled: impl Fn() -> bool + Copy + 'static,
-    running: impl Fn() -> bool + Copy + 'static,
-    scorecard: impl Fn() -> PluginScorecard + Copy + 'static,
-) -> View {
-    let summary_line = move || -> SharedString {
-        let sc = scorecard();
-        plugin_scorecard_summary(enabled(), running(), &sc).into()
-    };
-    let breaker = when(
-        move || scorecard().breaker_open,
+/// Strip saying what [`plugin_trouble`] does, when it says anything.
+pub(crate) fn plugin_trouble_strip(says: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
+    when(
+        move || !says().is_empty(),
         move || {
-            label(Tr("settings.plugins.scorecard.breaker_open"), Type::Micro)
-                .font_weight(STRONG)
-                .text_color(crate::ui::paint::DESTRUCTIVE)
+            view()
+                .px_3()
+                .py_2()
+                .rounded(crate::ui::paint::CORNER_MD)
+                .bg(crate::ui::paint::MUTED)
+                .child(label(says, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::DESTRUCTIVE))
         },
-    );
-    view()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .rounded(crate::ui::paint::CORNER_MD)
-        .bg(crate::ui::paint::MUTED)
-        .child(label(summary_line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
-        .child(breaker)
+    )
 }
 
 /// Path/URL bar for installing a plugin from a local folder, `github:owner/repo[:subdir]`, or
@@ -232,28 +200,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scorecard_summary_distinguishes_disabled_idle_and_running_states() {
-        let empty = PluginScorecard::default();
-        assert_eq!(plugin_scorecard_summary(false, false, &empty), "Disabled \u{00b7} Not running");
-        assert_eq!(plugin_scorecard_summary(true, false, &empty), "Idle \u{00b7} Starts on first use");
-        assert_eq!(plugin_scorecard_summary(true, true, &empty), "Running (0 calls)");
-
-        let used = PluginScorecard {
-            calls_ok: 4,
-            calls_err: 1,
-            p50_latency_ms: 12,
-            p95_latency_ms: 48,
-            restarts: 0,
-            breaker_open: false,
-            ..PluginScorecard::default()
-        };
-        assert_eq!(
-            plugin_scorecard_summary(true, true, &used),
-            "Running \u{00b7} 4 ok \u{00b7} 1 err \u{00b7} p50 12ms / p95 48ms \u{00b7} 0 restarts"
-        );
-        assert_eq!(
-            plugin_scorecard_summary(true, false, &used),
-            "Idle \u{00b7} 4 ok \u{00b7} 1 err \u{00b7} p50 12ms / p95 48ms \u{00b7} 0 restarts"
-        );
+    fn plugin_details_speak_only_of_errors_and_a_stopped_plugin() {
+        let mut sc = PluginScorecard { calls_ok: 4, p50_latency_ms: 12, ..PluginScorecard::default() };
+        assert_eq!(plugin_trouble(true, &sc), "");
+        sc.calls_err = 1;
+        assert_eq!(plugin_trouble(true, &sc), "1 call failed");
+        sc.calls_err = 3;
+        assert_eq!(plugin_trouble(true, &sc), "3 calls failed");
+        assert_eq!(plugin_trouble(false, &sc), "");
+        sc.breaker_open = true;
+        assert!(plugin_trouble(true, &sc).starts_with("Stopped after 5 errors"));
     }
 }

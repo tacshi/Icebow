@@ -30,7 +30,8 @@ const WIDTH_SOLO: f32 = 360.0;
 const HEADER_H: f32 = 38.0;
 const MODELS_MIN_H: f32 = 204.0;
 const MODELS_MAX_H: f32 = 236.0;
-const EFFORT_MIN_H: f32 = 40.0;
+/// The effort row's height, left empty under the models of one without effort so the picker keeps its size.
+const EFFORT_H: f32 = 40.0;
 const INLINE_MAX_CHOICES: usize = 4;
 const INLINE_MAX_CHARS: usize = 36;
 /// How wide a setting's name grows, beside its choices in the footer, before it truncates.
@@ -420,6 +421,17 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         let compact = move || room::compact();
         let several = move || takers().len() > 1;
         let has_reasoning = computed(move || reasoning_of(&all()).is_some());
+        // An agent that never has effort leaves no gap.
+        let had_reasoning = signal(false);
+        effect(move || {
+            if has_reasoning.get() {
+                had_reasoning.set(true);
+            }
+        });
+        let effort_gap = computed(move || {
+            let keeps = several() || had_reasoning.get();
+            if keeps && !has_reasoning.get() { EFFORT_H } else { 0.0 }
+        });
 
         let can_search = move || total_searchable_models(&takers(), &all()) >= 3 || several();
 
@@ -780,7 +792,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             view()
                 .px_1p5()
                 .pt_1p5()
-                .pb_1p5()
+                .pb(move || px(6.0 + effort_gap.get()))
                 .gap_0p5()
                 .child(each(move || entries.get(), |e: &ModelEntry| e.id.clone(), model_row))
                 .child(empty_models),
@@ -791,8 +803,9 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         let body = view()
             .flex_row()
             .style_with(move |s| {
-                let s = s.max_h(px(MODELS_MAX_H));
-                if several() { s.min_h(px(MODELS_MIN_H)) } else { s }
+                let gap = effort_gap.get();
+                let s = s.max_h(px(MODELS_MAX_H + gap));
+                if several() { s.min_h(px(MODELS_MIN_H + gap)) } else { s }
             })
             .child(rail)
             .child(model_list);
@@ -811,7 +824,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 };
                 let body = effort_slider_row(header, value, choose, 3);
                 view()
-                    .min_h(px(EFFORT_MIN_H))
+                    .h(px(EFFORT_H))
                     .justify_center()
                     .px_3()
                     .py_1p5()

@@ -247,7 +247,6 @@
       "loading_changed_files": "正在載入已變更的檔案…",
       "loading_details": "正在載入詳細資料…",
       "merge": "合併",
-      "merge_conflicts": "合併衝突",
       "merge_into": "合併到",
       "merge_method": "合併方式",
       "merge_now": "立即合併",
@@ -272,7 +271,6 @@
       "review_comments_n": "審查評論（%{n}）",
       "review_it_then_choose_merge_pr_again": "請先審核，再重新選擇「合併 PR」。",
       "review_pr": "審查 PR",
-      "reviewed_at_short": "審查於 %{short}",
       "running_of_total_noun_running": "%{total} 項%{noun}中 %{running} 項執行中",
       "running_still_running": "%{running} 項仍在執行",
       "session": "工作階段：",
@@ -687,7 +685,6 @@
       "select_name": "選取 %{name}",
       "show_hidden_files": "顯示隱藏檔案",
       "sort_order_order": "排序方式：%{order}",
-      "stays_on_host_zero_upload": "保留在 %{host} 上 · 無需上傳",
       "yesterday": "昨天"
     },
     "line_mention": {
@@ -977,9 +974,7 @@
       "plan": "計畫",
       "revise_the_plan": "修改計畫",
       "say_what_to_change_in_the_plan": "說明要如何修改計畫",
-      "select_any_words": "選取計畫中的任意文字即可引用並說明修改意見：代理會依你的意見重新規劃。",
       "select_words_to_quote_them_and_say_what": "選取文字即可引用並說明修改意見。",
-      "type_changes_in_the_line_or_select_text": "在輸入列中輸入修改意見，或選取上方文字進行引用。",
       "what_to_change_in_the_plan": "計畫中要修改的內容"
     },
     "panels_rex": {
@@ -1513,10 +1508,8 @@
     "sessions_pages": {
       "add_another_computer": "新增另一台電腦",
       "all_projects_n": "全部專案（%{n}）",
-      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 選擇專案",
       "connecting_to_only": "正在連接 %{only}…",
       "connecting_to_your_computers": "正在連接你的電腦…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 選擇專案",
       "find_the_largest_files_in_my_downloads_f": "找出我下載資料夾裡最大的檔案",
       "icebows_host_did_not_start": "Icebow 的主機未能啟動",
       "needs_no_folder": "適合不需要資料夾的問題和工作",
@@ -1864,7 +1857,6 @@
       "leave_a_comment": "留下留言…",
       "leave_a_comment_2": "留下意見",
       "loading_failure_logs": "正在載入失敗記錄…",
-      "markdown_supported": "支援 Markdown",
       "open_check_on_github": "在 GitHub 上開啟檢查",
       "open_on_github": "在瀏覽器中開啟",
       "open_session_id": "開啟工作階段 %{id}",
@@ -2514,7 +2506,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 導覽 · ↩ 開啟 · Tab 切換範圍 · Esc 關閉"
+      "hints": "%{switch} 切換 · %{commands} 指令"
     },
     "placeholder": {
       "all": "搜尋工作階段或儲存庫…",
@@ -2845,9 +2837,7 @@
         "rewind_to_here": "回溯至此處"
       },
       "canvas": {
-        "interactive": "互動畫布",
-        "open_a11y": "開啟畫布 %{title}",
-        "rev": "畫布 · 修訂版 %{rev}"
+        "open_a11y": "開啟畫布 %{title}"
       },
       "compaction": {
         "compacted": "已壓縮",
@@ -3465,12 +3455,10 @@
         "status_busy_many": "正在保持系統喚醒 · %{count} 個活躍工作階段。",
         "status_busy_one": "正在保持系統喚醒 · 1 個活躍工作階段。",
         "status_idle": "閒置 · 工作階段執行期間保持系統喚醒。",
-        "status_off": "已關閉 · 系統正常睡眠。",
         "title": "保持喚醒",
         "while_busy": "忙碌時"
       },
       "language": {
-        "about": "Icebow 的介面顯示語言。",
         "title": "語言"
       },
       "local_host": {
@@ -3491,7 +3479,6 @@
         "unpin": "取消釘選"
       },
       "spelling": {
-        "about": "在輸入訊息時檢查。",
         "title": "檢查拼字和文法"
       },
       "this_computer": "這台電腦",
@@ -3599,7 +3586,6 @@
         "bypass_heading": "略過代理伺服器的位址（選填）",
         "bypass_label": "略過代理伺服器",
         "bypass_note": "以逗號分隔要直接連線的主機、網域或 CIDR。本機回環位址一律略過。",
-        "direct_connection": "直接連線。",
         "edit_a11y": "編輯代理伺服器設定",
         "enter_url": "請在下方輸入代理伺服器 URL 並儲存以套用。",
         "mode_custom": "自訂",
@@ -3707,7 +3693,6 @@
           "paused": "已暫停",
           "sessions_many": "%{count} 個工作階段",
           "sessions_one": "1 個工作階段",
-          "sessions_zero": "0 個工作階段",
           "waiting_tailscale": "等待 Tailscale"
         },
         "subtitle": {
@@ -3929,11 +3914,8 @@
       },
       "scorecard": {
         "breaker_open": "連續發生 5 次錯誤後已停止。請重新載入外掛以重試。",
-        "disabled": "已停用 · 未執行",
-        "idle_stats": "閒置 · %{ok} 成功 · %{err} 錯誤 · p50 %{p50}ms / p95 %{p95}ms · 重啟 %{restarts} 次",
-        "idle_zero": "閒置 · 首次使用時啟動",
-        "running_stats": "執行中 · %{ok} 成功 · %{err} 錯誤 · p50 %{p50}ms / p95 %{p95}ms · 重啟 %{restarts} 次",
-        "running_zero": "執行中（0 次呼叫）"
+        "error_one": "1 次呼叫失敗",
+        "error_many": "%{count} 次呼叫失敗"
       },
       "secret": {
         "done_editing_a11y": "完成編輯 %{name}",
@@ -3952,17 +3934,16 @@
       "share_computers": "分享至其他電腦",
       "share_note": "將轉換為同步複本；後續在原資料夾所做的編輯不會自動匯入。",
       "source": {
-        "built_in": "內建 · 跨電腦同步",
+        "built_in": "內建",
         "custom": "自訂",
         "custom_only_on": "自訂 · 僅限 %{host}",
-        "custom_synced": "自訂 · 跨電腦同步",
-        "github": "GitHub · 跨電腦同步",
-        "github_path": "GitHub · %{path} · 跨電腦同步",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "本機資料夾（不同步）",
         "local_dir_path": "%{host} 上的本機資料夾 · %{path}",
-        "mcp": "MCP 伺服器 · 跨電腦同步",
-        "remote_url": "遠端 URL · 跨電腦同步",
-        "url_path": "URL · %{path} · 跨電腦同步"
+        "mcp": "MCP 伺服器",
+        "remote_url": "遠端 URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "釘選為快捷操作：/%{name}",

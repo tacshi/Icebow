@@ -196,13 +196,19 @@ fn token_summary(snap: &ContextSnapshot) -> SharedString {
     }
 }
 
+fn compaction_history(count: usize) -> Option<SharedString> {
+    match count {
+        0 => None,
+        1 => Some(tr("app.line_context.compacted_once")),
+        n => Some(tr_args("app.line_context.compacted_n_times", &[("n", &n)])),
+    }
+}
+
 fn with_compactions(text: SharedString, count: usize) -> SharedString {
-    let history = match count {
-        0 => return text,
-        1 => tr_string("app.line_context.compacted_once"),
-        n => tr_args_string("app.line_context.compacted_n_times", &[("n", &n)]),
-    };
-    format!("{text} · {history}").into()
+    match compaction_history(count) {
+        Some(history) => format!("{text} · {history}").into(),
+        None => text,
+    }
 }
 
 fn trigger_spoken(snap: &ContextSnapshot) -> SharedString {
@@ -282,6 +288,7 @@ fn popover_body(
         let snap = snapshot();
         format_cost(snap.cost_micro.unwrap_or_default(), snap.currency.as_deref())
     };
+    let history = move || compaction_history(snapshot().compactions);
     let working = move || snapshot().working;
     let pct_ratio = move || pct().map_or(0.0_f32, |p| (p as f32 / 100.0).clamp(0.0, 1.0));
 
@@ -319,6 +326,11 @@ fn popover_body(
         .child(when(
             move || !cost_line().is_empty(),
             move || label(cost_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG),
+        ))
+        // The meter's tooltip says it on a desktop; a touch screen has no tooltips.
+        .child(when(
+            move || !is_desktop() && history().is_some(),
+            move || label(move || history().unwrap_or_default(), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
         ));
 
     let field = input()
@@ -623,6 +635,23 @@ mod tests {
         app.wait_for("id:compact-reset").unwrap();
         app.press("id:compact-reset").unwrap();
         app.wait_for("text:FreshHandoff|").unwrap();
+    }
+
+    #[test]
+    fn a_touch_screen_says_in_the_sheet_what_a_desktop_says_in_the_tooltip() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<MeterBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size { width: px(390.0), height: px(700.0) };
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:context-meter").unwrap();
+        assert_eq!(app.screen().count("text:/Compacted once/").unwrap(), 0);
+        app.press("id:context-meter").unwrap();
+        app.wait_for("text:/^Compacted once$/").unwrap();
     }
 
     #[component]

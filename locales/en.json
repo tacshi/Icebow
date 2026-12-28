@@ -247,7 +247,6 @@
       "loading_changed_files": "Loading changed files…",
       "loading_details": "Loading details…",
       "merge": "Merge",
-      "merge_conflicts": "Merge conflicts",
       "merge_into": "Merge into",
       "merge_method": "Merge method",
       "merge_now": "Merge now",
@@ -272,7 +271,6 @@
       "review_comments_n": "Review comments (%{n})",
       "review_it_then_choose_merge_pr_again": "Review it, then choose Merge PR again.",
       "review_pr": "Review PR",
-      "reviewed_at_short": "Reviewed at %{short}",
       "running_of_total_noun_running": "%{running} of %{total} %{noun} running",
       "running_still_running": "%{running} still running",
       "session": "Session:",
@@ -687,7 +685,6 @@
       "select_name": "Select %{name}",
       "show_hidden_files": "Show hidden files",
       "sort_order_order": "Sort order: %{order}",
-      "stays_on_host_zero_upload": "Stays on %{host} · zero upload",
       "yesterday": "Yesterday"
     },
     "line_mention": {
@@ -977,9 +974,7 @@
       "plan": "Plan",
       "revise_the_plan": "Revise the plan",
       "say_what_to_change_in_the_plan": "Say what to change in the plan",
-      "select_any_words": "Select any words of the plan to quote them and say what to change: its agent plans again with what you say.",
       "select_words_to_quote_them_and_say_what": "Select words to quote them and say what to change.",
-      "type_changes_in_the_line_or_select_text": "Type changes in the Line, or select text above to quote.",
       "what_to_change_in_the_plan": "What to change in the plan"
     },
     "panels_rex": {
@@ -1513,10 +1508,8 @@
     "sessions_pages": {
       "add_another_computer": "Add another computer",
       "all_projects_n": "All projects (%{n})",
-      "cmd_1_to_5_picks_a_project": "⌘1 to ⌘5 picks a project",
       "connecting_to_only": "Connecting to %{only}…",
       "connecting_to_your_computers": "Connecting to your computers…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 to Ctrl+5 picks a project",
       "find_the_largest_files_in_my_downloads_f": "Find the largest files in my Downloads folder",
       "icebows_host_did_not_start": "Icebow’s host did not start",
       "needs_no_folder": "For questions and tasks that need no folder",
@@ -1864,7 +1857,6 @@
       "leave_a_comment": "Leave a comment…",
       "leave_a_comment_2": "Leave a comment",
       "loading_failure_logs": "Loading failure logs…",
-      "markdown_supported": "Markdown supported",
       "open_check_on_github": "Open check on GitHub",
       "open_on_github": "Open in browser",
       "open_session_id": "Open session %{id}",
@@ -2514,7 +2506,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ Navigate · ↩ Open · Tab Scope · Esc Close"
+      "hints": "%{switch} Switch · %{commands} Commands"
     },
     "placeholder": {
       "all": "Search sessions or repos…",
@@ -2845,9 +2837,7 @@
         "rewind_to_here": "Rewind to here"
       },
       "canvas": {
-        "interactive": "Interactive canvas",
-        "open_a11y": "Open canvas %{title}",
-        "rev": "Canvas · rev %{rev}"
+        "open_a11y": "Open canvas %{title}"
       },
       "compaction": {
         "compacted": "Compacted",
@@ -3465,12 +3455,10 @@
         "status_busy_many": "Holding system awake · %{count} sessions active.",
         "status_busy_one": "Holding system awake · 1 session active.",
         "status_idle": "Idle · Keeps awake while sessions are running.",
-        "status_off": "Off · System sleeps normally.",
         "title": "Keep awake",
         "while_busy": "While busy"
       },
       "language": {
-        "about": "Display language for Icebow.",
         "title": "Language"
       },
       "local_host": {
@@ -3491,7 +3479,6 @@
         "unpin": "Unpin"
       },
       "spelling": {
-        "about": "While you type a message.",
         "title": "Check spelling and grammar"
       },
       "this_computer": "This computer",
@@ -3599,7 +3586,6 @@
         "bypass_heading": "Bypass proxy for (optional)",
         "bypass_label": "Bypass proxy for",
         "bypass_note": "Comma-separated hosts, domains, or CIDRs that connect directly. Loopback addresses are always bypassed.",
-        "direct_connection": "Direct connection.",
         "edit_a11y": "Edit proxy settings",
         "enter_url": "Enter a proxy URL below and save to apply.",
         "mode_custom": "Custom",
@@ -3707,7 +3693,6 @@
           "paused": "Paused",
           "sessions_many": "%{count} sessions",
           "sessions_one": "1 session",
-          "sessions_zero": "0 sessions",
           "waiting_tailscale": "Waiting for Tailscale"
         },
         "subtitle": {
@@ -3929,11 +3914,8 @@
       },
       "scorecard": {
         "breaker_open": "Stopped after 5 errors. Reload the plugin to try again.",
-        "disabled": "Disabled · Not running",
-        "idle_stats": "Idle · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} restarts",
-        "idle_zero": "Idle · Starts on first use",
-        "running_stats": "Running · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} restarts",
-        "running_zero": "Running (0 calls)"
+        "error_one": "1 call failed",
+        "error_many": "%{count} calls failed"
       },
       "secret": {
         "done_editing_a11y": "Done editing %{name}",
@@ -3952,17 +3934,16 @@
       "share_computers": "Share to other computers",
       "share_note": "Turns this into a synced copy; later edits in the original folder won't flow in.",
       "source": {
-        "built_in": "Built-in · Syncs across computers",
+        "built_in": "Built-in",
         "custom": "Custom",
         "custom_only_on": "Custom · Only on %{host}",
-        "custom_synced": "Custom · Syncs across computers",
-        "github": "GitHub · Syncs across computers",
-        "github_path": "GitHub · %{path} · Syncs across computers",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "Local folder (not synced)",
         "local_dir_path": "Local folder on %{host} · %{path}",
-        "mcp": "MCP server · Syncs across computers",
-        "remote_url": "Remote URL · Syncs across computers",
-        "url_path": "URL · %{path} · Syncs across computers"
+        "mcp": "MCP server",
+        "remote_url": "Remote URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "Pin quick action: /%{name}",

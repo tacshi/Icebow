@@ -247,7 +247,6 @@
       "loading_changed_files": "正在加载已更改的文件…",
       "loading_details": "正在加载详情…",
       "merge": "合并",
-      "merge_conflicts": "合并冲突",
       "merge_into": "合并到",
       "merge_method": "合并方式",
       "merge_now": "立即合并",
@@ -272,7 +271,6 @@
       "review_comments_n": "审查评论（%{n}）",
       "review_it_then_choose_merge_pr_again": "请先审核，再重新选择“合并 PR”。",
       "review_pr": "审查 PR",
-      "reviewed_at_short": "审查于 %{short}",
       "running_of_total_noun_running": "%{total} 项%{noun}中 %{running} 项运行中",
       "running_still_running": "%{running} 项仍在运行",
       "session": "会话：",
@@ -687,7 +685,6 @@
       "select_name": "选择 %{name}",
       "show_hidden_files": "显示隐藏文件",
       "sort_order_order": "排序方式：%{order}",
-      "stays_on_host_zero_upload": "保留在 %{host} 上 · 无需上传",
       "yesterday": "昨天"
     },
     "line_mention": {
@@ -977,9 +974,7 @@
       "plan": "计划",
       "revise_the_plan": "修改计划",
       "say_what_to_change_in_the_plan": "说明要如何修改计划",
-      "select_any_words": "选中计划中的任意文字即可引用并说明修改意见：智能体会按你的意见重新规划。",
       "select_words_to_quote_them_and_say_what": "选中文字即可引用并说明修改意见。",
-      "type_changes_in_the_line_or_select_text": "在输入栏中输入修改意见，或选中上方文字进行引用。",
       "what_to_change_in_the_plan": "计划中要修改的内容"
     },
     "panels_rex": {
@@ -1513,10 +1508,8 @@
     "sessions_pages": {
       "add_another_computer": "添加另一台电脑",
       "all_projects_n": "全部项目（%{n}）",
-      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 选择项目",
       "connecting_to_only": "正在连接 %{only}…",
       "connecting_to_your_computers": "正在连接你的电脑…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 选择项目",
       "find_the_largest_files_in_my_downloads_f": "找出我下载文件夹里最大的文件",
       "icebows_host_did_not_start": "Icebow 的主机未能启动",
       "needs_no_folder": "适合不需要文件夹的问题和任务",
@@ -1864,7 +1857,6 @@
       "leave_a_comment": "发表评论…",
       "leave_a_comment_2": "发表评论",
       "loading_failure_logs": "正在加载失败日志…",
-      "markdown_supported": "支持 Markdown",
       "open_check_on_github": "在 GitHub 上打开检查",
       "open_on_github": "在浏览器中打开",
       "open_session_id": "打开会话 %{id}",
@@ -2514,7 +2506,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 导航 · ↩ 打开 · Tab 切换范围 · Esc 关闭"
+      "hints": "%{switch} 切换 · %{commands} 命令"
     },
     "placeholder": {
       "all": "搜索会话或仓库…",
@@ -2845,9 +2837,7 @@
         "rewind_to_here": "回退到此处"
       },
       "canvas": {
-        "interactive": "交互式画布",
-        "open_a11y": "打开画布 %{title}",
-        "rev": "画布 · 修订 %{rev}"
+        "open_a11y": "打开画布 %{title}"
       },
       "compaction": {
         "compacted": "已压缩",
@@ -3465,12 +3455,10 @@
         "status_busy_many": "正在保持系统唤醒 · %{count} 个活跃会话。",
         "status_busy_one": "正在保持系统唤醒 · 1 个活跃会话。",
         "status_idle": "空闲 · 会话运行期间保持系统唤醒。",
-        "status_off": "已关闭 · 系统正常休眠。",
         "title": "保持唤醒",
         "while_busy": "忙碌时"
       },
       "language": {
-        "about": "Icebow 的界面显示语言。",
         "title": "语言"
       },
       "local_host": {
@@ -3491,7 +3479,6 @@
         "unpin": "取消固定"
       },
       "spelling": {
-        "about": "在输入消息时检查。",
         "title": "检查拼写和语法"
       },
       "this_computer": "此电脑",
@@ -3599,7 +3586,6 @@
         "bypass_heading": "不使用代理的地址（可选）",
         "bypass_label": "代理绕过列表",
         "bypass_note": "以逗号分隔的主机、域名或 CIDR，将直接连接。回环地址始终绕过代理。",
-        "direct_connection": "直连。",
         "edit_a11y": "编辑代理设置",
         "enter_url": "请在下方输入代理 URL 并保存以生效。",
         "mode_custom": "自定义",
@@ -3707,7 +3693,6 @@
           "paused": "已暂停",
           "sessions_many": "%{count} 个会话",
           "sessions_one": "1 个会话",
-          "sessions_zero": "0 个会话",
           "waiting_tailscale": "等待 Tailscale"
         },
         "subtitle": {
@@ -3929,11 +3914,8 @@
       },
       "scorecard": {
         "breaker_open": "连续发生 5 次错误后已停止。重新加载插件即可重试。",
-        "disabled": "已禁用 · 未运行",
-        "idle_stats": "空闲 · 成功 %{ok} · 错误 %{err} · p50 %{p50}ms / p95 %{p95}ms · 重启 %{restarts} 次",
-        "idle_zero": "空闲 · 首次使用时启动",
-        "running_stats": "运行中 · 成功 %{ok} · 错误 %{err} · p50 %{p50}ms / p95 %{p95}ms · 重启 %{restarts} 次",
-        "running_zero": "运行中（0 次调用）"
+        "error_one": "1 次调用失败",
+        "error_many": "%{count} 次调用失败"
       },
       "secret": {
         "done_editing_a11y": "完成编辑 %{name}",
@@ -3952,17 +3934,16 @@
       "share_computers": "共享到其他电脑",
       "share_note": "将其转为同步副本；之后对原文件夹的修改不会自动同步。",
       "source": {
-        "built_in": "内置 · 跨电脑同步",
+        "built_in": "内置",
         "custom": "自定义",
         "custom_only_on": "自定义 · 仅位于 %{host}",
-        "custom_synced": "自定义 · 跨电脑同步",
-        "github": "GitHub · 跨电脑同步",
-        "github_path": "GitHub · %{path} · 跨电脑同步",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "本地文件夹（不同步）",
         "local_dir_path": "%{host} 上的本地文件夹 · %{path}",
-        "mcp": "MCP 服务器 · 跨电脑同步",
-        "remote_url": "远程 URL · 跨电脑同步",
-        "url_path": "URL · %{path} · 跨电脑同步"
+        "mcp": "MCP 服务器",
+        "remote_url": "远程 URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "固定为快捷操作：/%{name}",

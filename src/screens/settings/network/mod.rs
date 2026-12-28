@@ -221,7 +221,7 @@ pub(super) fn proxy_status(
             Some(display) => (true, tr_args_string("settings.network.proxy.using_system", &[("display", &display)])),
             None => (false, tr_string("settings.network.proxy.no_system")),
         },
-        ProxyMode::None => (false, tr_string("settings.network.proxy.direct_connection")),
+        ProxyMode::None => (false, String::new()),
         ProxyMode::Custom => {
             if saved.mode == ProxyMode::Custom && !saved.url.trim().is_empty() {
                 let redacted = ProxySettings::redact_url(&saved.url);
@@ -1306,7 +1306,7 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     let proxy_pill = move || -> Option<(StatusPillTone, SharedString)> {
         let (live, _) = status();
         let label_str = match shown_mode() {
-            ProxyMode::None => tr("common.off"),
+            ProxyMode::None => return None,
             ProxyMode::System => {
                 if live {
                     tr("settings.network.proxy.pill_active")

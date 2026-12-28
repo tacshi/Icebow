@@ -247,7 +247,6 @@
       "loading_changed_files": "변경된 파일 불러오는 중…",
       "loading_details": "세부 정보 불러오는 중…",
       "merge": "병합",
-      "merge_conflicts": "병합 충돌",
       "merge_into": "병합 대상",
       "merge_method": "병합 방식",
       "merge_now": "지금 병합",
@@ -272,7 +271,6 @@
       "review_comments_n": "리뷰 댓글(%{n})",
       "review_it_then_choose_merge_pr_again": "검토한 다음 PR 병합을 다시 선택하세요.",
       "review_pr": "PR 검토",
-      "reviewed_at_short": "%{short}에서 검토",
       "running_of_total_noun_running": "%{noun} %{total}개 중 %{running}개 실행 중",
       "running_still_running": "%{running}개 아직 실행 중",
       "session": "세션:",
@@ -687,7 +685,6 @@
       "select_name": "%{name} 선택",
       "show_hidden_files": "숨김 파일 표시",
       "sort_order_order": "정렬 순서: %{order}",
-      "stays_on_host_zero_upload": "%{host}에 유지 · 업로드 없음",
       "yesterday": "어제"
     },
     "line_mention": {
@@ -977,9 +974,7 @@
       "plan": "계획",
       "revise_the_plan": "계획 수정",
       "say_what_to_change_in_the_plan": "계획에서 바꿀 점 말하기",
-      "select_any_words": "계획의 단어를 선택해 인용하고 바꿀 점을 말하세요. 에이전트가 반영해 다시 계획합니다.",
       "select_words_to_quote_them_and_say_what": "단어를 선택해 인용하고 바꿀 점을 말하세요.",
-      "type_changes_in_the_line_or_select_text": "입력창에 변경 사항을 적거나 위 텍스트를 선택해 인용하세요.",
       "what_to_change_in_the_plan": "계획에서 바꿀 내용"
     },
     "panels_rex": {
@@ -1513,10 +1508,8 @@
     "sessions_pages": {
       "add_another_computer": "다른 컴퓨터 추가",
       "all_projects_n": "모든 프로젝트(%{n})",
-      "cmd_1_to_5_picks_a_project": "⌘1~⌘5 프로젝트 선택",
       "connecting_to_only": "%{only}에 연결 중…",
       "connecting_to_your_computers": "컴퓨터에 연결 중…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1~Ctrl+5 프로젝트 선택",
       "find_the_largest_files_in_my_downloads_f": "다운로드 폴더에서 가장 큰 파일 찾아 줘",
       "icebows_host_did_not_start": "Icebow 호스트가 시작되지 않았습니다",
       "needs_no_folder": "폴더가 필요 없는 질문과 작업용",
@@ -1864,7 +1857,6 @@
       "leave_a_comment": "댓글 남기기…",
       "leave_a_comment_2": "댓글 남기기",
       "loading_failure_logs": "실패 로그 불러오는 중…",
-      "markdown_supported": "Markdown 지원",
       "open_check_on_github": "GitHub에서 검사 열기",
       "open_on_github": "브라우저에서 열기",
       "open_session_id": "세션 %{id} 열기",
@@ -2514,7 +2506,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 이동 · ↩ 열기 · Tab 범위 · Esc 닫기"
+      "hints": "%{switch} 전환 · %{commands} 명령"
     },
     "placeholder": {
       "all": "세션 또는 저장소 검색…",
@@ -2845,9 +2837,7 @@
         "rewind_to_here": "여기로 되감기"
       },
       "canvas": {
-        "interactive": "대화형 캔버스",
-        "open_a11y": "%{title} 캔버스 열기",
-        "rev": "캔버스 · 리비전 %{rev}"
+        "open_a11y": "%{title} 캔버스 열기"
       },
       "compaction": {
         "compacted": "압축됨",
@@ -3465,12 +3455,10 @@
         "status_busy_many": "시스템 잠자기 방지 중 · %{count}개 세션 활성.",
         "status_busy_one": "시스템 잠자기 방지 중 · 1개 세션 활성.",
         "status_idle": "유휴 · 세션이 실행 중일 때 잠자기를 방지합니다.",
-        "status_off": "꺼짐 · 시스템이 정상적으로 잠자기 상태가 됩니다.",
         "title": "잠자기 방지",
         "while_busy": "작업 중일 때"
       },
       "language": {
-        "about": "Icebow 표시 언어입니다.",
         "title": "언어"
       },
       "local_host": {
@@ -3491,7 +3479,6 @@
         "unpin": "고정 해제"
       },
       "spelling": {
-        "about": "메시지를 입력하는 동안 검사합니다.",
         "title": "맞춤법 및 문법 검사"
       },
       "this_computer": "이 컴퓨터",
@@ -3599,7 +3586,6 @@
         "bypass_heading": "프록시 우회 대상 (선택)",
         "bypass_label": "프록시 우회 대상",
         "bypass_note": "직접 연결할 호스트, 도메인 또는 CIDR을 쉼표로 구분해 입력하세요. 루프백 주소는 항상 우회됩니다.",
-        "direct_connection": "직접 연결.",
         "edit_a11y": "프록시 설정 편집",
         "enter_url": "적용하려면 아래에 프록시 URL을 입력하고 저장하세요.",
         "mode_custom": "사용자 지정",
@@ -3707,7 +3693,6 @@
           "paused": "일시 정지됨",
           "sessions_many": "세션 %{count}개",
           "sessions_one": "세션 1개",
-          "sessions_zero": "세션 0개",
           "waiting_tailscale": "Tailscale 대기 중"
         },
         "subtitle": {
@@ -3929,11 +3914,8 @@
       },
       "scorecard": {
         "breaker_open": "오류가 5회 발생해 중지되었습니다. 다시 시도하려면 플러그인을 다시 불러오세요.",
-        "disabled": "비활성화됨 · 실행 중 아님",
-        "idle_stats": "유휴 · 성공 %{ok} · 오류 %{err} · p50 %{p50}ms / p95 %{p95}ms · 재시작 %{restarts}회",
-        "idle_zero": "유휴 · 처음 사용할 때 시작됨",
-        "running_stats": "실행 중 · 성공 %{ok} · 오류 %{err} · p50 %{p50}ms / p95 %{p95}ms · 재시작 %{restarts}회",
-        "running_zero": "실행 중 (호출 0회)"
+        "error_one": "호출 1회 실패",
+        "error_many": "호출 %{count}회 실패"
       },
       "secret": {
         "done_editing_a11y": "%{name} 편집 완료",
@@ -3952,17 +3934,16 @@
       "share_computers": "다른 컴퓨터와 공유",
       "share_note": "동기화 사본으로 전환됩니다. 이후 원본 폴더의 수정 내용은 반영되지 않습니다.",
       "source": {
-        "built_in": "내장 · 컴퓨터 간 동기화",
+        "built_in": "내장",
         "custom": "사용자 지정",
         "custom_only_on": "사용자 지정 · %{host}에만 있음",
-        "custom_synced": "사용자 지정 · 컴퓨터 간 동기화",
-        "github": "GitHub · 컴퓨터 간 동기화",
-        "github_path": "GitHub · %{path} · 컴퓨터 간 동기화",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "로컬 폴더 (동기화 안 됨)",
         "local_dir_path": "%{host}의 로컬 폴더 · %{path}",
-        "mcp": "MCP 서버 · 컴퓨터 간 동기화",
-        "remote_url": "원격 URL · 컴퓨터 간 동기화",
-        "url_path": "URL · %{path} · 컴퓨터 간 동기화"
+        "mcp": "MCP 서버",
+        "remote_url": "원격 URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "빠른 작업에 고정: /%{name}",

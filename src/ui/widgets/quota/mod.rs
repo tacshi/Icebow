@@ -244,7 +244,10 @@ fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> (String, String) {
         return (resetting.clone(), resetting);
     }
     let left = timeline::resets_in(now_ms, resets_at_ms);
-    (format!("↻ {left}"), tr_args_string("app.widgets_quota.resets_in_left", &[("left", &left)]))
+    (
+        tr_args_string("app.sessions_feed.in_time", &[("time", &left)]),
+        tr_args_string("app.widgets_quota.resets_in_left", &[("left", &left)]),
+    )
 }
 
 /// Reusable 3pt remaining-quota bar.
@@ -1077,9 +1080,11 @@ fn stale_label(checked_ms: u64, now_ms: f64) -> Option<SharedString> {
     })
 }
 
+/// The age of the oldest reading shown, so that one fresh agent does not hide another's stale one.
 fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> SharedString {
-    let latest = entries.iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms).max().unwrap_or(0);
-    stale_label(latest, now_ms).unwrap_or_default()
+    let checks = entries.iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms);
+    let oldest = checks.filter(|at| *at > 0).min().unwrap_or(0);
+    stale_label(oldest, now_ms).unwrap_or_default()
 }
 
 fn refresh_button(

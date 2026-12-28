@@ -247,7 +247,6 @@
       "loading_changed_files": "変更ファイルを読み込み中…",
       "loading_details": "詳細を読み込み中…",
       "merge": "マージ",
-      "merge_conflicts": "マージコンフリクト",
       "merge_into": "マージ先：",
       "merge_method": "マージ方法",
       "merge_now": "今すぐマージ",
@@ -272,7 +271,6 @@
       "review_comments_n": "レビューコメント（%{n}）",
       "review_it_then_choose_merge_pr_again": "確認してから、もう一度「PR をマージ」を選んでください。",
       "review_pr": "PR をレビュー",
-      "reviewed_at_short": "%{short} でレビュー",
       "running_of_total_noun_running": "%{noun} %{total} 件中 %{running} 件が実行中",
       "running_still_running": "%{running} 件は実行中",
       "session": "セッション：",
@@ -687,7 +685,6 @@
       "select_name": "%{name} を選択",
       "show_hidden_files": "不可視ファイルを表示",
       "sort_order_order": "並び順: %{order}",
-      "stays_on_host_zero_upload": "%{host} に残ります · アップロードなし",
       "yesterday": "昨日"
     },
     "line_mention": {
@@ -977,9 +974,7 @@
       "plan": "計画",
       "revise_the_plan": "計画を修正",
       "say_what_to_change_in_the_plan": "計画の変更点を伝える",
-      "select_any_words": "計画の語句を選択すると引用して変更点を伝えられます。エージェントがそれを反映して計画し直します。",
       "select_words_to_quote_them_and_say_what": "語句を選択すると引用して変更点を伝えられます。",
-      "type_changes_in_the_line_or_select_text": "入力欄に変更点を入力するか、上のテキストを選択して引用してください。",
       "what_to_change_in_the_plan": "計画の変更内容"
     },
     "panels_rex": {
@@ -1513,10 +1508,8 @@
     "sessions_pages": {
       "add_another_computer": "別のコンピューターを追加",
       "all_projects_n": "すべてのプロジェクト（%{n}）",
-      "cmd_1_to_5_picks_a_project": "⌘1〜⌘5 でプロジェクトを選択",
       "connecting_to_only": "%{only} に接続中…",
       "connecting_to_your_computers": "コンピューターに接続中…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1〜Ctrl+5 でプロジェクトを選択",
       "find_the_largest_files_in_my_downloads_f": "ダウンロードフォルダーで最も大きいファイルを探して",
       "icebows_host_did_not_start": "Icebow のホストを起動できませんでした",
       "needs_no_folder": "フォルダーを使わない質問や作業に",
@@ -1864,7 +1857,6 @@
       "leave_a_comment": "コメントを入力…",
       "leave_a_comment_2": "コメントを書く",
       "loading_failure_logs": "失敗ログを読み込み中…",
-      "markdown_supported": "Markdown が使えます",
       "open_check_on_github": "GitHub でチェックを開く",
       "open_on_github": "ブラウザーで開く",
       "open_session_id": "セッション %{id} を開く",
@@ -2514,7 +2506,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 移動 · ↩ 開く · Tab 範囲 · Esc 閉じる"
+      "hints": "%{switch} 切り替え · %{commands} コマンド"
     },
     "placeholder": {
       "all": "セッションやリポジトリを検索…",
@@ -2845,9 +2837,7 @@
         "rewind_to_here": "ここまで巻き戻す"
       },
       "canvas": {
-        "interactive": "インタラクティブキャンバス",
-        "open_a11y": "キャンバス「%{title}」を開く",
-        "rev": "キャンバス · rev %{rev}"
+        "open_a11y": "キャンバス「%{title}」を開く"
       },
       "compaction": {
         "compacted": "要約済み",
@@ -3465,12 +3455,10 @@
         "status_busy_many": "スリープ防止中 · %{count} 件のセッションが稼働中。",
         "status_busy_one": "スリープ防止中 · 1 件のセッションが稼働中。",
         "status_idle": "待機中 · セッション実行中はスリープを防止します。",
-        "status_off": "オフ · 通常通りスリープします。",
         "title": "スリープを防止",
         "while_busy": "実行中のみ"
       },
       "language": {
-        "about": "Icebow の表示言語。",
         "title": "言語"
       },
       "local_host": {
@@ -3491,7 +3479,6 @@
         "unpin": "ピン留め解除"
       },
       "spelling": {
-        "about": "メッセージの入力中にチェックします。",
         "title": "スペルと文法をチェック"
       },
       "this_computer": "このコンピュータ",
@@ -3599,7 +3586,6 @@
         "bypass_heading": "プロキシをバイパスする対象（任意）",
         "bypass_label": "プロキシをバイパス",
         "bypass_note": "直接接続するホスト、ドメイン、または CIDR をカンマ区切りで指定します。ループバックアドレスは常にバイパスされます。",
-        "direct_connection": "直接接続。",
         "edit_a11y": "プロキシ設定を編集",
         "enter_url": "下にプロキシ URL を入力し、保存して適用してください。",
         "mode_custom": "カスタム",
@@ -3707,7 +3693,6 @@
           "paused": "一時停止中",
           "sessions_many": "%{count} 件のセッション",
           "sessions_one": "1 件のセッション",
-          "sessions_zero": "0 件のセッション",
           "waiting_tailscale": "Tailscale を待機中"
         },
         "subtitle": {
@@ -3929,11 +3914,8 @@
       },
       "scorecard": {
         "breaker_open": "5 回エラーが発生したため停止しました。再試行するにはプラグインを再読み込みしてください。",
-        "disabled": "無効 · 停止中",
-        "idle_stats": "待機中 · 成功 %{ok} · エラー %{err} · p50 %{p50}ms / p95 %{p95}ms · 再起動 %{restarts} 回",
-        "idle_zero": "待機中 · 初回使用時に起動",
-        "running_stats": "実行中 · 成功 %{ok} · エラー %{err} · p50 %{p50}ms / p95 %{p95}ms · 再起動 %{restarts} 回",
-        "running_zero": "実行中（呼び出し 0 回）"
+        "error_one": "1 回の呼び出しが失敗",
+        "error_many": "%{count} 回の呼び出しが失敗"
       },
       "secret": {
         "done_editing_a11y": "%{name} の編集を完了",
@@ -3952,17 +3934,16 @@
       "share_computers": "他のコンピュータに共有",
       "share_note": "同期コピーに変換します。元のフォルダへの今後の変更は反映されなくなります。",
       "source": {
-        "built_in": "内蔵 · コンピュータ間で同期",
+        "built_in": "内蔵",
         "custom": "カスタム",
         "custom_only_on": "カスタム · %{host} のみ",
-        "custom_synced": "カスタム · コンピュータ間で同期",
-        "github": "GitHub · コンピュータ間で同期",
-        "github_path": "GitHub · %{path} · コンピュータ間で同期",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "ローカルフォルダ（非同期）",
         "local_dir_path": "%{host} のローカルフォルダ · %{path}",
-        "mcp": "MCP サーバー · コンピュータ間で同期",
-        "remote_url": "リモート URL · コンピュータ間で同期",
-        "url_path": "URL · %{path} · コンピュータ間で同期"
+        "mcp": "MCP サーバー",
+        "remote_url": "リモート URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "クイックアクションにピン留め: /%{name}",

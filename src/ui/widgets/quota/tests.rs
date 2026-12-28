@@ -77,7 +77,7 @@ fn subtitle_and_reset_phrase_format_cleanly() {
 
     let spent = sample_quota(0, two_hours, Some(1));
     assert_eq!(quota_subtitle_for(&spent, "", now), "0% left \u{00b7} resets in 2h 14m");
-    assert_eq!(reset_phrase(now, two_hours), ("↻ 2h 14m".into(), "Resets in 2h 14m".into()));
+    assert_eq!(reset_phrase(now, two_hours), ("in 2h 14m".into(), "Resets in 2h 14m".into()));
     assert_eq!(reset_phrase(now, 500_000).0, "Resetting\u{2026}");
     assert_eq!(reset_phrase(now, 0).0, "");
 
@@ -157,7 +157,10 @@ fn worst_tone_and_button_label_summarize_entries() {
     assert_eq!(quota_button_spoken(&[spent, low]), "Agent quota: Codex 0% left, Antigravity 5% left");
     assert_eq!(quota_button_spoken(&[failed]), "Agent quota: Claude Code unavailable");
     assert!(updated_phrase(std::slice::from_ref(&healthy), now + 120_000.0).is_empty());
-    assert_eq!(updated_phrase(&[healthy], now + 300_000.0), "Updated 5 min ago");
+    assert_eq!(updated_phrase(std::slice::from_ref(&healthy), now + 300_000.0), "Updated 5 min ago");
+    let mut fresh = healthy.clone();
+    fresh.quota.as_mut().unwrap().checked_ms = 1_300_000;
+    assert_eq!(updated_phrase(&[fresh, healthy], now + 300_000.0), "Updated 5 min ago", "the oldest reading counts");
 }
 
 #[test]
@@ -646,7 +649,7 @@ fn phone_quota_capsule_button_opens_and_closes_sheet() {
     app.wait_for("1 reset ticket").unwrap();
     assert_eq!(app.screen().count("0 reset tickets").unwrap(), 0);
     assert_eq!(app.screen().count("Updated 2 min ago").unwrap(), 0);
-    app.wait_for("↻ 58m").unwrap();
+    app.wait_for("in 58m").unwrap();
     app.press("label:Refresh quota").unwrap();
     app.wait_for("text:refreshes:1").unwrap();
     app.press("label:Back to sessions").unwrap();

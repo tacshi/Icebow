@@ -51,8 +51,7 @@ fn header_subtitle(plan_title: &str, session_title: &str, awaiting: bool) -> Sha
 /// - In `Full` or `Sheet` (where the Line is covered), shows quoted snippets + the multiline
 ///   revision box + action buttons.
 /// - In `Docked` / `SplitTop` (where the Line is right beside the plan and shares the same draft),
-///   shows only the action buttons (plus a quiet hint until something is typed/quoted) so two
-///   synchronized text inputs never appear side-by-side.
+///   shows only the action buttons so two synchronized text inputs never appear side-by-side.
 fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, request: &Request) -> View {
     let (draft, quotes) = host.feedback();
     let saying = move || {
@@ -81,14 +80,6 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
             .style_with(|s| s.text_size(px(if compact() { 16.0 } else { 14.0 })));
         view().gap_2p5().child(quotes_going(quotes)).child(field)
     });
-    let docked_hint = when(
-        move || !line_hidden() && !saying(),
-        || {
-            label(Tr("app.panels_review.type_changes_in_the_line_or_select_text"), Type::Micro)
-                .text_pretty()
-                .text_color(crate::ui::paint::MUTED_FG)
-        },
-    );
     let active_sig = signal(false);
     let active = move || active_sig.get();
     let do_revise: Rc<dyn Fn()> = Rc::new(move || {
@@ -141,7 +132,6 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
         .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().pt_3().pb_4().gap_2p5())
         .style_when(move || !is_full(), |s| s.px_4().py_3().gap_2())
         .child(inline_composer)
-        .child(docked_hint)
         .child(row);
     view()
         .flex_shrink_0()
@@ -292,18 +282,9 @@ impl Surface for PlanSurface {
                     move |command| host.run(&at.get(), command),
                 );
                 let hint = asks.is_some().then(|| {
-                    label(
-                        || {
-                            if compact() {
-                                tr("app.panels_review.select_words_to_quote_them_and_say_what")
-                            } else {
-                                tr("app.panels_review.select_any_words")
-                            }
-                        },
-                        Type::Meta,
-                    )
-                    .text_pretty()
-                    .text_color(crate::ui::paint::MUTED_FG)
+                    label(Tr("app.panels_review.select_words_to_quote_them_and_say_what"), Type::Meta)
+                        .text_pretty()
+                        .text_color(crate::ui::paint::MUTED_FG)
                 });
                 let page = stage_scroll().child(
                     view()

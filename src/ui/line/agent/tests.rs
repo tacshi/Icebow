@@ -355,10 +355,13 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.wait_for("label:GPT-5.4").unwrap();
     app.wait_for("label:Claude Code, chosen").unwrap();
     app.wait_for("label:/^Agent: Claude Code/").unwrap();
+    let tall = |app: &Headless| app.screen().layout("id:agent-picker").unwrap().unwrap().bounds.size.height.0;
+    let with_effort = tall(&app);
     app.press("label:GPT-5.4").unwrap();
     app.wait_for("label:Codex, chosen").unwrap();
     app.wait_for("label:GPT-5.4, chosen").unwrap();
     assert_eq!(app.screen().count("id:effort-readout").unwrap(), 0, "Codex has no effort to slide");
+    assert_eq!(tall(&app), with_effort, "the picker keeps its size for a model without effort");
     assert_eq!(app.screen().count("text:/has no effort setting/").unwrap(), 0);
 
     // Cross-provider search finds Claude Haiku while on Codex and switches both provider + model in 1 click.
