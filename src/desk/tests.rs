@@ -1383,6 +1383,10 @@ fn enabling_local_host_from_first_run_triggers_host_start() -> Result<(), String
             let start_calls = signal(0_usize);
             let own_changes = signal(0_usize);
 
+            // Holds the placeholder host now, as the top bar does, and must let go of it once it ends.
+            let followed = computed(move || desk.current());
+            let _ = untracked(|| followed.get());
+
             // Mirror `Desk::watch_hosts`'s host-start watcher without launching a real `icebowd`.
             desk.watch_local_host_link(move || start_calls.update(|n| *n += 1));
             effect(move || {
@@ -1434,7 +1438,9 @@ fn enabling_local_host_from_first_run_triggers_host_start() -> Result<(), String
                     });
                     desk.hosts.update(|all| all.push(remote));
                     let after_remote = own_changes.get_untracked();
-                    let outcome = if after_remote == before_remote {
+                    let outcome = if untracked(|| followed.get()).elsewhere() {
+                        Err("what follows desk.current() must move to the local host that replaced it".into())
+                    } else if after_remote == before_remote {
                         Ok(())
                     } else {
                         Err(format!(

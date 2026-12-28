@@ -509,9 +509,11 @@ pub(crate) struct Host {
     root_owner: Stored<Option<Owner>>,
 }
 
+/// Two hosts are the same only when they are the same connection. Turning on the local host replaces
+/// one with another in the same folder, and what follows the current host has to notice that.
 impl PartialEq for Host {
     fn eq(&self, other: &Self) -> bool {
-        self.place().home() == other.place().home()
+        self.owner == other.owner
     }
 }
 
