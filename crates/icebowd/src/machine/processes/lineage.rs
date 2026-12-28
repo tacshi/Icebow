@@ -33,11 +33,11 @@ impl Lineage {
             return None;
         }
         let queue = Arc::new(unsafe { OwnedFd::from_raw_fd(queue) });
-        tell(&queue, event(0, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0)).ok()?;
+        change(&queue, event(0, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0)).ok()?;
         let known = Arc::new(Mutex::new(Known::default()));
-        meet(&queue, &mut lock(&known), root.id);
+        follow_from(&queue, &mut lock(&known), root.id);
         let (events, knows) = (Arc::clone(&queue), Arc::clone(&known));
-        std::thread::Builder::new().name("lineage".to_owned()).spawn(move || follow(&events, &knows)).ok()?;
+        std::thread::Builder::new().name("lineage".to_owned()).spawn(move || listen(&events, &knows)).ok()?;
         Some(Self { queue, known })
     }
 
@@ -53,7 +53,7 @@ impl Lineage {
 
 impl Drop for Lineage {
     fn drop(&mut self) {
-        let _ = tell(&self.queue, event(0, libc::EVFILT_USER, 0, libc::NOTE_TRIGGER));
+        let _ = change(&self.queue, event(0, libc::EVFILT_USER, 0, libc::NOTE_TRIGGER));
     }
 }
 
@@ -65,28 +65,29 @@ fn event(ident: usize, filter: i16, flags: u16, fflags: u32) -> libc::kevent {
     libc::kevent { ident, filter, flags, fflags, data: 0, udata: std::ptr::null_mut() }
 }
 
-fn tell(queue: &OwnedFd, change: libc::kevent) -> io::Result<()> {
-    let told = unsafe { libc::kevent(queue.as_raw_fd(), &change, 1, std::ptr::null_mut(), 0, null()) };
-    if told < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+/// Changes what `queue` listens for.
+fn change(queue: &OwnedFd, wanted: libc::kevent) -> io::Result<()> {
+    let done = unsafe { libc::kevent(queue.as_raw_fd(), &wanted, 1, std::ptr::null_mut(), 0, null()) };
+    if done < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-/// Starts following the process `id` and what it started before it was met.
-fn meet(queue: &OwnedFd, known: &mut Known, id: i32) {
-    let mut met = vec![id];
-    while let Some(id) = met.pop() {
+/// Starts following the process `id` and what it had started before.
+fn follow_from(queue: &OwnedFd, known: &mut Known, id: i32) {
+    let mut waiting = vec![id];
+    while let Some(id) = waiting.pop() {
         let Some(process) = Process::of(id) else { continue };
         known.groups.insert(process.group);
-        let told = libc::NOTE_FORK | libc::NOTE_EXEC | libc::NOTE_EXIT;
+        let events = libc::NOTE_FORK | libc::NOTE_EXEC | libc::NOTE_EXIT;
         let Ok(ident) = usize::try_from(id) else { continue };
-        if tell(queue, event(ident, libc::EVFILT_PROC, libc::EV_ADD | libc::EV_CLEAR, told)).is_err() {
+        if change(queue, event(ident, libc::EVFILT_PROC, libc::EV_ADD | libc::EV_CLEAR, events)).is_err() {
             continue;
         }
         known.running.insert(id, process.started);
-        met.extend(process.children().into_iter().filter(|child| !known.running.contains_key(child)));
+        waiting.extend(process.children().into_iter().filter(|child| !known.running.contains_key(child)));
     }
 }
 
-fn follow(queue: &OwnedFd, known: &Mutex<Known>) {
+fn listen(queue: &OwnedFd, known: &Mutex<Known>) {
     let mut heard = [event(0, 0, 0, 0); 64];
     loop {
         let count = unsafe { libc::kevent(queue.as_raw_fd(), null(), 0, heard.as_mut_ptr(), 64, null()) };
@@ -111,7 +112,7 @@ fn follow(queue: &OwnedFd, known: &Mutex<Known>) {
                 });
             } else {
                 // Also what it started, and the group it may have moved to.
-                meet(queue, &mut known, id);
+                follow_from(queue, &mut known, id);
             }
         }
     }

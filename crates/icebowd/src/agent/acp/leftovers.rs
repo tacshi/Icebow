@@ -22,10 +22,15 @@ const LOOK: Duration = Duration::from_millis(50);
 static RUNS: AtomicU64 = AtomicU64::new(0);
 
 /// Servers that one command starts and every later one on the computer shares, in other sessions
-/// too. They end by themselves or are meant to stay.
-const SHARED_SERVERS: [&str; 4] = ["adb", "sccache", "tmux", "watchman"];
-const SHARED_JAVA_SERVERS: [&str; 2] =
-    ["org.gradle.launcher.daemon.bootstrap.GradleDaemon", "org.jetbrains.kotlin.daemon.KotlinCompileDaemon"];
+/// too. They end by themselves or are meant to stay. These are told by a word they are started with,
+/// so one stays even while the command that started it runs on, as `adb logcat` does.
+const SHARED_SERVERS: [&str; 3] = [
+    "fork-server", // adb
+    "org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+    "org.jetbrains.kotlin.daemon.KotlinCompileDaemon",
+];
+/// These look like the commands that use them, but cut themselves loose from what started them.
+const LOOSE_SHARED_SERVERS: [&str; 3] = ["sccache", "tmux", "watchman"];
 
 /// What tells the processes of one agent from all others, put on it as it starts.
 pub(super) struct Mark(String);
@@ -81,7 +86,9 @@ impl Followed {
         if let Some(lineage) = &self.lineage {
             known.extend(lineage.among(&all));
         }
-        started_by(&self.agent, known, &all, |process| process.launch().is_some_and(|launch| stays(process, &launch)))
+        started_by(&self.agent, known, &all, |process, loose| {
+            process.launch().is_some_and(|launch| is_shared_server(&launch) || (loose && stays_loose(process, &launch)))
+        })
     }
 }
 
@@ -111,8 +118,14 @@ impl Leftovers {
 }
 
 /// The processes among `all` that `agent` started, itself left out: the `known` ones, with all
-/// below them and in their groups. One that runs on its own and `stays` is left out with all below.
-fn started_by(agent: &Process, known: HashSet<i32>, all: &[Process], stays: impl Fn(&Process) -> bool) -> Vec<Process> {
+/// below them and in their groups. One that `stays` is left out with all below it, which is asked
+/// with whether the process is loose: that none of the others is its parent.
+fn started_by(
+    agent: &Process,
+    known: HashSet<i32>,
+    all: &[Process],
+    stays: impl Fn(&Process, bool) -> bool,
+) -> Vec<Process> {
     let mut ours = known;
     if all.contains(agent) {
         ours.insert(agent.id);
@@ -134,8 +147,8 @@ fn started_by(agent: &Process, known: HashSet<i32>, all: &[Process], stays: impl
     }
     let mut staying: HashSet<i32> = all
         .iter()
-        .filter(|process| ours.contains(&process.id) && !below(&ours, process) && process.id != agent.id)
-        .filter(|process| stays(process))
+        .filter(|process| ours.contains(&process.id) && process.id != agent.id)
+        .filter(|process| stays(process, !below(&ours, process)))
         .map(|process| process.id)
         .collect();
     loop {
@@ -157,13 +170,15 @@ fn started_by(agent: &Process, known: HashSet<i32>, all: &[Process], stays: impl
         .collect()
 }
 
-/// Whether a process outlives the agent that started it: an app opened for the user, or a server
-/// other sessions share.
-fn stays(process: &Process, launch: &Launch) -> bool {
+fn is_shared_server(launch: &Launch) -> bool {
+    launch.arguments.iter().any(|word| SHARED_SERVERS.iter().any(|server| word == server.as_bytes()))
+}
+
+/// Whether a process that nothing of the agent's is the parent of outlives the agent. An app that a
+/// job runs itself, as a browser under test, ends with the job.
+fn stays_loose(process: &Process, launch: &Launch) -> bool {
     let named = launch.program.file_name().and_then(|name| name.to_str());
-    named.is_some_and(|name| SHARED_SERVERS.contains(&name))
-        || launch.arguments.iter().any(|word| SHARED_JAVA_SERVERS.iter().any(|server| word == server.as_bytes()))
-        || is_opened_app(process, launch)
+    named.is_some_and(|name| LOOSE_SHARED_SERVERS.contains(&name)) || is_opened_app(process, launch)
 }
 
 /// `open` hands its environment on to the app. A runtime inside a framework, as Python's, is built
@@ -214,7 +229,10 @@ mod tests {
         ];
         let marked = HashSet::from([21, 30, 31]);
         let found = |all: &[Process]| -> Vec<i32> {
-            started_by(&agent, marked.clone(), all, |process| process.id == 30).iter().map(|found| found.id).collect()
+            started_by(&agent, marked.clone(), all, |process, _| process.id == 30)
+                .iter()
+                .map(|found| found.id)
+                .collect()
         };
         assert_eq!(found(&all), [11, 20, 21, 22]);
 
@@ -225,26 +243,43 @@ mod tests {
     }
 
     #[test]
-    fn an_app_run_by_a_job_goes_with_it() {
+    fn an_app_run_by_a_job_goes_with_it_but_a_shared_server_stays() {
         let agent = process(10, 5, 10);
-        let all = [agent, process(20, 1, 20), process(21, 20, 21)];
-        let found = started_by(&agent, HashSet::from([20, 21]), &all, |process| process.id == 21);
-        assert_eq!(found.len(), 2);
+        let all = [
+            agent,
+            process(20, 1, 20),
+            process(21, 20, 21), // Started by that job, which runs on.
+            process(22, 21, 21),
+        ];
+        let found = |stays: &dyn Fn(bool) -> bool| -> Vec<i32> {
+            let found = started_by(&agent, HashSet::from([20, 21]), &all, |one, loose| one.id == 21 && stays(loose));
+            found.iter().map(|found| found.id).collect()
+        };
+        assert_eq!(found(&|loose| loose), [20, 21, 22], "an app");
+        assert_eq!(found(&|_| true), [20], "a shared server");
     }
 
     #[test]
-    fn servers_other_sessions_share_stay() {
-        let stays = |program, arguments: &[&str]| stays(&process(20, 1, 20), &launched(program, arguments));
-        assert!(stays("/opt/homebrew/bin/adb", &["adb", "fork-server", "server"]));
-        assert!(stays("/usr/bin/java", &["java", "-cp", "x.jar", SHARED_JAVA_SERVERS[0], "9.1"]));
-        assert!(!stays("/usr/bin/java", &["java", "-jar", "server.jar"]));
-        assert!(!stays("/usr/local/bin/node", &["node", "/work/tmux"]));
+    fn servers_other_sessions_share_are_told_from_the_commands_that_use_them() {
+        let shared = |program, arguments: &[&str]| is_shared_server(&launched(program, arguments));
+        assert!(shared(
+            "/opt/homebrew/bin/adb",
+            &["adb", "-L", "tcp:5037", "fork-server", "server", "--reply-fd", "4"]
+        ));
+        assert!(!shared("/opt/homebrew/bin/adb", &["adb", "logcat"]));
+        assert!(shared("/usr/bin/java", &["java", "-cp", "x.jar", SHARED_SERVERS[1], "9.1"]));
+        assert!(!shared("/usr/bin/java", &["java", "-jar", "server.jar"]));
+
+        let loose = |program, arguments: &[&str]| stays_loose(&process(20, 1, 20), &launched(program, arguments));
+        assert!(loose("/usr/local/bin/tmux", &["tmux", "new", "-d"]));
+        assert!(!loose("/opt/homebrew/bin/adb", &["adb", "logcat"]));
+        assert!(!loose("/usr/local/bin/node", &["node", "/work/tmux"]));
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn opened_apps_stay_but_scripts_run_by_a_framework_do_not() {
-        let stays = |program| stays(&process(20, 1, 20), &launched(program, &[]));
+        let stays = |program| stays_loose(&process(20, 1, 20), &launched(program, &[]));
         assert!(stays("/Applications/Safari.app/Contents/MacOS/Safari"));
         assert!(!stays(
             "/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
