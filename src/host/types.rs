@@ -528,33 +528,45 @@ impl CanvasKey {
     }
 }
 
-pub(super) fn queue_pending_canvas(pending: &mut Vec<CanvasKey>, key: CanvasKey) {
-    pending.retain(|existing| existing != &key);
-    pending.push(key);
+/// A Canvas waiting to open in the Stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingCanvas {
+    pub key: CanvasKey,
+    /// Whether the person asked for it, rather than it opening by itself.
+    pub asked: bool,
+}
+
+pub(super) fn queue_pending_canvas(pending: &mut Vec<PendingCanvas>, key: CanvasKey, asked: bool) {
+    let asked = asked || pending.iter().any(|existing| existing.key == key && existing.asked);
+    pending.retain(|existing| existing.key != key);
+    pending.push(PendingCanvas { key, asked });
     if pending.len() > MAX_PENDING_CANVASES {
         let excess = pending.len() - MAX_PENDING_CANVASES;
         pending.drain(..excess);
     }
 }
 
-pub(super) fn remove_pending_canvas_key(pending: &mut Vec<CanvasKey>, key: &CanvasKey) -> bool {
+pub(super) fn remove_pending_canvas_key(pending: &mut Vec<PendingCanvas>, key: &CanvasKey) -> bool {
     let before = pending.len();
-    pending.retain(|existing| existing != key);
+    pending.retain(|existing| existing.key != *key);
     pending.len() != before
 }
 
+/// Takes the Canvases to open now from `pending`. While the person is `quoting`, those that would
+/// open by themselves are dropped, and only what they asked for opens.
 pub(super) fn take_ready_canvases(
-    pending: &mut Vec<CanvasKey>,
+    pending: &mut Vec<PendingCanvas>,
     open_session: Option<&SessionId>,
     canvases: &[Canvas],
+    quoting: bool,
 ) -> Vec<CanvasKey> {
     let mut ready = Vec::new();
     let mut keep = Vec::with_capacity(pending.len());
-    for key in pending.drain(..) {
-        if key.is_ready(open_session, canvases) {
-            ready.push(key);
-        } else {
-            keep.push(key);
+    for waiting in pending.drain(..) {
+        if !waiting.key.is_ready(open_session, canvases) {
+            keep.push(waiting);
+        } else if waiting.asked || !quoting {
+            ready.push(waiting.key);
         }
     }
     *pending = keep;

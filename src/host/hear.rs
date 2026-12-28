@@ -1222,7 +1222,7 @@ impl Host {
                 (is_new, became_auto) = Self::upsert_canvas(list, &incoming);
             });
             if (is_new || became_auto) && focus == CanvasFocus::Auto {
-                self.queue_canvas_open(key);
+                self.queue_canvas_open(key, false);
             } else if focus == CanvasFocus::Passive {
                 self.remove_pending_canvas(&key);
             }

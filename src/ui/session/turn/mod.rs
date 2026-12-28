@@ -165,12 +165,14 @@ fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(
         if text.trim().is_empty() {
             return;
         }
-        send(text.as_str());
         sent.set(true);
         spawn(async move {
             timer(COPIED).await;
-            sent.set(false);
+            // A key or a remote's OK leaves this running after the button is gone.
+            let _ = sent.try_set(false);
         });
+        // Last, as opening the main chat can take this button away.
+        send(text.as_str());
     });
     let do_send_nav = Rc::clone(&do_send);
     let at = element_ref();

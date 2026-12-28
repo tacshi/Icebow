@@ -759,18 +759,18 @@ fn pending_canvas_opens_are_consumed_once_and_never_reopen_after_switching_sessi
     ];
 
     let mut pending = Vec::new();
-    queue_pending_canvas(&mut pending, key_209.clone());
-    queue_pending_canvas(&mut pending, key_208.clone());
+    queue_pending_canvas(&mut pending, key_209.clone(), false);
+    queue_pending_canvas(&mut pending, key_208.clone(), false);
 
     // Viewing w209 consumes only w209's pending canvas and keeps w208's queued.
-    assert_eq!(take_ready_canvases(&mut pending, Some(&w209), &canvases), vec![key_209.clone()]);
-    assert_eq!(pending, vec![key_208.clone()]);
+    assert_eq!(take_ready_canvases(&mut pending, Some(&w209), &canvases, false), vec![key_209.clone()]);
+    assert_eq!(pending, vec![PendingCanvas { key: key_208.clone(), asked: false }]);
 
     // User closes w209's canvas, switches to w208 (consuming w208's canvas), then switches back to w209:
     // w209 must NOT reopen.
-    assert_eq!(take_ready_canvases(&mut pending, Some(&w208), &canvases), vec![key_208]);
+    assert_eq!(take_ready_canvases(&mut pending, Some(&w208), &canvases, false), vec![key_208]);
     assert!(pending.is_empty());
-    assert!(take_ready_canvases(&mut pending, Some(&w209), &canvases).is_empty());
+    assert!(take_ready_canvases(&mut pending, Some(&w209), &canvases, false).is_empty());
 
     // Subsequent updates/replays of an already-known Auto canvas do not re-queue it.
     let mut stored_canvases = canvases;
@@ -782,20 +782,20 @@ fn pending_canvas_opens_are_consumed_once_and_never_reopen_after_switching_sessi
 fn pending_canvas_waits_for_canvas_presence_and_clears_on_removal_or_passive_downgrade() {
     let host_key = CanvasKey::new(CanvasScope::Host, "pulse".into(), "diff".into());
     let mut pending = Vec::new();
-    queue_pending_canvas(&mut pending, host_key.clone());
+    queue_pending_canvas(&mut pending, host_key.clone(), false);
 
     // Queued before Frame::Canvas arrives (e.g. plugin opener): stays pending until present.
-    assert!(take_ready_canvases(&mut pending, None, &[]).is_empty());
-    assert_eq!(pending, vec![host_key.clone()]);
+    assert!(take_ready_canvases(&mut pending, None, &[], false).is_empty());
+    assert_eq!(pending, vec![PendingCanvas { key: host_key.clone(), asked: false }]);
 
     // Once present in host canvases, it opens once and is removed from pending.
     let canvases = vec![test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Auto, 1)];
-    assert_eq!(take_ready_canvases(&mut pending, None, &canvases), vec![host_key.clone()]);
+    assert_eq!(take_ready_canvases(&mut pending, None, &canvases, false), vec![host_key.clone()]);
     assert!(pending.is_empty());
-    assert!(take_ready_canvases(&mut pending, None, &canvases).is_empty());
+    assert!(take_ready_canvases(&mut pending, None, &canvases, false).is_empty());
 
     // Removing a still-pending key prevents it from opening later.
-    queue_pending_canvas(&mut pending, host_key.clone());
+    queue_pending_canvas(&mut pending, host_key.clone(), false);
     assert!(remove_pending_canvas_key(&mut pending, &host_key));
     assert!(pending.is_empty());
     assert!(!remove_pending_canvas_key(&mut pending, &host_key));
@@ -804,6 +804,26 @@ fn pending_canvas_waits_for_canvas_presence_and_clears_on_removal_or_passive_dow
     let mut stored_canvases = vec![test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Passive, 1)];
     let promoted = test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Auto, 2);
     assert_eq!(Host::upsert_canvas(&mut stored_canvases, &promoted), (false, true));
+}
+
+#[test]
+fn while_quoting_only_a_canvas_the_person_asked_for_opens() {
+    let main = SessionId("w-main".into());
+    let own = CanvasKey::new(CanvasScope::session(main.clone()), "agent".into(), "redesign".into());
+    let asked = CanvasKey::new(CanvasScope::Host, "pulse".into(), "diff".into());
+    let canvases = vec![
+        test_canvas(CanvasScope::session(main.clone()), "agent", "redesign", CanvasFocus::Auto, 1),
+        test_canvas(CanvasScope::Host, "pulse", "diff", CanvasFocus::Auto, 1),
+    ];
+
+    let mut pending = Vec::new();
+    queue_pending_canvas(&mut pending, own, false);
+    queue_pending_canvas(&mut pending, asked.clone(), true);
+    // The Canvas asked for comes from the host after, set to open by itself: it is still asked for.
+    queue_pending_canvas(&mut pending, asked.clone(), false);
+
+    assert_eq!(take_ready_canvases(&mut pending, Some(&main), &canvases, true), vec![asked]);
+    assert!(pending.is_empty(), "the other does not open later either, once the quote is sent");
 }
 
 #[test]

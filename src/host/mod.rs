@@ -41,8 +41,8 @@ pub(crate) use types::{
     remote_short_name, this_device,
 };
 use types::{
-    folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases, this_computer,
-    updated, where_they_are,
+    PendingCanvas, folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases,
+    this_computer, updated, where_they_are,
 };
 
 const OFFER_LASTS: Duration = Duration::from_secs(5 * 60);
@@ -504,7 +504,7 @@ pub(crate) struct Host {
     shells: Shells,
     simulators: Simulators,
     canvases: Signal<Vec<Canvas>>,
-    pending_canvases: Signal<Vec<CanvasKey>>,
+    pending_canvases: Signal<Vec<PendingCanvas>>,
     plugin_answers: Signal<Vec<PluginAnswerEntry>>,
     plugin_answer_seq: Stored<u64>,
     plugin_update_preview: Signal<Option<icebow_proto::PluginUpdatePreview>>,
@@ -1305,12 +1305,14 @@ impl Host {
         self.pending_canvases.with(|list| !list.is_empty())
     }
 
-    pub(crate) fn take_ready_canvas_opens(&self, open_session: Option<&SessionId>) -> Vec<CanvasKey> {
+    /// The Canvases to open now, each given once: while the person is `quoting`, only those they
+    /// asked for.
+    pub(crate) fn take_ready_canvas_opens(&self, open_session: Option<&SessionId>, quoting: bool) -> Vec<CanvasKey> {
         let has_ready = self.pending_canvases.with_untracked(|pending| {
             !pending.is_empty()
-                && self
-                    .canvases
-                    .with_untracked(|canvases| pending.iter().any(|key| key.is_ready(open_session, canvases)))
+                && self.canvases.with_untracked(|canvases| {
+                    pending.iter().any(|waiting| waiting.key.is_ready(open_session, canvases))
+                })
         });
         if !has_ready {
             return Vec::new();
@@ -1318,18 +1320,19 @@ impl Host {
         let mut ready = Vec::new();
         self.canvases.with_untracked(|canvases| {
             self.pending_canvases.update(|pending| {
-                ready = take_ready_canvases(pending, open_session, canvases);
+                ready = take_ready_canvases(pending, open_session, canvases, quoting);
             });
         });
         ready
     }
 
-    pub(super) fn queue_canvas_open(&self, key: CanvasKey) {
-        self.pending_canvases.update(|pending| queue_pending_canvas(pending, key));
+    /// Opens the Canvas `key` once it can show: `asked` for by the person, or by itself.
+    pub(super) fn queue_canvas_open(&self, key: CanvasKey, asked: bool) {
+        self.pending_canvases.update(|pending| queue_pending_canvas(pending, key, asked));
     }
 
     pub(super) fn remove_pending_canvas(&self, key: &CanvasKey) {
-        if self.pending_canvases.with_untracked(|pending| pending.iter().any(|existing| existing == key)) {
+        if self.pending_canvases.with_untracked(|pending| pending.iter().any(|existing| existing.key == *key)) {
             self.pending_canvases.update(|pending| {
                 remove_pending_canvas_key(pending, key);
             });
