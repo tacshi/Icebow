@@ -350,7 +350,10 @@
       "pull_request": "풀 리퀘스트"
     },
     "github_team": {
-      "by_who": "작성자 %{who}"
+      "by_who": "작성자 %{who}",
+      "count_prs": "팀 PR %{count}개",
+      "count_prs_finished": "팀 PR %{count}개 · 종료됨",
+      "count_prs_merged": "팀 PR %{count}개 · 병합됨"
     },
     "github_view": {
       "posting": "게시 중…"

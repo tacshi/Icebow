@@ -350,7 +350,10 @@
       "pull_request": "プルリクエスト"
     },
     "github_team": {
-      "by_who": "作成者 %{who}"
+      "by_who": "作成者 %{who}",
+      "count_prs": "チームの PR %{count} 件",
+      "count_prs_finished": "チームの PR %{count} 件 · 終了",
+      "count_prs_merged": "チームの PR %{count} 件 · マージ済み"
     },
     "github_view": {
       "posting": "投稿中…"

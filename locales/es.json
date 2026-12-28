@@ -350,7 +350,10 @@
       "pull_request": "Pull request"
     },
     "github_team": {
-      "by_who": "Por %{who}"
+      "by_who": "Por %{who}",
+      "count_prs": "%{count} PR del equipo",
+      "count_prs_finished": "%{count} PR del equipo · Finalizadas",
+      "count_prs_merged": "%{count} PR del equipo · Fusionadas"
     },
     "github_view": {
       "posting": "Publicando…"

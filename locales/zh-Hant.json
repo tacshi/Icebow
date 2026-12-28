@@ -350,7 +350,10 @@
       "pull_request": "拉取請求"
     },
     "github_team": {
-      "by_who": "作者 %{who}"
+      "by_who": "作者 %{who}",
+      "count_prs": "%{count} 個團隊 PR",
+      "count_prs_finished": "%{count} 個團隊 PR · 已結束",
+      "count_prs_merged": "%{count} 個團隊 PR · 已合併"
     },
     "github_view": {
       "posting": "正在發佈…"
