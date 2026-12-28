@@ -7,8 +7,8 @@ use std::{
 use anyhow::{Result, bail};
 use icebow_client::{Client, Link, SubscribeMode, Update};
 use icebow_proto::{
-    AGENT_AUTO, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event, HostSettings,
-    JobSummary, MachineResources, OptionKind, Project, SessionState, SessionSummary, active_option_name,
+    AGENT_AUTO, AgentModelChoice, AgentOffer, Call, Computer, Described, DescribedAgent, DescribedConfig, Event,
+    HostSettings, JobSummary, MachineResources, OptionKind, Project, SessionState, SessionSummary, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -93,8 +93,8 @@ fn described_config(settings: &HostSettings, auto_allow: bool) -> DescribedConfi
 /// one, and within the guardrails of both.
 fn asked_from(host: &Host, computer: &Computer, config: &mut DescribedConfig) {
     config.auto_allow = computer.unasked;
-    config.errand_defaults_only |= host.errand_defaults_only();
-    config.errand_pick |= host.errand_pick();
+    let there = AgentModelChoice::of_flags(config.errand_defaults_only, config.errand_pick);
+    (config.errand_defaults_only, config.errand_pick) = host.agent_model_choice().max(there).flags();
 }
 
 #[allow(clippy::too_many_arguments)]

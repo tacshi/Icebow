@@ -13,9 +13,9 @@ use tokio::sync::Notify;
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Event, HostId, HostSettings,
-    KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, ProxyMode, ProxySettings, SessionId, SessionState, SharedConfig,
-    SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64, THIS_COMPUTER,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentModelChoice, AgentOffer, AgentOption, AgentSource, Event, HostId,
+    HostSettings, KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, ProxyMode, ProxySettings, SessionId, SessionState,
+    SharedConfig, SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64, THIS_COMPUTER,
     TailscaleLoginRequest, TaskState, normalize_pinned_spells, provider_handles, valid_plugin_id,
     valid_plugin_tool_name,
 };
@@ -72,9 +72,7 @@ const PINNED_SPELLS_AT: &str = "pinned-spells-at";
 const OPTION_AT: &str = "option-at:";
 const MAX_SYNCED_OPTION_BYTES: usize = 256;
 const BRING_IN_NEW: &str = "bring_in_new";
-/// On, off, or `ERRAND_PICK`.
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
-const ERRAND_PICK: &str = "pick";
 const TEAM_MAX_LIVE: &str = "team_max_live";
 const TEAM_MAX_WAKES: &str = "team_max_wakes";
 const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
@@ -1051,6 +1049,7 @@ impl Setup {
             rex: self.rex_line(),
             forges: self.forges_line(),
         };
+        let (errand_defaults_only, errand_pick) = self.agent_model_choice().flags();
         HostSettings {
             name: Settings::host_name(&self.shared).unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
@@ -1109,8 +1108,8 @@ impl Setup {
                 self.connectors.builtin_ready_providers()
             },
             shared_config: Some(self.shared_config()),
-            errand_defaults_only: self.errand_defaults_only(),
-            errand_pick: self.errand_pick(),
+            errand_defaults_only,
+            errand_pick,
             team_max_live: self.team_max_live(),
             team_max_wakes: self.team_max_wakes(),
             prefer_managed_agents: !self.prefer_global_agents(),
@@ -1123,12 +1122,8 @@ impl Setup {
         }
     }
 
-    pub(super) fn errand_defaults_only(&self) -> bool {
-        self.setting(ERRAND_DEFAULTS_ONLY).is_some_and(|v| v == "true" || v == "1" || v == "on" || v == ERRAND_PICK)
-    }
-
-    pub(super) fn errand_pick(&self) -> bool {
-        self.setting(ERRAND_DEFAULTS_ONLY).is_some_and(|v| v == ERRAND_PICK)
+    pub(super) fn agent_model_choice(&self) -> AgentModelChoice {
+        self.setting(ERRAND_DEFAULTS_ONLY).and_then(|v| AgentModelChoice::parse(&v)).unwrap_or_default()
     }
 
     pub(super) fn team_max_live(&self) -> u32 {
@@ -1601,11 +1596,10 @@ impl Setup {
                 self.save_proxy(current)
             }
             ERRAND_DEFAULTS_ONLY => {
-                match value {
-                    "true" | "1" | "on" => self.set_setting(ERRAND_DEFAULTS_ONLY, "true")?,
-                    "false" | "0" | "off" | "" => self.unset_setting(ERRAND_DEFAULTS_ONLY)?,
-                    ERRAND_PICK => self.set_setting(ERRAND_DEFAULTS_ONLY, ERRAND_PICK)?,
-                    other => bail!("Agent model guardrail must be on, off or pick, not {other}."),
+                match AgentModelChoice::parse(value) {
+                    Some(AgentModelChoice::Any) => self.unset_setting(ERRAND_DEFAULTS_ONLY)?,
+                    Some(choice) => self.set_setting(ERRAND_DEFAULTS_ONLY, choice.as_str())?,
+                    None => bail!("Agent model guardrail must be on, off or pick, not {value}."),
                 }
                 self.tell(Change::Settings);
                 Ok(())
