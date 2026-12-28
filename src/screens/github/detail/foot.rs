@@ -16,7 +16,7 @@ use super::{
         sessions::{AutoMerging, at_it, auto_merging},
     },
     auto_merge::{agreed_status, stopped_status},
-    merge::merge_panel,
+    merge::{Waiting, merge_panel},
     review::{answer, changes_panel, review_picker},
     shown::{Shown, Work},
     steps::{Around, Doubt, Step, Steps},
@@ -97,6 +97,11 @@ pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>
         });
         pull.with(|pull| pull.as_ref().map(|pull| Steps::of_pull(pull, around))).unwrap_or_default()
     });
+    // The session that could merge it once its checks pass.
+    let waiter = computed(move || {
+        let offered = steps.with(|steps| steps.any(|step| step == Step::MergeWhenPassed));
+        auto.with(|auto| auto.session.clone()).filter(|_| offered)
+    });
 
     let panel = signal(None::<Panel>);
     let close = move || panel.set(None);
@@ -158,8 +163,11 @@ pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>
                 match panel {
                     None => resting(host, &pull, auto, step_row(steps, go)).into_element(),
                     Some(Panel::Merge { waits }) => {
-                        let waiter = auto.with(|auto| auto.session.clone()).filter(|_| waits);
-                        merge_panel(shown, pull, waiter, close, move || go_on(shown)).into_element()
+                        let linked = move || {
+                            summary.with_untracked(|of| of.as_ref().and_then(|of| of.linked_sessions.first().cloned()))
+                        };
+                        let waiting = Waiting { asked: waits, by: waiter };
+                        merge_panel(shown, pull, waiting, linked, close, move || go_on(shown)).into_element()
                     }
                     Some(Panel::Changes) => changes_panel(shown, pull, words, close).into_element(),
                     Some(Panel::Review) => {
@@ -306,7 +314,7 @@ impl Step {
             Self::Merge(None) => "app.github_detail.merge_pr",
             Self::Merge(Some(Doubt::Unapproved)) => "app.github_detail.merge_without_approval",
             Self::Merge(Some(Doubt::ChecksFailed)) => "app.github_detail.merge_anyway",
-            Self::Merge(Some(Doubt::ChecksRunning)) => "app.github_detail.merge_now",
+            Self::Merge(Some(Doubt::ChecksRunning | Doubt::ChecksToCome)) => "app.github_detail.merge_now",
             Self::MergeWhenPassed => "app.github_detail.merge_when_checks_pass",
             Self::StopWaiting => "app.github_detail.cancel_auto_merge",
             Self::Review => "app.github_detail.review_with_agent",

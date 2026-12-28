@@ -26,14 +26,29 @@ use crate::{
     },
 };
 
+mod tasks;
 mod wide;
 
+use tasks::Tasks;
 use wide::Wide;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TeamTab {
     Members,
     Board,
+    Tasks,
+}
+
+impl TeamTab {
+    /// The tab a team first shows, coming from `self`: one that is only planned has nothing but its
+    /// tasks, and one kept by an older Icebow has none.
+    fn opening(self, team: &TeamSnapshot, has_tasks: bool) -> Self {
+        match self {
+            Self::Tasks if !has_tasks => Self::Members,
+            Self::Members if has_tasks && team.members.is_empty() && !team.tasks.is_empty() => Self::Tasks,
+            tab => tab,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +56,20 @@ struct FocusedMember {
     session: SessionId,
     title: String,
     host: Option<HostId>,
+}
+
+impl FocusedMember {
+    fn of(member: &TeamMember) -> Self {
+        Self { session: member.session.clone(), title: member_display_name(member), host: member.host.clone() }
+    }
+
+    /// Shows it in the panel, following it if its computer is one the person has.
+    fn show(self, desk: Desk, root_host: Host, focused: Signal<Option<Self>>) {
+        if let Some(host) = untracked(|| resolve_member_host(desk, root_host, self.host.as_ref())) {
+            host.follow(&self.session);
+        }
+        focused.set(Some(self));
+    }
 }
 
 fn member_state_label(state: TeamMemberState) -> SharedString {
@@ -76,10 +105,7 @@ pub(crate) fn active_team_target(desk: Desk) -> Option<(Host, SessionId)> {
     if !root_host.supports_board() {
         return None;
     }
-    let has_data = !meta.is_root
-        || meta.total_members > 0
-        || root_host.team_for(&meta.root).is_some_and(|snap| !snap.members.is_empty() || !snap.posts.is_empty());
-    has_data.then_some((root_host, meta.root))
+    Some((root_host, meta.root))
 }
 
 /// Companion Team workspace registered as a built-in [`Surface`] inside the Right Stage.
@@ -90,6 +116,9 @@ pub(crate) struct TeamSurface {
     focused_member: Signal<Option<FocusedMember>>,
     /// The post being written, kept while the panel shows something else.
     draft: Signal<String>,
+    task_draft: Signal<String>,
+    /// The task whose details show.
+    opened_task: Signal<Option<u32>>,
     board_seen: Signal<Option<(SessionId, u64)>>,
     side_width: Signal<f32>,
 }
@@ -102,6 +131,8 @@ impl TeamSurface {
             tab: signal(TeamTab::Members),
             focused_member: signal(None),
             draft: signal(String::new()),
+            task_draft: signal(String::new()),
+            opened_task: signal(None),
             board_seen: signal(None),
             side_width: signal(wide::SIDE),
         }
@@ -183,11 +214,28 @@ fn team_summary_line(members: &[TeamMember]) -> SharedString {
     SharedString::from(parts.join(" \u{00b7} "))
 }
 
+/// How the team is doing in a few words: its members, or its tasks while nobody was started.
+fn team_line(team: &TeamSnapshot) -> SharedString {
+    if team.members.is_empty() && !team.tasks.is_empty() {
+        return tasks::done_line(team);
+    }
+    team_summary_line(&team.members)
+}
+
 fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<FocusedMember>>) -> AnyElement {
-    let post_count = computed(move || TeamSurface::active_team(desk).map_or(0, |(_, s)| s.posts.len()));
+    let counts = computed(move || {
+        TeamSurface::active_team(desk).map_or((0, 0), |(_, team)| (team.posts.len(), tasks::left_to_do(&team)))
+    });
+    let has_tasks =
+        computed(move || TeamSurface::active_team(desk).is_some_and(|(host, _)| host.supports_team_tasks()));
     let compact = !fingers();
-    let seg = move |which: TeamTab, title: SharedString, glyph: Icon, idx: u16| {
+    let seg = move |which: TeamTab, title: Tr, glyph: Icon, idx: u16| {
         let active = move || tab.get() == which;
+        let count = move || match which {
+            TeamTab::Members => 0,
+            TeamTab::Board => counts.get().0,
+            TeamTab::Tasks => counts.get().1,
+        };
         pressable()
             .flex_row()
             .items_center()
@@ -206,7 +254,13 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
                     s.text_color(crate::ui::paint::MUTED_FG)
                 }
             })
-            .test_id(if which == TeamTab::Members { "team-tab-roster" } else { "team-tab-board" })
+            .test_id(match which {
+                TeamTab::Members => "team-tab-roster",
+                TeamTab::Board => "team-tab-board",
+                TeamTab::Tasks => "team-tab-tasks",
+            })
+            .role(AccessibilityRole::Tab)
+            .selected(active)
             .on_press(move || {
                 focused.set(None);
                 tab.set(which);
@@ -223,9 +277,9 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
                     .style_when(active, |s| s.font_weight(STRONG)),
             )
             .child(when(
-                move || which == TeamTab::Board && post_count.get() > 0,
+                move || count() > 0,
                 move || {
-                    label(move || SharedString::from(post_count.get().to_string()), Type::Micro)
+                    label(move || SharedString::from(count().to_string()), Type::Micro)
                         .tabular_nums()
                         .text_color(crate::ui::paint::MUTED_FG)
                 },
@@ -239,8 +293,10 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
         .p(px(2.0))
         .rounded(crate::ui::paint::CORNER_SM)
         .bg(crate::ui::paint::SELECTION)
-        .child(seg(TeamTab::Members, tr("app.sessions_team.team"), Icon::People, 0))
-        .child(seg(TeamTab::Board, tr("app.sessions_team.board"), Icon::Comment, 1))
+        .role(AccessibilityRole::Tablist)
+        .child(seg(TeamTab::Members, Tr("app.sessions_team.team"), Icon::People, 0))
+        .child(seg(TeamTab::Board, Tr("app.sessions_team.board"), Icon::Comment, 1))
+        .child(when(move || has_tasks.get(), move || seg(TeamTab::Tasks, Tr("app.sessions_team.tasks"), Icon::Plan, 2)))
         .into_element()
 }
 
@@ -478,12 +534,7 @@ fn team_member_branch(
             )))
         })
         .on_press(move || {
-            let m = member.get_untracked();
-            let title = member_display_name(&m);
-            if let Some(mh) = untracked(|| resolve_member_host(desk, root_host, m.host.as_ref())) {
-                mh.follow(&m.session);
-            }
-            focused_member.set(Some(FocusedMember { session: m.session, title, host: m.host }));
+            member.with_untracked(FocusedMember::of).show(desk, root_host, focused_member);
         })
         .child(mark)
         .child(
@@ -606,9 +657,8 @@ fn render_team_roster(
             let rows: Vec<AnyElement> = blocked
                 .into_iter()
                 .map(|m| {
-                    let m_sid = m.session.clone();
-                    let m_host = m.host.clone();
-                    let m_title = member_display_name(&m);
+                    let target = FocusedMember::of(&m);
+                    let m_title = target.title.clone();
                     let test_id = format!("team-attention-{}", m.session.0);
                     let title: SharedString =
                         tr_args("app.sessions_team.m_title_needs_your_approval", &[("m_title", &m_title)]);
@@ -645,16 +695,7 @@ fn render_team_roster(
                             );
                             move || Some(SharedString::from(spoken.clone()))
                         })
-                        .on_press(move || {
-                            if let Some(mh) = untracked(|| resolve_member_host(desk, root_host, m_host.as_ref())) {
-                                mh.follow(&m_sid);
-                            }
-                            focused_member.set(Some(FocusedMember {
-                                session: m_sid.clone(),
-                                title: m_title.clone(),
-                                host: m_host.clone(),
-                            }));
-                        })
+                        .on_press(move || target.clone().show(desk, root_host, focused_member))
                         .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(crate::ui::paint::ATTENTION))
                         .child(
                             view()
@@ -871,44 +912,7 @@ fn render_board(
                 .p_2p5()
                 .gap_1p5()
                 .child(view().flex_row().flex_wrap().gap_1().child(quick_mentions))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            input()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .h(px(if touch { 40.0 } else { 32.0 }))
-                                .px_2p5()
-                                .rounded(crate::ui::paint::CORNER_SM)
-                                .bg(|| theme().muted.opacity(0.65))
-                                .border_1()
-                                .border_color(crate::ui::paint::BORDER)
-                                .text_color(crate::ui::paint::FOREGROUND)
-                                .placeholder(tr_string("app.sessions_team.post_to_board_session_or_all"))
-                                .placeholder_color(|| color(theme().muted_foreground))
-                                .caret_color(|| color(theme().ring))
-                                .label(tr_string("app.sessions_team.post_to_team_board"))
-                                .return_key_type(ReturnKeyType::Send)
-                                .value(move || draft.get())
-                                .on_change(move |v: &str| draft.set(v.to_owned()))
-                                .on_submit(move |_: &str| send_post())
-                                .test_id("team-board-input"),
-                        )
-                        .child(
-                            button(
-                                Variant::Primary,
-                                if touch { Size::Md } else { Size::Sm },
-                                tr("app.sessions_team.post"),
-                            )
-                            .disabled(move || draft.with(|d| d.trim().is_empty()))
-                            .test_id("team-board-send")
-                            .accessibility_label(|| Some("Post to team board".into()))
-                            .on_press(send_post),
-                        ),
-                ),
+                .child(BOARD_ENTRY.field(draft, send_post)),
         );
 
     view()
@@ -923,6 +927,66 @@ fn render_board(
 
 /// How wide the board's posts and its field get.
 const BOARD_COLUMN: f32 = 660.0;
+
+const BOARD_ENTRY: Entry = Entry {
+    asks: "app.sessions_team.post_to_board_session_or_all",
+    spoken: "app.sessions_team.post_to_team_board",
+    send: "app.sessions_team.post",
+    test_ids: ["team-board-input", "team-board-send"],
+};
+
+/// The words of a line the person writes to the whole team, and the names tests find it by.
+struct Entry {
+    asks: &'static str,
+    spoken: &'static str,
+    send: &'static str,
+    test_ids: [&'static str; 2],
+}
+
+impl Entry {
+    fn field(self, draft: Signal<String>, send: impl Fn() + Copy + 'static) -> View {
+        let touch = fingers();
+        let spoken = self.spoken;
+        let [input_id, send_id] = self.test_ids;
+        let written = move || draft.with(|draft| !draft.trim().is_empty());
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                input()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(if touch { 40.0 } else { 32.0 }))
+                    .px_2p5()
+                    .rounded(crate::ui::paint::CORNER_SM)
+                    .bg(|| theme().muted.opacity(0.65))
+                    .border_1()
+                    .border_color(crate::ui::paint::BORDER)
+                    .text_color(crate::ui::paint::FOREGROUND)
+                    .placeholder(Tr(self.asks))
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .label(Tr(spoken))
+                    .return_key_type(ReturnKeyType::Send)
+                    .value(move || draft.get())
+                    .on_change(move |v: &str| draft.set(v.to_owned()))
+                    .on_submit(move |_: &str| send())
+                    .test_id(input_id),
+            )
+            .child(
+                button(Variant::Primary, if touch { Size::Md } else { Size::Sm }, Tr(self.send))
+                    .disabled(move || !written())
+                    .test_id(send_id)
+                    .accessibility_label(move || Some(tr(spoken)))
+                    .on_press(send)
+                    .nav_focus_scoped_when(NavZone::Stage, 4, 0, false, written, move || {
+                        send();
+                        true
+                    }),
+            )
+    }
+}
 
 fn board_posts(posts: &[BoardPost]) -> AnyElement {
     let post_views: Vec<AnyElement> = posts
@@ -1089,7 +1153,7 @@ fn team_title(desk: Desk) -> AnyElement {
             named.filter(|title| !title.is_empty()).unwrap_or_else(|| tr_string("app.sessions_team.team")),
         )
     };
-    let summary = move || team.with(|team| team.as_ref().map(|s| team_summary_line(&s.members)).unwrap_or_default());
+    let summary = move || team.with(|team| team.as_ref().map(team_line).unwrap_or_default());
     view()
         .flex_row()
         .flex_1()
@@ -1194,7 +1258,21 @@ impl Surface for TeamSurface {
         let focused = self.focused_member;
         let field = ctx.field;
         let drafts = self.draft;
+        let (task_draft, opened_task) = (self.task_draft, self.opened_task);
         let team = computed(move || Self::active_team(desk));
+        let opened = stored(None::<SessionId>);
+        effect(move || {
+            let opening = team.with(|team| {
+                let (host, snap) = team.as_ref()?;
+                let first = opened.with(|opened| opened.as_ref() != Some(&snap.root));
+                first.then(|| (snap.root.clone(), untracked(|| tab.get().opening(snap, host.supports_team_tasks()))))
+            });
+            if let Some((root, first)) = opening {
+                opened.replace(Some(root));
+                opened_task.set(None);
+                tab.set(first);
+            }
+        });
         // Updates arrive for as long as a member works. Only a change of what is shown builds the
         // panel again: a member's feed keeps its scroll, and a post its words.
         let shown = computed(move || {
@@ -1208,6 +1286,7 @@ impl Surface for TeamSurface {
                     },
                     (None, TeamTab::Members) => Shown::Roster(*root_host, snap.root.clone()),
                     (None, TeamTab::Board) => Shown::Board(*root_host, snap.root.clone()),
+                    (None, TeamTab::Tasks) => Shown::Tasks(*root_host, snap.root.clone()),
                 }
             })
         });
@@ -1254,6 +1333,10 @@ impl Surface for TeamSurface {
                 .into_element(),
                 Shown::Roster(host, root) => render_team_roster(desk, gh, host, latest(team, root), focused),
                 Shown::Board(host, root) => render_board(host, latest(team, root), drafts),
+                Shown::Tasks(root_host, root) => {
+                    let tasks = Tasks { desk, root_host, focused, draft: task_draft, opened: opened_task };
+                    tasks.show(latest(team, root))
+                }
             })
         });
         // Filling the window only adds the list and heading around what is shown, which stays as it is.
@@ -1277,6 +1360,7 @@ enum Shown {
     Unpaired(SessionId),
     Roster(Host, SessionId),
     Board(Host, SessionId),
+    Tasks(Host, SessionId),
 }
 
 /// The newest snapshot of the team led by `root`, holding the last one while the panel moves on to
@@ -1288,6 +1372,7 @@ fn latest(team: Memo<Option<(Host, TeamSnapshot)>>, root: SessionId) -> impl Fn(
         title: String::new(),
         members: Vec::new(),
         posts: Vec::new(),
+        tasks: Vec::new(),
         wakes_paused: false,
         updated_ms: 0,
     }));
@@ -1340,7 +1425,7 @@ pub(super) fn toolbar_button(desk: Desk) -> impl IntoElement {
             let tip = move || {
                 TeamSurface::active_team(desk).map_or_else(
                     || tr("app.sessions_team.team"),
-                    |(_, snap)| tr_args("app.sessions_team.team_n", &[("n", &team_summary_line(&snap.members))]),
+                    |(_, snap)| tr_args("app.sessions_team.team_n", &[("n", &team_line(&snap))]),
                 )
             };
             tool_button(Icon::People, tip, move || stage.is_surface_visible(&SurfaceId::team()))
@@ -1362,7 +1447,7 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
     let name = move || {
         TeamSurface::active_team(desk).map_or_else(
             || tr("app.sessions_team.team"),
-            |(_, snap)| tr_args("app.sessions_team.team_summary", &[("summary", &team_summary_line(&snap.members))]),
+            |(_, snap)| tr_args("app.sessions_team.team_summary", &[("summary", &team_line(&snap))]),
         )
     };
     let needs_you = move || {
@@ -1461,6 +1546,7 @@ pub(super) mod tests {
                 mentions: vec!["w-fe".into(), "w-gpu".into()],
                 at_ms: 300,
             }],
+            tasks: Vec::new(),
             wakes_paused: false,
             updated_ms: 1_000,
         }
@@ -1571,7 +1657,7 @@ pub(super) mod tests {
                         }
                         match tab.get() {
                             TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
-                            TeamTab::Board => render_board(host, move || snap.get(), draft),
+                            TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
                         }
                     },
                 ))
@@ -1619,7 +1705,7 @@ pub(super) mod tests {
             view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused))).child(dynamic(move || {
                 match tab.get() {
                     TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
-                    TeamTab::Board => render_board(host, move || snap.get(), draft),
+                    TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
                 }
             }))
         }

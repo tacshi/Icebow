@@ -95,6 +95,14 @@ CREATE TABLE IF NOT EXISTS session_pending_prepare (
     preferred_base TEXT,
     prompt_json TEXT NOT NULL
 );
+-- What an agent is left to be told with its next words, as a command it was asked is said alone: a
+-- sidecar's news of its main session, and whether what came before in the session waits too.
+-- It goes with its session, whose row a later one may get.
+CREATE TABLE IF NOT EXISTS session_untold (
+    session_id INTEGER PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+    text TEXT NOT NULL DEFAULT '',
+    before_waits INTEGER NOT NULL DEFAULT 0
+);
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.
 CREATE TABLE IF NOT EXISTS inherited_pictures (
@@ -313,4 +321,31 @@ CREATE TABLE IF NOT EXISTS team_posts (
     body TEXT NOT NULL,
     at_ms INTEGER NOT NULL,
     PRIMARY KEY (root_session_id, seq)
-);";
+);
+CREATE TABLE IF NOT EXISTS team_tasks (
+    root_session_id INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'todo',
+    owner TEXT NOT NULL DEFAULT '',
+    after_json TEXT NOT NULL DEFAULT '[]',
+    added_by TEXT NOT NULL DEFAULT '',
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (root_session_id, id)
+);
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id TEXT NOT NULL,
+    session_id TEXT,
+    begun_ms INTEGER NOT NULL,
+    ended_ms INTEGER,
+    outcome TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    commit_sha TEXT NOT NULL DEFAULT '',
+    quiet_reported INTEGER,
+    taken_over INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule ON schedule_runs (schedule_id, begun_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS schedule_runs_by_session ON schedule_runs (session_id);";

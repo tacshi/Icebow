@@ -32,6 +32,7 @@ pub(super) fn test_shared() -> Arc<Shared> {
         again: AtomicBool::new(false),
         compress: AtomicBool::new(false),
         light_errand: AtomicBool::new(false),
+        team_tasks: AtomicBool::new(false),
         background: AtomicBool::new(false),
         wake_lock: Mutex::new(0),
         wake_cv: Condvar::new(),

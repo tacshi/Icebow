@@ -14,6 +14,8 @@ pub(super) enum Doubt {
     Unapproved,
     ChecksFailed,
     ChecksRunning,
+    /// The code host lists none yet, and is about to.
+    ChecksToCome,
 }
 
 impl Doubt {
@@ -25,9 +27,16 @@ impl Doubt {
             Some(Self::ChecksFailed)
         } else if any_running(&pull.checks) {
             Some(Self::ChecksRunning)
+        } else if pull.checks_to_come {
+            Some(Self::ChecksToCome)
         } else {
             None
         }
+    }
+
+    /// Whether it may be gone once the checks are done.
+    pub(super) fn is_of_checks_to_wait_for(self) -> bool {
+        matches!(self, Self::ChecksRunning | Self::ChecksToCome)
     }
 }
 
@@ -126,7 +135,7 @@ impl Steps {
         let conflicts = of.mergeable == Mergeability::Conflicting;
         let failed = any_failed(&pull.checks);
         let can_merge = !of.draft && !conflicts && !of.head_sha.is_empty() && !around.waits;
-        let can_wait = can_merge && around.can_wait && doubt == Some(Doubt::ChecksRunning);
+        let can_wait = can_merge && around.can_wait && doubt.is_some_and(Doubt::is_of_checks_to_wait_for);
 
         let next = if around.at_it {
             Step::OpenSession
@@ -219,6 +228,9 @@ mod tests {
         assert_eq!(steps(can_wait, running).row[0], Step::MergeWhenPassed);
         assert!(steps(can_wait, running).more.contains(&Step::Merge(Some(Doubt::ChecksRunning))), "or merged now");
         assert_eq!(steps(can_wait, |_| {}).row[0], Step::Merge(None), "there is nothing to wait for");
+        let to_come = |p: &mut PullDetail| (p.checks, p.checks_to_come) = (Vec::new(), true);
+        assert_eq!(steps(can_wait, to_come).row[0], Step::MergeWhenPassed, "checks about to start are waited for");
+        assert_eq!(steps(Around::default(), to_come).row[0], Step::Merge(Some(Doubt::ChecksToCome)));
 
         let waits = Around { waits: true, ..Around::default() };
         assert_eq!(steps(waits, running).row[0], Step::StopWaiting);

@@ -49,6 +49,15 @@ impl Follow {
         self.seeking = self.end - self.at > NEAR;
     }
 
+    /// Goes from `at` to `to` of `end`, where the person asked to read: what comes in below leaves it
+    /// there, unless it came down to the end.
+    pub fn go_to(&mut self, at: f32, to: f32, end: f32) {
+        self.away = to < at - 1.0 || end - to > NEAR;
+        self.held = false;
+        self.behind = false;
+        self.seeking = false;
+    }
+
     pub fn drag_started(&mut self) {
         self.held = true;
         self.seeking = false;
@@ -177,6 +186,24 @@ mod tests {
         assert!(!follow.follows());
         follow.step(240.0);
         assert!(follow.follows());
+    }
+
+    #[test]
+    fn going_to_a_message_stays_there_as_the_conversation_grows() {
+        let mut follow = at_end();
+        follow.go_to(1000.0, 300.0, 1000.0);
+        assert!(!follow.layout_changed(), "it grew before the way there began");
+        follow.moved(600.0, 1200.0);
+        follow.moved(300.0, 1200.0);
+        assert!(!follow.settled() && !follow.follows());
+
+        let mut follow = at_end();
+        follow.go_to(1000.0, 980.0, 1000.0);
+        assert!(!follow.layout_changed(), "a little up is away from the end too");
+        follow.go_to(1000.0, 1000.0, 1000.0);
+        assert!(follow.follows(), "the last message is at the end");
+        follow.go_to(300.0, 980.0, 1000.0);
+        assert!(follow.follows(), "it came down to the end");
     }
 
     #[test]

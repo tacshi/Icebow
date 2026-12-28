@@ -195,6 +195,7 @@ impl Sessions {
                                 | Did::Offers(_)
                                 | Did::Commands(_)
                                 | Did::AgentSession(_)
+                                | Did::BeforeWaits(_)
                                 | Did::Named(_)
                                 | Did::Forks(_)
                                 | Did::Replayed(_)
@@ -322,6 +323,7 @@ impl Sessions {
             Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
             Did::Planned { request, option } => self.put_plan(session, request, option),
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
+            Did::BeforeWaits(waits) => self.store().keep_before_waits(session, waits),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
             Did::ApprovedPreviewEval => {
                 let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());
@@ -361,10 +363,24 @@ impl Sessions {
                 self.trust_quota(session);
                 let choice = self.setup.choice_for(session);
                 self.setup.refresh_agent_quota(&choice);
-                self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {
+                let quiet_archive = self.on_schedule_done(session, says);
+                let ended = if quiet_archive {
+                    self.asking.end_quiet(session, says)
+                } else {
+                    self.asking.end(session, SessionState::Done, says)
+                };
+                let mut archived_now = false;
+                let done = ended.and_then(|ended| match ended {
                     Ended::Asks => Ok(()),
-                    Ended::Now | Ended::Before => self.release(session).map(drop),
-                })
+                    Ended::Now | Ended::Before => {
+                        archived_now = quiet_archive;
+                        self.release(session).map(drop)
+                    }
+                });
+                if archived_now {
+                    let _ = self.archive(session, true);
+                }
+                done
             }
             Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
                 if !asked {

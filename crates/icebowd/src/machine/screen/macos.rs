@@ -22,9 +22,17 @@ const NOT_SEEN: &str = "Icebow\u{2019}s host on that computer may not see its sc
 const NOT_MOVED: &str = "Icebow\u{2019}s host on that computer may not use its mouse and keyboard yet. Allow that \
     in Icebow\u{2019}s Settings, under Permissions, at the computer.";
 
-const ASKERS: [&str; 4] = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", "CoreServicesUIAgent"];
+/// Asks whether a downloaded program may open. It also shows how far macOS is in checking a program
+/// that is new here, one just built among them, which asks nothing and closes by itself.
+const PROGRAM_CHECKER: &str = "CoreServicesUIAgent";
+const ASKERS: [&str; 4] = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", PROGRAM_CHECKER];
 
 const DOCK_CACHE_TTL: Duration = Duration::from_secs(5);
+/// What Accessibility calls a progress bar: one that tells how far along it is, and one that only
+/// tells that work goes on, as the program checker's does at first.
+const PROGRESS_BARS: [&str; 2] = ["AXProgressIndicator", "AXBusyIndicator"];
+/// How many seconds a program has to tell what is in its windows.
+const TELLS_WITHIN: f32 = 0.25;
 const REST: Duration = Duration::from_millis(15);
 const HOLD: Duration = Duration::from_millis(12);
 const CLICK_GAP: Duration = Duration::from_millis(25);
@@ -98,11 +106,16 @@ unsafe extern "C" {
     static kCGWindowOwnerName: Ref;
     static kCGWindowBounds: Ref;
     static kCGWindowNumber: Ref;
+    static kCGWindowOwnerPID: Ref;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXUIElementCreateApplication(process: i32) -> Ref;
+    fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
+    fn AXUIElementCopyAttributeValue(element: Ref, attribute: Ref, value: *mut Ref) -> i32;
+    fn AXValueGetValue(value: Ref, kind: u32, into: *mut c_void) -> u8;
 }
 
 #[link(name = "ImageIO", kind = "framework")]
@@ -148,6 +161,7 @@ unsafe extern "C" {
         value_callbacks: *const Opaque,
     ) -> Ref;
     fn CFDictionaryGetValue(dictionary: Ref, key: Ref) -> Ref;
+    fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetCount(array: Ref) -> isize;
     fn CFArrayGetValueAtIndex(array: Ref, at: isize) -> Ref;
     fn CFDataCreateMutable(allocator: Ref, capacity: isize) -> Ref;
@@ -162,6 +176,8 @@ unsafe extern "C" {
 const UTF8: u32 = 0x0800_0100;
 const DOUBLE: isize = 13;
 const SIGNED_64: isize = 4;
+const AX_POINT: u32 = 1;
+const AX_SIZE: u32 = 2;
 const ON_SCREEN_ONLY: u32 = 1 << 0;
 const NOT_THE_DESKTOP: u32 = 1 << 4;
 const MOUSE_MOVED: u32 = 5;
@@ -457,6 +473,50 @@ fn dock_edge() -> Edge {
     edge
 }
 
+/// What Accessibility tells of `element` under the name `attribute`.
+fn told(element: Ref, attribute: &CStr) -> Option<Owned> {
+    let attribute = text(attribute)?;
+    let mut value = std::ptr::null();
+    let refused = unsafe {
+        AXUIElementSetMessagingTimeout(element, TELLS_WITHIN);
+        AXUIElementCopyAttributeValue(element, attribute.0, &mut value)
+    };
+    let value = Owned::new(value)?;
+    (refused == 0).then_some(value)
+}
+
+/// Whether any of the elements `element` lists under the name `attribute` is as `wanted`.
+fn any_told(element: Ref, attribute: &CStr, wanted: impl Fn(Ref) -> bool) -> bool {
+    let Some(listed) = told(element, attribute) else { return false };
+    unsafe {
+        CFGetTypeID(listed.0) == CFArrayGetTypeID()
+            && (0..CFArrayGetCount(listed.0)).any(|at| wanted(CFArrayGetValueAtIndex(listed.0, at)))
+    }
+}
+
+fn told_point(element: Ref, attribute: &CStr, kind: u32) -> Option<CGPoint> {
+    let value = told(element, attribute)?;
+    let mut point = CGPoint::default();
+    (unsafe { AXValueGetValue(value.0, kind, (&raw mut point).cast()) } != 0).then_some(point)
+}
+
+/// Whether the window `process` has at `bounds` holds a progress bar. One that cannot be read, as
+/// while the host may not use Accessibility, is taken to hold none: a notice too many is better than
+/// a prompt nobody hears of.
+fn shows_progress(process: i32, bounds: &CGRect) -> bool {
+    let Some(program) = Owned::new(unsafe { AXUIElementCreateApplication(process) }) else { return false };
+    let near = |a: CGPoint, b: CGPoint| (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0;
+    any_told(program.0, c"AXWindows", |window| {
+        told_point(window, c"AXPosition", AX_POINT).is_some_and(|at| near(at, bounds.origin))
+            && told_point(window, c"AXSize", AX_SIZE).is_some_and(|size| near(size, bounds.size))
+            && any_told(window, c"AXChildren", |child| {
+                told(child, c"AXRole")
+                    .and_then(|role| string(role.0))
+                    .is_some_and(|role| PROGRESS_BARS.contains(&role.as_str()))
+            })
+    })
+}
+
 pub(super) fn asking() -> Asking {
     if prompt().is_some() { Asking::Remote } else { Asking::No }
 }
@@ -471,15 +531,20 @@ pub(super) fn prompt() -> Option<Prompt> {
             let owner = (!owner_raw.is_null() && CFGetTypeID(owner_raw) == CFStringGetTypeID())
                 .then(|| string(owner_raw))
                 .flatten();
-            if !owner.is_some_and(|owner| ASKERS.contains(&owner.as_str())) {
-                continue;
-            }
+            let Some(owner) = owner.filter(|owner| ASKERS.contains(&owner.as_str())) else { continue };
             let mut bounds = CGRect::default();
             let bounds_of = CFDictionaryGetValue(window, kCGWindowBounds);
             if bounds_of.is_null() || !CGRectMakeWithDictionaryRepresentation(bounds_of, &mut bounds) {
                 continue;
             }
             if bounds.size.x < 120.0 || bounds.size.y < 60.0 {
+                continue;
+            }
+            if owner == PROGRAM_CHECKER
+                && whole_number(CFDictionaryGetValue(window, kCGWindowOwnerPID))
+                    .and_then(|process| i32::try_from(process).ok())
+                    .is_some_and(|process| shows_progress(process, &bounds))
+            {
                 continue;
             }
             let middle = (bounds.origin.x + bounds.size.x / 2.0, bounds.origin.y + bounds.size.y / 2.0);

@@ -34,9 +34,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    AGENT_AUTO, Base, Branching, Call, Event, ForgeRemote, HandedFile, Item, OptionKind, Point, PrepareFailure,
-    PrepareFailureKind, Project, ProjectId, Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail,
-    Task, active_option_name,
+    AGENT_AUTO, Base, Branching, Call, Event, ForgeRemote, HandedFile, Item, OptionKind, Point, Project, ProjectId,
+    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -252,6 +251,8 @@ impl Busy {
     }
 }
 
+type OnDoneHook = Box<dyn Fn(&SessionId, &str) -> bool + Send + Sync>;
+
 pub(super) struct Sessions {
     shared: Arc<Shared>,
     forge: Arc<ForgeRegistry>,
@@ -288,6 +289,9 @@ pub(super) struct Sessions {
     /// Members of teams being given what they have not read. It is one delivery at a time for each:
     /// what a second one finds read, the first one brought.
     board_deliveries: OneEach,
+    /// Optional hook invoked right before `asking.end(session, Done, says)` (returns `true` to
+    /// silently archive the session before notifying).
+    on_done_hook: std::sync::OnceLock<OnDoneHook>,
     /// Team members being woken with what is new on their board.
     wakes: sidecars::Wakes,
     /// Monotonic per-host sequence counter for ordered `Call::TeamRemoteSync` peer updates.
@@ -344,6 +348,7 @@ impl Sessions {
             approved_preview_evals: Mutex::new(HashMap::new()),
             returns: Returns::default(),
             board_deliveries: OneEach::default(),
+            on_done_hook: std::sync::OnceLock::new(),
             wakes: sidecars::Wakes::default(),
             team_remote_sync_seq: AtomicU64::new(sync_seed),
             watches: watches::SessionWatches::default(),
@@ -475,6 +480,16 @@ impl Sessions {
         self.store().summary(session)
     }
 
+    pub(super) fn reject_if_read_only_role(&self, session: &SessionId, tool: &str) -> Result<()> {
+        if let Some(summary) = self.summary(session)?
+            && let Some(sidecar) = summary.role
+            && sidecar.access == icebow_proto::SidecarAccess::ReadOnly
+        {
+            bail!("Read-only sidecar `@{}` cannot call `{tool}`.", sidecar.handle);
+        }
+        Ok(())
+    }
+
     pub(super) fn hops(&self, session: &SessionId) -> Result<u32> {
         self.store().hops(session)
     }
@@ -564,11 +579,17 @@ impl Sessions {
     /// Sends an automated internal wake (PR Watch, background watch, or task-stop notice) without
     /// clearing the user's unsent draft or resetting human-turn wake budgets.
     pub(in crate::host) fn send_automated(self: &Arc<Self>, said: &Saying) -> Result<Sent> {
-        self.send_inner(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated)
+        self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated, None)
+    }
+
+    /// Starts a new scheduled session with an explicit clean display `title` so prepended run
+    /// context (`Memory::LastSummary`) never pollutes the session title.
+    pub(in crate::host) fn send_scheduled(self: &Arc<Self>, said: &Saying, title: &str) -> Result<Sent> {
+        self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Automated, Some(title))
     }
 
     pub(super) fn send_from_plugin(self: &Arc<Self>, said: &Saying, plugin: &str) -> Result<Sent> {
-        self.send_inner(said, Screen::Own, QueueMode::Live, TurnOrigin::Plugin(plugin.to_owned()))
+        self.send_inner_titled(said, Screen::Own, QueueMode::Live, TurnOrigin::Plugin(plugin.to_owned()), None)
     }
 
     fn send_inner(
@@ -578,8 +599,22 @@ impl Sessions {
         queue: QueueMode<'_, '_>,
         origin: TurnOrigin,
     ) -> Result<Sent> {
+        self.send_inner_titled(said, screen, queue, origin, None)
+    }
+
+    fn send_inner_titled(
+        self: &Arc<Self>,
+        said: &Saying,
+        screen: Screen,
+        queue: QueueMode<'_, '_>,
+        origin: TurnOrigin,
+        explicit_title: Option<&str>,
+    ) -> Result<Sent> {
         let origin_plugin = origin.plugin().map(str::to_owned);
         let is_user_turn = matches!(origin, TurnOrigin::User) && said.from.is_none();
+        if is_user_turn && let Some(session) = &said.session {
+            let _ = self.store().mark_schedule_run_taken_over(session);
+        }
         let about: Vec<Quote> = said
             .about
             .iter()
@@ -767,7 +802,7 @@ impl Sessions {
                         })
                         .unwrap_or_default()
                 };
-                let session = self.begin(text, &fallback, &projects, choice, hops, said)?;
+                let session = self.begin_titled(text, &fallback, explicit_title, &projects, choice, hops, said)?;
                 let carried_branching = matches!(branching, Branching::Existing { .. } | Branching::PullRequest { .. });
                 let places = self.store().places(&session)?;
                 let has_repo = places.iter().any(|place| files::is_repository(&place.path));
@@ -869,15 +904,12 @@ impl Sessions {
         if let Some(asker) = &said.from {
             asked = format!("{}\n\n{asked}", attached::asked_by(asker));
         }
-        let sidecar_sync = if said.session.is_some() {
-            self.prepare_sidecar_followup(&session, None).map_err(fail_back)?
-        } else {
-            None
+        let telling = match &said.session {
+            Some(_) => Some(self.tell_followup(&session, None, &asked).map_err(fail_back)?),
+            None => None,
         };
-        if let Some(ref sync) = sidecar_sync
-            && !sync.addon.is_empty()
-        {
-            asked = format!("{}\n\nUser request:\n{asked}", sync.addon);
+        if let Some(telling) = &telling {
+            asked.clone_from(&telling.asked);
         }
         if let Some(turn) = steering {
             let steered = {
@@ -900,8 +932,8 @@ impl Sessions {
                 }
             };
             if steered {
-                if let Some(ref sync) = sidecar_sync {
-                    self.commit_sidecar_sync(sync);
+                if let Some(telling) = &telling {
+                    self.commit_telling(telling);
                 }
                 return Ok(Sent { session, turn: Some(turn), held: None });
             }
@@ -917,8 +949,8 @@ impl Sessions {
             self.ask(&session, &asked, files, Some(of), origin_plugin.clone()).inspect_err(|why| {
                 let _ = self.asking.end(&session, SessionState::Stopped, &why.to_string());
             })?;
-            if let Some(ref sync) = sidecar_sync {
-                self.commit_sidecar_sync(sync);
+            if let Some(telling) = &telling {
+                self.commit_telling(telling);
             }
             return Ok(Sent { session, turn: Some(turn), held: None });
         }
@@ -937,8 +969,8 @@ impl Sessions {
         }
         let (turn_of, ask) = self.turn_ask(&session, &asked, files, of, origin_plugin).map_err(fail_back)?;
         self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
-        if let Some(ref sync) = sidecar_sync {
-            self.commit_sidecar_sync(sync);
+        if let Some(telling) = &telling {
+            self.commit_telling(telling);
         }
         Ok(Sent { session, turn: Some(turn), held: None })
     }
@@ -1061,10 +1093,25 @@ impl Sessions {
         found()?.context("That folder became a project, and then was not one.")
     }
 
+    #[cfg(test)]
     fn begin(
         &self,
         text: &str,
         fallback: &str,
+        projects: &[(ProjectId, Option<files::Worktree>)],
+        choice: &str,
+        hops: u32,
+        said: &Saying,
+    ) -> Result<SessionId> {
+        self.begin_titled(text, fallback, None, projects, choice, hops, said)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_titled(
+        &self,
+        text: &str,
+        fallback: &str,
+        explicit_title: Option<&str>,
         projects: &[(ProjectId, Option<files::Worktree>)],
         choice: &str,
         hops: u32,
@@ -1096,7 +1143,11 @@ impl Sessions {
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
         // It keeps the words asked, and is called by them as a title reads them.
-        let titled = if text.is_empty() { fallback.to_owned() } else { attached::titled(text) };
+        let titled = match explicit_title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(custom) => attached::titled(custom),
+            None if text.is_empty() => fallback.to_owned(),
+            None => attached::titled(text),
+        };
         let named = if titled == text { None } else { store.name(&id, &titled)? };
         drop(store);
         self.tell(Change::Shell(named.unwrap_or(started)));
@@ -1297,12 +1348,13 @@ impl Sessions {
                 Ask::Turn { of, .. } => *of,
                 _ => None,
             };
-            let (opening, conversation) = {
+            let (opening, conversation, waits) = {
                 let store = self.store();
                 let (text, files) = store.opening(session)?;
-                (recap::Opening { text, files }, store.conversation(session)?)
+                (recap::Opening { text, files }, store.conversation(session)?, store.before_waits(session)?)
             };
             recap::told(self.shared.home(), Some(opening), conversation, now)
+                .map(|before| agent::Before { waits, ..before })
         } else {
             None
         };
@@ -1806,47 +1858,6 @@ impl Sessions {
         if kept {
             self.keep_recovery(session, None);
         }
-    }
-
-    pub(super) fn stop(&self, session: &SessionId) -> Result<()> {
-        let retrying_recovery =
-            self.store().summary(session)?.filter(SessionSummary::retrying).and_then(|summary| summary.recovery);
-        if let Some(mut recovery) = retrying_recovery {
-            recovery.retry_ms = 0;
-            recovery.given_up = true;
-            self.keep_recovery(session, Some(&recovery));
-            return Ok(());
-        }
-        let cancelled_rewind = self.rewinds.all().remove(session).is_some();
-        let ended_turn = matches!(self.asking.end(session, SessionState::Stopped, "Stopped by you.")?, Ended::Now);
-        if !ended_turn && !cancelled_rewind {
-            bail!("That session is not running.")
-        }
-        self.busy(session, |busy| *busy = Busy::default());
-        self.forget_recovery(session);
-        self.results.look_handed(session);
-        self.ci.nudge_pr_watch();
-        if let Some(cancel_tx) = self.preparing_cancels.lock().unwrap_or_else(|p| p.into_inner()).remove(session) {
-            let _ = cancel_tx.send(());
-        }
-        if let Ok(Some(pending)) = self.store().pending_prepare(session) {
-            let first = pending.repos.first();
-            let failure = PrepareFailure {
-                message: "Stopped while preparing the repository.".into(),
-                kind: PrepareFailureKind::Interrupted,
-                forge: first.map(|r| r.kind),
-                forge_host: first.map(|r| r.host.clone()),
-                retryable: true,
-            };
-            if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
-                self.tell(Change::Shell(event));
-            }
-        }
-        if let Some(agent) = self.live().get_mut(session) {
-            agent.user_stops.clear();
-            let _ = agent.asks.send(Ask::Stop);
-        }
-        Ok(())
     }
 }
 

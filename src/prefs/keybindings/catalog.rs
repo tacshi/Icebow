@@ -158,6 +158,8 @@ pub(crate) enum ActionId {
     NavStageMode,
     FeedScrollUp,
     FeedScrollDown,
+    FeedPrevMessage,
+    FeedNextMessage,
 
     // Composer & voice
     ComposerFocus,
@@ -190,7 +192,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 70] = [
+    pub(crate) const ALL: [Self; 72] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -238,6 +240,8 @@ impl ActionId {
         Self::NavStageMode,
         Self::FeedScrollUp,
         Self::FeedScrollDown,
+        Self::FeedPrevMessage,
+        Self::FeedNextMessage,
         // Composer & voice
         Self::ComposerFocus,
         Self::ComposerAcceptPrediction,
@@ -333,6 +337,8 @@ impl ActionId {
             Self::NavStageMode => "remote.stage_mode",
             Self::FeedScrollUp => "feed.scroll_up",
             Self::FeedScrollDown => "feed.scroll_down",
+            Self::FeedPrevMessage => "feed.previous_message",
+            Self::FeedNextMessage => "feed.next_message",
             Self::ComposerFocus => "composer.focus",
             Self::ComposerAcceptPrediction => "composer.accept_prediction",
             Self::ComposerSendPrediction => "composer.send_prediction",
@@ -413,6 +419,8 @@ impl ActionId {
             Self::NavStageMode => tr("app.keybindings_catalog.toggle_stage_mode"),
             Self::FeedScrollUp => tr("app.keybindings_catalog.scroll_conversation_up"),
             Self::FeedScrollDown => tr("app.keybindings_catalog.scroll_conversation_down"),
+            Self::FeedPrevMessage => tr("app.keybindings_catalog.previous_message_you_sent"),
+            Self::FeedNextMessage => tr("app.keybindings_catalog.next_message_you_sent"),
             Self::ComposerFocus => tr("app.keybindings_catalog.focus_blur_composer"),
             Self::ComposerAcceptPrediction => tr("app.keybindings_catalog.accept_prompt_prediction"),
             Self::ComposerSendPrediction => tr("app.keybindings_catalog.accept_send_prediction"),
@@ -488,6 +496,8 @@ impl ActionId {
             Self::NavStageMode => tr("app.keybindings_catalog.toggle_stage_mode_for_scrolling_and_swit"),
             Self::FeedScrollUp => tr("app.keybindings_catalog.scroll_the_active_conversation_up"),
             Self::FeedScrollDown => tr("app.keybindings_catalog.scroll_the_active_conversation_down"),
+            Self::FeedPrevMessage => tr("app.keybindings_catalog.go_back_to_the_message_you_sent_before"),
+            Self::FeedNextMessage => tr("app.keybindings_catalog.go_on_to_the_message_you_sent_next"),
             Self::ComposerFocus => tr("app.keybindings_catalog.move_keyboard_focus_into_or_out_of_the_l"),
             Self::ComposerAcceptPrediction => tr("app.keybindings_catalog.fill_the_composer_with_the_predicted_fol"),
             Self::ComposerSendPrediction => tr("app.keybindings_catalog.fill_and_immediately_send_the_predicted"),
@@ -562,7 +572,9 @@ impl ActionId {
             | Self::NavGuide
             | Self::NavCycleMode
             | Self::FeedScrollUp
-            | Self::FeedScrollDown => ActionGroup::Sessions,
+            | Self::FeedScrollDown
+            | Self::FeedPrevMessage
+            | Self::FeedNextMessage => ActionGroup::Sessions,
 
             Self::ComposerFocus
             | Self::ComposerAcceptPrediction
@@ -600,6 +612,8 @@ impl ActionId {
             ActionGroup::Sessions => match self {
                 Self::FeedScrollUp
                 | Self::FeedScrollDown
+                | Self::FeedPrevMessage
+                | Self::FeedNextMessage
                 | Self::SessionSettle
                 | Self::SessionPin
                 | Self::SessionMute
@@ -836,6 +850,8 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::NavStageMode => Vec::new(),
         ActionId::FeedScrollUp => vec![k("pageup")],
         ActionId::FeedScrollDown => vec![k("pagedown")],
+        ActionId::FeedPrevMessage => vec![k("shift+[")],
+        ActionId::FeedNextMessage => vec![k("shift+]")],
 
         ActionId::ComposerFocus => vec![k("mod+l"), k("i")],
         ActionId::ComposerAcceptPrediction => Vec::new(),

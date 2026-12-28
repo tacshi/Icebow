@@ -14,6 +14,14 @@ fn git(folder: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&done.stdout).trim().to_owned()
 }
 
+/// Waits until the worktree `tree` of `repo` is removed. Git deletes its folder first, and marks
+/// `branch` as checked out in it until it has forgotten the worktree too.
+fn removed(repo: &std::path::Path, tree: &std::path::Path, branch: &str) {
+    let on_it = format!("branch refs/heads/{branch}");
+    let known = || git(repo, &["worktree", "list", "--porcelain"]).lines().any(|line| line == on_it);
+    common::eventually(|| (!tree.exists() && !known()).then_some(()));
+}
+
 #[test]
 fn a_session_in_a_worktree_leaves_the_folder_alone_and_its_worktree_goes_once_settled() {
     let home = home("worktree");
@@ -61,7 +69,7 @@ tue,05:03
     git(&tree, &["push", "--set-upstream", "origin", &branch]);
 
     assert!(device.settle(&session));
-    common::eventually(|| (!tree.exists()).then_some(()));
+    removed(&repo, &tree, &branch);
     assert_eq!(git(&repo, &["branch", "--list", &branch]), branch, "work not yet in main keeps its branch");
     let patched = common::eventually(|| {
         assert!(device.does(Call::Patch {
@@ -239,7 +247,7 @@ fn a_session_carries_on_a_branch_there_already_in_a_folder_of_its_own_and_leaves
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main", "the folder itself stays on main");
 
     assert!(device.settle(&session));
-    common::eventually(|| (!tree.exists()).then_some(()));
+    removed(&repo, &tree, "tide-fix");
     let kept = git(&repo, &["branch", "--list", "tide-fix"]);
     assert_eq!(kept, "tide-fix", "all of it is in main, and it stays: the person chose it");
 }
@@ -531,7 +539,7 @@ fn archiving_an_unsettled_session_removes_its_worktree_and_a_settled_branch_goes
     let head2 = git(&tree2, &["rev-parse", "HEAD"]);
 
     assert!(device.settle(&s2));
-    common::eventually(|| (!tree2.exists()).then_some(()));
+    removed(&repo, &tree2, &branch2);
     assert_eq!(git(&repo, &["branch", "--list", &branch2]), branch2, "unmerged branch stays at first");
 
     // Push `branch2`'s commit to `origin/main` (as when merged upstream while local `main` lags).
@@ -785,4 +793,62 @@ fn a_person_edits_a_file_of_a_session_but_never_over_what_changed_meanwhile() {
 
     let outside = home.join("elsewhere.txt").to_string_lossy().into_owned();
     assert!(ask(Call::EditFile { session: session.clone(), path: outside }).is_err());
+}
+
+#[test]
+fn clearing_archived_sessions_keeps_dirty_worktrees_and_clears_finished_ones() {
+    let home = home("clear-archived-dirty-wt");
+    let _host = host_with(&home, scripted_agent());
+    let (device, updates) = device(&home);
+    connected(&updates);
+
+    let repo = home.join("tide-tables");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    std::fs::write(repo.join("tides.txt"), "initial\n").unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "--quiet", "-m", "initial"]);
+
+    device.add_project(repo.to_str().unwrap());
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+
+    // 1. Start a worktree session and leave uncommitted edits in its worktree, then archive it.
+    let wt_say = icebow_proto::Saying {
+        text: "Please note it".into(),
+        projects: vec![project.id.clone()],
+        branching: Some(icebow_proto::Branching::New { from: icebow_proto::Base::Current }),
+        ..icebow_proto::Saying::default()
+    };
+    assert!(device.ask(Call::Send(wt_say)));
+    let dirty_wt = started(&updates);
+    ended(&updates, &dirty_wt, SessionState::Done);
+    let tree = home.join("worktrees").join(&dirty_wt.0).join("tide-tables");
+    std::fs::write(tree.join("uncommitted.txt"), "keep this work\n").unwrap();
+    assert!(device.does(Call::Archive { session: dirty_wt.clone(), archived: true }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == dirty_wt && s.archived));
+
+    // 2. Start a plain folderless session and archive it too.
+    assert!(device.send("Quick question", &[], None, None));
+    let plain =
+        sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id != dirty_wt && s.state == SessionState::Done))
+            .into_iter()
+            .find(|s| s.id != dirty_wt)
+            .unwrap()
+            .id;
+    assert!(device.does(Call::Archive { session: plain.clone(), archived: true }));
+    sessions_when(&updates, |sessions| sessions.iter().any(|s| s.id == plain && s.archived));
+
+    // Clearing archived sessions deletes `plain` and keeps `dirty_wt` and its worktree intact.
+    let answer =
+        icebow_client::ask_once(&home, Call::ClearArchived { sessions: vec![dirty_wt.clone(), plain.clone()] })
+            .unwrap();
+    assert_eq!(answer["cleared"], 1, "answer={answer}");
+    assert_eq!(answer["kept"], 1, "answer={answer}");
+
+    let remaining = sessions_when(&updates, |sessions| !sessions.iter().any(|s| s.id == plain));
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, dirty_wt);
+    assert!(tree.join("uncommitted.txt").is_file(), "dirty worktree must remain on disk");
 }

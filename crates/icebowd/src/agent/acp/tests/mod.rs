@@ -362,7 +362,6 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -373,8 +372,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
     runner.finish_stop(false);
 
@@ -461,7 +459,6 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -472,8 +469,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // Launch two Antigravity subagents whose ACP completion omits rawOutput (no conversationId).
@@ -603,32 +599,33 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn folder_deltas_formats_added_removed_and_cancels_round_trips() {
-    let mut deltas = FolderDeltas::default();
-    assert_eq!(deltas.take_notice(), None);
+/// What `untold` puts ahead of the next words.
+fn told_next(untold: &mut Untold) -> String {
+    let mut said = Said { turn: 2, of: None, text: String::new(), files: Vec::new(), wakes: false };
+    untold.go_before(&mut said, &|_, _| {});
+    said.text
+}
 
-    deltas.record_added("blutter".into(), PathBuf::from("/code/blutter"));
-    assert_eq!(
-        deltas.take_notice().as_deref(),
-        Some("[Session context updated \u{2014} added repository: blutter (/code/blutter).]")
-    );
-    assert_eq!(deltas.take_notice(), None);
+#[test]
+fn folders_added_and_removed_are_told_net_and_once() {
+    let folder = |name: &str| (name.to_owned(), PathBuf::from(format!("/code/{name}")));
+    let mut untold = Untold::default();
+    assert_eq!(told_next(&mut untold), "");
+
+    untold.folders_changed(vec![folder("blutter")], Vec::new());
+    assert_eq!(told_next(&mut untold), "[Session context updated \u{2014} added repository: blutter (/code/blutter).]");
+    assert_eq!(told_next(&mut untold), "");
 
     // Adding then immediately removing the same repo before a turn cancels out.
-    deltas.record_added("blutter".into(), PathBuf::from("/code/blutter"));
-    deltas.record_removed("blutter".into(), PathBuf::from("/code/blutter"));
-    assert_eq!(deltas.take_notice(), None);
+    untold.folders_changed(vec![folder("blutter")], Vec::new());
+    untold.folders_changed(Vec::new(), vec![folder("blutter")]);
+    assert_eq!(told_next(&mut untold), "");
 
     // Multiple additions and a removal format cleanly.
-    deltas.record_added("api".into(), PathBuf::from("/code/api"));
-    deltas.record_added("web".into(), PathBuf::from("/code/web"));
-    deltas.record_removed("old".into(), PathBuf::from("/code/old"));
+    untold.folders_changed(vec![folder("api"), folder("web")], vec![folder("old")]);
     assert_eq!(
-        deltas.take_notice().as_deref(),
-        Some(
-            "[Session context updated \u{2014} added repositories: api (/code/api), web (/code/web); removed repository: old (/code/old).]"
-        )
+        told_next(&mut untold),
+        "[Session context updated \u{2014} added repositories: api (/code/api), web (/code/web); removed repository: old (/code/old).]"
     );
 }
 
@@ -687,7 +684,6 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -698,8 +694,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     runner
@@ -719,7 +714,10 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
     assert!(!runner.can_reconnect_for_folders_now(), "cannot reconnect while a turn is actively running");
 
     let mut next = Said { turn: 2, of: None, text: "Check blutter.py".into(), files: Vec::new(), wakes: false };
-    runner.prepend_folder_notice(&mut next);
+    let mut command = Said { text: "/review".into(), ..next.clone() };
+    runner.untold.go_before(&mut command, &runner.did);
+    assert_eq!(command.text, "/review", "nothing goes before a command, so the notice waits");
+    runner.untold.go_before(&mut next, &runner.did);
     assert!(next.text.starts_with("[Session context updated \u{2014} added repository: blutter (/code/blutter).]"));
     assert!(next.text.ends_with("Check blutter.py"));
 }
@@ -847,7 +845,6 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -858,8 +855,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // Cold-start omitted tier-gated `auto`: defer it rather than dropping it.
@@ -978,7 +974,6 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
         allowed: Allowed::new(Vec::new()),
         stopping: Some(tokio::time::Instant::now() + CANCEL_GRACE),
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -989,8 +984,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // While `session/cancel` is unwinding, a stale `config_option_update` updates `options`
@@ -1110,7 +1104,6 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: Some("blocked".into()),
         read_only_continuations: 2,
         plan_answered: false,
@@ -1121,8 +1114,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // Case 1: Claude-style options with preferred mode in `last_chosen`.
@@ -1130,7 +1122,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
     assert!(!runner.start.read_only);
     assert!(runner.read_only_denied.is_none());
     assert_eq!(runner.read_only_continuations, 0);
-    assert!(runner.access_notice.is_some());
+    assert!(told_next(&mut runner.untold).contains("permissions changed to Workspace"));
     assert_eq!(runner.chosen.front(), Some(&("mode".into(), "acceptEdits".into())));
 
     // Case 2: Codex-style options stuck in `read-only` with no `last_chosen` mode.
@@ -1202,7 +1194,6 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -1213,8 +1204,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     runner
@@ -1320,7 +1310,6 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -1331,8 +1320,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // Stale completed tool_call_update or empty chunk must not falsely wake an idle session.
@@ -1507,7 +1495,6 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -1518,8 +1505,7 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     let edit_req = json!({
@@ -1596,6 +1582,57 @@ async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_rea
 }
 
 #[test]
+fn what_came_before_goes_once_ahead_of_the_first_words_that_are_not_a_command() {
+    let said = |text: &str, files: &[&str]| Said {
+        turn: 2,
+        of: None,
+        text: text.into(),
+        files: files.iter().map(PathBuf::from).collect(),
+        wakes: false,
+    };
+    let before = |text: &str, files: &[&str]| crate::agent::Before {
+        text: text.into(),
+        files: files.iter().map(PathBuf::from).collect(),
+        waits: false,
+    };
+    let told = std::cell::RefCell::new(Vec::new());
+    let did = |turn, did| told.borrow_mut().push((turn, did));
+    let mut untold = Untold::default();
+    untold.owe(before("The person said: chart the tides", &["/a.csv", "/b.csv"]));
+    untold.owe(before("The person said: /review", &["/b.csv"]));
+    untold.access_changed(false);
+
+    let mut command = said("/review", &["/c.csv"]);
+    untold.go_before(&mut command, &did);
+    assert_eq!((command.text.as_str(), command.files.len()), ("/review", 1));
+    assert!(untold.owes_before() && told.borrow().is_empty(), "it is still to be told");
+
+    let mut words = said("Go on", &["/a.csv", "/c.csv"]);
+    untold.go_before(&mut words, &did);
+    assert_eq!(
+        words.text,
+        "The person said: chart the tides\n\nThe person said: /review\n\n[Icebow] Sidecar permissions changed to \
+         Workspace: you may now edit files and run commands.\n\nGo on"
+    );
+    assert_eq!(words.files, ["/a.csv", "/b.csv", "/c.csv"].map(PathBuf::from));
+    assert_eq!(*told.borrow(), [(2, Did::BeforeWaits(false))]);
+
+    let mut more = said("And on", &[]);
+    untold.go_before(&mut more, &did);
+    assert_eq!((more.text.as_str(), told.borrow().len()), ("And on", 1), "it is told once");
+}
+
+#[test]
+fn a_command_is_told_from_a_path_and_from_words_about_one() {
+    for command in ["/review", " /review the diff", "/code-review:run\nplease", "/mcp__github__triage 4"] {
+        assert!(crate::agent::is_command(command), "{command}");
+    }
+    for words in ["", "/", "/ review", "/usr/bin is gone", "/2nd try", "see /review", "review"] {
+        assert!(!crate::agent::is_command(words), "{words}");
+    }
+}
+
+#[test]
 fn scoped_words_follow_the_active_model_without_altering_the_request() {
     let source = crate::agent::InstructionSource(std::sync::Arc::new(|| {
         let mut scope = icebow_proto::ProviderInstructions::default();
@@ -1608,6 +1645,8 @@ fn scoped_words_follow_the_active_model_without_altering_the_request() {
     let request = first[0]["text"].as_str().unwrap();
     assert!(request.contains("Use rg") && request.ends_with("Find a file"));
     assert_eq!(said.prompt(false, std::slice::from_ref(&option), &source), first);
+    let command = Said { text: "/review the diff".into(), ..said.clone() };
+    assert_eq!(command.prompt(false, std::slice::from_ref(&option), &source)[0]["text"], "/review the diff");
     option.current = "large".into();
     assert_eq!(said.prompt(false, &[option], &source)[0]["text"], "Find a file");
 }

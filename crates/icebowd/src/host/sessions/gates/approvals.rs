@@ -184,6 +184,7 @@ impl Sessions {
         override_agent: Option<&str>,
         override_chosen: &[Chosen],
     ) -> Result<()> {
+        let _ = self.store().mark_schedule_run_taken_over(session);
         self.answer(session, request, Given::Choice { choice, override_agent, override_chosen })
     }
 
@@ -194,6 +195,7 @@ impl Sessions {
         request: &str,
         answers: &[QuestionAnswer],
     ) -> Result<()> {
+        let _ = self.store().mark_schedule_run_taken_over(session);
         self.answer(session, request, Given::Answers(answers))
     }
 

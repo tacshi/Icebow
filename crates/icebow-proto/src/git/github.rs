@@ -535,6 +535,10 @@ pub struct PullDetail {
     pub changed_files: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckItem>,
+    /// Whether `checks` is empty only because none has started yet: a code host lists the checks of
+    /// new commits some seconds after it has the commits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub checks_to_come: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<ReviewThread>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

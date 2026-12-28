@@ -1,6 +1,8 @@
 //! What is asked before a pull request is merged: the title of the commit it makes, how it is made,
 //! and whether to merge it despite what speaks against that.
 
+use std::time::Duration;
+
 use icebow_proto::{Call, ForgeKind, MergeMethod, PullDetail, SessionId};
 use nsh_core::prelude::*;
 
@@ -13,8 +15,20 @@ use super::{
 use crate::{
     host::ForgeAct,
     i18n::tr,
-    ui::{SegmentedStyle, gh_line_field, gh_warning, segmented},
+    ui::{NavFocusable, SegmentedStyle, Size, Variant, button, gh_line_field, gh_warning, segmented},
 };
+
+/// How long it cannot be merged now for once the buttons moved under the pointer.
+const BUTTONS_SETTLE: Duration = Duration::from_millis(800);
+
+/// Who can merge a pull request once its checks pass.
+#[derive(Clone, Copy)]
+pub(super) struct Waiting {
+    /// Whether waiting is what was chosen, rather than merging now.
+    pub(super) asked: bool,
+    /// The session whose computer would do it, while there are checks to wait for.
+    pub(super) by: Memo<Option<SessionId>>,
+}
 
 /// The title its commit has unless another is typed, as the code hosts write it.
 fn default_title(pull: &PullDetail) -> String {
@@ -30,22 +44,47 @@ const METHODS: [(&str, MergeMethod, &str); 3] = [
 ];
 
 /// Asks how to merge `pull`, as it is now: it is merged only while its last commit is still the one
-/// shown as this was asked. With a `waiter` it is that session's computer that merges it, once its
-/// checks pass. `merged` goes on from it as soon as it is asked to be merged.
+/// shown as this was asked. While someone is `waiting`, it is that session's computer that merges it,
+/// once its checks pass. `linked` is the session it belongs to by the time it is merged, and `merged`
+/// goes on from it as soon as it is asked to be merged.
 pub(super) fn merge_panel(
     shown: Shown,
     pull: PullDetail,
-    waiter: Option<SessionId>,
+    waiting: Waiting,
+    linked: impl Fn() -> Option<SessionId> + Copy + 'static,
     close: impl Fn() + Copy + 'static,
     merged: impl Fn() + Copy + 'static,
 ) -> View {
-    let doubt = Doubt::about(&pull).filter(|_| waiter.is_none());
+    let waiter = signal(waiting.by.get_untracked().filter(|_| waiting.asked));
+    let waits = computed(move || waiter.with(Option::is_some));
+    let waits_only = waits.get_untracked();
+    let doubt = Doubt::about(&pull).filter(|_| !waits_only);
     let default = SharedString::from(default_title(&pull));
     let title = signal(default.to_string());
     let method = signal(pull.allowed_merge_methods.first().copied().unwrap_or(MergeMethod::Squash));
     let can_title = pull.capabilities.merge_title;
     let titled = move || can_title && method.get() != MergeMethod::Rebase;
-    let waits = waiter.is_some();
+
+    // Checks that show up only now are still offered to be waited for. Once offered, waiting stays so.
+    // That moves the buttons: a press meant for the one that was there must not merge.
+    let moved = signal(false);
+    if !waits_only && !doubt.is_some_and(Doubt::is_of_checks_to_wait_for) {
+        effect(move || {
+            let Some(session) = waiting.by.get() else { return };
+            if waits.get_untracked() {
+                return;
+            }
+            batch(|| {
+                moved.set(true);
+                waiter.set(Some(session));
+            });
+        });
+        effect(move || {
+            if moved.get() {
+                set_timeout(BUTTONS_SETTLE, move || moved.set(false));
+            }
+        });
+    }
 
     let methods: Vec<_> = METHODS
         .into_iter()
@@ -53,50 +92,69 @@ pub(super) fn merge_panel(
         .map(|(key, _, says)| (key, None, tr(says)))
         .collect();
     let base = stored(pull.summary.base_branch.clone());
-    let ask = stored((pull, waiter, default));
-    let call = move || {
-        let (pull, waiter, default) = ask.get();
-        let (project, number, method) = (shown.project(), shown.number(), method.get_untracked());
-        let expected_head_sha = pull.summary.head_sha;
-        let title = match title.get_untracked().trim() {
-            _ if !untracked(titled) => String::new(),
-            "" => default.to_string(),
-            typed => typed.to_owned(),
-        };
-        if let Some(session) = waiter {
-            let call = Call::GitHubAutoMerge { project, session, number, expected_head_sha, method, title };
-            (ForgeAct::AutoMerge, call)
-        } else {
-            let session = pull.summary.linked_sessions.first().cloned();
-            (ForgeAct::Merge, Call::GitHubMerge { project, number, expected_head_sha, method, title, session })
-        }
+    let ask = stored((pull.summary.head_sha, default));
+    let titled_as = move || match title.get_untracked().trim() {
+        _ if !untracked(titled) => String::new(),
+        "" => ask.with(|(_, default)| default.to_string()),
+        typed => typed.to_owned(),
     };
-    let submit = move || {
+    let merge_now = move || {
+        if moved.get_untracked() {
+            return false;
+        }
+        let call = Call::GitHubMerge {
+            project: shown.project(),
+            number: shown.number(),
+            expected_head_sha: ask.with(|(head_sha, _)| head_sha.clone()),
+            method: method.get_untracked(),
+            title: titled_as(),
+            session: linked(),
+        };
         batch(|| {
-            let (act, call) = call();
-            let asked = shown.act(act, call);
+            let asked = shown.act(ForgeAct::Merge, call);
             if asked {
                 close();
-                if !waits {
-                    merged();
-                }
+                merged();
             }
             asked
         })
     };
+    let wait = move |session: SessionId| {
+        let call = Call::GitHubAutoMerge {
+            project: shown.project(),
+            session,
+            number: shown.number(),
+            expected_head_sha: ask.with(|(head_sha, _)| head_sha.clone()),
+            method: method.get_untracked(),
+            title: titled_as(),
+        };
+        batch(|| {
+            let asked = shown.act(ForgeAct::AutoMerge, call);
+            if asked {
+                close();
+            }
+            asked
+        })
+    };
+    let submit = move || match waiter.get_untracked() {
+        Some(session) => wait(session),
+        None => merge_now(),
+    };
     let keys = PanelKeys::register(submit, close);
 
     let warning = doubt.map(|doubt| {
-        gh_warning(tr(match doubt {
+        let says = match doubt {
             Doubt::Unapproved => "app.github_detail.not_approved_yet",
             Doubt::ChecksFailed => "app.github_detail.some_checks_failed",
             Doubt::ChecksRunning => "app.github_detail.some_checks_are_running",
-        }))
+            Doubt::ChecksToCome => "app.github_detail.waiting_for_checks_to_start",
+        };
+        when(move || !waits.get(), move || gh_warning(tr(says)))
     });
     let title_field = when(titled, move || {
         gh_line_field(
             || tr("app.github_detail.commit_title"),
-            ask.with(|(_, _, default)| default.clone()),
+            ask.with(|(_, default)| default.clone()),
             move || title.get(),
             move |text| title.set(text),
             close,
@@ -112,18 +170,33 @@ pub(super) fn merge_panel(
         let name = "app.github_detail.merge_method";
         segmented(name, SegmentedStyle::Compact, methods, move || key_of(method.get()), choose)
     });
-    let says = tr(match (waits, doubt) {
-        (true, _) => "app.github_detail.merge_when_checks_pass",
-        (false, None) => "app.github_detail.confirm_merge",
-        (false, Some(Doubt::ChecksRunning)) => "app.github_detail.merge_now",
-        (false, Some(_)) => "app.github_detail.merge_anyway",
-    });
+    let says = move || {
+        tr(match doubt {
+            _ if waits.get() => "app.github_detail.merge_when_checks_pass",
+            None => "app.github_detail.confirm_merge",
+            Some(Doubt::ChecksRunning | Doubt::ChecksToCome) => "app.github_detail.merge_now",
+            Some(_) => "app.github_detail.merge_anyway",
+        })
+    };
+    let rather_now = when(
+        move || waits.get() && !waits_only,
+        move || {
+            let settled = move || !moved.get();
+            button(Variant::Default, Size::Sm, tr("app.github_detail.merge_now"))
+                .disabled(move || !settled())
+                .on_press(move || {
+                    let _ = merge_now();
+                })
+                .nav_focus_in_scope_when(3, 20, false, settled, merge_now)
+        },
+    );
     let actions = view()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap_2()
         .child(submit_button(says, keys, || true, submit))
+        .child(rather_now)
         .child(cancel_button(keys, close))
         .child(method_picks);
     panel_block(

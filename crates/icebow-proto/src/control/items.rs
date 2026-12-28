@@ -254,6 +254,17 @@ pub struct ConsultSidecar {
     /// can inspect the parent worktree's exact live state locally.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_mirrors: Vec<SidecarMirror>,
+    /// The parent's repositories not sent with this. `remote_context` tells the sidecar of them; its
+    /// host tells the person, when it is asked a command and so is not told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_missed: Vec<MissedMirror>,
+}
+
+/// A repository of the parent's a cross-host sidecar has no current copy of, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissedMirror {
+    pub name: String,
+    pub why: String,
 }
 
 /// Git repository snapshot uploaded for a cross-host read-only sidecar mirror worktree.

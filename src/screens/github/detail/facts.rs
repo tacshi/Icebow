@@ -17,7 +17,11 @@ use crate::{
 /// the list says.
 pub(super) fn of_pull(pull: &PullDetail) -> Vec<GhFact> {
     let unresolved = pull.threads.iter().filter(|thread| !thread.resolved).count();
-    let checks = Checks::of(&pull.checks).map(|checks| checks.fact());
+    let to_come = || {
+        let says = tr("app.github_detail.waiting_for_checks_to_start");
+        GhFact::new(Icon::Arc, GitHubTone::Warning, says).leads_to("checks")
+    };
+    let checks = Checks::of(&pull.checks).map(Checks::fact).or_else(|| pull.checks_to_come.then(to_come));
     facts(&pull.summary, checks, unresolved)
 }
 
@@ -183,6 +187,9 @@ mod tests {
         pull.summary.reviewed_head_sha = Some("old".into());
         pull.summary.mergeable = Mergeability::Conflicting;
         assert_eq!(said(&pull), ["Waiting for a review", "New commits since your review", "Conflicts with main"]);
+
+        pull.checks_to_come = true;
+        assert_eq!(said(&pull)[2], "Waiting for checks to start\u{2026}", "rather than nothing of them");
 
         pull.summary.state = "merged".into();
         assert_eq!(said(&pull), ["Merged into main"]);

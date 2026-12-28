@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use icebow_proto::{Call, ConsultSidecar, HostId, Item, SessionId, SidecarContextMode, SidecarMirror};
+use icebow_proto::{Call, ConsultSidecar, HostId, Item, MissedMirror, SessionId, SidecarContextMode, SidecarMirror};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -29,10 +29,14 @@ const REMOTE_MENTION_TIMEOUT: Duration = Duration::from_millis(1_500);
 const REMOTE_MIRROR_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_MIRROR_REPOS: usize = 4;
 
+fn missed_one(name: &str, why: &str) -> MissedMirror {
+    MissedMirror { name: name.to_owned(), why: why.to_owned() }
+}
+
 impl Sessions {
     /// `context` with what the sidecar has no current copy of said first.
-    fn context_with_missed(missed: Vec<String>, context: Option<String>) -> Option<String> {
-        let parts: Vec<String> = missed.into_iter().chain(context).collect();
+    fn context_with_missed(missed: &[MissedMirror], context: Option<String>) -> Option<String> {
+        let parts: Vec<String> = missed.iter().map(files::bundle::told_missed).chain(context).collect();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
@@ -612,7 +616,7 @@ impl Sessions {
         } else {
             initial_context.as_ref().and_then(|(ctx, _, _)| (!ctx.is_empty()).then(|| ctx.clone()))
         };
-        let remote_context = Self::context_with_missed(missed, remote_context);
+        let remote_context = Self::context_with_missed(&missed, remote_context);
 
         let forwarded = ConsultSidecar {
             session: None,
@@ -638,6 +642,7 @@ impl Sessions {
             remote_context,
             remote_repos,
             remote_mirrors,
+            remote_missed: missed,
         };
 
         let timeout = req.wait_seconds.map_or(REMOTE_DISPATCH_TIMEOUT, |wait| {
@@ -663,11 +668,12 @@ impl Sessions {
             let (fresh_mirrors, missed) =
                 self.prepare_remote_mirrors(&parent, &fresh_folders, peer_id, &own_name, None, false).await;
             let retry_context =
-                Self::context_with_missed(missed, (!fresh_pack.0.is_empty()).then(|| fresh_pack.0.clone()));
+                Self::context_with_missed(&missed, (!fresh_pack.0.is_empty()).then(|| fresh_pack.0.clone()));
             let retry_call = ConsultSidecar {
                 remote_child: None,
                 remote_context: retry_context,
                 remote_mirrors: fresh_mirrors,
+                remote_missed: missed,
                 ..forwarded
             };
             invoked = crate::vouch::ask_timeout(&home, peer_id, own_name, Call::Consult(retry_call), timeout)
@@ -1156,7 +1162,7 @@ impl Sessions {
         own_name: &str,
         existing_child: Option<&SessionId>,
         diff_unchanged: bool,
-    ) -> (Vec<SidecarMirror>, Vec<String>) {
+    ) -> (Vec<SidecarMirror>, Vec<MissedMirror>) {
         let projects = self.store().projects().unwrap_or_default();
         let mut repo_targets: Vec<(PathBuf, String, String)> = Vec::new();
         for folder in folders {
@@ -1200,11 +1206,9 @@ impl Sessions {
         .await;
         let Ok(probe_val) = probe else {
             // Peer may be an older Icebow version without mirror support; gracefully degrade.
-            let missed = existing_child.map(|_| {
-                let all = repo_targets.iter().map(|(_, _, name)| name.as_str()).collect::<Vec<_>>().join("\", \"");
-                files::bundle::missed_mirror(&all, "this computer did not say which copies it has")
-            });
-            return (Vec::new(), missed.into_iter().collect());
+            let asked = if existing_child.is_some() { repo_targets.as_slice() } else { &[] };
+            let unsaid = "this computer did not say which copies it has";
+            return (Vec::new(), asked.iter().map(|(_, _, name)| missed_one(name, unsaid)).collect());
         };
         let peer_infos = probe_val["repos"].as_array().cloned().unwrap_or_default();
 
@@ -1229,7 +1233,7 @@ impl Sessions {
                 let current_head = match files::git_output(&folder, &["rev-parse", "--verify", "HEAD"]) {
                     Some(h) => h,
                     None => {
-                        missed.push(files::bundle::missed_mirror(&name, "it has no commit yet"));
+                        missed.push(missed_one(&name, "it has no commit yet"));
                         continue;
                     }
                 };
@@ -1248,13 +1252,13 @@ impl Sessions {
                     Ok(p) if !p.skipped_too_large => p,
                     Ok(_) => {
                         let _ = std::fs::remove_dir_all(&stage);
-                        missed.push(files::bundle::missed_mirror(&name, "it is too large to copy"));
+                        missed.push(missed_one(&name, "it is too large to copy"));
                         continue;
                     }
                     Err(why) => {
                         crate::host_log!("sidecar mirror pack skipped for {}: {why:#}", folder.display());
                         let _ = std::fs::remove_dir_all(&stage);
-                        missed.push(files::bundle::missed_mirror(&name, "it could not be packed"));
+                        missed.push(missed_one(&name, "it could not be packed"));
                         continue;
                     }
                 };
@@ -1283,7 +1287,7 @@ impl Sessions {
                     Ok(u) => u,
                     Err(why) => {
                         crate::host_log!("sidecar mirror upload failed for {}: {why:#}", folder.display());
-                        missed.push(files::bundle::missed_mirror(&name, "it could not be sent"));
+                        missed.push(missed_one(&name, "it could not be sent"));
                         continue;
                     }
                 };
@@ -1295,7 +1299,7 @@ impl Sessions {
                     match pair {
                         Some((id, fname)) => (Some(id), Some(fname)),
                         None => {
-                            missed.push(files::bundle::missed_mirror(&name, "it could not be sent"));
+                            missed.push(missed_one(&name, "it could not be sent"));
                             continue;
                         }
                     }
@@ -1306,7 +1310,7 @@ impl Sessions {
                     match uploaded.get(cursor).cloned() {
                         Some((id, fname)) => (Some(id), Some(fname)),
                         None => {
-                            missed.push(files::bundle::missed_mirror(&name, "it could not be sent"));
+                            missed.push(missed_one(&name, "it could not be sent"));
                             continue;
                         }
                     }

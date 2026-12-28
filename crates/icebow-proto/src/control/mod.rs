@@ -12,9 +12,9 @@ pub use card::{
 
 pub use git_act::{Checkout, GitAct, LooseFile};
 pub use items::{
-    Brought, ConsultSidecar, Delivery, Item, MAX_SUBAGENT_STEPS, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS,
-    Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent,
-    SubagentStep, Todo, TodoState,
+    Brought, ConsultSidecar, Delivery, Item, MAX_SUBAGENT_STEPS, Mention, MissedMirror, Point, Quote,
+    STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer,
+    StepStatus, StepSubagent, SubagentStep, Todo, TodoState,
 };
 use items::{default_canvas_producer, is_false};
 pub use schedule_act::{ScheduleAct, ScheduleWords};
@@ -365,6 +365,13 @@ pub enum Call {
     SettleHelper { session: SessionId },
     #[serde(rename = "sessions.archive")]
     Archive { session: SessionId, archived: bool },
+    /// Permanently deletes archived sessions on this host. When `sessions` is non-empty, only
+    /// those archived session IDs are eligible; when empty, all archived sessions are eligible.
+    #[serde(rename = "sessions.clearArchived")]
+    ClearArchived {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sessions: Vec<SessionId>,
+    },
     #[serde(rename = "sessions.pin")]
     Pin { session: SessionId, pinned: bool },
     /// Adds or removes an extra in-place context repository on an open session.
@@ -709,6 +716,32 @@ pub enum Call {
     /// Begins it now, once more than its times say.
     #[serde(rename = "schedules.begin")]
     BeginSchedule { id: String },
+    /// Evaluates a schedule's pre-flight gate once without starting a session.
+    #[serde(rename = "schedules.testGate")]
+    TestScheduleGate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        projects: Vec<ProjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branching: Option<Branching>,
+        gate: crate::Gate,
+    },
+    /// Returns recent historical runs for one schedule (`runs`).
+    #[serde(rename = "schedules.runs")]
+    ScheduleRuns {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u16>,
+    },
+    /// Records whether the active scheduled run for `session` found anything needing attention.
+    #[serde(rename = "schedules.reportOutcome")]
+    ReportScheduleOutcome {
+        session: SessionId,
+        quiet: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        summary: String,
+    },
     /// What is scheduled on `computer`, in words for an agent: all of it, or the one of `id` in full.
     #[serde(rename = "schedules.list")]
     ListSchedules {
@@ -1239,6 +1272,9 @@ pub enum Call {
         /// mentioning the starting session when the child completes a turn.
         #[serde(default = "default_rex_submit", skip_serializing_if = "is_true_flag")]
         report: bool,
+        /// The team's task that the new session is to do.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u32>,
         #[serde(default)]
         wait: u64,
     },
@@ -1726,6 +1762,16 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author_session: Option<SessionId>,
     },
+    /// Adds or changes a task of the team, as the person or as a member session, like `BoardPost`.
+    #[serde(rename = "board.task")]
+    BoardTask {
+        session: SessionId,
+        edit: crate::TeamTaskEdit,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_user: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author_session: Option<SessionId>,
+    },
     /// Peer RPC: wakes/steers a remote team member on this computer with a board update.
     #[serde(rename = "team.deliver_remote")]
     TeamDeliverRemote {
@@ -1805,6 +1851,9 @@ pub enum Call {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        /// The team's task it was started for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u32>,
     },
 }
 

@@ -152,7 +152,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "settings.nav.sessions",
         Icon::Archive,
         workspace,
-        "sessions archived sessions restore bring back hidden put away import bring in history claude code codex earlier past apps",
+        "sessions archived sessions restore bring back hidden put away clear delete import bring in history claude code codex earlier past apps",
     ));
     if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.schedules.is_some())) {
         parts.push(part(
@@ -194,8 +194,8 @@ fn parts(desk: Desk) -> Vec<Part> {
 
 fn sessions_page(desk: Desk, open: Open) -> impl IntoElement {
     view()
-        .child(archived(desk, open))
         .child(per_computer(desk, open, |host, _| welcome::import_on(host).into_element()))
+        .child(archived(desk, open))
 }
 
 fn host_sidebar_detail(

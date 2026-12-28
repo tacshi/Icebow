@@ -140,6 +140,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::ListAgents { .. }
             | Call::ListSchedules { .. }
             | Call::ActOnSchedule { .. }
+            | Call::ReportScheduleOutcome { .. }
             | Call::Errand { .. }
             | Call::AwaitErrand { .. }
             | Call::Claim { .. }
@@ -176,6 +177,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::RexStart { .. }
             | Call::TeamRead { .. }
             | Call::BoardPost { from_user: false, author_session: None, .. }
+            | Call::BoardTask { from_user: false, author_session: None, .. }
     )
 }
 
@@ -974,7 +976,8 @@ impl Connection {
             .with(Feature::AutoMerge, true)
             .with(Feature::RewindFiles, true)
             .with(Feature::SearchSessions, true)
-            .with(Feature::GitActs, true);
+            .with(Feature::GitActs, true)
+            .with(Feature::TeamTasks, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1236,6 +1239,7 @@ impl Connection {
                 | Call::Consult(_)
                 | Call::TeamRead { .. }
                 | Call::BoardPost { .. }
+                | Call::BoardTask { .. }
                 | Call::TeamDeliverRemote { .. }
                 | Call::TeamRemoteSync { .. }
                 | Call::TeamRegisterRemote { .. }
@@ -1261,6 +1265,7 @@ impl Connection {
                 | Call::EditFile { .. }
                 | Call::WriteFile { .. }
                 | Call::BeginSchedule { .. }
+                | Call::TestScheduleGate { .. }
                 | Call::ListArtifacts { .. }
                 | Call::Patch { .. }
                 | Call::StartJob { .. }
@@ -1429,12 +1434,25 @@ impl Connection {
                 chosen,
                 branching,
                 report,
+                task,
                 wait,
             } => {
                 let errands = errands_only()?;
                 host.reject_if_read_only_role(&session, "start_session")?;
-                let asked =
-                    Asked { computer, capability, to, folders, agent, model, effort, chosen, branching, report, text };
+                let asked = Asked {
+                    computer,
+                    capability,
+                    to,
+                    folders,
+                    agent,
+                    model,
+                    effort,
+                    chosen,
+                    branching,
+                    report,
+                    task,
+                    text,
+                };
                 let errand = errands.ask(&host, &session, asked)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
             }
@@ -1512,6 +1530,7 @@ impl Connection {
             Call::Consult(req) => host.consult_on(req, screen, agent_peer).await,
             call @ (Call::TeamRead { .. }
             | Call::BoardPost { .. }
+            | Call::BoardTask { .. }
             | Call::TeamDeliverRemote { .. }
             | Call::TeamRemoteSync { .. }
             | Call::TeamRegisterRemote { .. }) => {

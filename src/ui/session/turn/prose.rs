@@ -4,13 +4,13 @@ use std::{rc::Rc, time::Duration};
 use icebow_proto::Quote;
 use nsh_base::{
     ButtonElement, TextViewElement, TextViewLinkPressEvent, TextViewLinks, TextViewSelectionEvent, TextViewStyles,
-    button as base_button, input, text_view,
+    button as base_button, text_view,
     text_view::{Block as TextBlock, CodeBlock, Document},
     theme,
 };
 use nsh_core::{
     element::{Style, StyleRefinement, desktop::MenuItem},
-    keymap::Modifiers,
+    keymap::{Modifiers, When},
     platform::Os,
     prelude::*,
 };
@@ -18,9 +18,10 @@ use nsh_core::{
 use crate::{
     i18n::{Tr, l, tr, tr_string},
     ui::{
-        button::{LINE_BUTTON, commit_icon_button, focus_ring},
+        button::{commit_icon_button, focus_ring},
         icons::{Icon, icon, icon_of},
         layout::kept_in_view,
+        line::{LineField, ReplyNames, reply_field},
         motion,
         text::{Type, label, quoted},
     },
@@ -493,63 +494,50 @@ pub(crate) fn reply_card(
     keep: impl Fn() + Copy + 'static,
     close: impl Fn() + Copy + 'static,
 ) -> View {
-    let field_ref = element_ref();
-    let focused = signal(true);
-    let returns = Rc::new(std::cell::Cell::new(false));
+    let field = LineField::named("quote-reply", "sessions.turn.prose.reply_a11y");
+    field.focus();
     let covered = use_context::<QuoteCover>();
     let is_covered = move || covered.is_some_and(QuoteCover::get);
     if let Some(covered) = covered {
         let was = std::cell::Cell::new(covered.get_untracked());
-        let returns = returns.clone();
         effect(move || {
             let now = covered.get();
-            if was.replace(now) == now {
-                return;
-            }
-            if now {
-                let had = focused.get_untracked();
-                returns.set(had);
-                if had {
-                    field_ref.blur();
-                }
-            } else if returns.replace(false) {
-                field_ref.focus();
+            if was.replace(now) != now {
+                untracked(|| field.covered(now));
             }
         });
     }
-    let field = input()
-        .element_ref(&field_ref)
-        .value(move || typed.get())
-        .on_change(move |text: &str| typed.set(text.to_owned()))
-        .on_submit(move |_: &str| keep())
-        .on_key_press(move |key: &str| {
-            if key == "Escape" && !untracked(is_covered) {
+    field.bind_while_focused(move || {
+        let takes = KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() };
+        on_key_with("escape", takes, move |_| {
+            if !untracked(is_covered) && !untracked(|| field.is_composing()) {
                 close();
             }
-        })
-        .on_focus(move || focused.set(true))
-        .on_blur(move || {
-            focused.set(false);
-            spawn(async move {
-                timer(LINGER).await;
-                if !focused.get_untracked()
-                    && !untracked(is_covered)
-                    && typed.with_untracked(|typed| typed.trim().is_empty())
-                {
-                    close();
-                }
-            });
-        })
-        .auto_focus(true)
-        .placeholder(Tr("sessions.turn.prose.reply_placeholder"))
-        .placeholder_color(|| color(theme().muted_foreground))
-        .caret_color(|| color(theme().ring))
-        .label(Tr("sessions.turn.prose.reply_a11y"))
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(LINE_BUTTON))
-        .px_0p5()
-        .text_size(px(if room::fingers() { 16.0 } else { 14.0 }));
+        });
+    });
+    let had_focus = std::cell::Cell::new(false);
+    effect(move || {
+        let now = field.is_focused();
+        if !had_focus.replace(now) || now {
+            return;
+        }
+        spawn(async move {
+            timer(LINGER).await;
+            if !untracked(|| field.is_focused())
+                && !untracked(is_covered)
+                && typed.with_untracked(|typed| typed.trim().is_empty())
+            {
+                close();
+            }
+        });
+    });
+    let keep = move || {
+        field.sync();
+        keep();
+    };
+    let names = use_context::<ReplyNames>();
+    let (written, offers) =
+        reply_field(field, typed, || tr_string("sessions.turn.prose.reply_placeholder"), names, keep);
     let send = commit_icon_button(|| Icon::Send, l("sessions.turn.prose.quote_it")).on_press(keep);
     view()
         .w_full()
@@ -561,7 +549,8 @@ pub(crate) fn reply_card(
         .bg(crate::ui::paint::CARD)
         .shadow_lg()
         .child(quoted(words))
-        .child(view().flex_row().items_center().gap_2().pl_0p5().child(field).child(send))
+        .child(offers)
+        .child(view().flex_row().items_end().gap_2().child(written).child(send))
 }
 
 #[cfg(test)]
@@ -588,6 +577,130 @@ mod tests {
         assert_eq!(at(Some((10.0, 60.0))), 0.0, "kept inside on the left");
         assert_eq!(at(Some((595.0, 60.0))), 600.0 - QUOTE_WIDTH, "kept inside on the right");
         assert_eq!(two_lines.quote_at(Some((40.0, 60.0)), 50.0).0, 0.0, "narrower than it, from the left");
+    }
+
+    struct Knows;
+
+    impl crate::ui::Mentions for Knows {
+        fn computers(&self) -> Vec<SharedString> {
+            Vec::new()
+        }
+
+        fn named(&self, id: &str, _: Option<&str>) -> Option<crate::ui::Named> {
+            (id == "w-7646zm").then(|| crate::ui::Named {
+                title: "Schedules function use cases, and what wakes an existing lead".into(),
+                folders: Vec::new(),
+                state: icebow_proto::SessionState::Done,
+                on: None,
+            })
+        }
+
+        fn open(&self, _: &str, _: Option<&str>) {}
+
+        fn opens_files(&self) -> bool {
+            false
+        }
+
+        fn open_file(&self, _: &str) {}
+    }
+
+    #[component]
+    fn ReplyBench() -> impl IntoElement {
+        provide_context(ReplyNames {
+            naming: Rc::new(Knows),
+            offers: Rc::new(|asked, _| match asked {
+                crate::ui::Asked::Session(token) if "w-7646zm".starts_with(token.as_str()) => {
+                    vec![crate::ui::SessionOffer {
+                        key: "here w-7646zm".into(),
+                        id: "w-7646zm".into(),
+                        on: None,
+                        under: "Schedules".into(),
+                    }]
+                }
+                _ => Vec::new(),
+            }),
+        });
+        let (typed, kept, open) = (signal(String::new()), signal(String::new()), signal(true));
+        let keep = move || {
+            kept.set(typed.get_untracked());
+            open.set(false);
+        };
+        let card = when(
+            move || open.get(),
+            move || {
+                let card = reply_card(|| "let schedules wake a lead".into(), typed, keep, move || open.set(false));
+                view().w(px(REPLY_WIDTH)).test_id("reply-card").child(card)
+            },
+        );
+        view().w_full().p_4().child(card).child(text(move || format!("kept:{}", kept.get())))
+    }
+
+    #[test]
+    fn a_software_return_picks_the_session_offered_and_then_keeps_the_reply() {
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+
+        let mut config = EngineConfig::new(Root::of::<ReplyBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(700.0));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:quote-reply").unwrap();
+
+        app.type_text("id:quote-reply", "See w-76").unwrap();
+        app.wait_for("label:Point at w-7646zm").unwrap();
+        app.type_text("id:quote-reply", "\n").unwrap();
+        let chip = "label:/^Session w-7646zm: /";
+        app.wait_for(chip).unwrap();
+        app.wait_for("text:kept:").unwrap();
+        let across = |app: &nsh_testing::Headless, at: &str| {
+            let bounds = app.screen().layout(at).unwrap().expect(at).bounds;
+            (bounds.origin.x.0, bounds.origin.x.0 + bounds.size.width.0)
+        };
+        let ((left, right), (from, to)) = (across(&app, "id:reply-card"), across(&app, chip));
+        assert!(from >= left && to <= right, "a long title is cut inside the card: {from}..{to} in {left}..{right}");
+
+        app.type_text("id:quote-reply", "\n").unwrap();
+        app.wait_for("text:/^kept:See w-7646zm ?$/").unwrap();
+    }
+
+    #[test]
+    fn a_software_return_keeps_the_reply_after_a_hardware_one_picked_the_session() {
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+
+        let mut config = EngineConfig::new(Root::of::<ReplyBench>());
+        config.environment.os = Os::Android;
+        config.viewport = Size::new(Points(390.0), Points(700.0));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:quote-reply").unwrap();
+
+        app.type_text("id:quote-reply", "See w-76").unwrap();
+        app.wait_for("label:Point at w-7646zm").unwrap();
+        app.press_key("enter").unwrap();
+        app.wait_for("label:/^Session w-7646zm: /").unwrap();
+        app.wait_for("text:kept:").unwrap();
+
+        app.type_text("id:quote-reply", "\n").unwrap();
+        app.wait_for("text:/^kept:See w-7646zm ?$/").unwrap();
+    }
+
+    #[test]
+    fn on_a_phone_the_sessions_offered_are_part_of_the_reply_card() {
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+
+        let mut config = EngineConfig::new(Root::of::<ReplyBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(700.0));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:quote-reply").unwrap();
+        app.type_text("id:quote-reply", "See w-76").unwrap();
+        app.wait_for("label:Point at w-7646zm").unwrap();
+
+        let across = |at: &str| {
+            let bounds = app.screen().layout(at).unwrap().expect(at).bounds;
+            (bounds.origin.x.0, bounds.origin.x.0 + bounds.size.width.0)
+        };
+        let ((left, right), offer) = (across("id:reply-card"), across("label:Point at w-7646zm"));
+        // The card's border and padding, and no floating surface of the offers' own inside them.
+        assert_eq!(offer, (left + 9.0, right - 9.0));
     }
 
     #[test]

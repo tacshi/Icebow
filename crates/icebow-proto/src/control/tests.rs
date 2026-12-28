@@ -961,8 +961,17 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
     let session = || SessionId("w1".into());
     let schedule = crate::Schedule {
         id: "a1".into(),
+        title: "Morning check".into(),
         text: "Look for new failures".into(),
-        times: crate::Times { hour: Some(9), minute: 30, days: vec![0, 4] },
+        when: crate::When::Clock { hour: Some(9), minute: 30, days: vec![0, 4], every_hours: None, between: None },
+        policy: crate::SchedulePolicy {
+            on_ac_power: true,
+            on_miss: crate::OnMiss::SkipIfLate { mins: 30 },
+            on_overlap: crate::OnOverlap::CancelPrevious,
+            max_mins: Some(45),
+            quiet_when_clear: true,
+            memory: crate::Memory::LastSummary,
+        },
         ..Default::default()
     };
     let calls = [
@@ -998,7 +1007,25 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
         ),
         (Call::SetWeb { web: None }, "web.set", json!({ "web": null })),
         (Call::OpenWeb {}, "web.open", json!({})),
+        (Call::ClearArchived { sessions: Vec::new() }, "sessions.clearArchived", json!({})),
+        (Call::ClearArchived { sessions: vec![session()] }, "sessions.clearArchived", json!({ "sessions": ["w1"] })),
         (Call::BeginSchedule { id: "a1".into() }, "schedules.begin", json!({ "id": "a1" })),
+        (
+            Call::TestScheduleGate {
+                id: Some("a1".into()),
+                projects: Vec::new(),
+                branching: None,
+                gate: crate::Gate::Command { run: "true".into() },
+            },
+            "schedules.testGate",
+            json!({ "id": "a1", "gate": { "kind": "command", "run": "true" } }),
+        ),
+        (Call::ScheduleRuns { id: "a1".into(), limit: Some(20) }, "schedules.runs", json!({ "id": "a1", "limit": 20 })),
+        (
+            Call::ReportScheduleOutcome { session: session(), quiet: true, summary: "All checks green.".into() },
+            "schedules.reportOutcome",
+            json!({ "session": "w1", "quiet": true, "summary": "All checks green." }),
+        ),
         (Call::RemoveSchedule { id: "a1".into() }, "schedules.remove", json!({ "id": "a1" })),
         (
             Call::SaveSchedule { schedule: schedule.clone() },
@@ -1034,6 +1061,58 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
 fn a_reason_added_later_does_not_hide_the_schedule_it_is_about() {
     let missed = |json: Value| serde_json::from_value::<crate::Missed>(json).unwrap();
     assert_eq!(missed(json!({ "kind": "still_going" })), crate::Missed::StillGoing);
+    assert_eq!(missed(json!({ "kind": "late" })), crate::Missed::Late);
+    assert_eq!(missed(json!({ "kind": "skipped_gate" })), crate::Missed::SkippedGate);
+    assert_eq!(missed(json!({ "kind": "on_battery" })), crate::Missed::OnBattery);
+    assert_eq!(missed(json!({ "kind": "paused_after_failures" })), crate::Missed::PausedAfterFailures);
     assert_eq!(missed(json!({ "kind": "failed", "why": "offline" })), crate::Missed::Failed { why: "offline".into() });
     assert_eq!(missed(json!({ "kind": "too_warm", "by": 4 })), crate::Missed::Unknown);
+    assert_eq!(
+        serde_json::from_value::<crate::OnOverlap>(json!({ "kind": "queue" })).unwrap(),
+        crate::OnOverlap::Unknown
+    );
+    assert_eq!(
+        serde_json::from_value::<crate::Memory>(json!({ "kind": "last_summary" })).unwrap(),
+        crate::Memory::LastSummary
+    );
+    assert_eq!(
+        serde_json::from_value::<crate::Memory>(json!({ "kind": "full_thread" })).unwrap(),
+        crate::Memory::Unknown
+    );
+
+    assert_eq!(
+        serde_json::from_value::<crate::When>(json!({
+            "kind": "once", "year": 2026, "month": 12, "day": 30, "hour": 2, "minute": 15
+        }))
+        .unwrap(),
+        crate::When::Once { year: 2026, month: 12, day: 30, hour: 2, minute: 15 }
+    );
+    assert_eq!(serde_json::from_value::<crate::When>(json!({ "kind": "lunar" })).unwrap(), crate::When::Unknown);
+    assert_eq!(
+        serde_json::from_value::<crate::Gate>(json!({ "kind": "new_commits" })).unwrap(),
+        crate::Gate::NewCommits
+    );
+    assert_eq!(
+        serde_json::from_value::<crate::Gate>(json!({ "kind": "command", "run": "true" })).unwrap(),
+        crate::Gate::Command { run: "true".into() }
+    );
+    assert_eq!(serde_json::from_value::<crate::Gate>(json!({ "kind": "weather" })).unwrap(), crate::Gate::Unknown);
+    assert_eq!(serde_json::from_value::<crate::OnMiss>(json!({ "kind": "retry" })).unwrap(), crate::OnMiss::Unknown);
+
+    let work = crate::HourRange { start: 9, end: 18 };
+    assert!(work.is_valid() && !work.is_all_day());
+    assert!(!work.contains(8) && work.contains(9) && work.contains(17) && !work.contains(18));
+    let night = crate::HourRange { start: 22, end: 6 };
+    assert!(
+        night.is_valid()
+            && !night.contains(21)
+            && night.contains(22)
+            && night.contains(0)
+            && night.contains(5)
+            && !night.contains(6)
+    );
+    assert!(crate::HourRange { start: 0, end: 24 }.is_all_day());
+    assert!(!crate::HourRange { start: 9, end: 9 }.is_valid());
+    assert!(!crate::HourRange { start: 24, end: 1 }.is_valid());
+    assert!(!crate::HourRange { start: 9, end: 0 }.is_valid());
 }

@@ -10,7 +10,9 @@ use std::{
 
 use common::{Person, connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until};
 use icebow_client::{By, Client, Step, Update};
-use icebow_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
+use icebow_proto::{
+    Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, StepStatus, TaskState,
+};
 
 fn real(path: &Path) -> PathBuf {
     let path = path.canonicalize().unwrap();
@@ -1040,6 +1042,53 @@ fn a_build_left_running_in_the_background_keeps_its_session_busy_and_the_agent_g
 }
 
 #[test]
+fn grok_builds_subagents_show_what_they_do_and_answer_and_end_when_it_says_so() {
+    let home = home("grok-subagents");
+    let _host = host_with(&home, [scripted_agent(), vec!["--grok".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Count the lines", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let of = |sessions: Vec<SessionSummary>| sessions.into_iter().find(|known| known.id == session).unwrap();
+    let left = of(sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.state == SessionState::Done && in_background(known) == 1)
+    }));
+    let named: Vec<(&str, &str)> = left.tasks.iter().map(|task| (task.name.as_str(), task.kind.as_str())).collect();
+    assert_eq!(named, [("Count lines in a.txt", "subagent"), ("Count lines in b.txt", "subagent")]);
+    let over = of(sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && !known.tasks.is_empty() && in_background(known) == 0)
+    }));
+    assert!(over.tasks.iter().all(|task| task.state == TaskState::Completed), "{:?}", over.tasks);
+
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    assert!(reader.watch(&session));
+    let is_card = |step: &&Step| step.detail.as_ref().is_some_and(|detail| detail.subagent.is_some());
+    let steps = steps_of(&heard, &session, |steps| steps.iter().filter(is_card).count() == 2);
+    let cards: Vec<_> = steps
+        .iter()
+        .filter(is_card)
+        .map(|step| {
+            let detail = step.detail.as_ref().unwrap();
+            let did: Vec<&str> =
+                detail.subagent.as_ref().unwrap().steps.iter().map(|step| step.text.as_str()).collect();
+            (step.text.as_str(), detail.status, detail.output.as_deref().unwrap_or_default(), did)
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            ("Subagent \u{b7} Count lines in b.txt", StepStatus::Done, "LINES: 3", vec!["Read b.txt"]),
+            ("Subagent \u{b7} Count lines in a.txt", StepStatus::Done, "LINES: 2", vec!["Read a.txt"]),
+        ]
+    );
+}
+
+#[test]
 fn a_background_task_is_stopped_on_its_own_or_with_its_session() {
     let (_home, _host, device, updates, storefront) = bench("background-stop");
     device.send("Build it in the background and keep it", std::slice::from_ref(&storefront.id), None, None);
@@ -1325,6 +1374,79 @@ fn fresh_handoff_compaction_resets_agent_session_and_seeds_next_turn_from_summar
     let echoed = answer_of(&updates, &session, "Summary of earlier work (from session compaction):");
     assert!(echoed.contains("Handoff summary preserving: keep tide parser bug"), "{echoed}");
     assert!(!echoed.contains("First request about tides"), "pre-compaction message should not be repeated: {echoed}");
+}
+
+/// A session whose agent is to begin afresh in it, with what came before to be told.
+fn handed_off(device: &Client, updates: &Receiver<Update>, project: &Project) -> SessionId {
+    device.send("First request about tides", std::slice::from_ref(&project.id), None, None);
+    let session = started(updates);
+    done_after(updates, &session, 1);
+    assert!(device.compact(session.clone(), None, icebow_proto::CompactMode::FreshHandoff));
+    done_after(updates, &session, 2);
+    session
+}
+
+fn done_after(updates: &Receiver<Update>, session: &SessionId, turns: u64) {
+    sessions_when(updates, |sessions| {
+        sessions.iter().any(|s| s.id == *session && s.turns == turns && s.state == SessionState::Done)
+    });
+}
+
+#[test]
+fn words_said_while_a_command_runs_carry_what_came_before() {
+    let (_home, _host, device, updates, storefront) = bench("command-steered-recap");
+    let session = handed_off(&device, &updates, &storefront);
+    device.send("/review slowly", &[], Some(&session), None);
+    steps_of(&updates, &session, |steps| steps.iter().any(|step| step.text.contains("sleep 600")));
+    device.send("echo prompt: and the moon", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: and the moon");
+    assert!(told.contains("Summary of earlier work (from session compaction):"), "{told}");
+    done_after(&updates, &session, 3);
+    device.send("echo prompt: go on", &[], Some(&session), None);
+    assert_eq!(answer_of(&updates, &session, "echo prompt: go on"), "echo prompt: go on", "it is told once");
+}
+
+#[test]
+fn an_agent_yet_to_be_told_what_came_before_is_told_it_to_compact_it() {
+    let (_home, _host, device, updates, storefront) = bench("compact-untold");
+    let session = handed_off(&device, &updates, &storefront);
+    // Left to its own `/compact`, it would sum up a session with nothing in it.
+    device.send("/compact keep the tide tables", &[], Some(&session), None);
+    let steps = steps_of(&updates, &session, |steps| {
+        steps.iter().filter_map(|step| step.compacted.as_ref()).any(|compacted| {
+            compacted.status == icebow_proto::CompactionStatus::Completed
+                && compacted.summary.contains("keep the tide tables")
+        })
+    });
+    let last = steps.iter().rev().find_map(|step| step.compacted.as_ref()).unwrap();
+    assert_eq!(last.trigger, icebow_proto::CompactionTrigger::HostHandoff, "{last:?}");
+    done_after(&updates, &session, 3);
+    device.send("echo prompt: go on", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: go on");
+    assert!(told.contains("Handoff summary preserving: keep the tide tables"), "{told}");
+}
+
+#[test]
+fn a_command_first_leaves_what_came_before_for_the_next_words_even_after_a_restart() {
+    let (home, host, device, updates, storefront) = bench("command-before-recap");
+    let session = handed_off(&device, &updates, &storefront);
+
+    // The agent begins afresh with a command, which it runs only when nothing comes before it.
+    device.send("/review echo prompt", &[], Some(&session), None);
+    assert_eq!(answer_of(&updates, &session, "/review echo prompt"), "/review echo prompt");
+    done_after(&updates, &session, 3);
+
+    // Its session is taken up again as it is, and it still has to hear what came before.
+    drop(host);
+    let _host = host_with_agent(&home);
+    connected(&updates);
+    device.send("echo prompt: go on", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: go on");
+    assert!(told.contains("Summary of earlier work (from session compaction):"), "{told}");
+    done_after(&updates, &session, 4);
+    device.send("echo prompt: and on", &[], Some(&session), None);
+    let told = answer_of(&updates, &session, "echo prompt: and on");
+    assert_eq!(told, "echo prompt: and on", "it is told once");
 }
 
 #[test]

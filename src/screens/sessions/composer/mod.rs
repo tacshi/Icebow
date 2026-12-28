@@ -20,18 +20,18 @@ use super::{
     inbox::when_line,
 };
 use crate::{
-    desk::{self, AttachKind, Desk, Offered, ProviderOffer},
+    desk::{self, AttachKind, Desk, Listed, Offered, ProviderOffer},
     host::Host,
     keybindings::NavZone,
-    timeline::{self, naming},
+    timeline,
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
         FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer, OfferPin,
-        PhoneComposerMenu, Place, SessionContextPicker, SessionPlace, SidecarOptionChoice, SidecarRouteBar,
-        Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat, afloat_surface, branch_mark, button,
-        compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list, offer_list_pinnable, place_mark,
-        quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card, where_chip, where_chip_group,
-        worktree_check,
+        PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace, SidecarOptionChoice,
+        SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat, afloat_surface,
+        branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list,
+        offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card,
+        where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -200,6 +200,31 @@ pub(super) fn session_offer_under(title: &str, computer: Option<&str>, when: &st
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ").into()
 }
 
+/// What a session offer says under its id, as [`session_offer_under`] puts it.
+fn session_offer_details(desk: Desk, listed: &Listed) -> SharedString {
+    let computer = desk.several().then(|| listed.host.computer_name());
+    session_offer_under(&listed.session.title, computer.as_deref(), &when_line(&listed.session, listed.host.now_ms()))
+}
+
+/// Tells a session offered from the others, which on another computer may have the same id.
+fn session_offer_key(listed: &Listed) -> String {
+    format!("{} {}", listed.host.place().home().display(), listed.session.id.0)
+}
+
+/// What the replies to quotes can name: the sessions the Line can, which they are sent from.
+pub(super) fn reply_names(desk: Desk) -> ReplyNames {
+    let offer = move |listed: Listed| SessionOffer {
+        key: session_offer_key(&listed).into(),
+        under: session_offer_details(desk, &listed),
+        on: desk.session_on(&listed),
+        id: listed.session.id.0.into(),
+    };
+    ReplyNames {
+        naming: Rc::new(Known::for_composer(desk)),
+        offers: Rc::new(move |asked, written| desk.session_offers(written, asked).into_iter().map(offer).collect()),
+    }
+}
+
 fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let known = |offered: &Offered| match offered {
         Offered::Provider(offer) => match &offer.preset_model {
@@ -208,11 +233,10 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         },
         Offered::SourceTrigger(src) => format!("srctrig {}", src.prefix),
         Offered::SourceItem(item) => format!("srcitem {}:{}", item.prefix, item.id),
-        Offered::Session(listed) => format!("{} {}", listed.host.place().home().display(), listed.session.id.0),
+        Offered::Session(listed) => session_offer_key(listed),
         Offered::File(file) => format!("file {}", file.path),
     };
     let offers = move || {
-        let several = desk.several();
         let now = desk.current().now_ms();
         let offer = |offered: Offered| {
             let key = known(&offered).into();
@@ -274,9 +298,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     }
                 }
                 Offered::Session(listed) => {
-                    let when = when_line(&listed.session, listed.host.now_ms());
-                    let computer = several.then(|| listed.host.computer_name());
-                    let under = session_offer_under(&listed.session.title, computer.as_deref(), &when);
+                    let under = session_offer_details(desk, &listed);
                     Offer { key, glyph: Icon::At, title: listed.session.id.0.into(), under }
                 }
                 Offered::File(file) => {
@@ -308,7 +330,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         };
         desk.commands().into_iter().map(command).collect::<Vec<_>>()
     };
-    let using = move |name: &SharedString| desk.use_command(name);
+    let using = move |name: &SharedString| use_command(desk, field, name);
     let last_artifact_load = stored(None::<(std::path::PathBuf, SessionId)>);
     let last_artifact_query = stored(None::<String>);
     effect(move || {
@@ -359,7 +381,8 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             Choosing { at, by, field },
             using,
             OfferPin {
-                can_pin: |name: &SharedString| valid_pinned_spell(name),
+                // What is pinned is said to the open session.
+                can_pin: move |name: &SharedString| valid_pinned_spell(name) && !desk.commands_are_for_provider(),
                 is_pinned: move |name: &SharedString| desk.is_spell_pinned(name),
                 at_limit: move |name: &SharedString| desk.pinned_spell_at_limit(name),
                 on_toggle: move |name: &SharedString| {
@@ -455,6 +478,13 @@ fn dock(desk: Desk) -> impl IntoElement {
     }))
 }
 
+fn use_command(desk: Desk, field: LineField, name: &str) {
+    match field.insert_command(name) {
+        true => desk.reset_offered(),
+        false => desk.use_command(name),
+    }
+}
+
 fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
     let inserted = match offered {
         Offered::Provider(offer) => {
@@ -479,24 +509,7 @@ fn take_offered(desk: Desk, field: LineField, offered: &Offered) {
 
 /// Leading `@provider` currently typed in the draft (used to display the minimal sidecar route bar).
 fn leading_provider_in_draft(desk: Desk) -> Option<ProviderOffer> {
-    // Gathering the providers copies every agent and its options: only a draft that starts with
-    // `@` can name one, so the rest of what is typed skips it.
-    if !desk.drafts().draft().with(|draft| draft.trim_start().starts_with('@')) {
-        return None;
-    }
-    let draft = desk.drafts().draft().get();
-    let providers = desk.providers();
-    let mut tokens: Vec<&str> = Vec::new();
-    for p in &providers {
-        tokens.push(p.handle.as_str());
-        for alias in &p.aliases {
-            if !tokens.contains(&alias.as_str()) {
-                tokens.push(alias.as_str());
-            }
-        }
-    }
-    let matched = naming::leading_role(&draft, &tokens)?.0.to_owned();
-    Desk::match_provider(&matched, &providers).cloned()
+    desk.provider_named_first(&desk.drafts().draft().get())
 }
 
 fn sidecar_option_choices(
@@ -516,11 +529,13 @@ fn sidecar_option_choices(
         chosen: selected.is_none(),
     });
     for c in &opt.choices {
-        let is_chosen = selected.is_some_and(|s| s == c.value || s.eq_ignore_ascii_case(&c.name));
+        let display_name = opt.choice_display_name(c);
+        let is_chosen = selected
+            .is_some_and(|s| s == c.value || s.eq_ignore_ascii_case(&c.name) || s.eq_ignore_ascii_case(display_name));
         out.push(SidecarOptionChoice {
             key: SharedString::from(c.value.clone()),
-            name: SharedString::from(c.name.clone()),
-            about: SharedString::from(c.about.clone()),
+            name: crate::i18n::said(display_name),
+            about: crate::i18n::said(&c.about),
             chosen: is_chosen,
         });
     }
@@ -1382,7 +1397,9 @@ pub(super) fn bar(
             has_files: Some(Box::new(move || desk.drafts().has_attached())),
             on_files: Some(Box::new(move |given: Given| desk.attach_given(desk.to_line(), given))),
             on_choose_files: Some(Box::new(move || desk.choose_attachment(desk.to_line(), AttachKind::Files))),
-            takes_return: Some(Box::new(move || desk.take_offered(|offered| take_offered(desk, field, offered)))),
+            takes_return: Some(Box::new(move || {
+                desk.take_offered(|name| use_command(desk, field, name), |offered| take_offered(desk, field, offered))
+            })),
             naming: Some(Rc::new(Known::for_composer(desk))),
             spell_check: Some(Rc::new(move || desk.prefs().spell_check())),
             picture_at: Some(Rc::new(move |address: &str| {

@@ -252,6 +252,10 @@ impl Host {
         rex.attach_pushes(&pushes);
         let asking = AtomicU8::new(screen::Asking::No.as_u8());
         let schedules = Arc::new(Schedules::new(shared.clone(), sessions.clone()));
+        let schedules_weak = Arc::downgrade(&schedules);
+        sessions.on_session_done(move |session, says| {
+            schedules_weak.upgrade().is_some_and(|s| s.on_session_done(session, says))
+        });
         Ok(Arc::new(Self {
             shared,
             schedules,
@@ -642,6 +646,9 @@ impl Host {
             Call::Settle { session } => sessions.settle_explicit(&session).map(done),
             Call::SettleHelper { session } => sessions.settle_helper(&session).map(done),
             Call::Archive { session, archived } => sessions.archive(&session, archived).map(done),
+            Call::ClearArchived { sessions: ids } => {
+                sessions.clear_archived(ids).await.map(|(cleared, kept)| json!({ "cleared": cleared, "kept": kept }))
+            }
             Call::Pin { session, pinned } => sessions.pin(&session, pinned).map(done),
             Call::SessionProject { session, project, include } => {
                 sessions.set_session_project(&session, &project, include).map(done)
@@ -1468,6 +1475,7 @@ impl Host {
             }
             call @ (Call::TeamRead { .. }
             | Call::BoardPost { .. }
+            | Call::BoardTask { .. }
             | Call::TeamDeliverRemote { .. }
             | Call::TeamRemoteSync { .. }
             | Call::TeamRegisterRemote { .. }) => {
@@ -1606,6 +1614,18 @@ impl Host {
                 let schedules = Arc::clone(&self.schedules);
                 tokio::task::spawn_blocking(move || schedules.begin(&id)).await??;
                 Ok(json!({ "settings": self.settings_for(screen) }))
+            }
+            Call::TestScheduleGate { id, projects, branching, gate } => {
+                let schedules = Arc::clone(&self.schedules);
+                let check = tokio::task::spawn_blocking(move || {
+                    schedules.test_gate(id.as_deref(), &projects, branching.as_ref(), &gate)
+                })
+                .await?;
+                Ok(json!({ "check": check }))
+            }
+            Call::ScheduleRuns { id, limit } => Ok(json!({ "runs": self.schedules.runs(&id, limit)? })),
+            Call::ReportScheduleOutcome { session, quiet, summary } => {
+                Ok(json!({ "recorded": self.schedules.report_outcome(&session, quiet, &summary)? }))
             }
             Call::RemoveDevice { device } => {
                 own_screen(screen, "Devices are added and removed")?;

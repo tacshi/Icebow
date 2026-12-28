@@ -374,6 +374,7 @@ pub enum Update {
         session_id: String,
     },
     SupportsBoard(bool),
+    SupportsTeamTasks(bool),
     SupportsManagedRepos(bool),
     SupportsAutoMerge(bool),
     RewindsFiles(bool),

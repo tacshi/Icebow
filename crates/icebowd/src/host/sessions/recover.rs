@@ -69,6 +69,12 @@ const STEP_CHARS: usize = 96;
 /// What a turn interrupted by the host's stopping says.
 pub(super) const INTERRUPTED: &str = "Interrupted: the host stopped while this was running.";
 
+impl Sessions {
+    pub(in crate::host) const fn interrupted_says() -> &'static str {
+        INTERRUPTED
+    }
+}
+
 fn brief(why: &str) -> String {
     let why = why.trim();
     match why.char_indices().nth(WHY_CHARS) {
@@ -243,6 +249,7 @@ impl Watch {
             | Did::Offers(_)
             | Did::Commands(_)
             | Did::AgentSession(_)
+            | Did::BeforeWaits(_)
             | Did::Named(_)
             | Did::Forks(_)
             | Did::Replayed(_)

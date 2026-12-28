@@ -266,10 +266,11 @@ impl Host {
         (self.drafts.draft(), self.drafts.quotes())
     }
 
-    /// Sends what was said about the plan, which sends the agent back to planning with it.
-    pub(crate) fn revise(&self) {
+    /// Closes the open plan and sends `text`, what was said about it, with the sessions `pointed`
+    /// at in it.
+    pub(crate) fn revise(&self, text: String, pointed: Vec<Pointed>) {
         self.reviewing.set(None);
-        self.send(self.drafts.draft().get_untracked(), Vec::new(), Vec::new());
+        self.send(text, pointed, Vec::new());
     }
 
     pub(crate) fn look_at_screen(&self) {
@@ -1680,6 +1681,10 @@ impl Host {
     /// The time on this host's own clock, told anew every half a minute or so.
     pub(crate) fn now_ms(&self) -> f64 {
         self.now_ms.get()
+    }
+
+    pub(crate) fn tz_offset_mins(&self) -> i16 {
+        self.settings.with(|s| s.as_ref().map_or(0, |st| st.tz_offset_mins))
     }
 
     /// The clock the times this host tells are of.

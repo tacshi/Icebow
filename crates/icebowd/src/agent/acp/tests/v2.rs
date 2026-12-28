@@ -70,7 +70,6 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -81,8 +80,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // `$/cancel_request` prunes matching pending permission request.
@@ -221,7 +219,6 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -232,8 +229,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // A stale `idle` from the preceding cycle arriving before the steered prompt's `{ messageId }`
@@ -355,7 +351,6 @@ async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_tim
         allowed: Allowed::new(Vec::new()),
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -366,8 +361,7 @@ async fn acp_v2_quota_error_notice_before_idle_end_turn_emits_out_with_reset_tim
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
 
     // Reproduce `claude-agent-acp` v2 hitting the 5-hour limit mid-turn:

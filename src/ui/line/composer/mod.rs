@@ -1,8 +1,10 @@
 mod offers;
 mod quick_actions;
+mod reply;
 
 pub use offers::{Choosing, Offer, OfferPin, offer_list, offer_list_pinnable};
 pub use quick_actions::{QuickAction, QuickActionKind, QuickActionsBar};
+pub use reply::{ReplyNames, SessionOffer, reply_field};
 
 use crate::i18n::{Tr, tr};
 use std::{
@@ -81,10 +83,11 @@ pub struct LineField {
     returns: Signal<bool>,
     mounted: Signal<bool>,
     wants_focus: Signal<bool>,
-    /// How many lists of offers (`@` mentions, `/` commands) show under the Line now.
-    offering: Signal<u32>,
-    /// Counts software keyboard returns taken to pick the chosen offer.
-    soft_picked: Signal<u64>,
+    /// How many things take a software keyboard's return now: the lists of offers (`@` mentions,
+    /// `/` commands) shown, and a quote's reply.
+    soft_takers: Signal<u32>,
+    /// Counts the software keyboard returns they took.
+    soft_returned: Signal<u64>,
 }
 
 impl Default for LineField {
@@ -109,8 +112,8 @@ impl LineField {
             returns: signal(false),
             mounted: signal(false),
             wants_focus: signal(false),
-            offering: signal(0),
-            soft_picked: signal(0),
+            soft_takers: signal(0),
+            soft_returned: signal(0),
         }
     }
 }
@@ -189,6 +192,18 @@ impl LineField {
         ok
     }
 
+    /// Replaces the `/` command the words end in with the command `name`. What comes before it, as
+    /// the chip of the provider it is for, stays as it is.
+    pub fn insert_command(&self, name: &str) -> bool {
+        let Some(session) = self.session.get() else { return false };
+        let ok = insert_command(&session, name);
+        if ok {
+            self.sync();
+            self.focus();
+        }
+        ok
+    }
+
     /// Replaces `@<partial>` at the caret with `@<prefix>:` so the person can type a query.
     pub fn insert_source_prefix(&self, prefix: &str) -> bool {
         let Some(session) = self.session.get() else { return false };
@@ -232,21 +247,22 @@ impl LineField {
         });
     }
 
-    /// A list of offers shows under the Line for as long as the calling scope lives: while one
-    /// does, a software keyboard's return picks the chosen offer instead of adding a new line.
-    pub(super) fn offers_shown(&self) {
-        let offering = self.offering;
-        offering.update(|n| *n += 1);
+    /// For as long as the calling scope lives, a software keyboard's return is counted in
+    /// [`Self::soft_returned`] instead of adding a new line: it picks the chosen one of a list of
+    /// offers, or keeps a quote's reply.
+    fn takes_soft_return(&self) {
+        let takers = self.soft_takers;
+        takers.update(|n| *n += 1);
         cleanup(move || {
-            if let Some(n) = untracked(|| offering.try_get()) {
-                let _ = offering.try_set(n.saturating_sub(1));
+            if let Some(n) = untracked(|| takers.try_get()) {
+                let _ = takers.try_set(n.saturating_sub(1));
             }
         });
     }
 
-    /// Counts software keyboard returns that asked to pick the chosen offer.
-    pub(super) fn soft_picked(&self) -> u64 {
-        self.soft_picked.get()
+    /// Counts the software keyboard returns taken while [`Self::takes_soft_return`] holds.
+    pub(super) fn soft_returned(&self) -> u64 {
+        self.soft_returned.get()
     }
 
     /// The keyboard went to another view (the terminal) while something covered the Line: it
@@ -599,6 +615,30 @@ fn insert_chip(session: &EditorSession, name: &str, given: &[(&str, &str)]) -> b
     session.dispatch(tr).is_ok()
 }
 
+/// Replaces the `/` command the last line ends in with `/name` and a space, the caret after it.
+fn insert_command(session: &EditorSession, name: &str) -> bool {
+    let state = session.state();
+    let doc = state.doc();
+    let Some(line) = doc.child_count().checked_sub(1).map(|at| doc.child(at)) else { return false };
+    if !line.is_textblock() || line.ty().spec().code {
+        return false;
+    }
+    let words = text_before_caret(line, line.content().size(), &MarkdownNames::default().hard_break);
+    let Some(at) = words.rfind('/') else { return false };
+    // The line ends where the document does, less its own closing.
+    let to = doc.content().size() - 1;
+    let from = to - utf16_len(&words[at..]);
+    let command = format!("/{name} ");
+    let caret = from + utf16_len(&command);
+    let mut tr = state.tr();
+    if tr.replace_with(from, to, Fragment::from(vec![state.schema().text(&command, Vec::new())])).is_err() {
+        return false;
+    }
+    let sel = TextSelection::create(tr.doc(), caret, None);
+    tr.set_selection(sel);
+    session.dispatch(tr).is_ok()
+}
+
 /// Turns any known session IDs and file links in plain text nodes of `session` into chips,
 /// preserving the selection via ProseMirror's position mapping.
 fn chip_doc(session: &EditorSession, naming: Option<&Naming>) -> bool {
@@ -860,9 +900,9 @@ fn marks_written_in(old: &EditorState, new: &EditorState) -> Vec<Mark> {
 
 struct SubmitOnEnter {
     returned: Signal<u64>,
-    /// Lists of offers showing: a software return picks from them rather than adding a line.
-    offering: Signal<u32>,
-    soft_picked: Signal<u64>,
+    /// What takes a software return rather than letting it add a line.
+    soft_takers: Signal<u32>,
+    soft_returned: Signal<u64>,
     spell_menu: Signal<Option<SpellMenu>>,
 }
 
@@ -887,10 +927,10 @@ impl PluginSpec for SubmitOnEnter {
             self.returned.update(|times| *times += 1);
             return true;
         }
-        // A software keyboard's return adds a new line, unless an offer list is up: then it
-        // picks the chosen offer, as Enter does on a hardware keyboard.
-        if self.offering.get_untracked() > 0 {
-            self.soft_picked.update(|times| *times += 1);
+        // A software keyboard's return adds a new line, unless something takes it: an offer list
+        // that is up, or a quote's reply. Then it does what Enter does on a hardware keyboard.
+        if self.soft_takers.get_untracked() > 0 {
+            self.soft_returned.update(|times| *times += 1);
             return true;
         }
         false
@@ -925,7 +965,7 @@ impl PluginSpec for AcceptOnDoubleClick {
 
 fn session(
     returned: Signal<u64>,
-    offers: (Signal<u32>, Signal<u64>),
+    soft: (Signal<u32>, Signal<u64>),
     chose_files: Signal<u64>,
     accept_on_double_click: Option<(Memo<bool>, Signal<u64>)>,
     typed_space: Arc<AtomicBool>,
@@ -937,7 +977,7 @@ fn session(
         kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
     let bindings = vec![("Mod-u".to_owned(), counts(chose_files)), ("Shift-Enter".to_owned(), chain_commands(enters))];
     let mut plugins: Vec<Plugin> = vec![
-        Arc::new(SubmitOnEnter { returned, offering: offers.0, soft_picked: offers.1, spell_menu }),
+        Arc::new(SubmitOnEnter { returned, soft_takers: soft.0, soft_returned: soft.1, spell_menu }),
         Arc::new(WatchTypedSpace { flag: typed_space }),
         Arc::new(CloseMarks),
         keymap(bindings),
@@ -1089,7 +1129,7 @@ fn build_composer(
     let spell_menu = signal(None::<SpellMenu>);
     let session = session(
         returned,
-        (handle.offering, handle.soft_picked),
+        (handle.soft_takers, handle.soft_returned),
         chose_files,
         accept_on_double_click,
         typed_space.clone(),
@@ -1323,6 +1363,11 @@ fn build_composer(
             ("heading".to_owned(), format!("{text} font-semibold")),
             ("bulletList".to_owned(), "pl-5".to_owned()),
             ("orderedList".to_owned(), "pl-6".to_owned()),
+            // The editor boxes each chip: the box keeps to the line, for the chip to cut its title.
+            (SESSION.to_owned(), "max-w-full".to_owned()),
+            (FILE.to_owned(), "max-w-full".to_owned()),
+            (ROLE.to_owned(), "max-w-full".to_owned()),
+            (SOURCE.to_owned(), "max-w-full".to_owned()),
         ]));
         classes.marks = Some(BTreeMap::from([
             ("bold".to_owned(), "font-bold".to_owned()),

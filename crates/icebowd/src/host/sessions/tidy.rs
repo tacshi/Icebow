@@ -586,6 +586,74 @@ impl Sessions {
         Ok(())
     }
 
+    pub(in crate::host) async fn clear_archived(self: &Arc<Self>, requested: Vec<SessionId>) -> Result<(usize, usize)> {
+        let host = self.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<crate::store::ClearArchivedResult> {
+            let _wt_guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let only: Option<std::collections::HashSet<SessionId>> =
+                (!requested.is_empty()).then(|| requested.into_iter().collect());
+            let mut skip: std::collections::HashSet<SessionId> = host.live().keys().cloned().collect();
+            let candidates = host.store().archived_candidates(only.as_ref())?;
+            let mut repo_refs: HashMap<PathBuf, files::RepoRefs> = HashMap::new();
+            for candidate in candidates {
+                if skip.contains(&candidate) {
+                    continue;
+                }
+                let (wts, raw_places) = {
+                    let store = host.store();
+                    (
+                        store.worktrees_left(&candidate).unwrap_or_default(),
+                        store.made_places(&candidate).unwrap_or_default(),
+                    )
+                };
+                let has_worktree_or_branch = wts.iter().any(|wt| wt.at.is_dir() || wt.made)
+                    || raw_places.iter().any(|place| {
+                        if !files::is_repository(&place.folder) {
+                            return false;
+                        }
+                        let refs =
+                            repo_refs.entry(place.folder.clone()).or_insert_with(|| files::RepoRefs::of(&place.folder));
+                        place.branches.iter().any(|branch| refs.has_branch(branch))
+                    });
+                if has_worktree_or_branch {
+                    skip.insert(candidate);
+                }
+            }
+            host.store().clear_archived(only.as_ref(), &skip)
+        })
+        .await??;
+
+        let cleared_archived = result.cleared_archived;
+        let kept = result.kept;
+        if result.cleared.is_empty() {
+            return Ok((cleared_archived, kept));
+        }
+        for entry in &result.cleared {
+            self.terminals.forget(&entry.id);
+            self.results.close_doors(&entry.id);
+            self.ci.forget(&entry.id);
+            self.watches.stop_all(&entry.id);
+            let _ = self.stage.clear(&entry.id);
+        }
+        for event in result.events {
+            self.tell(Change::Shell(event));
+        }
+        let home = self.shared.home().to_path_buf();
+        let cleared = result.cleared;
+        std::thread::spawn(move || {
+            for entry in cleared {
+                for place in entry.places {
+                    files::prune_turn_refs(&place, &entry.id.0);
+                    files::bundle::remove_sidecar_mirror(&home, &place);
+                }
+                let _ = std::fs::remove_dir_all(home.join("handed").join(&entry.id.0));
+                let _ = std::fs::remove_dir_all(home.join("received").join(&entry.id.0));
+                let _ = std::fs::remove_dir_all(home.join("shown").join(&entry.id.0));
+            }
+        });
+        Ok((cleared_archived, kept))
+    }
+
     pub(in crate::host) fn pin(self: &Arc<Self>, session: &SessionId, pinned: bool) -> Result<()> {
         if let Some(event) = self.store().pin(session, pinned)? {
             self.tell(Change::Shell(event));

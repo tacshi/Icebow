@@ -1,9 +1,12 @@
+pub mod task;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     id::{HostId, SessionId},
     session::{SessionState, Task, error::parse_stopped_error},
 };
+use task::TeamTask;
 
 /// Maximum UTF-8 byte length of a single board post body.
 pub const MAX_BOARD_POST_BYTES: usize = 16 * 1024;
@@ -134,6 +137,9 @@ pub struct TeamSnapshot {
     pub members: Vec<TeamMember>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub posts: Vec<BoardPost>,
+    /// What the team has to do, by number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<TeamTask>,
     /// True when automatic board wakes hit the host's configured limit and await user input.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wakes_paused: bool,
@@ -266,6 +272,7 @@ mod tests {
                 body: "@w-root throughput is 9.4 GB/s".into(),
                 at_ms: 43,
             }],
+            tasks: Vec::new(),
             wakes_paused: false,
             updated_ms: 43,
         };

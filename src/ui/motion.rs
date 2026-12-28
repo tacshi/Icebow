@@ -148,6 +148,73 @@ pub fn minimap_leaves() -> MotionSpec {
         .values(MotionChannel::Scale, [1.0, 0.96])
 }
 
+/// How long the lines beside a conversation take to come one after another, all of them.
+const MARKS_WAVE: f32 = 240.0;
+const MARK_AFTER: f32 = 26.0;
+/// How long a message stays lit once it is gone to.
+pub const LANDS: f32 = 1100.0;
+
+/// The line of a message growing in from the edge as its conversation opens, `index` of `count`.
+pub fn mark_opens(index: usize, count: usize) -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
+    let after = index as f32 * MARK_AFTER.min(MARKS_WAVE / count.max(1) as f32);
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT).delay(after)).values(MotionChannel::ScaleX, [0.0, 1.0])
+}
+
+/// The line of a message just sent springing out.
+pub fn mark_sent() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
+    MotionSpec::new(KeyframeTiming::new(ARRIVE).easing(SPRING)).values(MotionChannel::ScaleX, [0.0, 1.0])
+}
+
+/// The line of the message the agent works on, while it does.
+pub fn mark_breathes() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
+    let timing = KeyframeTiming::new(BREATH)
+        .easing(STEP_SMOOTH)
+        .infinite()
+        .direction(PlaybackDirection::Alternate)
+        .frame_rate(AMBIENT_HZ);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [1.0, 0.35])
+}
+
+/// A message gone to lighting up once. It stays lit for as long, unmoving, for those who asked for
+/// less motion.
+pub fn mark_lands() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
+    MotionSpec::new(KeyframeTiming::new(LANDS).easing(OUT)).values(MotionChannel::Opacity, [1.0, 1.0, 0.0])
+}
+
+/// What a message was about growing out of its line.
+pub fn mark_peeks() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
+    MotionSpec::new(KeyframeTiming::new(SINK).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::Scale, [0.96, 1.0])
+        .values(MotionChannel::TranslateX, [-6.0, 0.0])
+}
+
+/// What a message was about going back into its line.
+pub fn mark_hides() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
+    MotionSpec::new(KeyframeTiming::new(INSTANT).easing(IN))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::Scale, [1.0, 0.96])
+        .values(MotionChannel::TranslateX, [0.0, -6.0])
+}
+
 /// Applies enter and exit transitions to a [`nsh_base::PopoverElement`], anchored to the
 /// side of its trigger so it grows and settles smoothly instead of snapping in a single frame.
 pub fn animate_popover(pop: nsh_base::PopoverElement, placement: Placement, align: Align) -> nsh_base::PopoverElement {

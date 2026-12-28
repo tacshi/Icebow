@@ -101,6 +101,7 @@ struct Shared {
     again: AtomicBool,
     compress: AtomicBool,
     light_errand: AtomicBool,
+    team_tasks: AtomicBool,
     background: AtomicBool,
     wake_lock: Mutex<u64>,
     wake_cv: Condvar,
@@ -497,6 +498,7 @@ impl Client {
             again: AtomicBool::new(false),
             compress: AtomicBool::new(false),
             light_errand: AtomicBool::new(false),
+            team_tasks: AtomicBool::new(false),
             background: AtomicBool::new(false),
             wake_lock: Mutex::new(0),
             wake_cv: Condvar::new(),
@@ -530,6 +532,11 @@ impl Client {
     /// `host.brief_settings`, `shell.subscribe_light`) in its `Hello` handshake.
     pub fn supports_light_errand(&self) -> bool {
         self.shared.light_errand.load(Ordering::Relaxed)
+    }
+
+    /// Whether the sessions of the connected host can change their team's tasks.
+    pub fn supports_team_tasks(&self) -> bool {
+        self.shared.team_tasks.load(Ordering::Relaxed)
     }
 
     pub fn pair(&self, code: &str) {

@@ -36,7 +36,7 @@ impl PanelKeys {
 }
 
 pub(super) fn submit_button(
-    says: SharedString,
+    says: impl IntoReactive<SharedString>,
     keys: PanelKeys,
     ready: impl Fn() -> bool + Copy + 'static,
     submit: impl Fn() -> bool + Copy + 'static,

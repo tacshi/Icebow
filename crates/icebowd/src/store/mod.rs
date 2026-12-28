@@ -19,8 +19,12 @@ mod claims;
 mod github;
 mod intelligence;
 pub(crate) mod plugins;
+mod schedules;
 mod schema;
 mod sessions;
+pub(crate) use sessions::ClearArchivedResult;
+#[cfg(test)]
+mod clear_archived_tests;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -28,7 +32,10 @@ mod words;
 
 pub(crate) use claims::{Claimed, Holding};
 pub(crate) use github::PrWatchRecord;
-pub(crate) use team::{RemoteMemberRegistration, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery};
+pub(crate) use schedules::NewScheduleRun;
+pub(crate) use team::{
+    RemoteMemberRegistration, TaskEdited, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery,
+};
 
 use schema::SCHEMA;
 pub(crate) use words::said_in;
@@ -847,6 +854,14 @@ impl Store {
         Ok(Self { db, branches: HashMap::new(), logos: HashMap::new() })
     }
 
+    pub(crate) fn team_query(&self, query: TeamQuery<'_>) -> Result<TeamInfo> {
+        team::answer(&self.db, query)
+    }
+
+    pub(crate) fn team_mutate(&mut self, op: TeamOp<'_>) -> Result<TeamMut> {
+        team::change(&mut self.db, op)
+    }
+
     pub(super) fn row(&self, session: &SessionId) -> Result<i64> {
         row_in(&self.db, session)
     }
@@ -1058,6 +1073,50 @@ impl Store {
         let tx = immediate_tx(&mut self.db)?;
         let Some(id) = lookup_row(&tx, session)? else { return Ok(()) };
         tx.execute("DELETE FROM session_pending_prepare WHERE session_id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// What `session` is left to be told with its next words; empty when nothing is.
+    pub(crate) fn untold(&self, session: &SessionId) -> Result<String> {
+        Ok(self.left_untold(session, "text")?.unwrap_or_default())
+    }
+
+    pub(crate) fn set_untold(&mut self, session: &SessionId, text: &str) -> Result<()> {
+        self.leave_untold(session, "text", text)
+    }
+
+    /// Whether the agent's session is still to be told what came before in `session`.
+    pub(crate) fn before_waits(&self, session: &SessionId) -> Result<bool> {
+        Ok(self.left_untold(session, "before_waits")?.unwrap_or_default())
+    }
+
+    pub(crate) fn keep_before_waits(&mut self, session: &SessionId, waits: bool) -> Result<()> {
+        self.leave_untold(session, "before_waits", waits)
+    }
+
+    fn left_untold<T: rusqlite::types::FromSql>(&self, session: &SessionId, column: &'static str) -> Result<Option<T>> {
+        let Some(id) = lookup_row(&self.db, session)? else { return Ok(None) };
+        let of = format!("SELECT {column} FROM session_untold WHERE session_id = ?1");
+        Ok(self.db.query_row(&of, [id], |row| row.get(0)).optional()?)
+    }
+
+    fn leave_untold(
+        &mut self,
+        session: &SessionId,
+        column: &'static str,
+        value: impl rusqlite::types::ToSql,
+    ) -> Result<()> {
+        let tx = immediate_tx(&mut self.db)?;
+        let id = row_in(&tx, session)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO session_untold (session_id, {column}) VALUES (?1, ?2)
+                 ON CONFLICT (session_id) DO UPDATE SET {column} = excluded.{column}"
+            ),
+            params![id, value],
+        )?;
+        tx.execute("DELETE FROM session_untold WHERE session_id = ?1 AND text = '' AND before_waits = 0", [id])?;
         tx.commit()?;
         Ok(())
     }

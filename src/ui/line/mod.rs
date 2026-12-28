@@ -16,8 +16,8 @@ pub use agent::{AgentMenu, Choosable, Taker, agent_tag};
 pub use along::{Adding, Along, Shown, add_menu, along_row, file_size, this_device_label, went_along};
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::{
-    Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, offer_list,
-    offer_list_pinnable,
+    Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, ReplyNames,
+    SessionOffer, offer_list, offer_list_pinnable, reply_field,
 };
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
@@ -510,7 +510,7 @@ fn build_line(inner: LineInner) -> View {
     });
     // A software keyboard's return while offers show picks the chosen one; it never sends.
     effect(move || {
-        if handle.soft_picked() > 0
+        if handle.soft_returned() > 0
             && let Some(takes) = takes_return.as_ref()
         {
             untracked(|| takes());

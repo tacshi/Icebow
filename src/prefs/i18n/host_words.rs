@@ -147,8 +147,10 @@ mod tests {
             "Works on a new branch from main, w-abc123, in a folder of its own",
             "You chose \u{201c}Allow once\u{201d} \u{2014} Run git push",
             "Running a command\u{2026}",
+            "tides was not copied here for this command, so the answer may be out of date: it is too large to copy.",
             "To sessions with Icebow\u{2019}s tools",
             "Tidy the tide tables",
+            "Moved task 12 back to To do: Drafts: keep them",
         ] {
             assert_eq!(said(text).as_str(), text);
         }

@@ -6,6 +6,7 @@ use nsh_base::{text_view, text_view::MarkdownOptions, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::{
+    Marks,
     prose::{Raised, numbered_code_blocks, quotable},
     words,
 };
@@ -47,6 +48,7 @@ pub(super) fn said(
     let about_keyed = move || about().into_iter().enumerate().collect::<Vec<_>>();
     let has_bubble = move || !words().trim().is_empty() || !about().is_empty();
     let raised = Raised::provide();
+    let marks = Marks::current();
     let bubble = when(has_bubble, move || {
         let raised = Raised::provide();
         view()
@@ -61,32 +63,16 @@ pub(super) fn said(
             .duration(if motion::is_reduced() { 0.0 } else { motion::INSTANT })
             .ease_out()
             .style_when(is_sending, |s| s.opacity(0.88))
+            .child(marks.map(Marks::light))
             .child(each(
                 about_keyed,
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
-                move |item, _| sent_quote(item, on_look),
+                move |item, _| sent_quote(item, on_ask, on_look),
             ))
-            .child(when(
-                move || !words().trim().is_empty(),
-                move || {
-                    quotable(
-                        numbered_code_blocks(words::reading(
-                            text_view(),
-                            words,
-                            MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
-                            Vec::new(),
-                            Fill::Bubble,
-                        ))
-                        .gap_1p5()
-                        .text_size(px(room::prose()))
-                        .line_height(px(room::prose_line()))
-                        .text_color(crate::ui::paint::FOREGROUND),
-                        words,
-                        on_ask,
-                    )
-                },
-            ))
+            .child(when(move || !words().trim().is_empty(), move || in_own_words(words, on_ask)))
     });
+    // Without a bubble, what was sent instead of words lights up.
+    let ring = move || when(move || !has_bubble(), move || marks.map(Marks::ring)).into_element();
     let sending_status = when(is_sending, || {
         let arrives = motion().entering(motion::line_arrives());
         view()
@@ -120,8 +106,14 @@ pub(super) fn said(
                 .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
-        .child(sent_pictures(move || of().pictures, on_look))
-        .child(went_along(along))
+        .child(sent_pictures(move || of().pictures, on_look, ring))
+        .child(
+            view()
+                .max_w_full()
+                .style_when(move || along().is_empty(), |s| s.hidden())
+                .child(went_along(along))
+                .child(ring()),
+        )
         .child(bubble)
         .child(sending_status)
         .child(ready_acts);
@@ -131,7 +123,26 @@ pub(super) fn said(
     } else {
         turn
     };
-    swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index())
+    let row = swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index());
+    match marks {
+        Some(marks) => marks.place(row),
+        None => row,
+    }
+}
+
+/// Words the person wrote, in the Line or about a quote: read as Markdown with the line breaks they
+/// typed, what they name as chips.
+fn in_own_words(words: impl Fn() -> SharedString + Copy + 'static, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
+    let options = MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() };
+    quotable(
+        numbered_code_blocks(words::reading(text_view(), words, options, Vec::new(), Fill::Bubble))
+            .gap_1p5()
+            .text_size(px(room::prose()))
+            .line_height(px(room::prose_line()))
+            .text_color(crate::ui::paint::FOREGROUND),
+        words,
+        on_ask,
+    )
 }
 
 const QUICK_QUOTE_MAX_CHARS: usize = 280;
@@ -272,6 +283,7 @@ const BUBBLE: f32 = 0.8;
 /// shows small, opened by `on_look` when pressed.
 fn sent_quote(
     quote: ReadSignal<(usize, Quote)>,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> View {
     let words = move || SharedString::from(quote.with(|(_, quote)| quote.words.clone()));
@@ -298,15 +310,12 @@ fn sent_quote(
             .child(label(body, Type::Step).number_of_lines(2_u32).text_color(crate::ui::paint::MUTED_FG)),
         (None, None) => quoted(words),
     };
-    view().gap_1p5().child(shown).child(when(
-        move || quote.with(|(_, quote)| !quote.reply.is_empty()),
-        move || {
-            text(reply)
-                .text_size(px(room::prose()))
-                .line_height(px(room::prose_line()))
-                .text_color(crate::ui::paint::FOREGROUND)
-        },
-    ))
+    let raised = Raised::provide();
+    view()
+        .z_index(move || raised.z_index())
+        .gap_1p5()
+        .child(shown)
+        .child(when(move || quote.with(|(_, quote)| !quote.reply.is_empty()), move || in_own_words(reply, on_ask)))
 }
 
 const THUMBNAIL: f32 = 64.0;
@@ -394,6 +403,7 @@ fn sent_picture_placeholder(failed: bool) -> View {
 fn sent_pictures(
     all: impl Fn() -> Vec<SentPicture> + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    ring: impl Fn() -> AnyElement + 'static,
 ) -> impl IntoElement {
     let keyed = move || all().into_iter().enumerate().collect::<Vec<_>>();
     let one = move |picture: ReadSignal<(usize, SentPicture)>, _| {
@@ -536,11 +546,14 @@ fn sent_pictures(
     when(
         move || !all().is_empty(),
         move || {
-            view().flex_row().flex_wrap().justify_end().gap_1p5().max_w(relative(BUBBLE)).child(each(
-                keyed,
-                |(at, picture): &(usize, SentPicture)| (*at, picture.name.clone()),
-                one,
-            ))
+            view()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .gap_1p5()
+                .max_w(relative(BUBBLE))
+                .child(each(keyed, |(at, picture): &(usize, SentPicture)| (*at, picture.name.clone()), one))
+                .child(ring())
         },
     )
 }

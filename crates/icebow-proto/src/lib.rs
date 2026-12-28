@@ -16,9 +16,9 @@ mod wire;
 pub use control::checks;
 pub use control::{
     Answer, Brought, Call, Checkout, ConsultSidecar, Delivery, Frame, GitAct, Item, LooseFile, MAX_SUBAGENT_STEPS,
-    Mention, Point, PushKind, Quote, STEP_PROMPT_INLINE_CHARS, Saying, ScheduleAct, ScheduleWords, SessionMatch,
-    SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent,
-    SubagentStep, Todo, TodoState,
+    Mention, MissedMirror, Point, PushKind, Quote, STEP_PROMPT_INLINE_CHARS, Saying, ScheduleAct, ScheduleWords,
+    SessionMatch, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus,
+    StepSubagent, SubagentStep, Todo, TodoState,
 };
 pub use control::{
     PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
@@ -80,6 +80,9 @@ pub use session::sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,
     valid_sidecar_handle,
 };
+pub use session::team::task::{
+    MAX_TASK_DETAILS_BYTES, MAX_TASK_TITLE_CHARS, MAX_TEAM_TASKS, TeamTask, TeamTaskEdit, TeamTaskStatus,
+};
 pub use session::team::{
     BoardPost, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, SessionTeam, TeamMember, TeamMemberState, TeamSnapshot,
     TurnReport, parse_board_mentions,
@@ -93,11 +96,12 @@ pub use session::{
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
-    DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched,
-    HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE, MAX_TEAM_MAX_WAKES, MIN_TEAM_MAX_LIVE,
-    MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, Missed, OptionChoice, OptionKind, PinnedRelease, ProxyMode,
-    ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, Schedule, SignIn, TailscaleLoginRequest,
-    TailscalePeer, TailscaleStatus, Times, active_option_name, match_option_choice,
+    DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, Gate,
+    GateCheck, GateVerdict, HostSettings, HourRange, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE,
+    MAX_TEAM_MAX_WAKES, MIN_TEAM_MAX_LIVE, MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, Memory, Missed, OnMiss,
+    OnOverlap, OptionChoice, OptionKind, PinnedRelease, ProxyMode, ProxySettings, QuotaCredits, QuotaWindow,
+    ResetTicket, ResetTickets, RunOutcome, RunRecord, Schedule, SchedulePolicy, SignIn, TailscaleLoginRequest,
+    TailscalePeer, TailscaleStatus, When, active_option_name, match_option_choice, normalize_effort_choice_name,
 };
 pub use stage::{
     canvas::{

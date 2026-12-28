@@ -156,7 +156,7 @@ fn gathered(home: &Path, opening: Option<Opening>, conversation: Vec<Timed>, now
         let drop_count = files.len() - MOST_FILES;
         files.drain(..drop_count);
     }
-    Some(Before { text: said.join("\n\n"), files })
+    Some(Before { text: said.join("\n\n"), files, waits: false })
 }
 
 #[cfg(test)]

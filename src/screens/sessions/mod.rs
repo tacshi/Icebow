@@ -700,6 +700,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     provide_context(desk);
     provide_context(right_stage);
     provide_context(QuoteCover::new(move || ways.covered()));
+    provide_context(composer::reply_names(desk));
     stage::controller(desk);
     rex::sync(desk, ways.rex);
     canvas::sync_canvases(desk);

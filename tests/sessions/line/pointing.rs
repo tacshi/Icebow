@@ -62,6 +62,54 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
 }
 
 #[test]
+fn a_session_is_named_in_what_is_said_about_quoted_words() -> Result<(), String> {
+    let bench = Bench::new("point-in-quote");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    bench.repository("tide-tables");
+    let script = bench.home.join("code/tide-tables/example.sh");
+    std::fs::write(&script, "echo first\necho selected\n").unwrap();
+    app.wait_for(NEW_FROM_MAIN)?;
+    on_main(&mut app)?;
+    say(&mut app, "Chart the tides for Whitby")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    let s1 = bench.session_id(1);
+    app.press("label:New session")?;
+    say(&mut app, &format!("Inspect [example.sh]({}).", file_address(&script)))?;
+    app.wait_for("text:example.sh >> nth=0")?;
+    app.wait_for("text:/^Looked\\./ >> nth=0")?;
+    app.press("text:example.sh >> nth=0")?;
+    app.press("id:file-view >> text:/selected/")?;
+    app.press_keys(&["mod+left", "mod+shift+right"])?;
+    app.press("label:Quote this and say something about it")?;
+
+    // Typing `w-` offers the session as the Line does, and a return picks it rather than quoting.
+    let reply = "label:What you say about the quoted words";
+    let offer = format!("label:Point at {}", s1.0);
+    let chip = format!("label:Session {}: Chart the tides for Whitby", s1.0);
+    app.wait_for(reply)?;
+    app.type_text(reply, "As in w-")?;
+    app.wait_for(&offer)?;
+    app.press_key("enter")?;
+    app.wait_for(&chip)?;
+    app.wait_for_gone(&offer, GONE)?;
+    app.press_key("enter")?;
+    app.wait_for_gone(reply, GONE)?;
+    app.wait_for("text:/^“echo selected”$/")?;
+    app.wait_for(&format!("text:/^As in {}$/", s1.0))?;
+
+    // Sent, it is a chip under the quoted words, and the agent is told what the session is about.
+    app.press("id:stage >> label:Close file")?;
+    app.wait_for_gone("id:file-view", GONE)?;
+    app.press("label:Send")?;
+    app.wait_for("text:/The person points at another piece of their work in Icebow/")?;
+    app.press(&format!("{chip} >> nth=0"))?;
+    app.wait_for("id:stage-session-swap")?;
+    Ok(())
+}
+
+#[test]
 fn an_at_lists_the_session_begun_last_first_whichever_changed_since() -> Result<(), String> {
     let bench = Bench::new("at-order");
     let _host = bench.host(5);
@@ -178,5 +226,63 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.wait_for("id:results >> text:/@antigravity/")?;
     app.press("id:results >> text:/@antigravity/")?;
     app.wait_for("id:stage-session-body")?;
+    Ok(())
+}
+
+#[test]
+fn a_provider_named_first_is_offered_its_own_commands_and_runs_the_one_chosen() -> Result<(), String> {
+    let bench = Bench::new("at-provider-command");
+    let scripted = built("examples/scripted_agent").to_string_lossy().into_owned();
+    let known = |id: &str, name: &str| icebowd::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: vec![scripted.clone()],
+        found: true,
+        listed: None,
+    };
+    let _host = icebowd::start(Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("agy", "Antigravity"), known("codex-acp", "Codex")],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+
+    // Codex has run no session yet, and is offered what it said it can do.
+    app.type_text(LINE, "@codex /")?;
+    app.wait_for("id:sidecar-route-pill")?;
+    app.wait_for("label:Use /review")?;
+    app.wait_for("label:Use /compact")?;
+    assert_eq!(app.screen().count("label:Use /btw")?, 0, "Icebow's own commands are for the open session");
+    assert_eq!(app.screen().count("id:offer-pin-review")?, 0, "a pinned command is said to the open session");
+
+    app.type_text(LINE, "re")?;
+    app.wait_for_gone("label:Use /compact", GONE)?;
+    app.press_key("return")?;
+    app.wait_for_gone("label:Use /review", GONE)?;
+    app.wait_for("id:sidecar-route-pill")?;
+    app.type_text(LINE, "echo prompt")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/^\\/review echo prompt$/ >> nth=1")?;
+    assert_eq!(app.screen().count("id:stage-session-body >> text:/User request/")?, 0, "it is said alone");
+
+    // Picked rather than typed, the provider stays the chip it is as its command is picked.
+    app.type_text(LINE, "@co")?;
+    app.press("label:Point at @codex")?;
+    app.type_text(LINE, "/re")?;
+    app.press("label:Use /review")?;
+    app.wait_for_gone("label:Use /review", GONE)?;
+    app.wait_for("id:sidecar-route-pill")?;
+    app.type_text(LINE, "echo prompt twice")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/^\\/review echo prompt twice$/ >> nth=1")?;
     Ok(())
 }

@@ -16,6 +16,9 @@ use super::*;
 /// the ones they wait for are done, so for a moment what is listed can look finished.
 pub(super) const SETTLE: Duration = Duration::from_secs(10);
 
+/// How long to wait for the first check to show up. Where none does, none is to be waited for.
+pub(super) const FIRST_CHECK: Duration = Duration::from_secs(10 * 60);
+
 /// A pull request to merge, and the commit it must still be at.
 pub(in crate::host) struct Merge {
     pub folder: PathBuf,
@@ -28,6 +31,10 @@ pub(in crate::host) struct Merge {
 
 /// How far a session's agreed merge has come since the host started.
 pub(super) enum Progress {
+    /// No check has shown up since then.
+    Unstarted {
+        since: Instant,
+    },
     /// These many checks passed, and none was left, since then.
     Passed {
         checks: usize,
@@ -38,6 +45,8 @@ pub(super) enum Progress {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
+    /// No checks at all are checks that have not started.
+    Unstarted,
     Wait,
     Passed,
     Stop(AutoMergeStop),
@@ -70,8 +79,10 @@ fn judge(agreed: &AutoMerge, forge: ForgeKind, snap: &PrSnapshot) -> Verdict {
         let why = "it has more checks than Icebow can read, so merge it by hand".to_owned();
         return Verdict::Stop(AutoMergeStop::Refused { why });
     }
-    // No checks at all are checks that have not started: this is only offered while some run.
-    let all_passed = !snap.checks.is_empty() && snap.checks.iter().all(|c| c.status == "completed" && passed(c));
+    if snap.checks.is_empty() {
+        return Verdict::Unstarted;
+    }
+    let all_passed = snap.checks.iter().all(|c| c.status == "completed" && passed(c));
     let reviewed = snap.review_decision != ReviewDecision::ReviewRequired;
     // Where conflicts are never told beforehand, the merge itself is refused over them.
     let untold = matches!(forge, ForgeKind::Bitbucket | ForgeKind::Plugin) && snap.mergeable == Mergeability::Unknown;
@@ -180,6 +191,20 @@ impl CiWatch {
                 return None;
             }
             match judge(&agreed, rec.state.forge, snap) {
+                Verdict::Unstarted => {
+                    let since = match merges.get(session) {
+                        Some(Progress::Unstarted { since }) => *since,
+                        _ => now,
+                    };
+                    if now.saturating_duration_since(since) < FIRST_CHECK {
+                        merges.insert(session.clone(), Progress::Unstarted { since });
+                        return None;
+                    }
+                    merges.remove(session);
+                    let why =
+                        format!("no check started in {} minutes, so merge it by hand", FIRST_CHECK.as_secs() / 60);
+                    give_up(&mut store, session, &mut rec, AutoMergeStop::Refused { why })
+                }
                 Verdict::Wait => {
                     merges.remove(session);
                     return None;

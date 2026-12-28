@@ -1,5 +1,5 @@
-//! The Team panel filling the window: the board and the members in a side list, and the one chosen
-//! beside it.
+//! The Team panel filling the window: the board, the tasks and the members in a side list, and the
+//! one chosen beside it.
 
 use crate::i18n::{Tr, tr, tr_string};
 use icebow_proto::{SessionId, TeamMember, TeamMemberState, TeamSnapshot};
@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use super::{
     FocusedMember, TeamTab, chip, dotted, member_display_name, member_is_active, member_place, member_state_label,
-    member_status_mark, member_subtitle, resolve_member_host,
+    member_status_mark, member_subtitle, tasks,
 };
 use crate::{
     desk::Desk,
@@ -86,46 +86,43 @@ fn standings(members: &[TeamMember]) -> Vec<(Standing, Vec<&TeamMember>)> {
         .collect()
 }
 
-fn focus_on(member: &TeamMember) -> FocusedMember {
-    FocusedMember { session: member.session.clone(), title: member_display_name(member), host: member.host.clone() }
-}
-
 impl Wide {
     fn choose(self, member: FocusedMember) {
         let root_host = self.team.with_untracked(|team| team.as_ref().map(|(host, _)| *host));
-        if let Some(root_host) = root_host
-            && let Some(host) = untracked(|| resolve_member_host(self.desk, root_host, member.host.as_ref()))
-        {
-            host.follow(&member.session);
+        if let Some(root_host) = root_host {
+            member.show(self.desk, root_host, self.focused);
         }
-        self.focused.set(Some(member));
     }
 
-    fn choose_board(self) {
+    fn choose_tab(self, tab: TeamTab) {
         batch(|| {
             self.focused.set(None);
-            self.tab.set(TeamTab::Board);
+            self.tab.set(tab);
         });
     }
 
-    fn on_board(self) -> bool {
-        self.focused.with(Option::is_none) && self.tab.get() == TeamTab::Board
+    fn is_on(self, tab: TeamTab) -> bool {
+        self.focused.with(Option::is_none) && self.tab.get() == tab
     }
 
-    /// Always has something beside the list while `wide`: the member that most wants looking at,
-    /// or the board of a team with none.
+    /// Always has something beside the list while `wide`: the member that most wants looking at, or
+    /// for a team with none its tasks, or its board.
     pub fn keep_chosen(self, wide: Memo<bool>) {
         effect(move || {
-            if !wide.get() || self.focused.with(Option::is_some) || self.tab.get() == TeamTab::Board {
+            if !wide.get() || self.focused.with(Option::is_some) || self.tab.get() != TeamTab::Members {
                 return;
             }
             let first = self.team.with(|team| {
-                let (_, snap) = team.as_ref()?;
-                Some(standings(&snap.members).first().map(|(_, members)| focus_on(members[0])))
+                let (host, snap) = team.as_ref()?;
+                let member = standings(&snap.members).first().map(|(_, members)| FocusedMember::of(members[0]));
+                Some(member.ok_or_else(|| match TeamTab::Members.opening(snap, host.supports_team_tasks()) {
+                    TeamTab::Members => TeamTab::Board,
+                    tab => tab,
+                }))
             });
             untracked(|| match first {
-                Some(Some(member)) => self.choose(member),
-                Some(None) => self.choose_board(),
+                Some(Ok(member)) => self.choose(member),
+                Some(Err(tab)) => self.choose_tab(tab),
                 None => {}
             });
         });
@@ -138,7 +135,7 @@ impl Wide {
                 let (_, snap) = team.as_ref()?;
                 Some((snap.root.clone(), snap.posts.iter().map(|post| post.seq).max().unwrap_or(0)))
             });
-            let reading = self.on_board();
+            let reading = self.is_on(TeamTab::Board);
             let Some(newest) = newest else { return };
             let known = self.board_seen.with_untracked(|seen| seen.as_ref().is_some_and(|(root, _)| *root == newest.0));
             if reading || !known {
@@ -165,6 +162,9 @@ impl Wide {
             let members = members.get();
             untracked(move || self.groups(&members))
         });
+        let has_tasks =
+            computed(move || self.team.with(|team| team.as_ref().is_some_and(|(host, _)| host.supports_team_tasks())));
+        let tasks = when(move || has_tasks.get(), move || self.tasks_row());
         let began = signal(SIDE);
         let grip = dragged(
             view()
@@ -193,7 +193,7 @@ impl Wide {
                     .flex_1()
                     .min_h(px(0.0))
                     .label(Tr("app.sessions_team.team"))
-                    .child(view().p_2().gap_0p5().child(self.board_row()).child(list)),
+                    .child(view().p_2().gap_0p5().child(self.board_row()).child(tasks).child(list)),
             )
             .child(grip)
     }
@@ -219,6 +219,28 @@ impl Wide {
                 )
             },
         );
+        self.tab_row(TeamTab::Board, "app.sessions_team.board", Icon::Comment, newest, count)
+    }
+
+    fn tasks_row(self) -> View {
+        let line = move || {
+            self.team.with(|team| match team {
+                Some((_, snap)) if !snap.tasks.is_empty() => tasks::done_line(snap),
+                _ => tr("app.sessions_team.no_tasks_yet"),
+            })
+        };
+        self.tab_row(TeamTab::Tasks, "app.sessions_team.tasks", Icon::Plan, line, view())
+    }
+
+    /// A row for what the whole team shares, over the rows of its members.
+    fn tab_row(
+        self,
+        tab: TeamTab,
+        name: &'static str,
+        glyph: Icon,
+        line: impl Fn() -> SharedString + 'static,
+        count: impl IntoElement,
+    ) -> View {
         let mark = view()
             .w(px(16.0))
             .h(px(18.0))
@@ -226,7 +248,7 @@ impl Wide {
             .justify_center()
             .flex_shrink_0()
             .text_color(crate::ui::paint::MUTED_FG)
-            .child(icon(Icon::Comment, 13.0));
+            .child(icon(glyph, 13.0));
         let words = view()
             .flex_1()
             .min_w(px(0.0))
@@ -237,25 +259,20 @@ impl Wide {
                     .items_center()
                     .justify_between()
                     .gap_1p5()
-                    .child(label(Tr("app.sessions_team.board"), Type::Step).font_weight(FontWeight::MEDIUM))
+                    .child(label(Tr(name), Type::Step).font_weight(FontWeight::MEDIUM))
                     .child(count),
             )
-            .child(label(newest, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG));
+            .child(label(line, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG));
+        let (test_id, order) = if tab == TeamTab::Tasks { ("team-side-tasks", 1) } else { ("team-side-board", 0) };
         let row = self
-            .row(
-                "team-side-board".into(),
-                tr("app.sessions_team.board"),
-                0,
-                move || self.on_board(),
-                move || self.choose_board(),
-            )
+            .row(test_id.into(), move || tr(name), order, move || self.is_on(tab), move || self.choose_tab(tab))
             .child(mark)
             .child(words);
         view().child(row)
     }
 
     fn groups(self, members: &[TeamMember]) -> View {
-        let mut order = 1;
+        let mut order = 2;
         let groups = standings(members).into_iter().map(|(standing, members)| {
             let heading = view()
                 .px_2()
@@ -286,9 +303,10 @@ impl Wide {
         let doing = doing.map_or_else(|| member_state_label(member.state).to_string(), str::to_owned);
         let quiet = |line: String| label(line, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
         let title = member_display_name(member);
-        let spoken = SharedString::from(format!("{title}, {}", member_state_label(member.state)));
+        let (called, state) = (title.clone(), member.state);
+        let spoken = move || SharedString::from(format!("{called}, {}", member_state_label(state)));
         let session = member.session.clone();
-        let target = focus_on(member);
+        let target = FocusedMember::of(member);
         let row = self
             .row(
                 format!("team-side-{}", member.session.0),
@@ -313,7 +331,7 @@ impl Wide {
     fn row(
         self,
         test_id: String,
-        spoken: SharedString,
+        spoken: impl Fn() -> SharedString + 'static,
         order: u16,
         chosen: impl Fn() -> bool + Clone + 'static,
         choose: impl Fn() + Clone + 'static,
@@ -336,7 +354,7 @@ impl Wide {
             .style_when(shown, |s| s.bg(crate::ui::paint::SELECTION))
             .selected(chosen)
             .test_id(&test_id)
-            .accessibility_label(move || Some(spoken.clone()))
+            .accessibility_label(move || Some(spoken()))
             .on_press(press)
             .nav_focus_scoped(NavZone::Stage, 2, order, false, move || {
                 choose();
@@ -360,11 +378,16 @@ impl Wide {
         });
         let title = move || {
             let name = member.with(|member| member.as_ref().map(|(_, m)| member_display_name(m)));
-            SharedString::from(name.unwrap_or_else(|| tr_string("app.sessions_team.board")))
+            let on_tasks = self.tab.get() == TeamTab::Tasks;
+            let shared = if on_tasks { "app.sessions_team.tasks" } else { "app.sessions_team.board" };
+            SharedString::from(name.unwrap_or_else(|| tr_string(shared)))
         };
         let under = move || -> SharedString {
             member.with(|member| match member {
                 Some((_, m)) => dotted([&format!("@{}", m.session.0), &member_place(m)]).into(),
+                None if self.tab.get() == TeamTab::Tasks => {
+                    self.team.with(|team| team.as_ref().map(|(_, snap)| tasks::done_line(snap)).unwrap_or_default())
+                }
                 None => tr("app.team_wide.everyone_on_the_team_sees_these_posts"),
             })
         };

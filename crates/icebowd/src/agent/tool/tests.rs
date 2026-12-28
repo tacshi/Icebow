@@ -87,6 +87,7 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             FORGE,
             LIST_SCHEDULES,
             MANAGE_SCHEDULE,
+            SCHEDULE_STATUS,
             PROPOSE_PLUGIN,
         ]
     );
@@ -98,7 +99,7 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
 /// here, see whether a detail can go into the error a wrong call gets, or into what the tool answers.
 #[test]
 fn the_tools_take_up_little_of_what_an_agent_can_hold_in_mind() {
-    const ALL: usize = 27_500;
+    const ALL: usize = 28_000;
     const ONE: usize = 1_900;
     let tools = tools();
     let sizes: Vec<(usize, &str)> =
@@ -804,6 +805,9 @@ fn the_forge_tool_only_reads_so_it_needs_no_approval_even_from_a_read_only_agent
     assert_eq!(auto_allow(&call), busy(FORGE));
     assert_eq!(auto_allow_read_only(&call), busy(FORGE));
     assert!(busy(FORGE).is_some());
+    let sched_status = json!({ "name": "mcp__icebow__schedule_status", "rawInput": { "quiet": true } });
+    assert_eq!(auto_allow(&sched_status), busy(SCHEDULE_STATUS));
+    assert_eq!(auto_allow_read_only(&sched_status), busy(SCHEDULE_STATUS));
 }
 
 #[test]

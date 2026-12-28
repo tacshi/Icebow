@@ -4,7 +4,7 @@ pub(crate) mod schedules;
 mod survey;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -17,7 +17,7 @@ use icebow_client::{Client, SubscribeMode};
 use icebow_proto::{
     AGENT_AUTO, AgentOffer, Asker, Branching, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer, ErrandState,
     HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary,
-    THIS_COMPUTER, active_option_name, match_option_choice,
+    THIS_COMPUTER, TeamTask, active_option_name, match_option_choice,
 };
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -56,6 +56,8 @@ pub(crate) struct Asked {
     pub chosen: Vec<Chosen>,
     pub branching: Option<Branching>,
     pub report: bool,
+    /// The team's task a new session is to do.
+    pub task: Option<u32>,
     pub text: String,
 }
 
@@ -85,6 +87,7 @@ struct Aim {
     effort_name: String,
     swapped_from: String,
     asked_text: String,
+    task: Option<u32>,
 }
 
 fn folder_name(path: &str) -> &str {
@@ -221,11 +224,37 @@ impl Drop for RouteGuard {
     }
 }
 
+/// The tasks that sessions here are starting a session for, or have one working on.
+type Handing = Arc<Mutex<HashSet<(SessionId, u32)>>>;
+
+/// Keeps a session from handing out the same task twice at once.
+struct HandingGuard {
+    handing: Handing,
+    of: (SessionId, u32),
+}
+
+impl HandingGuard {
+    fn new(handing: &Handing, session: &SessionId, task: u32) -> Result<Self> {
+        let of = (session.clone(), task);
+        if !handing.lock().unwrap_or_else(|p| p.into_inner()).insert(of.clone()) {
+            bail!("You started a session for task {task} already.")
+        }
+        Ok(Self { handing: handing.clone(), of })
+    }
+}
+
+impl Drop for HandingGuard {
+    fn drop(&mut self) {
+        self.handing.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.of);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Errands {
     all: Mutex<HashMap<String, Arc<Entry>>>,
     jobs: Mutex<HashMap<String, Arc<job::JobEntry>>>,
     in_flight: Arc<Mutex<HashMap<String, (String, String)>>>,
+    handing: Handing,
     made: AtomicU64,
 }
 
@@ -276,6 +305,21 @@ fn prompt_preview(text: &str) -> (String, Vec<RequestDetail>) {
     preview.push('\u{2026}');
     let detail = RequestDetail { label: format!("Full prompt ({line_count} lines)"), text: text.to_owned() };
     (preview, vec![detail])
+}
+
+/// What a session started for `task` is asked, which is `text` with what it needs to know of the
+/// task. `marks` is whether it can change tasks itself, which an older Icebow has no way to.
+fn for_task(text: &str, task: &TeamTask, marks: bool) -> String {
+    let TeamTask { id, title, details, .. } = task;
+    let details = if details.is_empty() { String::new() } else { format!("\n{details}") };
+    let end = if marks {
+        format!("mark it done with the `board` tool: action \"task\", task {id}, status \"done\".")
+    } else {
+        format!("say so in your answer: the session that gave you task {id} marks it done.")
+    };
+    format!(
+        "{text}\n\nThis is task {id} on your team's board, and it is yours: {title}{details}\nOnce it is finished, {end}"
+    )
 }
 
 fn request(errand: &str, aim: &Aim, text: &str, offer: Option<ErrandOffer>, include_always: bool) -> Request {
@@ -668,6 +712,7 @@ async fn run(
     mut aim: Aim,
     text: String,
     from: Asker,
+    _handing: Option<HandingGuard>,
 ) {
     let _tracking = host.track_errand(&entry.session);
     let failed = |why: anyhow::Error| {
@@ -680,6 +725,13 @@ async fn run(
     {
         return failed(why);
     }
+    let task = match aim.task {
+        Some(id) => match host.task_to_hand(&entry.session, id).await {
+            Ok(task) => Some(task),
+            Err(why) => return failed(why),
+        },
+        None => None,
+    };
     let mut surveyed_load: Option<HashMap<String, usize>> = None;
     if aim.auto_computer {
         entry.stands(ErrandState::Reaching, "Selecting the best computer.".to_owned());
@@ -777,6 +829,10 @@ async fn run(
             Ok(got) => got,
             Err(why) => return failed(why),
         };
+    let text = match &task {
+        Some(task) => for_task(&text, task, there.supports_team_tasks()),
+        None => text,
+    };
     if let Some(to) = &aim.to {
         let Some(session) = latest.iter().find(|session| session.id == *to) else {
             let none = anyhow::anyhow!(
@@ -898,6 +954,14 @@ async fn run(
         from.team_host = team_host;
         from.team_computer = team_computer;
     }
+    // Taken only now, for the person may have taken their time to allow it.
+    let taken = match &task {
+        Some(task) => match host.take_task(&entry.session, task).await {
+            Ok(taken) => Some(taken),
+            Err(why) => return failed(why),
+        },
+        None => None,
+    };
     host.step(&entry.session, &aim.asked(&text));
     let said = Saying {
         text,
@@ -933,7 +997,13 @@ async fn run(
             });
             entry.stands(ErrandState::Done, says);
         }
-        Err(why) => failed(why),
+        Err(why) => {
+            let started = entry.now.borrow().session.is_some();
+            if let (Some(was), Some(taken), false) = (&task, &taken, started) {
+                host.give_back_task(&entry.session, was, taken).await;
+            }
+            failed(why);
+        }
     }
 }
 
@@ -957,6 +1027,9 @@ impl Errands {
             bail!(
                 "A session goes on in its own folders, with its own agent and model: name those for a new session only."
             )
+        }
+        if asked.to.is_some() && asked.task.is_some() {
+            bail!("A task is handed to a new session only.")
         }
         if asked.to.is_none() {
             host.check_team_live_limit(session)?;
@@ -1009,6 +1082,7 @@ impl Errands {
             team_computer,
             report: asked.report,
         };
+        let handing = asked.task.map(|task| HandingGuard::new(&self.handing, session, task)).transpose()?;
         let id = format!("e{}", self.made.fetch_add(1, Ordering::Relaxed) + 1);
         let first = Errand {
             id: id.clone(),
@@ -1055,8 +1129,9 @@ impl Errands {
             effort_name: String::new(),
             swapped_from: String::new(),
             asked_text: text.to_owned(),
+            task: asked.task,
         };
-        tokio::spawn(run(host.clone(), entry, self.in_flight.clone(), aim, text.to_owned(), from));
+        tokio::spawn(run(host.clone(), entry, self.in_flight.clone(), aim, text.to_owned(), from, handing));
         Ok(id)
     }
 
@@ -1269,6 +1344,7 @@ mod tests {
             effort_name: String::new(),
             swapped_from: String::new(),
             asked_text: String::new(),
+            task: None,
         }
     }
 

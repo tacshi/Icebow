@@ -115,6 +115,12 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             from_user: true,
             author_session: None,
         },
+        Call::BoardTask {
+            session: SessionId("w1".into()),
+            edit: icebow_proto::TeamTaskEdit::default(),
+            from_user: true,
+            author_session: None,
+        },
         Call::BoardPost {
             session: SessionId("w1".into()),
             body: "spoofed remote member".into(),
@@ -125,6 +131,13 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
         Call::SaveSchedule { schedule: icebow_proto::Schedule::default() },
         Call::RemoveSchedule { id: "a1".into() },
         Call::BeginSchedule { id: "a1".into() },
+        Call::TestScheduleGate {
+            id: None,
+            projects: Vec::new(),
+            branching: None,
+            gate: icebow_proto::Gate::Command { run: "true".into() },
+        },
+        Call::ScheduleRuns { id: "a1".into(), limit: Some(20) },
         Call::TeamDeliverRemote {
             session: SessionId("w2".into()),
             prompt: "drive arbitrary session".into(),
@@ -166,7 +179,18 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             act: icebow_proto::ScheduleAct::Start { id: "a1".into() },
             wait: 0,
         },
+        Call::ReportScheduleOutcome {
+            session: SessionId("w1".into()),
+            quiet: true,
+            summary: "All checks green.".into(),
+        },
         Call::TeamRead { session: SessionId("w1".into()), since_post: None },
+        Call::BoardTask {
+            session: SessionId("w1".into()),
+            edit: icebow_proto::TeamTaskEdit::default(),
+            from_user: false,
+            author_session: None,
+        },
         Call::BoardPost {
             session: SessionId("w1".into()),
             body: "@root status update".into(),

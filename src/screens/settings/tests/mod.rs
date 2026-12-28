@@ -1016,3 +1016,112 @@ fn turning_off_sessions_here_asks_first_only_when_it_ends_work_or_cuts_off_a_dev
     assert_eq!(asked(1, false), Some(("Stop 1 active session?".into(), work.into())));
     assert_eq!(asked(3, true), Some(("Stop 3 active sessions?".into(), reach.into())));
 }
+
+#[test]
+fn sessions_page_places_archived_below_import_and_shows_clear_action() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{SessionId, SessionState, SessionSummary};
+    use nsh_core::platform::Idiom;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn SessionsSettingsBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(bench_content)
+    }
+
+    fn bench_content() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-settings-sessions-archived-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(&[home]);
+        let own = desk.current();
+        own.hear_for_test(Update::Link(Link::Connected));
+        own.hear_for_test(Update::Settings(Box::new(HostSettings {
+            name: "RockyMac".into(),
+            ..HostSettings::default()
+        })));
+        own.hear_for_test(Update::Sessions(vec![SessionSummary {
+            id: SessionId("w-arch1".into()),
+            title: "Archived work".into(),
+            asked: None,
+            projects: vec!["Icebow".into()],
+            project_paths: Vec::new(),
+            state: SessionState::Done,
+            says: "Done.".into(),
+            updated_ms: 1_000,
+            settled: true,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: "Antigravity".into(),
+            agents: vec!["Antigravity".into()],
+            since_ms: 0,
+            archived: true,
+            turns: 1,
+            created_ms: 1_000,
+            tasks: Vec::new(),
+            ci: None,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            pinned: false,
+            context_usage: None,
+            draft: None,
+            recovery: None,
+            stall_warning: None,
+            team: None,
+            prepare_failure: None,
+            git_work: None,
+            forks: false,
+        }]));
+        let dir_to_clean = root;
+        cleanup(move || {
+            own.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+        let open = signal(Some(super::SESSIONS));
+        view().w(px(720.0)).h(px(900.0)).p_4().child(super::sessions_page(desk, open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SessionsSettingsBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.environment.idiom = Idiom::Desktop;
+    cfg.viewport = nsh_core::Size::new(Points(760.0), Points(940.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("text:Archived sessions")?;
+    app.wait_for("id:archived-sessions-clear")?;
+
+    let import_bounds = app.screen().layout("text:Automatic")?.ok_or("missing Automatic import group heading")?.bounds;
+    let archived_bounds =
+        app.screen().layout("text:Archived sessions")?.ok_or("missing Archived sessions heading")?.bounds;
+    let clear_bounds =
+        app.screen().layout("id:archived-sessions-clear")?.ok_or("missing archived-sessions-clear button")?.bounds;
+
+    assert!(
+        archived_bounds.origin.y.0 > import_bounds.origin.y.0,
+        "Archived sessions must appear below Import: import={import_bounds:?}, archived={archived_bounds:?}"
+    );
+    assert!(
+        clear_bounds.origin.x.0 > archived_bounds.origin.x.0,
+        "Clear button must sit to the right of Archived sessions heading: heading={archived_bounds:?}, clear={clear_bounds:?}"
+    );
+    assert!(
+        (clear_bounds.origin.y.0 - archived_bounds.origin.y.0).abs() < 20.0,
+        "Clear button must align with Archived sessions heading row: heading={archived_bounds:?}, clear={clear_bounds:?}"
+    );
+
+    Ok(())
+}

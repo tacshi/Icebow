@@ -2,6 +2,7 @@
 //! and wiring permissions, compaction, and next-prompt predictions over the stdio JSON-RPC wire.
 
 mod compact;
+mod grok;
 #[cfg(unix)]
 mod leftovers;
 mod options;
@@ -12,6 +13,7 @@ mod speaking;
 #[cfg(test)]
 mod tests;
 mod transcript;
+mod untold;
 mod wire;
 
 use std::{
@@ -32,6 +34,7 @@ use self::{
     permissions::{Pending, ToolCalls},
     session::{apply_mode_update, open, reconnect},
     speaking::{Speaking, did_of},
+    untold::Untold,
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
 };
 pub(crate) use self::{
@@ -107,6 +110,7 @@ impl Said {
     fn prompt(&self, pictures: bool, options: &[AgentOption], source: &super::InstructionSource) -> Vec<Value> {
         let model = options.iter().find(|o| o.kind() == Some(icebow_proto::OptionKind::Model));
         if let Some(model) = model
+            && !super::is_command(&self.text)
             && let Some(words) = source.read().models.get(&model.current)
             && !words.text.trim().is_empty()
         {
@@ -283,55 +287,6 @@ struct Session {
     can_reconnect_for_folders: bool,
 }
 
-/// Net added/removed context repositories since the last message sent to the agent.
-#[derive(Default)]
-struct FolderDeltas {
-    entries: Vec<(PathBuf, String, bool)>,
-}
-
-impl FolderDeltas {
-    fn record_added(&mut self, name: String, path: PathBuf) {
-        if let Some(pos) = self.entries.iter().position(|(p, _, _)| *p == path) {
-            if !self.entries[pos].2 {
-                self.entries.remove(pos);
-            }
-            return;
-        }
-        self.entries.push((path, name, true));
-    }
-
-    fn record_removed(&mut self, name: String, path: PathBuf) {
-        if let Some(pos) = self.entries.iter().position(|(p, _, _)| *p == path) {
-            if self.entries[pos].2 {
-                self.entries.remove(pos);
-            }
-            return;
-        }
-        self.entries.push((path, name, false));
-    }
-
-    fn take_notice(&mut self) -> Option<String> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let entries = std::mem::take(&mut self.entries);
-        let added: Vec<String> =
-            entries.iter().filter(|(_, _, add)| *add).map(|(p, n, _)| format!("{n} ({})", p.display())).collect();
-        let removed: Vec<String> =
-            entries.iter().filter(|(_, _, add)| !*add).map(|(p, n, _)| format!("{n} ({})", p.display())).collect();
-        let mut parts = Vec::new();
-        if !added.is_empty() {
-            let label = if added.len() == 1 { "added repository" } else { "added repositories" };
-            parts.push(format!("{label}: {}", added.join(", ")));
-        }
-        if !removed.is_empty() {
-            let label = if removed.len() == 1 { "removed repository" } else { "removed repositories" };
-            parts.push(format!("{label}: {}", removed.join(", ")));
-        }
-        Some(format!("[Session context updated — {}.]", parts.join("; ")))
-    }
-}
-
 enum Next {
     Ask(Ask),
     Closed,
@@ -355,17 +310,6 @@ async fn heard(session: &mut Option<Session>) -> Result<Heard> {
         Some(session) => session.wire.hear().await,
         None => std::future::pending().await,
     }
-}
-
-fn take_runtime_notice(deltas: &mut FolderDeltas, access_notice: &mut Option<&'static str>) -> Option<String> {
-    let mut parts = Vec::new();
-    if let Some(folders) = deltas.take_notice() {
-        parts.push(folders);
-    }
-    if let Some(access) = access_notice.take() {
-        parts.push(access.to_owned());
-    }
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 fn wire(session: &mut Option<Session>) -> Result<&mut Wire> {
@@ -445,9 +389,6 @@ struct Runner<F> {
     stopping: Option<tokio::time::Instant>,
     /// Whether the person allowed all the agent asks while it plans, until it is done planning.
     allowed_while_planning: bool,
-    /// What came before in the session, told with what the person says first to an agent that
-    /// opened its session afresh.
-    before: Option<Before>,
     /// Reason for the latest read-only permission denial in the active turn, used to recover when
     /// an agent (such as Antigravity) cancels the entire turn on permission rejection.
     read_only_denied: Option<String>,
@@ -476,10 +417,8 @@ struct Runner<F> {
     /// Whether the live agent wire should reconnect via `session/resume`/`session/load` with
     /// updated `additionalDirectories` as soon as the session settles to idle.
     needs_folder_reconnect: bool,
-    /// Net folder additions/removals not yet communicated to the agent in a prompt or steer.
-    folder_deltas: FolderDeltas,
-    /// One-shot permission change notice prepended to the next prompt or steer sent to the agent.
-    access_notice: Option<&'static str>,
+    /// What goes ahead of the next words sent to the agent.
+    untold: Untold,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -731,15 +670,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let kept = opened.over.is_none();
         let afresh = self.start.agent_session.is_none() || !kept;
         self.start.agent_session = Some(opened.id.clone());
-        if afresh {
-            if self.before.is_none() {
-                self.before = self.start.before.take();
-            }
-        } else {
-            self.start.before = None;
+        if let Some(before) = self.start.before.take().filter(|before| afresh || before.waits) {
+            self.untold.owe(before);
+        }
+        // Kept beside the agent's session, which is taken up again as it is whenever its agent goes.
+        if afresh && self.untold.owes_before() {
+            (self.did)(turn, Did::BeforeWaits(true));
         }
         if let Some(over) = opened.over {
-            let told = if self.before.is_some() { ", told what came before" } else { " and remembers nothing of it" };
+            let told =
+                if self.untold.owes_before() { ", told what came before" } else { " and remembers nothing of it" };
             (self.did)(turn, Did::Step { text: format!("{over}{told}"), detail: None, update: false });
         }
         (self.did)(turn, Did::Forks(opened.forks));
@@ -835,12 +775,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
-    fn prepend_folder_notice(&mut self, said: &mut Said) {
-        if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
-            said.text = if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
-        }
-    }
-
     async fn rewind(&mut self, cursor: &str) -> Result<(), String> {
         if self.working() {
             return Err(refused("busy"));
@@ -878,19 +812,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.waiting.push_front(said);
             return Ok(());
         }
-        self.prepend_folder_notice(&mut said);
-        if let Some(before) = self.before.take() {
-            said.text = if said.text.is_empty() { before.text } else { format!("{}\n\n{}", before.text, said.text) };
-            if !before.files.is_empty() {
-                let mut files = before.files;
-                for file in said.files {
-                    if !files.contains(&file) {
-                        files.push(file);
-                    }
-                }
-                said.files = files;
-            }
-        }
+        self.untold.go_before(&mut said, &self.did);
         let session = self.session.as_mut().context("an agent session was just opened")?;
         let is_v2 = session.wire.dialect().is_v2();
         if said.wakes {
@@ -927,9 +849,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         };
         if let Some(mut said) = self.follow.pop_front() {
-            if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
-                said.text = if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
-            }
+            self.untold.go_before(&mut said, &self.did);
             let session = self.session.as_mut().context("a turn goes on in an open agent")?;
             let is_v2 = session.wire.dialect().is_v2();
             let asked = session
@@ -970,7 +890,21 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn heard(&mut self, heard: Heard) -> Result<()> {
         match heard {
             Heard::Told { method, params } if method == "session/update" => {
+                if self.tells_of_subagents() && self.is_other_session(&params) {
+                    let id = params["sessionId"].as_str().unwrap_or_default();
+                    let folder = self.session.as_ref().map(|session| session.cwd.as_path());
+                    return match grok::subagent_progress(id, &params["update"], folder) {
+                        Some(progress) => self.updated(None, &progress).await,
+                        None => Ok(()),
+                    };
+                }
                 self.updated(params["sessionId"].as_str(), &params["update"]).await
+            }
+            Heard::Told { method, params } if method == grok::NOTIFIES && !self.is_other_session(&params) => {
+                match grok::subagent_update(&params["update"]) {
+                    Some(update) => self.updated(None, &update).await,
+                    None => Ok(()),
+                }
             }
             Heard::Told { method, params } if method == "$/cancel_request" => {
                 let cancelled_id = params.get("requestId").or_else(|| params.get("id"));
@@ -1001,6 +935,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Heard::Answer { id, result } => self.answered(id, result).await,
             Heard::Told { .. } => Ok(()),
         }
+    }
+
+    /// Whether the agent says itself when its subagents start and end, so that what their sessions
+    /// do is no more than their progress.
+    fn tells_of_subagents(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.wire.dialect().tells_of_subagents)
     }
 
     fn is_other_session(&self, params: &Value) -> bool {
@@ -1363,7 +1303,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     ExecutorModelError::UnknownModelKey => {
                         let retry_said = if had_steps {
                             if self.start.before.is_none() {
-                                self.start.before = Some(Before { text: said.text, files: said.files });
+                                self.start.before = Some(Before { text: said.text, files: said.files, waits: false });
                             }
                             Said {
                                 turn,
@@ -1548,10 +1488,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request))
                         if !stopping && self.pending.is_empty() =>
                     {
-                        if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
-                            said.text =
-                                if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
-                        }
+                        self.untold.go_before(&mut said, &self.did);
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let steering = json!({ "idleBehavior": "promptRequired" });
                         let params = json!({
@@ -1567,10 +1504,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         if wait.is_active() && !stopping && self.pending.is_empty() =>
                     {
                         speaking.interrupted(*turn, &self.did);
-                        if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
-                            said.text =
-                                if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
-                        }
+                        self.untold.go_before(&mut said, &self.did);
                         let session = self.session.as_mut().context("a turn runs in an open agent")?;
                         let is_v2 = session.wire.dialect().is_v2();
                         let asked = session
@@ -1620,12 +1554,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     .as_ref()
                     .is_some_and(|session| folders.first().is_some_and(|first| *first != session.cwd));
                 self.start.folders = folders;
-                for (name, path) in added {
-                    self.folder_deltas.record_added(name, path);
-                }
-                for (name, path) in removed {
-                    self.folder_deltas.record_removed(name, path);
-                }
+                self.untold.folders_changed(added, removed);
                 if cwd_changed || self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
                     self.needs_folder_reconnect = true;
                     if self.can_reconnect_for_folders_now() {
@@ -1637,17 +1566,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Ask::SetReadOnly(read_only) => {
                 if self.start.read_only != read_only {
                     self.start.read_only = read_only;
+                    self.untold.access_changed(read_only);
                     if !read_only {
                         self.read_only_denied = None;
                         self.read_only_continuations = 0;
-                        self.access_notice = Some(
-                            "[Icebow] Sidecar permissions changed to Workspace: you may now edit files and run commands.",
-                        );
                         self.restore_workspace_mode();
-                    } else {
-                        self.access_notice = Some(
-                            "[Icebow] Sidecar permissions changed to Read-only: inspect files and diffs only; do not edit files or run mutating commands.",
-                        );
                     }
                     self.choose().await;
                 }
@@ -1694,7 +1617,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return self.queue(said).await;
         };
         speaking.interrupted(turn, &self.did);
-        self.prepend_folder_notice(&mut said);
+        self.untold.go_before(&mut said, &self.did);
         let session = self.session.as_mut().context("a turn runs in an open agent")?;
         let is_v2 = session.wire.dialect().is_v2();
         let asked = session
@@ -1777,7 +1700,6 @@ pub(super) async fn run(
         allowed,
         stopping: None,
         allowed_while_planning: false,
-        before: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -1788,8 +1710,7 @@ pub(super) async fn run(
         retried_model_turn: None,
         last_model_error: None,
         needs_folder_reconnect: false,
-        folder_deltas: FolderDeltas::default(),
-        access_notice: None,
+        untold: Untold::default(),
     };
     if let Err(why) = runner.go(&mut asks).await {
         if matches!(runner.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })

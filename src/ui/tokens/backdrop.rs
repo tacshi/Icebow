@@ -43,6 +43,13 @@ pub(crate) fn blur_tint(share: f32) -> AdaptiveColor {
     theme().background.opacity(if there() { share * 0.3 } else { share })
 }
 
+/// A thin line that is there to be found, and quieter than words: over a picture it needs all of
+/// their contrast.
+pub(crate) fn faint_line() -> AdaptiveColor {
+    let quiet = theme().muted_foreground;
+    if there() { quiet } else { quiet.opacity(0.7) }
+}
+
 /// The ground of the list of sessions.
 pub(crate) fn sidebar_ground() -> AdaptiveColor {
     let own = ink(Ink::Sidebar);

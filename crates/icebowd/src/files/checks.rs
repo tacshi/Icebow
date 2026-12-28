@@ -4,6 +4,8 @@
 use icebow_proto::{CheckItem, CheckRollup};
 use serde_json::Value;
 
+use crate::time::parse_rfc3339_ms;
+
 /// The checks of a commit, one for each check: a re-run of a check leaves its earlier runs on the
 /// commit, and only its latest run, the one started last, says how it stands.
 pub(super) fn parse_checks_array(nodes: &[Value]) -> Vec<CheckItem> {
@@ -121,6 +123,28 @@ pub(super) fn add_unreported(
     }
 }
 
+/// How long after a pull request got its head commit the first check may still show up.
+const CHECKS_SHOW_UP_WITHIN_MS: u64 = 3 * 60 * 1000;
+
+/// Whether the pull request of `repository`, which lists no checks, only has none because they have
+/// not started: it is open, it or its head commit was made just now, and the repository's latest pull
+/// requests, `recent`, do get checks. When it was last updated does not count, as a comment or an
+/// approval updates it too, and GitHub no longer tells when a commit was pushed.
+pub(super) fn graphql_checks_to_come(repository: &Value, now_ms: u64) -> bool {
+    let pr = &repository["pullRequest"];
+    let head = |pr: &Value| pr["commits"]["nodes"][0]["commit"].clone();
+    // The clock of who made the commit may be ahead.
+    let just_now = |at: &Value| {
+        let at_ms = at.as_str().and_then(parse_rfc3339_ms);
+        at_ms.is_some_and(|at_ms| now_ms.abs_diff(at_ms) < CHECKS_SHOW_UP_WITHIN_MS)
+    };
+    pr["state"] == "OPEN"
+        && (just_now(&pr["createdAt"]) || just_now(&head(pr)["committedDate"]))
+        && repository["recent"]["nodes"]
+            .as_array()
+            .is_some_and(|recent| recent.iter().any(|pr| !head(pr)["statusCheckRollup"].is_null()))
+}
+
 /// Whether the pull request has more checks than one answer lists.
 pub(super) fn graphql_checks_unread(pr: &Value) -> bool {
     pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["pageInfo"]["hasNextPage"] == true
@@ -196,5 +220,41 @@ mod tests {
 
         assert_eq!(checks(&told("MERGED", false)).len(), 1, "merged without it");
         assert_eq!(checks(&told("OPEN", true)).len(), 1, "it may be among those not read");
+    }
+
+    #[test]
+    fn checks_are_to_come_on_a_pull_request_that_just_changed_where_others_get_them() {
+        let told = |state: &str, created: &str, committed: &str, others: Value| {
+            let commits = |commit: Value| json!({ "nodes": [{ "commit": commit }] });
+            json!({
+                "recent": { "nodes": [
+                    { "commits": commits(json!({ "statusCheckRollup": others })) },
+                    { "commits": commits(json!({ "statusCheckRollup": null })) }
+                ] },
+                "pullRequest": {
+                    "state": state,
+                    "createdAt": created,
+                    "updatedAt": "2026-12-28T22:29:03Z",
+                    "commits": commits(json!({ "committedDate": committed, "statusCheckRollup": null }))
+                }
+            })
+        };
+        let at = |time: &str| parse_rfc3339_ms(time).unwrap();
+        let passed = || json!({ "state": "SUCCESS" });
+        let (opened, pushed) = ("2026-12-28T21:58:53Z", "2026-12-28T22:06:25Z");
+        let to_come = |told: &Value, now: &str| graphql_checks_to_come(told, at(now));
+
+        let pull = told("OPEN", opened, pushed, passed());
+        assert!(to_come(&pull, "2026-12-28T22:06:45Z"), "just pushed to");
+        assert!(!to_come(&pull, "2026-12-28T22:10:00Z"), "none started");
+        assert!(!to_come(&pull, "2026-12-28T22:29:10Z"), "a comment or an approval starts none");
+        let earlier_work = told("OPEN", opened, "2026-12-20T09:00:00Z", passed());
+        assert!(to_come(&earlier_work, "2026-12-28T21:59:10Z"), "just opened");
+        assert!(to_come(&pull, "2026-12-28T22:06:10Z"), "the clock of who made the commit is ahead");
+        assert!(!to_come(&pull, "2026-12-28T21:50:00Z"), "but not by that much");
+
+        let no_ci = told("OPEN", opened, pushed, Value::Null);
+        assert!(!to_come(&no_ci, "2026-12-28T22:06:45Z"), "no pull request gets any");
+        assert!(!to_come(&told("MERGED", opened, pushed, passed()), "2026-12-28T22:06:45Z"));
     }
 }
