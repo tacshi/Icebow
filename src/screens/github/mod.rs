@@ -18,8 +18,8 @@ use crate::{
     ui::{
         BarButton, GH_READING, GitHubTone, Icon, NavFocusable, PageBar, Pick, PickStyle, SegmentedStyle, Size,
         SwipeRule, Type, Variant, button, focus_ring, for_form, gh_badge, gh_item_row, gh_meta_pill, gh_search_input,
-        glides, icon, label, note, panes, pick as pick_one, pressable, result_frame_with, result_sheet_stack,
-        segmented, sheet_page_body, small_icon_button, stacked, swipe_committed, swipe_spring,
+        glides, icon, label, note, panes, pick as pick_one, pressable, refresh_spin, result_frame_with,
+        result_sheet_stack, segmented, sheet_page_body, small_refresh_button, stacked, swipe_committed, swipe_spring,
     },
 };
 
@@ -80,10 +80,16 @@ pub(super) fn screen(open: Open) -> impl IntoElement {
                         dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(open, false))));
                     let tools = dynamic(move || {
                         (!empty.get()).then(|| {
-                            small_icon_button(Icon::Refresh, || tr("app.screens_github.refresh_github"))
-                                .on_press(move || open.refresh())
+                            let spin = refresh_spin(move || open.is_refreshing());
+                            let trigger = move || {
+                                open.refresh();
+                                spin.trigger();
+                            };
+                            small_refresh_button(|| tr("app.screens_github.refresh_github"), spin)
+                                .test_id("gh-browser-refresh")
+                                .on_press(trigger)
                                 .nav_focus_in_trap(0, 800, false, move || {
-                                    open.refresh();
+                                    trigger();
                                     true
                                 })
                         })

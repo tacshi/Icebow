@@ -10,8 +10,8 @@ use crate::{
     keybindings::NavZone,
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
-        Icon, NavFocusable, STRONG, Type, icon_of, is_safe_http_url, label, sized_icon_button, small, system_menu,
-        touch_target,
+        Icon, NavFocusable, STRONG, Type, icon_of, is_safe_http_url, label, refresh_spin, sized_icon_button,
+        sized_refresh_button, small, system_menu, touch_target,
     },
 };
 
@@ -196,6 +196,9 @@ impl Surface for GitHubSurface {
             }
             None
         });
+        let loading = computed(move || {
+            stage.opened_github_item().is_some_and(|item| item.host.github().with(|g| g.detail_loading))
+        });
         let do_refresh = move || {
             if let Some(item) = untracked(|| stage.opened_github_item()) {
                 fetch_detail(item.host, item.project, item.kind, item.number);
@@ -268,12 +271,24 @@ impl Surface for GitHubSurface {
                     .into_element();
                 }
 
-                let refresh_btn = tool_btn(Icon::Refresh, || tr("app.screens_github.refresh_github"))
-                    .on_press(do_refresh)
-                    .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                        do_refresh();
-                        true
-                    });
+                let spin = refresh_spin(move || loading.get());
+                let trigger_refresh = move || {
+                    do_refresh();
+                    spin.trigger();
+                };
+                let refresh_btn = sized_refresh_button(
+                    btn_icon,
+                    btn_size,
+                    btn_slop,
+                    || tr("app.screens_github.refresh_github"),
+                    spin,
+                )
+                .test_id("gh-stage-refresh")
+                .on_press(trigger_refresh)
+                .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
+                    trigger_refresh();
+                    true
+                });
                 let external_btn = when(
                     move || url.with(Option::is_some),
                     move || {
