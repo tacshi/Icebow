@@ -492,6 +492,7 @@ mod tests {
                 waiting: 0,
                 needs_you: 0,
                 total_members: 0,
+                has_tasks: true,
             }),
             ..gone(&root)
         };

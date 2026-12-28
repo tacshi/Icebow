@@ -877,16 +877,19 @@ fn switcher_bar(
             let Some((_, surface)) = stage.surface_entry(&id, generation) else {
                 return view().into_element();
             };
-            if surface.needs_sub_header() {
-                return view().into_element();
-            }
             let ctx = surface_context(glancing, stage, shown, id, panes_active, split_active, show_switcher, field);
-            let Some(tools) = surface.header_tools(ctx) else {
-                return view().into_element();
-            };
-            let surface_vis = surface.clone();
-            let divider = when(move || surface_vis.header_tools_visible(ctx), header_divider);
-            view().flex_row().flex_shrink_0().items_center().gap_1().child(tools).child(divider).into_element()
+            let hoists = surface.clone();
+            when(
+                move || !hoists.needs_sub_header(ctx),
+                move || {
+                    surface.header_tools(ctx).map(|tools| {
+                        let surface_vis = surface.clone();
+                        let divider = when(move || surface_vis.header_tools_visible(ctx), header_divider);
+                        view().flex_row().flex_shrink_0().items_center().gap_1().child(tools).child(divider)
+                    })
+                },
+            )
+            .into_element()
         })
     });
 
@@ -1052,13 +1055,13 @@ fn surface_pane(
                 //   Preview, Simulator). Surfaces that don't need a sub-bar hoist their tools
                 //   into `switcher_bar` instead, so mounting this header conditionally via `when`
                 //   guarantees `header_tools` is never mounted in two places at once.
-                let needs_sub_header = surface.needs_sub_header();
+                let surface_bar = surface.clone();
                 let top_multi_tabbed = move || !is_split_bottom.get() && shown.switcher_tabs(split_active()).len() > 1;
                 let show_header = computed(move || {
                     if owns_chrome.get() {
                         return false;
                     }
-                    !top_multi_tabbed() || needs_sub_header
+                    !top_multi_tabbed() || surface_bar.needs_sub_header(ctx)
                 });
                 let show_stage_actions = move || is_split_bottom.get() || !top_multi_tabbed();
 

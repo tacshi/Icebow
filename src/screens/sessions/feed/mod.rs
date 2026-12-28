@@ -21,12 +21,12 @@ use crate::{
     host::{Host, ShownPage},
     keybindings::{ActionId, CardHandlers, CardPriority, NavZone, current_keybindings},
     stage::SurfaceId,
-    timeline::{self, Block, Going},
+    timeline::{self, Block, Going, SpawnedCard},
     ui::{
         Finding, HandBack, Icon, KeptInputs, LineField, Marks, Mentions, Named, NavFocusable, OpenLink, QuotaTone,
-        Quoting, Reading, RoleCardStatus, RoleCards, Size, Unfolded, Variant, Waiting, action_button, bindable, button,
-        following, following_in_stage, history, icon_action_button, note, offer_card, panes, row, said_by_person,
-        stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
+        Quoting, Reading, RoleCardStatus, RoleCards, Size, StartedCards, Unfolded, Variant, Waiting, action_button,
+        bindable, button, following, following_in_stage, history, icon_action_button, note, offer_card, panes, row,
+        said_by_person, stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
     },
 };
 
@@ -1219,20 +1219,36 @@ fn opened_feed_live(
         desk.stage().reveal_main_composer();
         field.focus();
     };
+    let card_status = move |on: Host, child: &SessionId| {
+        let summary = on.session(child)?;
+        Some(RoleCardStatus {
+            state: shown_state(&summary),
+            says: SharedString::from(summary.says),
+            viewing: desk.stage().is_beside(&on, child),
+            read_only: summary.role.as_ref().is_some_and(|role| role.access == SidecarAccess::ReadOnly),
+            blocked: on.read_only_blocks(child).is_some(),
+        })
+    };
+    let started_on = move |card: &SpawnedCard| match card.here {
+        true => Some(host),
+        false => desk.hosts().into_iter().find(|on| on.connected() && on.answers_to(&card.computer)),
+    };
+    provide_context(StartedCards {
+        status: Rc::new(move |card: &SpawnedCard| card_status(started_on(card)?, &card.child)),
+        open: Rc::new(move |card: &SpawnedCard| {
+            let Some(on) = untracked(|| started_on(card)) else { return };
+            // In this order, as opening it can bring its side chat back up over it.
+            desk.open_on(&on, &card.child);
+            desk.stage().reveal_main_composer();
+        }),
+    });
     provide_context(RoleCards {
         status: Rc::new(move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>| {
-            let target_host = match remote_host {
+            let on = match remote_host {
                 Some(id) => desk.host_by_id(id).filter(|h| h.connected())?,
                 None => host,
             };
-            let summary = target_host.session(child)?;
-            Some(RoleCardStatus {
-                state: shown_state(&summary),
-                says: SharedString::from(summary.says),
-                viewing: desk.stage().is_beside(&target_host, child),
-                read_only: summary.role.as_ref().is_some_and(|role| role.access == SidecarAccess::ReadOnly),
-                blocked: target_host.read_only_blocks(child).is_some(),
-            })
+            card_status(on, child)
         }),
         open: Rc::new(move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>| {
             let target_host = match remote_host {

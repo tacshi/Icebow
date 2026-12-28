@@ -12,14 +12,14 @@ use super::{
     },
 };
 use crate::{
-    desk::Desk,
+    desk::{Desk, order::leads_team},
     host::Host,
     keybindings::{NavZone, current_keybindings},
     stage::SurfaceId,
     ui::{NavFocusable, PullRequestChipStatus, hint_on, pull_request_chip},
 };
 
-/// More unfinished pull requests than this are one chip under the Line, which opens the team.
+/// More unfinished pull requests of a team than this are one chip under the Line, which opens it.
 const MOST_UNDER_LINE: usize = 3;
 
 /// A pull request and the member's session that made it, on the computer it runs on.
@@ -121,7 +121,7 @@ pub(in crate::screens) fn under_line(
     enabled: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let pulls = computed(move || pulls_led_by(desk, host, &id()));
-    let few = computed(move || pulls.with(|pulls| pulls.len() <= MOST_UNDER_LINE));
+    let few = computed(move || pulls.with(|pulls| pulls.len() <= MOST_UNDER_LINE) || !leads_team(host, &id()));
     dynamic(move || {
         if few.get() {
             return untracked(|| pull_chips(gh, pulls, NavZone::Session, enabled)).into_element();
@@ -170,7 +170,8 @@ mod tests {
             working: 0,
             waiting: 1,
             needs_you: 0,
-            total_members: 1,
+            total_members: 2,
+            has_tasks: false,
         };
         SessionSummary { id: SessionId(id.into()), links, team: Some(team), ..session() }
     }
@@ -214,7 +215,7 @@ mod tests {
             host.hear_for_test(Update::Team(Box::new(TeamSnapshot {
                 root: SessionId("w-root".into()),
                 title: String::new(),
-                members: vec![member("w-fe")],
+                members: vec![member("w-fe"), member("w-be")],
                 posts: Vec::new(),
                 tasks: Vec::new(),
                 wakes_paused: false,

@@ -449,9 +449,10 @@ impl Store {
         Ok(added)
     }
 
-    pub(crate) fn has_inherited_pictures(&self, session: &SessionId) -> Result<bool> {
-        let Some(id) = self.lookup_row(session)? else { return Ok(false) };
-        query_has_inherited_pictures(&self.db, id)
+    /// The pictures the steps of `session` looked at, each where it is kept.
+    pub(crate) fn looked_at(&self, session: &SessionId) -> Result<Vec<HandedFile>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_looked_at(&self.db, id)
     }
 
     pub(crate) fn picture_owner(&self, session: &SessionId, at: &str, name: &str) -> Result<Option<SessionId>> {
@@ -1591,8 +1592,13 @@ fn has_said_at_seq(conversation: &[Timed], to: u64) -> bool {
     conversation.iter().any(|timed| timed.seq.0 == to && matches!(timed.item, Item::Said { .. }))
 }
 
-fn query_has_inherited_pictures(db: &Connection, id: i64) -> Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM inherited_pictures WHERE session_id = ?1)", [id], |r| r.get(0))?)
+fn query_looked_at(db: &Connection, id: i64) -> Result<Vec<HandedFile>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT json_extract(body, '$.file') FROM items
+         WHERE session_id = ?1 AND substr(body, 1, 17) = '{\"item\":\"picture\"'",
+    )?;
+    let kept = stmt.query_map([id], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(kept.iter().filter_map(|file| serde_json::from_str(file).ok()).collect())
 }
 
 fn query_picture_owner(db: &Connection, id: i64, at: &str, name: &str) -> Result<Option<SessionId>> {

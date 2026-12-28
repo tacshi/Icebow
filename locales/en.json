@@ -4012,8 +4012,11 @@
       "devices_group": "Phones and other devices",
       "here_now": "Here now",
       "host_running": "Icebow’s host is running",
+      "let_me_pick": "Let me pick",
       "model_choice": {
-        "about": "Pause for approval when an agent requests a non-default model or effort.",
+        "about_any": "Agents use any provider and model that is turned on. You are asked only when quota is low.",
+        "about_defaults": "Pause for approval when an agent requests a non-default model or effort.",
+        "about_pick": "Pause each time an agent starts a session, so you can pick its provider, model and effort.",
         "title": "Agent model choice"
       },
       "paired_with_device": "Paired with this device",
@@ -4028,7 +4031,8 @@
         "title": "Team auto-wakes"
       },
       "unasked_other": "Agents on this computer ask it to do work without asking you first.",
-      "unasked_own": "Agents on this computer start and message sessions here without asking you first."
+      "unasked_own": "Agents on this computer start and message sessions here without asking you first.",
+      "unasked_own_pick": "Agents on this computer message sessions here without asking you first, and start new ones once you pick the provider and model."
     },
     "permissions": {
       "allow": "Allow…",

@@ -13,7 +13,7 @@ use nsh_core::prelude::*;
 use super::super::github;
 use super::{composer::reply_bar, feed::opened_feed};
 use crate::{
-    desk::Desk,
+    desk::{Desk, order::leads_team},
     host::Host,
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
@@ -102,10 +102,7 @@ pub(crate) fn active_team_target(desk: Desk) -> Option<(Host, SessionId)> {
         Some(id) => desk.host_by_id(id)?,
         None => host,
     };
-    if !root_host.supports_board() {
-        return None;
-    }
-    Some((root_host, meta.root))
+    (root_host.supports_board() && leads_team(root_host, &meta.root)).then_some((root_host, meta.root))
 }
 
 /// Companion Team workspace registered as a built-in [`Surface`] inside the Right Stage.
@@ -1206,6 +1203,11 @@ impl Surface for TeamSurface {
         Some(untracked(move || switcher_tab_bar(desk, tab, focused)))
     }
 
+    /// The way back from an opened member, which has no place in the switcher's tab.
+    fn needs_sub_header(&self, ctx: SurfaceContext) -> bool {
+        !is_wide(ctx) && self.focused_member.get().is_some()
+    }
+
     fn header_leading(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let focused = self.focused_member;
         let desk = self.desk;
@@ -1465,6 +1467,8 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::rc::Rc;
+
     use icebow_client::Update;
     use icebow_proto::Task;
     use icebow_proto::{SessionState, SessionSummary, SessionTeam};
@@ -1572,6 +1576,7 @@ pub(super) mod tests {
                     waiting: 0,
                     needs_you: 1,
                     total_members: 2,
+                    has_tasks: false,
                 }),
                 ..gone(&SessionId(id.into()))
             };
@@ -1630,6 +1635,117 @@ pub(super) mod tests {
         app.wait_for("text:Now: Reading files").unwrap();
         assert!(app.screen().layout("id:team-member-feed").unwrap().is_some());
         assert!(app.screen().layout("id:stage-reply-stop").unwrap().is_none(), "the update rebuilt the feed");
+    }
+
+    /// A desk whose open session `w-root` started `started`, as its host tells of them.
+    fn leading(name: &str, started: &[&str]) -> (Desk, Host) {
+        let home = std::env::temp_dir().join(format!("icebow-team-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::SupportsBoard(true));
+        hear_started(host, started);
+        host.open(&SessionId("w-root".into()));
+        (desk, host)
+    }
+
+    fn hear_started(host: Host, started: &[&str]) {
+        let of_team = |id: &str| {
+            let is_root = id == "w-root";
+            let team = SessionTeam {
+                root: SessionId("w-root".into()),
+                root_host: None,
+                root_computer: None,
+                is_root,
+                working: 0,
+                waiting: 0,
+                needs_you: 0,
+                total_members: if is_root { started.len() as u16 } else { 0 },
+                has_tasks: false,
+            };
+            SessionSummary { turns: 1, team: Some(team), ..gone(&SessionId(id.into())) }
+        };
+        host.hear_for_test(Update::Sessions(std::iter::once(&"w-root").chain(started).map(|id| of_team(id)).collect()));
+    }
+
+    #[test]
+    fn one_started_session_is_no_team_until_there_is_a_second() {
+        #[component]
+        fn OneHarness() -> impl IntoElement {
+            let (desk, host) = leading("one", &["w-fe"]);
+            sync_team(desk);
+            let state = move || {
+                let target = active_team_target(desk).is_some();
+                let open = desk.stage().is_surface_open(&SurfaceId::team());
+                SharedString::from(format!("team {target}, panel {open}"))
+            };
+            // The host logs each turn that ends on the board, so what is there makes no team.
+            let post = move || {
+                let mut snap = sample_snapshot();
+                snap.members.truncate(1);
+                host.hear_for_test(Update::Team(Box::new(snap)));
+            };
+            let member = move || host.open(&SessionId("w-fe".into()));
+            let press = |id: &'static str, on: Rc<dyn Fn()>| {
+                nsh_base::button().test_id(id).on_press(move || on()).child(text(id))
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .child(label(state, Type::Body))
+                    .child(press("open-member", Rc::new(member)))
+                    .child(press("second", Rc::new(move || hear_started(host, &["w-fe", "w-gpu"]))))
+                    .child(press("post", Rc::new(post)))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<OneHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(1200.0), Points(720.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:team false, panel false").unwrap();
+        app.press("id:post").unwrap();
+        app.wait_for("text:team false, panel false").unwrap();
+        app.press("id:open-member").unwrap();
+        app.wait_for("text:team false, panel false").unwrap();
+        app.press("id:second").unwrap();
+        app.wait_for("text:team true, panel true").unwrap();
+    }
+
+    #[test]
+    fn an_opened_member_goes_back_to_the_list_while_another_tab_is_open() {
+        #[component]
+        fn TabbedHarness() -> impl IntoElement {
+            let (desk, host) = leading("tabbed", &["w-fe", "w-gpu"]);
+            host.hear_for_test(Update::Steps { session: SessionId("w-fe".into()), steps: Vec::new() });
+            host.hear_for_test(Update::Team(Box::new(sample_snapshot())));
+            let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+            let stage = desk.stage();
+            stage.register(super::super::beside::SessionSurface::new(desk, gh));
+            stage.register(TeamSurface::new(desk, gh));
+            stage.open_beside(host, &host, &SessionId("w-gpu".into()));
+            stage.open(SurfaceId::team());
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().flex_row().child(view().flex_1()).child(crate::screens::stage::docked(
+                    desk,
+                    || false,
+                    LineField::default(),
+                ))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<TabbedHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(1440.0), Points(900.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:stage-switcher").unwrap();
+        app.wait_for("id:team-roster").unwrap();
+        assert!(app.screen().layout("id:team-member-back").unwrap().is_none());
+
+        app.press("id:team-member-w-fe").unwrap();
+        app.wait_for("id:team-member-feed").unwrap();
+        app.press("id:team-member-back").unwrap();
+        app.wait_for("id:team-roster").unwrap();
+        assert!(app.screen().layout("id:team-member-back").unwrap().is_none());
     }
 
     #[test]

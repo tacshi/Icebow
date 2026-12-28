@@ -174,6 +174,9 @@ pub struct SessionTeam {
     /// Total child members in the team (populated on root).
     #[serde(default)]
     pub total_members: u16,
+    /// Whether tasks are planned for the team (populated on root).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_tasks: bool,
 }
 
 /// Extracts unique normalized `@mention` handles from a board message, skipping fenced code

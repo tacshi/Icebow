@@ -2,8 +2,8 @@ use std::{future::Future, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::{
-    Cells, Computer, DeviceId, GitAct, HostId, HostSettings, ProjectId, Request, SessionId, SessionState,
-    SessionSummary, Shell, StepDetail,
+    AgentModelChoice, Cells, Computer, DeviceId, GitAct, HostId, HostSettings, ProjectId, Request, SessionId,
+    SessionState, SessionSummary, Shell, StepDetail,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -192,8 +192,8 @@ impl Host {
         self.sessions.raise_with_overrides(session, request)
     }
 
-    pub(crate) fn errand_defaults_only(&self) -> bool {
-        self.setup.errand_defaults_only()
+    pub(crate) fn agent_model_choice(&self) -> AgentModelChoice {
+        self.setup.agent_model_choice()
     }
 
     pub(crate) async fn probe_agents_now(&self, only: Option<&str>) {

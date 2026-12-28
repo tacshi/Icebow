@@ -99,6 +99,25 @@ fn stage_state_handles_open_toggle_split_cycle_and_close() {
 }
 
 #[test]
+fn the_team_tab_comes_first_whichever_opens_first() {
+    let (team, beside, file) = (SurfaceId::team(), SurfaceId::session(), SurfaceId::file());
+    let mut s = StageState::new();
+    s.open(team.clone());
+    s.open(beside.clone());
+    assert_eq!(s.switcher_tabs(false), vec![team.clone(), beside.clone()]);
+
+    // Coming back to the session opens the agent beside before the Team panel.
+    s.close();
+    s.open(beside.clone());
+    s.open(team.clone());
+    s.open(file.clone());
+    assert_eq!(s.switcher_tabs(false), vec![team.clone(), beside.clone(), file]);
+    s.focus_surface(beside.clone());
+    s.open(team.clone());
+    assert_eq!(s.switcher_tabs(false)[..2], [team, beside], "a press moves no tab");
+}
+
+#[test]
 fn split_stage_keeps_preview_reachable_when_third_tab_opens() {
     let mut s = StageState::new();
     let preview = SurfaceId::preview();
