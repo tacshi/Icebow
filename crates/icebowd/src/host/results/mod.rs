@@ -999,7 +999,8 @@ impl Results {
     }
 
     /// The file kept beside `session` at `at` by `name`: a picture it shows, or one another
-    /// session let it show, or a file sent with one of its messages.
+    /// session let it show, or a file sent with one of its messages, or with another session's
+    /// when a step of this one looked at it.
     pub(super) fn kept_for(&self, session: &SessionId, at: &str, name: &str) -> Option<PathBuf> {
         if let Some(shown) = attached::shown_file(self.shared.home(), session, at, name) {
             return Some(shown);
@@ -1007,9 +1008,10 @@ impl Results {
         if let Some(owner) = self.store().picture_owner(session, at, name).ok()? {
             return attached::shown_file(self.shared.home(), &owner, "shown", name);
         }
-        let attached = self.attached_files(session);
-        attached.iter().any(|file| file.at == at && file.name == name).then_some(())?;
-        attached::kept_file(self.shared.home(), at, name)
+        let named = |file: &HandedFile| file.at == at && file.name == name;
+        let known =
+            self.attached_files(session).iter().any(named) || self.store().looked_at(session).ok()?.iter().any(named);
+        known.then(|| attached::kept_file(self.shared.home(), at, name)).flatten()
     }
 
     pub(super) fn files_door(self: &Arc<Self>, session: &SessionId) -> Result<String> {
@@ -1059,12 +1061,6 @@ impl Results {
     pub(super) fn open_attached(self: &Arc<Self>, session: &SessionId) -> Result<String> {
         if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
             bail!("That session is no longer on this host.")
-        }
-        if self.attached_files(session).is_empty()
-            && !attached::any_shown(self.shared.home(), session)
-            && !self.store().has_inherited_pictures(session)?
-        {
-            bail!("Nothing was attached in that session.")
         }
         self.files_door(session)
     }

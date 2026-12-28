@@ -873,14 +873,15 @@ fn switcher_bar(
         let Some((id, generation)) = primary_key.get() else {
             return view().into_element();
         };
-        untracked(|| {
-            let Some((_, surface)) = stage.surface_entry(&id, generation) else {
-                return view().into_element();
-            };
-            if surface.needs_sub_header() {
-                return view().into_element();
-            }
+        let entry = untracked(|| {
+            let (_, surface) = stage.surface_entry(&id, generation)?;
             let ctx = surface_context(glancing, stage, shown, id, panes_active, split_active, show_switcher, field);
+            Some((surface, ctx))
+        });
+        let Some((surface, ctx)) = entry.filter(|(surface, ctx)| !surface.needs_sub_header(*ctx)) else {
+            return view().into_element();
+        };
+        untracked(|| {
             let Some(tools) = surface.header_tools(ctx) else {
                 return view().into_element();
             };
@@ -1052,13 +1053,13 @@ fn surface_pane(
                 //   Preview, Simulator). Surfaces that don't need a sub-bar hoist their tools
                 //   into `switcher_bar` instead, so mounting this header conditionally via `when`
                 //   guarantees `header_tools` is never mounted in two places at once.
-                let needs_sub_header = surface.needs_sub_header();
+                let surface_bar = surface.clone();
                 let top_multi_tabbed = move || !is_split_bottom.get() && shown.switcher_tabs(split_active()).len() > 1;
                 let show_header = computed(move || {
                     if owns_chrome.get() {
                         return false;
                     }
-                    !top_multi_tabbed() || needs_sub_header
+                    !top_multi_tabbed() || surface_bar.needs_sub_header(ctx)
                 });
                 let show_stage_actions = move || is_split_bottom.get() || !top_multi_tabbed();
 

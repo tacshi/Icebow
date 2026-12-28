@@ -302,6 +302,38 @@ fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
 }
 
 #[test]
+fn a_picture_sent_to_one_session_shows_in_another_that_looked_at_it_and_in_no_other() {
+    let (home, _host, device, updates, storefront) = bench("looked-at");
+    let (shot, expected) = (home.join("Pasted image.png"), b"\x89PNG\r\n\x1a\nas the person pasted it");
+    std::fs::write(&shot, expected).unwrap();
+    assert!(device.send_with("Look at this", None, &[&shot.to_string_lossy()], &[]));
+    let lead = started(&updates);
+    ended(&updates, &lead, SessionState::Done);
+    let along =
+        |session: &SessionId| icebow_client::ask_once(&home, Call::Attached { session: session.clone() }).unwrap();
+    let at = along(&lead)["attached"][0]["at"].as_str().unwrap().to_owned();
+    let kept = home.join("attached").join(at).join("Pasted image.png");
+
+    let look = format!("Please view the image at {}", kept.display());
+    device.send(&look, std::slice::from_ref(&storefront.id), None, None);
+    let reviewer = started(&updates);
+    let steps = steps_of(&updates, &reviewer, |steps| steps.iter().any(|step| step.by == By::Picture));
+    let file = &steps.iter().find(|step| step.by == By::Picture).unwrap().files[0];
+    ended(&updates, &reviewer, SessionState::Done);
+    device.send("Look around", std::slice::from_ref(&storefront.id), None, None);
+    let other = started(&updates);
+    ended(&updates, &other, SessionState::Done);
+
+    let loads = |session: &SessionId| {
+        let reply = along(session);
+        assert_eq!(reply["attached"], serde_json::json!([]), "nothing was sent with its own messages");
+        icebow_client::save(reply["from"].as_str().unwrap(), &icebow_client::asked_by(file), &home.join("downloads"))
+    };
+    assert_eq!(std::fs::read(loads(&reviewer).unwrap()).unwrap(), expected);
+    assert!(loads(&other).is_err());
+}
+
+#[test]
 fn a_picture_the_answer_shows_from_a_file_is_kept_so_that_any_device_loads_it_and_a_fork_still_does() {
     let (home, _host, device, updates, storefront) = bench("shows");
     device.send("Please show me the picture", std::slice::from_ref(&storefront.id), None, None);

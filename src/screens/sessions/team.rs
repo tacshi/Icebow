@@ -1203,6 +1203,11 @@ impl Surface for TeamSurface {
         Some(untracked(move || switcher_tab_bar(desk, tab, focused)))
     }
 
+    /// The way back from an opened member, which has no place in the switcher's tab.
+    fn needs_sub_header(&self, ctx: SurfaceContext) -> bool {
+        !is_wide(ctx) && self.focused_member.get().is_some()
+    }
+
     fn header_leading(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let focused = self.focused_member;
         let desk = self.desk;
@@ -1704,6 +1709,43 @@ pub(super) mod tests {
         app.wait_for("text:team false, panel false").unwrap();
         app.press("id:second").unwrap();
         app.wait_for("text:team true, panel true").unwrap();
+    }
+
+    #[test]
+    fn an_opened_member_goes_back_to_the_list_while_another_tab_is_open() {
+        #[component]
+        fn TabbedHarness() -> impl IntoElement {
+            let (desk, host) = leading("tabbed", &["w-fe", "w-gpu"]);
+            host.hear_for_test(Update::Steps { session: SessionId("w-fe".into()), steps: Vec::new() });
+            host.hear_for_test(Update::Team(Box::new(sample_snapshot())));
+            let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+            let stage = desk.stage();
+            stage.register(super::super::beside::SessionSurface::new(desk, gh));
+            stage.register(TeamSurface::new(desk, gh));
+            stage.open_beside(host, &host, &SessionId("w-gpu".into()));
+            stage.open(SurfaceId::team());
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().flex_row().child(view().flex_1()).child(crate::screens::stage::docked(
+                    desk,
+                    || false,
+                    LineField::default(),
+                ))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<TabbedHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(1440.0), Points(900.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:stage-switcher").unwrap();
+        app.wait_for("id:team-roster").unwrap();
+        assert!(app.screen().layout("id:team-member-back").unwrap().is_none());
+
+        app.press("id:team-member-w-fe").unwrap();
+        app.wait_for("id:team-member-feed").unwrap();
+        app.press("id:team-member-back").unwrap();
+        app.wait_for("id:team-roster").unwrap();
+        assert!(app.screen().layout("id:team-member-back").unwrap().is_none());
     }
 
     #[test]
