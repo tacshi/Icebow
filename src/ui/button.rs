@@ -908,6 +908,46 @@ pub fn sized_icon_button(
         .child(icon(glyph, glyph_size))
 }
 
+fn refresh_glyph(glyph_size: f32, spin: motion::RefreshSpin) -> View {
+    view()
+        .size(px(glyph_size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .bind_rotate(spin.angle())
+        .child(icon(Icon::Refresh, glyph_size))
+}
+
+/// Compact refresh icon button whose glyph rotates smoothly around its center when triggered,
+/// keeping the button frame, hover wash, press scale, and tooltip upright.
+pub fn small_refresh_button(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    spin: motion::RefreshSpin,
+) -> ButtonElement {
+    small_button(name, Placement::Bottom)
+        .style_when(move || spin.is_spinning(), |s| s.text_color(crate::ui::paint::FOREGROUND))
+        .style_when(move || motion::is_reduced() && spin.is_loading(), |s| s.opacity(0.55))
+        .child(refresh_glyph(16.0, spin))
+}
+
+/// Refresh icon button with explicit visual size, glyph size, and touch hit-slop (matching
+/// [`sized_icon_button`]) whose glyph spins clockwise when triggered.
+pub fn sized_refresh_button(
+    glyph_size: f32,
+    side: f32,
+    slop: f32,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    spin: motion::RefreshSpin,
+) -> ButtonElement {
+    small_button(name, Placement::Bottom)
+        .size(px(side))
+        .hit_slop(EdgeInsets::all(px(slop)))
+        .style_when(move || spin.is_spinning(), |s| s.text_color(crate::ui::paint::FOREGROUND))
+        .style_when(move || motion::is_reduced() && spin.is_loading(), |s| s.opacity(0.55))
+        .child(refresh_glyph(glyph_size, spin))
+}
+
 pub fn sidebar_icon_button(
     glyph: Icon,
     name: impl Fn() -> SharedString + Copy + 'static,

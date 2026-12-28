@@ -770,3 +770,135 @@ fn draft_pull_request_disables_merge_button_and_updates_in_place() {
     app.wait_for("text:Mark it ready for review before it can be merged.").unwrap();
     assert!(app.press("text:Merge PR").is_err(), "Merge PR must be disabled again after reverting to draft");
 }
+
+#[test]
+fn refresh_button_spins_through_loading_and_honors_reduce_motion() {
+    use crate::ui::{refresh_spin, sized_refresh_button};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RefreshSpinHarness() -> impl IntoElement {
+        let loading = signal(false);
+        let clicks = signal(0_u32);
+        let spin_starts = signal(0_u32);
+        let spin = refresh_spin(move || loading.get());
+        let was_spinning = stored(false);
+        effect(move || {
+            let now = spin.is_spinning();
+            let started = was_spinning.try_with(|prev| {
+                let started = !*prev && now;
+                *prev = now;
+                started
+            });
+            if started == Some(true) {
+                spin_starts.update(|n| *n += 1);
+            }
+        });
+        let trigger = move || {
+            clicks.update(|n| *n += 1);
+            spin.trigger();
+        };
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .gap_2()
+                .child(text(move || {
+                    format!("spinning:{}:starts:{}:clicks:{}", spin.is_spinning(), spin_starts.get(), clicks.get())
+                }))
+                .child(
+                    sized_refresh_button(18.0, 32.0, 6.0, || "Refresh".into(), spin)
+                        .test_id("refresh-btn")
+                        .on_press(trigger),
+                )
+                .child(
+                    button(Variant::Default, Size::Sm, "Start loading")
+                        .test_id("start-loading")
+                        .on_press(move || loading.set(true)),
+                )
+                .child(
+                    button(Variant::Default, Size::Sm, "Stop loading")
+                        .test_id("stop-loading")
+                        .on_press(move || loading.set(false)),
+                )
+        })
+    }
+
+    // Standard motion: a fast click starts and completes one smooth revolution, and an in-flight
+    // load transitions into the continuous UI-thread loop until loading clears.
+    let mut config = EngineConfig::new(Root::of::<RefreshSpinHarness>());
+    config.environment.os = Os::Ios;
+    config.viewport = ViewportSize::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:spinning:false:starts:0:clicks:0").unwrap();
+    app.press("id:refresh-btn").unwrap();
+    app.wait_for("text:spinning:false:starts:1:clicks:1").unwrap();
+
+    // While loading stays true, the refresh button enters the infinite spin loop (so press returns
+    // immediately without hanging) and stays spinning until loading finishes.
+    app.press("id:start-loading").unwrap();
+    app.press("id:refresh-btn").unwrap();
+    app.wait_for("text:spinning:true:starts:2:clicks:2").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        app.screen().count("text:spinning:true:starts:2:clicks:2").unwrap(),
+        1,
+        "refresh icon must keep spinning while loading stays true"
+    );
+    app.press("id:stop-loading").unwrap();
+    app.wait_for("text:spinning:false:starts:2:clicks:2").unwrap();
+
+    // Reduce Motion: clicking still triggers refresh without spinning.
+    let mut reduced_cfg = EngineConfig::new(Root::of::<RefreshSpinHarness>());
+    reduced_cfg.environment.os = Os::Ios;
+    reduced_cfg.environment.reduce_motion = true;
+    reduced_cfg.viewport = ViewportSize::new(Points(390.0), Points(844.0));
+    let mut reduced_app = Headless::start(reduced_cfg).unwrap();
+
+    reduced_app.wait_for("text:spinning:false:starts:0:clicks:0").unwrap();
+    reduced_app.press("id:refresh-btn").unwrap();
+    reduced_app.wait_for("text:spinning:false:starts:0:clicks:1").unwrap();
+}
+
+#[test]
+fn github_surface_stage_header_renders_animated_refresh_button() {
+    use super::GitHubSurface;
+    use crate::stage::{Presentation, Surface, SurfaceContext};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn StageRefreshHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-stage-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        desk.stage().open_github_item_in_stage(host, ProjectId("p1".into()), GitHubKind::PullRequest, 749, None);
+        let surface = std::rc::Rc::new(GitHubSurface::new(desk, open));
+        let ctx = SurfaceContext {
+            stage: desk.stage(),
+            presentation: computed(|| Presentation::Sheet),
+            active: computed(|| true),
+            in_switcher: computed(|| false),
+            field: crate::ui::LineField::named("stage-test", "Stage test"),
+        };
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(move || view().flex_1().flex_row().items_center().child(surface.header_tools(ctx)))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<StageRefreshHarness>());
+    config.environment.os = Os::Ios;
+    config.viewport = ViewportSize::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("id:gh-stage-refresh").unwrap();
+    app.press("id:gh-stage-refresh").unwrap();
+    app.wait_for("id:gh-stage-refresh").unwrap();
+}

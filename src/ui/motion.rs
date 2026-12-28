@@ -277,6 +277,165 @@ pub fn spin_ambient() -> MotionSpec {
     MotionSpec::new(timing).values(MotionChannel::Rotate, [0.0, 360.0])
 }
 
+/// Refresh icon spin timings (clockwise 360°): lead-in accelerates smoothly from rest to
+/// `0.60°/ms`, steady infinite UI-thread loops keep `0.60°/ms` while loading, and settle
+/// decelerates cleanly from `0.60°/ms` back to upright `0°` with C1 velocity continuity across
+/// every boundary.
+pub const REFRESH_SPIN_LEAD_MS: f32 = 340.0;
+pub const REFRESH_SPIN_LOOP_MS: f32 = 600.0;
+pub const REFRESH_SPIN_SETTLE_MS: f32 = 360.0;
+pub const REFRESH_SPIN_IN: Easing = Easing::Bezier(0.42, 0.0, 0.85, 0.83);
+pub const REFRESH_SPIN_OUT: Easing = Easing::Bezier(0.20, 0.24, 0.35, 1.0);
+
+/// Computes `(target_deg, duration_ms)` to decelerate clockwise from `current` degrees back to an
+/// upright multiple of `360°` while matching the steady `0.60°/ms` loop speed at entry.
+pub(crate) fn refresh_spin_settle_target(current: f32) -> (f32, f32) {
+    let rem = 360.0 - current.rem_euclid(360.0);
+    let arc = if rem < 90.0 { rem + 360.0 } else { rem };
+    let target = current + arc;
+    let loop_vel = 360.0 / REFRESH_SPIN_LOOP_MS;
+    let ms = (arc * (1.20 / loop_vel)).clamp(180.0, 720.0);
+    (target, ms)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshSpinPhase {
+    Idle,
+    LeadIn,
+    Looping,
+    Settling,
+}
+
+/// Drives a clockwise refresh-icon spin: clicking always plays at least one smooth 360°
+/// revolution, keeps spinning natively on the UI thread while `loading()` stays true, and settles
+/// cleanly back to upright `0°` once loading finishes. Honors Reduce Motion and app lifecycle.
+#[derive(Clone, Copy)]
+pub struct RefreshSpin {
+    angle: AnimatedValue,
+    phase: Signal<RefreshSpinPhase>,
+    again: Stored<bool>,
+    loading: Stored<std::rc::Rc<dyn Fn() -> bool>>,
+}
+
+pub fn refresh_spin(loading: impl Fn() -> bool + 'static) -> RefreshSpin {
+    RefreshSpin::new(loading)
+}
+
+impl RefreshSpin {
+    pub fn new(loading: impl Fn() -> bool + 'static) -> Self {
+        let spin = Self {
+            angle: animated_value(0.0_f32),
+            phase: signal(RefreshSpinPhase::Idle),
+            again: stored(false),
+            loading: stored(std::rc::Rc::new(loading)),
+        };
+        effect(move || {
+            let busy = spin.is_busy_tracked();
+            if !busy && spin.phase.get_untracked() == RefreshSpinPhase::Looping {
+                spin.settle_from_loop();
+            }
+        });
+        spin
+    }
+
+    pub fn angle(&self) -> &AnimatedValue {
+        &self.angle
+    }
+
+    pub fn is_spinning(&self) -> bool {
+        self.phase.get() != RefreshSpinPhase::Idle
+    }
+
+    pub fn is_loading(&self) -> bool {
+        let Some(f) = self.loading.try_with(|f| std::rc::Rc::clone(f)) else { return false };
+        f()
+    }
+
+    fn is_busy_tracked(self) -> bool {
+        self.is_loading() && !reduced() && lifecycle() != nsh_core::platform::Lifecycle::Background
+    }
+
+    fn is_busy_untracked(self) -> bool {
+        let Some(f) = self.loading.try_with(|f| std::rc::Rc::clone(f)) else { return false };
+        untracked(|| f()) && !reduced() && untracked(lifecycle) != nsh_core::platform::Lifecycle::Background
+    }
+
+    /// Starts a clockwise refresh spin (or queues one more turn if already spinning).
+    pub fn trigger(self) {
+        if reduced() {
+            return;
+        }
+        if self.phase.get_untracked() != RefreshSpinPhase::Idle {
+            let _ = self.again.try_with(|a| *a = true);
+            return;
+        }
+        self.start_turn();
+    }
+
+    fn start_turn(self) {
+        self.phase.set(RefreshSpinPhase::LeadIn);
+        let _ = self.again.try_with(|a| *a = false);
+        drop(spawn(async move {
+            self.angle.set(0.0);
+            if !self.angle.timing(180.0, REFRESH_SPIN_LEAD_MS, REFRESH_SPIN_IN).await {
+                let _ = self.phase.try_set(RefreshSpinPhase::Idle);
+                return;
+            }
+            if self.is_busy_untracked() {
+                let _ = self.again.try_with(|a| *a = false);
+                if !self.phase.try_set(RefreshSpinPhase::Looping) {
+                    return;
+                }
+                let _ = self.angle.keyframes(
+                    [Keyframe::new(180.0), Keyframe::new(540.0)],
+                    KeyframeTiming::new(REFRESH_SPIN_LOOP_MS).easing(Easing::Linear).infinite(),
+                );
+                return;
+            }
+            if !self.phase.try_set(RefreshSpinPhase::Settling) {
+                return;
+            }
+            if !self.angle.timing(360.0, REFRESH_SPIN_SETTLE_MS, REFRESH_SPIN_OUT).await {
+                let _ = self.phase.try_set(RefreshSpinPhase::Idle);
+                return;
+            }
+            self.angle.set(0.0);
+            self.finish_settle();
+        }));
+    }
+
+    fn settle_from_loop(self) {
+        if !self.phase.try_set(RefreshSpinPhase::Settling) {
+            return;
+        }
+        if reduced() || untracked(lifecycle) == nsh_core::platform::Lifecycle::Background {
+            self.angle.set(0.0);
+            let _ = self.phase.try_set(RefreshSpinPhase::Idle);
+            return;
+        }
+        drop(spawn(async move {
+            self.angle.stop();
+            let current = self.angle.value().await;
+            let (target, ms) = refresh_spin_settle_target(current);
+            if !self.angle.timing(target, ms, REFRESH_SPIN_OUT).await {
+                let _ = self.phase.try_set(RefreshSpinPhase::Idle);
+                return;
+            }
+            self.angle.set(0.0);
+            self.finish_settle();
+        }));
+    }
+
+    fn finish_settle(self) {
+        let repeat = self.again.try_with(|a| std::mem::replace(a, false)).unwrap_or(false) || self.is_busy_untracked();
+        if repeat && !reduced() && untracked(lifecycle) != nsh_core::platform::Lifecycle::Background {
+            self.start_turn();
+        } else {
+            let _ = self.phase.try_set(RefreshSpinPhase::Idle);
+        }
+    }
+}
+
 /// Header action button (`Open >`) gliding gently into place once the host confirms a role card.
 pub fn card_action_arrives() -> MotionSpec {
     if reduced() {
@@ -1107,5 +1266,42 @@ mod tests {
         assert!(swipe_committed(false, 55.0, 0.0, 220.0, SwipeRule::HORIZONTAL_ROW));
         assert!(swipe_committed(false, 20.0, 520.0, 220.0, SwipeRule::HORIZONTAL_ROW));
         assert!(!swipe_committed(false, 80.0, -450.0, 220.0, SwipeRule::HORIZONTAL_ROW));
+    }
+
+    #[test]
+    fn refresh_spin_curves_match_velocity_at_every_segment_boundary() {
+        let Easing::Bezier(in_x1, in_y1, in_x2, in_y2) = REFRESH_SPIN_IN else {
+            panic!("REFRESH_SPIN_IN must be a cubic bezier");
+        };
+        let Easing::Bezier(out_x1, out_y1, out_x2, out_y2) = REFRESH_SPIN_OUT else {
+            panic!("REFRESH_SPIN_OUT must be a cubic bezier");
+        };
+        // Control points stay strictly inside [0, 1] (no overshoot or reversal).
+        for p in [in_x1, in_y1, in_x2, in_y2, out_x1, out_y1, out_x2, out_y2] {
+            assert!((0.0..=1.0).contains(&p), "control point out of bounds: {p}");
+        }
+        // Starts smoothly from rest and ends smoothly at upright 360° / 0°.
+        assert_eq!(in_y1, 0.0);
+        assert_eq!(out_y2, 1.0);
+
+        let loop_vel = 360.0 / REFRESH_SPIN_LOOP_MS;
+        let lead_end_vel = ((1.0 - in_y2) / (1.0 - in_x2)) * (180.0 / REFRESH_SPIN_LEAD_MS);
+        let settle_start_vel = (out_y1 / out_x1) * (180.0 / REFRESH_SPIN_SETTLE_MS);
+        assert!(
+            (lead_end_vel - loop_vel).abs() < 0.005,
+            "lead-in exit velocity {lead_end_vel:.4} must match steady loop {loop_vel:.4}"
+        );
+        assert!(
+            (settle_start_vel - loop_vel).abs() < 0.005,
+            "settle entry velocity {settle_start_vel:.4} must match steady loop {loop_vel:.4}"
+        );
+
+        // Settle target always finishes clockwise at an exact upright multiple of 360°.
+        for deg in [0.0_f32, 45.0, 180.0, 270.0, 350.0, 535.0] {
+            let (target, ms) = refresh_spin_settle_target(deg);
+            assert!(target >= deg + 90.0, "settle arc from {deg}° must be >= 90°, got {target}°");
+            assert!((target.rem_euclid(360.0)).abs() < 1e-4, "target {target}° must land upright at 0°");
+            assert!((180.0..=720.0).contains(&ms), "settle duration {ms}ms out of bounds");
+        }
     }
 }
