@@ -1,3 +1,4 @@
+mod character;
 mod files;
 mod providers;
 mod tools;
@@ -657,6 +658,11 @@ pub fn tool_badge(tool: ToolIcon, size: f32) -> Svg {
 
 pub fn provider_badge(logo: ProviderLogo, size: f32) -> Svg {
     svg(logo.badge_source()).size(px(size)).flex_shrink_0()
+}
+
+/// Icebow's character, in its own colors.
+pub fn character(size: f32) -> Svg {
+    svg(character::source()).size(px(size)).flex_shrink_0()
 }
 
 #[cfg(test)]

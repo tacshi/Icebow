@@ -33,6 +33,7 @@ what the sessions are doing: blue while one runs, amber when one needs the perso
 - `src/presence/app_icon.rs` draws the same scene flat, without the glass, for the swatches in
   Settings, holds the one-colour glyph of the macOS menu bar and the Windows system tray, and
   changes the icon in the Dock and on iOS.
+- `src/ui/icons/character.rs` draws the agent at its bench on its own, for the `No project` rows.
 - `packaging/ios/widgets/IcebowMark.swift` draws both, flat scene and glyph, for the iOS widgets.
 
 ## On a phone
