@@ -9,7 +9,7 @@ use nsh_core::{
 };
 
 use super::{
-    icons::{Icon, ProviderLogo, icon, icon_of, provider_badge},
+    icons::{Icon, ProviderLogo, character, icon, icon_of, provider_badge},
     motion,
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
@@ -675,6 +675,16 @@ pub fn glyph_tile(glyph: Icon) -> View {
         .bg(crate::ui::paint::MUTED)
         .text_color(crate::ui::paint::MUTED_FG)
         .child(icon(glyph, 16.0))
+}
+
+/// Leading tile of a `No project` row: Icebow's character, for a session in no folder of its own.
+pub fn no_project_tile() -> View {
+    view()
+        .size(px(TILE))
+        .flex_shrink_0()
+        .rounded(crate::ui::paint::CORNER_SM)
+        .bg(crate::ui::paint::MUTED)
+        .child(character(TILE))
 }
 
 /// Leading slot for a connection row, showing the provider's full-color logo badge over the
