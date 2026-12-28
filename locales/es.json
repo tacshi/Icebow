@@ -1390,6 +1390,7 @@
       "listening_src_tap_mic_to_finish": "Escuchando (%{src}) · Toca el micrófono para terminar",
       "mac_mic": "Micrófono del Mac",
       "main": "Principal",
+      "pc_mic": "Micrófono del PC",
       "point_at": "Señalar",
       "quick_branch_and_pr": "Rama y PR",
       "quick_branch_and_pr_spoken": "Crear una rama y abrir una pull request",
@@ -2717,7 +2718,7 @@
           }
         }
       },
-      "description": "Controla Icebow en macOS con un mando de voz Bluetooth de Xiaomi (RC003 / 2 Pro) o un mando HID compatible con Android TV con navegación espacial por cruceta, micrófono BLE walkie-talkie y guía en pantalla.",
+      "description": "Controla Icebow en macOS y Windows con un mando de voz Bluetooth de Xiaomi (RC003 / 2 Pro) o un mando HID compatible con Android TV con navegación espacial por cruceta, micrófono BLE walkie-talkie y guía en pantalla.",
       "name": "Mando Xiaomi / Android TV"
     }
   },

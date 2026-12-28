@@ -21,7 +21,12 @@ use objc2::{
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSNumber, NSString};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-use crate::adpcm::{ImaAdpcmDecoder, parse_audio_sync};
+use crate::{
+    adpcm::{ImaAdpcmDecoder, parse_audio_sync},
+    atvv::{
+        CMD_GET_CAPS, CMD_MIC_CLOSE, CMD_MIC_OPEN, CTL_AUDIO_START, CTL_AUDIO_STOP, CTL_AUDIO_SYNC, CTL_START_SEARCH,
+    },
+};
 
 #[link(name = "CoreBluetooth", kind = "framework")]
 unsafe extern "C" {}
@@ -35,15 +40,6 @@ const CB_MANAGER_STATE_POWERED_ON: isize = 5;
 const CB_CHAR_PROP_WRITE_WITHOUT_RESPONSE: usize = 0x04;
 const CB_WRITE_WITH_RESPONSE: usize = 0;
 const CB_WRITE_WITHOUT_RESPONSE: usize = 1;
-
-// ATVV opcodes
-const ATVV_CMD_GET_CAPS: [u8; 6] = [0x0A, 0x01, 0x00, 0x00, 0x03, 0x03];
-const ATVV_CMD_MIC_OPEN: [u8; 2] = [0x0C, 0x00];
-const ATVV_CTL_AUDIO_STOP: u8 = 0x00;
-const ATVV_CTL_AUDIO_START: u8 = 0x04;
-const ATVV_CTL_START_SEARCH: u8 = 0x08;
-const ATVV_CTL_AUDIO_SYNC: u8 = 0x0A;
-const ATVV_CMD_MIC_CLOSE: u8 = 0x0D;
 
 /// Thread-safe handle to the main-thread `CoreBluetooth` ATVV client.
 #[derive(Debug, Default)]
@@ -219,7 +215,7 @@ define_class!(
                 if let Some(tx) = st.tx_char.clone() {
                     if !st.caps_sent {
                         st.caps_sent = true;
-                        write_bytes(peripheral, &tx, &ATVV_CMD_GET_CAPS);
+                        write_bytes(peripheral, &tx, &CMD_GET_CAPS);
                     }
                     if st.want_mic {
                         st.decoder.reset();
@@ -228,7 +224,7 @@ define_class!(
                 }
             });
             if let Some(tx) = open_now {
-                write_bytes(peripheral, &tx, &ATVV_CMD_MIC_OPEN);
+                write_bytes(peripheral, &tx, &CMD_MIC_OPEN);
             }
         }
 
@@ -260,22 +256,22 @@ define_class!(
             } else if uuid_matches(characteristic, ATVV_CTL_UUID) {
                 let mut reply_open = None;
                 STATE.with_borrow_mut(|st| match bytes[0] {
-                    ATVV_CTL_START_SEARCH => {
+                    CTL_START_SEARCH => {
                         if st.want_mic {
                             st.decoder.reset();
                             reply_open = st.tx_char.clone();
                         }
                     }
-                    ATVV_CTL_AUDIO_START => {
+                    CTL_AUDIO_START => {
                         st.decoder.reset();
                         st.session_id = bytes.get(3).copied();
                     }
-                    ATVV_CTL_AUDIO_SYNC => {
+                    CTL_AUDIO_SYNC => {
                         if let Some((pred, idx)) = parse_audio_sync(bytes) {
                             st.decoder.sync(pred, idx);
                         }
                     }
-                    ATVV_CTL_AUDIO_STOP => {
+                    CTL_AUDIO_STOP => {
                         st.pcm_tx = None;
                         st.want_mic = false;
                         st.session_id = None;
@@ -283,7 +279,7 @@ define_class!(
                     _ => {}
                 });
                 if let Some(tx) = reply_open {
-                    write_bytes(peripheral, &tx, &ATVV_CMD_MIC_OPEN);
+                    write_bytes(peripheral, &tx, &CMD_MIC_OPEN);
                 }
             }
         }
@@ -341,7 +337,7 @@ fn start_on_main(mtm: MainThreadMarker, generation: u64, pcm_tx: UnboundedSender
     });
 
     if let Some((periph, tx)) = ready_pair {
-        write_bytes(&periph, &tx, &ATVV_CMD_MIC_OPEN);
+        write_bytes(&periph, &tx, &CMD_MIC_OPEN);
     } else if let Some(central) = need_connect {
         connect_known_remote(&central);
     }
@@ -359,8 +355,8 @@ fn stop_on_main(generation: u64) {
             let conn_state: isize = unsafe { msg_send![&*periph, state] };
             if conn_state == 2 {
                 let payload = match st.session_id.take() {
-                    Some(sid) => vec![ATVV_CMD_MIC_CLOSE, sid],
-                    None => vec![ATVV_CMD_MIC_CLOSE],
+                    Some(sid) => vec![CMD_MIC_CLOSE, sid],
+                    None => vec![CMD_MIC_CLOSE],
                 };
                 close_cmd = Some((periph, tx, payload));
             }

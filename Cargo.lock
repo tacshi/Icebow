@@ -2432,6 +2432,7 @@ dependencies = [
  "shell-words",
  "tokio",
  "windows",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -2535,6 +2536,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "tokio",
+ "windows",
 ]
 
 [[package]]

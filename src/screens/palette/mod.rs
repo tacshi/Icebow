@@ -1868,7 +1868,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             } else {
                                 cmds.as_ref()
                             };
-                            SharedString::from(format!("{sw} Switch \u{00b7} {cmds} Commands"))
+                            let close = actions
+                                .desk
+                                .plugins()
+                                .back_stand_in()
+                                .map_or_else(String::new, |back| format!("{back} Close \u{00b7} "));
+                            SharedString::from(format!("{close}{sw} Switch \u{00b7} {cmds} Commands"))
                         },
                         Type::Micro,
                     )

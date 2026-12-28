@@ -1390,6 +1390,7 @@
       "listening_src_tap_mic_to_finish": "Écoute (%{src}) · Touchez le micro pour terminer",
       "mac_mic": "Micro du Mac",
       "main": "Principale",
+      "pc_mic": "Micro du PC",
       "point_at": "Désigner",
       "quick_branch_and_pr": "Branche et PR",
       "quick_branch_and_pr_spoken": "Créer une branche et ouvrir une pull request",
@@ -2717,7 +2718,7 @@
           }
         }
       },
-      "description": "Contrôlez Icebow sur macOS avec une télécommande vocale Bluetooth Xiaomi (RC003 / 2 Pro) ou une télécommande HID Android TV compatible : navigation spatiale par croix directionnelle, micro BLE talkie-walkie et guide à l'écran.",
+      "description": "Contrôlez Icebow sur macOS et Windows avec une télécommande vocale Bluetooth Xiaomi (RC003 / 2 Pro) ou une télécommande HID Android TV compatible : navigation spatiale par croix directionnelle, micro BLE talkie-walkie et guide à l'écran.",
       "name": "Télécommande Xiaomi / Android TV"
     }
   },

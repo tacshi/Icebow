@@ -16,7 +16,7 @@ pub(crate) use icebow_tv_remote::{RemoteButton, RemoteControl, RemoteEvent, Remo
 use icebow_tv_remote::{RemoteGesture, SuppressedEvent};
 use nsh_core::{
     keymap::{Key, Keystroke},
-    platform::Lifecycle,
+    platform::{Lifecycle, Os},
     prelude::*,
 };
 use serde_json::Value;
@@ -154,6 +154,11 @@ impl TvRemotePlugin {
 
     pub(crate) fn connected(self) -> Option<RemoteInfo> {
         self.connected.get()
+    }
+
+    /// Whether the connected remote's Back and Volume buttons never get here.
+    pub(crate) fn loses_back_and_volume(self) -> bool {
+        self.connected.with(|remote| remote.as_ref().is_some_and(RemoteInfo::loses_back_and_volume))
     }
 
     pub(crate) fn prompt(self) -> Option<RemoteInfo> {
@@ -388,8 +393,10 @@ impl TvRemotePlugin {
                     // unmodified `Key::Home` and `Key::F(1)` even if macOS delivers the leaked
                     // `NSEvent` before `IOHIDDevice`'s input callback records it; otherwise
                     // `k("home")` / `k("f1")` fire `NavGlance` immediately and hijack
-                    // `Hold Home` / `2× Home` / `Tap TV`.
-                    matches!(stroke.key, Key::Home | Key::F(1))
+                    // `Hold Home` / `2× Home` / `Tap TV`. On Windows the listener tells the two
+                    // keyboards apart, and the user's own Home and F1 go on working.
+                    try_os() != Some(Os::Windows)
+                        && matches!(stroke.key, Key::Home | Key::F(1))
                         && stroke.modifiers == nsh_core::keymap::Modifiers::default()
                         && control.should_seize()
                         && self.connected.with_untracked(Option::is_some)
@@ -426,12 +433,17 @@ impl TvRemotePlugin {
         if !self.enabled.get_untracked() {
             return false;
         }
-        self.kb.dispatch_plugin_trigger(
+        let handled = self.kb.dispatch_plugin_trigger(
             TV_REMOTE_NAMESPACE,
             trigger.canonical(),
             remote_trigger_to_nav_action(trigger),
             repeat,
-        )
+        );
+        // Where Back can't be heard, Hold Left is Back whenever it has nothing else to do.
+        handled
+            || (trigger == RemoteTrigger::hold(RemoteButton::Left)
+                && untracked(|| self.loses_back_and_volume())
+                && self.handle_trigger(RemoteTrigger::tap(RemoteButton::Back), repeat))
     }
 
     pub(crate) fn handle_mic(self, pressed: bool) -> bool {

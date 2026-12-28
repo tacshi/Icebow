@@ -246,6 +246,14 @@ pub(crate) fn remote_mode_pill(
 
 const REMOTE_HINT_STRIP_H: f32 = 28.0;
 
+/// The gesture that stands in for Back on a remote whose Back button can't be heard.
+pub(crate) const HOLD_LEFT: &str = "Hold \u{25c0}";
+
+/// Names the button that goes back in a hint written for one that has it.
+fn with_back_button(plugin: TvRemotePlugin, hint: SharedString) -> SharedString {
+    if plugin.loses_back_and_volume() { SharedString::from(hint.replace("< ", &format!("{HOLD_LEFT} "))) } else { hint }
+}
+
 /// Slim docked contextual D-pad hint strip placed directly below the top bar whenever TV remote
 /// mode is expanded (`New session`, `Navigate`, `Stage`, or `Paused`).
 pub(crate) fn remote_mode_hint_strip(
@@ -381,6 +389,7 @@ pub(crate) fn remote_mode_hint_strip(
                         }
                     }
                 };
+                let hints = move || with_back_button(plugin, hints());
                 let content = view()
                     .flex_1()
                     .min_w_0()
@@ -596,15 +605,33 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
                                     .child(hud_legend_row("\u{25b2}\u{25bc}\u{25c0}\u{25b6}", dpad_desc))
                                     .child(hud_legend_row("OK / Hold OK", ok_desc))
                                     .child(hud_legend_row("Hold / 2\u{00d7} Mic", mic_desc))
-                                    .child(hud_legend_row("< / Hold <", || {
-                                        SharedString::from("Exit mode, reject, or dismiss / Never allow")
-                                    }))
+                                    .child(when(
+                                        move || !plugin.loses_back_and_volume(),
+                                        || {
+                                            hud_legend_row("< / Hold <", || {
+                                                SharedString::from("Exit mode, reject, or dismiss / Never allow")
+                                            })
+                                        },
+                                    ))
+                                    .child(when(
+                                        move || plugin.loses_back_and_volume(),
+                                        || {
+                                            hud_legend_row(HOLD_LEFT, || {
+                                                SharedString::from("Exit mode, reject, or dismiss")
+                                            })
+                                        },
+                                    ))
                                     .child(hud_legend_row("\u{2261} / 2\u{00d7}\u{2261} / Hold \u{2261}", || {
                                         SharedString::from("Quick Switcher / Commands / Guide")
                                     }))
-                                    .child(hud_legend_row("+ / \u{2212}", || {
-                                        SharedString::from("Previous / Next session")
-                                    }))
+                                    .child(when(
+                                        move || !plugin.loses_back_and_volume(),
+                                        || {
+                                            hud_legend_row("+ / \u{2212}", || {
+                                                SharedString::from("Previous / Next session")
+                                            })
+                                        },
+                                    ))
                                     .child(hud_legend_row("\u{23fb} / Hold \u{23fb}", || {
                                         SharedString::from("Stop agent / Pause remote (pocket lock)")
                                     })),
