@@ -4,6 +4,7 @@
 mod dispatch;
 mod forge;
 mod format;
+pub(in crate::agent) mod own;
 mod plugin_mcp;
 mod schedules;
 mod schema;
@@ -246,7 +247,7 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
     .flatten()
 }
 
-fn named_with(name: &str, require_mcp: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
+fn named_with(name: &str, require_mcp: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<(&str, &'static str)> {
     let name = name.trim();
     let mcp = ["mcp__", "mcp.", "mcp/", "mcp_"].into_iter().find_map(|prefix| name.strip_prefix(prefix));
     let served = match mcp {
@@ -256,7 +257,8 @@ fn named_with(name: &str, require_mcp: bool, lookup: fn(&str) -> Option<&'static
     };
     let rest = served.strip_prefix(SERVER)?;
     let gaps: &[&str] = &["__", ".", "/", ": ", "_"];
-    lookup(gaps.iter().find_map(|gap| rest.strip_prefix(gap))?)
+    let tool = gaps.iter().find_map(|gap| rest.strip_prefix(gap))?;
+    Some((tool, lookup(tool)?))
 }
 
 fn mcp_pair(pair: &Value) -> Option<(&str, &str)> {
@@ -266,16 +268,16 @@ fn mcp_pair(pair: &Value) -> Option<(&str, &str)> {
     Some((server, tool))
 }
 
-fn from_mcp_pair(pair: &Value, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
+fn from_mcp_pair(pair: &Value, lookup: fn(&str) -> Option<&'static str>) -> Option<(&str, &'static str)> {
     let (server, tool) = mcp_pair(pair)?;
-    (server == SERVER).then(|| lookup(tool)).flatten()
+    (server == SERVER).then(|| lookup(tool).map(|found| (tool, found))).flatten()
 }
 
 fn mcp_tool_title_matches(title: Option<&str>, tool: &str) -> bool {
     title.and_then(|title| title.trim().strip_prefix("MCP Tool ")).map(str::trim) == Some(tool)
 }
 
-fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<&'static str> {
+fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str>) -> Option<(&str, &'static str)> {
     if let Some(found) = from_mcp_pair(&call["_meta"]["jetbrains"]["air"]["mcp"], lookup)
         .or_else(|| from_mcp_pair(&call["_meta"]["gemini-cli"]["mcp"], lookup))
     {
@@ -299,7 +301,7 @@ fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str
         && server == SERVER
         && mcp_tool_title_matches(call["title"].as_str(), tool)
     {
-        return lookup(tool);
+        return lookup(tool).map(|found| (tool, found));
     }
     if has_explicit {
         return explicit.into_iter().flatten().find_map(|name| named_with(name, false, lookup));
@@ -308,8 +310,13 @@ fn own_inner(call: &Value, strict: bool, lookup: fn(&str) -> Option<&'static str
     call["title"].as_str().and_then(|title| named_with(title, require_mcp, lookup))
 }
 
+pub(super) fn identify_own(call: &Value) -> Option<own::OwnTool> {
+    own_inner(call, false, busy).map(|(tool, busy)| own::OwnTool { tool: tool.to_owned(), busy })
+}
+
+#[cfg(test)]
 pub(super) fn own(call: &Value) -> Option<&'static str> {
-    own_inner(call, false, busy)
+    own_inner(call, false, busy).map(|(_, busy)| busy)
 }
 
 fn collect_tool_input_objects<'a>(call: &'a Value, parsed_strings: &'a mut Vec<Value>) -> Vec<&'a Value> {
@@ -385,11 +392,11 @@ fn is_safe_preview_act_call(call: &Value) -> bool {
 /// True when `call` targets Icebow's `preview_act` MCP tool and is either `eval` or lacks a
 /// verified safe non-`eval` action (so it must be hard-gated and never auto-approved).
 pub(super) fn is_gated_preview_act_call(call: &Value) -> bool {
-    own_inner(call, false, busy) == busy(PREVIEW_ACT) && !is_safe_preview_act_call(call)
+    own_inner(call, false, busy).map(|(_, busy)| busy) == busy(PREVIEW_ACT) && !is_safe_preview_act_call(call)
 }
 
 pub(super) fn auto_allow(call: &Value) -> Option<&'static str> {
-    let found = own_inner(call, true, auto_allow_lookup)?;
+    let (_, found) = own_inner(call, true, auto_allow_lookup)?;
     if found == busy(PREVIEW_ACT).unwrap_or_default() && !is_safe_preview_act_call(call) {
         return None;
     }
@@ -397,7 +404,7 @@ pub(super) fn auto_allow(call: &Value) -> Option<&'static str> {
 }
 
 pub(super) fn auto_allow_read_only(call: &Value) -> Option<&'static str> {
-    own_inner(call, true, read_only_busy)
+    own_inner(call, true, read_only_busy).map(|(_, busy)| busy)
 }
 
 const CALL_IDS: [&str; 1] = ["claudecode/toolUseId"];

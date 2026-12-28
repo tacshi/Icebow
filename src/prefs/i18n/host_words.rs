@@ -91,6 +91,12 @@ fn listed(names: &str) -> String {
 /// `text` in the person's language where the host wrote it, unchanged otherwise. Reading this
 /// inside a reactive binding follows the language.
 pub(crate) fn said(text: &str) -> SharedString {
+    if text.starts_with("Could not ")
+        && let Some((head, reason)) = text.split_once(": ")
+        && let Some(pattern) = patterns().iter().find(|pattern| pattern.holes.is_empty() && pattern.words[0] == head)
+    {
+        return tr_args("app.turn_step.reason_join", &[("said", &tr(&pattern.key)), ("reason", &reason)]);
+    }
     for pattern in patterns() {
         let Some(filled) = pattern.filled(text) else { continue };
         if pattern.holes.is_empty() {
@@ -151,8 +157,69 @@ mod tests {
             "To sessions with Icebow\u{2019}s tools",
             "Tidy the tide tables",
             "Moved task 12 back to To do: Drafts: keep them",
+            "Read the team board",
+            "Checked your computers",
+            "Read CI logs",
+            "Could not read CI logs",
+            "Could not read CI logs: No linked pull request in this session.",
+            "Could not run Linear \u{00b7} Create issue",
+            "Could not run Linear \u{00b7} Create issue: Unauthorized",
         ] {
             assert_eq!(said(text).as_str(), text);
         }
+    }
+
+    #[test]
+    fn own_tool_done_and_failed_sentences_translate_in_other_locales() {
+        use nsh_core::prelude::*;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::prefs::i18n::{AppLanguage, translations};
+
+        #[component]
+        fn HostWordsBench() -> impl IntoElement {
+            let body = || {
+                view()
+                    .flex_1()
+                    .gap_2()
+                    .child(text(|| said("Read the team board")))
+                    .child(text(|| said("Checked your computers")))
+                    .child(text(|| said("Could not read CI logs: No linked pull request.")))
+                    .child(text(|| said("Could not run Linear \u{00b7} Create issue: Unauthorized")))
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label("lang-ja")
+                            .on_press(|| set_locale(AppLanguage::Ja.locale()))
+                            .child(text("lang-ja")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label("lang-fr")
+                            .on_press(|| set_locale(AppLanguage::Fr.locale()))
+                            .child(text("lang-fr")),
+                    )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(body)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<HostWordsBench>().translations(translations()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(640.0), Points(480.0));
+        let mut app = Headless::start(config).expect("start headless host_words bench");
+
+        app.wait_for("Read the team board").expect("en board");
+        app.wait_for("Could not read CI logs: No linked pull request.").expect("en failed ci");
+
+        app.press("label:lang-ja >> nth=0").expect("switch ja");
+        app.wait_for("チームボードを読み取りました").expect("ja board");
+        app.wait_for("コンピュータを確認しました").expect("ja computers");
+        app.wait_for("CI ログを読み取れませんでした：No linked pull request.").expect("ja failed ci");
+        app.wait_for("Linear · Create issue を実行できませんでした：Unauthorized").expect("ja failed plugin");
+
+        app.press("label:lang-fr >> nth=0").expect("switch fr");
+        app.wait_for("Tableau d’équipe lu").expect("fr board");
+        app.wait_for("Impossible de lire les journaux CI : No linked pull request.").expect("fr failed ci");
+        app.wait_for("Impossible d’exécuter Linear · Create issue : Unauthorized").expect("fr failed plugin");
     }
 }
