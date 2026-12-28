@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "이 세션은 폴더에서 작업하지 않습니다."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 저장됨",
       "bytes_saved_as_saved": "%{bytes} · %{saved}(으)로 저장됨",
       "close_attached_files": "첨부 파일 닫기",
       "close_handed_files": "전달된 파일 닫기",

@@ -262,9 +262,7 @@ pub(super) fn host_status_text(entry: &HostPluginEntry, platforms: &[String]) ->
         PluginTier::Subprocess | PluginTier::Mcp => tr_string("settings.plugins.fleet.installed"),
         PluginTier::Declarative | PluginTier::Unknown => tr_string("settings.agents.merged.ready"),
     };
-    let state = if s.running { tr_string("common.running") } else { idle };
-    let base =
-        if s.scorecard.calls_ok > 0 { format!("{state} \u{00b7} {}ms", s.scorecard.p50_latency_ms) } else { state };
+    let base = if s.running { tr_string("common.running") } else { idle };
     if s.local_enabled_override == Some(true) {
         tr_args_string("settings.plugins.fleet.on_locally", &[("base", &base)])
     } else {
@@ -754,7 +752,7 @@ mod tests {
         summary.scorecard.calls_ok = 3;
         summary.scorecard.p50_latency_ms = 14;
         entry.summary = Some(summary);
-        assert_eq!(host_status_text(&entry, &[]), "Running \u{00b7} 14ms");
+        assert_eq!(host_status_text(&entry, &[]), "Running", "how fast its calls are is not a state");
     }
 
     #[test]

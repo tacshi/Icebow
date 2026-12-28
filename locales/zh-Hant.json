@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "此工作階段未在任何資料夾中工作。"
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 已儲存",
       "bytes_saved_as_saved": "%{bytes} · 已儲存為 %{saved}",
       "close_attached_files": "關閉附件",
       "close_handed_files": "關閉交付檔案",

@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "このセッションはフォルダーで作業していません。"
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 保存済み",
       "bytes_saved_as_saved": "%{bytes} · %{saved} として保存",
       "close_attached_files": "添付ファイルを閉じる",
       "close_handed_files": "受け取ったファイルを閉じる",

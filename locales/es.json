@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "Esta sesión no trabaja en ninguna carpeta."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · guardado",
       "bytes_saved_as_saved": "%{bytes} · guardado como %{saved}",
       "close_attached_files": "Cerrar archivos adjuntos",
       "close_handed_files": "Cerrar archivos entregados",

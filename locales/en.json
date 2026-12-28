@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "This session works in no folder."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · saved",
       "bytes_saved_as_saved": "%{bytes} · saved as %{saved}",
       "close_attached_files": "Close attached files",
       "close_handed_files": "Close handed files",

@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "Cette session ne travaille dans aucun dossier."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · enregistré",
       "bytes_saved_as_saved": "%{bytes} · enregistré sous %{saved}",
       "close_attached_files": "Fermer les fichiers joints",
       "close_handed_files": "Fermer les fichiers remis",

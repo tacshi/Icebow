@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "此会话未在任何文件夹中工作。"
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 已保存",
       "bytes_saved_as_saved": "%{bytes} · 已保存为 %{saved}",
       "close_attached_files": "关闭附件",
       "close_handed_files": "关闭交付文件",
