@@ -147,19 +147,54 @@ fn host_machine_names(host: crate::host::Host) -> (String, Vec<String>) {
     (computer_display, names)
 }
 
+/// What a computer reports of a Rex server it is connected to.
+#[derive(Clone, Copy)]
+pub(in crate::screens) struct ReportedRex<'a> {
+    endpoint: &'a str,
+    label: &'a str,
+    icon: Option<&'a str>,
+    discovered_from: Option<&'a str>,
+    server_id: Option<&'a str>,
+    is_local: bool,
+}
+
+impl<'a> From<&'a icebow_proto::RexHostDetail> for ReportedRex<'a> {
+    fn from(detail: &'a icebow_proto::RexHostDetail) -> Self {
+        Self {
+            endpoint: &detail.host,
+            label: &detail.label,
+            icon: detail.icon.as_deref(),
+            discovered_from: detail.discovered_from.as_deref(),
+            server_id: detail.server_host_id.as_deref(),
+            is_local: detail.is_local,
+        }
+    }
+}
+
+impl<'a> From<&'a icebow_proto::RexHostStatus> for ReportedRex<'a> {
+    fn from(status: &'a icebow_proto::RexHostStatus) -> Self {
+        Self {
+            endpoint: &status.host,
+            label: &status.label,
+            icon: status.icon.as_deref(),
+            discovered_from: status.discovered_from.as_deref(),
+            server_id: status.server_host_id.as_deref(),
+            is_local: status.is_local,
+        }
+    }
+}
+
 /// The name and icon to show for a Rex server `host` is connected to, and whether it runs on `host`.
 ///
 /// One that runs on another computer of `desk` goes by that computer's name, as it does there:
-/// `rockymac-rex` reached from a PC is `RockyMac`.
-pub(in crate::screens) fn rex_host_presentation(
+/// `rockymac-rex` reached from a PC is `RockyMac`. Which computer that is, the one that reports the
+/// same server as its own knows best; else the server's address names it.
+pub(in crate::screens) fn rex_host_presentation<'a>(
     desk: crate::desk::Desk,
     host: crate::host::Host,
-    raw_endpoint: &str,
-    raw_label: &str,
-    raw_icon: Option<&str>,
-    discovered_from: Option<&str>,
-    reported_local: bool,
+    server: impl Into<ReportedRex<'a>>,
 ) -> (String, Option<String>, bool) {
+    let server = server.into();
     let as_run_by = |computer: crate::host::Host, discovered_from: Option<&str>, reported_local: bool| {
         let (computer_display, names) = host_machine_names(computer);
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -167,35 +202,35 @@ pub(in crate::screens) fn rex_host_presentation(
             computer.elsewhere(),
             &computer_display,
             &refs,
-            raw_endpoint,
-            raw_label,
-            raw_icon,
+            server.endpoint,
+            server.label,
+            server.icon,
             discovered_from,
             reported_local,
         )
     };
-    let here = as_run_by(host, discovered_from, reported_local);
+    let here = as_run_by(host, server.discovered_from, server.is_local);
     if here.2 {
         return here;
     }
-    desk.hosts()
-        .into_iter()
-        .filter(|other| *other != host)
-        .map(|other| as_run_by(other, None, false))
-        .find(|(_, _, runs_there)| *runs_there)
-        .map_or(here, |(label, icon, _)| (label, icon, false))
+    let reports_it_as_own = |computer: &crate::host::Host| {
+        server.server_id.is_some_and(|id| {
+            computer.rex_statuses().iter().any(|own| own.is_local && own.server_host_id.as_deref() == Some(id))
+        })
+    };
+    let others: Vec<_> = desk.hosts().into_iter().filter(|other| *other != host).collect();
+    // How `host` came to know the server decides whether it counts as its own, not whose name it has.
+    let there = match others.iter().copied().find(reports_it_as_own) {
+        Some(other) => Some(as_run_by(other, None, true)),
+        None => others.into_iter().map(|other| as_run_by(other, None, false)).find(|(_, _, runs_there)| *runs_there),
+    };
+    there.map_or(here, |(label, icon, _)| (label, icon, false))
 }
 
-pub(in crate::screens) fn rex_host_presentation_untracked(
+pub(in crate::screens) fn rex_host_presentation_untracked<'a>(
     desk: crate::desk::Desk,
     host: crate::host::Host,
-    raw_endpoint: &str,
-    raw_label: &str,
-    raw_icon: Option<&str>,
-    discovered_from: Option<&str>,
-    reported_local: bool,
+    server: impl Into<ReportedRex<'a>>,
 ) -> (String, Option<String>, bool) {
-    nsh_core::prelude::untracked(|| {
-        rex_host_presentation(desk, host, raw_endpoint, raw_label, raw_icon, discovered_from, reported_local)
-    })
+    nsh_core::prelude::untracked(|| rex_host_presentation(desk, host, server))
 }

@@ -105,25 +105,9 @@ fn collect_list_candidates(
             detail_idx,
         );
         let (display_label, effective_icon, is_local) = if untracked_read {
-            rex_host_presentation_untracked(
-                desk,
-                host,
-                &detail.host,
-                &detail.label,
-                detail.icon.as_deref(),
-                detail.discovered_from.as_deref(),
-                detail.is_local,
-            )
+            rex_host_presentation_untracked(desk, host, detail)
         } else {
-            rex_host_presentation(
-                desk,
-                host,
-                &detail.host,
-                &detail.label,
-                detail.icon.as_deref(),
-                detail.discovered_from.as_deref(),
-                detail.is_local,
-            )
+            rex_host_presentation(desk, host, detail)
         };
         let group = server_group_from_detail_with(detail, &display_label, effective_icon, is_local);
         out.push(DedupCandidate { priority, identity, value: (host, group) });

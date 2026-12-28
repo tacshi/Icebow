@@ -44,15 +44,7 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
                         .iter()
                         .filter(|h| h.state == RexHostState::Connected)
                         .map(|h| {
-                            let (display_label, effective_icon, _) = super::rex_host_presentation(
-                                desk,
-                                host,
-                                &h.host,
-                                &h.label,
-                                h.icon.as_deref(),
-                                h.discovered_from.as_deref(),
-                                h.is_local,
-                            );
+                            let (display_label, effective_icon, _) = super::rex_host_presentation(desk, host, h);
                             (h.id.clone(), display_label, effective_icon)
                         })
                         .collect::<Vec<_>>()

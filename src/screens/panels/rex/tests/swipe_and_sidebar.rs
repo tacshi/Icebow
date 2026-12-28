@@ -1039,7 +1039,7 @@ fn resolve_rex_host_presentation_uses_this_mac_on_desktop_and_real_name_on_mobil
 #[test]
 fn rex_server_on_a_paired_computer_goes_by_that_computers_name() -> Result<(), Box<dyn std::error::Error>> {
     use icebow_client::{Link, Update};
-    use icebow_proto::HostSettings;
+    use icebow_proto::{HostSettings, RexHostStatus};
     use nsh_core::geometry::Points;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -1074,9 +1074,24 @@ fn rex_server_on_a_paired_computer_goes_by_that_computers_name() -> Result<(), B
                 ..HostSettings::default()
             })));
             mac.hear_for_test(Update::Host("RockyMac".into()));
+            mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "RockyMac".into(),
+                rex_hosts: vec![RexHostStatus {
+                    id: "server".into(),
+                    host: "unix:///tmp/server.sock".into(),
+                    server_host_id: Some("macs-own".into()),
+                    is_local: true,
+                    ..RexHostStatus::default()
+                }],
+                ..HostSettings::default()
+            })));
             pc.rex_list().set(Some(RexListSnapshot {
                 hosts: vec![
                     server("rockymac-rex", "rockymac-rex"),
+                    RexHostDetail {
+                        server_host_id: Some("macs-own".into()),
+                        ..server("macbookpro-rex", "macbookpro-rex")
+                    },
                     server("rockymac-rex-1", "Work Rig"),
                     server("studio-rex", "studio-rex"),
                 ],
@@ -1102,10 +1117,11 @@ fn rex_server_on_a_paired_computer_goes_by_that_computers_name() -> Result<(), B
     let mut cfg = EngineConfig::new(Root::of::<PairedRexNameBench>());
     cfg.viewport = nsh_core::Size::new(Points(900.0), Points(200.0));
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
-    // A name someone gave, and a server on a computer that is not paired, stay as they are.
+    // The Mac reports `macbookpro-rex` as its own, though the address does not name it. A name someone
+    // gave, and a server on a computer that is not paired, stay as they are.
     app.wait_for(
-        "text:rockymac-rex=RockyMac/computer/false, studio-rex=studio-rex/rex/false, \
-         rockymac-rex-1=Work Rig/computer/false",
+        "text:macbookpro-rex=RockyMac/computer/false, rockymac-rex=RockyMac/computer/false, \
+         studio-rex=studio-rex/rex/false, rockymac-rex-1=Work Rig/computer/false",
     )?;
     Ok(())
 }

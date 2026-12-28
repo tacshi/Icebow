@@ -1151,15 +1151,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
             rows.iter()
                 .map(|m| {
                     let h = &m.primary.status;
-                    let (title, _, _) = rex_host_presentation(
-                        desk,
-                        m.primary.host,
-                        &h.host,
-                        &h.label,
-                        h.icon.as_deref(),
-                        h.discovered_from.as_deref(),
-                        h.is_local,
-                    );
+                    let (title, _, _) = rex_host_presentation(desk, m.primary.host, h);
                     (h.label.to_ascii_lowercase(), title)
                 })
                 .collect::<std::collections::HashMap<String, String>>()
@@ -1223,15 +1215,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                             .min_by_key(|t| (!t.host.connected(), t.host.elsewhere()));
                         let can_edit = edit_source.is_some();
                         let can_remove = can_edit;
-                        let (title, effective_icon, is_local) = rex_host_presentation(
-                            desk,
-                            primary_host,
-                            &host_item.host,
-                            &host_item.label,
-                            host_item.icon.as_deref(),
-                            host_item.discovered_from.as_deref(),
-                            host_item.is_local,
-                        );
+                        let (title, effective_icon, is_local) = rex_host_presentation(desk, primary_host, host_item);
                         let effective_icon = effective_icon.or_else(|| {
                             Some(icebow_proto::suggest_rex_host_icon(&host_item.host, &title, is_local).to_owned())
                         });

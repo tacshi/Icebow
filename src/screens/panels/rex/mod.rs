@@ -191,27 +191,9 @@ pub(super) use crate::screens::rex_host_presentation_untracked;
 
 pub(super) fn rex_detail_display_label(desk: Desk, host: Host, detail: &RexHostDetail, untracked_read: bool) -> String {
     if untracked_read {
-        rex_host_presentation_untracked(
-            desk,
-            host,
-            &detail.host,
-            &detail.label,
-            detail.icon.as_deref(),
-            detail.discovered_from.as_deref(),
-            detail.is_local,
-        )
-        .0
+        rex_host_presentation_untracked(desk, host, detail).0
     } else {
-        rex_host_presentation(
-            desk,
-            host,
-            &detail.host,
-            &detail.label,
-            detail.icon.as_deref(),
-            detail.discovered_from.as_deref(),
-            detail.is_local,
-        )
-        .0
+        rex_host_presentation(desk, host, detail).0
     }
 }
 
@@ -223,15 +205,7 @@ fn rex_target_bar_host(desk: Desk, host: Host, target: &RexTarget) -> (String, I
             h.id == target.host_id
                 || (!target.host_label.is_empty() && h.label.eq_ignore_ascii_case(&target.host_label))
         })?;
-        let (label, icon, _) = rex_host_presentation(
-            desk,
-            host,
-            &detail.host,
-            &detail.label,
-            detail.icon.as_deref(),
-            detail.discovered_from.as_deref(),
-            detail.is_local,
-        );
+        let (label, icon, _) = rex_host_presentation(desk, host, detail);
         Some((label, host_icon(icon.as_deref())))
     });
     resolved.unwrap_or_else(|| (target.host_display().to_owned(), Icon::Rex))
