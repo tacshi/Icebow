@@ -8,9 +8,9 @@ use icebow_proto::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Brought, Grown, Interrupted, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, alloc_public_id,
-    as_it_stands, bump, changed, held_in, lookup_row, now_ms, push_agent, put, put_said, row_in, seq, state_name,
-    state_named, summary, summed, write_held,
+    Brought, Grown, Interrupted, Kept, Landing, Left, LeftOver, RawMadePlace, SUMMARY, Store, Then, Timed, add,
+    alloc_public_id, as_it_stands, bump, changed, held_in, lookup_row, now_ms, push_agent, put, put_said, row_in, seq,
+    state_name, state_named, summary, summed, write_held,
 };
 use crate::{attached, files::Worktree};
 
@@ -75,14 +75,94 @@ impl Store {
         query_session_places(&self.db, id)
     }
 
-    pub(crate) fn keep_before(&mut self, session: &SessionId, turn: u64, kept: &Kept) -> Result<()> {
+    /// Keeps how a repository was as `turn` began, with the message `said` that began it.
+    pub(crate) fn keep_before(&mut self, session: &SessionId, turn: u64, said: Option<u64>, kept: &Kept) -> Result<()> {
         let id = self.row(session)?;
-        insert_turn_before(&self.db, id, turn, kept)
+        insert_turn_before(&self.db, id, turn, said, kept)
+    }
+
+    /// The repositories as each turn found and left them, from the turn the message `said` began on,
+    /// the earliest first: empty when that message began none.
+    pub(crate) fn kept_from(&self, session: &SessionId, said: u64) -> Result<Vec<Kept>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        let mut of = self.db.prepare(
+            "SELECT turn, position, name, path, before, after, files, shown FROM turns
+             WHERE session_id = ?1 AND turn >= (SELECT min(turn) FROM turns WHERE session_id = ?1 AND said = ?2)
+             ORDER BY turn, position",
+        )?;
+        let kept = of.query_map(params![id, said as i64], parse_kept_turn_row)?;
+        Ok(kept.map(|row| row.map(|(_, kept)| kept)).collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn keep_after(&mut self, session: &SessionId, turn: u64, position: u32, left: &Left) -> Result<()> {
         let id = self.row(session)?;
         update_turn_after(&self.db, id, turn, position, left)
+    }
+
+    /// Notes that the files are again as they were before the turn the message `said` began: that
+    /// turn, and all after it, changed nothing that is left.
+    pub(crate) fn took_back(&mut self, session: &SessionId, said: u64) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        self.db.execute(
+            "UPDATE turns SET after = before, files = 0, shown = NULL
+             WHERE session_id = ?1 AND turn >= (SELECT min(turn) FROM turns WHERE session_id = ?1 AND said = ?2)",
+            params![id, said as i64],
+        )?;
+        let changes = query_latest_changes(&self.db, id)?;
+        let changes = changes.map(|changes| serde_json::to_string(&changes)).transpose()?;
+        update_session_column_if_changed(&mut self.db, id, "changes", changes.as_deref())
+    }
+
+    /// The repository at `position` as each turn found and left it, the latest first.
+    pub(crate) fn kept_at(&self, session: &SessionId, position: u32) -> Result<Vec<(u64, Kept)>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        let mut of = self.db.prepare(
+            "SELECT turn, position, name, path, before, after, files, shown FROM turns
+             WHERE session_id = ?1 AND position = ?2 ORDER BY turn DESC",
+        )?;
+        let kept = of.query_map(params![id, position], parse_kept_turn_row)?;
+        Ok(kept.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Notes the branch and commit a repository is on since a person did something there after `turn`.
+    pub(crate) fn moved_on(
+        &self,
+        session: &SessionId,
+        turn: u64,
+        position: u32,
+        on: Option<(String, String)>,
+    ) -> Result<()> {
+        let id = self.row(session)?;
+        let (branch, head) = on.unzip();
+        self.db.execute(
+            "UPDATE turns SET branch = ?4, head = ?5 WHERE session_id = ?1 AND turn = ?2 AND position = ?3",
+            params![id, turn as i64, position, branch, head],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps what is left of the work in a repository since a person took some of it away, or brought
+    /// it back, after `turn`.
+    pub(crate) fn keep_left(
+        &mut self,
+        session: &SessionId,
+        turn: u64,
+        position: u32,
+        left: &LeftOver,
+    ) -> Result<Option<Event>> {
+        let id = self.row(session)?;
+        self.db.execute(
+            "UPDATE turns SET shown = ?4, files = ?5 WHERE session_id = ?1 AND turn = ?2 AND position = ?3",
+            params![id, turn as i64, position, left.shown, left.of_turn],
+        )?;
+        let elsewhere = query_kept_turns(&self.db, id, None)?.iter().any(|(_, kept)| kept.position != position);
+        let changes = if left.in_all == 0 && !elsewhere {
+            Changes { turn, files: 0, projects: Vec::new() }
+        } else {
+            let Some(changes) = query_latest_changes(&self.db, id)? else { return Ok(None) };
+            changes
+        };
+        update_session_column_if_changed(&mut self.db, id, "changes", Some(&serde_json::to_string(&changes)?))
     }
 
     pub(crate) fn landings(&self, session: &SessionId) -> Result<Vec<Landing>> {
@@ -105,13 +185,14 @@ impl Store {
         update_session_column_if_changed(&mut self.db, id, "changes", Some(&kept))
     }
 
+    /// Keeps what waits to be committed or pushed in `repositories`, all those `session` works in.
     pub(crate) fn set_git_work(
         &mut self,
         session: &SessionId,
-        git_work: Option<&icebow_proto::GitWork>,
+        repositories: &[icebow_proto::GitWork],
     ) -> Result<Option<Event>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let encoded = git_work.map(serde_json::to_string).transpose()?;
+        let encoded = icebow_proto::GitWork::together(repositories).as_ref().map(serde_json::to_string).transpose()?;
         update_session_column_if_changed(&mut self.db, id, "git_work", encoded.as_deref())
     }
 
@@ -962,21 +1043,31 @@ fn parse_place_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Kept> {
         path: PathBuf::from(row.get::<_, String>(2)?),
         before: String::new(),
         after: None,
+        shown: None,
         files: 0,
     })
 }
 
-fn insert_turn_before(db: &Connection, id: i64, turn: u64, kept: &Kept) -> Result<()> {
+fn insert_turn_before(db: &Connection, id: i64, turn: u64, said: Option<u64>, kept: &Kept) -> Result<()> {
     db.execute(
-        "INSERT OR REPLACE INTO turns (session_id, turn, position, name, path, before) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, turn as i64, kept.position, kept.name, kept.path.to_string_lossy(), kept.before],
+        "INSERT OR REPLACE INTO turns (session_id, turn, position, name, path, before, said)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            turn as i64,
+            kept.position,
+            kept.name,
+            kept.path.to_string_lossy(),
+            kept.before,
+            said.map(|said| said as i64)
+        ],
     )?;
     Ok(())
 }
 
 fn update_turn_after(db: &Connection, id: i64, turn: u64, position: u32, left: &Left) -> Result<()> {
     db.execute(
-        "UPDATE turns SET after = ?4, files = ?5, branch = ?6, head = ?7
+        "UPDATE turns SET after = ?4, files = ?5, branch = ?6, head = ?7, shown = NULL
          WHERE session_id = ?1 AND turn = ?2 AND position = ?3",
         params![id, turn as i64, position, left.after, left.files, left.branch, left.head],
     )?;
@@ -1020,11 +1111,25 @@ fn query_unsettled_sessions(db: &Connection) -> Result<Vec<SessionId>> {
 
 fn query_kept_turns(db: &Connection, id: i64, turn: Option<u64>) -> Result<Vec<(u64, Kept)>> {
     let mut of = db.prepare(
-        "SELECT turn, position, name, path, before, after, files FROM turns
-         WHERE session_id = ?1 AND (turn = ?2 OR (?2 IS NULL AND files > 0)) ORDER BY turn DESC, position",
+        "SELECT turn, position, name, path, before, after, files, shown FROM turns
+         WHERE session_id = ?1 AND (turn = ?2 OR (?2 IS NULL AND (files > 0 OR shown IS NOT NULL)))
+         ORDER BY turn DESC, position",
     )?;
     let kept = of.query_map(params![id, turn.map(|t| t as i64)], parse_kept_turn_row)?;
     Ok(kept.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What the latest turn that left any file changed did.
+fn query_latest_changes(db: &Connection, id: i64) -> Result<Option<Changes>> {
+    let mut left = query_kept_turns(db, id, None)?;
+    left.retain(|(_, kept)| kept.files > 0);
+    let Some(turn) = left.first().map(|(turn, _)| *turn) else { return Ok(None) };
+    left.retain(|(of, _)| *of == turn);
+    Ok(Some(Changes {
+        turn,
+        files: left.iter().map(|(_, kept)| kept.files).sum(),
+        projects: left.into_iter().map(|(_, kept)| kept.name).collect(),
+    }))
 }
 
 fn parse_kept_turn_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(u64, Kept)> {
@@ -1037,6 +1142,7 @@ fn parse_kept_turn_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(u64, Kept)>
             before: row.get(4)?,
             after: row.get(5)?,
             files: row.get::<_, i64>(6)? as u32,
+            shown: row.get(7)?,
         },
     ))
 }
@@ -1548,7 +1654,7 @@ fn query_items_after(db: &Connection, id: i64, cursor: Option<Seq>) -> Result<Ve
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn parse_timed_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timed> {
+pub(super) fn parse_timed_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Timed> {
     let place = seq(row)?;
     let at: i64 = row.get(1)?;
     let body: String = row.get(2)?;

@@ -109,3 +109,8 @@ Play must be updated by Google Play: before step 9, that build has to leave out 
 
 `icebow-relay`'s programs and image are made by the *Release icebow-relay* workflow: run it by hand, or push a tag such as
 `relay-v0.1.0`. `scripts/install-relay.sh` needs it run once.
+
+## The Linux host
+
+The packages that `scripts/install-host.sh` downloads are made by the *Release Icebow's Linux host* workflow, for amd64 and
+arm64: run it by hand to update `host-latest`, or push a tag such as `host-v0.1.0`. The installer needs it run once.

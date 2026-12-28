@@ -256,6 +256,31 @@ pub fn search_field(
         .child(stop_searching(on_end))
 }
 
+/// The field that finds words in what is shown, called `named`: it takes the keyboard as it comes.
+/// Return goes on, with `along` beside what is typed, and its cross puts it away.
+pub fn find_field<M>(
+    at: ElementRef,
+    named: impl Fn() -> SharedString + Copy + 'static,
+    typed: impl Fn() -> String + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_next: impl Fn() + 'static,
+    along: impl IntoChild<M>,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    search_frame()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .focus_within(|s| s.border_color(crate::ui::paint::RING))
+        .child(
+            search_input(at, move || named().to_string(), named, typed, on_type, escape_ends(on_end))
+                .auto_focus(true)
+                .submit_behavior(SubmitBehavior::Submit)
+                .on_submit(move |_: &str| on_next()),
+        )
+        .child(along)
+        .child(stop_searching(on_end))
+}
+
 /// The field that searches the sidebar list, always at its top: quiet until focused or typed in,
 /// with a reactive placeholder and screen-reader label (`Search` / `Search Rex`).
 pub fn side_search_with(

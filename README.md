@@ -40,10 +40,10 @@ or start new work from any computer or phone you have paired.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/glance-dark.webp">
-  <img alt="Glance: every running session as a card, with what each agent is doing now." src="docs/screenshots/glance-light.webp">
+  <img alt="Overview: every running session as a card, with what each agent is doing now." src="docs/screenshots/glance-light.webp">
 </picture>
 
-**Glance** shows what every agent is doing now.
+**Overview** shows what every agent is doing now.
 
 </td>
     <td width="50%">
@@ -63,8 +63,8 @@ or start new work from any computer or phone you have paired.
 
 ### Every agent in one place
 
-- Claude Code, Codex, Antigravity, OpenCode, Grok Build, GitHub Copilot, Pi, Factory Droid, Amp, Trae and
-  OMP, and any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com). Icebow uses
+- Claude Code, Codex, Antigravity, OpenCode, Grok Build, GitHub Copilot, Pi, Factory Droid, Amp, Trae, OMP,
+  Gemini CLI, Kiro, Qwen Code, Kimi Code, Cline, Auggie, Kilo Code, Mistral Vibe, Junie and Devin, and any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com). Icebow uses
   the copy you have installed, or keeps one of its own up to date.
 - Your own sign-ins and plans. Each account shows what it has left, and a session can carry on with another
   agent when one runs out.
@@ -76,7 +76,11 @@ or start new work from any computer or phone you have paired.
 - Each session's steps, commands, edits, plans and pictures as they happen, and the files, changes and pages it
   leaves behind.
 - A folder of its own for each session (a git worktree), so several can work in one repository at once.
-- Terminals, a file browser, a preview of your dev server and Canvases, pages an agent draws for you, beside
+- Commit, push and open a pull request without asking the agent. Discard or stash what you do not want, or go back to
+  an earlier message with the files as they were then.
+- Find words in a conversation, or in all of them.
+- Work that begins by itself at the times you choose, such as every weekday at 9:00.
+- Terminals, a file browser you can edit in, a preview of your dev server and Canvases, pages an agent draws for you, beside
   the session.
 - Pull requests and issues of GitHub, GitLab, Codeberg, Gitea, Forgejo and Bitbucket: read, review, watch the
   checks, and merge.
@@ -86,6 +90,7 @@ or start new work from any computer or phone you have paired.
 - Pair devices with a code. They find each other on your network, over Tailscale, or through a relay, and what
   they say is encrypted from end to end.
 - Start work on any of them from any other. A project that is on two computers is one project.
+- Open a computer's sessions in a browser, where there is no app to install.
 - Phones hear when a session finishes or needs you, and you can answer from the notice.
 
 ### You decide what runs
@@ -97,7 +102,8 @@ or start new work from any computer or phone you have paired.
 
 ### Made to fit in
 
-- Native on every platform, in light and dark, with your accent colour, and usable by keyboard and screen reader.
+- Native on every platform, in light and dark, with your accent colour, a choice of themes or a picture of your own behind
+  it all, and usable by keyboard and screen reader.
 - In English, 简体中文, 繁體中文, 日本語, 한국어, Français and Español.
 - Plugins for Linear, Notion, Slack, Discord, Figma, Jira and Confluence, Azure DevOps and more, or your own.
 
@@ -116,6 +122,16 @@ Icebow updates itself after that, from releases signed with its own key.
 
 Then open Icebow. It finds the agents on your computer, helps you sign in to them, and brings in earlier
 sessions if you like. To add a phone or a second computer, open **Settings → Devices** and pair it.
+
+### A Linux computer or server
+
+Run the host there, with no screen, and use it from Icebow on your other devices:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-host.sh | sh
+```
+
+It starts on its own and prints a code to pair with. More in [running parts of Icebow yourself](docs/self-hosting.md).
 
 ### Phones and tablets
 

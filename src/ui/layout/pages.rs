@@ -198,7 +198,26 @@ pub fn stacked<M>(
     on_back: impl Fn() + 'static,
     content: impl IntoChild<M>,
 ) -> NavPage {
-    let content = view().flex_1().min_h(px(0.0)).bg(tokens::page()).child(content);
+    stacked_in(view().flex_1().min_h(px(0.0)).bg(tokens::page()).child(content), key, bar, on_back)
+}
+
+/// A page of the app itself, [`stacked`]: the picture chosen is behind what it holds. Each has its
+/// own, so none shows through another as they move.
+pub fn stacked_over_picture<M>(
+    key: impl Into<SharedString>,
+    bar: Option<PageBar>,
+    on_back: impl Fn() + 'static,
+    content: impl IntoChild<M>,
+) -> NavPage {
+    stacked_in(tokens::pictured(view().flex_1().min_h(px(0.0))).child(content), key, bar, on_back)
+}
+
+fn stacked_in(
+    content: View,
+    key: impl Into<SharedString>,
+    bar: Option<PageBar>,
+    on_back: impl Fn() + 'static,
+) -> NavPage {
     let page_width = signal(0.0_f32);
     // Laid out under the system's bar: its top is where the bar ends and its width is the bar's
     // width (whether full-screen on a phone or a detail pane on a tablet).

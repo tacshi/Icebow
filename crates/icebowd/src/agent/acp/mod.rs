@@ -846,8 +846,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Err(refused("busy"));
         }
         self.doing = Doing::Idle;
-        if !self.opened().await.map_err(|why| format!("{why:#}"))? {
-            return Err("The agent could not pick up this session, so it cannot go back in it.".to_owned());
+        if self.session.is_none() {
+            // Never one begun afresh in its place: that would leave the conversation behind for good.
+            let opened = reconnect(&self.command, &self.start).await.map_err(|why| {
+                crate::host_log!("a session was not picked up to go back in it: {why:#}");
+                "The agent could not pick up this session, so it cannot go back in it.".to_owned()
+            })?;
+            self.apply_opened(opened);
         }
         let session = self.session.as_mut().ok_or_else(|| refused(""))?;
         let asked = json!({ "sessionId": session.id, "cursorId": cursor });

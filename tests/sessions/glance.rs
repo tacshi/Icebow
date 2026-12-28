@@ -11,8 +11,8 @@ use nsh_core::{
 
 use super::*;
 
-const GLANCE: &str = "label:Glance at the sessions";
-const CLOSE: &str = "label:Close Glance";
+const GLANCE: &str = "label:Overview of the sessions";
+const CLOSE: &str = "label:Close Overview";
 const TILES: &str = "id:glance";
 const PLANNED: &str = "label:/^To-dos, 2 of 3 done/";
 

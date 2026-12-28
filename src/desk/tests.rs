@@ -3,19 +3,19 @@ use nsh_core::prelude::PastedFile;
 use icebow_proto::{AgentCommand, Project, ProjectId};
 
 use super::{
-    about,
     composer::{
         OwnCommand, ProviderOffer, artifact_asked, asked_for, finish_staged, found_by, fresh_slot,
         merge_non_empty_offers, named_offer_rank, pasted_name, pick_bare_session, pick_empty_at_offers,
         pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier, with_own,
         without_active_query, written_in,
     },
-    found_in,
     hosts::{
         MeetTracker, PeerReachSlot, dev_daemon_candidates, host_retry_delay, meet_retry_delay,
         pick_failover_host_index, stale_peer_reach_updates,
     },
-    in_order_added, last_used, most_recent_first, search_words,
+    in_order_added, last_used,
+    list::{about, found_in, search_words},
+    most_recent_first,
 };
 
 fn project(name: &str, added_ms: u64) -> Project {

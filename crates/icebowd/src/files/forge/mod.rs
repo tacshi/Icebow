@@ -13,6 +13,7 @@ mod gitlab;
 mod glob;
 pub(crate) mod pattern;
 pub(crate) mod plugin;
+pub(super) mod pr_detect;
 mod registry;
 
 use std::{future::Future, path::Path, pin::Pin};
@@ -34,7 +35,7 @@ pub(crate) use self::{
 };
 use crate::files::{
     BranchPr, PrLinkMeta,
-    github::{MergedBranch, PrSnapshot, QuotaStatus},
+    github::{MergedBranch, NewPull, OpenedPull, PrSnapshot, QuotaStatus},
 };
 
 pub(crate) type ForgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -205,6 +206,9 @@ pub(crate) trait ForgeProvider: Send + Sync {
         body: &'a str,
     ) -> ForgeFuture<'a, Result<()>>;
     fn delete_ref<'a>(&'a self, folder: &'a Path, id: &'a str) -> ForgeFuture<'a, Result<()>>;
+    /// Whether Icebow can open a pull request itself on the forge `folder` is pushed to.
+    fn opens_pulls(&self, folder: &Path) -> bool;
+    fn create_pull<'a>(&'a self, folder: &'a Path, new: &'a NewPull) -> ForgeFuture<'a, Result<OpenedPull>>;
     fn revert_pr<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<u64>>;
 }
 

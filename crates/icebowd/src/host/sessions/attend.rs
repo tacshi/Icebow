@@ -127,7 +127,7 @@ impl Sessions {
                         }
                         self.touch_live_progress(session, id);
                         active_origin = origin_plugin;
-                        self.keep_before(session, turn, continues).await;
+                        self.keep_before(session, turn, of, continues).await;
                         let text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
                         self.touch_live_progress(session, id);
                         let _ = to_agent.as_ref().map(|to| {
@@ -427,23 +427,19 @@ impl Sessions {
                 .keep_forks(session, forks)
                 .map(|kept| kept.into_iter().for_each(|event| self.tell(Change::Shell(event)))),
             Did::Rewound { operation, outcome } => {
-                let waiting = {
-                    let mut pending = self.rewinds();
-                    if pending.get(session).is_some_and(|p| p.operation == operation) {
-                        pending.remove(session)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(waiting) = waiting {
+                if let Some((to, done)) = self.rewinds.answered(session, operation) {
                     let recorded = outcome.and_then(|()| {
-                        let (timed, event) = self.store().rewind(session, waiting.to).map_err(|e| e.to_string())?;
+                        let (timed, event) = self.store().rewind(session, to).map_err(|e| e.to_string())?;
                         self.tell(Change::Item { session: session.clone(), timed });
                         self.tell(Change::Shell(event));
-                        self.plugin_rewound(session, waiting.to);
+                        self.plugin_rewound(session, to);
                         Ok(())
                     });
-                    let _ = waiting.done.send(recorded);
+                    // Whoever asked ends the rewind, once the files are back too; no one is left to
+                    // when they gave up waiting.
+                    if done.send(recorded).is_err() {
+                        self.rewinds.over(session, operation);
+                    }
                 }
                 Ok(())
             }

@@ -76,14 +76,15 @@ pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
                     post_to_main(move |env| start_on_main(env, generation, tx));
                 } else {
                     let _ = tx.send(Event::Error(
-                        "Allow Microphone access in Android Settings to dictate into the Line.".to_owned(),
+                        "Allow Microphone access in Android Settings to dictate into the message box.".to_owned(),
                     ));
                 }
             });
         }
         _ => {
-            let _ = tx
-                .send(Event::Error("Allow Microphone access in Android Settings to dictate into the Line.".to_owned()));
+            let _ = tx.send(Event::Error(
+                "Allow Microphone access in Android Settings to dictate into the message box.".to_owned(),
+            ));
         }
     }
 
@@ -351,7 +352,7 @@ fn handle_listener(
                 }
                 ERROR_INSUFFICIENT_PERMISSIONS => {
                     let _ = tx.send(Event::Error(
-                        "Allow Microphone access in Android Settings to dictate into the Line.".to_owned(),
+                        "Allow Microphone access in Android Settings to dictate into the message box.".to_owned(),
                     ));
                 }
                 ERROR_NETWORK_TIMEOUT | ERROR_NETWORK => {

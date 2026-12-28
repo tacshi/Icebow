@@ -1327,6 +1327,24 @@ impl Stage {
         });
     }
 
+    /// The file open on one of `hosts`: on one other than at `before`, where there is one.
+    pub(crate) fn file_opened_on(
+        &self,
+        hosts: &[Host],
+        before: Option<&std::path::Path>,
+    ) -> Option<(Host, crate::host::OpenedFile)> {
+        let mut found = None;
+        for host in hosts {
+            let is_new = before.is_some_and(|before| *before != **host.place().home());
+            if (is_new || found.is_none())
+                && let Some(open) = host.opened_file()
+            {
+                found = Some((*host, open));
+            }
+        }
+        found
+    }
+
     /// Syncs an active `host.opened_file()` into the Right Stage (for file reads initiated
     /// directly on `Host`, such as `/artifact [query]` resolving asynchronously).
     pub(crate) fn sync_file_in_stage(&self, host: Host) {
@@ -1337,7 +1355,7 @@ impl Stage {
             {
                 prev.close_file();
             }
-            if untracked(|| host.opened_file().is_some()) {
+            if untracked(|| self.file_opened_on(&[host], None).is_some()) {
                 self.file_host.set(Some(host));
                 self.open(SurfaceId::file());
             } else {

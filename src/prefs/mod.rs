@@ -1,5 +1,9 @@
+mod backdrop;
 pub(crate) mod i18n;
 pub(crate) mod keybindings;
+mod palette;
+pub(crate) use backdrop::{BACKDROP_TYPES, Backdrop, NoBackdrop, chosen_backdrop};
+pub(crate) use palette::{Palette, chosen_palette};
 
 use std::{
     collections::HashMap,
@@ -17,6 +21,8 @@ const ICON: &str = "icon";
 const LANGUAGE: &str = "language";
 const TEXT_SIZE: &str = "text_size";
 const SYSTEM_ACCENT: &str = "system_accent";
+const PALETTE: &str = "palette";
+const BACKDROP: &str = "backdrop";
 const PIN: &str = "pin";
 const STAGE_WIDTH: &str = "stage_width";
 const STAGE_SPLIT: &str = "stage_split";
@@ -581,6 +587,8 @@ struct Chosen {
     language: AppLanguage,
     text_size: TextSize,
     system_accent: bool,
+    palette: Palette,
+    backdrop: Option<Backdrop>,
     pinned: Vec<(String, String)>,
     stage_width: Option<f32>,
     stage_split: Option<f32>,
@@ -619,6 +627,8 @@ impl Default for Chosen {
             language: AppLanguage::default(),
             text_size: TextSize::default(),
             system_accent: false,
+            palette: Palette::default(),
+            backdrop: None,
             pinned: Vec::new(),
             stage_width: None,
             stage_split: None,
@@ -660,6 +670,8 @@ impl Chosen {
                 (TEXT_SIZE, size) => chosen.text_size = TextSize::from_key(size).unwrap_or_default(),
                 (SYSTEM_ACCENT, "on" | "true" | "1") => chosen.system_accent = true,
                 (SYSTEM_ACCENT, "off" | "false" | "0") => chosen.system_accent = false,
+                (PALETTE, palette) => chosen.palette = Palette::from_key(palette).unwrap_or_default(),
+                (BACKDROP, line) => chosen.backdrop = Backdrop::read(folder, line),
                 (PIN, pair) => {
                     if let Some((agent, model)) = pair.split_once('\t')
                         && !agent.is_empty()
@@ -786,6 +798,12 @@ impl Chosen {
         }
         if self.system_accent {
             out.push_str(&format!("{SYSTEM_ACCENT}=on\n"));
+        }
+        if self.palette != Palette::default() {
+            out.push_str(&format!("{PALETTE}={}\n", self.palette.key()));
+        }
+        if let Some(line) = self.backdrop.as_ref().and_then(Backdrop::line) {
+            out.push_str(&format!("{BACKDROP}={line}\n"));
         }
         for (agent, model) in &self.pinned {
             out.push_str(&format!("{PIN}={}\t{}\n", clean_cell(agent), clean_cell(model)));
@@ -969,6 +987,8 @@ impl Prefs {
         i18n::apply_language(chosen.language, isolated);
         set_font_scale(chosen.text_size.scale());
         publish_system_accent(chosen.system_accent);
+        palette::publish(chosen.palette);
+        backdrop::publish(chosen.backdrop.clone());
         publish_terminal_cursor_blink(chosen.terminal_cursor_blink);
         publish_terminal_cmd_key(chosen.terminal_cmd_key);
         if !isolated {
@@ -1019,6 +1039,35 @@ impl Prefs {
     pub(crate) fn set_system_accent(&self, on: bool) {
         publish_system_accent(on);
         self.keep(|chosen| chosen.system_accent = on);
+    }
+
+    pub(crate) fn palette(&self) -> Palette {
+        self.chosen.with(|chosen| chosen.palette)
+    }
+
+    pub(crate) fn set_palette(&self, palette: Palette) {
+        palette::publish(palette);
+        self.keep(|chosen| chosen.palette = palette);
+    }
+
+    pub(crate) fn backdrop(&self) -> Option<Backdrop> {
+        self.chosen.with(|chosen| chosen.backdrop.clone())
+    }
+
+    /// Where a picture to have behind the app is kept, for [`Backdrop::kept`].
+    pub(crate) fn backdrop_folder(&self) -> PathBuf {
+        self.folder.get()
+    }
+
+    /// Puts `backdrop` behind the app, or nothing, and forgets the picture there before.
+    pub(crate) fn set_backdrop(&self, backdrop: Option<Backdrop>) {
+        let before = self.chosen.with_untracked(|chosen| chosen.backdrop.clone());
+        backdrop::publish(backdrop.clone());
+        let now = backdrop.as_ref().map(|now| now.picture.clone());
+        self.keep(|chosen| chosen.backdrop = backdrop);
+        if let Some(before) = before.filter(|before| Some(&before.picture) != now.as_ref()) {
+            let _ = std::fs::remove_file(before.picture);
+        }
     }
 
     pub(crate) fn pinned(&self) -> Vec<(SharedString, SharedString)> {
@@ -1363,6 +1412,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_palette_chosen_is_kept() {
+        for palette in Palette::ALL {
+            assert_eq!(Palette::from_key(palette.key()), Some(palette));
+        }
+        let folder = std::env::temp_dir().join(format!("mf-palette-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("prefs"), "palette=nord\n").unwrap();
+        assert_eq!(Chosen::read(&folder).palette, Palette::Nord);
+        std::fs::write(folder.join("prefs"), "palette=gone\n").unwrap();
+        assert_eq!(Chosen::read(&folder).palette, Palette::Icebow);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn what_was_chosen_reads_back_and_anything_else_is_as_it_was() {
         let folder = std::env::temp_dir().join(format!("icebow-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -1378,6 +1441,8 @@ mod tests {
                     language: AppLanguage::ZhHans,
                     text_size: TextSize::Large,
                     system_accent: true,
+                    palette: Palette::default(),
+                    backdrop: None,
                     pinned,
                     stage_width: Some(460.0),
                     stage_split: Some(0.62),
@@ -1428,6 +1493,8 @@ mod tests {
                 language: AppLanguage::System,
                 text_size: TextSize::System,
                 system_accent: false,
+                palette: Palette::default(),
+                backdrop: None,
                 pinned: Vec::new(),
                 stage_width: None,
                 stage_split: None,

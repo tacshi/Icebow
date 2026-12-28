@@ -1222,7 +1222,7 @@ pub(crate) fn icebow_client_actions() -> Value {
             "name": "icebow.consult",
             "kind": "client",
             "title": "Consult Another AI Provider",
-            "description": "Ask any enabled AI provider/model on the Icebow host (e.g. codex, claude, agy) for a second opinion in a Right Stage sidecar (read-only by default). Supports inline `wait_seconds` (0..=25) or automatic `reply_back=true`.",
+            "description": "Ask any enabled AI provider/model on the Icebow host (e.g. codex, claude, agy) for a second opinion in a side panel sidecar (read-only by default). Supports inline `wait_seconds` (0..=25) or automatic `reply_back=true`.",
             "category": "Icebow",
             "keywords": "icebow consult sidecar review opinion codex claude gemini",
             "args": {

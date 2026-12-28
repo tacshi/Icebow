@@ -1,0 +1,478 @@
+//! Shared inbox bucket classification, parent-child thread grouping, and visual top-to-bottom
+//! ordering used by both the sidebar list and session stepping (`SessionPrev` / `SessionNext`).
+
+use crate::i18n::tr_args_string;
+use crate::i18n::tr_string;
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    path::PathBuf,
+};
+
+use icebow_proto::{Asker, SessionId, SessionSidecar, SessionState, SessionSummary, SessionTeam};
+
+use crate::{host::Host, timeline::shown_state};
+
+pub(crate) type SessionKey = (PathBuf, SessionId);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum InboxBucket {
+    NeedsYou,
+    Pinned,
+    Working,
+    Done,
+    Settled,
+}
+
+/// Whether a session is listed under Needs you.
+pub(crate) fn needs_you(session: &SessionSummary) -> bool {
+    shown_state(session) == SessionState::Waiting
+}
+
+/// Whether a session is working (used by Glance and the inbox).
+pub(crate) fn at_work(session: &SessionSummary) -> bool {
+    shown_state(session) == SessionState::Running && !session.archived
+}
+
+pub(crate) fn ended(session: &SessionSummary) -> bool {
+    matches!(session.state, SessionState::Done | SessionState::Stopped) && !session.retrying()
+}
+
+/// Whether a session rests in the list: its turn ended, nothing its agent started runs on, and it
+/// offers the person nothing to answer.
+pub(crate) fn resting(session: &SessionSummary) -> bool {
+    matches!(shown_state(session), SessionState::Done | SessionState::Stopped)
+}
+
+/// Whether a session is listed under Pinned (above Working; Needs you still promotes it).
+pub(crate) fn in_pinned(session: &SessionSummary) -> bool {
+    session.pinned && !session.archived && !needs_you(session)
+}
+
+/// Whether a session is listed under Working in the inbox.
+pub(crate) fn in_working(session: &SessionSummary) -> bool {
+    at_work(session) && !session.pinned
+}
+
+/// Whether a session is listed under Done in the inbox.
+pub(crate) fn in_done(session: &SessionSummary) -> bool {
+    resting(session) && !session.settled && !session.archived && !session.pinned
+}
+
+/// Whether a session is listed under Settled in the inbox.
+pub(crate) fn in_settled(session: &SessionSummary) -> bool {
+    resting(session) && session.settled && !session.archived && !session.pinned
+}
+
+/// Formats a compact team activity summary for a single collapsed Inbox row, such as
+/// `"2 working · 1 needs you"`, `"1 needs you"`, or `"2 working"`.
+pub(crate) fn team_inbox_summary(team: &SessionTeam) -> Option<(String, bool, bool)> {
+    if team.total_members == 0 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if team.working > 0 {
+        parts.push(tr_args_string("app.desk_order.count_working", &[("count", &team.working)]));
+    }
+    if team.needs_you > 0 {
+        parts.push(tr_args_string("app.desk_order.count_needs_you", &[("count", &team.needs_you)]));
+    }
+    if parts.is_empty() {
+        parts.push(tr_args_string("app.desk_order.count_in_team", &[("count", &team.total_members)]));
+    }
+    Some((parts.join(" \u{00b7} "), team.needs_you > 0, team.working > 0))
+}
+
+/// Whether a session is a root of an active team (has started at least one member).
+pub(crate) fn is_team_root(session: &SessionSummary) -> bool {
+    session.team.as_ref().is_some_and(|t| t.is_root && t.total_members > 0)
+}
+
+pub(crate) fn own_bucket(session: &SessionSummary) -> Option<InboxBucket> {
+    if session.archived || session.role.is_some() {
+        return None;
+    }
+    let team_root = session.team.as_ref().filter(|t| t.is_root && t.total_members > 0);
+    if needs_you(session) || team_root.is_some_and(|t| t.needs_you > 0) {
+        Some(InboxBucket::NeedsYou)
+    } else if in_pinned(session) {
+        Some(InboxBucket::Pinned)
+    } else if in_working(session) || team_root.is_some_and(|t| t.working > 0) {
+        Some(InboxBucket::Working)
+    } else if in_done(session) {
+        Some(InboxBucket::Done)
+    } else if in_settled(session) {
+        Some(InboxBucket::Settled)
+    } else {
+        None
+    }
+}
+
+/// Active (`Waiting` / `Running`) non-archived sidecar activity rolled up onto a parent session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SidecarActivity {
+    /// Handles of non-archived sidecars waiting on the person (`needs_you`), sorted.
+    pub(crate) waiting: Vec<String>,
+    /// Handles of non-archived sidecars currently working (`at_work`), sorted.
+    pub(crate) working: Vec<String>,
+    /// Latest `begun` timestamp among working sidecars, used for Working bucket ordering.
+    pub(crate) working_begun: u64,
+}
+
+impl SidecarActivity {
+    pub(crate) fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    pub(crate) fn has_working(&self) -> bool {
+        !self.working.is_empty()
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.has_waiting() || self.has_working()
+    }
+
+    pub(crate) fn promoted_bucket(&self) -> Option<InboxBucket> {
+        if self.has_waiting() {
+            Some(InboxBucket::NeedsYou)
+        } else if self.has_working() {
+            Some(InboxBucket::Working)
+        } else {
+            None
+        }
+    }
+
+    /// Effective display state of a parent session taking its active sidecars into account.
+    pub(crate) fn effective_state(&self, own: SessionState) -> SessionState {
+        if own == SessionState::Waiting || self.has_waiting() {
+            SessionState::Waiting
+        } else if own == SessionState::Running || self.has_working() {
+            SessionState::Running
+        } else {
+            own
+        }
+    }
+
+    /// Compact right-line status text surfaced on a parent row when its sidecar(s) promote it
+    /// (e.g. `"@codex needs you"`, `"2 need you"`, `"@codex working"`, `"2 working"`).
+    pub(crate) fn summary(&self, own_state: SessionState) -> Option<String> {
+        const MAX_HANDLE_DISPLAY: usize = 16;
+        if own_state != SessionState::Waiting && self.has_waiting() {
+            return Some(match self.waiting.as_slice() {
+                [only] if !only.is_empty() && only.len() <= MAX_HANDLE_DISPLAY => {
+                    tr_args_string("app.desk_order.who_needs_you", &[("who", &only)])
+                }
+                [_] => tr_string("app.desk_order.sidecar_needs_you"),
+                many => tr_args_string("app.desk_order.count_need_you", &[("count", &many.len())]),
+            });
+        }
+        if matches!(own_state, SessionState::Done | SessionState::Stopped) && self.has_working() {
+            return Some(match self.working.as_slice() {
+                [only] if !only.is_empty() && only.len() <= MAX_HANDLE_DISPLAY => {
+                    tr_args_string("app.desk_order.who_working", &[("who", &only)])
+                }
+                [_] => tr_string("app.desk_order.sidecar_working"),
+                many => tr_args_string("app.desk_order.count_working", &[("count", &many.len())]),
+            });
+        }
+        None
+    }
+}
+
+/// Resolves the parent session key for a bound sidecar (supporting both same-host and cross-host
+/// sidecars via `sidecar.parent_host`).
+pub(crate) fn resolve_sidecar_parent(
+    child_key: &SessionKey,
+    sidecar: &SessionSidecar,
+    hosts: &[Host],
+) -> Option<SessionKey> {
+    match sidecar.parent_host.as_ref() {
+        Some(host_id) => {
+            let host = hosts.iter().find(|host| host.stable_host_id().as_ref() == Some(host_id))?;
+            Some((host.place().home().clone(), sidecar.parent.clone()))
+        }
+        None => Some((child_key.0.clone(), sidecar.parent.clone())),
+    }
+}
+
+/// Aggregates active (`Waiting` / `Running`) non-archived sidecars onto their parent session keys.
+/// Only parents with at least one active sidecar appear in the returned map.
+pub(crate) fn collect_sidecar_activity<K, S>(
+    items: &[(K, &SessionSummary)],
+    resolve_sidecar: S,
+) -> HashMap<K, SidecarActivity>
+where
+    K: Clone + Eq + Hash,
+    S: Fn(&K, &SessionSidecar) -> Option<K>,
+{
+    let mut map: HashMap<K, SidecarActivity> = HashMap::new();
+    for (key, session) in items {
+        if session.archived {
+            continue;
+        }
+        let Some(role) = session.role.as_ref() else {
+            continue;
+        };
+        let waiting = needs_you(session);
+        let working = !waiting && at_work(session);
+        if !waiting && !working {
+            continue;
+        }
+        let Some(parent_key) = resolve_sidecar(key, role) else {
+            continue;
+        };
+        let entry = map.entry(parent_key).or_default();
+        let handle = role.handle.trim().to_owned();
+        if waiting {
+            entry.waiting.push(handle);
+        } else if working {
+            entry.working.push(handle);
+            entry.working_begun = entry.working_begun.max(crate::desk::begun(session));
+        }
+    }
+    for entry in map.values_mut() {
+        entry.waiting.sort();
+        entry.working.sort();
+    }
+    map
+}
+
+pub(crate) fn child_urgency_rank(session: &SessionSummary, sidecars: Option<&SidecarActivity>) -> u8 {
+    let own = shown_state(session);
+    let effective = sidecars.map_or(own, |s| s.effective_state(own));
+    match effective {
+        SessionState::Waiting => 0,
+        SessionState::Running => 1,
+        SessionState::Done | SessionState::Stopped if !session.settled => 2,
+        SessionState::Done | SessionState::Stopped => 3,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThreadSpec<K> {
+    pub(crate) root: K,
+    pub(crate) bucket: InboxBucket,
+    /// `(child_key, via_parent_id_when_flattened_from_depth_ge_2)`
+    pub(crate) children: Vec<(K, Option<String>)>,
+}
+
+/// Groups flat inbox sessions into 1-level collapsible parent-child threads based on
+/// `SessionSummary.from`.
+///
+/// - Each visible child attaches to its highest visible root ancestor (flattening chains of depth
+///   >= 2 to one visual level while preserving `via_parent` for grandchildren).
+/// - Cycles are broken deterministically so no session is ever dropped.
+/// - Threads promote to the highest-priority bucket among parent and descendants
+///   (`NeedsYou > Pinned > Working > Done > Settled`).
+/// - Children with archived or offline parents remain top-level roots.
+pub(crate) fn group_session_threads<K, F>(
+    items: &[(K, &SessionSummary)],
+    sidecars: &HashMap<K, SidecarActivity>,
+    resolve_parent: F,
+) -> Vec<ThreadSpec<K>>
+where
+    K: Clone + Eq + Hash,
+    F: Fn(&K, &Asker) -> Option<K>,
+{
+    let visible: Vec<(K, &SessionSummary, InboxBucket)> = items
+        .iter()
+        .filter_map(|(key, session)| {
+            let mut bucket = own_bucket(session)?;
+            if let Some(promoted) = sidecars.get(key).and_then(SidecarActivity::promoted_bucket) {
+                bucket = bucket.min(promoted);
+            }
+            Some((key.clone(), *session, bucket))
+        })
+        .collect();
+
+    let mut index_by_key: HashMap<K, usize> = HashMap::with_capacity(visible.len());
+    for (idx, (key, _, _)) in visible.iter().enumerate() {
+        index_by_key.entry(key.clone()).or_insert(idx);
+    }
+
+    let imm_parent: Vec<Option<usize>> = visible
+        .iter()
+        .enumerate()
+        .map(|(idx, (key, session, _))| {
+            let asker = session.from.as_ref()?;
+            let parent_key = resolve_parent(key, asker)?;
+            let parent_idx = *index_by_key.get(&parent_key)?;
+            (parent_idx != idx).then_some(parent_idx)
+        })
+        .collect();
+
+    let mut root_of: Vec<Option<usize>> = vec![None; visible.len()];
+    for i in 0..visible.len() {
+        if imm_parent[i].is_none() {
+            continue;
+        }
+        let mut cur = i;
+        let mut seen = HashSet::from([i]);
+        while let Some(p) = imm_parent[cur] {
+            if !seen.insert(p) {
+                cur = *seen.iter().min().unwrap_or(&i);
+                break;
+            }
+            cur = p;
+        }
+        if cur != i {
+            root_of[i] = Some(cur);
+        }
+    }
+
+    let mut children_by_root: HashMap<usize, Vec<(usize, Option<String>)>> = HashMap::new();
+    for (i, root_idx) in root_of.iter().enumerate() {
+        if let Some(root_idx) = root_idx {
+            let via = imm_parent[i].filter(|&p| p != *root_idx).map(|p| visible[p].1.id.0.clone());
+            children_by_root.entry(*root_idx).or_default().push((i, via));
+        }
+    }
+
+    let mut out = Vec::new();
+    for (i, (key, _, own)) in visible.iter().enumerate() {
+        if root_of[i].is_some() {
+            continue;
+        }
+        let mut kids = children_by_root.remove(&i).unwrap_or_default();
+        kids.sort_by_key(|(child_idx, _)| {
+            let (child_key, child_session, _) = &visible[*child_idx];
+            child_urgency_rank(child_session, sidecars.get(child_key))
+        });
+        let mut bucket = *own;
+        for (child_idx, _) in &kids {
+            bucket = bucket.min(visible[*child_idx].2);
+        }
+        let children = kids.into_iter().map(|(child_idx, via)| (visible[child_idx].0.clone(), via)).collect();
+        out.push(ThreadSpec { root: key.clone(), bucket, children });
+    }
+    out
+}
+
+pub(crate) fn resolve_asker_parent(child_key: &SessionKey, asker: &Asker, hosts: &[Host]) -> Option<SessionKey> {
+    let on = asker.on.trim();
+    if on.is_empty() {
+        return Some((child_key.0.clone(), asker.session.clone()));
+    }
+    let host = hosts.iter().find(|host| host.answers_to(on))?;
+    Some((host.place().home().clone(), asker.session.clone()))
+}
+
+pub(crate) fn thread_begun<'a>(
+    root: &SessionSummary,
+    children: impl IntoIterator<Item = &'a SessionSummary>,
+    sidecar_working_begun: u64,
+) -> u64 {
+    let mut best = if at_work(root) { crate::desk::begun(root) } else { 0 };
+    for child in children {
+        if at_work(child) {
+            best = best.max(crate::desk::begun(child));
+        }
+    }
+    best = best.max(sidecar_working_begun);
+    if best == 0 { crate::desk::begun(root) } else { best }
+}
+
+/// Steps by `dir` (`-1` = up/previous, `+1` = down/next) inside an already-ordered top-to-bottom
+/// list, wrapping cleanly at the ends. When `current` is absent from `list`, stepping down (`dir >=
+/// 0`) selects the top item and stepping up (`dir < 0`) selects the bottom item.
+pub(crate) fn pick_from_ordered<'a, T, K: PartialEq>(
+    list: &[&'a T],
+    current: Option<&K>,
+    dir: isize,
+    key: impl Fn(&T) -> K,
+) -> Option<&'a T> {
+    if list.is_empty() {
+        return None;
+    }
+    let next_idx = match current.and_then(|cur| list.iter().position(|item| key(item) == *cur)) {
+        Some(pos) => (pos as isize + dir).rem_euclid(list.len() as isize) as usize,
+        None if dir >= 0 => 0,
+        None => list.len() - 1,
+    };
+    Some(list[next_idx])
+}
+
+/// Picks the next (`dir = 1`, moving down) or previous (`dir = -1`, moving up) session in the exact
+/// visual top-to-bottom order shown in the sidebar (`Needs you -> Pinned -> Working by begun -> Done`,
+/// plus `Settled` when expanded or when no active sessions exist), respecting expanded/collapsed
+/// thread children.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pick_step_session<'a, T, K, P, S, E>(
+    sessions: &'a [T],
+    current: Option<&K>,
+    dir: isize,
+    include_settled: bool,
+    key: impl Fn(&T) -> K,
+    summary: impl Fn(&T) -> &SessionSummary,
+    resolve_parent: P,
+    resolve_sidecar: S,
+    is_expanded: E,
+) -> Option<&'a T>
+where
+    K: Clone + Eq + Hash,
+    P: Fn(&K, &Asker) -> Option<K>,
+    S: Fn(&K, &SessionSidecar) -> Option<K>,
+    E: Fn(&K, &[&'a T]) -> bool,
+{
+    let mut by_key: HashMap<K, &'a T> = HashMap::with_capacity(sessions.len());
+    let mut all_pairs: Vec<(K, &SessionSummary)> = Vec::with_capacity(sessions.len());
+    for item in sessions {
+        let s = summary(item);
+        let k = key(item);
+        if s.role.is_none() {
+            by_key.entry(k.clone()).or_insert(item);
+        }
+        all_pairs.push((k, s));
+    }
+
+    let sidecars = collect_sidecar_activity(&all_pairs, resolve_sidecar);
+    let threads = group_session_threads(&all_pairs, &sidecars, resolve_parent);
+    let push_threads = |specs: Vec<&ThreadSpec<K>>, dst: &mut Vec<&'a T>| {
+        for spec in specs {
+            let Some(&root_item) = by_key.get(&spec.root) else { continue };
+            dst.push(root_item);
+            if !spec.children.is_empty() {
+                let child_items: Vec<&'a T> =
+                    spec.children.iter().filter_map(|(ck, _)| by_key.get(ck).copied()).collect();
+                if is_expanded(&spec.root, &child_items) {
+                    dst.extend(child_items);
+                }
+            }
+        }
+    };
+
+    let bucket_specs =
+        |bucket: InboxBucket| -> Vec<&ThreadSpec<K>> { threads.iter().filter(|t| t.bucket == bucket).collect() };
+
+    let mut working = bucket_specs(InboxBucket::Working);
+    working.sort_by_key(|spec| {
+        let Some(&root_item) = by_key.get(&spec.root) else { return std::cmp::Reverse(0) };
+        let child_summaries = spec.children.iter().filter_map(|(ck, _)| by_key.get(ck).map(|item| summary(item)));
+        let sidecar_begun = spec
+            .children
+            .iter()
+            .filter_map(|(ck, _)| sidecars.get(ck).map(|sc| sc.working_begun))
+            .fold(sidecars.get(&spec.root).map_or(0, |sc| sc.working_begun), u64::max);
+        std::cmp::Reverse(thread_begun(summary(root_item), child_summaries, sidecar_begun))
+    });
+
+    let mut active: Vec<&'a T> = Vec::new();
+    push_threads(bucket_specs(InboxBucket::NeedsYou), &mut active);
+    push_threads(bucket_specs(InboxBucket::Pinned), &mut active);
+    push_threads(working, &mut active);
+    push_threads(bucket_specs(InboxBucket::Done), &mut active);
+
+    let mut settled: Vec<&'a T> = Vec::new();
+    push_threads(bucket_specs(InboxBucket::Settled), &mut settled);
+
+    let ordered = if include_settled {
+        active.extend(settled);
+        active
+    } else if !active.is_empty() {
+        active
+    } else {
+        settled
+    };
+
+    pick_from_ordered(&ordered, current, dir, key)
+}

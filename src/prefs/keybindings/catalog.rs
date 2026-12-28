@@ -132,6 +132,7 @@ pub(crate) enum ActionId {
     SessionNext,
     SessionPrev,
     SessionNew,
+    SessionFind,
     SessionSearch,
     SessionSettle,
     SessionPin,
@@ -166,6 +167,7 @@ pub(crate) enum ActionId {
     // Right Stage & terminal
     StageToggleTerminal,
     StageToggleFiles,
+    StageSaveFile,
     StageSplitTerminal,
     StageSplitTerminalDown,
     StageZoomTerminal,
@@ -185,7 +187,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 65] = [
+    pub(crate) const ALL: [Self; 67] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -207,6 +209,7 @@ impl ActionId {
         Self::SessionNext,
         Self::SessionPrev,
         Self::SessionNew,
+        Self::SessionFind,
         Self::SessionSearch,
         Self::SessionSettle,
         Self::SessionPin,
@@ -239,6 +242,7 @@ impl ActionId {
         // Right Stage & terminal
         Self::StageToggleTerminal,
         Self::StageToggleFiles,
+        Self::StageSaveFile,
         Self::StageSplitTerminal,
         Self::StageSplitTerminalDown,
         Self::StageZoomTerminal,
@@ -297,6 +301,7 @@ impl ActionId {
             Self::SessionNext => "session.next",
             Self::SessionPrev => "session.prev",
             Self::SessionNew => "session.new",
+            Self::SessionFind => "session.find",
             Self::SessionSearch => "session.search",
             Self::SessionSettle => "session.settle",
             Self::SessionPin => "session.pin",
@@ -327,6 +332,7 @@ impl ActionId {
             Self::ComposerTalk => "composer.talk",
             Self::StageToggleTerminal => "stage.toggle_terminal",
             Self::StageToggleFiles => "stage.toggle_files",
+            Self::StageSaveFile => "stage.save_file",
             Self::StageSplitTerminal => "stage.split_terminal",
             Self::StageSplitTerminalDown => "stage.split_terminal_down",
             Self::StageZoomTerminal => "stage.zoom_terminal",
@@ -372,6 +378,7 @@ impl ActionId {
             Self::SessionNext => tr("app.keybindings_catalog.next_session"),
             Self::SessionPrev => tr("app.keybindings_catalog.previous_session"),
             Self::SessionNew => tr("app.keybindings_catalog.new_session"),
+            Self::SessionFind => tr("app.find.in_conversation"),
             Self::SessionSearch => tr("app.keybindings_catalog.search_sessions"),
             Self::SessionSettle => tr("app.keybindings_catalog.settle_session"),
             Self::SessionPin => tr("app.keybindings_catalog.pin_unpin_session"),
@@ -402,6 +409,7 @@ impl ActionId {
             Self::ComposerTalk => tr("app.keybindings_catalog.talk_voice_dictation"),
             Self::StageToggleTerminal => tr("app.keybindings_catalog.toggle_terminal"),
             Self::StageToggleFiles => tr("app.keybindings_catalog.toggle_files"),
+            Self::StageSaveFile => tr("app.keybindings_catalog.save_file"),
             Self::StageSplitTerminal => tr("app.keybindings_catalog.split_terminal_right"),
             Self::StageSplitTerminalDown => tr("app.keybindings_catalog.split_terminal_down"),
             Self::StageZoomTerminal => tr("app.keybindings_catalog.zoom_terminal_pane"),
@@ -442,6 +450,7 @@ impl ActionId {
             Self::SessionNext => tr("app.keybindings_catalog.open_the_next_session_in_the_inbox"),
             Self::SessionPrev => tr("app.keybindings_catalog.open_the_previous_session_in_the_inbox"),
             Self::SessionNew => tr("app.keybindings_catalog.start_a_fresh_session_in_the_line"),
+            Self::SessionFind => tr("app.find.about"),
             Self::SessionSearch => tr("app.keybindings_catalog.focus_the_session_search_field"),
             Self::SessionSettle => tr("app.keybindings_catalog.settle_the_currently_open_session"),
             Self::SessionPin => tr("app.keybindings_catalog.pin_or_unpin_the_currently_open_session"),
@@ -472,6 +481,7 @@ impl ActionId {
             Self::ComposerTalk => tr("app.keybindings_catalog.toggle_voice_dictation_when_supported_on"),
             Self::StageToggleTerminal => tr("app.keybindings_catalog.show_or_hide_the_terminal_in_right_stage"),
             Self::StageToggleFiles => tr("app.keybindings_catalog.show_or_hide_the_open_sessions_files_in"),
+            Self::StageSaveFile => tr("app.keybindings_catalog.save_the_file_being_edited"),
             Self::StageSplitTerminal => tr("app.keybindings_catalog.split_the_focused_terminal_or_rex_pane_s"),
             Self::StageSplitTerminalDown => tr("app.keybindings_catalog.split_the_focused_terminal_or_rex_pane_t"),
             Self::StageZoomTerminal => tr("app.keybindings_catalog.toggle_full_tab_zoom_on_the_focused_term"),
@@ -513,6 +523,7 @@ impl ActionId {
             | Self::SessionNext
             | Self::SessionPrev
             | Self::SessionNew
+            | Self::SessionFind
             | Self::SessionSearch
             | Self::SessionSettle
             | Self::SessionPin
@@ -545,6 +556,7 @@ impl ActionId {
             Self::NavStageMode
             | Self::StageToggleTerminal
             | Self::StageToggleFiles
+            | Self::StageSaveFile
             | Self::StageSplitTerminal
             | Self::StageSplitTerminalDown
             | Self::StageZoomTerminal
@@ -626,6 +638,7 @@ impl ActionId {
         matches!(
             self,
             Self::SessionNew
+                | Self::SessionFind
                 | Self::SessionSearch
                 | Self::SessionNextWaiting
                 | Self::SessionNext
@@ -647,6 +660,7 @@ impl ActionId {
                 | Self::NavRex
                 | Self::StageToggleTerminal
                 | Self::StageToggleFiles
+                | Self::StageSaveFile
                 | Self::StageSplitTerminal
                 | Self::StageSplitTerminalDown
                 | Self::StageZoomTerminal
@@ -706,6 +720,7 @@ impl ActionId {
         matches!(
             self,
             Self::CloseFocused
+                | Self::StageSaveFile
                 | Self::TerminalFocusLeft
                 | Self::TerminalFocusRight
                 | Self::TerminalFocusUp
@@ -761,7 +776,8 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::SessionPrev => vec![k("alt+pageup")],
         ActionId::SessionNext => vec![k("alt+pagedown")],
         ActionId::SessionNew => vec![k("mod+n")],
-        ActionId::SessionSearch => vec![k("mod+f")],
+        ActionId::SessionFind => vec![k("mod+f")],
+        ActionId::SessionSearch => vec![k("mod+shift+f")],
         ActionId::SessionSettle => Vec::new(),
         ActionId::SessionPin => Vec::new(),
         ActionId::SessionMute => Vec::new(),
@@ -811,6 +827,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
             }
         }
         ActionId::StageToggleFiles => vec![k("mod+shift+e")],
+        ActionId::StageSaveFile => vec![k("mod+s")],
         ActionId::StageSplitTerminal => {
             if apple {
                 vec![k("mod+d")]

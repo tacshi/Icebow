@@ -717,6 +717,20 @@ impl GitWork {
     pub fn has_unshipped(&self) -> bool {
         self.dirty || self.unpushed
     }
+
+    /// The work of a session's `repositories` as one: that of those with any waiting. What is only
+    /// possible in some of them is not possible for it.
+    pub fn together(repositories: &[Self]) -> Option<Self> {
+        let waiting = || repositories.iter().filter(|work| work.has_unshipped());
+        waiting().next()?;
+        Some(Self {
+            dirty: waiting().any(|work| work.dirty),
+            unpushed: waiting().any(|work| work.unpushed),
+            on_trunk: waiting().any(|work| work.on_trunk),
+            has_remote: waiting().all(|work| work.has_remote),
+            has_forge: waiting().all(|work| work.has_forge),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -934,6 +948,30 @@ pub struct PatchedProject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_work_of_several_repositories_is_told_as_one() {
+        assert_eq!(GitWork::together(&[]), None);
+        assert_eq!(GitWork::together(&[GitWork::default()]), None);
+
+        let dirty_feature =
+            GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: true, has_forge: true };
+        let unpushed_trunk =
+            GitWork { dirty: false, unpushed: true, on_trunk: true, has_remote: true, has_forge: false };
+        let clean = GitWork { dirty: false, unpushed: false, on_trunk: false, has_remote: false, has_forge: false };
+
+        // Clean repos are ignored; active repos union dirty/unpushed/on_trunk and intersect remote/forge.
+        assert_eq!(
+            GitWork::together(&[dirty_feature, clean, unpushed_trunk]),
+            Some(GitWork { dirty: true, unpushed: true, on_trunk: true, has_remote: true, has_forge: false })
+        );
+
+        let local_only = GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: false, has_forge: false };
+        assert_eq!(
+            GitWork::together(&[dirty_feature, local_only]),
+            Some(GitWork { dirty: true, unpushed: false, on_trunk: false, has_remote: false, has_forge: false })
+        );
+    }
 
     #[test]
     fn forge_browsing_only_requires_github_for_github_projects() {

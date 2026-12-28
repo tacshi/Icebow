@@ -791,6 +791,7 @@ fn build_inbox(
             )
         },
     ));
+    desk.ask_where_it_was_said();
     let found = computed(move || desk.found());
     let found_rex = computed(move || {
         let query = desk.searching()?;
@@ -826,7 +827,7 @@ fn build_inbox(
                     let session_rows = each(
                         move || found.get().unwrap_or_default(),
                         Listed::key,
-                        listed_row(desk, rex_open, open_row, false, nav),
+                        found_row(listed_row(desk, rex_open, open_row, false, nav)),
                     );
                     group(
                         Tr("sessions.group.found"),
@@ -1499,7 +1500,7 @@ fn listed_with_fold(
         }
         batch(|| {
             rex_open.close();
-            desk.open_on(&host, &id());
+            desk.open_listed(&host, &id());
         });
     };
     let swipes = RowSwipes {
@@ -1788,6 +1789,24 @@ fn listed_row(
             let el = listed(desk, rex_open, known.host, id.clone(), open_row, in_pinned);
             nav.wrap(NavKey::Session(home, id), el)
         })
+    }
+}
+
+/// A session the search found, over the message in it that has the words.
+fn found_row(
+    listed: impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy,
+) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
+    move |row, index| {
+        let (host, id) = row.with_untracked(|known| (known.host, known.session.id.clone()));
+        let said = computed(move || host.said_in(&id).map(|one| SharedString::from(one.excerpt)));
+        let message = move || {
+            label(move || said.get().unwrap_or_default(), Type::Meta)
+                .number_of_lines(2)
+                .text_color(crate::ui::paint::MUTED_FG)
+                .px_3()
+                .pb_2()
+        };
+        view().child(listed(row, index)).child(when(move || said.with(Option::is_some), message)).into_element()
     }
 }
 

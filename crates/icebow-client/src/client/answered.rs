@@ -201,6 +201,17 @@ impl Keeper {
                         }
                         return;
                     }
+                    Asking::GitStatus(session) => {
+                        if let Ok(checkouts) = serde_json::from_value(value["checkouts"].clone()) {
+                            emit(&self.hear, Update::Checkouts { session, checkouts });
+                        }
+                        return;
+                    }
+                    Asking::GitAct(session) => {
+                        let checkouts = serde_json::from_value(value["checkouts"].clone()).unwrap_or_default();
+                        emit(&self.hear, Update::GitActed { session, done: Ok(checkouts) });
+                        return;
+                    }
                     Asking::OpenTerminal { .. } => {
                         if let Ok(shell) = serde_json::from_value::<Shell>(value["terminal"].clone()) {
                             self.shared.follow(&shell.id, true);
@@ -249,6 +260,9 @@ impl Keeper {
                 }
                 if let Some(pushes) = value["pushes"].as_bool() {
                     emit(&self.hear, Update::Pushes(pushes));
+                }
+                if let Some(address) = value["web"].as_str() {
+                    emit(&self.hear, Update::WebAddress(address.to_owned()));
                 }
                 if let Some(relays) = value["relays"].as_str() {
                     emit(&self.hear, Update::Relays(relays.to_owned()));
@@ -309,6 +323,11 @@ impl Keeper {
                     && let Ok(found) = serde_json::from_value(found.clone())
                 {
                     emit(&self.hear, Update::Found(found));
+                }
+                if let (Some(query), Some(matches)) = (value["query"].as_str(), value.get("matches"))
+                    && let Ok(matches) = serde_json::from_value(matches.clone())
+                {
+                    emit(&self.hear, Update::SessionMatches { query: query.to_owned(), matches });
                 }
                 if let Some(listing) = value.get("listing")
                     && let Ok(listing) = serde_json::from_value(listing.clone())
@@ -492,6 +511,8 @@ impl Keeper {
                 Asking::ManagedProjectStatus(project) | Asking::RemoveManagedProject(project) => {
                     emit(&self.hear, Update::ManagedProjectFailed { project, why });
                 }
+                Asking::GitAct(session) => emit(&self.hear, Update::GitActed { session, done: Err(why) }),
+                Asking::GitStatus(_) => {}
                 _ => emit(&self.hear, Update::Refused(why)),
             },
         }

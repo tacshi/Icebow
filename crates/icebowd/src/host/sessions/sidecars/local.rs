@@ -660,6 +660,7 @@ impl Sessions {
                         path: dir,
                         before: String::new(),
                         after: None,
+                        shown: None,
                         files: 0,
                     });
                 }
@@ -694,6 +695,7 @@ impl Sessions {
                     path: PathBuf::from(&project.path),
                     before: String::new(),
                     after: None,
+                    shown: None,
                     files: 0,
                 });
             }

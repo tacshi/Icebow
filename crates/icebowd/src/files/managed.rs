@@ -20,7 +20,8 @@ use tokio::io::AsyncReadExt;
 use super::{
     branch::{succeeds, trunk},
     forge::auth::normalize_host,
-    git, out, word, worktrees,
+    git, out, word,
+    worktree::listed,
 };
 
 static TMP_CLONE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -634,7 +635,7 @@ pub(crate) async fn ensure_cloned(
 fn linked_worktrees(origin: &Path) -> Result<Vec<PathBuf>> {
     let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let own = canonical(origin);
-    Ok(worktrees::listed(origin)?.into_iter().map(|one| one.at).filter(|at| canonical(at) != own).collect())
+    Ok(listed(origin)?.into_iter().map(|one| one.at).filter(|at| canonical(at) != own).collect())
 }
 
 fn dir_bytes(root: &Path) -> u64 {

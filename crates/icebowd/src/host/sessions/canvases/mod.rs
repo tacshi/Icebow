@@ -44,6 +44,12 @@ impl Sessions {
         Ok(json!({ "found": Found { query, files } }))
     }
 
+    /// Where the words of `query` were said in the sessions here.
+    pub(in crate::host) async fn search(&self, query: String) -> Result<Value> {
+        let matches = self.shared.said_in(query.clone()).await?;
+        Ok(json!({ "query": query, "matches": matches }))
+    }
+
     pub(in crate::host) fn draw(&self, session: &SessionId, title: &str, svg: &str) -> Result<Value> {
         let svg = svg.trim();
         if svg.len() > MOST_DRAWN {

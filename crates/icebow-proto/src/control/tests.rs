@@ -180,7 +180,10 @@ fn a_point_names_the_message_it_goes_back_before_and_a_rewind_the_message_it_too
     let rewound = Item::Rewound { to: 4 };
     assert_eq!(serde_json::to_value(&rewound).unwrap(), json!({ "item": "rewound", "to": 4 }));
     let instead = Saying { text: "Use rust".into(), session: Some(SessionId("w1".into())), ..Saying::default() };
-    let edit = Frame::Req { id: 3, call: Call::Rewind { session: SessionId("w1".into()), to: 4, then: Some(instead) } };
+    let edit = Frame::Req {
+        id: 3,
+        call: Call::Rewind { session: SessionId("w1".into()), to: 4, then: Some(instead), files: false },
+    };
     let json = wire(&edit);
     assert_eq!((&json["method"], &json["params"]["to"]), (&json!("sessions.rewind"), &json!(4)));
     assert_eq!(json["params"]["then"]["text"], "Use rust");
@@ -951,4 +954,70 @@ fn managed_repo_calls_and_types_round_trip() {
     }))
     .unwrap();
     assert!(!legacy_project.managed);
+}
+
+#[test]
+fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
+    let session = || SessionId("w1".into());
+    let schedule = crate::Schedule {
+        id: "a1".into(),
+        text: "Look for new failures".into(),
+        times: crate::Times { hour: Some(9), minute: 30, days: vec![0, 4] },
+        ..Default::default()
+    };
+    let calls = [
+        (Call::GitStatus { session: session() }, "git.status", json!({ "session": "w1" })),
+        (
+            Call::GitAct {
+                session: session(),
+                at: 1,
+                act: GitAct::Commit { message: "Set the tides".into(), push: true },
+            },
+            "git.act",
+            json!({ "session": "w1", "at": 1, "act": "commit", "message": "Set the tides", "push": true }),
+        ),
+        (
+            Call::GitAct { session: session(), at: 0, act: GitAct::Discard { paths: vec!["a.txt".into()] } },
+            "git.act",
+            json!({ "session": "w1", "at": 0, "act": "discard", "paths": ["a.txt"] }),
+        ),
+        (
+            Call::GitAct { session: session(), at: 0, act: GitAct::Stash },
+            "git.act",
+            json!({ "session": "w1", "at": 0, "act": "stash" }),
+        ),
+        (
+            Call::EditFile { session: session(), path: "a.txt".into() },
+            "results.editFile",
+            json!({ "session": "w1", "path": "a.txt" }),
+        ),
+        (
+            Call::WriteFile { session: session(), path: "a.txt".into(), text: "b".into(), version: "v".into() },
+            "results.writeFile",
+            json!({ "session": "w1", "path": "a.txt", "text": "b", "version": "v" }),
+        ),
+        (Call::SetWeb { web: None }, "web.set", json!({ "web": null })),
+        (Call::OpenWeb {}, "web.open", json!({})),
+        (Call::BeginSchedule { id: "a1".into() }, "schedules.begin", json!({ "id": "a1" })),
+        (Call::RemoveSchedule { id: "a1".into() }, "schedules.remove", json!({ "id": "a1" })),
+        (
+            Call::SaveSchedule { schedule: schedule.clone() },
+            "schedules.save",
+            json!({ "schedule": serde_json::to_value(&schedule).unwrap() }),
+        ),
+    ];
+    for (call, method, params) in calls {
+        let frame = Frame::Req { id: 7, call };
+        let json = json!({ "frame": "req", "id": 7, "method": method, "params": params });
+        assert_eq!(wire(&frame), json);
+        assert_eq!(serde_json::from_value::<Frame>(json).unwrap(), frame);
+    }
+}
+
+#[test]
+fn a_reason_added_later_does_not_hide_the_schedule_it_is_about() {
+    let missed = |json: Value| serde_json::from_value::<crate::Missed>(json).unwrap();
+    assert_eq!(missed(json!({ "kind": "still_going" })), crate::Missed::StillGoing);
+    assert_eq!(missed(json!({ "kind": "failed", "why": "offline" })), crate::Missed::Failed { why: "offline".into() });
+    assert_eq!(missed(json!({ "kind": "too_warm", "by": 4 })), crate::Missed::Unknown);
 }

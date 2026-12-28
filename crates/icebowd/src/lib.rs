@@ -39,7 +39,7 @@ macro_rules! host_log {
 use anyhow::Result;
 
 pub use agent::{KnownAgent, Listing, profiles, serve_tools};
-pub use host::run_git_credential;
+pub use host::{door_at, run_git_credential};
 use machine::terminals::Terminals;
 pub use machine::{
     editors::Editor,
@@ -520,7 +520,8 @@ pub async fn serve(config: Config) -> Result<()> {
     let link =
         config.link.then(|| supervise_link(host.clone(), terminals.clone(), config.relays, InitialLink::Pending));
     let served = tokio::select! {
-        served = serve::accept(door, host.clone(), terminals) => served,
+        served = serve::accept(door, host.clone(), terminals.clone()) => served,
+        () = serve::keep_open(host.clone(), terminals) => Ok(()),
         stopped = asked_to_stop() => stopped,
     };
     host.unlinked();
@@ -605,7 +606,8 @@ pub fn start(config: Config) -> Result<Running> {
             };
             let _ = ready.send(Ok(()));
             tokio::select! {
-                _ = serve::accept(door, host.clone(), terminals) => {}
+                _ = serve::accept(door, host.clone(), terminals.clone()) => {}
+                () = serve::keep_open(host.clone(), terminals) => {}
                 _ = stopped => {}
             }
             host.unlinked();

@@ -210,7 +210,7 @@ pub(super) fn tools() -> Value {
             "name": CANVAS_OPEN,
             "description": "Opens or replaces an offline interactive HTML canvas—rendered inline as an interactive \
                             card in the chat timeline by default (with an 'Open in side panel' action), or docked in \
-                            Right Stage when `display` is `stage` (use `draw` for static SVG). CSP blocks external \
+                            the side panel when `display` is `stage` (use `draw` for static SVG). CSP blocks external \
                             requests/CDNs—inline all HTML/CSS/JS. Style with Icebow CSS vars (`--icebow-bg`, \
                             `--icebow-fg`, `--icebow-card`, `--icebow-muted`, `--icebow-muted-fg`, `--icebow-accent`, \
                             `--icebow-accent-fg`, `--icebow-border`) and keep layouts responsive for both inline cards \
@@ -229,7 +229,7 @@ pub(super) fn tools() -> Value {
                     "display": {
                         "type": "string",
                         "enum": ["inline", "stage"],
-                        "description": "Show inline in the conversation (`inline`, default) or docked in Right Stage (`stage`)."
+                        "description": "Show inline in the conversation (`inline`, default) or docked in the side panel (`stage`)."
                     },
                     "height": {
                         "type": "integer",
@@ -238,7 +238,7 @@ pub(super) fn tools() -> Value {
                     "focus": {
                         "type": "string",
                         "enum": ["auto", "passive"],
-                        "description": "Whether to auto-open Right Stage (`auto`, default for `stage`) or stay `passive` (default for `inline`)."
+                        "description": "Whether to auto-open the side panel (`auto`, default for `stage`) or stay `passive` (default for `inline`)."
                     }
                 },
                 "required": ["id", "title", "html"]
@@ -289,7 +289,7 @@ pub(super) fn tools() -> Value {
         {
             "name": PREVIEW_OPEN,
             "description": "Opens a live loopback dev server URL (`http://localhost:<port>...`, port 1024+) \
-                            in Icebow's Right Stage Preview WebView and waits for initial load. Use for \
+                            in Icebow's side panel Preview WebView and waits for initial load. Use for \
                             visual dev previews and interactive DOM inspection alongside the user.",
             "inputSchema": {
                 "type": "object",
@@ -301,7 +301,7 @@ pub(super) fn tools() -> Value {
                     "focus": {
                         "type": "string",
                         "enum": ["auto", "passive"],
-                        "description": "Auto-open Right Stage (`auto`, default) or stay `passive`."
+                        "description": "Auto-open the side panel (`auto`, default) or stay `passive`."
                     }
                 },
                 "required": ["url"]
@@ -309,7 +309,7 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": PREVIEW_INSPECT,
-            "description": "Inspects the live Right Stage dev preview DOM: returns URL, title, viewport, \
+            "description": "Inspects the live side panel dev preview DOM: returns URL, title, viewport, \
                             any user-picked element, and either a compact interactive DOM tree with `@e1` refs \
                             or deep details (outerHTML, computed styles, framework component) for a single \
                             `selector` / `@eN` ref.",
@@ -336,7 +336,7 @@ pub(super) fn tools() -> Value {
         {
             "name": PREVIEW_CONSOLE,
             "description": "Reads buffered console logs, uncaught runtime exceptions, and failed `fetch`/`XHR` \
-                            requests from the live Right Stage dev preview.",
+                            requests from the live side panel dev preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -354,7 +354,7 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": PREVIEW_ACT,
-            "description": "Interacts with the live Right Stage loopback dev preview: `click`, `fill`, `select`, \
+            "description": "Interacts with the live side panel loopback dev preview: `click`, `fill`, `select`, \
                             `scroll`, `press`, `reload`, or targeted `eval` (loopback-only; requires approval). \
                             Targets accept `@eN` refs from `preview_inspect` or CSS selectors.",
             "inputSchema": {
@@ -589,7 +589,7 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": CONSULT,
-            "description": "Consults a provider/model (same or different provider) in a fresh Right Stage sidecar bound \
+            "description": "Consults a provider/model (same or different provider) in a fresh side panel sidecar bound \
                             to this session (read-only by default, reusing one persistent thread per provider until \
                             `reset: true`). Useful both for cross-provider second opinions and for fresh-context or \
                             different-model checks when only one provider is installed. Call `list_agents` first for \
@@ -638,12 +638,12 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": LIST_SIDECARS,
-            "description": "Lists `@provider` sidecars bound to this session in Right Stage (provider, model, access, status, preview).",
+            "description": "Lists `@provider` sidecars bound to this session in the side panel (provider, model, access, status, preview).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": READ_SIDECAR,
-            "description": "Reads the latest output (and optional history) from a Right Stage provider sidecar (e.g. `codex`, `claude`).",
+            "description": "Reads the latest output (and optional history) from a side panel provider sidecar (e.g. `codex`, `claude`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

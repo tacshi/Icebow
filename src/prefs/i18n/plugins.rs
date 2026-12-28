@@ -205,7 +205,7 @@ mod tests {
                     .child(text(move || {
                         plugin_description(
                             "preview-tunnel",
-                            "Opens local dev servers over HTTPS, privately to your tailnet (Tailscale Serve) or publicly (Cloudflare Quick Tunnel or Tailscale Funnel), with a live Right Stage control surface.",
+                            "Opens local dev servers over HTTPS, privately to your tailnet (Tailscale Serve) or publicly (Cloudflare Quick Tunnel or Tailscale Funnel), with a live control panel at the side.",
                         )
                     }))
                     .child(text(move || plugin_canvas_slug("linear", "board")))

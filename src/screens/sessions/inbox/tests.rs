@@ -660,5 +660,5 @@ fn sidecar_working_and_needs_you_propagate_to_parent_bucket_state_and_summary() 
     assert_eq!(multi_work.summary(SessionState::Done).as_deref(), Some("2 working"));
     let long_handle =
         SidecarActivity { waiting: vec!["very-long-custom-provider".into()], working: Vec::new(), working_begun: 0 };
-    assert_eq!(long_handle.summary(SessionState::Done).as_deref(), Some("Sidecar needs you"));
+    assert_eq!(long_handle.summary(SessionState::Done).as_deref(), Some("Side chat needs you"));
 }

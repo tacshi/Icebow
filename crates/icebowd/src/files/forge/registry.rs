@@ -13,7 +13,7 @@ use icebow_proto::{
 };
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, PullRef,
+    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, NewPull, OpenedPull, PullRef,
     auth::ForgeConnectors,
     bitbucket::BitbucketProvider,
     common::urls_in,
@@ -340,6 +340,15 @@ impl ForgeProvider for ForgeRegistry {
     fn delete_ref<'a>(&'a self, folder: &'a Path, id: &'a str) -> ForgeFuture<'a, Result<()>> {
         let provider = self.provider_for_folder(folder);
         Box::pin(async move { provider.delete_ref(folder, id).await })
+    }
+
+    fn opens_pulls(&self, folder: &Path) -> bool {
+        self.provider_for_folder(folder).opens_pulls(folder)
+    }
+
+    fn create_pull<'a>(&'a self, folder: &'a Path, new: &'a NewPull) -> ForgeFuture<'a, Result<OpenedPull>> {
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.create_pull(folder, new).await })
     }
 
     fn revert_pr<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<u64>> {

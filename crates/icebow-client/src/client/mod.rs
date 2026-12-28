@@ -210,6 +210,10 @@ enum Asking {
     },
     ManagedProjectStatus(ProjectId),
     RemoveManagedProject(ProjectId),
+    /// How a session's repositories stand, asked for by the app itself: no one waits for it.
+    GitStatus(SessionId),
+    /// Something the person does to one of a session's repositories.
+    GitAct(SessionId),
     Look,
     RexList,
     RexRead,
@@ -303,6 +307,8 @@ impl Shared {
             Call::ForgeRepos { search_remote, .. } => Asking::ForgeRepos { search_remote: *search_remote },
             Call::ManagedProjectStatus { project } => Asking::ManagedProjectStatus(project.clone()),
             Call::RemoveManagedProject { project, .. } => Asking::RemoveManagedProject(project.clone()),
+            Call::GitStatus { session } => Asking::GitStatus(session.clone()),
+            Call::GitAct { session, .. } => Asking::GitAct(session.clone()),
             Call::Look { .. } => Asking::Look,
             Call::RexList { .. } => Asking::RexList,
             Call::RexRead { .. } => Asking::RexRead,
@@ -1209,6 +1215,10 @@ impl Keeper {
                 emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
                 emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
                 emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
+                emit(&self.hear, Update::RewindsFiles(theirs.has(Feature::RewindFiles)));
+                emit(&self.hear, Update::SearchesSessions(theirs.has(Feature::SearchSessions)));
+                emit(&self.hear, Update::OpensInBrowsers(theirs.has(Feature::Web)));
+                emit(&self.hear, Update::ActsOnGit(theirs.has(Feature::GitActs)));
                 emit(&self.hear, Update::ClockAhead(theirs.clock_ahead_ms(asked_ms, heard_ms)));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {

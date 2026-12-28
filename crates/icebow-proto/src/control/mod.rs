@@ -1,18 +1,22 @@
 mod card;
 pub mod checks;
+mod git_act;
 mod items;
+mod search;
 
 pub use card::{
     PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
     parse_card_blocks, submitting_action,
 };
 
+pub use git_act::{Checkout, GitAct, LooseFile};
 pub use items::{
     Brought, ConsultSidecar, Delivery, Item, MAX_SUBAGENT_STEPS, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS,
     Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent,
     SubagentStep, Todo, TodoState,
 };
 use items::{default_canvas_producer, is_false};
+pub use search::SessionMatch;
 
 use std::collections::BTreeMap;
 
@@ -20,7 +24,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    device::{Area, HostActivity, Key, KeyModifiers, MouseButton, PointerPhase, Simulator, SimulatorId, Touch},
+    device::{
+        Area, HostActivity, Key, KeyModifiers, MouseButton, PointerPhase, Simulator, SimulatorId, Touch, WebDoor,
+    },
     errand::{JobId, JobShell, JobSync},
     git::{Branching, ForgeKind, ForgeQuery, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
@@ -574,6 +580,14 @@ pub enum Call {
     /// folders) so any device can display it inside Icebow.
     #[serde(rename = "results.readFile")]
     ReadFile { session: SessionId, path: String },
+    /// Reads all of a text file of `session`'s own folders to edit it: one shown with `can_edit`.
+    /// Answers with a `FileDraft`.
+    #[serde(rename = "results.editFile")]
+    EditFile { session: SessionId, path: String },
+    /// Writes `text` over a file that was read to be edited at `version`. Answers with a
+    /// `FileWritten`.
+    #[serde(rename = "results.writeFile")]
+    WriteFile { session: SessionId, path: String, text: String, version: String },
     /// Lists user-facing artifacts belonging to `session` (e.g. Antigravity `brain/` artifacts and
     /// handed-over files), ordered most recently modified first.
     #[serde(rename = "results.artifacts")]
@@ -617,6 +631,21 @@ pub enum Call {
         to: u64,
         #[serde(default)]
         then: Option<Saying>,
+        /// Puts back the files the turns taken out changed, too, on a host with
+        /// [`Feature::RewindFiles`](crate::Feature::RewindFiles).
+        #[serde(default, skip_serializing_if = "is_false")]
+        files: bool,
+    },
+    /// Asks how the repositories a session works in stand, which `checkouts` answers.
+    #[serde(rename = "git.status")]
+    GitStatus { session: SessionId },
+    /// Does something to the session's folder `at` for the person, and answers as `git.status` does.
+    #[serde(rename = "git.act")]
+    GitAct {
+        session: SessionId,
+        at: u32,
+        #[serde(flatten)]
+        act: GitAct,
     },
     #[serde(rename = "projects.add")]
     AddProject { path: String },
@@ -658,6 +687,21 @@ pub enum Call {
     Devices {},
     #[serde(rename = "host.relays")]
     SetRelays { relays: String },
+    /// Opens Icebow in browsers, or closes it there. Answered with the settings.
+    #[serde(rename = "web.set")]
+    SetWeb { web: Option<WebDoor> },
+    /// Asks for the address that lets one browser in, once and within minutes: answered as `web`.
+    #[serde(rename = "web.open")]
+    OpenWeb {},
+    /// Keeps work to begin at its times: new where it has no id. Answered with the settings, as the
+    /// next two are.
+    #[serde(rename = "schedules.save")]
+    SaveSchedule { schedule: crate::Schedule },
+    #[serde(rename = "schedules.remove")]
+    RemoveSchedule { id: String },
+    /// Begins it now, once more than its times say.
+    #[serde(rename = "schedules.begin")]
+    BeginSchedule { id: String },
     #[serde(rename = "devices.remove")]
     RemoveDevice { device: DeviceId },
     #[serde(rename = "devices.name")]
@@ -1100,6 +1144,9 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<String>,
     },
+    /// Asks where words were said in this host's sessions, which `matches` answers.
+    #[serde(rename = "sessions.search")]
+    SearchSessions { query: String },
     #[serde(rename = "files.find")]
     Find {
         #[serde(default)]

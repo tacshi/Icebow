@@ -4,6 +4,7 @@
 mod one_each;
 mod recent_shell;
 mod returns;
+mod said_once;
 mod settings;
 
 use std::{
@@ -22,6 +23,7 @@ pub(super) use one_each::OneEach;
 use recent_shell::RecentShell;
 pub(crate) use returns::Awaited;
 pub(super) use returns::Returns;
+pub(super) use said_once::SaidOnce;
 pub(super) use settings::{NAME, Settings};
 
 use crate::{
@@ -62,9 +64,13 @@ pub(super) struct Shared {
     recent_shell: RecentShell,
 }
 
+fn database(home: &Path) -> std::path::PathBuf {
+    home.join("state.sqlite")
+}
+
 impl Shared {
     pub(super) fn open(home: &Path) -> Result<Arc<Self>> {
-        let store = Store::open(&home.join("state.sqlite"))?;
+        let store = Store::open(&database(home))?;
         Ok(Arc::new(Self {
             home: home.to_path_buf(),
             store: Mutex::new(store),
@@ -79,6 +85,12 @@ impl Shared {
 
     pub(super) fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Where the words of `query` were said in the sessions here, read apart from the store.
+    pub(super) async fn said_in(&self, query: String) -> Result<Vec<icebow_proto::SessionMatch>> {
+        let database = database(&self.home);
+        tokio::task::spawn_blocking(move || crate::store::said_in(&database, &query)).await?
     }
 
     /// Runs a synchronous SQLite closure on Tokio's blocking thread pool so heavy queries (full

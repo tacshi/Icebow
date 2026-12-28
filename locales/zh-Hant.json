@@ -203,6 +203,34 @@
       "show_in_folder": "在資料夾中顯示",
       "show_in_folder_name": "在資料夾中顯示 %{name}"
     },
+    "find": {
+      "about": "在開啟的對話中尋找文字",
+      "at_of_all": "第 %{at} 處，共 %{all} 處",
+      "earlier": "上一處",
+      "in_conversation": "在對話中尋找",
+      "later": "下一處",
+      "none": "沒有相符項目"
+    },
+    "git_acts": {
+      "all_committed": "已全部提交",
+      "commit": "提交",
+      "commit_and_push": "提交並推送",
+      "commit_message": "提交說明",
+      "discard": "捨棄",
+      "discard_about": "檔案會還原到上次提交的狀態，新檔案會被刪除。",
+      "discard_all": "捨棄所有變更",
+      "discard_file": "捨棄此檔案的變更",
+      "discard_title": "捨棄對 %{which} 的變更？",
+      "n_files": "%{n} 個檔案",
+      "no_branch": "無分支",
+      "not_committed": "%{n} 個未提交",
+      "not_pushed": "未推送",
+      "open_pull": "建立提取要求",
+      "push": "推送",
+      "put_aside": "有擱置的變更",
+      "stash": "擱置變更",
+      "unstash": "還原擱置的變更"
+    },
     "github_detail": {
       "all_total_noun_passed": "全部 %{total} 項%{noun}通過",
       "approved": "已核准",
@@ -430,14 +458,14 @@
       "choose_never_allow_when_offered_on_a_per": "當權限卡片提供「永不允許」時選取它。",
       "close_escape": "關閉 / 離開",
       "close_focused_pane_or_tab": "關閉目前窗格或分頁",
-      "close_overlays_exit_full_screen_stage_or": "關閉浮層、離開全螢幕舞台或離開輸入框。",
-      "close_right_stage": "關閉右側舞台",
-      "close_right_stage_2": "關閉右側舞台。",
-      "close_the_focused_terminal_pane_rex_pane": "關閉目前的終端機窗格、Rex 窗格或右側舞台分頁；否則關閉目前視窗。",
+      "close_overlays_exit_full_screen_stage_or": "關閉浮層、離開全螢幕側邊面板或離開輸入框。",
+      "close_right_stage": "關閉側邊面板",
+      "close_right_stage_2": "關閉側邊面板。",
+      "close_the_focused_terminal_pane_rex_pane": "關閉目前的終端機窗格、Rex 窗格或側邊面板分頁；否則關閉目前視窗。",
       "command_palette": "命令面板",
       "composer_voice": "輸入框與語音",
-      "cycle_to_the_next_open_right_stage_tab": "切換到右側舞台的下一個分頁。",
-      "cycle_to_the_previous_open_right_stage_t": "切換到右側舞台的上一個分頁。",
+      "cycle_to_the_next_open_right_stage_tab": "切換到側邊面板的下一個分頁。",
+      "cycle_to_the_previous_open_right_stage_t": "切換到側邊面板的上一個分頁。",
       "deny_a_permission_keep_planning_skip_a_q": "拒絕權限、繼續規劃、略過提問卡片或忽略建議。",
       "fill_and_immediately_send_the_predicted": "填入並立即傳送預測的後續提示詞。",
       "fill_the_composer_with_the_predicted_fol": "以預測的後續提示詞填入輸入框。",
@@ -465,7 +493,7 @@
       "next_card": "下一張卡片",
       "next_question": "下一個問題",
       "next_session": "下一個工作階段",
-      "next_stage_tab": "下一個舞台分頁",
+      "next_stage_tab": "下一個側邊面板分頁",
       "next_terminal_tab": "下一個終端機分頁",
       "next_waiting_session": "下一個等待中的工作階段",
       "open_a_new_terminal_tab_or_rex_window": "打開新的終端機分頁或 Rex 視窗。",
@@ -478,7 +506,7 @@
       "open_pull_request": "打開提取要求",
       "open_settings": "打開設定",
       "open_the_command_palette": "打開命令面板。",
-      "open_the_current_sessions_file_diff_in_r": "在右側舞台打開目前工作階段的檔案差異。",
+      "open_the_current_sessions_file_diff_in_r": "在側邊面板中打開目前工作階段的檔案差異。",
       "open_the_next_session_in_the_inbox": "打開收件匣中的下一個工作階段。",
       "open_the_previous_session_in_the_inbox": "打開收件匣中的上一個工作階段。",
       "open_the_quick_session_switcher": "打開工作階段快速切換器。",
@@ -487,13 +515,15 @@
       "previous_card": "上一張卡片",
       "previous_question": "上一個問題",
       "previous_session": "上一個工作階段",
-      "previous_stage_tab": "上一個舞台分頁",
+      "previous_stage_tab": "上一個側邊面板分頁",
       "previous_terminal_tab": "上一個終端機分頁",
       "primary_card_action": "卡片主要操作",
       "quick_switcher": "快速切換",
       "read_the_whole_plan_toggle_details_swap": "閱讀完整計畫、切換詳情、更換任務模型或顯示卡片提示詞。",
       "reject_dismiss_card": "拒絕 / 關閉卡片",
-      "right_stage_terminal": "右側舞台與終端機",
+      "right_stage_terminal": "側邊面板與終端機",
+      "save_file": "儲存檔案",
+      "save_the_file_being_edited": "儲存工作階段旁正在編輯的檔案",
       "scroll_conversation_down": "向下捲動對話",
       "scroll_conversation_up": "向上捲動對話",
       "scroll_the_active_conversation_down": "向下捲動目前對話。",
@@ -503,16 +533,16 @@
       "send_message": "傳送訊息",
       "send_the_current_draft_in_the_line": "傳送輸入列中的目前草稿。",
       "sessions_navigation": "工作階段與導覽",
-      "settle_session": "收起工作階段",
-      "settle_the_currently_open_session": "收起目前打開的工作階段。",
+      "settle_session": "完結工作階段",
+      "settle_the_currently_open_session": "完結目前打開的工作階段。",
       "show_or_hide_the_glance_grid_of_active_s": "顯示或隱藏進行中工作階段的總覽格狀檢視。",
       "show_or_hide_the_left_session_list": "顯示或隱藏左側工作階段列表。",
       "show_or_hide_the_on_screen_button_cheat": "顯示或隱藏螢幕按鍵速查表。",
-      "show_or_hide_the_open_sessions_files_in": "在右側舞台顯示或隱藏目前工作階段的檔案。",
-      "show_or_hide_the_terminal_in_right_stage": "在右側舞台顯示或隱藏終端機。",
+      "show_or_hide_the_open_sessions_files_in": "在側邊面板中顯示或隱藏目前工作階段的檔案。",
+      "show_or_hide_the_terminal_in_right_stage": "在側邊面板中顯示或隱藏終端機。",
       "skip_question": "略過問題",
       "skip_the_current_optional_question": "略過目前的選填問題。",
-      "split_or_unsplit_right_stage_vertically": "垂直分割或合併右側舞台。",
+      "split_or_unsplit_right_stage_vertically": "垂直分割或合併側邊面板。",
       "split_terminal_down": "向下分割終端機",
       "split_terminal_right": "向右分割終端機",
       "split_the_focused_terminal_or_rex_pane_s": "將目前的終端機或 Rex 窗格左右分割。",
@@ -529,7 +559,7 @@
       "target_the_next_interactive_card_in_the": "選取對話中的下一張互動卡片。",
       "target_the_previous_interactive_card_in": "選取對話中的上一張互動卡片。",
       "toggle_files": "顯示/隱藏檔案",
-      "toggle_full_screen_right_stage_reopening": "切換全螢幕右側舞台（若已關閉則重新打開上一個分頁）。",
+      "toggle_full_screen_right_stage_reopening": "切換全螢幕側邊面板（若已關閉則重新打開上一個分頁）。",
       "toggle_full_tab_zoom_on_the_focused_term": "將目前的終端機或 Rex 窗格放大至整個分頁或還原。",
       "toggle_glance": "顯示/隱藏總覽",
       "toggle_navigate_mode": "切換導覽模式",
@@ -537,9 +567,9 @@
       "toggle_rex": "切換 Rex",
       "toggle_sessions_sidebar": "顯示/隱藏工作階段側邊欄",
       "toggle_spatial_navigate_mode_for_browsin": "切換用於瀏覽工作階段和控制項的空間導覽模式。",
-      "toggle_stage_mode": "切換舞台模式",
-      "toggle_stage_mode_for_scrolling_and_swit": "切換舞台模式，以便在右側舞台捲動和切換分頁。",
-      "toggle_stage_split": "分割/合併舞台",
+      "toggle_stage_mode": "切換側邊面板鍵盤操作",
+      "toggle_stage_mode_for_scrolling_and_swit": "切換側邊面板鍵盤操作，以便在側邊面板中捲動和切換分頁。",
+      "toggle_stage_split": "分割/合併側邊面板",
       "toggle_terminal": "顯示/隱藏終端機",
       "toggle_voice_dictation_when_supported_on": "在裝置支援時開關語音聽寫。",
       "trigger_button_1_or_toggle_option_1_on_t": "觸發目前卡片的按鈕 1 或切換選項 1。",
@@ -547,7 +577,7 @@
       "trigger_button_3_or_toggle_option_3_on_t": "觸發目前卡片的按鈕 3 或切換選項 3。",
       "trigger_button_4_or_toggle_option_4_on_t": "觸發目前卡片的按鈕 4 或切換選項 4。",
       "trigger_button_5_or_toggle_option_5_on_t": "觸發目前卡片的按鈕 5 或切換選項 5。",
-      "zoom_right_stage": "放大右側舞台",
+      "zoom_right_stage": "放大側邊面板",
       "zoom_terminal_pane": "放大終端機窗格"
     },
     "layout_lists": {
@@ -927,15 +957,21 @@
     "panels_file": {
       "as_seen_at_this_step_at_of_of_place": "此步驟時所見 · 第 %{at}/%{of} 個 · %{place}",
       "binary_file": "二進位檔案",
+      "changed_meanwhile": "你開始編輯後，此檔案已被變更。你的內容尚未儲存。",
       "could_not_download_this_file_try_again": "無法下載此檔案。請重試。",
       "could_not_preview_this_image_here_try_ag": "無法在此預覽此圖片。請重試或改為下載。",
       "could_not_preview_this_pdf_here_download": "無法在此預覽此 PDF。請改為下載或開啟。",
+      "discard": "捨棄變更",
+      "discard_about": "你在此檔案中輸入的內容尚未儲存。",
+      "discard_title": "要捨棄你的變更嗎？",
       "download": "下載",
       "download_and_open": "下載並開啟",
       "download_failed_try_again": "下載失敗，請重試",
       "downloading": "正在下載…",
+      "edit": "編輯",
       "executable_files_are_not_opened_directly": "Icebow 不會直接開啟可執行檔。請在資料夾中顯示或下載後檢查。",
       "image": "圖片",
+      "keep_mine": "以我的內容覆寫儲存",
       "large_images_are_not_loaded_automaticall": "大圖片不會自動載入。可在此預覽或下載。",
       "large_pdfs_are_not_loaded_automatically": "大型 PDF 不會自動載入。可在此預覽或下載。",
       "loading_image": "正在載入圖片…",
@@ -951,12 +987,16 @@
       "previous_picture": "上一張圖片",
       "quote_this_and_say_something_about_it": "引用並評論這段內容",
       "run": "執行",
+      "save": "儲存",
       "saved_to_folder": "已儲存到 %{folder}。",
       "saved_to_folder_as_saved": "已儲存到 %{folder}，檔名 %{saved}。",
       "show_saved": "顯示已儲存檔案",
       "show_saved_file": "顯示已儲存的檔案",
+      "stop_editing": "停止編輯",
+      "take_theirs": "捨棄我的變更",
       "this_device": "本裝置",
       "try_preview_again": "重新嘗試預覽",
+      "unsaved": "未儲存",
       "upper_disk_image": "%{upper} 磁碟映像",
       "zoom_name": "縮放 %{name}"
     },
@@ -1072,8 +1112,8 @@
       "muted": "已靜音",
       "pinned": "已釘選",
       "quiet": "無動靜",
-      "sidecar": "@%{name} 邊車工作階段 %{what}",
-      "sidecars": "%{count} 個邊車工作階段 %{what}",
+      "sidecar": "@%{name} 副工作階段 %{what}",
+      "sidecars": "%{count} 個副工作階段 %{what}",
       "sub_session": "個子工作階段",
       "sub_sessions": "個子工作階段",
       "working": "工作中"
@@ -1212,7 +1252,7 @@
       "send_to_the_line_on_the_current_computer": "傳送到目前電腦的輸入列",
       "sessions": "工作階段",
       "show_all_repos": "顯示所有儲存庫",
-      "sidecar_name": "邊車工作階段 · %{name}",
+      "sidecar_name": "副工作階段 · %{name}",
       "start_session_trimmed": "開始工作階段：「%{trimmed}」",
       "top_cap_of_n_type_to_filter": "顯示前 %{cap} 個（共 %{n} 個）· 輸入以篩選"
     },
@@ -1255,7 +1295,7 @@
       "fill_the_window": "填滿視窗",
       "hide_panel": "隱藏面板",
       "split_below": "向下分割",
-      "stage_surfaces": "側欄面板",
+      "stage_surfaces": "側邊面板",
       "unsplit_panel": "取消分割"
     },
     "screens_terminal": {
@@ -1327,7 +1367,7 @@
       "needs_you": "需要你處理",
       "new_reply": "新回覆",
       "open_beside": "已在旁側開啟",
-      "settle": "歸整"
+      "settle": "完結"
     },
     "sessions_bars": {
       "all": "全部",
@@ -1357,17 +1397,17 @@
     },
     "sessions_beside": {
       "close_side_session": "關閉側邊工作階段",
-      "close_sidecar": "關閉邊車工作階段",
+      "close_sidecar": "關閉副工作階段",
       "main": "主工作階段",
       "main_runs_on_another_computer_this_devic": "主工作階段執行於另一台電腦，本裝置目前無法連線。",
       "reply_to_side_session": "回覆側邊工作階段",
       "reply_to_this_session": "回覆此工作階段…",
-      "reset_sidecar_for_a_fresh_start": "重設邊車工作階段，重新開始",
+      "reset_sidecar_for_a_fresh_start": "重設副工作階段，重新開始",
       "session": "工作階段",
-      "sidecar_for_parent_name": "%{parent_name} 的邊車工作階段",
+      "sidecar_for_parent_name": "%{parent_name} 的副工作階段",
       "swap_with_main_session": "與主工作階段互換",
-      "switch_sidecar_to_handle": "切換邊車工作階段到 @%{handle}",
-      "switch_sidecar_to_handle_new_reply": "切換邊車工作階段到 @%{handle}，有新回覆"
+      "switch_sidecar_to_handle": "切換副工作階段到 @%{handle}",
+      "switch_sidecar_to_handle_new_reply": "切換副工作階段到 @%{handle}，有新回覆"
     },
     "sessions_chrome": {
       "disconnected": "已中斷連線",
@@ -1384,7 +1424,7 @@
       "discard": "捨棄",
       "for_the_next_session": "用於下一個工作階段",
       "for_this_session": "用於此工作階段",
-      "fresh_sidecar": "全新邊車工作階段",
+      "fresh_sidecar": "全新副工作階段",
       "handed": "交付檔案",
       "keep_what_you_said": "保留原話",
       "listening_src_release_mic_to_finish": "正在聆聽（%{src}）· 放開麥克風結束",
@@ -1465,8 +1505,8 @@
       "stop": "停止",
       "that_computer_is_offline_right_now": "那台電腦目前離線。",
       "the_agent_has_not_responded_yet_keep_wai": "代理還沒有回應。繼續等待，還是重新啟動本輪？",
-      "the_agent_writes_it_icebow_follows_its_c": "由代理撰寫。Icebow 會追蹤檢查結果，並在合併後收尾此工作階段",
-      "the_agent_writes_it_icebow_follows_its_c_2": "由代理撰寫。Icebow 會追蹤檢查結果，並在合併後收尾此工作階段。",
+      "the_agent_writes_it_icebow_follows_its_c": "由代理撰寫。Icebow 會追蹤檢查結果，並在合併後完結此工作階段",
+      "the_agent_writes_it_icebow_follows_its_c_2": "由代理撰寫。Icebow 會追蹤檢查結果，並在合併後完結此工作階段。",
       "the_next_agent_picks_up_from_what_came_b": "下一個代理會接著之前的內容繼續。",
       "this_computer": "這台電腦",
       "turn_has_gone_quiet": "本輪沒有動靜了",
@@ -1493,8 +1533,8 @@
     },
     "sessions_glance": {
       "blocked": "受阻",
-      "close_glance": "關閉概覽",
-      "glance_at_the_sessions": "概覽工作階段",
+      "close_glance": "關閉總覽",
+      "glance_at_the_sessions": "總覽工作階段",
       "icebow_and_rex_sessions_that_work_or_nee": "正在工作或需要你的 Icebow 和 Rex 工作階段會以卡片顯示在這裡。",
       "its_pull_request_needs_you": "它的拉取請求需要你處理",
       "nothing_at_work": "沒有進行中的工作",
@@ -1515,12 +1555,12 @@
     },
     "sessions_pages": {
       "add_another_computer": "新增另一台電腦",
+      "add_project_folder": "加入專案資料夾",
       "all_projects_n": "全部專案（%{n}）",
       "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 選擇專案",
       "connecting_to_only": "正在連接 %{only}…",
       "connecting_to_your_computers": "正在連接你的電腦…",
       "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 選擇專案",
-      "find_the_largest_files_in_my_downloads_f": "找出我下載資料夾裡最大的檔案",
       "icebows_host_did_not_start": "Icebow 的主機未能啟動",
       "needs_no_folder": "適合不需要資料夾的問題和工作",
       "needs_no_folder_best_computer": "適合不需要資料夾的工作 · 自動選擇最合適的電腦",
@@ -1530,7 +1570,6 @@
       "starting_icebows_host": "正在啟動 Icebow 的主機…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在嘗試。它可能在睡眠或位於其他網路。",
       "still_trying_they_may_be_asleep_or_on_an": "仍在嘗試。它們可能在睡眠或位於其他網路。",
-      "summarise_the_pdfs_in_my_documents_folde": "摘要我文件資料夾裡的 PDF",
       "the_host_cannot_be_reached": "無法連接主機",
       "what_can_you_do_for_me_here": "在這裡你能幫我做什麼？",
       "what_should_we_work_on": "我們來做點什麼？",
@@ -2204,7 +2243,7 @@
     "checking_available_models": "正在檢查可用模型…",
     "checking_on_subagents": "正在查看子代理…",
     "checking_rex_servers": "正在檢查 Rex 伺服器…",
-    "checking_right_side_sidecars": "正在查看右側副工作階段…",
+    "checking_right_side_sidecars": "正在查看副工作階段…",
     "choose_called_under_recently_requested": "在 **Recently Requested** 下選擇 **%{called}**",
     "choose_folders_gives_only_the_folders_yo": "**Choose Folders** 則只授予你挑選的資料夾。",
     "claimed_what": "已佔用 %{what}",
@@ -2436,7 +2475,7 @@
         "title": "開啟診斷與即時日誌"
       },
       "files": {
-        "title": "開啟移交檔案"
+        "title": "開啟交付檔案"
       },
       "github": {
         "sub": "瀏覽拉取請求和議題",
@@ -2444,7 +2483,7 @@
       },
       "glance": {
         "sub": "總覽進行中與等待中的工作階段",
-        "title": "切換總覽"
+        "title": "顯示/隱藏總覽"
       },
       "mute": {
         "sub": "靜音此工作階段的通知與標記",
@@ -2466,7 +2505,7 @@
         "title": "開啟拉取請求"
       },
       "preview": {
-        "sub": "在右側舞台預覽本機開發伺服器",
+        "sub": "在側邊面板中預覽本機開發伺服器",
         "title": "開啟開發預覽"
       },
       "rex": {
@@ -2672,7 +2711,7 @@
           "title": "預覽通道"
         }
       },
-      "description": "透過 HTTPS 公開本機開發伺服器，可私密開放給 tailnet（Tailscale Serve）或公開分享（Cloudflare Quick Tunnel 或 Tailscale Funnel），並附帶即時右側舞台控制面板。",
+      "description": "透過 HTTPS 公開本機開發伺服器，可私密開放給 tailnet（Tailscale Serve）或公開分享（Cloudflare Quick Tunnel 或 Tailscale Funnel），並附帶即時側邊面板控制面板。",
       "dock": {
         "panel": {
           "label": "通道"
@@ -2729,7 +2768,7 @@
     "canvas": "畫布",
     "checks": "檢查",
     "dev_server": "開發伺服器",
-    "handed": "移交檔案",
+    "handed": "交付檔案",
     "issue": "議題",
     "pr_auto_wake": "PR 自動喚醒",
     "pull_request": "拉取請求"
@@ -2817,6 +2856,12 @@
       "read_whole": "閱讀完整計畫",
       "read_whole_a11y": "閱讀完整計畫：%{name}"
     },
+    "rewind": {
+      "about": "此工作階段在那之後變更的檔案也可以還原到這則訊息之前的狀態。提交會保留，未變更的檔案也不受影響。",
+      "conversation": "僅對話",
+      "files": "對話和檔案",
+      "title": "回到這則訊息？"
+    },
     "rex": {
       "active": "活躍",
       "active_count": "活躍 (%{count})"
@@ -2844,8 +2889,8 @@
         "fork_from_here": "從此處建立分支",
         "fork_reply_about": "從此處開啟新的工作階段繼續，目前的工作階段保持不變。",
         "fork_said_about": "從這則訊息之前開啟新的工作階段繼續，目前的工作階段保持不變。",
-        "quote_in_main": "在主對話中引用",
-        "quote_in_main_a11y": "在主對話輸入列中引用回覆",
+        "quote_in_main": "在主工作階段中引用",
+        "quote_in_main_a11y": "在主工作階段輸入列中引用回覆",
         "quoted": "已引用",
         "rewind_about": "從對話中移除這則訊息以及之後的所有內容。",
         "rewind_to_here": "回溯至此處"
@@ -3155,14 +3200,27 @@
     },
     "appearance": {
       "app_icon": "App 圖示",
+      "backdrop": {
+        "about": "圖片會淡淡顯示，文字仍然清晰易讀。",
+        "change": "更換…",
+        "choose": "選擇…",
+        "not_a_picture": "該檔案不是 JPEG、PNG 或 WebP 圖片。",
+        "not_kept": "無法儲存圖片：%{why}",
+        "pictures": "圖片",
+        "shows": "圖片顯示程度",
+        "title": "應用程式背景圖片",
+        "too_large": "該圖片太大，請選擇較小的圖片。"
+      },
       "cmd_key": {
         "about": "在行動端終端機工具列中顯示 ⌘ 修飾鍵。",
         "title": "在終端機列顯示 Command 鍵"
       },
+      "colors": "配色",
       "cursor_blink": {
         "about": "適用於終端機與 Rex 窗格。",
         "title": "終端機游標閃爍"
       },
+      "high_contrast": "高對比",
       "icon": {
         "frost": "霜白",
         "glacier": "冰川",
@@ -3561,6 +3619,7 @@
       "permissions": "權限",
       "plugins": "外掛",
       "projects": "專案",
+      "schedules": "排程",
       "sessions": "工作階段",
       "shortcuts": "快速鍵"
     },
@@ -3787,6 +3846,14 @@
       "any_enabled": "任何已啟用模型",
       "ask_me_first": "先詢問我",
       "away": "離線",
+      "browser": {
+        "about": "工作階段會在只有這部電腦能連上的網址開啟。允許的瀏覽器會列在你的裝置中。",
+        "group": "瀏覽器",
+        "open": "開啟",
+        "open_about": "在這部電腦的瀏覽器中開啟。這個網址五分鐘內有效，只能使用一次。",
+        "open_title": "允許一個瀏覽器",
+        "title": "在瀏覽器中使用 Icebow"
+      },
       "copied_long_code": "已拷貝。請貼上到另一台電腦的 Icebow 中，5 分鐘內單次有效。",
       "defaults_only": "僅限我的預設值",
       "devices_group": "手機與其他裝置",
@@ -3859,7 +3926,7 @@
         "secret_set": "已設定密鑰",
         "skill_many": "%{count} 項技能",
         "skill_one": "%{count} 項技能",
-        "stage": "舞台：%{name}",
+        "stage": "側邊面板：%{name}",
         "syncing": "正在同步 %{name}",
         "tool_many": "%{count} 個工具",
         "tool_one": "%{count} 個工具",
@@ -3916,8 +3983,8 @@
       },
       "install_path_a11y": "外掛資料夾路徑或遠端 URL",
       "installed": "已安裝外掛",
-      "open_stage": "開啟舞台",
-      "open_stage_named": "開啟舞台：%{name}",
+      "open_stage": "開啟側邊面板",
+      "open_stage_named": "開啟側邊面板：%{name}",
       "reconnect_name": "重新連線 %{name}",
       "reads_files": "在 %{hosts} 上，此外掛能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時保留。",
       "reload": "重新載入",
@@ -3975,7 +4042,7 @@
         "pinned": "已釘選為快捷操作：/%{name}"
       },
       "starter": {
-        "deploy": "部署舞台畫布",
+        "deploy": "部署側邊面板畫布",
         "linear": "@linear: 議題查詢",
         "morning_ci": "每日早晨 CI 排程",
         "release_notes": "/release-notes"
@@ -4018,6 +4085,54 @@
       "managed_repos": "託管儲存庫",
       "pair_first": "請先配對電腦以管理其專案。",
       "stop_active_first": "請先停止進行中的工作階段。"
+    },
+    "schedules": {
+      "about": "到了設定的時間（以這台電腦的時鐘為準），會自動開始新的工作階段。若當時電腦在睡眠或 Icebow 未執行，會在可以時補上一次。",
+      "agent": "代理",
+      "daily": "每天",
+      "day": "星期",
+      "days": {
+        "friday": "星期五",
+        "monday": "星期一",
+        "saturday": "星期六",
+        "sunday": "星期日",
+        "thursday": "星期四",
+        "tuesday": "星期二",
+        "wednesday": "星期三"
+      },
+      "did_not_start": "未能開始：%{why}",
+      "edit": "編輯 %{title}",
+      "empty": "這台電腦上還沒有排程。",
+      "hour": "時",
+      "hourly": "每小時",
+      "minute": "分",
+      "new": "新增排程",
+      "next": "%{wait}後開始",
+      "no_project": "不選專案",
+      "open_last": "上次的工作階段",
+      "own_branch": "在獨立的分支上工作",
+      "own_branch_about": "在另一個資料夾中進行，不會動到你的檔案。",
+      "paused": "已暫停",
+      "project": "專案",
+      "remove_about": "之後不再啟動新工作階段。已啟動的會保留。",
+      "remove_title": "移除此排程？",
+      "repeats": "重複",
+      "says": {
+        "daily": "每天 %{time}",
+        "hourly": "每小時的 %{minute} 分",
+        "weekdays": "平日 %{time}",
+        "weekly": "每%{days} %{time}"
+      },
+      "start_now": "立即開始",
+      "still_going": "上次已略過，因為前一個工作階段仍在進行",
+      "time": "時間",
+      "title": "排程",
+      "update_that_icebow": "請先更新這台電腦上的 Icebow，才能在上面安排工作。",
+      "usual_agent": "平常用的那個",
+      "weekdays": "平日",
+      "weekly": "每週",
+      "what": "要讓代理做什麼？",
+      "what_for_example": "尋找新出現的測試失敗並修正"
     },
     "search_empty": "設定中找不到符合項目。",
     "sessions": {
@@ -4100,8 +4215,12 @@
         "title": "選擇代理可以做什麼"
       },
       "phone": {
-        "about": "在手機上開啟 Icebow 並與這台電腦配對：無論身在何處都能檢視工作階段，並在需要你處理時即時收到通知。",
+        "about": "從 icebow.dev/download 在手機上安裝 Icebow，並與這台電腦配對：無論身在何處都能檢視工作階段，並在需要你處理時即時收到通知。",
         "title": "隨身帶著走"
+      },
+      "projects": {
+        "about": "加入代理要在其中工作的資料夾。每個資料夾都會成為一個專案，你可以在裡面開始工作階段。",
+        "title": "你在做什麼專案？"
       },
       "role": {
         "about": "你隨時可以在「設定 › 一般」中變更此項目。",

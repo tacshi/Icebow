@@ -400,7 +400,9 @@ fn a_turn_the_host_waits_to_retry_after_a_restart_is_left_alone_once_stopped() {
             _ => None,
         });
     };
-    awake(true);
+    if common::stays_awake() {
+        awake(true);
+    }
     assert!(device.does(Call::Stop { session: session.clone() }), "a stop calls the retry off");
     let left = sessions_when(&updates, |sessions| {
         sessions.first().is_some_and(|known| {

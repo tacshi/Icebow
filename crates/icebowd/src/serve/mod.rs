@@ -29,8 +29,10 @@ use crate::{
 
 mod link;
 mod permit;
+mod web;
 
 pub(crate) use link::listen;
+pub(crate) use web::keep_open;
 
 const SENT_AT_ONCE: usize = 256 * 1024;
 const OUTPUT_QUEUE: usize = 32;
@@ -967,7 +969,11 @@ impl Connection {
             .with(Feature::LightErrand, true)
             .with(Feature::SaidOnce, true)
             .with(Feature::Board, true)
-            .with(Feature::AutoMerge, true);
+            .with(Feature::AutoMerge, true)
+            .with(Feature::RewindFiles, true)
+            .with(Feature::SearchSessions, true)
+            .with(Feature::GitActs, true)
+            .with(Feature::Web, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1220,6 +1226,7 @@ impl Connection {
                 | Call::Hotkey { .. }
                 | Call::ClipboardGet {}
                 | Call::ClipboardSet { .. }
+                | Call::OpenWeb {}
                 | Call::Send(_)
                 | Call::Branches { .. }
                 | Call::OpenPr { .. }
@@ -1232,8 +1239,11 @@ impl Connection {
                 | Call::ProbeAgents {}
                 | Call::Kept { .. }
                 | Call::Find { .. }
+                | Call::SearchSessions { .. }
                 | Call::Fork { .. }
                 | Call::Rewind { .. }
+                | Call::GitStatus { .. }
+                | Call::GitAct { .. }
                 | Call::Compact { .. }
                 | Call::Invite {}
                 | Call::Reach {}
@@ -1245,6 +1255,9 @@ impl Connection {
                 | Call::OpenIn { .. }
                 | Call::OpenFile { .. }
                 | Call::ReadFile { .. }
+                | Call::EditFile { .. }
+                | Call::WriteFile { .. }
+                | Call::BeginSchedule { .. }
                 | Call::ListArtifacts { .. }
                 | Call::Patch { .. }
                 | Call::StartJob { .. }

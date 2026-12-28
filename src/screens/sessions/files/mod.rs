@@ -12,6 +12,7 @@ use nsh_core::{geometry::Axis, prelude::*};
 mod changes;
 mod diff_comment;
 mod folder;
+mod git;
 mod handed;
 
 use crate::{

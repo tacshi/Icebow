@@ -67,7 +67,8 @@ fn secret() -> Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn same(given: &str, kept: &str) -> bool {
+/// Whether `given` is the secret `kept`, taking as long to tell however much of it is right.
+pub(crate) fn same(given: &str, kept: &str) -> bool {
     given.len() == kept.len() && given.bytes().zip(kept.bytes()).fold(0, |differs, (a, b)| differs | (a ^ b)) == 0
 }
 
@@ -100,7 +101,7 @@ pub(crate) fn open(page: &'static str, answers: Answers) -> Result<Door> {
     Ok(Door { port, key, task })
 }
 
-struct Reply {
+pub(crate) struct Reply {
     status: &'static str,
     kind: &'static str,
     more: Vec<String>,
@@ -110,9 +111,14 @@ struct Reply {
 }
 
 impl Reply {
-    fn plain(status: &'static str) -> Self {
+    pub(crate) fn plain(status: &'static str) -> Self {
         let body = status.as_bytes().to_vec();
         Self { status, kind: "text/plain; charset=utf-8", more: Vec::new(), body, file: None, head_only: false }
+    }
+
+    /// `body`, of the media type `kind`, with the header lines `more`.
+    pub(crate) fn of(kind: &'static str, body: Vec<u8>, more: Vec<String>) -> Self {
+        Self { status: "200 OK", kind, more, body, file: None, head_only: false }
     }
 
     async fn file(path: PathBuf) -> Self {
@@ -287,14 +293,7 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
              connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         );
         let page = served.page.replace("{{token}}", &served.token).replace("{{nonce}}", &nonce);
-        return Reply {
-            status: "200 OK",
-            kind: "text/html; charset=utf-8",
-            more: vec![rules],
-            body: page.into_bytes(),
-            file: None,
-            head_only: false,
-        };
+        return Reply::of("text/html; charset=utf-8", page.into_bytes(), vec![rules]);
     }
     if path.starts_with("/api/") {
         if !header("x-icebow-token").is_some_and(|token| same(token, &served.token)) {
@@ -303,21 +302,15 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
         let (answers, path, query) = (served.answers.clone(), path.to_owned(), asked(query));
         let found = tokio::task::spawn_blocking(move || answers(&path, &query)).await.ok().flatten();
         return match found {
-            Some(Told::Json(json)) => Reply {
-                status: "200 OK",
-                kind: "application/json; charset=utf-8",
-                more: Vec::new(),
-                body: json.into_bytes(),
-                file: None,
-                head_only: false,
-            },
+            Some(Told::Json(json)) => Reply::of("application/json; charset=utf-8", json.into_bytes(), Vec::new()),
             _ => Reply::plain("404 Not Found"),
         };
     }
     Reply::plain("404 Not Found")
 }
 
-async fn head_of(stream: &mut TcpStream) -> Option<Vec<u8>> {
+/// The head of the request that `stream` begins with, unless it is too long or never ends.
+pub(crate) async fn head_of(stream: &mut TcpStream) -> Option<Vec<u8>> {
     let mut head = Vec::new();
     let mut chunk = [0_u8; 2048];
     while !head.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -332,29 +325,40 @@ async fn head_of(stream: &mut TcpStream) -> Option<Vec<u8>> {
 
 async fn serve(mut stream: TcpStream, served: &Served) -> std::io::Result<()> {
     let Ok(Some(head)) = tokio::time::timeout(SLOW, head_of(&mut stream)).await else { return Ok(()) };
-    let mut reply = answer(&head, served).await;
-    let length = reply.file.as_ref().map_or(reply.body.len() as u64, |(_, length)| *length);
-    let mut sent = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: no-store\r\n\
+    answer(&head, served).await.send(stream).await
+}
+
+impl Reply {
+    #[cfg(test)]
+    pub(crate) fn status(&self) -> &str {
+        self.status
+    }
+
+    pub(crate) async fn send(self, mut stream: TcpStream) -> std::io::Result<()> {
+        let mut reply = self;
+        let length = reply.file.as_ref().map_or(reply.body.len() as u64, |(_, length)| *length);
+        let mut sent = format!(
+            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n",
-        reply.status, reply.kind,
-    );
-    for line in &reply.more {
-        sent.push_str(line);
-        sent.push_str("\r\n");
-    }
-    sent.push_str("\r\n");
-    stream.write_all(sent.as_bytes()).await?;
-    if !reply.head_only {
-        match reply.file.as_mut() {
-            Some((file, length)) => {
-                let mut limited = file.take(*length);
-                let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, &mut stream)).await;
-            }
-            None => stream.write_all(&reply.body).await?,
+            reply.status, reply.kind,
+        );
+        for line in &reply.more {
+            sent.push_str(line);
+            sent.push_str("\r\n");
         }
+        sent.push_str("\r\n");
+        stream.write_all(sent.as_bytes()).await?;
+        if !reply.head_only {
+            match reply.file.as_mut() {
+                Some((file, length)) => {
+                    let mut limited = file.take(*length);
+                    let _ = tokio::time::timeout(SERVING, tokio::io::copy(&mut limited, &mut stream)).await;
+                }
+                None => stream.write_all(&reply.body).await?,
+            }
+        }
+        stream.shutdown().await
     }
-    stream.shutdown().await
 }
 
 #[cfg(test)]

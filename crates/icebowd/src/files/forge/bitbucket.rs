@@ -15,7 +15,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider,
+    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
     auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, merged_branch, parse_iso_ms,
@@ -845,6 +845,27 @@ impl ForgeProvider for BitbucketProvider {
             )
             .await?;
             Ok(())
+        })
+    }
+
+    fn opens_pulls(&self, _folder: &Path) -> bool {
+        true
+    }
+
+    fn create_pull<'a>(&'a self, folder: &'a Path, new: &'a NewPull) -> ForgeFuture<'a, Result<OpenedPull>> {
+        Box::pin(async move {
+            let remote = self.remote_of(folder)?;
+            let (ws, slug) = split_workspace_repo(&remote.repo)?;
+            let payload = json!({
+                "title": new.title,
+                "description": new.body,
+                "source": { "branch": { "name": new.head } },
+                "destination": { "branch": { "name": new.base } },
+                "draft": new.draft,
+            });
+            let path = format!("/repositories/{ws}/{slug}/pullrequests");
+            let told = self.api_json(&remote.host, reqwest::Method::POST, &path, Some(payload), MUTATE_TIMEOUT).await?;
+            OpenedPull::of(&told, "id", "/links/html/href")
         })
     }
 

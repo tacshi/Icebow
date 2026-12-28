@@ -303,3 +303,63 @@ async fn follow_up_after_failed_prepare_reruns_prepare_and_remove_project_refuse
     host.plugins.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn scheduled_work_begins_when_due_and_not_over_what_it_began_before() {
+    use icebow_proto::{Missed, Schedule, Times};
+
+    let home = std::env::temp_dir().join(format!("mf-schedules-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let terminals = Arc::new(Terminals::default());
+    let host = Host::open(&home, Duration::from_secs(5), None, Vec::new(), Vec::new(), None, terminals).unwrap();
+    let only = || host.settings().schedules.unwrap().remove(0);
+    let daily = Schedule {
+        text: " Look for new failures ".into(),
+        times: Times { hour: Some(9), ..Times::default() },
+        ..Schedule::default()
+    };
+    host.answer_on(Call::SaveSchedule { schedule: daily.clone() }, None, Screen::Own).await.unwrap();
+    let kept = only();
+    let due = kept.next_ms.expect("it has a next time");
+    assert_eq!((kept.text.as_str(), kept.begun_ms), ("Look for new failures", None));
+    let begun_so_far = || {
+        host.shared
+            .store()
+            .read(|tx| Ok(tx.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get::<_, i64>(0))?))
+            .unwrap()
+    };
+    let begin_due = |now: u64| {
+        let schedules = host.schedules.clone();
+        tokio::task::spawn_blocking(move || schedules.begin_due(now).unwrap())
+    };
+
+    begin_due(due - 1).await.unwrap();
+    assert_eq!(only(), kept, "nothing begins before its time");
+    // Days late, as after the computer slept: once, and the next time is after now.
+    let late = due + 3 * 24 * 60 * 60 * 1000;
+    begin_due(late).await.unwrap();
+    let begun = only();
+    let session = begun.session.clone().expect("it began a session");
+    assert!(begun.next_ms.unwrap() > late && begun.missed.is_none());
+    assert_eq!(begun_so_far(), 1);
+
+    begin_due(begun.next_ms.unwrap()).await.unwrap();
+    let passed = only();
+    assert_eq!((passed.missed, passed.session), (Some(Missed::StillGoing), Some(session.clone())));
+    assert_eq!(begun_so_far(), 1, "the one before was still going");
+
+    let paused = Schedule { id: kept.id.clone(), paused: true, ..daily.clone() };
+    host.answer_on(Call::SaveSchedule { schedule: paused }, None, Screen::Elsewhere).await.unwrap();
+    assert_eq!((only().next_ms, only().missed), (None, None));
+    let twice = Times { days: vec![4, 1, 4], ..daily.times.clone() };
+    let twice = Schedule { id: kept.id.clone(), times: twice, ..daily.clone() };
+    host.answer_on(Call::SaveSchedule { schedule: twice }, None, Screen::Own).await.unwrap();
+    assert_eq!((only().times.days, only().session), (vec![1, 4], Some(session)), "what it began stays known");
+    for text in ["  ".to_owned(), "long ".repeat(5_000)] {
+        let refused = Schedule { text, ..daily.clone() };
+        assert!(host.answer_on(Call::SaveSchedule { schedule: refused }, None, Screen::Own).await.is_err());
+    }
+    host.answer_on(Call::RemoveSchedule { id: kept.id }, None, Screen::Own).await.unwrap();
+    assert!(host.settings().schedules.unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}

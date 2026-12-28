@@ -379,11 +379,12 @@ mod tests {
             path: "/code/web".into(),
             before: "b".into(),
             after: None,
+            shown: None,
             files: 0,
         };
         {
             let mut store = shared.store();
-            store.keep_before(&id, 1, &kept).unwrap();
+            store.keep_before(&id, 1, None, &kept).unwrap();
             store
                 .keep_after(
                     &id,
@@ -424,7 +425,7 @@ mod tests {
             };
             store.again(&id, said, "Starting", taken, None).unwrap();
             let turn = store.turn(&id).unwrap();
-            store.keep_before(&id, turn, &kept).unwrap();
+            store.keep_before(&id, turn, None, &kept).unwrap();
             store.keep_after(&id, turn, 0, &Left { after: "a2".into(), files: 1, branch: None, head: None }).unwrap();
             store.settle(&id, SessionState::Done, "Follow-up done.").unwrap();
         }

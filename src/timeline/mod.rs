@@ -82,7 +82,11 @@ pub(crate) enum Going {
         before: Option<u64>,
         words: Option<SharedString>,
     },
-    Rewind(u64),
+    /// Back to a message, with the files too for `files`.
+    Rewind {
+        to: u64,
+        files: bool,
+    },
     Edit(u64, SharedString),
     Canvas {
         producer: SharedString,

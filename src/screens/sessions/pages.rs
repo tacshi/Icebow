@@ -30,7 +30,8 @@ use crate::{
     ui::{
         LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list, column_list_with_pull,
         connecting_notice, home, home_around_line, just_chat_row, label, listing_with, note, notice, pairing, panes,
-        path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack, stacked, suggestion, waiting,
+        path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack, stacked_over_picture,
+        suggestion, waiting,
     },
 };
 
@@ -90,14 +91,6 @@ pub(super) fn quiet_head(desk: Desk, settings_open: Open) -> impl IntoElement {
     offline_peers_banner(desk, settings_open)
 }
 
-fn suggested_asks() -> [SharedString; 3] {
-    [
-        tr("app.sessions_pages.what_can_you_do_for_me_here"),
-        tr("app.sessions_pages.find_the_largest_files_in_my_downloads_f"),
-        tr("app.sessions_pages.summarise_the_pdfs_in_my_documents_folde"),
-    ]
-}
-
 pub(super) fn connecting_headline(names: &[&str]) -> SharedString {
     match names {
         [] => tr("app.status.connecting"),
@@ -155,27 +148,36 @@ fn nothing(
         Showing::Sessions => view().flex_1().into_element(),
         Showing::Reaching => connecting_page(desk, host, settings_open),
         Showing::Nothing => {
-            let offer = move |(idx, says): (usize, SharedString)| {
-                let chosen = says.clone();
-                let take = move || {
-                    desk.drafts().draft().set(chosen.to_string());
-                    if !panes() && !is_desktop() {
-                        composing.set(true);
-                    }
-                    field.focus();
-                };
-                suggestion(says).self_center().on_press(take.clone()).nav_focus_scoped(
-                    NavZone::Session,
-                    (idx + 1) as u8,
-                    10,
-                    idx == 0,
-                    move || {
-                        take();
-                        true
-                    },
-                )
+            let add = move || {
+                if host.elsewhere() {
+                    settings_open.set(Some(settings::PROJECTS));
+                } else {
+                    host.add_project();
+                }
             };
-            let tries = view().gap_2().child(suggested_asks().into_iter().enumerate().map(offer).collect::<Vec<_>>());
+            let ask = move || {
+                desk.drafts().draft().set(tr("app.sessions_pages.what_can_you_do_for_me_here").to_string());
+                if !panes() && !is_desktop() {
+                    composing.set(true);
+                }
+                field.focus();
+            };
+            let folder = button(Variant::Primary, Size::Md, Tr("app.sessions_pages.add_project_folder"))
+                .test_id("start-add-project")
+                .self_center()
+                .on_press(add)
+                .nav_focus_scoped(NavZone::Session, 1, 10, true, move || {
+                    add();
+                    true
+                });
+            let try_asking = suggestion(tr("app.sessions_pages.what_can_you_do_for_me_here"))
+                .self_center()
+                .on_press(ask)
+                .nav_focus_scoped(NavZone::Session, 2, 10, false, move || {
+                    ask();
+                    true
+                });
+            let tries = view().gap_3().child(folder).child(try_asking);
             home(tr("app.sessions_pages.nothing_here_yet"), tries).into_element()
         }
         Showing::NoHost => dynamic(move || match desk.start_failed() {
@@ -371,12 +373,12 @@ pub(super) fn column(
                 let body = view()
                     .flex_1()
                     .min_h(px(0.0))
-                    .bg(crate::ui::paint::BACKGROUND)
+                    .bg(crate::ui::ground)
                     .shared_bounds(move || {
                         if !panes() && os() != nsh_core::platform::Os::Ios { hero_key.clone() } else { None }
                     })
                     .child(opened(desk, host, id, field, gh));
-                let page = stacked(key, bar, move || back_to_list(host), body)
+                let page = stacked_over_picture(key, bar, move || back_to_list(host), body)
                     .pop_on_back(move || !is_desktop() && !has_overlay())
                     .on_back_press(dismiss_overlay);
                 Some(if use_shared && bars.is_none() { page.animation(ScreenAnimation::Shared) } else { page })
@@ -384,7 +386,7 @@ pub(super) fn column(
             Some(Page::Rex(key)) => {
                 let bar = bars.map(Bars::rex_page);
                 Some(
-                    stacked(
+                    stacked_over_picture(
                         key,
                         bar,
                         move || {
@@ -403,7 +405,7 @@ pub(super) fn column(
             Some(Page::Composing) => {
                 let bar = bars.map(Bars::composing);
                 Some(
-                    stacked("new-session", bar, move || stop_composing(composing), start(desk, field))
+                    stacked_over_picture("new-session", bar, move || stop_composing(composing), start(desk, field))
                         .pop_on_back(move || !is_desktop() && !has_overlay())
                         .on_back_press(dismiss_overlay),
                 )
@@ -411,7 +413,7 @@ pub(super) fn column(
             None => None,
         })
     });
-    stack(stacked("under", bars.map(Bars::list), || {}, list), session)
+    stack(stacked_over_picture("under", bars.map(Bars::list), || {}, list), session)
 }
 
 /// How many projects the start page offers, the latest used first: the rest are under All

@@ -2,7 +2,29 @@
 //! Keeping `session_by_id`, `steps`, `fleeting`, `timeline_rev`, and `unfolded` keyed per session
 //! isolates streaming updates and summary changes to only the affected session's subscribers.
 
+use icebow_proto::SessionMatch;
+
 use super::*;
+
+/// Where the words searched for were said, as the host found.
+#[derive(Clone, Copy)]
+pub(super) struct WordsSaid {
+    /// Whether the host can tell.
+    can: Signal<bool>,
+    /// What it was asked last, while that is still wanted.
+    asked: Stored<Option<String>>,
+    matches: Signal<Vec<SessionMatch>>,
+}
+
+impl WordsSaid {
+    pub(super) fn new() -> Self {
+        Self { can: signal(false), asked: stored(None), matches: signal(Vec::new()) }
+    }
+
+    pub(super) fn hear_can(&self, can: bool) {
+        self.can.set(can);
+    }
+}
 
 impl Host {
     pub(super) fn session_signal(&self, session: &SessionId) -> Signal<Option<SessionSummary>> {
@@ -62,6 +84,32 @@ impl Host {
         let made = self.owner.run(|| signal(Fleeting::default()));
         self.fleeting.with(|all| all.insert(session.clone(), made));
         made
+    }
+
+    /// Asks the host where the words of `query` were said, if it can tell.
+    pub(crate) fn ask_where_it_was_said(&self, query: &str) {
+        if self.words.can.get_untracked() && self.ask(Call::SearchSessions { query: query.to_owned() }) {
+            self.words.asked.replace(Some(query.to_owned()));
+        }
+    }
+
+    pub(crate) fn forget_what_was_said(&self) {
+        self.words.asked.replace(None);
+        if self.words.matches.with_untracked(|found| !found.is_empty()) {
+            self.words.matches.set(Vec::new());
+        }
+    }
+
+    /// Keeps the answer to what was asked last: until it comes, the one before stands.
+    pub(super) fn hear_where_it_was_said(&self, query: &str, matches: Vec<SessionMatch>) {
+        if self.words.asked.with(|asked| asked.as_deref() == Some(query)) {
+            self.words.matches.set(matches);
+        }
+    }
+
+    /// The message of `session` that has what is searched for, if one does.
+    pub(crate) fn said_in(&self, session: &SessionId) -> Option<SessionMatch> {
+        self.words.matches.with(|found| found.iter().find(|one| one.session == *session).cloned())
     }
 
     pub(crate) fn session_timeline_rev(&self, session: &SessionId) -> Option<u64> {

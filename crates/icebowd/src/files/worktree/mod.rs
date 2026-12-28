@@ -16,7 +16,10 @@ use super::{
 };
 use crate::files::forge::ForgeProvider;
 
+mod listed;
 mod unsaved;
+
+pub(super) use listed::listed;
 
 use unsaved::{lost_unseen, only_disposable_changed};
 

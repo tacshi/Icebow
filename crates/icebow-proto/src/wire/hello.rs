@@ -44,6 +44,14 @@ pub enum Feature {
     ManagedRepos,
     /// The host merges a pull request once its checks pass (`github.autoMerge`).
     AutoMerge,
+    /// Going back to a message can put the files back too (`sessions.rewind` with `files`).
+    RewindFiles,
+    /// Words said in its sessions can be found (`sessions.search`).
+    SearchSessions,
+    /// The person can commit, push, discard and more themselves (`git.status`, `git.act`).
+    GitActs,
+    /// The host opens Icebow in browsers (`web.set`, `web.open`).
+    Web,
 }
 
 impl Feature {
@@ -61,6 +69,10 @@ impl Feature {
             Feature::Board => "board",
             Feature::ManagedRepos => "managed_repos",
             Feature::AutoMerge => "auto_merge",
+            Feature::RewindFiles => "rewind_files",
+            Feature::SearchSessions => "search_sessions",
+            Feature::GitActs => "git_acts",
+            Feature::Web => "web",
         }
     }
 }

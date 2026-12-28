@@ -167,7 +167,7 @@ fn check_speech_permission(generation: u64, tx: UnboundedSender<Event>) {
                         check_mic_permission(generation, (*tx_cb).clone());
                     } else {
                         let _ = tx_cb.send(Event::Error(
-                            "Allow Speech Recognition in iOS Settings to dictate into the Line.".to_owned(),
+                            "Allow Speech Recognition in iOS Settings to dictate into the message box.".to_owned(),
                         ));
                     }
                 });
@@ -177,8 +177,9 @@ fn check_speech_permission(generation: u64, tx: UnboundedSender<Event>) {
             }
         }
         _ => {
-            let _ =
-                tx.send(Event::Error("Allow Speech Recognition in iOS Settings to dictate into the Line.".to_owned()));
+            let _ = tx.send(Event::Error(
+                "Allow Speech Recognition in iOS Settings to dictate into the message box.".to_owned(),
+            ));
         }
     }
 }
@@ -227,7 +228,7 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
                         }
                     } else {
                         let _ = tx_cb.send(Event::Error(
-                            "Allow Microphone access in iOS Settings to dictate into the Line.".to_owned(),
+                            "Allow Microphone access in iOS Settings to dictate into the message box.".to_owned(),
                         ));
                     }
                 });
@@ -235,8 +236,9 @@ fn check_mic_permission(generation: u64, tx: UnboundedSender<Event>) {
             request_record_permission(&session, &block);
         }
         _ => {
-            let _ =
-                tx.send(Event::Error("Allow Microphone access in iOS Settings to dictate into the Line.".to_owned()));
+            let _ = tx.send(Event::Error(
+                "Allow Microphone access in iOS Settings to dictate into the message box.".to_owned(),
+            ));
         }
     }
 }

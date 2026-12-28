@@ -177,8 +177,10 @@ mod tests {
         let (a, b) = (outbox.keep(1, send("a")), outbox.keep(2, send("b")));
         let (Some(a), Some(b)) = (once_of(&a), once_of(&b)) else { panic!("keys") };
         assert_ne!(a, b);
-        let rewound =
-            outbox.keep(3, Call::Rewind { session: SessionId("w1".into()), to: 2, then: Some(Saying::default()) });
+        let rewound = outbox.keep(
+            3,
+            Call::Rewind { session: SessionId("w1".into()), to: 2, then: Some(Saying::default()), files: false },
+        );
         assert!(once_of(&rewound).is_some());
         assert!(once_of(&outbox.keep(4, Call::Devices {})).is_none());
         assert_ne!(Outbox::default().prefix, outbox.prefix);

@@ -13,7 +13,7 @@ mod dev_servers;
 mod exit_tests;
 mod gates;
 mod recover;
-mod said_once;
+mod rewind;
 mod settle;
 mod sidecars;
 mod tidy;
@@ -41,6 +41,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+use self::rewind::{FileLocks, Rewinds};
 use super::{
     activity::Activity,
     asking::{Asking, Ended},
@@ -48,7 +49,7 @@ use super::{
     plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
-    shared::{Awaited, Change, OneEach, Returns, Screen, Shared},
+    shared::{Awaited, Change, OneEach, Returns, SaidOnce, Screen, Shared},
 };
 use crate::{
     agent::{self, Ask, Start},
@@ -64,8 +65,6 @@ use crate::{
     projects,
     store::{Begun, PendingPrepare, Store, Taken, Timed},
 };
-
-const REWINDING: Duration = Duration::from_secs(120);
 
 /// What a new session says while its worktree is made, before its agent starts.
 const PREPARING: &str = "Preparing worktree\u{2026}";
@@ -253,12 +252,6 @@ impl Busy {
     }
 }
 
-struct PendingRewind {
-    operation: u64,
-    to: u64,
-    done: oneshot::Sender<Result<(), String>>,
-}
-
 pub(super) struct Sessions {
     shared: Arc<Shared>,
     forge: Arc<ForgeRegistry>,
@@ -275,10 +268,11 @@ pub(super) struct Sessions {
     tool: Option<Program>,
     asking: Asking,
     terminals: Arc<Terminals>,
-    rewinds: Mutex<HashMap<SessionId, PendingRewind>>,
+    rewinds: Rewinds,
+    file_locks: FileLocks,
     /// What was said with a `once` key, so a client that says it again after a drop is answered
     /// as the first time instead of starting a second turn.
-    said_once: said_once::SaidOnce,
+    said_once: SaidOnce,
     worktrees: Mutex<()>,
     /// The agents sessions wait for, by name, each tried now and then until it works.
     waiting: Mutex<HashSet<String>>,
@@ -340,8 +334,9 @@ impl Sessions {
             pace,
             tool,
             terminals,
-            rewinds: Mutex::new(HashMap::new()),
-            said_once: said_once::SaidOnce::default(),
+            rewinds: Rewinds::default(),
+            file_locks: FileLocks::default(),
+            said_once: SaidOnce::default(),
             worktrees: Mutex::new(()),
             waiting: Mutex::new(HashSet::new()),
             failover_tried: Mutex::new(HashMap::new()),
@@ -1127,7 +1122,7 @@ impl Sessions {
         let agent = live.or_else(|| self.setup.taking_for(session).map(|(name, _)| name)).unwrap_or_default();
         let taken = Taken { agent: &agent, choice: "", hops };
         let begun = {
-            let pending = self.rewinds();
+            let pending = self.rewinds.all();
             if pending.contains_key(session) {
                 bail!("This session is going back to a message. Wait for it to finish.")
             }
@@ -1489,7 +1484,7 @@ impl Sessions {
 
     fn finish_agent_exit_sync(self: &Arc<Self>, session: &SessionId, id: u64, panicked: bool) -> bool {
         let (own, replaced, had_busy) = {
-            let mut pending = self.rewinds();
+            let mut pending = self.rewinds.all();
             let mut live = self.live();
             let running = live.get(session).map(|agent| agent.id);
             let own = running == Some(id);
@@ -1581,10 +1576,6 @@ impl Sessions {
         self.live().get(session).and_then(|live| live.busy.shown())
     }
 
-    fn rewinds(&self) -> MutexGuard<'_, HashMap<SessionId, PendingRewind>> {
-        self.rewinds.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn mark(&self, session: &SessionId, of: u64, point: &Point) -> Result<()> {
         if let Some((timed, event)) = self.store().mark_point(session, of, point)? {
             self.tell(Change::Item { session: session.clone(), timed });
@@ -1663,81 +1654,6 @@ impl Sessions {
                 Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
             })
             .await
-    }
-
-    /// Goes back to the message `to` and goes on with `then`, once for each `once` key it carries.
-    pub(super) async fn rewind(
-        self: &Arc<Self>,
-        session: &SessionId,
-        to: u64,
-        then: Option<Saying>,
-        screen: Screen,
-    ) -> Result<Value> {
-        let once = then.as_ref().and_then(|then| then.once.clone());
-        let sessions = Arc::clone(self);
-        let session = session.clone();
-        self.said_once.take(once.as_deref(), async move { sessions.rewind_now(&session, to, then, screen).await }).await
-    }
-
-    async fn rewind_now(
-        self: &Arc<Self>,
-        session: &SessionId,
-        to: u64,
-        then: Option<Saying>,
-        screen: Screen,
-    ) -> Result<Value> {
-        let (done, outcome) = oneshot::channel();
-        let operation = self.starts.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut pending = self.rewinds();
-            if pending.contains_key(session) {
-                bail!("This session is already going back to a message.")
-            }
-            let known = self.store().summary(session)?.context("That session is no longer on this host.")?;
-            if matches!(known.state, SessionState::Running | SessionState::Waiting) {
-                bail!("It is still working. Stop it first, or wait for it to finish.")
-            }
-            self.forget_recovery(session);
-            let point = self.store().point(session, to)?.filter(|point| point.rewind);
-            let cursor = point.context("Its agent cannot go back to that message.")?.cursor;
-            let turn = known.turns;
-            pending.insert(session.clone(), PendingRewind { operation, to, done });
-            if let Err(why) = self.hand(session, turn, Ask::Rewind { turn, operation, cursor }, None) {
-                pending.remove(session);
-                return Err(why);
-            }
-        }
-        struct OnDrop<F: FnOnce()>(Option<F>);
-        impl<F: FnOnce()> Drop for OnDrop<F> {
-            fn drop(&mut self) {
-                if let Some(f) = self.0.take() {
-                    f();
-                }
-            }
-        }
-        let rewinds_ref = self.clone();
-        let session_ref = session.clone();
-        let mut clear = OnDrop(Some(move || {
-            let mut pending = rewinds_ref.rewinds();
-            if pending.get(&session_ref).is_some_and(|p| p.operation == operation) {
-                pending.remove(&session_ref);
-            }
-        }));
-        match tokio::time::timeout(REWINDING, outcome).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(why))) => bail!(why),
-            Ok(Err(_)) => bail!("The agent stopped before it confirmed the rewind."),
-            Err(_) => {
-                // Keep PendingRewind registered until Did::Rewound, stop(), or agent_exited() clears it.
-                clear.0 = None;
-                bail!("The agent has not confirmed the rewind yet.")
-            }
-        }
-        drop(clear);
-        match then {
-            Some(said) => Ok(self.send(&Saying { session: Some(session.clone()), ..said }, screen)?.answer()),
-            None => Ok(Value::Null),
-        }
     }
 
     fn steering(&self, session: &SessionId) -> Option<u64> {
@@ -1901,7 +1817,7 @@ impl Sessions {
             self.keep_recovery(session, Some(&recovery));
             return Ok(());
         }
-        let cancelled_rewind = self.rewinds().remove(session).is_some();
+        let cancelled_rewind = self.rewinds.all().remove(session).is_some();
         let ended_turn = matches!(self.asking.end(session, SessionState::Stopped, "Stopped by you.")?, Ended::Now);
         if !ended_turn && !cancelled_rewind {
             bail!("That session is not running.")

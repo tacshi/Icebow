@@ -17,7 +17,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider,
+    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
     auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, merged_branch, parse_iso_ms,
@@ -887,6 +887,23 @@ impl ForgeProvider for ForgejoProvider {
             )
             .await?;
             Ok(())
+        })
+    }
+
+    fn opens_pulls(&self, _folder: &Path) -> bool {
+        true
+    }
+
+    fn create_pull<'a>(&'a self, folder: &'a Path, new: &'a NewPull) -> ForgeFuture<'a, Result<OpenedPull>> {
+        Box::pin(async move {
+            let remote = self.remote_of(folder)?;
+            let (owner, name) = split_owner_repo(&remote.repo)?;
+            // A title that begins so is what makes one a draft there.
+            let title = if new.draft { format!("WIP: {}", new.title) } else { new.title.clone() };
+            let payload = json!({ "title": title, "body": new.body, "head": new.head, "base": new.base });
+            let path = format!("/repos/{owner}/{name}/pulls");
+            let told = self.api_json(&remote, reqwest::Method::POST, &path, Some(payload), MUTATE_TIMEOUT).await?;
+            OpenedPull::of(&told, "number", "/html_url")
         })
     }
 

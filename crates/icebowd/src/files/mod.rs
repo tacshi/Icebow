@@ -16,23 +16,25 @@ pub(crate) mod github;
 mod hooks;
 mod logo;
 pub(crate) mod managed;
-mod pr_detect;
+mod put_back;
 mod remote;
+mod ship;
 mod worktree;
-mod worktrees;
 
 pub(crate) use branch::{
-    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_work,
-    has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk,
+    Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_state,
+    git_work, has_commits, is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk, trunk,
 };
 pub(crate) use find::{changed_within, find};
+pub(crate) use forge::pr_detect::is_pr_create_command;
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
 pub(crate) use logo::Logos;
 pub(crate) use managed::{
     ManagedRepoLocks, managed_default_branch, repo_display_name, worktree_has_skipped_setup_hooks,
 };
-pub(crate) use pr_detect::is_pr_create_command;
+pub(crate) use put_back::{Repository, Span, has_snapshot, laid_over, put_back, what_is_left};
 pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
+pub(crate) use ship::{ORIGIN, aside, commit, destination, discard, loose, push, stash, stashed, unstash};
 pub(crate) use worktree::{Worktree, tidy_landed_branch};
 
 const MOST: usize = 400_000;
@@ -227,11 +229,16 @@ fn tree(folder: &Path, index: &Path) -> Result<String> {
     word(git(folder).env("GIT_INDEX_FILE", index).arg("write-tree"))
 }
 
-pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String> {
+/// A name in `scratch` for an index of our own, so the repository's stays as it is.
+fn scratch_index(scratch: &Path) -> Result<PathBuf> {
     static MADE: AtomicU64 = AtomicU64::new(0);
-    let git_dir = PathBuf::from(word(git(folder).args(["rev-parse", "--absolute-git-dir"]))?);
     std::fs::create_dir_all(scratch).with_context(|| format!("could not make {}", scratch.display()))?;
-    let index = scratch.join(format!("index-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    Ok(scratch.join(format!("index-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed))))
+}
+
+pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String> {
+    let git_dir = PathBuf::from(word(git(folder).args(["rev-parse", "--absolute-git-dir"]))?);
+    let index = scratch_index(scratch)?;
     let seeded = std::fs::copy(git_dir.join("index"), &index).is_ok();
     let made = tree(folder, &index).or_else(|why| {
         if !seeded {
@@ -241,10 +248,14 @@ pub(crate) fn record(scratch: &Path, folder: &Path, name: &str) -> Result<String
         tree(folder, &index)
     });
     let _ = std::fs::remove_file(&index);
-    let tree = made?;
+    keep(folder, &made?, name)
+}
+
+/// Keeps the files `tree` names at `name`, and says which commit holds them.
+fn keep(folder: &Path, tree: &str, name: &str) -> Result<String> {
     let commit = word(
         git(folder)
-            .args(["commit-tree", &tree, "-m", name])
+            .args(["commit-tree", tree, "-m", name])
             .env("GIT_AUTHOR_NAME", "Icebow")
             .env("GIT_AUTHOR_EMAIL", "icebow@localhost")
             .env("GIT_COMMITTER_NAME", "Icebow")
@@ -405,7 +416,7 @@ pub(crate) mod tests {
         String::from_utf8_lossy(&done.stdout).trim().to_owned()
     }
 
-    fn repository(name: &str) -> (PathBuf, PathBuf) {
+    pub(super) fn repository(name: &str) -> (PathBuf, PathBuf) {
         let home = std::env::temp_dir().join(format!("mf-files-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");

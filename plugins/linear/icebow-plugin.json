@@ -2,7 +2,7 @@
   "id": "linear",
   "name": "Linear Issues & Triage",
   "version": "0.1.0",
-  "description": "Search @linear: issues in the Line, run /linear-triage, manage projects and issues, post interactive timeline cards, and work from the Linear Board using your Linear connector.",
+  "description": "Search @linear: issues in the message box, run /linear-triage, manage projects and issues, post interactive timeline cards, and work from the Linear Board using your Linear connector.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {

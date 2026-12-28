@@ -231,6 +231,11 @@ enum Get {
 }
 
 impl Offered {
+    /// Whether there is anything of it to install on this system.
+    pub(crate) fn has_package(&self) -> bool {
+        self.get.is_some()
+    }
+
     /// Installs it in a folder of its version within `folder`, where a program Icebow names itself
     /// is called `program`, and says how it runs; `arrived` hears how much of its download has.
     pub(crate) async fn install(

@@ -9,7 +9,7 @@ use icebow_proto::{
 };
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider,
+    ForgeCtx, ForgeFuture, ForgeProvider, NewPull, OpenedPull,
     common::{first_matching, repo_named},
 };
 use crate::files::{
@@ -173,6 +173,14 @@ impl ForgeProvider for GitHubProvider {
 
     fn delete_ref<'a>(&'a self, folder: &'a Path, id: &'a str) -> ForgeFuture<'a, Result<()>> {
         Box::pin(github::delete_ref(folder, id))
+    }
+
+    fn opens_pulls(&self, _folder: &Path) -> bool {
+        true
+    }
+
+    fn create_pull<'a>(&'a self, folder: &'a Path, new: &'a NewPull) -> ForgeFuture<'a, Result<OpenedPull>> {
+        Box::pin(github::create_pull(folder, new))
     }
 
     fn revert_pr<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<u64>> {

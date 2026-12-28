@@ -2,7 +2,7 @@
   "id": "preview-tunnel",
   "name": "Preview Tunnel",
   "version": "0.1.0",
-  "description": "Opens local dev servers over HTTPS, privately to your tailnet (Tailscale Serve) or publicly (Cloudflare Quick Tunnel or Tailscale Funnel), with a live Right Stage control surface.",
+  "description": "Opens local dev servers over HTTPS, privately to your tailnet (Tailscale Serve) or publicly (Cloudflare Quick Tunnel or Tailscale Funnel), with a live control panel at the side.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {

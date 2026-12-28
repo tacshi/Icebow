@@ -191,6 +191,8 @@ pub enum Update {
     Refused(String),
     Devices(Vec<Device>),
     Invited(icebow_link::Invitation),
+    /// The address that lets one browser in.
+    WebAddress(String),
     Relays(String),
     Pushes(bool),
     Settings(Box<HostSettings>),
@@ -361,6 +363,26 @@ pub enum Update {
     SupportsBoard(bool),
     SupportsManagedRepos(bool),
     SupportsAutoMerge(bool),
+    RewindsFiles(bool),
+    ActsOnGit(bool),
+    SearchesSessions(bool),
+    OpensInBrowsers(bool),
+    /// Where the words of `query` were said in the host's sessions, the latest first.
+    SessionMatches {
+        query: String,
+        matches: Vec<icebow_proto::SessionMatch>,
+    },
+    /// How the repositories a session works in stand.
+    Checkouts {
+        session: SessionId,
+        checkouts: Vec<icebow_proto::Checkout>,
+    },
+    /// Something the person asked to do to one of a session's repositories is over: how they all
+    /// stand now, or why it was not done.
+    GitActed {
+        session: SessionId,
+        done: Result<Vec<icebow_proto::Checkout>, String>,
+    },
     /// How many milliseconds the host's clock is ahead of this device's, or behind when below zero.
     ClockAhead(i64),
     ForgeRepos {

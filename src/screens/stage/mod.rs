@@ -345,15 +345,9 @@ pub(crate) fn controller(desk: Desk) {
     let last_file_req = stored(None::<(std::path::PathBuf, icebow_proto::SessionId, String, bool)>);
     effect(move || {
         let prev_home = last_file_req.with(|slot| slot.as_ref().map(|(h, _, _, _)| h.clone()));
-        let mut active: Option<(Host, icebow_proto::SessionId, String, bool)> = None;
-        for host in desk.hosts() {
-            if let Some(open) = host.opened_file() {
-                let is_new_host = prev_home.as_ref().is_some_and(|h| *h != *host.place().home());
-                if is_new_host || active.is_none() {
-                    active = Some((host, open.session, open.path, open.loaded.is_some()));
-                }
-            }
-        }
+        let active = stage
+            .file_opened_on(&desk.hosts(), prev_home.as_deref())
+            .map(|(host, open)| (host, open.session, open.path, open.loaded.is_some()));
         let key = active.as_ref().map(|(h, s, p, loaded)| (h.place().home().clone(), s.clone(), p.clone(), *loaded));
         let prev = last_file_req.replace(key);
         if let Some((host, session, path, loaded)) = active {
@@ -1488,14 +1482,12 @@ fn docked_with(
             kb.nav().mode() == NavMode::Navigate && kb.nav().zone() == crate::keybindings::NavZone::Stage
         })
     };
-    let panel = view()
+    let panel = crate::ui::pictured_panel(view().absolute())
         .element_ref(&whole)
-        .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
         .left(px(0.0))
         .min_h(px(0.0))
-        .bg(crate::ui::paint::BACKGROUND)
         .overflow_hidden()
         .pt(tablet_top)
         .style_when(full, |s| s.right(px(0.0)))

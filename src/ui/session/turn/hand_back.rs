@@ -6,7 +6,7 @@ use nsh_core::prelude::*;
 
 use crate::keybindings::{CardHandlers, CardPriority, Keybindings, NavMode, current_keybindings};
 
-/// Where a reply's `Quote in Main` is, at the end of its words, down the window.
+/// Where a reply's `Quote in main chat` is, at the end of its words, down the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Spot {
     id: u64,
@@ -218,12 +218,12 @@ mod tests {
         app.wait_for("text:allowed in main / Act / Session")?;
 
         app.press("id:stage")?;
-        app.wait_for("text:allowed in main / Quote in Main / Stage")?;
+        app.wait_for("text:allowed in main / Quote in main chat / Stage")?;
         app.press("id:ok")?;
         app.wait_for("text:quoted second / Act / Session")?;
 
         app.press("id:stage")?;
-        app.wait_for("text:quoted second / Quote in Main / Stage")?;
+        app.wait_for("text:quoted second / Quote in main chat / Stage")?;
         app.press("id:up")?;
         app.wait(Duration::from_millis(200))?;
         app.press("id:ok")?;

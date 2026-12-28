@@ -6,7 +6,7 @@ mod hosts;
 pub(crate) use hosts::start_host_at_sign_in;
 #[cfg(target_os = "ios")]
 mod ios;
-pub(crate) mod order;
+mod list;
 pub(crate) mod plugins;
 pub(crate) mod projects;
 pub(crate) mod quota;
@@ -15,6 +15,8 @@ pub(crate) mod shared;
 pub(crate) mod sidecars;
 pub(crate) mod sign_in;
 mod tsnet;
+
+pub(crate) use list::order;
 
 use crate::i18n::tr;
 use std::{
@@ -85,21 +87,6 @@ fn initial_hosts(home: &Path, own_now: bool, shared: Shared) -> Vec<Host> {
     } else {
         paired
     }
-}
-
-fn search_words(typed: &str) -> Vec<String> {
-    typed.split_whitespace().map(str::to_lowercase).collect()
-}
-
-fn found_in(title: &str, about: &str, words: &[String]) -> Option<u8> {
-    let (title, about) = (title.to_lowercase(), about.to_lowercase());
-    let titled = words.iter().all(|word| title.contains(word));
-    let found = titled || words.iter().all(|word| title.contains(word) || about.contains(word));
-    found.then_some(if titled { 0 } else { 1 })
-}
-
-fn about(session: &SessionSummary) -> String {
-    format!("{}\n{}\n{}", session.id.0, session.projects.join("\n"), session.says)
 }
 
 /// Priority bucket for session mentions: working (including waiting or running background tasks)
@@ -187,7 +174,7 @@ pub(crate) struct Desk {
     thread_folds: Signal<HashMap<order::SessionKey, bool>>,
     side: Signal<bool>,
     glancing: Signal<bool>,
-    searched: Signal<Option<String>>,
+    searching: list::Searching,
     home: Stored<PathBuf>,
     home_override: Stored<Option<PathBuf>>,
     daemon: Stored<crate::LocalDaemon>,
@@ -263,7 +250,7 @@ impl Desk {
             thread_folds: signal(HashMap::new()),
             side: signal(true),
             glancing,
-            searched: signal(None),
+            searching: list::Searching::new(),
             home: stored(homes[0].clone()),
             home_override: stored(None),
             daemon: stored(crate::LocalDaemon::Disabled),
@@ -332,7 +319,7 @@ impl Desk {
             thread_folds: signal(HashMap::new()),
             side: signal(true),
             glancing,
-            searched: signal(None),
+            searching: list::Searching::new(),
             home: stored(home),
             home_override: stored(None),
             daemon: stored(crate::LocalDaemon::Disabled),
@@ -401,7 +388,7 @@ impl Desk {
             thread_folds: signal(HashMap::new()),
             side: signal(true),
             glancing,
-            searched: signal(None),
+            searching: list::Searching::new(),
             home: stored(home.clone()),
             home_override: stored(home_override),
             daemon: stored(daemon),
@@ -1607,7 +1594,7 @@ impl Desk {
     }
 
     pub(crate) fn searching(&self) -> Option<String> {
-        self.searched.get()
+        self.searching.listed.get()
     }
 
     /// Opens or updates session search (`Some(query)`), or closes it (`None`). When opening
@@ -1616,31 +1603,17 @@ impl Desk {
     pub(crate) fn set_search(&self, query: Option<String>) {
         match query {
             Some(typed) => batch(|| {
-                if !self.side.get_untracked() || self.searched.with_untracked(Option::is_none) {
+                if !self.side.get_untracked() || self.searching.listed.with_untracked(Option::is_none) {
                     self.stage.set_parked_side(false);
                     if should_park_side(crate::ui::across(), crate::ui::panes(), untracked(|| self.stage.is_docked())) {
                         self.stage.close();
                     }
                     self.side.set(true);
                 }
-                self.searched.set(Some(typed));
+                self.searching.listed.set(Some(typed));
             }),
-            None => self.searched.set(None),
+            None => self.searching.listed.set(None),
         }
-    }
-
-    pub(crate) fn found(&self) -> Option<Vec<Listed>> {
-        let words = self.searched.with(|typed| typed.as_deref().map(search_words))?;
-        if words.is_empty() {
-            return None;
-        }
-        let mut found: Vec<(u8, Listed)> = self
-            .sessions()
-            .into_iter()
-            .filter_map(|listed| Some((found_in(&listed.session.title, &about(&listed.session), &words)?, listed)))
-            .collect();
-        found.sort_by_key(|(rank, _)| *rank);
-        Some(found.into_iter().map(|(_, listed)| listed).collect())
     }
 }
 

@@ -1016,6 +1016,48 @@ pub(crate) async fn delete_ref(folder: &Path, id: &str) -> Result<()> {
     mutate(folder, DELETE_REF_GRAPHQL, &[("id", id)]).await.map(drop)
 }
 
+/// A pull request to open, from a branch that is pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewPull {
+    pub title: String,
+    pub body: String,
+    pub head: String,
+    pub base: String,
+    pub draft: bool,
+}
+
+/// A pull request just opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenedPull {
+    pub number: u64,
+    pub url: String,
+}
+
+impl OpenedPull {
+    /// What a code host answered with, its number and address under the names it gives them.
+    pub(super) fn of(told: &Value, number: &str, url: &str) -> Result<Self> {
+        let number = told[number].as_u64().context("It did not say which pull request was opened.")?;
+        Ok(Self { number, url: told.pointer(url).and_then(|url| url.as_str()).unwrap_or_default().to_owned() })
+    }
+}
+
+/// Opens a pull request from a branch that is pushed. `gh` is told which repository, as in a copy of
+/// someone else's it would choose theirs.
+pub(super) async fn create_pull(folder: &Path, new: &NewPull) -> Result<OpenedPull> {
+    let repo = repo_slug(folder).context("This repository is not pushed to GitHub.")?;
+    let mut args = vec!["pr", "create", "--repo", &repo, "--title", &new.title];
+    args.extend(["--head", &new.head, "--base", &new.base]);
+    args.extend(["--body-file", "-"]);
+    if new.draft {
+        args.push("--draft");
+    }
+    let told = run_gh_stdin(folder, &args, new.body.as_bytes(), MUTATES_FOR).await?;
+    let told = String::from_utf8_lossy(&told);
+    let opened = told.lines().rev().map(str::trim).find_map(|url| Some((parse_github_item_url(url)?.2, url)));
+    let (number, url) = opened.context("GitHub did not say which pull request was opened.")?;
+    Ok(OpenedPull { number, url: url.to_owned() })
+}
+
 /// Opens a pull request that reverts merged pull request `number`, and says which it is.
 pub(crate) async fn revert_pr(folder: &Path, number: u64) -> Result<u64> {
     let slug = repo_slug(folder).unwrap_or_default();

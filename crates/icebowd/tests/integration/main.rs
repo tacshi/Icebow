@@ -13,3 +13,4 @@ mod reconnect;
 mod settings;
 mod simulators;
 mod terminals;
+mod web;

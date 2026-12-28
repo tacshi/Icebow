@@ -1016,7 +1016,7 @@ fn mobile_composer_blur(hidden: impl Fn() -> bool + Copy + 'static) -> Option<Vi
             .bottom_0()
             .style_when(hidden, |s| s.hidden())
             .pointer_events(PointerEvents::None)
-            .bg(|| theme().background.opacity(MOBILE_BLUR_TINT))
+            .bg(|| tokens::blur_tint(MOBILE_BLUR_TINT))
             .backdrop_blur(px(MOBILE_BLUR_RADIUS))
             .mask_linear(deg(180.0), vertical_mask())
     })
@@ -1038,7 +1038,7 @@ fn desktop_scope_blur(
         let blur = view()
             .size_full()
             .pointer_events(PointerEvents::None)
-            .bg(|| theme().background.opacity(SCOPE_BLUR_TINT))
+            .bg(|| tokens::blur_tint(SCOPE_BLUR_TINT))
             .backdrop_blur(px(SCOPE_BLUR_RADIUS))
             .mask_linear(deg(180.0), vertical_mask());
         let right_fade = view()
@@ -1050,10 +1050,10 @@ fn desktop_scope_blur(
             .w(px(SCOPE_BLUR_SIDE_FADE))
             .pointer_events(PointerEvents::None)
             .bg_linear_to_r()
-            .gradient_from(|| theme().background.opacity(0.0))
-            .gradient_via(|| theme().background.opacity(0.55))
+            .gradient_from(|| tokens::ground().opacity(0.0))
+            .gradient_via(|| tokens::ground().opacity(0.55))
             .gradient_via_position(Percentage(0.6))
-            .gradient_to(|| theme().background)
+            .gradient_to(tokens::ground)
             .mask_linear(deg(180.0), vertical_mask());
         view()
             .test_id("desktop-scope-blur")
@@ -1335,7 +1335,7 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
         .bottom_0()
         .right_0()
         .w(px(INBOX))
-        .bg(|| tokens::ink(Ink::Sidebar))
+        .bg(tokens::sidebar_ground)
         .border_r(px(1.0))
         .border_color(crate::ui::paint::BORDER)
         .style_when(move || !side_shown.get(), |s| s.pointer_events(PointerEvents::None))
@@ -1528,7 +1528,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     };
     let shown = || keyboard_height().0 > 0.0;
     let accessory = use_context::<KeyboardAccessory>().map(|a| (a.render)());
-    view().flex_1().pb_keyboard().bg(crate::ui::paint::BACKGROUND).text_color(crate::ui::paint::FOREGROUND).child(
+    tokens::pictured(view().flex_1().pb_keyboard()).text_color(crate::ui::paint::FOREGROUND).child(
         view()
             .flex_1()
             .min_h(px(0.0))

@@ -542,7 +542,7 @@ fn mobile_pull_down_opens_touch_command_palette_and_avoids_keyboard_and_safe_are
     phone.wait_for("id:palette-list >> text:/^Open Settings$/")?;
     assert_eq!(phone.screen().count("id:palette-list >> text:/^Customize Shortcuts/")?, 0);
     assert_eq!(phone.screen().count("id:palette-list >> text:/^Split Terminal Right$/")?, 0);
-    assert_eq!(phone.screen().count("id:palette-list >> text:/^Toggle Glance$/")?, 0);
+    assert_eq!(phone.screen().count("id:palette-list >> text:/^Toggle Overview$/")?, 0);
 
     // Explicit close button dismisses the palette cleanly, and a second pull re-opens it.
     phone.press("id:palette-close")?;

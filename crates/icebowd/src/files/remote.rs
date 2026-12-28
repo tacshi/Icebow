@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{branch::trunk, git, word, worktrees::listed};
+use super::{branch::trunk, git, word, worktree::listed};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Remotes {

@@ -3,7 +3,7 @@ use std::time::Duration;
 use icebow_client::{Host, RunOptions, RunResult};
 use icebow_proto::{
     Base, Branching, Call, EmbeddedTailscaleState, Hello, PROTOCOL, ProxyMode, ProxySettings, SessionId, SessionState,
-    TailscaleLoginRequest, TailscaleStatus,
+    TailscaleLoginRequest, TailscaleStatus, WebDoor,
 };
 use icebowd::Config;
 
@@ -13,11 +13,12 @@ use icebowd::Config;
 static INFO: [u8; include_bytes!("../../../packaging/macos/host-Info.plist").len()] =
     *include_bytes!("../../../packaging/macos/host-Info.plist");
 
-const USAGE: &str = "usage: icebowd [serve | start | stop | screen-service [install|uninstall|status] | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | pair <code> | name <name> | relay <public|tailscale|off|address> | tailscale [status|login|logout|on|off] | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
+const USAGE: &str = "usage: icebowd [serve | start | stop | screen-service [install|uninstall|status] | ls | run | send | wait | logs | guardian <on|off> | profile <ls|set|rm> | plugin <ls|add|add-mcp|reload|enable|disable|rm> | add <folder> | invite | web [on|off] | pair <code> | name <name> | relay <public|tailscale|off|address> | tailscale [status|login|logout|on|off] | proxy [system|none|<url>] [--no-proxy <list>] | hello | --version]
 
   serve       run the host: answer this machine's Icebow app, and devices paired with it, until stopped
-  start       keep the host running with no terminal: started now, and again at each login on a Mac
-              or a Windows PC with Icebow's app. What the app does when it finds no host
+  start       keep the host running with no terminal: started now, and again at each login on a Mac,
+              on Linux with systemd, or on a Windows PC with Icebow's app. What the app does when it
+              finds no host
   stop        stop the host, and start it at login no more
   screen-service
               (Windows) install, uninstall, or check Icebow's SYSTEM screen service so UAC prompts,
@@ -33,6 +34,9 @@ const USAGE: &str = "usage: icebowd [serve | start | stop | screen-service [inst
   add         add a folder as a project on the host that is running. Nothing in it is touched
   invite      print a pairing code for a new device: 8 digits for one on this network, and a long
               code for a computer on another. Either works once, for five minutes
+  web         open Icebow in a browser: `web on` turns that on, at port 4720 of this computer only, and
+              `web` prints an address that lets one browser in, once. [--port <port>] sets another
+              port, and [--address <https://name>] names a proxy of yours that passes on to it
   pair        pair the host that is running with another computer, by the code that computer's
               `invite` or its Settings shows, its digits or its long code: each then sees the
               other's sessions
@@ -683,6 +687,55 @@ fn pair(code: &str) -> Result<String, String> {
     let joined = icebow_client::join(&icebow_link::home(), code, &name, true)?;
     let other = joined.name.unwrap_or_else(|| "The other computer".to_owned());
     Ok(format!("{other} and this computer now see each other's sessions."))
+}
+
+/// Opens Icebow in browsers, closes it there, or gives an address that lets one in.
+fn web(args: &[String]) -> Result<String, String> {
+    const HOW: &str = "usage: icebowd web [on [--port <port>] [--address <https://name>] | off]";
+    let set = |web: Option<WebDoor>| {
+        let web = web.map(icebowd::door_at).transpose().map_err(|why| format!("{why:#}"))?;
+        ask(Call::SetWeb { web: web.clone() }, |update| match update {
+            // Those from before it was changed may come first.
+            icebow_client::Update::Settings(settings) if settings.web == web => Some(match &settings.web {
+                Some(door) if door.address.is_empty() => {
+                    format!("Icebow opens in browsers on this computer, at port {}.", door.port)
+                }
+                Some(door) => {
+                    format!("Icebow opens in browsers at port {}, for your proxy at {}.", door.port, door.address)
+                }
+                None => "Icebow does not open in browsers here.".to_owned(),
+            }),
+            _ => None,
+        })
+    };
+    let address = || {
+        ask(Call::OpenWeb {}, |update| match update {
+            icebow_client::Update::WebAddress(address) => Some(format!(
+                "Open this address in the browser you want to use. It works once, for five minutes:\n\n{address}"
+            )),
+            _ => None,
+        })
+    };
+    let [first, rest @ ..] = args else {
+        return address().map_err(|why| format!("{why}\nTo open it: icebowd web on"));
+    };
+    match (first.as_str(), rest) {
+        ("off", []) => set(None),
+        ("on", options) => {
+            let mut door = WebDoor::default();
+            for option in options.chunks(2) {
+                match option {
+                    [name, port] if name == "--port" => {
+                        door.port = port.parse().map_err(|_| format!("not a port: {port}\n{HOW}"))?;
+                    }
+                    [name, address] if name == "--address" => door.address.clone_from(address),
+                    _ => return Err(HOW.into()),
+                }
+            }
+            Ok(format!("{}\n{}", set(Some(door))?, address()?))
+        }
+        _ => Err(HOW.into()),
+    }
 }
 
 fn invite() -> Result<String, String> {
@@ -1512,6 +1565,7 @@ async fn async_main(arguments: Vec<String>) -> std::process::ExitCode {
         }
         [command, called] if command == "name" => Some(name(called)),
         [command] if command == "invite" => Some(invite()),
+        [command, rest @ ..] if command == "web" => Some(web(rest)),
         [command] if command == "start" => Some(icebowd::keep_running().map_err(|why| format!("{why:#}"))),
         [command] if command == "stop" => Some(icebowd::stop_running().map_err(|why| format!("{why:#}"))),
         _ => None,

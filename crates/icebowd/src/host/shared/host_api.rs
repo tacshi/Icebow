@@ -1,9 +1,11 @@
 use std::{future::Future, path::PathBuf, sync::Arc};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::{
-    Cells, Computer, DeviceId, HostId, HostSettings, ProjectId, Request, SessionId, SessionSummary, Shell, StepDetail,
+    Cells, Computer, DeviceId, GitAct, HostId, HostSettings, ProjectId, Request, SessionId, SessionState,
+    SessionSummary, Shell, StepDetail,
 };
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{Awaited, CallerAnswer, Host, Screen, Setup, devices};
@@ -123,6 +125,35 @@ impl Host {
         Ok(())
     }
 
+    /// Does something to a session's repository for the person, while no agent works there, and
+    /// answers with how its repositories stand then.
+    pub(in crate::host) async fn git_act(&self, session: &SessionId, at: u32, act: GitAct) -> Result<Value> {
+        self.reject_if_read_only_role(session, "git.act")?;
+        let known = self.sessions.summary(session)?.context("That session is no longer on this host.")?;
+        if matches!(known.state, SessionState::Running | SessionState::Waiting) {
+            bail!("It is still working. Stop it first, or wait for it to finish.")
+        }
+        if known.archived {
+            bail!("This session is archived. Bring it back first.")
+        }
+        let folder = self.git.folder(session, at)?;
+        let _lock = match &act {
+            // What is committed already is all these take.
+            GitAct::Push | GitAct::OpenPull { .. } => None,
+            _ => Some(self.sessions.lock_files(vec![folder.clone()])?),
+        };
+        let takes_or_brings = matches!(act, GitAct::Discard { .. } | GitAct::Stash | GitAct::Unstash);
+        let done = self.git.act(session, &folder, act).await;
+        let checkouts = self.git.checkouts(session).await?;
+        self.sessions.work_changed(session, at, takes_or_brings && done.is_ok(), &checkouts).await;
+        // Whoever asked is told the whole of why.
+        let opened = done.map_err(|why| anyhow!("{why:#}"))?;
+        if let Some(link) = &opened {
+            self.ci.link_pr_for_session(session, link, Some(&folder), None);
+        }
+        Ok(json!({ "session": session, "checkouts": checkouts, "pull": opened }))
+    }
+
     pub(crate) fn reject_if_read_only_role(&self, session: &SessionId, tool: &str) -> Result<()> {
         if let Some(summary) = self.sessions.summary(session)?
             && let Some(sidecar) = summary.role
@@ -223,6 +254,8 @@ impl Host {
         s.plugins = self.plugins.list();
         s.built_in_plugins = self.plugins.built_in_catalog();
         s.rex_hosts = self.rex.statuses();
+        s.web = self.browsers.door();
+        s.schedules = Some(self.schedules.all().unwrap_or_default());
         s
     }
 
@@ -250,6 +283,11 @@ impl Host {
 
     pub(crate) fn relays_changed(&self) -> Arc<tokio::sync::Notify> {
         self.pairing.relays_changed()
+    }
+
+    /// Who opens Icebow here in a browser, and where.
+    pub(crate) fn browsers(&self) -> &devices::Browsers {
+        &self.browsers
     }
 
     pub(crate) fn linked(&self, linked: icebow_link::Linked) {
