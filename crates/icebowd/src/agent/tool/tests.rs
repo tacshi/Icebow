@@ -85,6 +85,8 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             START_REX,
             BOARD,
             FORGE,
+            LIST_SCHEDULES,
+            MANAGE_SCHEDULE,
             PROPOSE_PLUGIN,
         ]
     );

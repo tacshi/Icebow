@@ -16,8 +16,9 @@ mod wire;
 pub use control::checks;
 pub use control::{
     Answer, Brought, Call, Checkout, ConsultSidecar, Delivery, Frame, GitAct, Item, LooseFile, MAX_SUBAGENT_STEPS,
-    Mention, Point, PushKind, Quote, STEP_PROMPT_INLINE_CHARS, Saying, SessionMatch, SidecarMirror, StepDetail,
-    StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent, SubagentStep, Todo, TodoState,
+    Mention, Point, PushKind, Quote, STEP_PROMPT_INLINE_CHARS, Saying, ScheduleAct, ScheduleWords, SessionMatch,
+    SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent,
+    SubagentStep, Todo, TodoState,
 };
 pub use control::{
     PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,

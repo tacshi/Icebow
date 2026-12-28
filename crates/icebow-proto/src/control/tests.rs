@@ -1005,6 +1005,22 @@ fn what_a_person_does_themselves_goes_as_the_protocol_document_shows_it() {
             "schedules.save",
             json!({ "schedule": serde_json::to_value(&schedule).unwrap() }),
         ),
+        (
+            Call::ActOnSchedule {
+                session: session(),
+                computer: "Studio".into(),
+                act: crate::ScheduleAct::Update {
+                    id: "a1".into(),
+                    words: crate::ScheduleWords { time: Some(":15".into()), ..Default::default() },
+                },
+                wait: 5,
+            },
+            "schedules.act",
+            json!({
+                "session": "w1", "computer": "Studio", "wait": 5,
+                "act": { "action": "update", "id": "a1", "time": ":15" }
+            }),
+        ),
     ];
     for (call, method, params) in calls {
         let frame = Frame::Req { id: 7, call };
