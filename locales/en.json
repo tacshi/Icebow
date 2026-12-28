@@ -1526,7 +1526,7 @@
       "needs_no_folder_best_computer": "For tasks that need no folder · picks the best computer",
       "nothing_here_yet": "Nothing here yet",
       "pair_with_your_computer": "Pair with your computer",
-      "start_local_host_instead": "Start local host instead",
+      "start_local_host_instead": "Run sessions here instead",
       "starting_icebows_host": "Starting Icebow’s host…",
       "still_trying_it_may_be_asleep_or_on_anot": "Still trying. It may be asleep or on another network.",
       "still_trying_they_may_be_asleep_or_on_an": "Still trying. They may be asleep or on another network.",
@@ -1537,7 +1537,7 @@
       "where_to_run": "Where to run",
       "work_in_title": "Work in %{title}",
       "work_in_title_on_primary_also_on_others": "Work in %{title} on %{primary}, also on %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "You can also run a local host on this computer."
+      "you_can_also_run_a_local_host_on_this_co": "You can also run sessions on this computer."
     },
     "sessions_team": {
       "another_computer": "another computer",
@@ -1593,7 +1593,7 @@
       "shortcut_profile": "Shortcut profile",
       "text_size": "Text size",
       "theme": "Theme",
-      "try_starting_local_host_again": "Try starting local host again"
+      "try_starting_local_host_again": "Try running sessions here again"
     },
     "settings_instructions": {
       "1_word": "1 word",
@@ -3481,9 +3481,9 @@
       },
       "local_host": {
         "not_running": "Not running: %{reason}",
-        "off_about": "Client only. Sessions run on your paired computers; no local host runs here.",
-        "on_about": "Runs Icebow’s host here so you can work on local folders too.",
-        "title": "Run local host"
+        "off_about": "This computer only controls sessions on your paired computers.",
+        "on_about": "Agents can work in folders here, and your paired devices can reach this computer.",
+        "title": "Run sessions on this computer"
       },
       "notifications": {
         "about": "When a session finishes or needs you while Icebow is in the background.",
@@ -4190,7 +4190,13 @@
     "revert_pr_title": "Revert PR #%{number}?",
     "revert_pr_about": "This opens a revert pull request undoing the merged changes from PR #%{number}.",
     "reset_shortcuts_title": "Reset all custom shortcuts?",
-    "reset_shortcuts_about": "All custom keyboard and remote bindings will return to the active preset defaults."
+    "reset_shortcuts_about": "All custom keyboard and remote bindings will return to the active preset defaults.",
+    "stop_hosting_title": "Stop running sessions on this computer?",
+    "stop_hosting_title_one": "Stop 1 active session?",
+    "stop_hosting_title_many": "Stop %{count} active sessions?",
+    "stop_hosting_about_work": "Agents working on %{name} will be interrupted.",
+    "stop_hosting_about_reach": "Your paired devices won’t be able to reach %{name} until you turn this back on.",
+    "stop_hosting_action": "Turn Off"
   },
   "i18n_fixes": {
     "on_host": "on %{host}",

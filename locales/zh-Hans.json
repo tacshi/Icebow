@@ -1526,7 +1526,7 @@
       "needs_no_folder_best_computer": "适合不需要文件夹的任务 · 自动选择最合适的电脑",
       "nothing_here_yet": "这里还什么都没有",
       "pair_with_your_computer": "与你的电脑配对",
-      "start_local_host_instead": "改为启动本地主机",
+      "start_local_host_instead": "改为在本机运行会话",
       "starting_icebows_host": "正在启动 Icebow 的主机…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在尝试。它可能在休眠或处于其他网络。",
       "still_trying_they_may_be_asleep_or_on_an": "仍在尝试。它们可能在休眠或处于其他网络。",
@@ -1537,7 +1537,7 @@
       "where_to_run": "运行位置",
       "work_in_title": "在 %{title} 中工作",
       "work_in_title_on_primary_also_on_others": "在 %{primary} 上处理 %{title}，也存在于 %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "你也可以在这台电脑上运行本地主机。"
+      "you_can_also_run_a_local_host_on_this_co": "你也可以在这台电脑上运行会话。"
     },
     "sessions_team": {
       "another_computer": "另一台电脑",
@@ -1593,7 +1593,7 @@
       "shortcut_profile": "快捷键方案",
       "text_size": "文字大小",
       "theme": "主题",
-      "try_starting_local_host_again": "重新尝试启动本地主机"
+      "try_starting_local_host_again": "重新尝试在本机运行会话"
     },
     "settings_instructions": {
       "1_word": "1 词",
@@ -3481,9 +3481,9 @@
       },
       "local_host": {
         "not_running": "未运行：%{reason}",
-        "off_about": "仅客户端模式。会话在已配对的电脑上运行，本机不运行主机。",
-        "on_about": "在本机运行 Icebow 主机，以便同时处理本地文件夹。",
-        "title": "运行本地主机"
+        "off_about": "此电脑仅用于操控已配对电脑上的会话。",
+        "on_about": "智能体可以在本机文件夹中工作，已配对的设备也可以连接到此电脑。",
+        "title": "在此电脑上运行会话"
       },
       "notifications": {
         "about": "当 Icebow 在后台运行且会话完成或需要处理时发送通知。",
@@ -4190,7 +4190,13 @@
     "revert_pr_title": "回滚 PR #%{number}？",
     "revert_pr_about": "这将创建一个回滚拉取请求以撤销 PR #%{number} 已合并的更改。",
     "reset_shortcuts_title": "重置所有自定义快捷键？",
-    "reset_shortcuts_about": "所有自定义键盘与遥控器绑定都将恢复为当前预设的默认值。"
+    "reset_shortcuts_about": "所有自定义键盘与遥控器绑定都将恢复为当前预设的默认值。",
+    "stop_hosting_title": "不再在此电脑上运行会话？",
+    "stop_hosting_title_one": "停止 1 个活跃会话？",
+    "stop_hosting_title_many": "停止 %{count} 个活跃会话？",
+    "stop_hosting_about_work": "正在 %{name} 上工作的智能体将被中断。",
+    "stop_hosting_about_reach": "重新开启之前，已配对的设备将无法连接到 %{name}。",
+    "stop_hosting_action": "关闭"
   },
   "i18n_fixes": {
     "on_host": "位于 %{host}",
