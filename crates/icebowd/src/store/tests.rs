@@ -1424,6 +1424,43 @@ fn migrates_legacy_sessions_table_and_allocates_generated_public_ids() {
 }
 
 #[test]
+fn a_lead_says_its_team_has_tasks_that_were_planned_before_leads_said_so() {
+    let (folder, mut store) = fresh("planned-before");
+    let [planned, cleared] = ["Offline mail", "Tides"].map(|title| begun(&mut store, title).id);
+    for root in [&planned, &cleared] {
+        let edit = icebow_proto::TeamTaskEdit { title: Some("Store drafts".into()), ..Default::default() };
+        store.team_mutate(TeamOp::EditTask { root, by: None, edit: &edit }).unwrap();
+    }
+    let removed = icebow_proto::TeamTaskEdit {
+        task: Some(1),
+        status: Some(icebow_proto::TeamTaskStatus::Removed),
+        ..Default::default()
+    };
+    store.team_mutate(TeamOp::EditTask { root: &cleared, by: None, edit: &removed }).unwrap();
+    let has_tasks = |store: &Store, session: &SessionId| {
+        store.summary(session).unwrap().unwrap().team.is_some_and(|team| team.has_tasks)
+    };
+
+    // As the version before kept them.
+    store
+        .db
+        .execute_batch(
+            "UPDATE sessions SET team_meta = json_remove(team_meta, '$.has_tasks');
+             UPDATE meta SET value = 4 WHERE key = 'schema_version';",
+        )
+        .unwrap();
+    assert!(!has_tasks(&store, &planned));
+    drop(store);
+
+    let store = Store::open(&folder.join("state.sqlite")).unwrap();
+    assert!(has_tasks(&store, &planned));
+    assert!(!has_tasks(&store, &cleared));
+
+    drop(store);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn schema_v1_migration_upgrades_legacy_links_and_reviews_and_scopes_unlink() {
     let folder = std::env::temp_dir().join(format!("icebow-store-migrate-v1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
