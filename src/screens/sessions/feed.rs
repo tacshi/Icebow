@@ -1283,6 +1283,7 @@ fn opened_feed_live(
             .test_id("draft-role-hint")
         },
     );
+    provide_context(host.clock());
     let detail = view()
         .gap_4()
         .style_when(move || syncing.get(), |s| s.hidden())

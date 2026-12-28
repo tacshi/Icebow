@@ -11,6 +11,9 @@ pub struct Hello {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The time on a host's clock (unix ms) as it says hello: the times it tells are of that clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_ms: Option<u64>,
 }
 
 /// Something a peer says it can do in its `Hello`, which an older peer reads as missing.
@@ -63,11 +66,20 @@ impl Feature {
 }
 
 impl Hello {
+    /// How far the clock of the host that said this is ahead of ours (behind, below zero), when we
+    /// said our hello at `asked_ms` and heard this at `heard_ms`. Nothing while its time fits in
+    /// between: then no difference can be told from the time the answer took.
+    pub fn clock_ahead_ms(&self, asked_ms: u64, heard_ms: u64) -> i64 {
+        let Some(now_ms) = self.now_ms else { return 0 };
+        let nearest = now_ms.clamp(asked_ms.min(heard_ms), heard_ms);
+        i64::try_from(i128::from(now_ms) - i128::from(nearest)).unwrap_or(0)
+    }
+
     pub fn ours(build: impl Into<String>) -> Self {
         let features =
             [Feature::EventParts, Feature::ResponseParts, Feature::Branches, Feature::Deflate, Feature::ManagedRepos];
         let features = features.iter().map(|feature| feature.word().to_owned()).collect();
-        Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None }
+        Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None, now_ms: None }
     }
 
     /// Whether this peer said it can do `feature`.
@@ -95,7 +107,7 @@ mod tests {
     use super::*;
 
     fn speaks(lowest: u16, highest: u16) -> Hello {
-        Hello { lowest, highest, build: "test".into(), features: Vec::new(), name: None, home: None }
+        Hello { lowest, highest, build: "test".into(), features: Vec::new(), name: None, home: None, now_ms: None }
     }
 
     #[test]
@@ -121,6 +133,16 @@ mod tests {
         assert_eq!(serde_json::from_value::<Hello>(wire).unwrap(), homed);
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
         assert_eq!(older.home, None);
+    }
+
+    #[test]
+    fn a_hosts_clock_is_told_apart_from_the_time_its_answer_took() {
+        let said = |now_ms| Hello { now_ms, ..Hello::ours("0.1.0") };
+        assert_eq!(said(Some(1_050)).clock_ahead_ms(1_000, 1_100), 0);
+        assert_eq!(said(Some(61_100)).clock_ahead_ms(1_000, 1_100), 60_000);
+        assert_eq!(said(Some(400)).clock_ahead_ms(1_000, 1_100), -600);
+        assert_eq!(said(None).clock_ahead_ms(1_000, 1_100), 0, "an older host");
+        assert_eq!(said(Some(500)).clock_ahead_ms(1_000, 500), 0, "our clock was set back meanwhile");
     }
 
     #[test]

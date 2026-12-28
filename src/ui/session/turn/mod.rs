@@ -1,3 +1,4 @@
+use crate::timeline::HostClock;
 use crate::ui::room;
 use std::{rc::Rc, time::Duration};
 
@@ -9,7 +10,7 @@ use nsh_base::{
     ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view,
     text_view::{CustomNode, MarkdownOptions},
 };
-use nsh_core::{prelude::*, time::unix_ms};
+use nsh_core::prelude::*;
 
 mod card_blocks;
 mod compaction;
@@ -143,35 +144,13 @@ const FORK_REPLY: &str = "sessions.turn.act.fork_reply_about";
 const REWIND: &str = "sessions.turn.act.rewind_about";
 const EDIT: &str = "sessions.turn.act.edit_about";
 
-fn clock() -> ReadSignal<f64> {
+fn clock() -> Signal<f64> {
     every(TICKS)
 }
 
-fn every(tick: Duration) -> ReadSignal<f64> {
-    let now = signal(unix_ms());
+fn every(tick: Duration) -> Signal<f64> {
     let active = crate::keybindings::PaneActive::current();
-    let tick_ms = tick.as_millis() as f64;
-    let should_tick = computed(move || {
-        active.is_none_or(|gate| gate.get()) && lifecycle() != nsh_core::platform::Lifecycle::Background
-    });
-    effect(move || {
-        if !should_tick.get() {
-            return;
-        }
-        let current = unix_ms();
-        if current - now.get_untracked() >= tick_ms {
-            let _ = now.try_set(current);
-        }
-        spawn(async move {
-            loop {
-                timer(tick).await;
-                if !now.try_set(unix_ms()) {
-                    break;
-                }
-            }
-        });
-    });
-    now.read_only()
+    HostClock::provided().every(tick, move || active.is_none_or(|gate| gate.get()))
 }
 
 fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
@@ -216,7 +195,7 @@ fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(
     })
 }
 
-fn when_said(at: impl Fn() -> u64 + 'static, now: ReadSignal<f64>) -> impl IntoElement {
+fn when_said(at: impl Fn() -> u64 + 'static, now: Signal<f64>) -> impl IntoElement {
     let at = Rc::new(at);
     let has_at = at.clone();
     when(
@@ -250,7 +229,7 @@ fn said_acts(
     words: impl Fn() -> SharedString + Copy + 'static,
     at: impl Fn() -> u64 + Copy + 'static,
     back: impl Fn() -> Option<Back> + Copy + 'static,
-    now: ReadSignal<f64>,
+    now: Signal<f64>,
     shown: Signal<bool>,
     on_go: impl Fn(Going) + Copy + 'static,
 ) -> View {
@@ -277,7 +256,7 @@ fn said_acts(
 
 fn reply_acts(
     reply: impl Fn() -> Option<Reply> + Copy + 'static,
-    now: ReadSignal<f64>,
+    now: Signal<f64>,
     shown: Signal<bool>,
     on_go: impl Fn(Going) + Copy + 'static,
 ) -> View {

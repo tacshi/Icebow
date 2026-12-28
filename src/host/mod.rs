@@ -164,7 +164,7 @@ fn handle_lifecycle(
             // and remote-screen polling while keeping `away` set for full `Active` wake-up work.
             if cfg!(not(any(target_os = "ios", target_os = "android"))) && away.get() {
                 client.with(|client| client.set_background(false));
-                host.now_ms.set(unix_ms());
+                host.now_ms.set(host.clock().now_ms());
                 if host.looking.with_untracked(Option::is_some) {
                     host.look();
                 }
@@ -174,7 +174,7 @@ fn handle_lifecycle(
         }
         Lifecycle::Active => {
             client.with(|client| client.set_background(false));
-            host.now_ms.set(unix_ms());
+            host.now_ms.set(host.clock().now_ms());
             if host.looking.with_untracked(Option::is_some) {
                 host.look();
             }
@@ -490,6 +490,8 @@ pub(crate) struct Host {
     arrived: Signal<Option<String>>,
     trying: Signal<bool>,
     now_ms: Signal<f64>,
+    /// How far the host's clock is ahead of this device's.
+    clock_ahead_ms: Signal<f64>,
     tunnels: Signal<Vec<Tunnel>>,
     tunnel_watch: Stored<tunnels::TunnelWatch>,
     client: Stored<Client>,
@@ -710,6 +712,7 @@ impl Host {
                 arrived: signal(None),
                 trying: signal(false),
                 now_ms: signal(unix_ms()),
+                clock_ahead_ms: signal(0.0),
                 tunnels: signal(Vec::new()),
                 tunnel_watch: stored(tunnels::TunnelWatch::default()),
                 client,
@@ -751,7 +754,7 @@ impl Host {
                     break;
                 }
                 if untracked(lifecycle) != Lifecycle::Background {
-                    self.now_ms.set(unix_ms());
+                    self.now_ms.set(self.clock().now_ms());
                 }
             }
         });
@@ -1400,7 +1403,7 @@ impl Host {
         let entry = PendingSidecarMessage {
             seq,
             text: SharedString::from(text),
-            at_ms: unix_ms() as u64,
+            at_ms: self.clock().now_ms() as u64,
             busy,
             person_steps_before,
         };
@@ -1484,7 +1487,7 @@ impl Host {
             about: taken.quotes.clone(),
             items,
             uploading,
-            at_ms: unix_ms() as u64,
+            at_ms: self.clock().now_ms() as u64,
             person_steps_before,
             compacted_steps_before,
             held_ids_before,

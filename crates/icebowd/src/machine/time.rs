@@ -1,6 +1,12 @@
 //! Calendar time as the host reads and writes it: RFC 3339 timestamps, in UTC, without a time
 //! zone database. Agents' usage limits, their past sessions and the host's own log all use it.
 
+/// This computer's clock, in Unix milliseconds.
+pub(crate) fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
+}
+
 /// Formats Unix seconds as an RFC 3339 UTC timestamp, as host diagnostics are stamped.
 pub(crate) fn utc_timestamp(unix_secs: u64) -> String {
     let days = (unix_secs / 86_400) as i64;

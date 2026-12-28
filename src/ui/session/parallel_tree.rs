@@ -13,8 +13,9 @@ use std::{sync::OnceLock, time::Duration};
 
 use icebow_proto::StepKind;
 use nsh_base::theme;
-use nsh_core::{prelude::*, shader::Shader, time::unix_ms};
+use nsh_core::{prelude::*, shader::Shader};
 
+use crate::timeline::HostClock;
 use crate::ui::{
     icons::{Icon, icon, icon_of},
     motion,
@@ -196,33 +197,11 @@ pub fn concise_outcome(text: &str) -> Option<SharedString> {
     None
 }
 
-/// Creates a lightweight wall-clock signal (`unix_ms`) that ticks every 100ms only while
-/// `active()` holds (and the enclosing pane is visible), stopping immediately once all agents
-/// settle. Memoizing the active predicate ensures upstream list updates do not re-run the effect
-/// and cancel the spawned timer loop while work is still running.
-pub fn live_clock_ms(active: impl Fn() -> bool + Copy + 'static) -> Signal<u64> {
-    let now = signal(unix_ms().max(0.0) as u64);
+/// The time on the computer shown ([`HostClock`]), told every 100ms only while `active()` holds
+/// (and the enclosing pane is visible), stopping once all agents settle.
+pub fn live_clock_ms(active: impl Fn() -> bool + Copy + 'static) -> Signal<f64> {
     let pane_active = crate::keybindings::PaneActive::current();
-    let should_tick = computed(move || {
-        active()
-            && pane_active.is_none_or(|gate| gate.get())
-            && lifecycle() != nsh_core::platform::Lifecycle::Background
-    });
-    effect(move || {
-        if !should_tick.get() {
-            return;
-        }
-        let _ = now.try_set(unix_ms().max(0.0) as u64);
-        spawn(async move {
-            loop {
-                timer(TICK_MS).await;
-                if !now.try_set(unix_ms().max(0.0) as u64) {
-                    break;
-                }
-            }
-        });
-    });
-    now
+    HostClock::provided().every(TICK_MS, move || active() && pane_active.is_none_or(|gate| gate.get()))
 }
 
 /// Tracks whether an agent row should remain briefly expanded right after transitioning live from

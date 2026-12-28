@@ -210,6 +210,10 @@ impl Host {
             Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
             Update::SupportsBoard(yes) => self.supports_board.set(yes),
             Update::SupportsManagedRepos(yes) => self.supports_managed_repos.set(yes),
+            Update::ClockAhead(ms) => {
+                self.clock_ahead_ms.set(ms as f64);
+                self.now_ms.set(self.clock().now_ms());
+            }
             Update::SupportsAutoMerge(yes) => self.supports_auto_merge.set(yes),
             Update::ForgeRepos { search_remote, response } => self.hear_forge_repos(search_remote, *response),
             Update::ForgeReposFailed { search_remote, why } => {
@@ -665,7 +669,7 @@ impl Host {
         // Relative timestamps in the UI are minute-level and `spawn_clock_loop` ticks every 20s.
         // Avoid notifying every session row on rapid sub-second session bursts.
         const NOW_MS_MIN_STEP: f64 = 5_000.0;
-        let now = unix_ms();
+        let now = self.clock().now_ms();
         if self.now_ms.with_untracked(|&prev| (now - prev).abs() >= NOW_MS_MIN_STEP) {
             self.now_ms.set(now);
         }
