@@ -873,21 +873,23 @@ fn switcher_bar(
         let Some((id, generation)) = primary_key.get() else {
             return view().into_element();
         };
-        let entry = untracked(|| {
-            let (_, surface) = stage.surface_entry(&id, generation)?;
-            let ctx = surface_context(glancing, stage, shown, id, panes_active, split_active, show_switcher, field);
-            Some((surface, ctx))
-        });
-        let Some((surface, ctx)) = entry.filter(|(surface, ctx)| !surface.needs_sub_header(*ctx)) else {
-            return view().into_element();
-        };
         untracked(|| {
-            let Some(tools) = surface.header_tools(ctx) else {
+            let Some((_, surface)) = stage.surface_entry(&id, generation) else {
                 return view().into_element();
             };
-            let surface_vis = surface.clone();
-            let divider = when(move || surface_vis.header_tools_visible(ctx), header_divider);
-            view().flex_row().flex_shrink_0().items_center().gap_1().child(tools).child(divider).into_element()
+            let ctx = surface_context(glancing, stage, shown, id, panes_active, split_active, show_switcher, field);
+            let hoists = surface.clone();
+            when(
+                move || !hoists.needs_sub_header(ctx),
+                move || {
+                    surface.header_tools(ctx).map(|tools| {
+                        let surface_vis = surface.clone();
+                        let divider = when(move || surface_vis.header_tools_visible(ctx), header_divider);
+                        view().flex_row().flex_shrink_0().items_center().gap_1().child(tools).child(divider)
+                    })
+                },
+            )
+            .into_element()
         })
     });
 

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use nsh_core::platform::Os;
 use nsh_engine::{EngineConfig, Root};
@@ -780,6 +780,76 @@ fn multi_tab_stage_collapses_unified_surface_into_single_switcher_row() -> Resul
 
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
+}
+
+#[test]
+fn hoisted_tools_are_kept_until_their_surface_shows_a_bar_of_its_own() {
+    static BUILT: AtomicUsize = AtomicUsize::new(0);
+    static IDLE: AtomicBool = AtomicBool::new(false);
+
+    /// Has a bar of its own while more than two of its files are open.
+    struct CountedSurface(Signal<usize>);
+
+    impl Surface for CountedSurface {
+        fn spec(&self) -> SurfaceSpec {
+            InlineUnifiedSurface(&IDLE).spec()
+        }
+
+        fn needs_sub_header(&self, _ctx: SurfaceContext) -> bool {
+            self.0.get() > 2
+        }
+
+        fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+            BUILT.fetch_add(1, Ordering::SeqCst);
+            Some(view().test_id("counted-tool").child(label("Refresh", Type::Meta)).into_element())
+        }
+
+        fn body(&self, _ctx: SurfaceContext) -> AnyElement {
+            let open = self.0;
+            let says = move || SharedString::from(format!("{} open", open.get()));
+            let more = nsh_base::button().test_id("open-more").on_press(move || open.update(|n| *n += 1));
+            let none = nsh_base::button().test_id("close-all").on_press(move || open.set(0));
+            view()
+                .flex_1()
+                .child(label(says, Type::Body))
+                .child(more.child(label("More", Type::Body)))
+                .child(none.child(label("None", Type::Body)))
+                .into_element()
+        }
+    }
+
+    #[component]
+    fn CountedBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let dir = std::env::temp_dir().join(format!("icebow-stage-counted-{}", std::process::id()));
+            let stage = Stage::new(Prefs::start(dir), signal(false));
+            stage.register(SubBarSurface);
+            stage.register(CountedSurface(signal(0)));
+            stage.open(SurfaceId::terminal());
+            stage.open(SurfaceId::files());
+            let beside = view().flex_1().min_w(px(0.0)).child(label("Chat", Type::Body));
+            let docked = docked_with(stage, || false, || true, LineField::default());
+            view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked)
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<CountedBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(1440.0), Points(900.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:counted-tool").unwrap();
+    let built = BUILT.load(Ordering::SeqCst);
+    for says in ["text:1 open", "text:2 open"] {
+        app.press("id:open-more").unwrap();
+        app.wait_for(says).unwrap();
+    }
+    assert_eq!(BUILT.load(Ordering::SeqCst), built, "the same tools stay while the answer does");
+    app.press("id:open-more").unwrap();
+    app.wait_for("text:3 open").unwrap();
+    app.press("id:close-all").unwrap();
+    app.wait_for("text:0 open").unwrap();
+    app.wait_for("id:counted-tool").unwrap();
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("icebow-stage-counted-{}", std::process::id())));
 }
 
 struct OwnedToolSurface {
