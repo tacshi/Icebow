@@ -173,6 +173,11 @@ pub(crate) fn version(id: &str) -> Option<String> {
     Some(manifest.version)
 }
 
+/// Returns the platforms bundled built-in plugin `id` runs on (empty means all).
+pub(crate) fn platforms(id: &str) -> Option<Vec<String>> {
+    catalog().into_iter().find(|b| b.id == id.trim()).map(|b| b.platforms)
+}
+
 /// Writes the embedded files for built-in plugin `id` into `staging_dir`.
 pub(crate) fn stage(id: &str, staging_dir: &Path) -> Result<()> {
     let trimmed = id.trim();
