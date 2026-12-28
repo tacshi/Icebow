@@ -196,6 +196,10 @@ impl Host {
         self.setup.errand_defaults_only()
     }
 
+    pub(crate) fn errand_pick(&self) -> bool {
+        self.setup.errand_pick()
+    }
+
     pub(crate) async fn probe_agents_now(&self, only: Option<&str>) {
         self.setup.probe_agents_now(only).await;
     }

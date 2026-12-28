@@ -1189,6 +1189,10 @@ pub struct HostSettings {
     /// model or option still pause at the approval card for review or swap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub errand_defaults_only: bool,
+    /// Stricter than `errand_defaults_only`, which is then on too: every session an agent starts
+    /// pauses at that card, for the person to pick its provider, model and effort.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub errand_pick: bool,
     /// Whether `Auto` agent source prefers Icebow's managed copy over globally installed agents on PATH.
     /// Defaults to `false` (global installs are preferred by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

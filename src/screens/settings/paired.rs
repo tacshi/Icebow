@@ -216,22 +216,42 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     }
                     true
                 });
-            let says = note(if own { Tr("settings.paired.unasked_own") } else { Tr("settings.paired.unasked_other") });
+            let mode = move || match host.settings() {
+                Some(settings) if settings.errand_pick => "pick",
+                Some(settings) if settings.errand_defaults_only => "defaults",
+                _ => "any",
+            };
+            let says = note(move || match (own, mode()) {
+                (true, "pick") => tr("settings.paired.unasked_own_pick"),
+                (true, _) => tr("settings.paired.unasked_own"),
+                (false, _) => tr("settings.paired.unasked_other"),
+            });
             let guardrail = own.then(|| {
-                let defaults_only = move || host.settings().is_some_and(|s| s.errand_defaults_only);
                 let control = segmented(
                     "app.settings_paired.agent_model_choice",
                     SegmentedStyle::Standard,
                     vec![
                         ("any", None, Tr("settings.paired.any_enabled")),
                         ("defaults", None, Tr("settings.paired.defaults_only")),
+                        ("pick", None, Tr("settings.paired.let_me_pick")),
                     ],
-                    move || if defaults_only() { "defaults" } else { "any" },
-                    move |mode| host.set("errand-defaults-only", if mode == "defaults" { "true" } else { "false" }),
+                    mode,
+                    move |mode| {
+                        let kept = match mode {
+                            "pick" => "pick",
+                            "defaults" => "true",
+                            _ => "false",
+                        };
+                        host.set("errand-defaults-only", kept);
+                    },
                 );
                 view().pl(px(40.0)).pb_2().child(setting(
                     Tr("settings.paired.model_choice.title"),
-                    Tr("settings.paired.model_choice.about"),
+                    move || match mode() {
+                        "pick" => tr("settings.paired.model_choice.about_pick"),
+                        "defaults" => tr("settings.paired.model_choice.about_defaults"),
+                        _ => tr("settings.paired.model_choice.about_any"),
+                    },
                     control,
                     crate::ui::compact(),
                 ))

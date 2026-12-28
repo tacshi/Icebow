@@ -402,7 +402,9 @@ fn load_badge(active_sessions: usize, active_jobs: usize) -> String {
 fn described_config_line(config: &DescribedConfig) -> String {
     let mut parts = Vec::new();
     if config.auto_allow {
-        if config.errand_defaults_only {
+        if config.errand_pick {
+            parts.push("auto-allow (the person picks each new session's model)".to_owned());
+        } else if config.errand_defaults_only {
             parts.push("auto-allow (defaults only)".to_owned());
         } else {
             parts.push("auto-allow".to_owned());

@@ -82,6 +82,10 @@ pub struct DescribedConfig {
     /// When `auto_allow` is on, whether non-default model/option requests still pause for review.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub errand_defaults_only: bool,
+    /// When `auto_allow` is on, whether each new session still waits for the person to pick its
+    /// provider and model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub errand_pick: bool,
     /// Host keep-awake policy (`off`, `while_busy`, `always`).
     #[serde(default)]
     pub keep_awake: KeepAwake,

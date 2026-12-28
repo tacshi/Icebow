@@ -3965,8 +3965,11 @@
       "devices_group": "Téléphones et autres appareils",
       "here_now": "Connecté",
       "host_running": "L’hôte Icebow est actif",
+      "let_me_pick": "Je choisis",
       "model_choice": {
-        "about": "Demande votre accord lorsqu’un agent sollicite un modèle ou un niveau d’effort non par défaut.",
+        "about_any": "Les agents utilisent tout fournisseur et modèle activé. Votre accord n’est demandé que lorsque le quota est bas.",
+        "about_defaults": "Demande votre accord lorsqu’un agent sollicite un modèle ou un niveau d’effort non par défaut.",
+        "about_pick": "Attend, chaque fois qu’un agent démarre une session, que vous choisissiez le fournisseur, le modèle et le niveau d’effort.",
         "title": "Choix du modèle par l’agent"
       },
       "paired_with_device": "Jumelés avec cet appareil",
@@ -3981,7 +3984,8 @@
         "title": "Réveils auto d’équipe"
       },
       "unasked_other": "Les agents sur cet ordinateur lui confient des tâches sans vous demander d’abord.",
-      "unasked_own": "Les agents sur cet ordinateur démarrent et envoient des messages ici sans vous demander d’abord."
+      "unasked_own": "Les agents sur cet ordinateur démarrent et envoient des messages ici sans vous demander d’abord.",
+      "unasked_own_pick": "Les agents sur cet ordinateur envoient des messages aux sessions ici sans vous demander d’abord, et en démarrent de nouvelles une fois que vous avez choisi le fournisseur et le modèle."
     },
     "permissions": {
       "allow": "Autoriser…",

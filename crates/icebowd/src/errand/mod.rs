@@ -672,21 +672,24 @@ async fn allowed(
     text: &str,
     launch: Option<&ResolvedLaunch>,
     defaults_only: bool,
+    pick: bool,
 ) -> Result<(), String> {
     let rule = aim.rule();
     let is_unasked = host.unasked(&rule);
     let reason = launch.and_then(|l| pause_reason(l, defaults_only));
-    // Triggers 1, 2, and 3:
+    let guarded = reason.is_some() || (pick && launch.is_some());
+    // Triggers 1 to 4, of which the last three are guardrails that "Always" cannot lift:
     // - Trigger 1: computer is not auto-allowed (`!is_unasked`).
     // - Trigger 2: guardrail is "My defaults only" and agent requested a non-default model/option.
     // - Trigger 3: requested model's quota pool is running low (<= 15%).
-    if is_unasked && reason.is_none() {
+    // - Trigger 4: guardrail is "Let me pick" and a new session is started.
+    if is_unasked && !guarded {
         return Ok(());
     }
     let id = entry.now.borrow().id.clone();
     let called = aim.called();
     let offer = launch.map(|l| build_errand_offer(aim, l, reason.clone().unwrap_or_default()));
-    let include_always = !is_unasked && reason.is_none();
+    let include_always = !is_unasked && !guarded;
     let answered = host
         .raise_with_overrides(&entry.session, request(&id, aim, text, offer, include_always))
         .map_err(|why| format!("The person could not be asked, so nothing was passed to {called}: {why}"))?;
@@ -903,11 +906,11 @@ async fn run(
             aim.agent = Some(resolved.agent_id.clone());
         }
     }
-    let defaults_only = target_settings
-        .as_ref()
-        .map_or_else(|| host.errand_defaults_only(), |s| s.errand_defaults_only || host.errand_defaults_only());
+    let target = target_settings.as_ref();
+    let defaults_only = host.errand_defaults_only() || target.is_some_and(|s| s.errand_defaults_only);
+    let pick = host.errand_pick() || target.is_some_and(|s| s.errand_pick);
     entry.stands(ErrandState::Asking, String::new());
-    if let Err(why) = allowed(&host, &entry, &mut aim, &text, launch.as_ref(), defaults_only).await {
+    if let Err(why) = allowed(&host, &entry, &mut aim, &text, launch.as_ref(), defaults_only, pick).await {
         return entry.stands(ErrandState::Refused, why);
     }
     if let Some(guard) = &route_guard {

@@ -3965,8 +3965,11 @@
       "devices_group": "Teléfonos y otros dispositivos",
       "here_now": "Conectado",
       "host_running": "El host de Icebow está activo",
+      "let_me_pick": "Elijo yo",
       "model_choice": {
-        "about": "Pausa para pedir aprobación cuando un agente solicita un modelo o esfuerzo distinto al predeterminado.",
+        "about_any": "Los agentes usan cualquier proveedor y modelo habilitado. Solo se te pregunta cuando queda poca cuota.",
+        "about_defaults": "Pausa para pedir aprobación cuando un agente solicita un modelo o esfuerzo distinto al predeterminado.",
+        "about_pick": "Pausa cada vez que un agente inicia una sesión para que elijas el proveedor, el modelo y el esfuerzo.",
         "title": "Elección de modelo del agente"
       },
       "paired_with_device": "Vinculados con este dispositivo",
@@ -3981,7 +3984,8 @@
         "title": "Avisos automáticos del equipo"
       },
       "unasked_other": "Los agentes de este equipo le piden tareas sin preguntarte antes.",
-      "unasked_own": "Los agentes de este equipo inician y envían sesiones aquí sin preguntarte antes."
+      "unasked_own": "Los agentes de este equipo inician y envían sesiones aquí sin preguntarte antes.",
+      "unasked_own_pick": "Los agentes de este equipo envían mensajes a las sesiones de aquí sin preguntarte antes, e inician otras nuevas cuando eliges el proveedor y el modelo."
     },
     "permissions": {
       "allow": "Permitir…",
