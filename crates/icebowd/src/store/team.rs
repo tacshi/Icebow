@@ -1174,12 +1174,16 @@ pub(super) fn change(db: &mut Connection, op: TeamOp<'_>) -> Result<TeamMut> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
     use crate::store::{Store, Taken};
 
     pub(super) fn temp_store() -> Store {
-        let dir =
-            std::env::temp_dir().join(format!("icebow-team-store-{}-{}", std::process::id(), crate::store::now_ms()));
+        // Counted, for two tests can ask for one within the same millisecond.
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("icebow-team-store-{}-{made}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Store::open(&dir.join("icebow.db")).unwrap()
