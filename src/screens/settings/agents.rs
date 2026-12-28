@@ -18,9 +18,9 @@ use crate::{
     i18n::{Tr, l, tr, tr_args, tr_args_string, tr_string},
     timeline,
     ui::{
-        AgentRow, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, file_size, group_of,
-        kept_field, label, listed, note, pick, quota_details_with, row_button, rule, setting, small_icon_button,
-        toggle,
+        AgentRow, Icon, NavFocusable, Pick, PickStyle, STRONG, Type, UseTicketAction, agent_split, dialog_frame,
+        file_size, glyph_tile, group_of, icon, kept_field, label, listed, note, pick, quota_details_with, row_button,
+        rule, setting, settings_input, small_icon_button, tile_row, toggle,
     },
 };
 
@@ -600,7 +600,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                         } else {
                             tr_args("settings.agents.failover.fallback_n", &[("index", &index)])
                         };
-                        listed(Icon::Agent, agent.name, under, || false, controls).into_element()
+                        listed(Icon::of_agent(&agent.name), agent.name, under, || false, controls).into_element()
                     })
                     .collect();
                 let add_back = (!excluded.is_empty()).then(|| {
@@ -672,11 +672,28 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
             )
         },
     );
-    let rows = move || merged_catalog_rows(desk, &hosts());
-    let add = move || {
-        let s = desk.own().or_else(primary_host).and_then(|h| h.settings()).unwrap_or_default();
-        custom_agent_row(&s)
+    let picked: Signal<SharedString> = signal(SharedString::default());
+    let pinned: Signal<Vec<String>> = signal(Vec::new());
+    let add_open = signal(false);
+    let add_query = signal(String::new());
+    let open_add = move || {
+        add_query.set(String::new());
+        add_open.set(true);
     };
+    let close_add = move || {
+        add_open.set(false);
+        add_query.set(String::new());
+    };
+    let pin_and_select = move |id: String| {
+        pinned.update(|list| {
+            if !list.iter().any(|existing| existing == &id) {
+                list.push(id.clone());
+            }
+        });
+        picked.set(SharedString::from(id));
+        close_add();
+    };
+    let rows = move || configured_catalog_rows(desk, &hosts(), &pinned.get());
     let act = move |key: &SharedString| {
         let Some(host) = untracked(|| {
             let list = hosts();
@@ -706,7 +723,247 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
         .child(compaction)
         .child(failover)
         .child(failover_order)
-        .child(agent_split(rows, add, act, on_toggle, move |key| merged_agent_body(desk, open, key)))
+        .child(agent_split(rows, picked, open_add, act, on_toggle, move |key| merged_agent_body(desk, open, key)))
+        .child(when(
+            move || add_open.get(),
+            move || add_agent_modal(desk, hosts, pinned, add_query, close_add, pin_and_select),
+        ))
+}
+
+/// Whether an agent has presence or configuration on a host and therefore belongs directly in the
+/// Settings → Agents rail rather than the Add Agent catalog.
+pub(super) fn is_configured_agent(agent: &AgentOffer) -> bool {
+    agent.found
+        || agent.installing
+        || !agent.trouble.is_empty()
+        || agent.needs_adapter
+        || !agent.version.is_empty()
+        || agent.source != AgentSource::Auto
+        || !agent.custom_path.trim().is_empty()
+}
+
+fn configured_catalog_rows(desk: Desk, hosts: &[Host], pinned: &[String]) -> Vec<AgentRow> {
+    let mut active_ids: Vec<String> = Vec::new();
+    for &h in hosts {
+        if let Some(s) = h.settings() {
+            for agent in &s.agents {
+                if is_configured_agent(agent) && !active_ids.iter().any(|id| id == &agent.id) {
+                    active_ids.push(agent.id.clone());
+                }
+            }
+        }
+    }
+    let all = merged_catalog_rows(desk, hosts);
+    let mut kept: Vec<AgentRow> = all
+        .into_iter()
+        .filter(|row| {
+            row.key.as_str() == AGENT_CUSTOM
+                || active_ids.iter().any(|id| id == row.key.as_str())
+                || pinned.iter().any(|id| id == row.key.as_str())
+        })
+        .collect();
+    if pinned.iter().any(|id| id == AGENT_CUSTOM) && !kept.iter().any(|row| row.key.as_str() == AGENT_CUSTOM) {
+        let s = desk
+            .own()
+            .or_else(|| desk.primary_connected_host())
+            .or_else(|| hosts.first().copied())
+            .and_then(|h| h.settings())
+            .unwrap_or_default();
+        kept.push(custom_agent_row(&s));
+    }
+    kept
+}
+
+#[derive(Clone)]
+struct AvailableAgent {
+    id: String,
+    name: String,
+    install_host: Option<Host>,
+    installable_anywhere: bool,
+}
+
+fn available_to_add(desk: Desk, hosts: &[Host], pinned: &[String]) -> Vec<AvailableAgent> {
+    let mut configured_ids: Vec<String> = pinned.to_vec();
+    let snapshots: Vec<(Host, HostSettings)> = hosts.iter().map(|&h| (h, h.settings().unwrap_or_default())).collect();
+    for (_, s) in &snapshots {
+        for agent in &s.agents {
+            if is_configured_agent(agent) && !configured_ids.iter().any(|id| id == &agent.id) {
+                configured_ids.push(agent.id.clone());
+            }
+        }
+    }
+    let local_host = if hosts.len() == 1 {
+        hosts.first().copied().filter(|h| !h.elsewhere() && h.connected())
+    } else {
+        desk.own().filter(|h| h.connected())
+    };
+    let mut out = Vec::new();
+    for (_, s) in &snapshots {
+        for agent in &s.agents {
+            if configured_ids.iter().any(|id| id == &agent.id) || out.iter().any(|a: &AvailableAgent| a.id == agent.id)
+            {
+                continue;
+            }
+            let install_host = local_host.filter(|h| {
+                h.settings().is_some_and(|hs| {
+                    hs.agents.iter().any(|a| a.id == agent.id && a.installable && !a.installing && !a.found)
+                })
+            });
+            let installable_anywhere = snapshots
+                .iter()
+                .any(|(h, hs)| h.connected() && hs.agents.iter().any(|a| a.id == agent.id && a.installable));
+            out.push(AvailableAgent {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+                install_host,
+                installable_anywhere,
+            });
+        }
+    }
+    out
+}
+
+fn matches_agent_query(query: &str, name: &str, id: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let hay = format!("{} {}", name.to_lowercase(), id.to_lowercase());
+    q.split_whitespace().all(|word| hay.contains(word))
+}
+
+fn add_agent_modal(
+    desk: Desk,
+    hosts: impl Fn() -> Vec<Host> + Copy + 'static,
+    pinned: Signal<Vec<String>>,
+    query: Signal<String>,
+    on_close: impl Fn() + Copy + 'static,
+    on_pick: impl Fn(String) + Copy + 'static,
+) -> AnyElement {
+    let search =
+        settings_input(Tr("settings.agents.search_placeholder"), tr("settings.agents.search_placeholder"), false)
+            .test_id("agents-add-search")
+            .auto_capitalize(AutoCapitalize::None)
+            .auto_correct(false)
+            .value(move || query.get())
+            .on_change(move |v: &str| query.set(v.to_owned()));
+
+    let list = dynamic(move || {
+        let q = query.get();
+        let available: Vec<AvailableAgent> = available_to_add(desk, &hosts(), &pinned.get())
+            .into_iter()
+            .filter(|a| matches_agent_query(&q, &a.name, &a.id))
+            .collect();
+        let custom_title = tr("settings.agents.another_agent");
+        let custom_about = tr("settings.agents.another_agent_about");
+        let show_custom = matches_agent_query(&q, &format!("{custom_title} custom acp command"), AGENT_CUSTOM);
+        untracked(move || {
+            let mut col = view().gap_4().test_id("agents-add-picker");
+            let mut focus = 100u16;
+            let has_available = !available.is_empty();
+            if has_available {
+                let mut rows = view();
+                for agent in available {
+                    let id_pick = agent.id.clone();
+                    let id_nav = agent.id.clone();
+                    let name = SharedString::from(agent.name.clone());
+                    let subtitle = if agent.install_host.is_some() || agent.installable_anywhere {
+                        tr("settings.agents.picker_installable")
+                    } else {
+                        tr("settings.agents.picker_local_only")
+                    };
+                    let lead = glyph_tile(Icon::of_agent(&agent.name));
+                    let tid = format!("agents-add-{}", agent.id);
+                    if let Some(host) = agent.install_host {
+                        let id_install = agent.id.clone();
+                        let id_install_nav = agent.id.clone();
+                        let install_spoken = SharedString::from(format!("{} {}", tr("common.install"), agent.name));
+                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(1), view())
+                            .test_id(&tid)
+                            .on_press(move || on_pick(id_pick.clone()))
+                            .nav_focus_in_trap(0, focus, false, move || {
+                                on_pick(id_nav.clone());
+                                true
+                            });
+                        let install_btn = row_button(Tr("common.install"), false)
+                            .test_id(&format!("agents-install-{}", agent.id))
+                            .accessibility_label(move || Some(install_spoken.clone()))
+                            .on_press(move || {
+                                host.command(Call::InstallAgent { agent: id_install.clone() });
+                                on_pick(id_install.clone());
+                            })
+                            .nav_focus_in_trap(0, focus + 1, false, move || {
+                                host.command(Call::InstallAgent { agent: id_install_nav.clone() });
+                                on_pick(id_install_nav.clone());
+                                true
+                            });
+                        rows = rows.child(
+                            view()
+                                .mx(px(-6.0))
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(pick_row)
+                                .child(view().flex_shrink_0().pr_1p5().child(install_btn)),
+                        );
+                        focus += 2;
+                    } else {
+                        let end = view()
+                            .flex_shrink_0()
+                            .text_color(crate::ui::paint::MUTED_FG)
+                            .child(icon(Icon::ChevronRight, 14.0));
+                        let pick_row = tile_row(lead, name, note(subtitle).number_of_lines(1), end)
+                            .test_id(&tid)
+                            .on_press(move || on_pick(id_pick.clone()))
+                            .nav_focus_in_trap(0, focus, false, move || {
+                                on_pick(id_nav.clone());
+                                true
+                            });
+                        rows = rows.child(view().mx(px(-6.0)).child(pick_row));
+                        focus += 1;
+                    }
+                }
+                col = col.child(
+                    view()
+                        .gap_1()
+                        .child(
+                            label(Tr("settings.agents.picker_available"), Type::Meta)
+                                .px_1()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .child(rows),
+                );
+            }
+            if show_custom {
+                let end =
+                    view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 14.0));
+                let custom_row =
+                    tile_row(glyph_tile(Icon::Terminal), custom_title, note(custom_about).number_of_lines(2), end)
+                        .test_id("agents-add-custom")
+                        .on_press(move || on_pick(AGENT_CUSTOM.to_owned()))
+                        .nav_focus_in_trap(0, focus, false, move || {
+                            on_pick(AGENT_CUSTOM.to_owned());
+                            true
+                        });
+                col = col.child(
+                    view()
+                        .gap_1()
+                        .child(
+                            label(Tr("settings.agents.picker_custom"), Type::Meta)
+                                .px_1()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        )
+                        .child(view().mx(px(-6.0)).child(custom_row)),
+                );
+            } else if !has_available {
+                col = col.child(note(Tr("settings.search_empty")));
+            }
+            col.into_element()
+        })
+    });
+
+    let body = view().p_4().gap_4().child(search).child(list);
+    dialog_frame(tr("settings.agents.add_title"), "", on_close, body)
 }
 
 fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {

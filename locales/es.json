@@ -1988,11 +1988,14 @@
       "zoom_pane": "Ampliar panel"
     },
     "widgets_agents": {
+      "add_agent": "Añadir agente",
       "add_another_agent": "Añadir otro agente",
       "agents": "Agentes",
       "hide_its_settings": "Ocultar sus ajustes",
       "left_quota_left": "%{left} de cuota restante",
       "new_sessions_start_with_it": ", las sesiones nuevas empiezan con él",
+      "none_added": "Todavía no hay agentes añadidos",
+      "none_added_about": "Instala un agente de código integrado o conecta cualquier CLI compatible con ACP.",
       "selected": "Seleccionado",
       "show_its_settings": "Mostrar sus ajustes",
       "use_in_icebow": "Usar en Icebow"
@@ -3039,6 +3042,7 @@
         "switch_about": "Iniciar sesión de nuevo permite cambiar de cuenta. Se ejecuta en la terminal de Icebow.",
         "title": "Cuenta"
       },
+      "add_title": "Añadir un agente",
       "another_agent": "Otro agente",
       "another_agent_about": "Cualquier agente compatible con el Agent Client Protocol, iniciado con un comando que indiques.",
       "asking_choices": "Consultando a %{agent} qué opciones permite elegir…",
@@ -3123,6 +3127,10 @@
       "own_copy": "Copia propia de Icebow",
       "own_copy_update": "Copia propia de Icebow, %{version} disponible",
       "own_settings": "Sus propios ajustes",
+      "picker_available": "Agentes integrados",
+      "picker_custom": "Personalizado",
+      "picker_installable": "Instalar con Icebow",
+      "picker_local_only": "Usar tu propia instalación",
       "pin": {
         "default": "Ejecuta el Claude Code con el que se compiló su adaptador. Indica una versión, o latest, para ejecutar esa en su lugar.",
         "fetching": "Obteniendo Claude Code desde Claude Agent SDK %{release}…",
@@ -3146,6 +3154,7 @@
         "sign_in": "La cuota aparecerá aquí cuando se inicie sesión.",
         "unsupported": "%{name} aún no comparte su cuota en vivo aquí."
       },
+      "search_placeholder": "Buscar agentes",
       "sign_out_a11y": "Cerrar sesión en %{name}",
       "signed_in": "Sesión iniciada",
       "source": {

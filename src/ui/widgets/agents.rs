@@ -11,7 +11,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on},
+    button::{NavFocusable, Size, TILE, Variant, button, focus_ring, glyph_tile, hint_on},
     icons::{Icon, icon, icon_of},
     motion,
     settings::rows::{pill, row_button, toggle},
@@ -208,15 +208,20 @@ fn card() -> View {
 
 /// Width of the rail of agents beside the chosen one, on a wide window.
 const AGENT_RAIL: f32 = 204.0;
+/// Maximum height of the desktop split card so the agent rail and detail pane scroll independently
+/// and the detail view never drifts off-screen when many agents are configured.
+const AGENT_SPLIT_MAX_H: f32 = 520.0;
 
-/// A computer's agents for Settings: a rail of them beside the chosen one's header (its
-/// Use in Icebow switch and what it waits to have done) and what `body` holds for it. On a
-/// narrow window the rail becomes a strip of chips above it. A `+` button in the rail header
-/// (or pinned at the end of the chip strip) opens `add` in-place so a custom agent can be set up
-/// without cluttering the list. The one new sessions start with is chosen at first.
+/// A computer's configured agents for Settings: a scrollable rail of them beside the chosen one's
+/// sticky header (its Use in Icebow switch and primary action) and scrollable detail body. On a
+/// narrow window the rail becomes a horizontal chip strip above it. A `+` button in the rail
+/// header (or pinned at the end of the chip strip) triggers `on_add` to open the searchable Add
+/// Agent catalog. When no agents are configured yet, renders a focused empty state with a primary
+/// `Add agent` button.
 pub fn agent_split<B: IntoElement + 'static>(
     all: impl Fn() -> Vec<AgentRow> + Copy + 'static,
-    add: impl Fn() -> AgentRow + Copy + 'static,
+    picked: Signal<SharedString>,
+    on_add: impl Fn() + Copy + 'static,
     on_act: impl Fn(&SharedString) + Copy + 'static,
     on_toggle: impl Fn(&SharedString, bool) + Copy + 'static,
     body: impl Fn(SharedString) -> B + Copy + 'static,
@@ -228,26 +233,17 @@ pub fn agent_split<B: IntoElement + 'static>(
             .map(|agent| agent.key.clone())
             .unwrap_or_default()
     };
-    let picked = signal(untracked(|| first(&all())));
     let chosen = computed(move || {
         let list = all();
-        let picked = picked.get();
-        list.iter().find(|agent| agent.key == picked).cloned().or_else(|| {
-            let extra = add();
-            if extra.key == picked {
-                Some(extra)
-            } else {
-                let key = first(&list);
-                list.into_iter().find(|agent| agent.key == key).or(Some(extra))
-            }
+        let current = picked.get();
+        list.iter().find(|agent| agent.key == current).cloned().or_else(|| {
+            let key = first(&list);
+            list.into_iter().find(|agent| agent.key == key)
         })
     });
     let chosen_key =
         computed(move || chosen.with(|agent| agent.as_ref().map(|agent| agent.key.clone()).unwrap_or_default()));
-    let adding = computed(move || {
-        let key = add().key;
-        chosen_key.get() == key && !all().iter().any(|agent| agent.key == key)
-    });
+    let has_any = computed(move || !all().is_empty());
     let compact = computed(room::compact);
 
     let pickable = move |agent: ReadSignal<AgentRow>| {
@@ -358,17 +354,14 @@ pub fn agent_split<B: IntoElement + 'static>(
             .duration(motion::INSTANT)
             .ease_out()
             .hover(|s| s.bg(|| theme().muted.opacity(0.55)).text_color(crate::ui::paint::FOREGROUND))
+            .active(|s| s.bg(crate::ui::paint::BORDER))
             .focus_visible(focus_ring)
-            .style_when(
-                move || adding.get(),
-                |s| s.bg(crate::ui::paint::SELECTION).text_color(crate::ui::paint::FOREGROUND),
-            )
-            .selected(move || adding.get())
-            .accessibility_label(tr("app.widgets_agents.add_another_agent"))
-            .child(hint_on(tr("app.widgets_agents.add_another_agent"), Placement::Bottom))
-            .on_press(move || picked.set(add().key))
+            .test_id("agents-add")
+            .accessibility_label(tr("app.widgets_agents.add_agent"))
+            .child(hint_on(tr("app.widgets_agents.add_agent"), Placement::Bottom))
+            .on_press(on_add)
             .nav_focus_in_trap(2, 49, false, move || {
-                picked.set(add().key);
+                on_add();
                 true
             })
             .child(icon(Icon::Plus, 15.0))
@@ -405,6 +398,7 @@ pub fn agent_split<B: IntoElement + 'static>(
         let slop = if room::fingers() { ((room::touch_target() - side) / 2.0).max(0.0) } else { 0.0 };
         let rail_head = view()
             .flex_row()
+            .flex_shrink_0()
             .items_center()
             .justify_between()
             .gap_1()
@@ -425,14 +419,24 @@ pub fn agent_split<B: IntoElement + 'static>(
         view()
             .w(px(AGENT_RAIL))
             .flex_shrink_0()
+            .min_h(px(0.0))
             .overflow_hidden()
             .bg(|| theme().muted.opacity(0.28))
             .border_r(px(1.0))
             .border_color(crate::ui::paint::BORDER)
-            .p_2()
-            .gap_1()
-            .child(rail_head)
-            .child(each(all, |agent: &AgentRow| agent.key.clone(), rail_item))
+            .child(view().flex_shrink_0().px_2().pt_2().pb_1().child(rail_head))
+            .child(
+                scroll()
+                    .flex_shrink(1.0)
+                    .min_h(px(0.0))
+                    .label(Tr("app.widgets_agents.agents"))
+                    .test_id("agents-rail")
+                    .child(view().px_2().pb_2().gap_1().child(each(
+                        all,
+                        |agent: &AgentRow| agent.key.clone(),
+                        rail_item,
+                    ))),
+            )
     };
 
     let row = move || {
@@ -486,12 +490,14 @@ pub fn agent_split<B: IntoElement + 'static>(
     let header = move || {
         view()
             .flex_row()
+            .flex_shrink_0()
             .items_center()
             .gap_3()
             .px_4()
             .py_3p5()
             .border_b(px(1.0))
             .border_color(crate::ui::paint::BORDER)
+            .test_id("agents-detail-header")
             .child(glyph())
             .child(view().flex_1().min_w(px(0.0)).overflow_hidden().gap_0p5().child(named(row, Type::Body)).child(
                 when(
@@ -501,15 +507,70 @@ pub fn agent_split<B: IntoElement + 'static>(
             ))
             .child(view().flex_row().flex_shrink_0().items_center().gap_2().child(act()).child(switch()))
     };
-    let detail = view().flex_1().min_w(px(0.0)).child(when(move || chosen.with(Option::is_some), header)).child(
-        view().px_4().py_3p5().child(dynamic(move || {
-            let key = chosen_key.get();
-            untracked(move || body(key).into_element())
-        })),
-    );
+    let detail_body = move || {
+        dynamic(move || {
+            let is_compact = compact.get();
+            untracked(move || {
+                let content = view().px_4().py_3p5().child(dynamic(move || {
+                    let key = chosen_key.get();
+                    untracked(move || body(key).into_element())
+                }));
+                if is_compact {
+                    content.into_element()
+                } else {
+                    scroll().flex_shrink(1.0).min_h(px(0.0)).test_id("agents-detail-body").child(content).into_element()
+                }
+            })
+        })
+    };
+    let detail = move || {
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .test_id("agents-detail")
+            .child(when(move || chosen.with(Option::is_some), header))
+            .child(detail_body())
+    };
+    let empty_state = move || {
+        view()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .px_6()
+            .py_8()
+            .gap_3()
+            .test_id("agents-empty")
+            .child(glyph_tile(Icon::Agent))
+            .child(
+                view()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(360.0))
+                    .child(label(Tr("app.widgets_agents.none_added"), Type::Body).font_weight(STRONG))
+                    .child(
+                        label(Tr("app.widgets_agents.none_added_about"), Type::Step)
+                            .text_pretty()
+                            .text_center()
+                            .text_color(crate::ui::paint::MUTED_FG),
+                    ),
+            )
+            .child(
+                button(Variant::Primary, Size::Md, Tr("app.widgets_agents.add_agent"))
+                    .test_id("agents-empty-add")
+                    .on_press(on_add)
+                    .nav_focus_in_trap(2, 49, false, move || {
+                        on_add();
+                        true
+                    }),
+            )
+    };
     card()
-        .style_when(move || !compact.get(), |s| s.flex_row())
-        .child(when(move || compact.get(), strip))
-        .child(when(move || !compact.get(), rail))
-        .child(detail)
+        .test_id("agents-split")
+        .style_when(move || has_any.get() && !compact.get(), |s| s.flex_row().max_h(px(AGENT_SPLIT_MAX_H)))
+        .child(when(move || !has_any.get(), empty_state))
+        .child(when(move || has_any.get() && compact.get(), strip))
+        .child(when(move || has_any.get() && !compact.get(), rail))
+        .child(when(move || has_any.get(), detail))
 }
