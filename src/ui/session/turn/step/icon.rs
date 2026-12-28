@@ -160,6 +160,9 @@ fn is_session_relay_text(text: &str) -> bool {
         || text.starts_with("Talking to another session")
         || text.starts_with("Working in another session")
         || text.starts_with("Waiting for another session")
+        || text.starts_with("Could not start a session")
+        || text.starts_with("Could not message another session")
+        || text.starts_with("Could not wait for another session")
         || text.starts_with("The new session finished:")
         || (text.starts_with("Asked ") && !text.starts_with("Asked by ") && text.contains(": "))
         || (text.starts_with('\u{201c}') && text.contains(" finished: "))
@@ -198,6 +201,8 @@ fn is_claim_text(text: &str) -> bool {
         || text.starts_with("Claimed ")
         || text.starts_with("Released ")
         || text.starts_with("Letting it go")
+        || text.starts_with("Could not claim resource")
+        || text.starts_with("Could not release claim")
         || (text.starts_with("Waiting for ") && text.contains(", held by "))
         || text == "MCP Tool claim"
         || text == "MCP Tool release_claim"
@@ -287,7 +292,11 @@ fn classify_text(text: &str) -> StepGlyphKind {
     }
 
     // Remote host connection / repository sync (A2)
-    if text.starts_with("Connecting to ") || text.starts_with("Syncing repository to ") {
+    if text.starts_with("Connecting to ")
+        || text.starts_with("Syncing repository to ")
+        || text.starts_with("Checked your computers")
+        || text.starts_with("Could not check your computers")
+    {
         return StepGlyphKind::Remote;
     }
 
@@ -296,16 +305,38 @@ fn classify_text(text: &str) -> StepGlyphKind {
         return StepGlyphKind::Lock;
     }
 
-    // GitHub PR / issue / watch / approval (A4)
+    // GitHub PR / issue / watch / approval / connected forges (A4)
     if text.starts_with("Linking GitHub ")
+        || text.starts_with("Linked GitHub ")
+        || text.starts_with("Could not link GitHub ")
         || text.starts_with("Updating PR watch")
+        || text.starts_with("Updated PR watch")
+        || text.starts_with("Stopped PR watch")
+        || text.starts_with("Could not update PR watch")
         || text.starts_with("Asking for GitHub approval")
+        || text.starts_with("Could not ask for GitHub approval")
+        || text.starts_with("Checked connected forges")
+        || text.starts_with("Listed forge repositories")
+        || text.starts_with("Listed pull requests")
+        || text.starts_with("Listed issues")
+        || text.starts_with("Read pull request")
+        || text.starts_with("Read issue")
+        || text.starts_with("Read connected forges")
+        || text.starts_with("Could not read connected forges")
     {
         return StepGlyphKind::GitHub;
     }
 
     // Stage Canvas (A8; checked before Read/Edit so "Reading canvas…" / "Updating canvas…" map here)
-    if text.starts_with("Opening canvas") || text.starts_with("Updating canvas") || text.starts_with("Reading canvas") {
+    if text.starts_with("Opening canvas")
+        || text.starts_with("Updating canvas")
+        || text.starts_with("Reading canvas")
+        || text.starts_with("Updated canvas")
+        || text.starts_with("Read canvas")
+        || text.starts_with("Could not open canvas")
+        || text.starts_with("Could not update canvas")
+        || text.starts_with("Could not read canvas")
+    {
         return StepGlyphKind::Canvas;
     }
 
@@ -1185,5 +1216,16 @@ mod tests {
         assert_eq!(classify_step("Waiting on Edit src/foo.rs", Some(&edit_detail), false), StepGlyphKind::Edit);
         let guardian_think = StepDetail { kind: Some(StepKind::Think), ..StepDetail::default() };
         assert_eq!(classify_step("Waiting on Guardian Review", Some(&guardian_think), false), StepGlyphKind::Guardian);
+
+        // Finished & failed Icebow own-tool steps with bespoke glyph kinds
+        assert_eq!(classify_step("Checked your computers", None, false), StepGlyphKind::Remote);
+        assert_eq!(classify_step("Could not check your computers: offline", None, false), StepGlyphKind::Remote);
+        assert_eq!(classify_step("Linked GitHub item", None, false), StepGlyphKind::GitHub);
+        assert_eq!(classify_step("Read pull request", None, false), StepGlyphKind::GitHub);
+        assert_eq!(classify_step("Updated canvas", None, false), StepGlyphKind::Canvas);
+        assert_eq!(classify_step("Read canvas", None, false), StepGlyphKind::Canvas);
+        assert_eq!(classify_step("Could not open canvas: too large", None, false), StepGlyphKind::Canvas);
+        assert_eq!(classify_step("Could not start a session: invalid worktree", None, false), StepGlyphKind::Relay);
+        assert_eq!(classify_step("Could not claim resource: missing what", None, false), StepGlyphKind::Lock);
     }
 }
