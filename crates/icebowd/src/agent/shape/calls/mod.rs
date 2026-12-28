@@ -105,6 +105,17 @@ impl Call {
         self.subagent_meta.is_some()
     }
 
+    /// Whether this is a subagent at work, which the agent may be waiting for or not.
+    pub(super) fn is_running_subagent(&self) -> bool {
+        self.is_subagent_spawn() && self.status == StepStatus::Running
+    }
+
+    /// Leaves this call out of the timeline, for what it does shows elsewhere.
+    pub(super) fn fold(&mut self) {
+        self.suppressed = true;
+        self.shown = true;
+    }
+
     pub(super) fn is_running_async_subagent(&self) -> bool {
         self.async_spawned && self.status == StepStatus::Running
     }
@@ -453,7 +464,8 @@ impl Call {
             return Some("Loading skill\u{2026}");
         }
         match tool {
-            "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "spawn_agent" | "spawnAgent" => {
+            "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "spawn_agent" | "spawnAgent"
+            | "spawn_subagent" => {
                 return Some("Starting a subagent\u{2026}");
             }
             "run_workflow" => return Some("Starting a workflow\u{2026}"),
@@ -521,7 +533,7 @@ impl Call {
         if self.own.is_none() {
             self.own = tool::own(update).map(str::to_owned);
         }
-        if let Some(name) = update["name"].as_str().or_else(|| update["_meta"]["claudeCode"]["toolName"].as_str()) {
+        if let Some(name) = super::subagent::tool_name(update) {
             name.clone_into(&mut self.name);
         }
         if let Some(of) = update["kind"].as_str() {
@@ -740,6 +752,9 @@ impl Call {
         {
             self.async_task_id = Some(task_id);
         }
+        if let Some(answer) = super::subagent::answer(update) {
+            (self.output, self.output_cut) = cap_output(&answer);
+        }
         if is_task_stop
             && self.task_stop_kind.is_none()
             && let Some(receipt) = super::subagent::parse_task_stop_receipt(update, &self.output)
@@ -759,6 +774,8 @@ impl Call {
         }
         match status_str {
             Some("in_progress" | "pending") => self.status = StepStatus::Running,
+            // Grok Build announces a call without its status, which is then pending.
+            None if kind == "tool_call" && self.subagent_meta.is_some() => self.status = StepStatus::Running,
             Some("failed") => self.status = StepStatus::Failed,
             Some("completed") => {
                 if self.async_spawned && self.exit_code.is_none_or(|c| c == 0) {

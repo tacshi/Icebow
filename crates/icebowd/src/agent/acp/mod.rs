@@ -2,6 +2,7 @@
 //! and wiring permissions, compaction, and next-prompt predictions over the stdio JSON-RPC wire.
 
 mod compact;
+mod grok;
 #[cfg(unix)]
 mod leftovers;
 mod options;
@@ -889,7 +890,21 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn heard(&mut self, heard: Heard) -> Result<()> {
         match heard {
             Heard::Told { method, params } if method == "session/update" => {
+                if self.tells_of_subagents() && self.is_other_session(&params) {
+                    let id = params["sessionId"].as_str().unwrap_or_default();
+                    let folder = self.session.as_ref().map(|session| session.cwd.as_path());
+                    return match grok::subagent_progress(id, &params["update"], folder) {
+                        Some(progress) => self.updated(None, &progress).await,
+                        None => Ok(()),
+                    };
+                }
                 self.updated(params["sessionId"].as_str(), &params["update"]).await
+            }
+            Heard::Told { method, params } if method == grok::NOTIFIES && !self.is_other_session(&params) => {
+                match grok::subagent_update(&params["update"]) {
+                    Some(update) => self.updated(None, &update).await,
+                    None => Ok(()),
+                }
             }
             Heard::Told { method, params } if method == "$/cancel_request" => {
                 let cancelled_id = params.get("requestId").or_else(|| params.get("id"));
@@ -920,6 +935,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Heard::Answer { id, result } => self.answered(id, result).await,
             Heard::Told { .. } => Ok(()),
         }
+    }
+
+    /// Whether the agent says itself when its subagents start and end, so that what their sessions
+    /// do is no more than their progress.
+    fn tells_of_subagents(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.wire.dialect().tells_of_subagents)
     }
 
     fn is_other_session(&self, params: &Value) -> bool {

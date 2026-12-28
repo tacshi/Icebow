@@ -1426,3 +1426,75 @@ fn task_stop_formats_receipt_and_classifies_bash_vs_subagent() {
     }));
     assert!(trailing.is_empty(), "expected no-op trailing update, got {trailing:?}");
 }
+
+#[test]
+fn grok_builds_subagents_are_running_cards_until_they_end_and_waiting_for_them_is_no_step() {
+    let mut turn = Turn::default();
+    let spawn = |id: &str, name: &str, background: bool| {
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "title": "spawn_subagent",
+            "rawInput": { "description": name, "prompt": "Count its lines.", "background": background },
+            "_meta": { "x.ai/tool": { "name": "spawn_subagent", "kind": "task" } }
+        })
+    };
+    let card = |shown: Vec<Shown>| {
+        let step = shown.into_iter().find_map(|one| match one {
+            Shown::Step { text, detail: Some(detail), .. } => Some((text, detail.status, detail.output)),
+            _ => None,
+        });
+        step.expect("a step")
+    };
+
+    let (text, status, _) = card(turn.shown(&spawn("left", "Count a.txt", true)));
+    assert_eq!((text.as_str(), status), ("Subagent \u{b7} Count a.txt", StepStatus::Running));
+    let receipt = "Subagent started in background.\nsubagent_id: child-a\ndescription: Count a.txt";
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "left", "status": "completed",
+        "content": [{ "type": "content", "content": { "type": "text", "text": receipt } }]
+    }));
+    assert!(turn.has_running_non_swarm_subagent(), "that it started is not that it ended");
+
+    let waits = |ids: &[&str]| {
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": format!("wait-{}", ids.join("-")),
+            "title": "get_command_or_subagent_output", "rawInput": { "task_ids": ids },
+            "_meta": { "x.ai/tool": { "name": "get_command_or_subagent_output", "kind": "background_task_action" } }
+        })
+    };
+    let steps = |shown: Vec<Shown>| shown.iter().filter(|one| matches!(one, Shown::Step { .. })).count();
+    assert_eq!(steps(turn.shown(&waits(&["child-a"]))), 0);
+    assert_eq!(steps(turn.shown(&waits(&["child-a", "command-1"]))), 1, "a command it waits for shows nowhere else");
+    let notes =
+        "\n\n<subagent_meta>id=child-a</subagent_meta>\n\n<subagent_result>\nsubagent_id: child-a\n</subagent_result>";
+    let (_, _, output) = card(turn.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "wait-child-a-command-1", "status": "completed",
+        "title": "multi-wait (wait_all)",
+        "rawOutput": { "type": "TaskOutput", "MultiResult": { "mode": "wait_all", "results": [
+            { "task_id": "child-a", "output": format!("2 lines{notes}") },
+            { "task_id": "command-1", "output": "Built." }
+        ] } }
+    })));
+    assert_eq!(output.as_deref(), Some("2 lines\n\nBuilt."));
+
+    let (_, status, output) = card(turn.shown(&json!({
+        "sessionUpdate": "async_task_state_update", "asyncTaskId": "child-a", "taskType": "subagent",
+        "state": "completed", "summary": "2 lines"
+    })));
+    assert_eq!((status, output.as_deref()), (StepStatus::Done, Some("2 lines")));
+
+    let (_, status, _) = card(turn.shown(&spawn("waited", "Count b.txt", false)));
+    assert_eq!(status, StepStatus::Running);
+    let (_, status, output) = card(turn.shown(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "waited", "status": "completed",
+        "content": [{ "type": "content", "content": { "type": "text",
+            "text": "3 lines\n\n<subagent_meta>id=child-b</subagent_meta>" } }],
+        "rawOutput": { "type": "SubagentCompleted", "output": "3 lines", "subagent_id": "child-b" }
+    })));
+    assert_eq!((status, output.as_deref()), (StepStatus::Done, Some("3 lines")));
+
+    let asks = json!({
+        "toolCallId": "waited", "title": "Count b.txt", "rawInput": { "description": "Count b.txt" },
+        "_meta": { "x.ai/tool": { "name": "spawn_subagent", "kind": "task" } }
+    });
+    assert_eq!(call_title(&asks, None).as_deref(), Some("Subagent \u{b7} Count b.txt"));
+}

@@ -10,7 +10,9 @@ use std::{
 
 use common::{Person, connected, device, home, host, host_with, host_with_agent, scripted_agent, sessions_when, until};
 use icebow_client::{By, Client, Step, Update};
-use icebow_proto::{Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, TaskState};
+use icebow_proto::{
+    Call, ChoiceKind, Project, Quote, Request, SessionId, SessionState, SessionSummary, StepStatus, TaskState,
+};
 
 fn real(path: &Path) -> PathBuf {
     let path = path.canonicalize().unwrap();
@@ -1037,6 +1039,53 @@ fn a_build_left_running_in_the_background_keeps_its_session_busy_and_the_agent_g
     let kinds: Vec<By> = answers.iter().map(|step| step.by).collect();
     let last_answer = kinds.iter().rposition(|by| *by == By::Answer).unwrap();
     assert!(answers[..last_answer].iter().any(|step| step.text == "Read build.log"), "{answers:?}");
+}
+
+#[test]
+fn grok_builds_subagents_show_what_they_do_and_answer_and_end_when_it_says_so() {
+    let home = home("grok-subagents");
+    let _host = host_with(&home, [scripted_agent(), vec!["--grok".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Count the lines", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let of = |sessions: Vec<SessionSummary>| sessions.into_iter().find(|known| known.id == session).unwrap();
+    let left = of(sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.state == SessionState::Done && in_background(known) == 1)
+    }));
+    let named: Vec<(&str, &str)> = left.tasks.iter().map(|task| (task.name.as_str(), task.kind.as_str())).collect();
+    assert_eq!(named, [("Count lines in a.txt", "subagent"), ("Count lines in b.txt", "subagent")]);
+    let over = of(sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && !known.tasks.is_empty() && in_background(known) == 0)
+    }));
+    assert!(over.tasks.iter().all(|task| task.state == TaskState::Completed), "{:?}", over.tasks);
+
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    assert!(reader.watch(&session));
+    let is_card = |step: &&Step| step.detail.as_ref().is_some_and(|detail| detail.subagent.is_some());
+    let steps = steps_of(&heard, &session, |steps| steps.iter().filter(is_card).count() == 2);
+    let cards: Vec<_> = steps
+        .iter()
+        .filter(is_card)
+        .map(|step| {
+            let detail = step.detail.as_ref().unwrap();
+            let did: Vec<&str> =
+                detail.subagent.as_ref().unwrap().steps.iter().map(|step| step.text.as_str()).collect();
+            (step.text.as_str(), detail.status, detail.output.as_deref().unwrap_or_default(), did)
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            ("Subagent \u{b7} Count lines in b.txt", StepStatus::Done, "LINES: 3", vec!["Read b.txt"]),
+            ("Subagent \u{b7} Count lines in a.txt", StepStatus::Done, "LINES: 2", vec!["Read a.txt"]),
+        ]
+    );
 }
 
 #[test]

@@ -59,6 +59,44 @@ fn input_str<'a>(update: &'a Value, keys: &[&str]) -> Option<&'a str> {
     None
 }
 
+/// The tool Grok Build starts a subagent with, and the one it waits for commands and subagents with.
+const GROK_SPAWN: &str = "spawn_subagent";
+const GROK_AWAIT: &str = "get_command_or_subagent_output";
+
+fn grok_tool(call: &Value) -> Option<&str> {
+    call["_meta"]["x.ai/tool"]["name"].as_str()
+}
+
+/// What the agent calls the tool of `call`, when it says so beside the title. Grok Build does for
+/// every tool, but only a subagent's title does not read as what the call does.
+pub(super) fn tool_name(call: &Value) -> Option<&str> {
+    call["name"]
+        .as_str()
+        .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
+        .or_else(|| grok_tool(call).filter(|tool| *tool == GROK_SPAWN))
+}
+
+/// The ids of the commands and subagents whose results Grok Build waits for with `call`.
+pub(super) fn awaited(call: &Value) -> Vec<String> {
+    if grok_tool(call) == Some(GROK_AWAIT) { input_str_list(call, &["task_ids"]) } else { Vec::new() }
+}
+
+/// What the subagents and commands that Grok Build waited for gave, without its notes to itself on
+/// how to go on with a subagent.
+pub(super) fn answer(update: &Value) -> Option<String> {
+    let raw = &update["rawOutput"];
+    match raw["type"].as_str()? {
+        "SubagentCompleted" => raw["output"].as_str().map(str::to_owned),
+        "TaskOutput" => {
+            let results = raw["MultiResult"]["results"].as_array()?;
+            let without_notes = |text: &str| text.split("\n\n<subagent_meta>").next().unwrap_or_default().to_owned();
+            let outputs = results.iter().filter_map(|result| result["output"].as_str()).map(without_notes);
+            Some(outputs.collect::<Vec<_>>().join("\n\n"))
+        }
+        _ => None,
+    }
+}
+
 fn canonical_tool<'a>(name: &'a str, title: &'a str) -> &'a str {
     let trimmed = name.trim();
     if !trimmed.is_empty() {
@@ -208,9 +246,7 @@ fn input_str_list(update: &Value, keys: &[&str]) -> Vec<String> {
 
 fn is_background_launch(update: &Value) -> bool {
     for container in [&update["rawInput"], &update["args"]] {
-        if container["run_in_background"].as_bool() == Some(true)
-            || container["runInBackground"].as_bool() == Some(true)
-        {
+        if ["run_in_background", "runInBackground", "background"].iter().any(|key| container[key] == true) {
             return true;
         }
     }
@@ -232,7 +268,7 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
     let tool = canonical_tool(name, title);
     match tool {
         "invoke_subagent" | "Agent" | "Task" | "task" | "subagent" | "dispatch_agent" | "spawn_agent"
-        | "spawnAgent" => {
+        | "spawnAgent" | GROK_SPAWN => {
             let role_like = input_str(update, &["Role", "role", "description", "Description", "name", "Name"]);
             let async_launch =
                 matches!(tool, "invoke_subagent" | "spawn_agent" | "spawnAgent") || is_background_launch(update);
@@ -399,8 +435,9 @@ fn id_from_json(value: &Value) -> Option<String> {
 }
 
 /// Detects an asynchronous subagent creation receipt (e.g. Antigravity's
-/// `"Created At: ...\nCreated the following subagent:\n{ \"conversationId\": ... }"` or Codex's
-/// `{"agent_id": "..."}`) and returns its agent/conversation ID.
+/// `"Created At: ...\nCreated the following subagent:\n{ \"conversationId\": ... }"`, Codex's
+/// `{"agent_id": "..."}` or Grok Build's `"Subagent started in background.\nsubagent_id: ..."`) and
+/// returns its agent/conversation ID.
 pub(in crate::agent) fn parse_spawn_receipt(output: &str) -> Option<String> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
@@ -417,6 +454,10 @@ pub(in crate::agent) fn parse_spawn_receipt(output: &str) -> Option<String> {
             return Some(id);
         }
         return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("Subagent started in background.") {
+        let id = rest.lines().find_map(|line| line.trim().strip_prefix("subagent_id:")).map(str::trim)?;
+        return (!id.is_empty()).then(|| id.to_owned());
     }
     if let Some(rest) = trimmed.strip_prefix("Launched subagent")
         && let Some((_, tail)) = rest.split_once("conversationId=")
@@ -588,7 +629,7 @@ pub(super) fn parse_task_stop_receipt(update: &Value, output: &str) -> Option<Ta
 
 /// Human-readable title for a subagent tool call (used by permission approval cards).
 pub(super) fn title(call: &Value) -> Option<String> {
-    let name = call["name"].as_str().or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str()).unwrap_or_default();
+    let name = tool_name(call).unwrap_or_default();
     let raw_title = call["title"].as_str().unwrap_or_default();
     let sub = describe(call, name, raw_title)?;
     Some(sub.label.unwrap_or_else(|| sub.fallback.to_owned()))
