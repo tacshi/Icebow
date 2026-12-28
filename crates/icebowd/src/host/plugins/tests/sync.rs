@@ -212,11 +212,11 @@ async fn platform_filter_local_override_and_schedule_ownership() {
     let other_os = if cfg!(target_os = "macos") { "windows" } else { "macos" };
     let mut incoming = BTreeMap::new();
     incoming.insert(
-        "linear".to_owned(),
+        "gh-tool".to_owned(),
         SyncedPlugin {
             updated_ms: 1_000,
-            source: Some(SyncedPluginSource::BuiltIn),
-            name: "Linear".into(),
+            source: Some(SyncedPluginSource::GitHub { repo: "icebow-test/gh-tool".into(), subdir: None }),
+            name: "GitHub Tool".into(),
             platforms: vec![other_os.to_owned()],
             enabled: true,
             ..Default::default()
@@ -224,8 +224,8 @@ async fn platform_filter_local_override_and_schedule_ownership() {
     );
     pc.apply_synced(&incoming).unwrap();
     pc.reconcile_synced_once().await;
-    assert!(pc.summary_of("linear").is_none());
-    assert_eq!(pc.sync_states().get("linear"), Some(&PluginSyncState::UnsupportedPlatform));
+    assert!(pc.summary_of("gh-tool").is_none());
+    assert_eq!(pc.sync_states().get("gh-tool"), Some(&PluginSyncState::UnsupportedPlatform));
 
     // Per-host local enable override survives fleet reconciliation without changing snapshot.
     mac.install_built_in("linear").await.unwrap();
@@ -252,6 +252,37 @@ async fn platform_filter_local_override_and_schedule_ownership() {
     assert!(pc.owns_schedules("linear"));
 
     mac.shutdown().await;
+    pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A record keeps the platforms a built-in had when it was installed, so one from before the plugin
+/// came to this OS must not keep it from being installed here.
+#[tokio::test]
+async fn outdated_synced_platforms_do_not_block_a_built_in() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-old-platforms-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (pc, _) = open_manager(&tmp, Arc::new(FakeBridge::default()));
+
+    // The bundled Linear runs on every OS.
+    let other_os = if cfg!(target_os = "macos") { "windows" } else { "macos" };
+    let mut incoming = BTreeMap::new();
+    incoming.insert(
+        "linear".to_owned(),
+        SyncedPlugin {
+            updated_ms: 1_000,
+            source: Some(SyncedPluginSource::BuiltIn),
+            name: "Linear".into(),
+            platforms: vec![other_os.to_owned()],
+            enabled: true,
+            ..Default::default()
+        },
+    );
+    pc.apply_synced(&incoming).unwrap();
+    pc.reconcile_synced_once().await;
+    assert!(pc.summary_of("linear").is_some_and(|p| p.enabled));
+    assert!(!pc.sync_states().contains_key("linear"));
+
     pc.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }

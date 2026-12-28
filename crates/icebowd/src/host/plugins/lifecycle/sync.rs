@@ -66,6 +66,16 @@ pub(in crate::host::plugins) fn is_platform_supported(platforms: &[String]) -> b
     norm.is_empty() || norm.iter().any(|p| p == current_os_platform())
 }
 
+/// Returns whether `desired` runs on this OS. A built-in goes by the copy bundled here, as its
+/// record keeps the platforms from when it was installed and does not follow later versions.
+fn is_supported_here(id: &str, desired: &SyncedPlugin) -> bool {
+    let bundled = match desired.source {
+        Some(SyncedPluginSource::BuiltIn) => builtin::platforms(id),
+        _ => None,
+    };
+    is_platform_supported(bundled.as_ref().unwrap_or(&desired.platforms))
+}
+
 /// Returns whether a locally installed plugin copy is managed by cross-computer sync.
 /// `LocalDir` plugins and pre-existing/unshared `Custom` plugins (`synced_origin == false`) are
 /// never overwritten, deleted, or published automatically by sync.
@@ -746,7 +756,7 @@ impl PluginManager {
             };
         }
 
-        if !is_platform_supported(&desired.platforms) {
+        if !is_supported_here(id, desired) {
             self.set_sync_state(id, PluginSyncState::UnsupportedPlatform);
             return ReconcileOutcome::Unchanged;
         }
