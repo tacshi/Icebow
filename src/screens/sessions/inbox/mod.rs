@@ -24,8 +24,7 @@ use crate::{
         Desk, Listed, begun as session_begun,
         order::{
             InboxBucket, SessionKey, SidecarActivity, ended, group_session_threads, in_done, in_pinned, in_settled,
-            in_working, is_team_root, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary,
-            thread_begun,
+            in_working, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary, thread_begun,
         },
     },
     host::Host,
@@ -70,13 +69,12 @@ impl SessionThread {
         self.root.key()
     }
 
-    fn is_team(&self) -> bool {
-        is_team_root(&self.root.session)
-    }
-
+    /// How many sessions the row unfolds to list. A team with none to list here, its members archived
+    /// or on computers this one is not paired with, counts them all, and opens the Team panel instead.
     fn fold_count(&self) -> usize {
-        if let Some(team) = self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0) {
-            return (team.total_members as usize).max(self.children.len());
+        if self.children.is_empty() {
+            let team = self.root.session.team.as_ref().filter(|t| t.is_root);
+            return team.map_or(0, |t| t.total_members as usize);
         }
         self.children.len()
     }
@@ -141,17 +139,8 @@ impl SessionThread {
             || self.children.iter().any(|c| !in_settled(&c.listed.session) || c.sidecars.is_active())
     }
 
-    fn default_expanded(&self, desk: Desk) -> bool {
-        if self.is_team() {
-            return false;
-        }
-        self.children.iter().any(|c| {
-            needs_you(&c.listed.session)
-                || at_work(&c.listed.session)
-                || c.sidecars.is_active()
-                || desk.is_open(&c.listed.host, &c.listed.session.id)
-                || desk.stage().is_beside(&c.listed.host, &c.listed.session.id)
-        })
+    fn is_unfolded(&self, desk: Desk) -> bool {
+        desk.is_unfolded(&self.key(), self.children.iter().map(|c| &c.listed))
     }
 
     fn contains_open(&self, desk: Desk) -> bool {
@@ -164,14 +153,6 @@ impl SessionThread {
             self.children.iter().map(|c| c.sidecars.working_begun).fold(self.sidecars.working_begun, u64::max);
         thread_begun(&self.root.session, self.children.iter().map(|c| &c.listed.session), sidecar_begun)
     }
-}
-
-fn is_thread_expanded(desk: Desk, thread: &SessionThread, fold_overrides: Signal<HashMap<SessionKey, bool>>) -> bool {
-    if thread.is_team() || thread.children.is_empty() {
-        return false;
-    }
-    let key = thread.key();
-    fold_overrides.with(|map| map.get(&key).copied()).unwrap_or_else(|| thread.default_expanded(desk))
 }
 
 #[derive(Clone, PartialEq)]
@@ -401,7 +382,6 @@ fn build_inbox(
     let kb = desk.keybindings();
     let nav = RemoteSidebarNav::new(kb);
     let open_row: Signal<Option<String>> = signal(None);
-    let fold_overrides = desk.thread_folds();
     let all_threads = computed(move || {
         let sessions = desk.inbox_sessions();
         let sidecars = desk.sidecar_activity_map();
@@ -489,11 +469,7 @@ fn build_inbox(
         move || all_threads.with(|all| all.iter().filter(|t| t.bucket == bucket).cloned().collect::<Vec<_>>())
     };
     let thread_rows = move |bucket: InboxBucket, in_pinned: bool| {
-        each(
-            threads_in(bucket),
-            SessionThread::key,
-            threaded_row(desk, rex_open, open_row, fold_overrides, in_pinned, nav),
-        )
+        each(threads_in(bucket), SessionThread::key, threaded_row(desk, rex_open, open_row, in_pinned, nav))
     };
     let working_threads = move || {
         let mut all = threads_in(InboxBucket::Working)();
@@ -536,20 +512,18 @@ fn build_inbox(
         });
         let more_cond = Rc::clone(&more);
         let more_label = Rc::clone(&more);
-        view()
-            .child(each(items, SessionThread::key, threaded_row(desk, rex_open, open_row, fold_overrides, false, nav)))
-            .child(when(
-                move || more_cond().is_some(),
-                move || {
-                    let more_label = Rc::clone(&more_label);
-                    view().pt_1().items_center().child(
-                        button(Variant::Default, Size::Sm, move || {
-                            tr_args("app.sessions_inbox.show_n_more", &[("n", &more_label().unwrap_or(0))])
-                        })
-                        .on_press(move || show_all.set(true)),
-                    )
-                },
-            ))
+        view().child(each(items, SessionThread::key, threaded_row(desk, rex_open, open_row, false, nav))).child(when(
+            move || more_cond().is_some(),
+            move || {
+                let more_label = Rc::clone(&more_label);
+                view().pt_1().items_center().child(
+                    button(Variant::Default, Size::Sm, move || {
+                        tr_args("app.sessions_inbox.show_n_more", &[("n", &more_label().unwrap_or(0))])
+                    })
+                    .on_press(move || show_all.set(true)),
+                )
+            },
+        ))
     };
     let open_repos_for_row = on_open_repos.clone();
     let remote_new_row = when(
@@ -664,11 +638,8 @@ fn build_inbox(
         .child(when(
             move || working_total() > 0,
             move || {
-                let body = each(
-                    working_threads,
-                    SessionThread::key,
-                    threaded_row(desk, rex_open, open_row, fold_overrides, false, nav),
-                );
+                let body =
+                    each(working_threads, SessionThread::key, threaded_row(desk, rex_open, open_row, false, nav));
                 group(Tr("sessions.group.working"), Tone::Live, working_total, None, body)
             },
         ))
@@ -1110,7 +1081,7 @@ fn build_inbox(
                 for thread in list {
                     let (home, id) = thread.key();
                     dst.push(NavKey::Session(home, id));
-                    if is_thread_expanded(desk, &thread, fold_overrides) {
+                    if thread.is_unfolded(desk) {
                         for child in thread.children {
                             let (chome, cid) = child.listed.key();
                             dst.push(NavKey::Session(chome, cid));
@@ -1270,10 +1241,8 @@ fn build_inbox(
                     let key = (home, id);
                     let threads = all_threads.get_untracked();
                     if let Some(thread) = threads.iter().find(|t| t.key() == key) {
-                        if !thread.children.is_empty() && is_thread_expanded(desk, thread, fold_overrides) {
-                            fold_overrides.update(|m| {
-                                m.insert(key, false);
-                            });
+                        if thread.is_unfolded(desk) {
+                            desk.set_unfolded(key, false);
                             return true;
                         }
                     } else if let Some(parent) =
@@ -1295,11 +1264,9 @@ fn build_inbox(
                         && let key = (home, id)
                         && let Some(thread) = all_threads.get_untracked().into_iter().find(|t| t.key() == key)
                         && !thread.children.is_empty()
-                        && !is_thread_expanded(desk, &thread, fold_overrides)
+                        && !thread.is_unfolded(desk)
                     {
-                        fold_overrides.update(|m| {
-                            m.insert(key, true);
-                        });
+                        desk.set_unfolded(key, true);
                     } else if !kb.nav().step_zone(1) {
                         kb.nav().set_mode(NavMode::Session);
                     }
@@ -1613,7 +1580,6 @@ fn threaded_row(
     desk: Desk,
     rex_open: rex::Open,
     open_row: Signal<Option<String>>,
-    fold_overrides: Signal<HashMap<SessionKey, bool>>,
     in_pinned: bool,
     nav: RemoteSidebarNav,
 ) -> impl Fn(ReadSignal<SessionThread>, ReadSignal<usize>) -> AnyElement + Copy {
@@ -1623,24 +1589,15 @@ fn threaded_row(
             (home, id, t.root.host)
         });
         let thread_key = stored((home.clone(), id.clone()));
-        let is_expanded = move || {
-            if thread_sig.with(SessionThread::is_team) {
-                return false;
-            }
-            let key = thread_key.get();
-            fold_overrides
-                .with(|map| map.get(&key).copied())
-                .unwrap_or_else(|| thread_sig.with(|t| t.default_expanded(desk)))
-        };
-        let open_team_id = stored(id.clone());
+        let is_expanded = move || thread_sig.with(|thread| thread.is_unfolded(desk));
         let fold = SessionFold {
             count: Rc::new(move || thread_sig.with(SessionThread::fold_count)),
             expanded: Rc::new(is_expanded),
             tone: Rc::new(move || thread_sig.with(SessionThread::fold_tone)),
             summary: Rc::new(move || thread_sig.with(SessionThread::promoted_summary)),
             on_toggle: Rc::new(move || {
-                if thread_sig.with_untracked(SessionThread::is_team) {
-                    let root_id = open_team_id.get();
+                if thread_sig.with_untracked(|t| t.children.is_empty()) {
+                    let (_, root_id) = thread_key.get();
                     batch(|| {
                         rex_open.close();
                         desk.open_on(&host, &root_id);
@@ -1649,11 +1606,7 @@ fn threaded_row(
                     desk.stage().open(crate::stage::SurfaceId::team());
                     return;
                 }
-                let next = !untracked(is_expanded);
-                let key = thread_key.get();
-                fold_overrides.update(|map| {
-                    map.insert(key, next);
-                });
+                desk.set_unfolded(thread_key.get(), !untracked(is_expanded));
             }),
         };
         let keep_prominent: Rc<dyn Fn() -> bool> =
@@ -1661,9 +1614,8 @@ fn threaded_row(
         let parent_el =
             listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, Some(fold), keep_prominent);
         let parent_wrapped = nav.wrap(NavKey::Session(home, id), parent_el);
-        let show_children = move || !thread_sig.with(|t| t.children.is_empty()) && is_expanded();
         let children = move || thread_sig.with(|t| t.children.clone());
-        let child_tree = when(show_children, move || {
+        let child_tree = when(is_expanded, move || {
             nested_tree(each(
                 children,
                 |c: &NestedChild| c.listed.key(),

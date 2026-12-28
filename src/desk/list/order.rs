@@ -83,11 +83,6 @@ pub(crate) fn team_inbox_summary(team: &SessionTeam) -> Option<(String, bool, bo
     Some((parts.join(" \u{00b7} "), team.needs_you > 0, team.working > 0))
 }
 
-/// Whether a session is a root of an active team (has started at least one member).
-pub(crate) fn is_team_root(session: &SessionSummary) -> bool {
-    session.team.as_ref().is_some_and(|t| t.is_root && t.total_members > 0)
-}
-
 pub(crate) fn own_bucket(session: &SessionSummary) -> Option<InboxBucket> {
     if session.archived || session.role.is_some() {
         return None;

@@ -488,7 +488,7 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
 
 #[test]
 fn team_root_promotes_bucket_and_formats_single_row_summary() {
-    use crate::desk::order::{is_team_root, own_bucket, team_inbox_summary};
+    use crate::desk::order::{own_bucket, team_inbox_summary};
     let mut root = gone(&SessionId("w-root".into()));
     root.state = SessionState::Done;
     root.settled = false;
@@ -502,7 +502,6 @@ fn team_root_promotes_bucket_and_formats_single_row_summary() {
         needs_you: 1,
         total_members: 3,
     });
-    assert!(is_team_root(&root));
     assert_eq!(own_bucket(&root), Some(InboxBucket::NeedsYou));
     assert_eq!(
         team_inbox_summary(root.team.as_ref().unwrap()),
@@ -661,4 +660,113 @@ fn sidecar_working_and_needs_you_propagate_to_parent_bucket_state_and_summary() 
     let long_handle =
         SidecarActivity { waiting: vec!["very-long-custom-provider".into()], working: Vec::new(), working_begun: 0 };
     assert_eq!(long_handle.summary(SessionState::Done).as_deref(), Some("Side chat needs you"));
+}
+
+#[test]
+fn a_team_row_unfolds_to_its_sessions_and_opens_one_in_main() {
+    use icebow_client::{Link, Update};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    fn led(id: &str, members: u16, working: u16) -> SessionSummary {
+        SessionSummary {
+            state: SessionState::Done,
+            settled: false,
+            turns: 1,
+            team: Some(icebow_proto::SessionTeam {
+                root: SessionId(id.into()),
+                root_host: None,
+                root_computer: None,
+                is_root: true,
+                working,
+                waiting: members - working,
+                needs_you: 0,
+                total_members: members,
+            }),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    fn member(id: &str, state: SessionState) -> SessionSummary {
+        let lead = led("w-lead", 2, 0);
+        SessionSummary {
+            state,
+            settled: false,
+            turns: 1,
+            from: Some(icebow_proto::Asker {
+                session: lead.id,
+                title: String::new(),
+                on: String::new(),
+                hops: 1,
+                team_root: None,
+                team_host: None,
+                team_computer: None,
+                report: true,
+            }),
+            team: lead.team.map(|team| icebow_proto::SessionTeam { is_root: false, ..team }),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    #[component]
+    fn TeamInboxHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-inbox-team-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::SupportsBoard(true));
+        let hear = move |fe: SessionState, working: u16| {
+            host.hear_for_test(Update::Sessions(vec![
+                led("w-lead", 2, working),
+                member("w-fe", fe),
+                member("w-docs", SessionState::Done),
+                led("w-far", 3, 0),
+            ]));
+        };
+        hear(SessionState::Running, 1);
+        let main = move || {
+            let open = desk.current().open_session().map_or_else(|| "none".to_owned(), |session| session.id.0);
+            SharedString::from(format!("Main: {open}"))
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (groups, _folds) = inbox(desk, rex::Open::new());
+            view()
+                .flex_1()
+                .child(
+                    nsh_base::button()
+                        .test_id("finish")
+                        .on_press(move || hear(SessionState::Done, 0))
+                        .child(text("Finish")),
+                )
+                .child(text(main))
+                .child(groups)
+        })
+    }
+
+    let gone_in = std::time::Duration::from_secs(5);
+    let mut config = EngineConfig::new(Root::of::<TeamInboxHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size::new(Points(320.0), Points(720.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // It is unfolded while a member works, and folds once they are all done.
+    app.wait_for("id:session-w-fe").unwrap();
+    app.wait_for("id:session-w-docs").unwrap();
+    app.press("id:finish").unwrap();
+    app.wait_for_gone("id:session-w-fe", gone_in).unwrap();
+
+    // Unfolding only lists the sessions; pressing one opens it in Main, and folding hides them.
+    app.press("id:session-w-lead-toggle").unwrap();
+    app.wait_for("id:session-w-fe").unwrap();
+    app.wait_for("text:Main: none").unwrap();
+    app.press("id:session-w-docs").unwrap();
+    app.wait_for("text:Main: w-docs").unwrap();
+    app.press("id:session-w-lead-toggle").unwrap();
+    app.wait_for_gone("id:session-w-docs", gone_in).unwrap();
+
+    // A team with no session to list here opens its lead, where the Team panel names them.
+    app.press("id:session-w-far-toggle").unwrap();
+    app.wait_for("text:Main: w-far").unwrap();
 }
