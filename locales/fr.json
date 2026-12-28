@@ -1526,7 +1526,7 @@
       "needs_no_folder_best_computer": "Pour les tâches sans dossier · choisit le meilleur ordinateur",
       "nothing_here_yet": "Rien ici pour l’instant",
       "pair_with_your_computer": "Appairer avec votre ordinateur",
-      "start_local_host_instead": "Démarrer plutôt un hôte local",
+      "start_local_host_instead": "Exécuter plutôt les sessions ici",
       "starting_icebows_host": "Démarrage de l’hôte d’Icebow…",
       "still_trying_it_may_be_asleep_or_on_anot": "Nouvelle tentative en cours. Il est peut-être en veille ou sur un autre réseau.",
       "still_trying_they_may_be_asleep_or_on_an": "Nouvelle tentative en cours. Ils sont peut-être en veille ou sur un autre réseau.",
@@ -1537,7 +1537,7 @@
       "where_to_run": "Où l’exécuter",
       "work_in_title": "Travailler dans %{title}",
       "work_in_title_on_primary_also_on_others": "Travailler dans %{title} sur %{primary}, aussi sur %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "Vous pouvez aussi lancer un hôte local sur cet ordinateur."
+      "you_can_also_run_a_local_host_on_this_co": "Vous pouvez aussi exécuter des sessions sur cet ordinateur."
     },
     "sessions_team": {
       "another_computer": "un autre ordinateur",
@@ -1593,7 +1593,7 @@
       "shortcut_profile": "Profil de raccourcis",
       "text_size": "Taille du texte",
       "theme": "Thème",
-      "try_starting_local_host_again": "Réessayer de démarrer l’hôte local"
+      "try_starting_local_host_again": "Réessayer d’exécuter des sessions ici"
     },
     "settings_instructions": {
       "1_word": "1 mot",
@@ -3481,9 +3481,9 @@
       },
       "local_host": {
         "not_running": "Arrêté : %{reason}",
-        "off_about": "Client uniquement. Les sessions tournent sur vos ordinateurs jumelés ; aucun hôte local n’est lancé ici.",
-        "on_about": "Lance l’hôte Icebow ici afin de travailler aussi sur des dossiers locaux.",
-        "title": "Exécuter l’hôte local"
+        "off_about": "Cet ordinateur contrôle uniquement les sessions de vos ordinateurs jumelés.",
+        "on_about": "Les agents peuvent travailler dans les dossiers de cet ordinateur, et vos appareils jumelés peuvent y accéder.",
+        "title": "Exécuter des sessions sur cet ordinateur"
       },
       "notifications": {
         "about": "Lorsqu’une session se termine ou a besoin de vous pendant qu’Icebow est en arrière-plan.",
@@ -4190,7 +4190,13 @@
     "revert_pr_title": "Annuler la PR #%{number} ?",
     "revert_pr_about": "Cela ouvre une PR d’annulation qui défait les modifications fusionnées de la PR #%{number}.",
     "reset_shortcuts_title": "Réinitialiser tous les raccourcis personnalisés ?",
-    "reset_shortcuts_about": "Tous les raccourcis clavier et télécommande personnalisés reviendront aux valeurs par défaut du profil actif."
+    "reset_shortcuts_about": "Tous les raccourcis clavier et télécommande personnalisés reviendront aux valeurs par défaut du profil actif.",
+    "stop_hosting_title": "Ne plus exécuter de sessions sur cet ordinateur ?",
+    "stop_hosting_title_one": "Arrêter 1 session active ?",
+    "stop_hosting_title_many": "Arrêter %{count} sessions actives ?",
+    "stop_hosting_about_work": "Les agents qui travaillent sur %{name} seront interrompus.",
+    "stop_hosting_about_reach": "Vos appareils jumelés ne pourront plus accéder à %{name} tant que vous n’aurez pas réactivé cette option.",
+    "stop_hosting_action": "Désactiver"
   },
   "i18n_fixes": {
     "on_host": "sur %{host}",

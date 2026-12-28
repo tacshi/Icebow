@@ -1526,7 +1526,7 @@
       "needs_no_folder_best_computer": "フォルダーを使わない作業に · 最適なコンピューターを選択",
       "nothing_here_yet": "まだ何もありません",
       "pair_with_your_computer": "コンピューターとペアリング",
-      "start_local_host_instead": "代わりにローカルホストを起動",
+      "start_local_host_instead": "代わりにここでセッションを実行",
       "starting_icebows_host": "Icebow のホストを起動中…",
       "still_trying_it_may_be_asleep_or_on_anot": "接続を試みています。スリープ中か別のネットワークにある可能性があります。",
       "still_trying_they_may_be_asleep_or_on_an": "接続を試みています。スリープ中か別のネットワークにある可能性があります。",
@@ -1537,7 +1537,7 @@
       "where_to_run": "実行場所",
       "work_in_title": "%{title} で作業",
       "work_in_title_on_primary_also_on_others": "%{primary} の %{title} で作業（%{others} にもあり）",
-      "you_can_also_run_a_local_host_on_this_co": "このコンピューターでローカルホストを実行することもできます。"
+      "you_can_also_run_a_local_host_on_this_co": "このコンピュータでセッションを実行することもできます。"
     },
     "sessions_team": {
       "another_computer": "別のコンピューター",
@@ -1593,7 +1593,7 @@
       "shortcut_profile": "ショートカットのプロファイル",
       "text_size": "文字サイズ",
       "theme": "テーマ",
-      "try_starting_local_host_again": "ローカルホストの起動を再試行"
+      "try_starting_local_host_again": "ここでのセッション実行を再試行"
     },
     "settings_instructions": {
       "1_word": "1 語",
@@ -3481,9 +3481,9 @@
       },
       "local_host": {
         "not_running": "停止中: %{reason}",
-        "off_about": "クライアント専用。セッションはペアリング先のコンピュータで実行され、ローカルホストは起動しません。",
-        "on_about": "このコンピュータで Icebow ホストを実行し、ローカルフォルダでも作業できるようにします。",
-        "title": "ローカルホストを実行"
+        "off_about": "このコンピュータは、ペアリング先のコンピュータのセッションを操作するだけです。",
+        "on_about": "エージェントがここのフォルダで作業でき、ペアリング済みのデバイスからこのコンピュータに接続できます。",
+        "title": "このコンピュータでセッションを実行"
       },
       "notifications": {
         "about": "Icebow がバックグラウンドのときにセッションが完了または対応を必要とする場合に通知します。",
@@ -4190,7 +4190,13 @@
     "revert_pr_title": "PR #%{number} をリバートしますか？",
     "revert_pr_about": "PR #%{number} のマージ済み変更を取り消すリバート PR を作成します。",
     "reset_shortcuts_title": "すべてのカスタムショートカットをリセットしますか？",
-    "reset_shortcuts_about": "カスタムのキーボードおよびリモコン割り当てが現在のプリセットの初期値に戻ります。"
+    "reset_shortcuts_about": "カスタムのキーボードおよびリモコン割り当てが現在のプリセットの初期値に戻ります。",
+    "stop_hosting_title": "このコンピュータでのセッション実行を停止しますか？",
+    "stop_hosting_title_one": "稼働中の 1 件のセッションを停止しますか？",
+    "stop_hosting_title_many": "稼働中の %{count} 件のセッションを停止しますか？",
+    "stop_hosting_about_work": "%{name} で作業中のエージェントは中断されます。",
+    "stop_hosting_about_reach": "再びオンにするまで、ペアリング済みのデバイスから %{name} に接続できなくなります。",
+    "stop_hosting_action": "オフにする"
   },
   "i18n_fixes": {
     "on_host": "%{host}",

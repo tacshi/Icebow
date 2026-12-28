@@ -1526,7 +1526,7 @@
       "needs_no_folder_best_computer": "Para tareas sin carpeta · elige el mejor equipo",
       "nothing_here_yet": "Aún no hay nada",
       "pair_with_your_computer": "Emparejar con tu equipo",
-      "start_local_host_instead": "Iniciar un host local en su lugar",
+      "start_local_host_instead": "Ejecutar sesiones aquí",
       "starting_icebows_host": "Iniciando el host de Icebow…",
       "still_trying_it_may_be_asleep_or_on_anot": "Sigue intentándolo. Puede que esté en reposo o en otra red.",
       "still_trying_they_may_be_asleep_or_on_an": "Sigue intentándolo. Puede que estén en reposo o en otra red.",
@@ -1537,7 +1537,7 @@
       "where_to_run": "Dónde ejecutar",
       "work_in_title": "Trabajar en %{title}",
       "work_in_title_on_primary_also_on_others": "Trabajar en %{title} en %{primary}, también en %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "También puedes ejecutar un host local en este equipo."
+      "you_can_also_run_a_local_host_on_this_co": "También puedes ejecutar sesiones en este equipo."
     },
     "sessions_team": {
       "another_computer": "otro equipo",
@@ -1593,7 +1593,7 @@
       "shortcut_profile": "Perfil de atajos",
       "text_size": "Tamaño del texto",
       "theme": "Tema",
-      "try_starting_local_host_again": "Volver a intentar iniciar el host local"
+      "try_starting_local_host_again": "Volver a intentar ejecutar sesiones aquí"
     },
     "settings_instructions": {
       "1_word": "1 palabra",
@@ -3481,9 +3481,9 @@
       },
       "local_host": {
         "not_running": "No se está ejecutando: %{reason}",
-        "off_about": "Solo cliente. Las sesiones se ejecutan en tus equipos vinculados; aquí no corre un host local.",
-        "on_about": "Ejecuta el host de Icebow aquí para trabajar también con carpetas locales.",
-        "title": "Ejecutar host local"
+        "off_about": "Este equipo solo controla sesiones en tus equipos vinculados.",
+        "on_about": "Los agentes pueden trabajar en carpetas de este equipo y tus dispositivos vinculados pueden acceder a él.",
+        "title": "Ejecutar sesiones en este equipo"
       },
       "notifications": {
         "about": "Cuando una sesión termina o te necesita mientras Icebow está en segundo plano.",
@@ -4190,7 +4190,13 @@
     "revert_pr_title": "¿Revertir el PR #%{number}?",
     "revert_pr_about": "Esto abrirá un pull request de reversión que deshace los cambios fusionados del PR #%{number}.",
     "reset_shortcuts_title": "¿Restablecer todos los atajos personalizados?",
-    "reset_shortcuts_about": "Todos los atajos personalizados de teclado y control remoto volverán a los valores predeterminados del perfil activo."
+    "reset_shortcuts_about": "Todos los atajos personalizados de teclado y control remoto volverán a los valores predeterminados del perfil activo.",
+    "stop_hosting_title": "¿Dejar de ejecutar sesiones en este equipo?",
+    "stop_hosting_title_one": "¿Detener 1 sesión activa?",
+    "stop_hosting_title_many": "¿Detener %{count} sesiones activas?",
+    "stop_hosting_about_work": "Se interrumpirá a los agentes que trabajan en %{name}.",
+    "stop_hosting_about_reach": "Tus dispositivos vinculados no podrán acceder a %{name} hasta que vuelvas a activar esta opción.",
+    "stop_hosting_action": "Desactivar"
   },
   "i18n_fixes": {
     "on_host": "en %{host}",

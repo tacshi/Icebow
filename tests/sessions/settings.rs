@@ -580,3 +580,48 @@ fn mobile_pull_down_opens_touch_command_palette_and_avoids_keyboard_and_safe_are
 
     Ok(())
 }
+
+const RUN_HERE: &str = "label:Run sessions on this computer";
+const RUNS_ELSEWHERE: &str = "This computer only controls sessions on your paired computers.";
+
+#[test]
+fn turning_off_sessions_here_asks_first_while_one_runs_and_leaves_them_on_when_cancelled() -> Result<(), String> {
+    let bench = Bench::new("sessions-off-busy");
+    let _host = bench.host(3000);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Something long")?;
+    app.wait_for(LIVE)?;
+    app.press("label:Settings")?;
+    app.wait_for("text:/^Keep awake$/")?;
+    let top = |app: &Headless, selector: &str| -> Result<f32, String> {
+        Ok(app.screen().layout(selector)?.ok_or_else(|| format!("{selector} is not laid out"))?.bounds.origin.y.0)
+    };
+    assert!(top(&app, RUN_HERE)? > top(&app, "text:/^Keep awake$/")?, "the switch comes last in its group");
+
+    app.press(RUN_HERE)?;
+    let asked: Vec<_> = app.screen().dialogs().iter().map(|dialog| dialog.title.clone().unwrap_or_default()).collect();
+    assert_eq!(asked, ["Stop 1 active session?"]);
+    app.wait_for("text:/^Keep awake$/")?;
+    assert_eq!(app.screen().count(RUNS_ELSEWHERE)?, 0, "cancelling leaves sessions running here");
+
+    app.on_dialog(|_| nsh_testing::DialogAnswer::Press("Turn Off".into()));
+    app.press(RUN_HERE)?;
+    app.wait_for(RUNS_ELSEWHERE)?;
+    app.wait_for_gone("text:/^Keep awake$/", GONE)?;
+    Ok(())
+}
+
+#[test]
+fn turning_off_sessions_here_asks_nothing_when_none_runs_and_no_device_is_paired() -> Result<(), String> {
+    let bench = Bench::new("sessions-off-idle");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.press("label:Settings")?;
+    app.wait_for("text:/^Keep awake$/")?;
+    app.press(RUN_HERE)?;
+    app.wait_for(RUNS_ELSEWHERE)?;
+    assert!(app.screen().dialogs().is_empty());
+    Ok(())
+}

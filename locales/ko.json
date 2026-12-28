@@ -1526,7 +1526,7 @@
       "needs_no_folder_best_computer": "폴더가 필요 없는 작업용 · 가장 적합한 컴퓨터 선택",
       "nothing_here_yet": "아직 아무것도 없습니다",
       "pair_with_your_computer": "컴퓨터와 페어링",
-      "start_local_host_instead": "대신 로컬 호스트 시작",
+      "start_local_host_instead": "대신 여기서 세션 실행",
       "starting_icebows_host": "Icebow 호스트 시작 중…",
       "still_trying_it_may_be_asleep_or_on_anot": "계속 시도 중입니다. 절전 상태이거나 다른 네트워크에 있을 수 있습니다.",
       "still_trying_they_may_be_asleep_or_on_an": "계속 시도 중입니다. 절전 상태이거나 다른 네트워크에 있을 수 있습니다.",
@@ -1537,7 +1537,7 @@
       "where_to_run": "실행 위치",
       "work_in_title": "%{title}에서 작업",
       "work_in_title_on_primary_also_on_others": "%{primary}의 %{title}에서 작업, %{others}에도 있음",
-      "you_can_also_run_a_local_host_on_this_co": "이 컴퓨터에서 로컬 호스트를 실행할 수도 있습니다."
+      "you_can_also_run_a_local_host_on_this_co": "이 컴퓨터에서 세션을 실행할 수도 있습니다."
     },
     "sessions_team": {
       "another_computer": "다른 컴퓨터",
@@ -1593,7 +1593,7 @@
       "shortcut_profile": "단축키 프로필",
       "text_size": "텍스트 크기",
       "theme": "테마",
-      "try_starting_local_host_again": "로컬 호스트 시작 다시 시도"
+      "try_starting_local_host_again": "여기서 세션 실행 다시 시도"
     },
     "settings_instructions": {
       "1_word": "1단어",
@@ -3481,9 +3481,9 @@
       },
       "local_host": {
         "not_running": "실행 중이 아님: %{reason}",
-        "off_about": "클라이언트 전용입니다. 세션은 페어링된 컴퓨터에서 실행되며 로컬 호스트는 실행되지 않습니다.",
-        "on_about": "이 컴퓨터에서 Icebow 호스트를 실행해 로컬 폴더에서도 작업할 수 있습니다.",
-        "title": "로컬 호스트 실행"
+        "off_about": "이 컴퓨터는 페어링된 컴퓨터의 세션을 제어하기만 합니다.",
+        "on_about": "에이전트가 이 컴퓨터의 폴더에서 작업할 수 있고, 페어링된 기기에서 이 컴퓨터에 연결할 수 있습니다.",
+        "title": "이 컴퓨터에서 세션 실행"
       },
       "notifications": {
         "about": "Icebow가 백그라운드에 있을 때 세션이 완료되거나 확인이 필요하면 알립니다.",
@@ -4190,7 +4190,13 @@
     "revert_pr_title": "PR #%{number}을(를) 되돌리시겠습니까?",
     "revert_pr_about": "PR #%{number}의 병합된 변경 사항을 취소하는 되돌리기 PR을 생성합니다.",
     "reset_shortcuts_title": "모든 사용자 지정 단축키를 초기화하시겠습니까?",
-    "reset_shortcuts_about": "사용자 지정 키보드 및 리모컨 바인딩이 현재 프리셋 기본값으로 복원됩니다."
+    "reset_shortcuts_about": "사용자 지정 키보드 및 리모컨 바인딩이 현재 프리셋 기본값으로 복원됩니다.",
+    "stop_hosting_title": "이 컴퓨터에서 세션 실행을 중지하시겠습니까?",
+    "stop_hosting_title_one": "활성 세션 1개를 중지하시겠습니까?",
+    "stop_hosting_title_many": "활성 세션 %{count}개를 중지하시겠습니까?",
+    "stop_hosting_about_work": "%{name}에서 작업 중인 에이전트가 중단됩니다.",
+    "stop_hosting_about_reach": "다시 켤 때까지 페어링된 기기에서 %{name}에 연결할 수 없습니다.",
+    "stop_hosting_action": "끄기"
   },
   "i18n_fixes": {
     "on_host": "%{host}",

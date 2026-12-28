@@ -13,6 +13,7 @@ use super::{
         account_actions, add_to_order, agent_rows, custom_agent_row, move_in_order, remove_from_order,
         resolved_failover_order,
     },
+    general::stop_hosting_warning,
     host_sidebar_detail,
     network::{
         embedded_tailscale_status_line, normalize_relay_domain, own_relay_panel, proxy_about, proxy_mode_controls,
@@ -992,4 +993,18 @@ fn desktop_network_merges_paired_computer_rex_servers_into_one_section() -> Resu
     assert_eq!(app.screen().count("id:rex-host-menu")?, 0);
 
     Ok(())
+}
+
+#[test]
+fn turning_off_sessions_here_asks_first_only_when_it_ends_work_or_cuts_off_a_device() {
+    let asked = |active, paired| {
+        stop_hosting_warning(active, paired, "Studio").map(|(title, about)| (title.to_string(), about.to_string()))
+    };
+    let reach = "Your paired devices won\u{2019}t be able to reach Studio until you turn this back on.";
+    let work = "Agents working on Studio will be interrupted.";
+
+    assert_eq!(asked(0, false), None);
+    assert_eq!(asked(0, true), Some(("Stop running sessions on this computer?".into(), reach.into())));
+    assert_eq!(asked(1, false), Some(("Stop 1 active session?".into(), work.into())));
+    assert_eq!(asked(3, true), Some(("Stop 3 active sessions?".into(), reach.into())));
 }

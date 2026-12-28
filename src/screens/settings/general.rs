@@ -15,8 +15,9 @@ use crate::{
     },
     presence, timeline,
     ui::{
-        Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, group_of, label,
-        mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status, swatches, toggle,
+        Icon, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, confirm_destructive,
+        group_of, label, mono, pick, quiet_kept_field, row_button, rule, segmented, setting, setting_with_status,
+        swatches, toggle,
     },
 };
 
@@ -31,6 +32,48 @@ fn wake_status(mode: KeepAwake, awake_now: bool, active: usize) -> SharedString 
         }
         (KeepAwake::WhileBusy, true) => tr("settings.general.keep_awake.status_busy"),
         (KeepAwake::WhileBusy, false) => tr("settings.general.keep_awake.status_idle"),
+    }
+}
+
+/// How many of the computer's sessions work, or wait on the person, now.
+fn active_sessions(own: Host) -> usize {
+    own.with_sessions(|sessions| {
+        sessions
+            .iter()
+            .filter(|s| {
+                matches!(s.state, SessionState::Running | SessionState::Waiting) || s.tasks.iter().any(timeline::live)
+            })
+            .count()
+    })
+}
+
+/// What to ask before sessions stop running on the computer `name`, as a title and what it means:
+/// nothing when no session is `active` there and no device is `paired` with it.
+pub(super) fn stop_hosting_warning(active: usize, paired: bool, name: &str) -> Option<(SharedString, SharedString)> {
+    if active == 0 && !paired {
+        return None;
+    }
+    let title = match active {
+        0 => tr("confirm.stop_hosting_title"),
+        1 => tr("confirm.stop_hosting_title_one"),
+        _ => tr_args("confirm.stop_hosting_title_many", &[("count", &active)]),
+    };
+    let about = if paired { "confirm.stop_hosting_about_reach" } else { "confirm.stop_hosting_about_work" };
+    Some((title, tr_args(about, &[("name", &name)])))
+}
+
+/// Turns running sessions on this computer on or off, asking first where turning it off would end
+/// work or cut off a paired device.
+fn choose_local_host(desk: Desk, on: bool) {
+    let warning = untracked(|| {
+        let own = desk.own().filter(|_| !on)?;
+        stop_hosting_warning(active_sessions(own), !own.devices().is_empty(), &own.called())
+    });
+    match warning {
+        Some((title, about)) => {
+            confirm_destructive(title, about, tr("confirm.stop_hosting_action"), move || desk.set_local_host(false));
+        }
+        None => desk.set_local_host(on),
     }
 }
 
@@ -72,7 +115,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
                 toggle(
                     Tr("settings.general.local_host.title"),
                     move || desk.local_host_on(),
-                    move |on| desk.set_local_host(on),
+                    move |on| choose_local_host(desk, on),
                 ),
                 false,
             ))
@@ -134,15 +177,6 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
 
         let keep_awake = move || own.settings().map(|settings| settings.keep_awake).unwrap_or_default();
         let awake_now = move || own.settings().is_some_and(|settings| settings.awake_now);
-        let active_sessions = move || {
-            own.sessions()
-                .into_iter()
-                .filter(|s| {
-                    matches!(s.state, SessionState::Running | SessionState::Waiting)
-                        || s.tasks.iter().any(timeline::live)
-                })
-                .count()
-        };
         let modes = vec![
             ("off", None, Tr("settings.general.keep_awake.off")),
             ("while_busy", None, Tr("settings.general.keep_awake.while_busy")),
@@ -159,21 +193,21 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             Tr("settings.general.keep_awake.title"),
             Tr("settings.general.keep_awake.about"),
             awake_now,
-            move || wake_status(keep_awake(), awake_now(), active_sessions()),
+            move || wake_status(keep_awake(), awake_now(), active_sessions(own)),
             sleep_control,
             crate::ui::compact(),
         );
 
         view()
-            .child(is_desktop().then(rule))
             .child(name_row)
             .child(rule())
             .child(hardware_row)
             .child(rule())
             .child(sleep_row)
+            .child(is_desktop().then(rule))
     });
 
-    Some(group_of(Tr("settings.general.this_computer"), view().child(local_host_row).child(host_rows)))
+    Some(group_of(Tr("settings.general.this_computer"), view().child(host_rows).child(local_host_row)))
 }
 
 fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {

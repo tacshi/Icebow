@@ -1526,7 +1526,7 @@
       "needs_no_folder_best_computer": "適合不需要資料夾的工作 · 自動選擇最合適的電腦",
       "nothing_here_yet": "這裡還什麼都沒有",
       "pair_with_your_computer": "與你的電腦配對",
-      "start_local_host_instead": "改為啟動本機主機",
+      "start_local_host_instead": "改為在本機執行工作階段",
       "starting_icebows_host": "正在啟動 Icebow 的主機…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在嘗試。它可能在睡眠或位於其他網路。",
       "still_trying_they_may_be_asleep_or_on_an": "仍在嘗試。它們可能在睡眠或位於其他網路。",
@@ -1537,7 +1537,7 @@
       "where_to_run": "執行位置",
       "work_in_title": "在 %{title} 中工作",
       "work_in_title_on_primary_also_on_others": "在 %{primary} 上處理 %{title}，也存在於 %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "你也可以在這台電腦上執行本機主機。"
+      "you_can_also_run_a_local_host_on_this_co": "你也可以在這台電腦上執行工作階段。"
     },
     "sessions_team": {
       "another_computer": "另一台電腦",
@@ -1593,7 +1593,7 @@
       "shortcut_profile": "快速鍵設定檔",
       "text_size": "文字大小",
       "theme": "主題",
-      "try_starting_local_host_again": "重新嘗試啟動本機主機"
+      "try_starting_local_host_again": "重新嘗試在本機執行工作階段"
     },
     "settings_instructions": {
       "1_word": "1 詞",
@@ -3481,9 +3481,9 @@
       },
       "local_host": {
         "not_running": "未執行：%{reason}",
-        "off_about": "僅用戶端模式。工作階段在已配對的電腦上執行，本機不執行主機。",
-        "on_about": "在本機執行 Icebow 主機，以便同時處理本機資料夾。",
-        "title": "執行本機主機"
+        "off_about": "這台電腦僅用於操控已配對電腦上的工作階段。",
+        "on_about": "代理可以在本機資料夾中工作，已配對的裝置也可以連線到這台電腦。",
+        "title": "在這台電腦上執行工作階段"
       },
       "notifications": {
         "about": "當 Icebow 在背景執行且工作階段完成或需要處理時顯示通知。",
@@ -4190,7 +4190,13 @@
     "revert_pr_title": "還原 PR #%{number}？",
     "revert_pr_about": "這將建立還原 Pull Request 以撤銷 PR #%{number} 已合併的變更。",
     "reset_shortcuts_title": "重設所有自訂快捷鍵？",
-    "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。"
+    "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。",
+    "stop_hosting_title": "不再在這台電腦上執行工作階段？",
+    "stop_hosting_title_one": "停止 1 個活躍工作階段？",
+    "stop_hosting_title_many": "停止 %{count} 個活躍工作階段？",
+    "stop_hosting_about_work": "正在 %{name} 上工作的代理將被中斷。",
+    "stop_hosting_about_reach": "重新開啟之前，已配對的裝置將無法連線到 %{name}。",
+    "stop_hosting_action": "關閉"
   },
   "i18n_fixes": {
     "on_host": "位於 %{host}",
