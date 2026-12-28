@@ -12,12 +12,30 @@ pub(crate) enum Go {
     Forward,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum Opened {
     Start,
     Session(PathBuf, SessionId),
     Rex(PathBuf, RexTarget),
 }
+
+/// A Rex pane is the same place by whatever names it and its server go, which can change as it shows.
+impl PartialEq for Opened {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Start, Self::Start) => true,
+            (Self::Session(home, session), Self::Session(other_home, other_session)) => {
+                home == other_home && session == other_session
+            }
+            (Self::Rex(home, target), Self::Rex(other_home, other_target)) => {
+                home == other_home && target.key() == other_target.key()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Opened {}
 
 #[derive(Clone, Copy)]
 pub(crate) struct History {
@@ -139,7 +157,7 @@ impl<T: Clone + PartialEq> Places<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Go, KEPT, Places};
+    use super::{Go, KEPT, Opened, Places, RexTarget};
 
     fn all(_: &char) -> bool {
         true
@@ -167,6 +185,29 @@ mod tests {
         assert!(places.visit('a'));
         assert!(!places.visit('a'));
         assert_eq!(places.step(Go::Back, all), Some('-'));
+    }
+
+    #[test]
+    fn a_rex_pane_is_one_place_by_whatever_name_its_server_goes() {
+        let pane = |server: &str, block: &str| {
+            let target = RexTarget {
+                host_id: "rockymac-rex".into(),
+                host_label: server.into(),
+                session_id: "session:1".into(),
+                session_label: "Local".into(),
+                block_id: block.into(),
+                block_label: "shell".into(),
+            };
+            Opened::Rex("pc".into(), target)
+        };
+        let mut places = Places::new(Opened::Start);
+        assert!(places.visit(pane("rockymac-rex", "block:1")));
+        assert!(!places.visit(pane("RockyMac", "block:1")));
+        assert!(places.visit(pane("RockyMac", "block:2")));
+        assert_eq!(places.step(Go::Back, |_| true), Some(pane("RockyMac", "block:1")));
+        assert!(!places.visit(pane("RockyMac", "block:1")));
+        assert!(places.can(Go::Forward, |_| true), "a name that changed forgets nothing ahead");
+        assert_eq!(places.step(Go::Back, |_| true), Some(Opened::Start));
     }
 
     #[test]

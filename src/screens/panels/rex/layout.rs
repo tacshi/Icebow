@@ -211,6 +211,7 @@ pub fn session_windows(
 }
 
 pub(super) fn session_windows_for_host(
+    desk: crate::desk::Desk,
     icebow_host: crate::host::Host,
     list: &RexListSnapshot,
     host_id: &str,
@@ -223,7 +224,7 @@ pub(super) fn session_windows_for_host(
     let Some(sess) = host.sessions.iter().find(|s| s.session_id == session_id) else {
         return Vec::new();
     };
-    let resolved_label = super::rex_detail_display_label(icebow_host, host, false);
+    let resolved_label = super::rex_detail_display_label(desk, icebow_host, host, false);
     windows_for_session_labeled(host, &resolved_label, sess)
 }
 

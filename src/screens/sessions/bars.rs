@@ -441,7 +441,7 @@ impl Bars {
             match away_badge_for(desk, active_host) {
                 Some(badge) => badge.into_bar_title(),
                 None => rex_open
-                    .bar_title()
+                    .bar_title(desk)
                     .or_else(|| desk.current().shown_session().as_ref().map(bar_title))
                     .unwrap_or_default(),
             }
@@ -565,6 +565,7 @@ impl Bars {
             || tr("app.sessions_bars.rex_actions"),
             actions,
         );
-        PageBar::titled(move || rex_open.bar_title().unwrap_or_else(|| BarTitle::plain("Rex"))).trail([refresh, more])
+        PageBar::titled(move || rex_open.bar_title(desk).unwrap_or_else(|| BarTitle::plain("Rex")))
+            .trail([refresh, more])
     }
 }
