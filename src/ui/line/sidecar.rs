@@ -207,18 +207,17 @@ fn build_sidecar_route_bar(bar: SidecarRouteBarInner) -> AnyElement {
 
     let context_picker = build_context_picker(handle, context_mode, on_pick_context);
 
-    let dest_text = move || match remote() {
-        Some(computer) if !computer.is_empty() => {
-            tr_args("app.line_sidecar.computer_right_pane", &[("computer", &computer)])
-        }
-        _ => tr("app.line_sidecar.right_pane"),
-    };
-    let destination = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
-        label(dest_text, Type::Meta)
-            .number_of_lines(1)
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .text_color(crate::ui::paint::MUTED_FG),
+    let destination = when(
+        move || remote().is_some_and(|name| !name.is_empty()),
+        move || {
+            view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
+                label(move || remote().unwrap_or_default(), Type::Meta)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(crate::ui::paint::MUTED_FG),
+            )
+        },
     );
 
     let route = view()
@@ -1050,6 +1049,7 @@ mod tests {
         config.viewport = Size::new(Points(800.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:sidecar-model-chip").unwrap();
+        assert_eq!(app.screen().count("Right pane").unwrap(), 0);
         app.hover("id:sidecar-model-chip").unwrap();
         app.wait_for("id:sidecar-model-chip-tooltip >> text:/^Model 1 \u{00b7} High$/").unwrap();
 
@@ -1123,7 +1123,7 @@ mod tests {
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(Points(800.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
-        app.wait_for("text:ROCKYPC \u{00b7} Right pane").unwrap();
+        app.wait_for("text:/^ROCKYPC$/").unwrap();
         app.wait_for("id:sidecar-context-chip >> text:/Auto context/").unwrap();
 
         app.press("id:sidecar-context-chip").unwrap();

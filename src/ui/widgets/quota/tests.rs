@@ -1,4 +1,5 @@
 use super::*;
+use icebow_proto::QuotaCredits;
 
 fn sample_quota(pct: u8, resets_at_ms: u64, tickets: Option<u32>) -> AgentQuota {
     AgentQuota {
@@ -592,7 +593,7 @@ fn phone_quota_capsule_button_opens_and_closes_sheet() {
                     id: "claude".into(),
                     name: "Claude Code".into(),
                     glyph: Icon::Claude,
-                    quota: Some(sample_quota(0, 1_000_000 + 3_600_000, None)),
+                    quota: Some(sample_quota(0, 1_000_000 + 3_600_000, Some(0))),
                     host: None,
                 },
                 QuotaEntry {
@@ -642,6 +643,7 @@ fn phone_quota_capsule_button_opens_and_closes_sheet() {
     app.wait_for("Antigravity").unwrap();
     app.wait_for("5%").unwrap();
     app.wait_for("1 reset ticket").unwrap();
+    assert_eq!(app.screen().count("0 reset tickets").unwrap(), 0);
     app.wait_for("Updated 2 min ago").unwrap();
     app.press("label:Refresh quota").unwrap();
     app.wait_for("text:refreshes:1").unwrap();
@@ -849,6 +851,7 @@ fn phone_quota_sheet_renders_compact_reset_ticket_summary_pill() {
 
     app.wait_for("id:quota-sheet").unwrap();
     app.wait_for("2 reset tickets").unwrap();
+    assert_eq!(app.screen().count(r"text:/\$2\.9K/").unwrap(), 0);
     app.wait_for("Expires in 4d 10h").unwrap();
     assert_eq!(
         app.screen().count("Full reset (Weekly + 5 hr)").unwrap(),
