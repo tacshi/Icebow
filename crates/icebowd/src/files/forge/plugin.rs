@@ -32,7 +32,7 @@ use super::{
 use crate::files::{
     self, BranchPr, PLAIN_DIFF, PrLinkMeta,
     checks::rollup_checks,
-    github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus},
+    github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, opened_by},
 };
 
 /// Forge plugin RPC deadline (longer than the general 15 s plugin call limit for merges/diffs).
@@ -661,6 +661,7 @@ impl ForgeProvider for PluginForgeProvider {
         number: u64,
         expected_head_sha: &'a str,
         method: MergeMethod,
+        title: &'a str,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
             let (decl, remote) = self.target_folder(folder)?;
@@ -680,6 +681,7 @@ impl ForgeProvider for PluginForgeProvider {
                         "number": number,
                         "expected_head_sha": expected_head_sha,
                         "method": method_str,
+                        "title": title.trim(),
                     }),
                 )
                 .await
@@ -904,6 +906,7 @@ fn parse_pull_get(raw: Value, decl: &PluginForgeDecl, remote: &ForgeRemote, numb
         detail.summary.checks = rollup_checks(&detail.checks);
     }
     detail.branch = BranchLeft::Kept;
+    detail.own = opened_by(Some(&detail.summary.author), Some(&viewer));
     let mut caps = decl.capabilities;
     caps.declared = true;
     detail.capabilities = caps;
@@ -1210,6 +1213,7 @@ mod tests {
         assert!(detail.summary.reviewed_head_sha.is_none());
         assert!(detail.summary.project.is_none());
         assert!(detail.capabilities.declared);
+        assert!(detail.own, "whoever is signed in opened it");
         assert_eq!(detail.checks[0].url, "https://dev.azure.com/acme/proj/_build/1");
         assert_eq!(detail.checks[1].url, "", "off-host check URL must be dropped");
         assert!(merged.is_none());
@@ -1219,11 +1223,11 @@ mod tests {
         assert!(!snap.remarks.iter().find(|r| r.id == "c2").unwrap().trusted_for_auto_wake());
 
         // Stale head rejected before calling pulls.merge.
-        assert!(provider.merge_pr(&dir, 7, "0000000", MergeMethod::Squash).await.is_err());
+        assert!(provider.merge_pr(&dir, 7, "0000000", MergeMethod::Squash, "").await.is_err());
         assert_eq!(*merge_calls.lock().unwrap(), 0);
 
         // Timed-out merge re-reads pulls.get and does NOT retry pulls.merge.
-        let sha = provider.merge_pr(&dir, 7, "abcdef1234567890", MergeMethod::Squash).await.unwrap();
+        let sha = provider.merge_pr(&dir, 7, "abcdef1234567890", MergeMethod::Squash, "").await.unwrap();
         assert_eq!(sha, "abcdef1234567890");
         assert_eq!(*merge_calls.lock().unwrap(), 1);
 

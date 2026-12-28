@@ -31,7 +31,7 @@ use self::threads::{Reply, Says, answer, ask, awake, result_at, start};
 #[cfg(target_arch = "wasm32")]
 use self::web::{Reply, Says, answer, ask, awake, result_at, start};
 use crate::{
-    link::{Link, Printed, Said, Step, Update},
+    link::{ForgeItem, Link, Printed, Said, Step, Update},
     outbox::Outbox,
     sessions::Sessions,
 };
@@ -156,6 +156,8 @@ enum Asking {
     GitStatus(SessionId),
     /// Something the person does to one of a session's repositories.
     GitAct(SessionId),
+    /// Something the person does to a pull request or issue.
+    ForgeAct(ForgeItem),
     Look,
     RexList,
     RexRead,
@@ -533,6 +535,12 @@ impl Client {
     pub fn pair(&self, code: &str) {
         *self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(code.trim().to_owned());
         self.shared.wake();
+    }
+
+    /// Asks `call`, which does something to `item`. [`Update::GitHubActed`] says how it went and to
+    /// which, so several may be asked for at once.
+    pub fn act_on(&self, item: ForgeItem, call: Call) -> bool {
+        self.shared.awaited(call, Asking::ForgeAct(item)).is_some()
     }
 
     pub fn ask(&self, call: Call) -> bool {

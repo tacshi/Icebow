@@ -1301,7 +1301,11 @@ impl Merging {
     }
 
     fn agree(&self, head: &str) -> Result<()> {
-        let agreed = icebow_proto::AutoMerge { head_sha: head.into(), method: icebow_proto::MergeMethod::Rebase };
+        let agreed = icebow_proto::AutoMerge {
+            head_sha: head.into(),
+            method: icebow_proto::MergeMethod::Rebase,
+            title: String::new(),
+        };
         self.watch.set_auto_merge(&self.session, &self.home, 42, agreed)
     }
 

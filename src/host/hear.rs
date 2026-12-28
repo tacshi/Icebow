@@ -274,7 +274,7 @@ impl Host {
             Update::Branches(branches) => self.branches.set(Some(branches)),
             Update::GitHubList(list) => self.hear_github_list(*list),
             Update::GitHubDetail(detail) => self.hear_github_detail(*detail),
-            Update::GitHubActed(detail) => self.hear_github_acted(*detail),
+            Update::GitHubActed { on, done } => self.hear_forge_acted(on, done),
             Update::GitHubCheckLog { commit, check, url, log } => self.hear_github_check_log(commit, check, url, log),
             Update::GitHubPullFiles { repo, number, head, files } => {
                 self.hear_github_pull_files(repo, number, head, files)
@@ -493,27 +493,15 @@ impl Host {
         self.asking_at_computer.set(false);
         self.git.let_go();
         self.activity.set(HostActivity::default());
-        self.fleeting.with(|all| {
-            for (id, sig) in all.iter() {
-                if sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
-                    sig.set(Fleeting::default());
-                    self.bump_timeline_rev(id);
-                }
-            }
-        });
+        self.hush(|_| true);
         self.pending_artifact_open.replace(None);
         self.pending_picture_file.replace(None);
         self.read_file_in_flight.replace(0);
         self.browse_queue.with(VecDeque::clear);
         self.tree.update(FileTree::clear_inflight);
-        if self.github.with_untracked(|g| {
-            g.list_loading
-                || g.detail_loading
-                || g.asked.is_some()
-                || g.check_log_loading.is_some()
-                || g.pull_files_loading.is_some()
-        }) {
+        if self.github.with_untracked(GitHubCache::waits_for_an_answer) {
             self.github.update(GitHubCache::reset_on_disconnect);
+            self.after_acts.with(HashMap::clear);
         }
         if self.rex.with_untracked(|r| {
             r.list_loading || r.pane_loading || r.pane_live || r.sending || r.starting || r.adding_pane
@@ -600,26 +588,8 @@ impl Host {
         let known: std::collections::HashSet<&SessionId> = sessions.iter().map(|s| &s.id).collect();
         let running: std::collections::HashSet<&SessionId> =
             sessions.iter().filter(|s| s.state == SessionState::Running).map(|s| &s.id).collect();
-        self.fleeting.with(|all| {
-            all.retain(|id, sig| {
-                let is_running = running.contains(id);
-                if !is_running && sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
-                    sig.set(Fleeting::default());
-                    self.bump_timeline_rev(id);
-                }
-                is_running || known.contains(id) || open_now.as_ref() == Some(id)
-            });
-        });
-        self.steps.with(|all| {
-            all.retain(|id, sig| {
-                let keep = open_now.as_ref() == Some(id) || known.contains(id);
-                if !keep && sig.with_untracked(Option::is_some) {
-                    sig.set(None);
-                    self.bump_timeline_rev(id);
-                }
-                keep
-            });
-        });
+        self.hush(|id| !running.contains(id));
+        self.drop_session_signals(|id| known.contains(id) || open_now.as_ref() == Some(id));
         let removed_along: Vec<SessionId> =
             self.sent_along.with_untracked(|all| all.keys().filter(|id| !known.contains(*id)).cloned().collect());
         if !removed_along.is_empty() {
@@ -638,18 +608,6 @@ impl Host {
             self.artifacts.update(|all| all.retain(|id, _| known.contains(id)));
         }
         self.file_edits.retain(|id| known.contains(id) || open_now.as_ref() == Some(id));
-        self.session_by_id.with(|all| {
-            all.retain(|id, sig| {
-                let keep = known.contains(id) || open_now.as_ref() == Some(id);
-                if !keep && sig.with_untracked(Option::is_some) {
-                    sig.set(None);
-                }
-                keep
-            });
-        });
-        self.timeline_rev.with(|all| {
-            all.retain(|id, _| known.contains(id) || open_now.as_ref() == Some(id));
-        });
         let starting_id = self.starting.with_untracked(|s| s.as_ref().map(|p| p.summary.id.clone()));
         let keep_pending = |id: &SessionId| {
             (starting_id.is_some() && id.0 == STARTING_ID) || starting_id.as_ref() == Some(id) || known.contains(id)
@@ -908,33 +866,7 @@ impl Host {
     }
 
     fn hear_github_detail(&self, detail: GitHubDetail) {
-        self.github.update(|g| {
-            if let Some(list) = &mut g.list {
-                list.freshen(&detail);
-            }
-            let key = g.remember_detail(&detail);
-            if g.target_matches(&key) {
-                g.detail = Some(detail);
-                g.detail_loading = false;
-                g.detail_interrupted = false;
-                g.detail_error = None;
-            }
-        });
-    }
-
-    fn hear_github_acted(&self, detail: GitHubDetail) {
-        if self.github.with_untracked(|g| g.asked.is_some()) {
-            self.github.update(|g| {
-                if let Some(list) = &mut g.list {
-                    list.freshen(&detail);
-                }
-                let key = g.remember_detail(&detail);
-                g.detail_target = Some(key);
-                g.detail = Some(detail);
-                g.detail_loading = false;
-                g.asked = None;
-            });
-        }
+        self.github.update(|g| g.told(detail));
     }
 
     fn insert_bounded<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, cap: usize, key: K, val: V) {
@@ -1350,7 +1282,6 @@ impl Host {
             g.detail_loading = false;
             g.list_interrupted = false;
             g.detail_interrupted = false;
-            g.asked = None;
             if let Some(key) = g.check_log_loading.take() {
                 g.check_log_errors.insert(key, why.to_owned());
             }
@@ -1688,11 +1619,7 @@ impl Host {
         let was_trying = self.trying.get_untracked();
         let was_adding = self.adding.get_untracked().is_some();
         let was_gh_loading = self.github.with_untracked(|g| {
-            g.list_loading
-                || g.detail_loading
-                || g.asked.is_some()
-                || g.check_log_loading.is_some()
-                || g.pull_files_loading.is_some()
+            g.list_loading || g.detail_loading || g.check_log_loading.is_some() || g.pull_files_loading.is_some()
         });
         self.trying.set(false);
         self.adding.set(None);

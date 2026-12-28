@@ -1087,7 +1087,7 @@ impl Open {
                 || desk.glancing()
                 || desk.stage().is_full()
                 || desk.pending_rex_pair().is_some()
-                || desk.keybindings().overlay_blocks_cards()
+                || desk.keybindings().sessions_are_covered()
             {
                 return false;
             }
@@ -1106,7 +1106,7 @@ impl Open {
             && !desk.glancing()
             && !desk.stage().is_full()
             && desk.pending_rex_pair().is_none()
-            && !desk.keybindings().overlay_blocks_cards()
+            && !desk.keybindings().sessions_are_covered()
             && self.is_surface_focused()
     }
 

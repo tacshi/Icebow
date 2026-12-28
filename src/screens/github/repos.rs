@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use icebow_client::ForgeItem;
 use icebow_proto::{GitHubKind, IssueSummary, ProjectId, PullSummary};
 use nsh_core::prelude::*;
 
@@ -18,7 +19,7 @@ pub(super) struct Source<H = Host> {
     pub(super) host: H,
     pub(super) project: ProjectId,
     /// The same for every copy of the repository, on whichever computer.
-    repo: SharedString,
+    pub(super) repo: SharedString,
 }
 
 impl<H> Source<H> {
@@ -37,8 +38,48 @@ impl Source {
         Self { host, project, repo }
     }
 
+    /// What its project is called.
+    pub(super) fn name(&self) -> SharedString {
+        project_name(self.host, &self.project)
+    }
+
     pub(super) fn merged(repo: &MergedProject) -> Self {
         Self { host: repo.host, project: repo.project.id.clone(), repo: project_key(&repo.host.key(), &repo.project) }
+    }
+}
+
+/// `Icebow #12 · @ada`, without what is not known.
+pub(super) fn which_one(project: &str, number: u64, author: &str) -> String {
+    let mut says = format!("#{number}");
+    if !project.is_empty() {
+        says = format!("{project} {says}");
+    }
+    if !author.is_empty() {
+        says.push_str(&format!(" \u{b7} @{author}"));
+    }
+    says
+}
+
+pub(super) fn project_name(host: Host, project: &ProjectId) -> SharedString {
+    let found = host.projects().into_iter().find(|(p, _)| p.id == *project);
+    found.map(|(p, _)| SharedString::from(p.name)).unwrap_or_default()
+}
+
+/// A pull request or an issue, and the repository it is in.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::screens) struct Picked {
+    pub(super) source: Source,
+    pub(super) kind: GitHubKind,
+    pub(super) number: u64,
+}
+
+impl Picked {
+    pub(super) fn is(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.number == other.number && self.source.same_repo(&other.source)
+    }
+
+    pub(super) fn item(&self) -> ForgeItem {
+        ForgeItem { project: self.source.project.clone(), kind: self.kind, number: self.number }
     }
 }
 
@@ -94,14 +135,22 @@ impl Rows {
     }
 }
 
+/// What is not listed, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Rest {
+    /// What kept computers or repositories from being listed.
+    pub(super) trouble: String,
+    /// Some repository has more open ones than are listed of each.
+    pub(super) more: bool,
+}
+
 /// How far the list asked for has come.
 #[derive(Clone, PartialEq)]
 pub(super) enum Listing {
     Loading,
     /// No computer listed anything, and why.
     Failed(String),
-    /// What came so far, and what to know about the rest.
-    Listed(Rows, String),
+    Listed(Rows, Rest),
 }
 
 /// The computers in the order their copy of a repository is taken: the current one, then the other
@@ -132,6 +181,7 @@ pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Li
     let mut loading = false;
     let mut lists = Vec::new();
     let mut notes = Vec::new();
+    let mut more = false;
     for host in asked {
         let (list, coming, error) = host.github().with(|g| (g.list.clone(), g.list_loading, g.list_error.clone()));
         loading |= coming;
@@ -147,18 +197,19 @@ pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Li
         if !told.trim().is_empty() {
             notes.push(if several { format!("{}: {told}", host.computer_name()) } else { told });
         }
+        more |= list.as_ref().is_some_and(|list| list.capped);
         lists.extend(list.map(|list| (host, list)));
     }
-    let note = notes.join("\n");
+    let trouble = notes.join("\n");
     if lists.is_empty() {
-        return if loading { Listing::Loading } else { Listing::Failed(note) };
+        return if loading { Listing::Loading } else { Listing::Failed(trouble) };
     }
     let rows = if kind == GitHubKind::Issue {
         Rows::Issues(gather(lists.into_iter().map(|(host, list)| (host, list.issues)), only))
     } else {
         Rows::Pulls(gather(lists.into_iter().map(|(host, list)| (host, list.pulls)), only))
     };
-    if loading && rows.is_empty() { Listing::Loading } else { Listing::Listed(rows, note) }
+    if loading && rows.is_empty() { Listing::Loading } else { Listing::Listed(rows, Rest { trouble, more }) }
 }
 
 fn gather<T: Item>(lists: impl Iterator<Item = (Host, Vec<T>)>, only: Option<&Source>) -> Vec<Row<T>> {

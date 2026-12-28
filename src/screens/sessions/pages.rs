@@ -514,7 +514,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     });
     let desktop = is_desktop();
     if desktop {
-        let shortcuts_blocked = move || desk.keybindings().overlay_blocks_cards() || desk.pending_rex_pair().is_some();
+        let shortcuts_blocked = move || desk.keybindings().sessions_are_covered() || desk.pending_rex_pair().is_some();
         let first = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+0", first, move |_| {
             if !untracked(shortcuts_blocked) {

@@ -1815,7 +1815,7 @@ mod stage_scroll;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
 use follow::Follow;
 pub use lists::*;
-pub use menu::system_menu;
+pub use menu::{anchored_menu, system_menu};
 pub use pages::*;
 pub use pictures::*;
 #[cfg(test)]

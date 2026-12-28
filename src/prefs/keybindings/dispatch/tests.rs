@@ -62,12 +62,12 @@ fn card_target_respects_priority_arrival_guard_and_overlay_suppression() {
         assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(OFFER_COUNT.load(Ordering::SeqCst), 0);
 
-        kb.set_overlay_blocks_cards(true);
+        kb.set_keys_of(KeysOf::Nobody);
         assert!(kb.dispatch_keystroke("escape"));
         assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(DISMISS_COUNT.load(Ordering::SeqCst), 1);
 
-        kb.set_overlay_blocks_cards(false);
+        kb.set_keys_of(KeysOf::Sessions);
         assert!(kb.dispatch_keystroke("escape"));
         assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 11);
 
@@ -206,7 +206,7 @@ fn cmd_w_only_captures_while_conditional_handler_is_active_and_falls_through_oth
         let overlay_open = signal(false);
         let remote_screen = signal(false);
 
-        effect(move || kb.set_overlay_blocks_cards(overlay_open.get()));
+        effect(move || kb.set_keys_of(if overlay_open.get() { KeysOf::Nobody } else { KeysOf::Sessions }));
         effect(move || kb.set_remote_screen_capturing(remote_screen.get()));
 
         // Outer fallback listener simulates the focused OS window receiving Cmd+W whenever
@@ -566,4 +566,54 @@ fn option_cmd_arrows_move_between_panes_on_mac_and_ipad_and_yield_when_no_termin
         assert_eq!(FALLTHROUGH.load(Ordering::SeqCst), 1, "on {os:?}");
     }
     Ok(())
+}
+
+#[test]
+fn an_overlay_on_top_answers_its_own_shortcuts_and_none_of_the_sessions_beneath() {
+    static UNDER: AtomicUsize = AtomicUsize::new(0);
+    static OVER: AtomicUsize = AtomicUsize::new(0);
+    static STEPS: AtomicUsize = AtomicUsize::new(0);
+
+    fn counted(count: &'static AtomicUsize) -> CardHandlers {
+        let choose: Rc<dyn Fn() -> bool> = Rc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        CardHandlers { choices: vec![choose], ..CardHandlers::default() }
+    }
+
+    #[component]
+    fn OverlayHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+        let pressed = |key: &str| {
+            let _ = kb.dispatch_keystroke(key);
+            [&UNDER, &OVER, &STEPS].map(|count| count.swap(0, Ordering::SeqCst))
+        };
+        // The session's card outranks the overlay's, which must not matter.
+        kb.register_card(CardPriority::PlanSurface, counted(&UNDER));
+        assert_eq!(pressed("1"), [1, 0, 0]);
+
+        let (_overlay, ()) = nsh_core::element::create_root(|| {
+            OverlayKeys::provide();
+            kb.register_card(CardPriority::Offer, counted(&OVER));
+            kb.register_action(ActionId::GitHubNext, || {
+                STEPS.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+        });
+        kb.set_keys_of(KeysOf::Overlay);
+        assert_eq!(pressed("1"), [0, 1, 0]);
+        assert_eq!(pressed("j"), [0, 0, 1]);
+
+        // Something over the overlay has both wait.
+        kb.set_keys_of(KeysOf::Nobody);
+        assert_eq!(pressed("1"), [0, 0, 0]);
+        assert_eq!(pressed("j"), [0, 0, 0]);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(view)
+    }
+    let mut config = EngineConfig::new(Root::of::<OverlayHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(600.0), Points(400.0));
+    drop(Headless::start(config).unwrap());
 }

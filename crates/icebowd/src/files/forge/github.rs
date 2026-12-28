@@ -146,8 +146,9 @@ impl ForgeProvider for GitHubProvider {
         number: u64,
         expected_head_sha: &'a str,
         method: MergeMethod,
+        title: &'a str,
     ) -> ForgeFuture<'a, Result<String>> {
-        Box::pin(github::merge_pr(folder, number, expected_head_sha, method))
+        Box::pin(github::merge_pr(folder, number, expected_head_sha, method, title))
     }
 
     fn submit_review<'a>(

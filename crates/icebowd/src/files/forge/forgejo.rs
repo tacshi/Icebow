@@ -29,7 +29,7 @@ use crate::{
     files::{
         self, BranchPr, PrLinkMeta,
         checks::{add_unreported, rollup_checks},
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus},
+        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, opened_by, with_reviews},
     },
     http,
 };
@@ -545,40 +545,25 @@ impl ForgeProvider for ForgejoProvider {
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let mut summary =
                 parse_pull_summary(&pr, &remote).context("Forgejo/Gitea returned an invalid pull request.")?;
-            let (checks, reviews, raw_comments, merged) = tokio::join!(
+            let (checks, reviews, raw_comments, merged, viewer) = tokio::join!(
                 self.fetch_checks(&remote, &pr),
                 self.fetch_reviews(&remote, number),
                 self.fetch_comments(&remote, number),
                 self.merged_branch_from_pr(&remote, &pr),
+                self.fetch_viewer_login(&remote),
             );
+            let own = opened_by(Some(&summary.author), Some(&viewer));
             let (checks, raw_comments) = (checks.unwrap_or_default(), raw_comments.unwrap_or_default());
             let (reviews, inline) = reviews.unwrap_or_default();
             summary.review_decision = parse_review_decision(&reviews);
             if !checks.is_empty() {
                 summary.checks = rollup_checks(&checks);
             }
-            let comments: Vec<GitHubComment> = raw_comments.iter().filter_map(parse_comment).collect();
-            let mut threads = inline_threads(&inline);
-            let said = reviews.iter().filter_map(|r| {
-                let body = r["body"].as_str().unwrap_or_default().trim();
-                if body.is_empty() {
-                    return None;
-                }
-                let id = r["id"].as_u64().map(|n| format!("rev-{n}"))?;
-                let author = r["user"]["login"].as_str().unwrap_or_default().to_owned();
-                let updated_ms = parse_iso_ms(r["submitted_at"].as_str());
-                Some(ReviewThread {
-                    id: id.clone(),
-                    path: String::new(),
-                    line: None,
-                    author: author.clone(),
-                    body: body.to_owned(),
-                    resolved: r["dismissed"].as_bool().unwrap_or(false),
-                    updated_ms,
-                    comments: vec![GitHubComment { id, author, body: body.to_owned(), updated_ms }],
-                })
-            });
-            threads.extend(said);
+            let threads = inline_threads(&inline);
+            let comments = with_reviews(
+                raw_comments.iter().filter_map(parse_comment).collect(),
+                reviews.iter().filter_map(parse_review).collect(),
+            );
             summary.comment_count = comments.len() as u32 + threads.iter().filter(|t| !t.resolved).count() as u32;
             let detail = PullDetail {
                 summary,
@@ -592,6 +577,7 @@ impl ForgeProvider for ForgejoProvider {
                 allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
                 branch: BranchLeft::Kept,
                 capabilities: ForgeCapabilities::forgejo(),
+                own,
                 ..PullDetail::default()
             };
             Ok((detail, merged))
@@ -787,6 +773,7 @@ impl ForgeProvider for ForgejoProvider {
         number: u64,
         expected_head_sha: &'a str,
         method: MergeMethod,
+        title: &'a str,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
             let remote = self.remote_of(folder)?;
@@ -798,11 +785,15 @@ impl ForgeProvider for ForgejoProvider {
                 MergeMethod::Merge => "merge",
                 MergeMethod::Rebase => "rebase",
             };
-            let payload = json!({
+            let mut payload = json!({
                 "Do": do_method,
                 "head_commit_id": live,
                 "delete_branch_after_merge": false,
             });
+            let title = title.trim();
+            if !title.is_empty() && method != MergeMethod::Rebase {
+                payload["MergeTitleField"] = json!(title);
+            }
             self.api_json(
                 &remote,
                 reqwest::Method::POST,
@@ -1157,6 +1148,16 @@ fn parse_comment(c: &Value) -> Option<GitHubComment> {
     })
 }
 
+/// What a review says of the pull request as a whole.
+fn parse_review(r: &Value) -> Option<GitHubComment> {
+    Some(GitHubComment {
+        id: r["id"].as_u64().map(|n| format!("rev-{n}"))?,
+        author: r["user"]["login"].as_str().unwrap_or_default().to_owned(),
+        body: r["body"].as_str().unwrap_or_default().trim().to_owned(),
+        updated_ms: parse_iso_ms(r["submitted_at"].as_str()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -1373,6 +1374,8 @@ mod tests {
         assert!(!detail.capabilities.check_logs);
         let inline = detail.threads.iter().find(|t| t.path == "src/lib.rs").unwrap();
         assert_eq!((inline.line, inline.resolved), (Some(12), false));
+        let said: Vec<&str> = detail.comments.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(said, ["rev-10", "201", "202"], "what a review says is said of the whole");
 
         let (_, files) = fj.pull_files(&repo_dir, 7, "cafe1234").await.unwrap();
         assert_eq!(files.len(), 1);
@@ -1391,13 +1394,14 @@ mod tests {
         assert!(!snap.remarks.iter().any(|r| r.id == "302"), "resolved comments are not news");
 
         // Stale SHA refused; matching SHA passes native `head_commit_id`.
-        assert!(fj.merge_pr(&repo_dir, 7, "stale", MergeMethod::Squash).await.is_err());
-        let sha = fj.merge_pr(&repo_dir, 7, "cafe1234", MergeMethod::Squash).await.unwrap();
+        assert!(fj.merge_pr(&repo_dir, 7, "stale", MergeMethod::Squash, "").await.is_err());
+        let sha = fj.merge_pr(&repo_dir, 7, "cafe1234", MergeMethod::Squash, "Tides (#7)").await.unwrap();
         assert_eq!(sha, "cafe1234");
         let merge_body =
             seen.lock().unwrap().iter().find(|(m, p, _)| m == "POST" && p.ends_with("/merge")).unwrap().2.clone();
         assert!(merge_body.contains("\"head_commit_id\":\"cafe1234\""), "{merge_body}");
         assert!(merge_body.contains("\"Do\":\"squash\""), "{merge_body}");
+        assert!(merge_body.contains("\"MergeTitleField\":\"Tides (#7)\""), "{merge_body}");
 
         let rev_sha =
             fj.submit_review(&repo_dir, 7, ReviewVerdict::Approve, "Ship it", Some("cafe1234")).await.unwrap();

@@ -424,6 +424,9 @@ pub enum Call {
         expected_head_sha: String,
         #[serde(default)]
         method: MergeMethod,
+        /// The title of the commit it makes; the code host's own when empty.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
         #[serde(default)]
         session: Option<SessionId>,
     },
@@ -437,6 +440,8 @@ pub enum Call {
         expected_head_sha: String,
         #[serde(default)]
         method: MergeMethod,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
     },
     #[serde(rename = "github.cancelAutoMerge")]
     GitHubCancelAutoMerge { session: SessionId, number: u64 },

@@ -1,8 +1,8 @@
 use icebow_proto::{
-    Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
-    HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardBlock, PluginCardTone,
-    PluginHapticCommand, PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project,
-    ProjectId, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
+    Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, GitHubKind, HandedFile,
+    HostActivity, HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardBlock,
+    PluginCardTone, PluginHapticCommand, PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand,
+    Project, ProjectId, SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,14 @@ pub enum Link {
     Unpaired,
     Unreachable,
     Lost(String),
+}
+
+/// A pull request or issue of one of the host's projects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ForgeItem {
+    pub project: ProjectId,
+    pub kind: GitHubKind,
+    pub number: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +221,12 @@ pub enum Update {
     Branches(icebow_proto::Branches),
     GitHubList(Box<icebow_proto::GitHubList>),
     GitHubDetail(Box<icebow_proto::GitHubDetail>),
-    GitHubActed(Box<icebow_proto::GitHubDetail>),
+    /// What [`crate::Client::act_on`] asked to be done to a pull request or issue is over: how it is
+    /// now, when the host tells, or why it was not done.
+    GitHubActed {
+        on: ForgeItem,
+        done: Result<Option<Box<icebow_proto::GitHubDetail>>, String>,
+    },
     GitHubCheckLog {
         commit: String,
         check: String,

@@ -373,7 +373,7 @@ fn tv_remote_spatial_navigate_reaches_sidebar_chrome_toolbar_composer_and_rememb
 #[test]
 fn tv_remote_trapping_focus_scope_captures_dpad_and_restores_trigger_focus_on_dismiss() {
     use crate::{
-        keybindings::{NavZone, focus_scope},
+        keybindings::{KeysOf, NavZone, focus_scope},
         ui::NavFocusable,
     };
 
@@ -391,9 +391,9 @@ fn tv_remote_trapping_focus_scope_captures_dpad_and_restores_trigger_focus_on_di
             let popover_open = signal(false);
             let chosen = signal(SharedString::from("none"));
 
-            // Simulate overlay_blocks_cards turning true while a modal/popover is open.
+            // The sessions lose their shortcuts while a modal/popover is open.
             effect(move || {
-                kb.set_overlay_blocks_cards(popover_open.get());
+                kb.set_keys_of(if popover_open.get() { KeysOf::Nobody } else { KeysOf::Sessions });
             });
 
             let base = focus_scope(
@@ -496,7 +496,7 @@ fn tv_remote_trapping_focus_scope_captures_dpad_and_restores_trigger_focus_on_di
     let mut app = Headless::start(config).unwrap();
     app.wait_for("id:focus-pane").unwrap();
 
-    // Focus Pane -> OK opens trapping scope even though overlay_blocks_cards becomes true.
+    // Focus Pane -> OK opens trapping scope even though the sessions are covered.
     app.press("id:focus-pane").unwrap();
     app.press("id:r-ok").unwrap();
     assert_eq!(TRIGGER_HITS.load(Ordering::SeqCst), 1);
