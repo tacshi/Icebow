@@ -2,13 +2,12 @@
 pub(crate) mod acl;
 pub(crate) mod disk;
 pub(crate) mod editors;
+pub(crate) mod hardware;
 pub(crate) mod history;
-pub(crate) mod info;
 pub(crate) mod permissions;
 #[cfg(unix)]
 pub(crate) mod processes;
 pub(crate) mod program;
-pub(crate) mod resources;
 pub(crate) mod screen;
 pub(crate) mod service;
 pub(crate) mod simulators;
