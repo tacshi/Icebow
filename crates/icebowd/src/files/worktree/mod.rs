@@ -12,11 +12,13 @@ use super::{
         Branch, checked_out, fast_forward_trunk, fetch_trunk, in_a_worktree, in_its_trunk, is_busy, on_branch,
         succeeds, trunk, trunk_base, worktree_of,
     },
-    git, hooks, out,
-    unsaved::{lost_unseen, only_disposable_changed},
-    word,
+    git, hooks, out, word,
 };
 use crate::files::forge::ForgeProvider;
+
+mod unsaved;
+
+use unsaved::{lost_unseen, only_disposable_changed};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Worktree {
@@ -587,6 +589,7 @@ fn validate_branch(branch: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::tests::run;
 
     #[test]
     fn a_worktree_made_from_a_base_starts_there_and_follows_no_branch_of_the_remote() {
@@ -594,15 +597,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |args: &[&str]| {
-            let done = git(&repo)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-            String::from_utf8_lossy(&done.stdout).trim().to_owned()
-        };
+        let run = |args: &[&str]| run(&repo, args);
         run(&["init", "--quiet"]);
         run(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
         run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -624,14 +619,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |args: &[&str]| {
-            let done = git(&repo)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
+        let run = |args: &[&str]| run(&repo, args);
         run(&["init", "--quiet"]);
         run(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
         run(&["branch", "tide-fix"]);
@@ -659,15 +647,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let (remote, repo) = (home.join("remote.git"), home.join("repo"));
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-            String::from_utf8_lossy(&done.stdout).trim().to_owned()
-        };
         run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
@@ -697,15 +676,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let (remote, repo) = (home.join("remote.git"), home.join("repo"));
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-            String::from_utf8_lossy(&done.stdout).trim().to_owned()
-        };
         let commit = |at: &Path, says: &str| {
             run(at, &["commit", "--quiet", "--allow-empty", "-m", says]);
             run(at, &["rev-parse", "HEAD"])
@@ -769,15 +739,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let (remote, repo) = (home.join("remote.git"), home.join("repo"));
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-            String::from_utf8_lossy(&done.stdout).trim().to_owned()
-        };
         run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
@@ -821,14 +782,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
         let worktree = Worktree::of(&home, "w7", "repo", repo.clone());
@@ -850,14 +803,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
         let mut worktree = Worktree::of(&home, "w65", "repo", repo.clone());
@@ -885,14 +830,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
         let mut wt = Worktree::of(&home, "w66", "repo", repo.clone());
@@ -931,14 +868,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(repo.join("config")).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join(".gitignore"), ".env\nconfig/*.local\n.setup-ran\n").unwrap();
         std::fs::write(repo.join(".worktreeinclude"), ".env\nconfig/*.local\n").unwrap();
@@ -1008,14 +937,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join("paseo.json"), r#"{"worktree":{"setup":["exit 42"]}}"#).unwrap();
         run(&repo, &["add", "--all"]);
@@ -1034,14 +955,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
 
@@ -1070,15 +983,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let (remote, repo, other) = (home.join("remote.git"), home.join("repo"), home.join("other"));
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-            String::from_utf8_lossy(&done.stdout).trim().to_owned()
-        };
         run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
         run(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join("notes.txt"), "v1\n").unwrap();
@@ -1122,14 +1026,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let (repo, log) = (home.join("repo"), home.join("teardown.log"));
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
         let teardown = format!("echo torn>> \"{}\"", log.display());
@@ -1174,14 +1070,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join(".gitattributes"), crate::files::EXACT_BYTES).unwrap();
         std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
@@ -1220,14 +1108,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
         let extra = home.join("tmp-w57").join("repo");
@@ -1262,15 +1142,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let (remote, repo) = (home.join("remote.git"), home.join("repo"));
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |at: &Path, args: &[&str]| {
-            let done = git(at)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-            String::from_utf8_lossy(&done.stdout).trim().to_owned()
-        };
         run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
         run(&repo, &["init", "--quiet"]);
         run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "main base"]);

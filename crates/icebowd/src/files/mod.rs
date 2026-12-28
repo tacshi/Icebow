@@ -18,8 +18,8 @@ mod logo;
 pub(crate) mod managed;
 mod pr_detect;
 mod remote;
-mod unsaved;
 mod worktree;
+mod worktrees;
 
 pub(crate) use branch::{
     Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, git_work,
@@ -389,22 +389,28 @@ pub(crate) fn first_change(diff: &str) -> Option<u32> {
 const EXACT_BYTES: &str = "* -text\n";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Runs git in `at` as a person with a name, and gives what it said.
+    pub(crate) fn run(at: &Path, args: &[&str]) -> String {
+        let done = git(at)
+            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .env("GIT_SEQUENCE_EDITOR", "echo break >")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    }
 
     fn repository(name: &str) -> (PathBuf, PathBuf) {
         let home = std::env::temp_dir().join(format!("mf-files-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let run = |args: &[&str]| {
-            let done = git(&repo)
-                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        };
+        let run = |args: &[&str]| run(&repo, args);
         run(&["init", "--quiet"]);
         std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
         std::fs::write(repo.join("tides.csv"), "day,high\nmon,04:12\ntue,05:03\n").unwrap();

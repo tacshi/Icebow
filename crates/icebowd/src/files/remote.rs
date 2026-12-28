@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{branch::trunk, git, word};
+use super::{branch::trunk, git, word, worktrees::listed};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Remotes {
@@ -134,36 +134,8 @@ fn other_worktree_branch_heads(folder: &Path) -> HashSet<(String, String)> {
         .filter(|p| !p.is_empty())
         .map(|p| canonical_path(Path::new(&p)))
         .unwrap_or_else(|| canonical_path(folder));
-    let out = word(git(folder).args(["worktree", "list", "--porcelain"])).unwrap_or_default();
-    let mut others = HashSet::new();
-    let mut wt_path: Option<PathBuf> = None;
-    let mut wt_head: Option<String> = None;
-    let mut wt_branch: Option<String> = None;
-    let mut flush = |path: &mut Option<PathBuf>, head: &mut Option<String>, branch: &mut Option<String>| {
-        if let (Some(p), Some(h), Some(b)) = (path.take(), head.take(), branch.take())
-            && canonical_path(&p) != here
-        {
-            others.insert((b, h));
-        }
-        *path = None;
-        *head = None;
-        *branch = None;
-    };
-    for line in out.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            flush(&mut wt_path, &mut wt_head, &mut wt_branch);
-        } else if let Some(p) = trimmed.strip_prefix("worktree ") {
-            flush(&mut wt_path, &mut wt_head, &mut wt_branch);
-            wt_path = Some(PathBuf::from(p));
-        } else if let Some(h) = trimmed.strip_prefix("HEAD ") {
-            wt_head = Some(h.trim().to_owned());
-        } else if let Some(b) = trimmed.strip_prefix("branch refs/heads/") {
-            wt_branch = Some(b.trim().to_owned());
-        }
-    }
-    flush(&mut wt_path, &mut wt_head, &mut wt_branch);
-    others
+    let others = listed(folder).unwrap_or_default().into_iter().filter(|one| canonical_path(&one.at) != here);
+    others.filter_map(|one| one.branch.zip(one.head)).collect()
 }
 
 fn by_push(folder: &Path, name: &str) -> bool {

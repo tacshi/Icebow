@@ -3,11 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{
+use crate::files::{
     branch::{in_its_trunk, on_branch},
-    git, git_dir,
-    managed::linked_worktrees,
-    out, word,
+    git, git_dir, out, word,
+    worktrees::listed,
 };
 
 /// What git keeps in a worktree's own folder while an operation there waits to be gone on with.
@@ -29,7 +28,10 @@ pub(super) fn lost_unseen(at: &Path, head_landed: bool) -> Option<String> {
     if let Some(why) = beyond_files(at, &git_folder, head_landed) {
         return Some(why);
     }
-    nested(at).into_iter().find_map(|inner| {
+    let Ok(inside) = nested(at) else {
+        return Some("git could not say which other worktrees are in it".to_owned());
+    };
+    inside.into_iter().find_map(|inner| {
         let git_folder = git_dir(&inner)?;
         let landed = word(git(&inner).args(["rev-parse", "HEAD"])).is_ok_and(|head| in_its_trunk(&inner, &head));
         let why = if is_unchanged(&inner) || (landed && only_disposable_changed(&inner)) {
@@ -109,17 +111,18 @@ fn paused(git_folder: &Path) -> Option<&'static str> {
 
 /// The other worktrees of this repository in folders inside `at`, as agents make them in ones git
 /// ignores, such as `.claude/worktrees`.
-fn nested(at: &Path) -> Vec<PathBuf> {
-    let Ok(root) = at.canonicalize() else { return Vec::new() };
+fn nested(at: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let root = at.canonicalize()?;
     let inside = |path: &PathBuf| path.canonicalize().is_ok_and(|path| path != root && path.starts_with(&root));
-    linked_worktrees(at).unwrap_or_default().into_iter().filter(inside).collect()
+    Ok(listed(at)?.into_iter().map(|one| one.at).filter(inside).collect())
 }
 
 /// Whether the commit checked out on no branch in `at` is on none, neither merged nor the one the
 /// worktree was made at, which is a pull request's when it was checked out to be read.
 fn holds_loose_commits(at: &Path, git_folder: &Path) -> bool {
     let Ok(head) = word(git(at).args(["rev-parse", "--verify", "--quiet", "HEAD"])) else { return false };
-    let made_at = moves(git_folder).into_iter().next().map(|(commit, _)| commit);
+    let moves = moves(git_folder);
+    let made_at = moves.first().filter(|first| first.is_making()).map(|first| &first.to);
     let mut asked = git(at);
     asked.args(["rev-list", "--ignore-missing", "--max-count=1", &head, "--not", "--branches", "--tags", "--remotes"]);
     asked.args(made_at);
@@ -178,9 +181,14 @@ fn unpushed(kept: &Path) -> Option<&'static str> {
         return Some("a stash");
     }
     let moves = moves(kept);
-    let only_moved = |how: &str| ["clone", "checkout", "reset", "branch"].iter().any(|way| how.starts_with(way));
+    // Git forgets moves with time. A commit it was moved to later may then be one made there before.
+    let all_known =
+        moves.first().is_some_and(Move::is_making) && moves.windows(2).all(|pair| pair[0].to == pair[1].from);
     let mut from: Vec<&str> =
-        moves.iter().filter(|(_, how)| !only_moved(how)).map(|(commit, _)| commit.as_str()).collect();
+        moves.iter().filter(|one| !(all_known && one.is_only_there())).map(|one| one.to.as_str()).collect();
+    if !all_known {
+        from.extend(moves.iter().map(|one| one.from.as_str()).filter(|id| !is_none(id)));
+    }
     from.sort_unstable();
     from.dedup();
     from.push("--branches");
@@ -200,13 +208,39 @@ fn holds_any(asked: &mut std::process::Command) -> bool {
     word(asked).map_or(true, |listed| !listed.is_empty())
 }
 
-/// The commits HEAD was moved to in the repository or worktree kept in `git_folder`, the oldest
-/// first, each with what moved it there.
-fn moves(git_folder: &Path) -> Vec<(String, String)> {
+/// A move of HEAD from one commit to another, and what made it.
+struct Move {
+    from: String,
+    to: String,
+    how: String,
+}
+
+impl Move {
+    /// Whether it is how the repository or worktree was made. One made on a branch without commits
+    /// begins with a commit instead, and one whose first moves git forgot with any other.
+    fn is_making(&self) -> bool {
+        is_none(&self.from) && (self.how.is_empty() || self.how.starts_with("clone"))
+    }
+
+    /// Whether it went to a commit that was there already.
+    fn is_only_there(&self) -> bool {
+        self.is_making() || ["checkout", "reset", "branch"].iter().any(|way| self.how.starts_with(way))
+    }
+}
+
+/// Whether `id` is what git writes for no commit.
+fn is_none(id: &str) -> bool {
+    id.bytes().all(|digit| digit == b'0')
+}
+
+/// The moves of HEAD that git still knows of in the repository or worktree kept in `git_folder`,
+/// the oldest first.
+fn moves(git_folder: &Path) -> Vec<Move> {
     let log = std::fs::read(git_folder.join("logs").join("HEAD")).unwrap_or_default();
     let read = |line: &str| {
         let (ids, how) = line.split_once('\t').unwrap_or((line, ""));
-        Some((ids.split(' ').nth(1)?.to_owned(), how.to_owned()))
+        let mut ids = ids.split(' ').map(str::to_owned);
+        Some(Move { from: ids.next()?, to: ids.next()?, how: how.to_owned() })
     };
     String::from_utf8_lossy(&log).lines().filter_map(read).collect()
 }
@@ -216,19 +250,7 @@ mod tests {
     use icebow_proto::Base;
 
     use super::*;
-    use crate::files::Worktree;
-
-    fn run(at: &Path, args: &[&str]) -> String {
-        let done = git(at)
-            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
-            .args(["-c", "protocol.file.allow=always"])
-            .args(args)
-            .env("GIT_SEQUENCE_EDITOR", "echo break >")
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
-        String::from_utf8_lossy(&done.stdout).trim().to_owned()
-    }
+    use crate::files::{Worktree, tests::run};
 
     fn repository(at: &Path) {
         std::fs::create_dir_all(at).unwrap();
@@ -303,6 +325,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// Leaves of the log of HEAD in `git_folder` only the last `count` moves, as git does with time.
+    fn forget_all_but(git_folder: &Path, count: usize) {
+        let log = git_folder.join("logs").join("HEAD");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let left: String = lines[lines.len() - count..].iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(log, left).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_on_no_branch_stays_for_its_own_commits_once_git_forgot_how_it_was_made() {
+        let (home, worktree) = worktree("forgotten");
+        run(&worktree.at, &["checkout", "--quiet", "--detach"]);
+        run(&worktree.at, &["commit", "--quiet", "--allow-empty", "-m", "on no branch"]);
+        let git_folder = git_dir(&worktree.at).unwrap();
+        forget_all_but(&git_folder, 1);
+        kept(&worktree, false, "on no branch");
+        run(&worktree.at, &["reflog", "expire", "--expire=all", "HEAD"]);
+        kept(&worktree, false, "on no branch");
+
+        // One made on a branch without commits begins with a commit of its own.
+        let orphan = home.join("orphan");
+        run(&worktree.origin, &["worktree", "add", "--quiet", "--detach", &orphan.to_string_lossy()]);
+        run(&orphan, &["switch", "--quiet", "--orphan", "notes"]);
+        std::fs::write(git_dir(&orphan).unwrap().join("logs").join("HEAD"), "").unwrap();
+        run(&orphan, &["commit", "--quiet", "--allow-empty", "-m", "first note"]);
+        run(&orphan, &["checkout", "--quiet", "--detach"]);
+        run(&orphan, &["branch", "--quiet", "-D", "notes"]);
+        assert!(lost_unseen(&orphan, false).is_some_and(|why| why.contains("on no branch")));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_stays_for_the_work_in_one_inside_it_whatever_its_name() {
+        for name in ["agent ", "two\nlines"] {
+            let (home, worktree) = worktree("odd-names");
+            let inner = worktree.at.join(".claude").join("worktrees").join(name);
+            run(&worktree.at, &["worktree", "add", "--quiet", "-b", "agent", &inner.to_string_lossy()]);
+            std::fs::write(inner.join("draft.rs"), "pub fn draft() {}\n").unwrap();
+            kept(&worktree, false, "uncommitted changes");
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+
     #[test]
     fn a_worktree_stays_for_the_work_in_one_an_agent_made_inside_it() {
         let (home, worktree) = worktree("nested");
@@ -345,6 +412,24 @@ mod tests {
         run(&inner, &["commit", "--quiet", "--allow-empty", "-m", "left behind"]);
         run(&worktree.at, &["submodule", "--quiet", "update"]);
         run(&worktree.at, &["submodule", "--quiet", "deinit", "--force", "library"]);
+        kept(&worktree, true, "never pushed");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_submodule_moved_back_to_its_own_commit_keeps_its_worktree_once_git_forgot_making_it() {
+        let (home, worktree) = worktree("submodule-forgotten");
+        let library = home.join("library");
+        repository(&library);
+        run(&worktree.at, &["submodule", "--quiet", "add", &library.to_string_lossy(), "library"]);
+        run(&worktree.at, &["commit", "--quiet", "-m", "add the library"]);
+        let inner = worktree.at.join("library");
+        run(&inner, &["checkout", "--quiet", "--detach"]);
+        run(&inner, &["commit", "--quiet", "--allow-empty", "-m", "only here"]);
+        run(&worktree.at, &["commit", "--quiet", "--all", "-m", "a newer library"]);
+        run(&inner, &["checkout", "--quiet", "main"]);
+        run(&worktree.at, &["submodule", "--quiet", "update"]);
+        forget_all_but(&git_dir(&inner).unwrap(), 1);
         kept(&worktree, true, "never pushed");
         let _ = std::fs::remove_dir_all(home);
     }
