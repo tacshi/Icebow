@@ -18,7 +18,7 @@ use super::{
 };
 use anyhow::{Result, anyhow, bail};
 use icebow_proto::{
-    Area, Bytes, ClipboardContent, Display, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
+    Area, Bytes, ClipboardContent, Display, Edge, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
 };
 use jpeg_encoder::{ColorType, Encoder};
 use windows_sys::{
@@ -432,6 +432,7 @@ fn look_here(
         hash: Some(hash),
         clipboard_seq: clip_seq,
         os: Some("windows".into()),
+        bar: bar_edge(&all),
     }))
 }
 
@@ -677,7 +678,31 @@ fn prompt_on_monitors(rect: RECT, monitors: &[Monitor]) -> Option<Prompt> {
             width: f64::from(width),
             height: f64::from(height),
         },
+        window: None,
     })
+}
+
+/// The edge of `monitor` the taskbar lies along, from where its window is, shown or hidden.
+fn edge_along(bar: RECT, monitor: &Monitor) -> Edge {
+    let (width, height) = (bar.right - bar.left, bar.bottom - bar.top);
+    // Compared from the middles, doubled: a hidden taskbar lies mostly past its edge.
+    if width >= height {
+        if bar.top + bar.bottom < 2 * monitor.top + monitor.height { Edge::Top } else { Edge::Bottom }
+    } else if bar.left + bar.right < 2 * monitor.left + monitor.width {
+        Edge::Left
+    } else {
+        Edge::Right
+    }
+}
+
+fn bar_edge(monitors: &[Monitor]) -> Option<Edge> {
+    let class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+    let bar = unsafe { FindWindowExW(null_mut(), null_mut(), class.as_ptr(), null()) };
+    let mut rect = RECT::default();
+    if bar.is_null() || unsafe { GetWindowRect(bar, &mut rect) } == 0 {
+        return None;
+    }
+    monitors.iter().find(|monitor| monitor.main).map(|monitor| edge_along(rect, monitor))
 }
 
 fn is_asker_window(hwnd: HWND, fallback: &mut Option<HashMap<u32, String>>) -> Option<(bool, bool)> {
@@ -744,6 +769,7 @@ fn found_prompt_on(monitors: &[Monitor]) -> Option<FoundPrompt> {
         };
         if let Some((at_computer, class_match)) = is_asker_window(hwnd, &mut search.fallback) {
             let fullscreen = is_nearly_fullscreen(&prompt, search.monitors);
+            let prompt = Prompt { window: Some(hwnd as usize as u64), ..prompt };
             search.candidates.push(FoundPrompt { prompt, at_computer, fullscreen, class_match });
             if !fullscreen && class_match {
                 return 0;
@@ -1522,12 +1548,12 @@ mod tests {
         let on_main = RECT { left: 1000, top: 400, right: 1460, bottom: 760 };
         assert_eq!(
             prompt_on_monitors(on_main, &monitors),
-            Some(Prompt { display: 0, area: Area { x: 1000.0, y: 400.0, width: 460.0, height: 360.0 } })
+            Some(Prompt { display: 0, area: Area { x: 1000.0, y: 400.0, width: 460.0, height: 360.0 }, window: None })
         );
         let on_left = RECT { left: -1200, top: 300, right: -700, bottom: 620 };
         assert_eq!(
             prompt_on_monitors(on_left, &monitors),
-            Some(Prompt { display: 1, area: Area { x: 720.0, y: 200.0, width: 500.0, height: 320.0 } })
+            Some(Prompt { display: 1, area: Area { x: 720.0, y: 200.0, width: 500.0, height: 320.0 }, window: None })
         );
         let tiny = RECT { left: 100, top: 100, right: 180, bottom: 140 };
         assert_eq!(prompt_on_monitors(tiny, &monitors), None);
@@ -1536,10 +1562,23 @@ mod tests {
     }
 
     #[test]
+    fn the_taskbar_is_found_on_its_edge_shown_or_hidden() {
+        let monitor = Monitor { left: 0, top: 0, width: 3840, height: 2160, main: true };
+        let edge = |left, top, right, bottom| edge_along(RECT { left, top, right, bottom }, &monitor);
+        assert_eq!(edge(0, 2064, 3840, 2160), Edge::Bottom);
+        assert_eq!(edge(0, 2158, 3840, 2254), Edge::Bottom);
+        assert_eq!(edge(0, -94, 3840, 2), Edge::Top);
+        assert_eq!(edge(-94, 0, 2, 2160), Edge::Left);
+        assert_eq!(edge(3838, 0, 3934, 2160), Edge::Right);
+    }
+
+    #[test]
     fn best_prompt_prefers_dialog_card_over_fullscreen_uac_backdrop() {
         let monitors = [Monitor { left: 0, top: 0, width: 2560, height: 1440, main: true }];
-        let backdrop = Prompt { display: 0, area: Area { x: 0.0, y: 0.0, width: 2560.0, height: 1440.0 } };
-        let dialog = Prompt { display: 0, area: Area { x: 1050.0, y: 520.0, width: 460.0, height: 400.0 } };
+        let backdrop =
+            Prompt { display: 0, area: Area { x: 0.0, y: 0.0, width: 2560.0, height: 1440.0 }, window: None };
+        let dialog =
+            Prompt { display: 0, area: Area { x: 1050.0, y: 520.0, width: 460.0, height: 400.0 }, window: None };
         assert!(is_nearly_fullscreen(&backdrop, &monitors));
         assert!(!is_nearly_fullscreen(&dialog, &monitors));
         let candidates = [
