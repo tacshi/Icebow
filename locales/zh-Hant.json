@@ -1378,6 +1378,7 @@
       "agent": "代理",
       "artifact": "成果物",
       "artifacts": "成果物",
+      "better_speech_recognition_is_downloading": "正在下載更準確的語音辨識（127 MB，已完成 %{percent}%）。下載完成前使用 Windows 內建的語音辨識。",
       "changing_what_you_said_sending_takes_its": "正在修改你的訊息。傳送後將取代它及之後的所有內容。",
       "dictated_tap_ok_to_send": "聽寫內容 · 點按確定傳送",
       "discard": "捨棄",

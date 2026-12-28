@@ -1,6 +1,6 @@
 //! Voice dictation into the Line, backed by Apple's `Speech` + `AVFAudio` frameworks
 //! on iOS and macOS (including external BLE TV remote PCM streams on macOS), Android's
-//! `SpeechRecognizer` on Android, and SAPI on Windows, for a TV remote's mic button only.
+//! `SpeechRecognizer` on Android, and X-ASR and SAPI on Windows, for a TV remote's mic button only.
 
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -29,6 +29,11 @@ use self::windows as system;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Event {
     Started,
+    /// Better speech recognition is on its way, and a lesser one is used until it is here.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Downloading {
+        percent: u8,
+    },
     Level(f32),
     Partial(String),
     Final(String),

@@ -1378,6 +1378,7 @@
       "agent": "Agent",
       "artifact": "Artefact",
       "artifacts": "Artefacts",
+      "better_speech_recognition_is_downloading": "Une meilleure reconnaissance vocale est en cours de téléchargement (%{percent} % de 127 Mo). En attendant, celle de Windows est utilisée.",
       "changing_what_you_said_sending_takes_its": "Modification de votre message. L’envoi le remplace, ainsi que tout ce qui suit.",
       "dictated_tap_ok_to_send": "Dicté · Touchez OK pour envoyer",
       "discard": "Abandonner",

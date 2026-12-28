@@ -1378,6 +1378,7 @@
       "agent": "エージェント",
       "artifact": "アーティファクト",
       "artifacts": "アーティファクト",
+      "better_speech_recognition_is_downloading": "より精度の高い音声認識をダウンロードしています（127 MB 中 %{percent}%）。完了するまでは Windows の音声認識を使います。",
       "changing_what_you_said_sending_takes_its": "発言を編集中です。送信するとこの発言とそれ以降がすべて置き換わります。",
       "dictated_tap_ok_to_send": "音声入力 · OK をタップして送信",
       "discard": "破棄",

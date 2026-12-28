@@ -1378,6 +1378,7 @@
       "agent": "Agent",
       "artifact": "Artifact",
       "artifacts": "Artifacts",
+      "better_speech_recognition_is_downloading": "Better speech recognition is downloading (%{percent}% of 127 MB). Until it's here, Windows' own is used.",
       "changing_what_you_said_sending_takes_its": "Changing what you said. Sending takes its place, and all after it.",
       "dictated_tap_ok_to_send": "Dictated · Tap OK to send",
       "discard": "Discard",

@@ -34,7 +34,7 @@ pub(crate) fn held_mic(kb: Keybindings, into: impl Fn() -> Option<Heard> + 'stat
                         }
                     }
                     voice::Event::Stopped | voice::Event::Error(_) => break,
-                    voice::Event::Started | voice::Event::Level(_) => {}
+                    voice::Event::Started | voice::Event::Downloading { .. } | voice::Event::Level(_) => {}
                 }
             }
         });

@@ -1,144 +1,61 @@
-//! Speech-to-text on Windows with SAPI, for a TV remote's mic button. Unlike the newer Windows
-//! speech API, SAPI takes audio from anywhere, so it can listen to the remote's own microphone. It
-//! works offline, in the language chosen for speech recognition in Windows.
+//! Speech-to-text with SAPI, which comes with Windows. Unlike the newer Windows speech API, it takes
+//! audio from anywhere, so it can listen to a remote's own microphone. It works offline, in the
+//! language chosen for speech recognition in Windows.
 
 use std::{
     collections::VecDeque,
     ffi::c_void,
     mem::size_of,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError, unbounded_channel};
+use tokio::sync::mpsc::UnboundedSender;
 use windows::{
     Win32::{
         Foundation::{E_NOTIMPL, E_POINTER, S_FALSE, S_OK},
+        Globalization::GetUserDefaultUILanguage,
         Media::{
-            Audio::{WAVE_FORMAT_PCM, WAVEFORMATEX},
+            Audio::WAVEFORMATEX,
             Speech::{
                 ISpRecoContext, ISpRecoResult, ISpRecognizer, ISpStreamFormat, ISpStreamFormat_Impl,
                 SPEI_END_SR_STREAM, SPEI_HYPOTHESIS, SPEI_RECOGNITION, SPET_LPARAM_IS_OBJECT, SPET_LPARAM_IS_POINTER,
-                SPET_LPARAM_IS_STRING, SPET_LPARAM_IS_TOKEN, SPEVENT, SPEVENTLPARAMTYPE, SPLO_STATIC, SPRS_ACTIVE,
-                SPRST_INACTIVE, SpInprocRecognizer, SpMMAudioIn,
+                SPET_LPARAM_IS_STRING, SPET_LPARAM_IS_TOKEN, SPEVENT, SPEVENTLPARAMTYPE, SPLO_STATIC,
+                SPRECOGNIZERSTATUS, SPRS_ACTIVE, SpInprocRecognizer,
             },
         },
         System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc,
-            CoTaskMemFree, CoUninitialize, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG,
-            STGC, STREAM_SEEK,
+            CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemAlloc, CoTaskMemFree, ISequentialStream_Impl, IStream,
+            IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC, STREAM_SEEK,
         },
     },
     core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement},
 };
 
-use super::Event;
+use super::sound::{FORMAT_IS_WAVEFORMATEX, Session, Sound, Volume, pcm_format};
+use crate::voice::Event;
 
 const POLL: Duration = Duration::from_millis(40);
-const LEVEL_EVERY: Duration = Duration::from_millis(50);
 /// How long the last words get to be made out once the button is let go.
 const FINISH_WITHIN: Duration = Duration::from_millis(2_500);
-/// How long audio still on its way is waited for once the button is let go.
-const DRAIN_WITHIN: Duration = Duration::from_millis(250);
 
-/// A remote's mic is quiet: speech from an RC003 peaks at a twelfth of full scale, and is made out
-/// better when it is louder. This is the most it is turned up.
-const MAX_GAIN: f32 = 4.0;
-
-/// `SPDFID_WaveFormatEx`, which the bindings leave out.
-const FORMAT_IS_WAVEFORMATEX: GUID = GUID::from_u128(0xC31ADBAE_527F_4FF5_A230_F62BB61FF70C);
-
-/// The dictation in progress. A new one takes over from it.
-static CURRENT: Mutex<Option<Arc<Session>>> = Mutex::new(None);
-
-#[derive(Default)]
-struct Session {
-    finishing: AtomicBool,
-    cancelled: AtomicBool,
-}
-
-impl Session {
-    fn finishing(&self) -> bool {
-        self.finishing.load(Ordering::SeqCst)
-    }
-
-    fn cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-}
-
-enum Source {
-    DefaultMic,
-    Pcm { sample_rate: u32, heard: UnboundedReceiver<Vec<f32>> },
-}
-
-pub(super) fn start() -> std::result::Result<UnboundedReceiver<Event>, String> {
-    begin(Source::DefaultMic)
-}
-
-pub(super) fn start_pcm_stream(
-    sample_rate: f64,
-    heard: UnboundedReceiver<Vec<f32>>,
-) -> std::result::Result<UnboundedReceiver<Event>, String> {
-    begin(Source::Pcm { sample_rate: sample_rate as u32, heard })
-}
-
-pub(super) fn finish() {
-    if let Some(session) = &*CURRENT.lock().unwrap_or_else(PoisonError::into_inner) {
-        session.finishing.store(true, Ordering::SeqCst);
-    }
-}
-
-pub(super) fn stop() {
-    if let Some(session) = CURRENT.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        session.cancelled.store(true, Ordering::SeqCst);
-    }
-}
-
-fn begin(source: Source) -> std::result::Result<UnboundedReceiver<Event>, String> {
-    let (tx, rx) = unbounded_channel();
-    let session = Arc::new(Session::default());
-    if let Some(before) = CURRENT.lock().unwrap_or_else(PoisonError::into_inner).replace(Arc::clone(&session)) {
-        before.cancelled.store(true, Ordering::SeqCst);
-    }
-    std::thread::Builder::new()
-        .name("icebow-dictation".to_owned())
-        .spawn(move || {
-            let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let ended = dictate(source, &session, &tx).unwrap_or_else(|why| {
-                log::warn!("dictation failed: {why}");
-                Event::Error(
-                    "Windows couldn't start speech recognition. Check that a speech language is installed in \
-                     Settings \u{2192} Time & language \u{2192} Speech."
-                        .to_owned(),
-                )
-            });
-            let _ = tx.send(ended);
-            if com.is_ok() {
-                unsafe { CoUninitialize() };
-            }
-        })
-        .map_err(|why| format!("Couldn't start dictation: {why}"))?;
-    Ok(rx)
+/// The language chosen for speech recognition in Windows, or that of Windows if there is none.
+pub(super) fn language() -> u16 {
+    let chosen = || unsafe {
+        let recognizer: ISpRecognizer = CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
+        let mut status = SPRECOGNIZERSTATUS::default();
+        recognizer.GetStatus(&mut status)?;
+        Result::Ok(status.aLangID[0])
+    };
+    chosen().ok().filter(|language| *language != 0).unwrap_or_else(|| unsafe { GetUserDefaultUILanguage() })
 }
 
 /// Listens until told to finish or stop, and returns the event that ends the dictation.
-fn dictate(source: Source, session: &Arc<Session>, tx: &UnboundedSender<Event>) -> Result<Event> {
+pub(super) fn dictate(sound: Sound, session: &Session, tx: &UnboundedSender<Event>) -> Result<Event> {
     unsafe {
         let recognizer: ISpRecognizer = CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
-        let from_mic = matches!(source, Source::DefaultMic);
-        let input: IUnknown = match source {
-            Source::DefaultMic => CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)?,
-            Source::Pcm { sample_rate, heard } => {
-                let stream: ISpStreamFormat =
-                    PcmStream::new(sample_rate, heard, Arc::clone(session), tx.clone()).into();
-                stream.cast()?
-            }
-        };
-        recognizer.SetInput(&input, true)?;
+        let stream: ISpStreamFormat = PcmStream::new(sound).into();
+        recognizer.SetInput(&stream, true)?;
         let context = recognizer.CreateRecoContext()?;
         context.SetNotifyWin32Event()?;
         let interest = interest_in(&[SPEI_HYPOTHESIS.0, SPEI_RECOGNITION.0, SPEI_END_SR_STREAM.0]);
@@ -159,10 +76,6 @@ fn dictate(source: Source, session: &Arc<Session>, tx: &UnboundedSender<Event>) 
             let ended = take_events(&context, &mut transcript, tx);
             if session.finishing() && finish_by.is_none() {
                 finish_by = Some(Instant::now() + FINISH_WITHIN);
-                // The remote's stream ends by itself. The computer's mic has to be told.
-                if from_mic {
-                    recognizer.SetRecoState(SPRST_INACTIVE)?;
-                }
             }
             if ended || finish_by.is_some_and(|by| Instant::now() >= by) {
                 return Ok(Event::Final(transcript.text()));
@@ -262,107 +175,50 @@ fn joined(before: &str, after: &str) -> String {
 #[implement(ISpStreamFormat)]
 struct PcmStream {
     sample_rate: u32,
-    session: Arc<Session>,
-    tx: UnboundedSender<Event>,
     state: Mutex<PcmState>,
 }
 
 struct PcmState {
-    heard: UnboundedReceiver<Vec<f32>>,
+    sound: Sound,
+    /// SAPI makes speech out better when it is louder.
+    volume: Volume,
     waiting: VecDeque<u8>,
     read: u64,
-    level_at: Option<Instant>,
-    volume: Volume,
-}
-
-/// Turns quiet speech up, and less so the louder it already is: clipped speech can't be made out.
-#[derive(Default)]
-struct Volume {
-    /// The loudest sample lately, fading so that one click doesn't keep the rest quiet.
-    peak: f32,
-}
-
-impl Volume {
-    fn turn_up(&mut self, samples: &mut [f32]) {
-        const FADE_PER_SAMPLE: f32 = 0.999_95;
-        const CEILING: f32 = 0.9;
-        let loudest = samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
-        self.peak = loudest.max(self.peak * FADE_PER_SAMPLE.powi(samples.len() as i32));
-        let gain = (CEILING / self.peak.max(f32::EPSILON)).clamp(1.0, MAX_GAIN);
-        samples.iter_mut().for_each(|s| *s = (*s * gain).clamp(-1.0, 1.0));
-    }
 }
 
 impl PcmStream {
-    fn new(
-        sample_rate: u32,
-        heard: UnboundedReceiver<Vec<f32>>,
-        session: Arc<Session>,
-        tx: UnboundedSender<Event>,
-    ) -> Self {
-        let state = PcmState { heard, waiting: VecDeque::new(), read: 0, level_at: None, volume: Volume::default() };
-        Self { sample_rate, session, tx, state: Mutex::new(state) }
+    fn new(sound: Sound) -> Self {
+        let sample_rate = sound.sample_rate;
+        Self {
+            sample_rate,
+            state: Mutex::new(PcmState { sound, volume: Volume::default(), waiting: VecDeque::new(), read: 0 }),
+        }
     }
+}
 
+impl PcmState {
     /// Waits for `wanted` bytes, or for the audio to end.
-    fn fill(&self, state: &mut PcmState, wanted: usize) {
-        let mut drain_by = None;
-        while state.waiting.len() < wanted && !self.session.cancelled() {
-            match state.heard.try_recv() {
-                Ok(mut samples) => {
-                    state.volume.turn_up(&mut samples);
-                    self.show_level(state, &samples);
-                    state.waiting.extend(samples.iter().flat_map(|s| to_i16(*s).to_le_bytes()));
-                }
-                Err(TryRecvError::Disconnected) => return,
-                Err(TryRecvError::Empty) => {
-                    if self.session.finishing()
-                        && Instant::now() >= *drain_by.get_or_insert_with(|| Instant::now() + DRAIN_WITHIN)
-                    {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
+    fn fill(&mut self, wanted: usize) {
+        while self.waiting.len() < wanted {
+            let Some(samples) = self.sound.next() else { return };
+            let gain = self.volume.gain(&samples);
+            self.waiting.extend(samples.iter().flat_map(|s| to_i16(s * gain).to_le_bytes()));
         }
-    }
-
-    fn show_level(&self, state: &mut PcmState, samples: &[f32]) {
-        if samples.is_empty() || state.level_at.is_some_and(|at| at.elapsed() < LEVEL_EVERY) {
-            return;
-        }
-        state.level_at = Some(Instant::now());
-        let _ = self.tx.send(Event::Level(level(samples)));
     }
 }
 
 fn to_i16(sample: f32) -> i16 {
-    (sample * f32::from(i16::MAX)) as i16
-}
-
-/// How loud the samples are, from 0 to 1, with speech spread over most of that.
-fn level(samples: &[f32]) -> f32 {
-    let mean = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
-    (mean.sqrt() * 6.0).clamp(0.0, 1.0)
+    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
 }
 
 impl ISpStreamFormat_Impl for PcmStream_Impl {
     fn GetFormat(&self, format_id: *const GUID) -> Result<*mut WAVEFORMATEX> {
-        const BYTES: u16 = size_of::<i16>() as u16;
         unsafe {
             let format = CoTaskMemAlloc(size_of::<WAVEFORMATEX>()).cast::<WAVEFORMATEX>();
             if format.is_null() || format_id.is_null() {
                 return Err(E_POINTER.into());
             }
-            format.write(WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_PCM as u16,
-                nChannels: 1,
-                nSamplesPerSec: self.sample_rate,
-                nAvgBytesPerSec: self.sample_rate * u32::from(BYTES),
-                nBlockAlign: BYTES,
-                wBitsPerSample: BYTES * 8,
-                cbSize: 0,
-            });
+            format.write(pcm_format(self.sample_rate));
             // An out parameter, whatever the binding says.
             format_id.cast_mut().write(FORMAT_IS_WAVEFORMATEX);
             Ok(format)
@@ -376,7 +232,7 @@ impl ISequentialStream_Impl for PcmStream_Impl {
             return E_POINTER;
         }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        self.fill(&mut state, wanted as usize);
+        state.fill(wanted as usize);
         let count = state.waiting.len().min(wanted as usize);
         for (at, byte) in state.waiting.drain(..count).enumerate() {
             unsafe { into.cast::<u8>().add(at).write(byte) };
@@ -451,24 +307,5 @@ mod tests {
         assert_eq!(transcript.text(), "fix the build and run");
         assert_eq!(joined("修复构建", "然后运行"), "修复构建然后运行");
         assert_eq!(joined("", "hello"), "hello");
-    }
-
-    #[test]
-    fn quiet_speech_is_turned_up_and_loud_speech_is_not_clipped() {
-        let heard = |volume: &mut Volume, level: f32| {
-            let mut samples = [level, -level];
-            volume.turn_up(&mut samples);
-            samples[0]
-        };
-        assert!((heard(&mut Volume::default(), 0.08) - 0.32).abs() < 0.001);
-        assert!((heard(&mut Volume::default(), 0.5) - 0.9).abs() < 0.001);
-        assert!((heard(&mut Volume::default(), 1.0) - 1.0).abs() < 0.001);
-
-        // A click holds the volume down for a moment, not for the rest of the dictation.
-        let mut volume = Volume::default();
-        heard(&mut volume, 0.9);
-        assert!(heard(&mut volume, 0.08) < 0.1);
-        volume.turn_up(&mut [0.0; 48_000]);
-        assert!((heard(&mut volume, 0.08) - 0.32).abs() < 0.001);
     }
 }

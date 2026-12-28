@@ -872,6 +872,10 @@ pub(super) fn bar(
                             finishing.set(false);
                             listening.set(true);
                         }
+                        voice::Event::Downloading { percent } => host().say(tr_args(
+                            "app.sessions_composer.better_speech_recognition_is_downloading",
+                            &[("percent", &percent)],
+                        )),
                         voice::Event::Level(level) => {
                             if listening.get_untracked() && !finishing.get_untracked() {
                                 voice_level.set(level);
