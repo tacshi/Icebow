@@ -508,6 +508,148 @@ fn a_bare_name_finds_the_file_windows_can_start() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Runs `command` in `cmd.exe`, a native program, as a plugin with open network and returns what
+/// it wrote. `%OUTSIDE%` is a file of the user's outside the plugin, `%OWN%` one of the plugin's.
+async fn native_output(name: &str, filesystem: &str, command: &str) -> Result<String> {
+    let tmp = std::env::temp_dir().join(format!("icebow-win-native-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let icebow_home = tmp.join("icebow-home");
+    let plugin_dir = icebow_home.join("plugins").join(name);
+    let data_dir = icebow_home.join("plugins").join("data").join(name);
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let outside = tmp.join("id_rsa");
+    let own = plugin_dir.join("own.txt");
+    std::fs::write(&outside, "PRIVATE_KEY").unwrap();
+    std::fs::write(&own, "OWN_FILE").unwrap();
+    let perms = PermissionsSpec {
+        network: NetworkPermission::Unrestricted,
+        filesystem: filesystem.into(),
+        secrets: Vec::new(),
+        auth: Vec::new(),
+    };
+    let paths =
+        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let mut env = BTreeMap::new();
+    env.insert("OUTSIDE".to_owned(), outside.to_string_lossy().into_owned());
+    env.insert("OWN".to_owned(), own.to_string_lossy().into_owned());
+    let cfg = SpawnConfig {
+        plugin_id: name,
+        program: "cmd.exe",
+        args: &["/d".into(), "/c".into(), command.into()],
+        current_dir: &plugin_dir,
+        env: &env,
+        extra_env: &[],
+        permissions: &perms,
+        paths: &paths,
+    };
+    let mut child = spawn_sandboxed(&cfg)?;
+    let (mut out, mut err) = (String::new(), String::new());
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::try_join!(child.stdout.read_to_string(&mut out), child.stderr.read_to_string(&mut err))
+    })
+    .await
+    .expect("the native plugin must finish promptly")?;
+    child.handle.kill_and_wait().await;
+    drop(child.tree);
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(format!("{out}{err}"))
+}
+
+#[tokio::test]
+async fn native_program_with_network_reads_only_its_own_files() {
+    let said = native_output("native-sim", "none", "type %OWN% & type %OUTSIDE%").await.unwrap();
+    assert!(said.contains("OWN_FILE"), "its own files must stay readable: {said}");
+    assert!(!said.contains("PRIVATE_KEY"), "the user's files must stay unreadable: {said}");
+}
+
+#[tokio::test]
+#[ignore = "reaches the internet"]
+async fn native_program_kept_from_files_still_reaches_the_internet() {
+    let said = native_output("native-net-sim", "none", "curl.exe -sS -m 20 -o NUL -w %{http_code} https://example.com")
+        .await
+        .unwrap();
+    assert!(said.contains("200"), "{said}");
+}
+
+#[tokio::test]
+async fn native_program_windows_cannot_keep_from_files_is_refused() {
+    // Outside Program Files, Windows and the plugin's folder, as a runtime installed for one user.
+    let bin = std::env::temp_dir().join(format!("icebow-win-user-bin-{}", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join("python.exe");
+    std::fs::copy(r"C:\Windows\System32\where.exe", &program).unwrap();
+    let program = program.to_string_lossy();
+    let why = refusal("user-bin-sim", &program, "none", &[]).await.expect("must be refused");
+    assert!(why.contains("asks for no access to files"), "{why}");
+    assert_eq!(refusal("user-bin-host-sim", &program, "host", &[]).await, None);
+    let _ = std::fs::remove_dir_all(&bin);
+}
+
+#[tokio::test]
+async fn node_runs_an_installed_npm_package_by_its_script() {
+    let tmp = std::env::temp_dir().join(format!("icebow-win-npm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let icebow_home = tmp.join("icebow-home");
+    let plugin_dir = icebow_home.join("plugins").join("npm-sim");
+    let data_dir = icebow_home.join("plugins").join("data").join("npm-sim");
+    let packages = tmp.join("mcp").join("node_modules");
+    let dist = packages.join("@acme").join("server").join("dist");
+    let dep = packages.join("dep");
+    for dir in [&plugin_dir, &data_dir, &dist, &dep] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let private = tmp.join("mcp").join("private.txt");
+    std::fs::write(&private, "PRIVATE_KEY").unwrap();
+    std::fs::write(dist.join("..").join("package.json"), r#"{"name":"@acme/server","type":"module"}"#).unwrap();
+    std::fs::write(dep.join("package.json"), r#"{"name":"dep","type":"module","exports":"./dep.js"}"#).unwrap();
+    std::fs::write(dep.join("dep.js"), "export const dep = 'dep';\n").unwrap();
+    std::fs::write(dist.join("lib.js"), "export const lib = 'lib';\n").unwrap();
+    std::fs::write(
+        dist.join("index.js"),
+        r#"import fs from 'node:fs';
+import { dep } from 'dep';
+import { lib } from './lib.js';
+let outside = 'blocked';
+try { outside = fs.readFileSync(process.env.PRIVATE, 'utf8'); } catch {}
+process.stdout.write(`${dep} ${lib} ${outside}`);
+"#,
+    )
+    .unwrap();
+    let perms = PermissionsSpec {
+        network: NetworkPermission::Unrestricted,
+        filesystem: "worktree_read".into(),
+        secrets: Vec::new(),
+        auth: Vec::new(),
+    };
+    let paths =
+        SandboxPaths { icebow_home: &icebow_home, plugin_dir: &plugin_dir, data_dir: &data_dir, workspace_roots: &[] };
+    let mut env = BTreeMap::new();
+    env.insert("PRIVATE".to_owned(), private.to_string_lossy().into_owned());
+    let cfg = SpawnConfig {
+        plugin_id: "npm-sim",
+        program: "node",
+        args: &[dist.join("index.js").to_string_lossy().into_owned()],
+        current_dir: &plugin_dir,
+        env: &env,
+        extra_env: &[],
+        permissions: &perms,
+        paths: &paths,
+    };
+    let mut child = spawn_sandboxed(&cfg).unwrap();
+    let (mut out, mut err) = (String::new(), String::new());
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::try_join!(child.stdout.read_to_string(&mut out), child.stderr.read_to_string(&mut err))
+    })
+    .await
+    .expect("the package must finish promptly")
+    .unwrap();
+    child.handle.kill_and_wait().await;
+    drop(child.tree);
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(out, "dep lib blocked", "{err}");
+}
+
 const LEGACY_AC_SID: &str = "S-1-15-2-1732125029-1172485447-455639235-2602297491-614206955-1411567730-2610280474";
 
 #[test]
