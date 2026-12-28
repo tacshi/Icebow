@@ -1378,6 +1378,7 @@
       "agent": "Agent",
       "artifact": "Artifact",
       "artifacts": "Artifacts",
+      "better_speech_recognition_is_downloading": "Better speech recognition is downloading (%{percent}% of 127 MB). Until it's here, Windows' own is used.",
       "changing_what_you_said_sending_takes_its": "Changing what you said. Sending takes its place, and all after it.",
       "dictated_tap_ok_to_send": "Dictated · Tap OK to send",
       "discard": "Discard",
@@ -1390,6 +1391,7 @@
       "listening_src_tap_mic_to_finish": "Listening (%{src}) · Tap Mic to finish",
       "mac_mic": "Mac mic",
       "main": "Main",
+      "pc_mic": "PC mic",
       "point_at": "Point at",
       "quick_branch_and_pr": "Branch & PR",
       "quick_branch_and_pr_spoken": "Create a branch and open a pull request",
@@ -2717,7 +2719,7 @@
           }
         }
       },
-      "description": "Control Icebow on macOS from a Xiaomi Bluetooth Voice Remote (RC003 / 2 Pro) or compatible Android TV HID remote with D-pad spatial navigation, walkie-talkie BLE mic, and on-screen guide.",
+      "description": "Control Icebow on macOS and Windows from a Xiaomi Bluetooth Voice Remote (RC003 / 2 Pro) or compatible Android TV HID remote with D-pad spatial navigation, walkie-talkie BLE mic, and on-screen guide.",
       "name": "Xiaomi / Android TV Remote"
     }
   },

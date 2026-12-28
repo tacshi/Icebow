@@ -1378,6 +1378,7 @@
       "agent": "智能体",
       "artifact": "成果物",
       "artifacts": "成果物",
+      "better_speech_recognition_is_downloading": "正在下载更准确的语音识别（127 MB，已完成 %{percent}%）。下载完成前使用 Windows 自带的语音识别。",
       "changing_what_you_said_sending_takes_its": "正在修改你的消息。发送后将替换它及之后的所有内容。",
       "dictated_tap_ok_to_send": "听写内容 · 点按确定发送",
       "discard": "放弃",
@@ -1390,6 +1391,7 @@
       "listening_src_tap_mic_to_finish": "正在聆听（%{src}）· 点按麦克风结束",
       "mac_mic": "Mac 麦克风",
       "main": "主会话",
+      "pc_mic": "电脑麦克风",
       "point_at": "指向",
       "quick_branch_and_pr": "新建分支并提 PR",
       "quick_branch_and_pr_spoken": "新建分支并创建拉取请求",
@@ -2717,7 +2719,7 @@
           }
         }
       },
-      "description": "在 macOS 上使用小米蓝牙语音遥控器（RC003 / 2 Pro）或兼容的 Android TV HID 遥控器控制 Icebow，支持方向键空间导航、对讲式 BLE 麦克风和屏幕按键指南。",
+      "description": "在 macOS 和 Windows 上使用小米蓝牙语音遥控器（RC003 / 2 Pro）或兼容的 Android TV HID 遥控器控制 Icebow，支持方向键空间导航、对讲式 BLE 麦克风和屏幕按键指南。",
       "name": "小米 / Android TV 遥控器"
     }
   },

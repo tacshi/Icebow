@@ -431,6 +431,7 @@ fn phone_voice_task_spawned_from_talk_press_survives_talk_button_unmount() {
                     while let Some(ev) = rx.recv().await {
                         match ev {
                             crate::voice::Event::Started => listening.set(true),
+                            crate::voice::Event::Downloading { .. } => {}
                             crate::voice::Event::Level(level) => voice_level.set(level),
                             crate::voice::Event::Partial(text) => draft.set(text),
                             crate::voice::Event::Final(text) => {

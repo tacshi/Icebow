@@ -1378,6 +1378,7 @@
       "agent": "Agente",
       "artifact": "Artefacto",
       "artifacts": "Artefactos",
+      "better_speech_recognition_is_downloading": "Se está descargando un reconocimiento de voz mejor (%{percent} % de 127 MB). Hasta que llegue, se usa el de Windows.",
       "changing_what_you_said_sending_takes_its": "Estás cambiando lo que dijiste. Al enviar se reemplaza, junto con todo lo posterior.",
       "dictated_tap_ok_to_send": "Dictado · Toca OK para enviar",
       "discard": "Descartar",
@@ -1390,6 +1391,7 @@
       "listening_src_tap_mic_to_finish": "Escuchando (%{src}) · Toca el micrófono para terminar",
       "mac_mic": "Micrófono del Mac",
       "main": "Principal",
+      "pc_mic": "Micrófono del PC",
       "point_at": "Señalar",
       "quick_branch_and_pr": "Rama y PR",
       "quick_branch_and_pr_spoken": "Crear una rama y abrir una pull request",
@@ -2717,7 +2719,7 @@
           }
         }
       },
-      "description": "Controla Icebow en macOS con un mando de voz Bluetooth de Xiaomi (RC003 / 2 Pro) o un mando HID compatible con Android TV con navegación espacial por cruceta, micrófono BLE walkie-talkie y guía en pantalla.",
+      "description": "Controla Icebow en macOS y Windows con un mando de voz Bluetooth de Xiaomi (RC003 / 2 Pro) o un mando HID compatible con Android TV con navegación espacial por cruceta, micrófono BLE walkie-talkie y guía en pantalla.",
       "name": "Mando Xiaomi / Android TV"
     }
   },

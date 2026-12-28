@@ -1,10 +1,11 @@
-//! Native HID TV remote & BLE ATVV microphone backend (macOS `IOHIDManager` + `CoreBluetooth`).
+//! Native HID TV remote & BLE ATVV microphone backend (macOS `IOHIDManager` + `CoreBluetooth`,
+//! Windows raw input + WinRT GATT).
 //!
 //! Tracks tap vs double-tap vs long-press hold gestures, D-pad repeat, walkie-talkie mic
 //! press/release with stuck-key watchdog recovery, OS event suppression for unseized BLE remotes,
 //! and pocket-lock pause (Hold Power).
 
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 
 use std::{
     collections::HashMap,
@@ -18,11 +19,21 @@ use std::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub mod adpcm;
+mod atvv;
 #[cfg(target_os = "macos")]
 mod atvv_macos;
+#[cfg(target_os = "windows")]
+mod atvv_windows;
 #[cfg(target_os = "macos")]
 mod hid_macos;
+#[cfg(target_os = "windows")]
+mod hid_windows;
 mod trigger;
+
+#[cfg(target_os = "macos")]
+use atvv_macos::AtvvClient;
+#[cfg(target_os = "windows")]
+use atvv_windows::AtvvClient;
 
 pub use trigger::{RemoteButton, RemoteGesture, RemoteTrigger};
 
@@ -50,6 +61,14 @@ pub struct RemoteInfo {
     pub has_mic: bool,
 }
 
+impl RemoteInfo {
+    /// Whether this remote's Back and Volume buttons never reach an app. Windows has no key for the
+    /// codes Xiaomi's remotes send for them, and drops them.
+    pub fn loses_back_and_volume(&self) -> bool {
+        cfg!(target_os = "windows") && self.vendor_id == XIAOMI_VENDOR_ID
+    }
+}
+
 /// High-level events emitted by the native HID remote listener into the UI loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteEvent {
@@ -71,15 +90,15 @@ pub struct RemoteControl {
     paused: AtomicBool,
     stopped: AtomicBool,
     suppressor: Mutex<EventSuppressor>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     notify_reconfigure: Box<dyn Fn() + Send + Sync>,
-    #[cfg(target_os = "macos")]
-    atvv: Arc<atvv_macos::AtvvClient>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    atvv: Arc<AtvvClient>,
 }
 
 impl RemoteControl {
     /// Creates an in-memory `RemoteControl` with no backing hardware thread (for tests or
-    /// non-macOS platforms).
+    /// platforms without a listener).
     pub fn noop() -> Arc<Self> {
         Arc::new(Self {
             exclusive: AtomicBool::new(true),
@@ -88,10 +107,10 @@ impl RemoteControl {
             paused: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             suppressor: Mutex::new(EventSuppressor::default()),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             notify_reconfigure: Box::new(|| {}),
-            #[cfg(target_os = "macos")]
-            atvv: atvv_macos::AtvvClient::new(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            atvv: AtvvClient::new(),
         })
     }
 
@@ -194,7 +213,7 @@ impl RemoteControl {
     }
 
     fn reconfigure(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         (self.notify_reconfigure)();
     }
 
@@ -204,11 +223,11 @@ impl RemoteControl {
         if self.is_stopped() {
             return None;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.atvv.start_stream()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             None
         }
@@ -217,20 +236,27 @@ impl RemoteControl {
     /// Stops any active BLE ATVV remote mic stream and sends `MIC_CLOSE` so the remote exits voice
     /// mode cleanly.
     pub fn stop_ble_mic(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.atvv.stop_stream();
         }
     }
 }
 
-/// Starts the native desktop HID TV remote listener when supported (macOS).
+/// Starts the native desktop HID TV remote listener when supported (macOS and Windows).
+///
+/// On Windows, call it from the thread that runs the app's message loop: that is the queue the
+/// remote's own keystrokes are kept out of.
 pub fn start(exclusive: bool, wake_on_power: bool) -> Option<(UnboundedReceiver<RemoteEvent>, Arc<RemoteControl>)> {
     #[cfg(target_os = "macos")]
     {
         hid_macos::start(exclusive, wake_on_power)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        hid_windows::start(exclusive, wake_on_power)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (exclusive, wake_on_power);
         None

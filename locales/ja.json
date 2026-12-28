@@ -1378,6 +1378,7 @@
       "agent": "エージェント",
       "artifact": "アーティファクト",
       "artifacts": "アーティファクト",
+      "better_speech_recognition_is_downloading": "より精度の高い音声認識をダウンロードしています（127 MB 中 %{percent}%）。完了するまでは Windows の音声認識を使います。",
       "changing_what_you_said_sending_takes_its": "発言を編集中です。送信するとこの発言とそれ以降がすべて置き換わります。",
       "dictated_tap_ok_to_send": "音声入力 · OK をタップして送信",
       "discard": "破棄",
@@ -1390,6 +1391,7 @@
       "listening_src_tap_mic_to_finish": "聞き取り中（%{src}）· マイクをタップして終了",
       "mac_mic": "Mac のマイク",
       "main": "メイン",
+      "pc_mic": "PC のマイク",
       "point_at": "指し示す",
       "quick_branch_and_pr": "ブランチ作成と PR",
       "quick_branch_and_pr_spoken": "ブランチを作成してプルリクエストを開く",
@@ -2717,7 +2719,7 @@
           }
         }
       },
-      "description": "macOS 上の Icebow を Xiaomi Bluetooth 音声リモコン（RC003 / 2 Pro）や互換 Android TV HID リモコンで操作します。十字キーの空間ナビゲーション、トランシーバー式 BLE マイク、画面ガイドに対応。",
+      "description": "macOS と Windows 上の Icebow を Xiaomi Bluetooth 音声リモコン（RC003 / 2 Pro）や互換 Android TV HID リモコンで操作します。十字キーの空間ナビゲーション、トランシーバー式 BLE マイク、画面ガイドに対応。",
       "name": "Xiaomi / Android TV リモコン"
     }
   },

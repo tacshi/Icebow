@@ -1378,6 +1378,7 @@
       "agent": "에이전트",
       "artifact": "아티팩트",
       "artifacts": "아티팩트",
+      "better_speech_recognition_is_downloading": "더 정확한 음성 인식을 다운로드하는 중입니다(127MB 중 %{percent}%). 완료될 때까지 Windows 음성 인식을 사용합니다.",
       "changing_what_you_said_sending_takes_its": "보낸 메시지를 수정 중입니다. 보내면 이 메시지와 이후 내용이 모두 대체됩니다.",
       "dictated_tap_ok_to_send": "받아쓰기 · OK를 눌러 보내기",
       "discard": "버리기",
@@ -1390,6 +1391,7 @@
       "listening_src_tap_mic_to_finish": "듣는 중(%{src}) · 마이크를 눌러 끝내기",
       "mac_mic": "Mac 마이크",
       "main": "메인",
+      "pc_mic": "PC 마이크",
       "point_at": "가리키기",
       "quick_branch_and_pr": "브랜치 및 PR",
       "quick_branch_and_pr_spoken": "브랜치를 만들고 풀 리퀘스트 열기",
@@ -2717,7 +2719,7 @@
           }
         }
       },
-      "description": "macOS에서 Xiaomi 블루투스 음성 리모컨(RC003 / 2 Pro) 또는 호환 Android TV HID 리모컨으로 Icebow를 제어합니다. 방향키 공간 탐색, 무전기식 BLE 마이크 및 화면 가이드를 지원합니다.",
+      "description": "macOS와 Windows에서 Xiaomi 블루투스 음성 리모컨(RC003 / 2 Pro) 또는 호환 Android TV HID 리모컨으로 Icebow를 제어합니다. 방향키 공간 탐색, 무전기식 BLE 마이크 및 화면 가이드를 지원합니다.",
       "name": "Xiaomi / Android TV 리모컨"
     }
   },

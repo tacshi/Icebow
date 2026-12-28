@@ -34,6 +34,24 @@ ALLOWED = {
     "CC0-1.0", "CDLA-Permissive-2.0", "IJG", "ISC", "MIT", "MIT-0", "MPL-2.0", "NCSA", "OFL-1.1", "Unicode-3.0",
     "Unlicense", "WTFPL", "Zlib", "bzip2-1.0.6",
 }
+# What the prebuilt library that sherpa-onnx-sys links holds besides sherpa-onnx, at the versions its
+# cmake folder names. Their licences are in patches/sherpa-onnx-sys/notices.
+SPEECH = [
+    ("onnxruntime", "1.28.2", "MIT", "https://github.com/microsoft/onnxruntime"),
+    ("onnxruntime-third-party", "1.28.2", "see the text", "https://github.com/microsoft/onnxruntime"),
+    ("openfst", "1.8.5", "Apache-2.0", "https://github.com/csukuangfj/openfst"),
+    ("kaldifst", "1.9.2", "Apache-2.0", "https://github.com/k2-fsa/kaldifst"),
+    ("kaldi-decoder", "0.6.5", "Apache-2.0", "https://github.com/k2-fsa/kaldi-decoder"),
+    ("kaldi-hmm-gmm", "1.4.0", "Apache-2.0", "https://github.com/csukuangfj/kaldi-hmm-gmm"),
+    ("kaldi-native-fbank", "1.23.3", "Apache-2.0", "https://github.com/csukuangfj/kaldi-native-fbank"),
+    ("kaldi-native-io", "1.23.2", "Apache-2.0", "https://github.com/csukuangfj/kaldi_native_io"),
+    ("simple-sentencepiece", "0.7", "Apache-2.0", "https://github.com/pkufool/simple-sentencepiece"),
+    ("utf8proc", "2.12.0", "MIT AND Unicode-3.0", "https://github.com/JuliaStrings/utf8proc"),
+    ("kissfft", "febd4cae", "BSD-3-Clause", "https://github.com/mborgerding/kissfft"),
+    ("eigen", "5.0.1", "MPL-2.0", "https://gitlab.com/libeigen/eigen"),
+    ("json", "3.12.0", "MIT", "https://github.com/nlohmann/json"),
+    ("hclust-cpp", "2026-02-25", "BSD-2-Clause", "https://github.com/csukuangfj/hclust-cpp"),
+]
 FILES = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense|ofl)", re.I)
 
 
@@ -112,6 +130,9 @@ def kept():
             seen[(f"{folder.name} (font)", "")] = ("OFL-1.1", texts(folder), "")
     ghostty = ROOT / "patches/ghostty-vt-sys/LICENSE-GHOSTTY"
     seen[("Ghostty", "")] = ("MIT", [ghostty.read_text(encoding="utf-8").strip()], "https://ghostty.org")
+    for name, version, licence, source in SPEECH:
+        text = (ROOT / f"patches/sherpa-onnx-sys/notices/{name}.txt").read_text(encoding="utf-8")
+        seen[(name, version)] = (licence, [text.strip()], source)
     return seen
 
 

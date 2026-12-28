@@ -22,7 +22,7 @@ name = "Icebow"
 path = "src/main.rs"
 
 [workspace]
-exclude = ["patches/ghostty-vt", "patches/ghostty-vt-sys", "patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios", "patches/nsh-system-controls"]
+exclude = ["patches/ghostty-vt", "patches/ghostty-vt-sys", "patches/nsh-base", "patches/nsh-platform-apple", "patches/nsh-platform-ios", "patches/nsh-system-controls", "patches/sherpa-onnx-sys"]
 members = [
     "crates/icebow-proto",
     "crates/icebow-link",
@@ -134,16 +134,25 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "0.11.1", default-features = false, features = ["term", "svg", "shader", "net", "websocket", "updater", "webview", "webp"] }
+sha2 = { workspace = true }
+# Its `-sys` crate is patched: see patches/sherpa-onnx-sys.
+sherpa-onnx = "=2.0.4"
 windows = { version = "0.62", features = [
     "Data_Xml_Dom",
     "UI_Notifications",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Speech",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# What `windows`' `implement` macro names in the code it writes.
+windows-core = "0.62"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 nsh-platform-ios = { version = "0.11.1", default-features = false, features = ["shader"] }

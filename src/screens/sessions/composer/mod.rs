@@ -848,6 +848,10 @@ pub(super) fn bar(
                             finishing.set(false);
                             listening.set(true);
                         }
+                        voice::Event::Downloading { percent } => host().say(tr_args(
+                            "app.sessions_composer.better_speech_recognition_is_downloading",
+                            &[("percent", &percent)],
+                        )),
                         voice::Event::Level(level) => {
                             if listening.get_untracked() && !finishing.get_untracked() {
                                 voice_level.set(level);
@@ -941,7 +945,14 @@ pub(super) fn bar(
         });
     };
 
-    if is_desktop() && voice::available() {
+    if is_desktop() && voice::available_to_remotes() {
+        let computer_mic = || {
+            tr(if cfg!(target_os = "windows") {
+                "app.sessions_composer.pc_mic"
+            } else {
+                "app.sessions_composer.mac_mic"
+            })
+        };
         let start_remote_voice = move |hands_free: bool| {
             auto_send_pending.set(false);
             auto_send_seq.update(|s| *s = s.wrapping_add(1));
@@ -991,7 +1002,7 @@ pub(super) fn bar(
                                     *id
                                 });
                                 if let Ok(mac_events) = voice::start() {
-                                    remote_source.set(Some(tr("app.sessions_composer.mac_mic")));
+                                    remote_source.set(Some(computer_mic()));
                                     drive_voice(mac_events, prefix, true, fallback_id);
                                 }
                             }));
@@ -1006,7 +1017,7 @@ pub(super) fn bar(
 
             match voice::start() {
                 Ok(events) => {
-                    remote_source.set(Some(tr("app.sessions_composer.mac_mic")));
+                    remote_source.set(Some(computer_mic()));
                     drive_voice(events, prefix, true, run_id);
                 }
                 Err(why) => {

@@ -1378,6 +1378,7 @@
       "agent": "Agent",
       "artifact": "Artefact",
       "artifacts": "Artefacts",
+      "better_speech_recognition_is_downloading": "Une meilleure reconnaissance vocale est en cours de téléchargement (%{percent} % de 127 Mo). En attendant, celle de Windows est utilisée.",
       "changing_what_you_said_sending_takes_its": "Modification de votre message. L’envoi le remplace, ainsi que tout ce qui suit.",
       "dictated_tap_ok_to_send": "Dicté · Touchez OK pour envoyer",
       "discard": "Abandonner",
@@ -1390,6 +1391,7 @@
       "listening_src_tap_mic_to_finish": "Écoute (%{src}) · Touchez le micro pour terminer",
       "mac_mic": "Micro du Mac",
       "main": "Principale",
+      "pc_mic": "Micro du PC",
       "point_at": "Désigner",
       "quick_branch_and_pr": "Branche et PR",
       "quick_branch_and_pr_spoken": "Créer une branche et ouvrir une pull request",
@@ -2717,7 +2719,7 @@
           }
         }
       },
-      "description": "Contrôlez Icebow sur macOS avec une télécommande vocale Bluetooth Xiaomi (RC003 / 2 Pro) ou une télécommande HID Android TV compatible : navigation spatiale par croix directionnelle, micro BLE talkie-walkie et guide à l'écran.",
+      "description": "Contrôlez Icebow sur macOS et Windows avec une télécommande vocale Bluetooth Xiaomi (RC003 / 2 Pro) ou une télécommande HID Android TV compatible : navigation spatiale par croix directionnelle, micro BLE talkie-walkie et guide à l'écran.",
       "name": "Télécommande Xiaomi / Android TV"
     }
   },

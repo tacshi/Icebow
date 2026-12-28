@@ -572,3 +572,41 @@ fn stage_scroll_gates_keep_alive_canvases_and_supports_hold_right_and_navigate_h
     config.viewport = Size::new(Points(400.0), Points(300.0));
     let _app = Headless::start(config).unwrap();
 }
+
+/// Windows drops the Back button of Xiaomi's remotes, so Hold Left has to be it.
+#[cfg(target_os = "windows")]
+#[test]
+fn hold_left_goes_back_on_a_remote_whose_back_button_is_lost() {
+    static BACK_HITS: AtomicUsize = AtomicUsize::new(0);
+    BACK_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn HoldLeftHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+        let plugin = TvRemotePlugin::new(kb);
+        plugin.set_active(true, TvRemoteConfig::default());
+        kb.set_preset(Preset::plugin(TV_REMOTE_PRESET_KEY));
+        kb.register_action(ActionId::NavDismiss, || {
+            BACK_HITS.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        let remote = |vendor_id| RemoteInfo { name: "Remote".into(), vendor_id, product_id: 0x32B8, has_mic: false };
+
+        // A remote whose Back button works keeps Hold Left to itself.
+        plugin.simulate_connection(Some(remote(0x18D1)));
+        assert!(!plugin.handle_trigger(RemoteTrigger::hold(RemoteButton::Left), false));
+        assert_eq!(BACK_HITS.load(Ordering::SeqCst), 0);
+
+        plugin.simulate_connection(None);
+        plugin.simulate_connection(Some(remote(0x2717)));
+        assert!(plugin.handle_trigger(RemoteTrigger::hold(RemoteButton::Left), false));
+        assert_eq!(BACK_HITS.load(Ordering::SeqCst), 1);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(view)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<HoldLeftHarness>());
+    config.environment.os = Os::Windows;
+    config.viewport = Size::new(Points(400.0), Points(300.0));
+    let _app = Headless::start(config).unwrap();
+}
