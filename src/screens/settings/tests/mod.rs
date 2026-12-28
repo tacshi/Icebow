@@ -10,8 +10,8 @@ use nsh_core::{platform::Os, prelude::*};
 use super::{
     about::read_log_tail,
     agents::{
-        account_actions, add_to_order, agent_rows, custom_agent_row, move_in_order, remove_from_order,
-        resolved_failover_order,
+        account_actions, add_to_order, agent_rows, custom_agent_row, is_configured_agent, move_in_order,
+        remove_from_order, resolved_failover_order,
     },
     general::stop_hosting_warning,
     host_sidebar_detail,
@@ -73,6 +73,14 @@ fn each_agent_says_where_it_comes_from_and_who_it_is_signed_in_as_and_the_one_ne
     let given = HostSettings { agent: AGENT_AUTO.to_owned(), taking: Some("scripted_agent".into()), ..none };
     assert_eq!(given.usual_agent(), AGENT_CUSTOM, "one given as the host started stands as another agent");
     assert_eq!(rows(&given, true)[1], ("Another agent".into(), "scripted_agent".into(), true, String::new()));
+
+    // Configured vs. catalog partitioning: untouched uninstalled agents belong in the Add Agent picker.
+    assert!(!is_configured_agent(&offered("Kiro", false)));
+    assert!(is_configured_agent(&offered("Claude", true)));
+    assert!(is_configured_agent(&AgentOffer { installing: true, ..offered("Kiro", false) }));
+    assert!(is_configured_agent(&AgentOffer { trouble: "network failed".into(), ..offered("Kiro", false) }));
+    assert!(is_configured_agent(&AgentOffer { needs_adapter: true, ..offered("Codex", false) }));
+    assert!(is_configured_agent(&AgentOffer { source: AgentSource::Custom, ..offered("Kiro", false) }));
 }
 
 #[test]

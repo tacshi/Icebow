@@ -1988,11 +1988,14 @@
       "zoom_pane": "창 확대"
     },
     "widgets_agents": {
+      "add_agent": "에이전트 추가",
       "add_another_agent": "다른 에이전트 추가",
       "agents": "에이전트",
       "hide_its_settings": "설정 숨기기",
       "left_quota_left": "남은 할당량 %{left}",
       "new_sessions_start_with_it": ", 새 세션은 이 에이전트로 시작합니다",
+      "none_added": "추가된 에이전트가 없습니다",
+      "none_added_about": "내장 코딩 에이전트를 설치하거나 ACP 호환 CLI를 연결하세요.",
       "selected": "선택됨",
       "show_its_settings": "설정 보기",
       "use_in_icebow": "Icebow에서 사용"
@@ -3039,6 +3042,7 @@
         "switch_about": "다시 로그인하면 계정을 전환할 수 있습니다. Icebow 터미널에서 실행됩니다.",
         "title": "계정"
       },
+      "add_title": "에이전트 추가",
       "another_agent": "다른 에이전트",
       "another_agent_about": "지정한 명령으로 실행되며 Agent Client Protocol을 지원하는 모든 에이전트입니다.",
       "asking_choices": "%{agent}에서 선택 가능한 옵션을 확인하는 중…",
@@ -3123,6 +3127,10 @@
       "own_copy": "Icebow 관리 사본",
       "own_copy_update": "Icebow 관리 사본, %{version} 출시됨",
       "own_settings": "자체 설정",
+      "picker_available": "내장 에이전트",
+      "picker_custom": "사용자 지정",
+      "picker_installable": "Icebow로 설치",
+      "picker_local_only": "직접 설치한 버전 사용",
       "pin": {
         "default": "어댑터 빌드 시 포함된 Claude Code를 실행합니다. 다른 버전을 사용하려면 릴리스 버전이나 latest를 입력하세요.",
         "fetching": "Claude Agent SDK %{release}에서 Claude Code 가져오는 중…",
@@ -3146,6 +3154,7 @@
         "sign_in": "로그인하면 여기에 할당량이 표시됩니다.",
         "unsupported": "%{name}은(는) 아직 실시간 할당량 표시를 지원하지 않습니다."
       },
+      "search_placeholder": "에이전트 검색",
       "sign_out_a11y": "%{name}에서 로그아웃",
       "signed_in": "로그인됨",
       "source": {

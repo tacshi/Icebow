@@ -1988,11 +1988,14 @@
       "zoom_pane": "ペインを拡大"
     },
     "widgets_agents": {
+      "add_agent": "エージェントを追加",
       "add_another_agent": "別のエージェントを追加",
       "agents": "エージェント",
       "hide_its_settings": "設定を隠す",
       "left_quota_left": "残りクォータ %{left}",
       "new_sessions_start_with_it": "、新しいセッションはこれで開始します",
+      "none_added": "エージェントはまだ追加されていません",
+      "none_added_about": "組み込みのコーディングエージェントをインストールするか、ACP 対応の CLI を接続します。",
       "selected": "選択中",
       "show_its_settings": "設定を表示",
       "use_in_icebow": "Icebow で使う"
@@ -3039,6 +3042,7 @@
         "switch_about": "再度サインインするとアカウントを切り替えられます。Icebow のターミナルで実行されます。",
         "title": "アカウント"
       },
+      "add_title": "エージェントを追加",
       "another_agent": "別のエージェント",
       "another_agent_about": "指定したコマンドで起動でき、Agent Client Protocol に対応する任意のエージェント。",
       "asking_choices": "%{agent} で選択可能な設定を取得中…",
@@ -3123,6 +3127,10 @@
       "own_copy": "Icebow のコピー",
       "own_copy_update": "Icebow のコピー（%{version} が利用可能）",
       "own_settings": "エージェント固有の設定",
+      "picker_available": "組み込みエージェント",
+      "picker_custom": "カスタム",
+      "picker_installable": "Icebow でインストール",
+      "picker_local_only": "自分のインストールを使用",
       "pin": {
         "default": "アダプタのビルド時に組み込まれた Claude Code を実行します。別のバージョンを使うにはリリース番号または latest を指定してください。",
         "fetching": "Claude Agent SDK %{release} から Claude Code を取得中…",
@@ -3146,6 +3154,7 @@
         "sign_in": "サインインするとここにクォータが表示されます。",
         "unsupported": "%{name} はまだリアルタイムのクォータ表示に対応していません。"
       },
+      "search_placeholder": "エージェントを検索",
       "sign_out_a11y": "%{name} からサインアウト",
       "signed_in": "サインイン済み",
       "source": {
