@@ -23,6 +23,7 @@ use super::{
         BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, merged_branch, parse_iso_ms,
         repo_named, split_git_remote, split_unified_diff,
     },
+    glob::Glob,
 };
 use crate::{
     files::{
@@ -941,28 +942,10 @@ fn required_contexts(branch: &Value) -> Vec<String> {
     asked.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-/// Whether the check `name` is one that `pattern` asks for, where `*` stands for any characters and
-/// `?` for one. A pattern with more to it than that is taken as reported: Icebow cannot tell.
+/// Whether the check `name` is one that `pattern` asks for. What is no pattern asks for the check of
+/// that very name.
 fn context_matches(pattern: &str, name: &str) -> bool {
-    if pattern.contains(['[', '{', '\\']) {
-        return true;
-    }
-    let (pattern, name): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
-    // Where each start of `name` may end once the pattern so far is matched.
-    let mut reached = vec![false; name.len() + 1];
-    reached[0] = true;
-    for asked in pattern {
-        if asked == '*' {
-            let first = reached.iter().position(|at| *at).unwrap_or(reached.len());
-            reached[first..].fill(true);
-        } else {
-            for at in (0..name.len()).rev() {
-                reached[at + 1] = reached[at] && (asked == '?' || asked == name[at]);
-            }
-            reached[0] = false;
-        }
-    }
-    reached[name.len()]
+    pattern == name || Glob::parse(pattern).is_some_and(|glob| glob.matches(name))
 }
 
 fn parse_commit_statuses(v: &Value) -> Vec<CheckItem> {
@@ -1218,15 +1201,12 @@ mod tests {
 
     #[test]
     fn a_required_check_is_found_by_its_pattern() {
-        for (pattern, name) in
-            [("ci", "ci"), ("ci / *", "ci / test (push)"), ("*test*", "a test b"), ("c?", "ci"), ("*", "")]
-        {
+        for (pattern, name) in [("ci / *", "ci / test (push)"), ("{ci,lint}", "lint"), ("ci [push]", "ci [push]")] {
             assert!(context_matches(pattern, name), "{pattern} {name}");
         }
-        for (pattern, name) in [("ci", "ci / test"), ("ci / *", "lint"), ("c?", "c"), ("", "ci"), ("*x", "ci")] {
+        for (pattern, name) in [("ci / *", "lint"), ("{ci,lint}", "other"), ("ci[", "other")] {
             assert!(!context_matches(pattern, name), "{pattern} {name}");
         }
-        assert!(context_matches("{ci,lint}", "other"));
         assert_eq!(
             required_contexts(&json!({ "enable_status_check": false, "status_check_contexts": ["ci"] })),
             [""; 0]

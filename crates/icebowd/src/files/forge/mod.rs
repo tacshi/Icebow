@@ -10,6 +10,7 @@ mod common;
 mod forgejo;
 mod github;
 mod gitlab;
+mod glob;
 pub(crate) mod pattern;
 pub(crate) mod plugin;
 mod registry;
