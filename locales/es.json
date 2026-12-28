@@ -3830,6 +3830,7 @@
         "mcp_http_note_connectors": "Se conecta mediante Streamable HTTP y se sincroniza con tus otros equipos. Las credenciales del conector adjunto permanecen en el Keychain de cada equipo.",
         "mcp_http_note_no_connectors": "Se conecta mediante Streamable HTTP y se sincroniza con tus otros equipos. Añade cuentas en Ajustes → Conectores para autenticar servidores privados.",
         "mcp_name_a11y": "Nombre del complemento MCP",
+        "mcp_reads_files_note": "Este servidor podrá leer cualquier archivo que tú puedas leer, no solo tus proyectos, porque Windows no puede limitarlo. Añádelo solo si confías en él. Los servidores ejecutados con `node` se limitan a tus proyectos.",
         "mcp_stdio_note": "Se ejecuta localmente y se sincroniza con tus otros equipos. Los secretos permanecen en el Keychain de cada equipo.",
         "mcp_transport_a11y": "Transporte MCP",
         "mcp_url_a11y": "URL del servidor MCP remoto",
@@ -3916,6 +3917,7 @@
       "open_stage": "Abrir Escenario",
       "open_stage_named": "Abrir Escenario: %{name}",
       "reconnect_name": "Reconectar %{name}",
+      "reads_files": "En %{hosts}, este plugin puede leer cualquier archivo que tú puedas leer, no solo tus proyectos. Consérvalo solo si confías en él.",
       "reload": "Recargar",
       "reload_plugin": "Recargar complemento",
       "requires_newer_app": "Requiere una app de Icebow más reciente.",
@@ -4003,7 +4005,8 @@
         "staged_one": "v%{version} preparada (1 archivo)",
         "update_to": "Actualizar a v%{version}",
         "updating": "Actualizando"
-      }
+      },
+      "waits_for_node": "Descargando Node.js en %{hosts}. Este plugin se iniciará cuando termine."
     },
     "projects": {
       "checking_work": "Comprobando trabajo local…",

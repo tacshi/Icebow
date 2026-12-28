@@ -16,7 +16,8 @@ use std::{
 
 use serde_json::Value;
 
-use super::install::{newer, on_path};
+use super::install::newer;
+use crate::machine::program::on_path;
 
 pub(crate) const CODEX_PATH_ENV: &str = "CODEX_PATH";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(3);

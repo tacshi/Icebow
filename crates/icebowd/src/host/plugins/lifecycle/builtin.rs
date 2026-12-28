@@ -27,6 +27,11 @@ macro_rules! bundled_file {
     };
 }
 
+/// The host conversation every built-in `server.mjs` imports as `./sdk.mjs`. The repository keeps one
+/// copy, outside the plugins' own folders, and each installed plugin gets its own: the sandbox lets
+/// a plugin read no other folder.
+const SDK: (&str, &str) = ("sdk.mjs", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/sdk.mjs")));
+
 const BUNDLED_PLUGINS: &[BundledPlugin] = &[
     BundledPlugin {
         id: "linear",
@@ -34,38 +39,39 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         files: &[
             bundled_file!("linear", "icebow-plugin.json"),
             bundled_file!("linear", "server.mjs"),
+            SDK,
             bundled_file!("linear", "ui/board.html"),
         ],
     },
     BundledPlugin {
         id: "notion",
         seeded: false,
-        files: &[bundled_file!("notion", "icebow-plugin.json"), bundled_file!("notion", "server.mjs")],
+        files: &[bundled_file!("notion", "icebow-plugin.json"), bundled_file!("notion", "server.mjs"), SDK],
     },
     BundledPlugin {
         id: "figma",
         seeded: false,
-        files: &[bundled_file!("figma", "icebow-plugin.json"), bundled_file!("figma", "server.mjs")],
+        files: &[bundled_file!("figma", "icebow-plugin.json"), bundled_file!("figma", "server.mjs"), SDK],
     },
     BundledPlugin {
         id: "slack",
         seeded: false,
-        files: &[bundled_file!("slack", "icebow-plugin.json"), bundled_file!("slack", "server.mjs")],
+        files: &[bundled_file!("slack", "icebow-plugin.json"), bundled_file!("slack", "server.mjs"), SDK],
     },
     BundledPlugin {
         id: "discord",
         seeded: false,
-        files: &[bundled_file!("discord", "icebow-plugin.json"), bundled_file!("discord", "server.mjs")],
+        files: &[bundled_file!("discord", "icebow-plugin.json"), bundled_file!("discord", "server.mjs"), SDK],
     },
     BundledPlugin {
         id: "atlassian",
         seeded: false,
-        files: &[bundled_file!("atlassian", "icebow-plugin.json"), bundled_file!("atlassian", "server.mjs")],
+        files: &[bundled_file!("atlassian", "icebow-plugin.json"), bundled_file!("atlassian", "server.mjs"), SDK],
     },
     BundledPlugin {
         id: "azure-devops",
         seeded: false,
-        files: &[bundled_file!("azure-devops", "icebow-plugin.json"), bundled_file!("azure-devops", "server.mjs")],
+        files: &[bundled_file!("azure-devops", "icebow-plugin.json"), bundled_file!("azure-devops", "server.mjs"), SDK],
     },
     BundledPlugin {
         id: "preview-tunnel",
@@ -73,6 +79,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         files: &[
             bundled_file!("preview-tunnel", "icebow-plugin.json"),
             bundled_file!("preview-tunnel", "server.mjs"),
+            SDK,
             bundled_file!("preview-tunnel", "ui/panel.html"),
         ],
     },
@@ -82,6 +89,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         files: &[
             bundled_file!("mobile-ota", "icebow-plugin.json"),
             bundled_file!("mobile-ota", "server.mjs"),
+            SDK,
             bundled_file!("mobile-ota", "projects.mjs"),
             bundled_file!("mobile-ota", "inspect.mjs"),
             bundled_file!("mobile-ota", "tunnels.mjs"),
@@ -227,6 +235,9 @@ mod tests {
             assert!(is_built_in(bundle.id));
             let mut disk_files = BTreeSet::new();
             collect_relative_files(&repo_plugins.join(bundle.id), &repo_plugins.join(bundle.id), &mut disk_files);
+            if disk_files.contains("server.mjs") {
+                disk_files.insert(SDK.0.to_owned());
+            }
             let bundled_files: BTreeSet<String> = bundle.files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
             assert_eq!(
                 bundled_files, disk_files,

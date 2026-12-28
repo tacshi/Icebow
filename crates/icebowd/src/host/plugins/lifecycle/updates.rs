@@ -23,6 +23,7 @@ use super::super::{
         CachedUpdateCheck, FetchPolicy, MANIFEST_FILE, PluginManifest, PluginSource, hash_files, is_safe_relative,
         sha256_bytes, valid_github_repo, validate_url_syntax,
     },
+    sandbox,
     triggers::now_unix_ms,
 };
 
@@ -1368,7 +1369,12 @@ impl PluginManager {
         let staged_hash = hash_plugin_dir(&staging)?;
         let files = list_plugin_files(&staging)?;
         let has_secrets = self.secrets.has_any_for_plugin(id);
-        let warnings = compute_update_warnings(&slot.manifest, &manifest, has_secrets);
+        let mut warnings = compute_update_warnings(&slot.manifest, &manifest, has_secrets);
+        let reads_user_files =
+            |m: &PluginManifest, dir: &Path| sandbox::reads_user_files(&m.runtime.command, &m.permissions, dir);
+        if reads_user_files(&manifest, &staging) && !reads_user_files(&slot.manifest, &slot.dir) {
+            warnings.push(sandbox::READS_USER_FILES.to_owned());
+        }
         let preview = PluginUpdatePreview {
             plugin: id.to_owned(),
             name: manifest.name.clone(),

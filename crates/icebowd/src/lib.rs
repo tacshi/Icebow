@@ -73,6 +73,8 @@ pub struct HostOverrides {
     pub isolate_process_proxy: bool,
     /// Allows loopback `http://127.0.0.1` / `localhost` OAuth endpoints for local integration tests.
     pub allow_local_oauth: bool,
+    /// Runs Node.js plugins on the computer's own Node.js, without downloading Icebow's.
+    pub no_node_download: bool,
 }
 
 impl HostOverrides {

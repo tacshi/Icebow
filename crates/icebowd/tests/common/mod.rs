@@ -99,6 +99,7 @@ pub fn home(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&home);
     let mut overrides = icebowd::HostOverrides::new();
     overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
     icebowd::set_host_overrides(&home, overrides);
     home
 }

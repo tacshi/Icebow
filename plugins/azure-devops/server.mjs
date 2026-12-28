@@ -1,4 +1,4 @@
-import { createInterface } from 'node:readline';
+import { hostCall, serve } from './sdk.mjs';
 
 const API_ORIGIN = (process.env.AZURE_DEVOPS_API_URL || 'https://dev.azure.com').replace(/\/+$/, '');
 const VSSPS_ORIGIN = (process.env.AZURE_DEVOPS_VSSPS_URL || 'https://app.vssps.visualstudio.com').replace(/\/+$/, '');
@@ -6,26 +6,12 @@ const API_VERSION = '7.1';
 const NOT_CONNECTED_MSG =
   'Azure DevOps is not connected. Paste an Azure DevOps personal access token in Settings → Connectors.';
 
-let nextRpcId = 1;
-const pendingHostCalls = new Map();
 let cachedConfig = { organizations: '' };
-
-function send(msg) {
-  process.stdout.write(JSON.stringify(msg) + '\n');
-}
-
-function callHost(method, params) {
-  return new Promise((resolve, reject) => {
-    const id = nextRpcId++;
-    pendingHostCalls.set(id, { resolve, reject });
-    send({ jsonrpc: '2.0', id, method, params });
-  });
-}
 
 async function getAuthHeader() {
   let issued;
   try {
-    issued = await callHost('auth.get_token', { auth_id: 'azure-devops' });
+    issued = await hostCall('auth.get_token', { auth_id: 'azure-devops' });
   } catch {
     throw new Error(NOT_CONNECTED_MSG);
   }
@@ -535,51 +521,8 @@ async function handleForge(req) {
   }
 }
 
-const rl = createInterface({ input: process.stdin });
-rl.on('line', async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let msg;
-  try {
-    msg = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-  if (msg.method) {
-    try {
-      let result = {};
-      if (msg.method === 'plugin.initialize') {
-        cachedConfig = { ...cachedConfig, ...(msg.params?.config || {}) };
-        result = { ready: true };
-      } else if (msg.method === 'plugin.config_changed') {
-        cachedConfig = { ...cachedConfig, ...(msg.params?.config || {}) };
-      } else if (msg.method === 'plugin.shutdown') {
-        send({ jsonrpc: '2.0', id: msg.id, result: {} });
-        process.exit(0);
-      } else if (msg.method === 'plugin.forge') {
-        result = await handleForge(msg.params);
-      } else {
-        throw new Error(`Unsupported method: ${msg.method}`);
-      }
-      if (msg.id !== undefined) {
-        send({ jsonrpc: '2.0', id: msg.id, result });
-      }
-    } catch (err) {
-      if (msg.id !== undefined) {
-        send({
-          jsonrpc: '2.0',
-          id: msg.id,
-          error: { code: -32000, message: err?.message || String(err) },
-        });
-      }
-    }
-  } else if (msg.id !== undefined && pendingHostCalls.has(msg.id)) {
-    const entry = pendingHostCalls.get(msg.id);
-    pendingHostCalls.delete(msg.id);
-    if (msg.error) {
-      entry.reject(new Error(msg.error.message || 'Host RPC error'));
-    } else {
-      entry.resolve(msg.result);
-    }
-  }
-});
+function takeConfig({ config }) {
+  cachedConfig = { ...cachedConfig, ...config };
+}
+
+serve({ initialize: takeConfig, config_changed: takeConfig, forge: handleForge }, { strict: true });

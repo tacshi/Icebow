@@ -14,8 +14,8 @@ use crate::{
     desk::Desk,
     i18n::{Tr, l, tr, tr_string},
     ui::{
-        NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, label, note, pick,
-        plugin_install_bar, plugin_source_card, segmented,
+        Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, fingers, ink, label,
+        note, pick, plugin_install_bar, plugin_source_card, segmented,
     },
 };
 
@@ -153,35 +153,43 @@ pub(super) fn connector_choices(accounts: &[MergedAccount]) -> Vec<Pick> {
     choices
 }
 
-/// Splits a command line string into argv tokens, honoring single and double quotes.
-#[cfg(test)]
-pub(super) fn split_command_line(raw: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some(q) if ch == q => quote = None,
-            Some(_) => cur.push(ch),
-            None if ch == '\'' || ch == '"' => quote = Some(ch),
-            None if ch == '\\' => {
-                if let Some(next) = chars.next() {
-                    cur.push(next);
-                }
-            }
-            None if ch.is_whitespace() => {
-                if !cur.is_empty() {
-                    args.push(std::mem::take(&mut cur));
-                }
-            }
-            None => cur.push(ch),
+/// An MCP server's command as this computer runs it. Windows cannot limit which files `npx` reads,
+/// so its host refuses it: there, a package is installed first and run by its script.
+const MCP_COMMAND_EXAMPLE: &str = if cfg!(windows) {
+    r"node C:\mcp\node_modules\@sentry\mcp-server\dist\index.js"
+} else {
+    "npx -y @sentry/mcp-server"
+};
+
+/// Whether an MCP server run by `command` could read any file of the user's on Windows, which limits
+/// only Node.js. What its host refuses to start, as `npx`, is left out.
+fn reads_user_files_on_windows(command: &[String]) -> bool {
+    let Some(program) = command.first() else { return false };
+    let name = program.rsplit(['\\', '/']).next().unwrap_or(program).to_ascii_lowercase();
+    let is_batch = name.ends_with(".cmd") || name.ends_with(".bat");
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    !is_batch && !matches!(name, "" | "node" | "npx" | "npm")
+}
+
+/// Splits a command line into its words, honoring quotes, or `None` when one is left open. On
+/// `windows` a backslash is part of a path, and elsewhere it escapes what follows, as in a shell.
+fn split_command_line(raw: &str, windows: bool) -> Option<Vec<String>> {
+    if !windows {
+        return shell_words::split(raw).ok();
+    }
+    let mut escaped = String::with_capacity(raw.len());
+    let mut quote = None;
+    for ch in raw.chars() {
+        match (ch, quote) {
+            ('\\', Some('\'')) => {}
+            ('\\', _) => escaped.push('\\'),
+            ('"' | '\'', None) => quote = Some(ch),
+            (_, Some(open)) if ch == open => quote = None,
+            _ => {}
         }
+        escaped.push(ch);
     }
-    if !cur.is_empty() {
-        args.push(cur);
-    }
-    args
+    shell_words::split(&escaped).ok()
 }
 
 pub(super) fn mcp_text_field(
@@ -362,7 +370,7 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
             if raw_cmd.trim().is_empty() {
                 return;
             }
-            let Ok(command) = shell_words::split(raw_cmd.trim()) else {
+            let Some(command) = split_command_line(raw_cmd.trim(), cfg!(windows)) else {
                 own_host.say(tr_string("i18n_fixes.invalid_mcp_command"));
                 return;
             };
@@ -429,7 +437,7 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                             )))
                             .child(view().min_w(px(210.0)).flex_grow(2.0).child(mcp_text_field(
                                 mcp_command,
-                                "npx -y @sentry/mcp-server",
+                                MCP_COMMAND_EXAMPLE,
                                 "settings.plugins.add.mcp_command_a11y",
                                 true,
                             )))
@@ -516,6 +524,13 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                         tr("settings.plugins.add.mcp_stdio_note")
                     }
                 };
+                let warns_of_reads = move || {
+                    cfg!(windows)
+                        && mcp_transport.get() == MCP_STDIO
+                        && mcp_command
+                            .with(|raw| split_command_line(raw.trim(), true))
+                            .is_some_and(|command| reads_user_files_on_windows(&command))
+                };
                 view()
                     .gap_2()
                     .p_3()
@@ -528,6 +543,12 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                     .child(stdio_row)
                     .child(http_row)
                     .child(note(mcp_note))
+                    .child(when(warns_of_reads, || {
+                        label(Tr("settings.plugins.add.mcp_reads_files_note"), Type::Step)
+                            .text_pretty()
+                            .text_color(|| ink(Ink::AttentionText))
+                            .test_id("plugins-mcp-reads-files")
+                    }))
             },
         );
 
@@ -592,11 +613,39 @@ mod tests {
 
     #[test]
     fn split_command_line_handles_quotes_and_flags() {
+        let words = |raw: &str, windows: bool| split_command_line(raw, windows).unwrap();
+        for windows in [false, true] {
+            assert_eq!(
+                words(r#"npx -y @modelcontextprotocol/server-filesystem "/Users/ada/My Docs""#, windows),
+                ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/ada/My Docs"]
+            );
+            assert!(words("   ", windows).is_empty());
+            assert_eq!(split_command_line(r#"node "open"#, windows), None);
+        }
+    }
+
+    #[test]
+    fn warns_of_programs_windows_does_not_limit() {
+        let reads = |raw: &str| reads_user_files_on_windows(&split_command_line(raw, true).unwrap());
+        for raw in ["uvx mcp-server-git", r"C:\Python313\python.exe server.py", r#""C:\My Tools\server.exe""#] {
+            assert!(reads(raw), "{raw}");
+        }
+        for raw in ["", r"node C:\mcp\index.js", r#""C:\Program Files\nodejs\node.exe" a.js"#, "npx -y pkg", "tool.cmd"]
+        {
+            assert!(!reads(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn split_command_line_keeps_the_backslashes_of_windows_paths() {
+        let words = |raw: &str| split_command_line(raw, true).unwrap();
+        assert_eq!(words(r"node C:\mcp\index.js"), ["node", r"C:\mcp\index.js"]);
         assert_eq!(
-            split_command_line(r#"npx -y @modelcontextprotocol/server-filesystem "/Users/ada/My Docs""#),
-            vec!["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/ada/My Docs"]
+            words(r#""C:\Program Files\x\x.exe" --dir "C:\My Docs\""#),
+            [r"C:\Program Files\x\x.exe", "--dir", r"C:\My Docs\"]
         );
-        assert_eq!(split_command_line("   "), Vec::<String>::new());
+        assert_eq!(words(r"node 'C:\My Docs\a.js'"), ["node", r"C:\My Docs\a.js"]);
+        assert_eq!(split_command_line(r"cat My\ Docs", false).unwrap(), ["cat", "My Docs"]);
     }
 
     #[test]

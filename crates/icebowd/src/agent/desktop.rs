@@ -6,7 +6,7 @@ use std::ffi::OsString;
 
 use icebow_proto::SessionId;
 
-use super::catalog::on_path;
+use crate::machine::program::on_path;
 
 const SESSION: &str = "AGENT_DESKTOP_SESSION";
 /// `agent-desktop` requires session IDs to be 1-64 characters of `[A-Za-z0-9_-]`.

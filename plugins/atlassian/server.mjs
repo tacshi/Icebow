@@ -1,39 +1,11 @@
-import { createInterface } from 'node:readline';
+import { hostCall, serve } from './sdk.mjs';
 
 const NOT_CONNECTED_MSG = 'Atlassian is not connected. Connect your Atlassian account in Settings → Connectors.';
 const NO_SITE_MSG = 'Set your Atlassian Site URL (e.g. https://your-team.atlassian.net) in Settings → Plugins → Atlassian.';
 const ATLASSIAN_API_URL = (process.env.ATLASSIAN_API_URL || 'https://api.atlassian.com').replace(/\/+$/, '');
 
-let nextRpcId = 1;
-const pendingHostCalls = new Map();
 let cachedConfig = { site_url: '' };
 let cachedResources = null;
-
-function hostCall(method, params, timeoutMs = 30000) {
-  return new Promise((resolve, reject) => {
-    if (stdinClosed) {
-      reject(new Error('Host stdin closed'));
-      return;
-    }
-    const id = nextRpcId++;
-    const timer = setTimeout(() => {
-      if (pendingHostCalls.delete(id)) {
-        reject(new Error(`Host RPC ${method} timed out`));
-      }
-    }, timeoutMs);
-    pendingHostCalls.set(id, {
-      resolve: (val) => {
-        clearTimeout(timer);
-        resolve(val);
-      },
-      reject: (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    });
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  });
-}
 
 async function refreshConfig() {
   try {
@@ -291,80 +263,12 @@ async function handleTool(tool, args = {}) {
   throw new Error(`Unknown atlassian tool: ${tool}`);
 }
 
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-let inFlight = 0;
-let stdinClosed = false;
-const rejectAllPendingHostCalls = () => {
-  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
-    pendingHostCalls.delete(id);
-    pending.reject(new Error('Host stdin closed'));
-  }
-};
-const maybeExit = () => {
-  if (stdinClosed && inFlight === 0) process.exit(0);
-};
-rl.on('close', () => {
-  stdinClosed = true;
-  rejectAllPendingHostCalls();
-  maybeExit();
-});
-process.stdin.on('end', () => {
-  stdinClosed = true;
-  rejectAllPendingHostCalls();
-  maybeExit();
-});
+function takeConfig({ config }) {
+  if (config) cachedConfig = { ...cachedConfig, ...config };
+}
 
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-  let frame;
-  try {
-    frame = JSON.parse(line);
-  } catch {
-    return;
-  }
-  if (!frame.method) {
-    if (frame.id != null && pendingHostCalls.has(frame.id)) {
-      const pending = pendingHostCalls.get(frame.id);
-      pendingHostCalls.delete(frame.id);
-      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-      else pending.resolve(frame.result);
-    }
-    return;
-  }
-  inFlight += 1;
-  const hasId = frame.id !== undefined && frame.id !== null;
-  const reply = (result) => {
-    if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
-  };
-  const fail = (err) => {
-    if (!hasId) return;
-    process.stdout.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: frame.id,
-        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
-      }) + '\n',
-    );
-  };
-  try {
-    if (frame.method === 'plugin.initialize') {
-      if (frame.params?.config) cachedConfig = { ...cachedConfig, ...frame.params.config };
-      reply({ protocol: 'icebow-plugin/1' });
-    } else if (frame.method === 'plugin.config_changed') {
-      if (frame.params?.config) cachedConfig = { ...cachedConfig, ...frame.params.config };
-      reply({ ok: true });
-    } else if (frame.method === 'plugin.tool_call') {
-      reply(await handleTool(frame.params?.tool, frame.params?.arguments));
-    } else if (frame.method === 'plugin.shutdown') {
-      reply({ ok: true });
-      process.exit(0);
-    } else {
-      reply({ ok: true });
-    }
-  } catch (err) {
-    fail(err);
-  } finally {
-    inFlight -= 1;
-    maybeExit();
-  }
+serve({
+  initialize: takeConfig,
+  config_changed: takeConfig,
+  tool_call: ({ tool, arguments: args }) => handleTool(tool, args),
 });

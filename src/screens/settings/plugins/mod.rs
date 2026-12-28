@@ -2,7 +2,7 @@
 //! runtime health, Stage shortcuts, config fields, and Keychain-backed secrets relayed in memory
 //! over encrypted `icebow/2`.
 
-use icebow_proto::{BuiltInPlugin, Call, CanvasScope, PluginSyncState, PluginTier};
+use icebow_proto::{BuiltInPlugin, Call, CanvasScope, PluginSummary, PluginSyncState, PluginTier};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -32,7 +32,7 @@ use badges::{
 };
 use details::plugin_details;
 use fleet::{
-    MergedPlugin, connected_plugin_hosts, merged_built_ins, merged_plugins, stage_host_for_plugin,
+    MergedPlugin, connected_plugin_hosts, hosts_where, merged_built_ins, merged_plugins, stage_host_for_plugin,
     target_host_for_plugin,
 };
 
@@ -378,6 +378,22 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
         });
 
+        let host_banner = move |key: &'static str, tone: fn() -> AdaptiveColor, holds: fn(&PluginSummary) -> bool| {
+            let hosts = move || item.with(|plugin| hosts_where(&plugin.hosts, holds));
+            when(
+                move || !hosts().is_empty(),
+                move || {
+                    view().pb_2().pl(px(15.0)).child(
+                        label(move || tr_args(key, &[("hosts", &hosts())]), Type::Micro).text_pretty().text_color(tone),
+                    )
+                },
+            )
+        };
+        let node_banner =
+            host_banner("settings.plugins.waits_for_node", || theme().muted_foreground, |plugin| plugin.waits_for_node);
+        let reads_banner =
+            host_banner("settings.plugins.reads_files", || ink(Ink::AttentionText), |plugin| plugin.reads_user_files);
+
         let id_for_rule = stored(id.clone());
         let details = when(is_open, move || {
             plugin_details(desk, open, connect, item, id_stored.get(), expanded, previewing_update, applying_update)
@@ -388,6 +404,8 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             .child(header)
             .child(row_body)
             .child(trouble_banner)
+            .child(node_banner)
+            .child(reads_banner)
             .child(details)
             .child(when(move || !is_last_plugin(), rule))
     };

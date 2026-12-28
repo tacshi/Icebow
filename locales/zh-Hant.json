@@ -3830,6 +3830,7 @@
         "mcp_http_note_connectors": "透過 Streamable HTTP 連線並同步至你的其他電腦。關聯的連接器憑證僅儲存在各台電腦的 Keychain 中。",
         "mcp_http_note_no_connectors": "透過 Streamable HTTP 連線並同步至你的其他電腦。若需驗證私有伺服器，請到「設定 → 連接器」新增帳號。",
         "mcp_name_a11y": "MCP 外掛名稱",
+        "mcp_reads_files_note": "Windows 無法限制此伺服器，因此它能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時新增。使用 `node` 執行的伺服器只能讀取你的專案。",
         "mcp_stdio_note": "於本機執行並同步至你的其他電腦。密鑰僅儲存在各台電腦的 Keychain 中。",
         "mcp_transport_a11y": "MCP 傳輸方式",
         "mcp_url_a11y": "遠端 MCP 伺服器 URL",
@@ -3916,6 +3917,7 @@
       "open_stage": "開啟舞台",
       "open_stage_named": "開啟舞台：%{name}",
       "reconnect_name": "重新連線 %{name}",
+      "reads_files": "在 %{hosts} 上，此外掛能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時保留。",
       "reload": "重新載入",
       "reload_plugin": "重新載入外掛",
       "requires_newer_app": "需要較新版本的 Icebow 應用程式。",
@@ -4003,7 +4005,8 @@
         "staged_one": "已暫存 v%{version}（1 個檔案）",
         "update_to": "更新至 v%{version}",
         "updating": "正在更新"
-      }
+      },
+      "waits_for_node": "正在 %{hosts} 上下載 Node.js。完成後此外掛會啟動。"
     },
     "projects": {
       "checking_work": "正在檢查本機變更…",

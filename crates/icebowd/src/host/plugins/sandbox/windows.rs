@@ -7,12 +7,14 @@
 //! - **Zero User-Repository Mutation:** Every `SetNamedSecurityInfoW` call is strictly confined to
 //!   `<ICEBOW_HOME>` (`ensure_inside_icebow_home`); user git repositories and `$USERPROFILE`
 //!   folders are never relabeled or modified.
-//! - **AppContainer (non-Node native binaries, `filesystem: "none"` + `network: false`):**
+//! - **AppContainer (non-Node native binaries, `filesystem: "none"`):**
 //!   Dynamically loads `CreateAppContainerProfile` / `DeriveAppContainerSidFromAppContainerName`
 //!   from `userenv.dll` and spawns with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`
-//!   (`CapabilityCount = 0`) when a non-Node native binary lives in a system-accessible location,
-//!   giving kernel-enforced `afd.sys` network blocking and `%USERPROFILE%` isolation without
-//!   modifying any ACL on `<ICEBOW_HOME>`'s root or `worktrees`.
+//!   when a non-Node native binary lives in a system-accessible location, giving kernel-enforced
+//!   `afd.sys` network blocking (no capabilities, or `NETWORK_CAPABILITIES` when `network` is
+//!   permitted) and `%USERPROFILE%` isolation without modifying any ACL on `<ICEBOW_HOME>`'s root
+//!   or `worktrees`. One that cannot run in it is refused. Programs of this computer listening on
+//!   loopback stay out of its reach.
 //! - **Per-Plugin Restricted-SID Low-Integrity Token:** Derives a unique deterministic SID
 //!   (`S-1-5-99-…`) per plugin ID and passes `SidsToRestrict` (including `S-1-5-12` and the
 //!   current logon SID so DLL initialization succeeds cleanly) to `CreateRestrictedToken`
@@ -25,6 +27,13 @@
 //!   denies without mutating host ACLs), Node.js runtimes preload a read-only network/subprocess
 //!   lockdown script inside `<ICEBOW_HOME>\plugins\.icebow-no-net.cjs` (synced to ESM built-ins),
 //!   and arbitrary non-Node native binaries fail closed rather than running with open WinSock.
+//! - **Fail-Closed File Restrictions:** The Low-Integrity token does not stop reads of the user's
+//!   files, so Node.js runs under its own Permission Model flags. Unless `filesystem: "host"` is
+//!   declared, a Node.js too old for those flags, one supplied by the plugin itself, and batch
+//!   scripts such as `npx.cmd` (which start a Node.js the flags never reach) are refused.
+//!   **Not covered:** a native binary with `filesystem: "worktree_*"` and network, which an
+//!   AppContainer could not let into user repositories without changing their ACLs, can read
+//!   whatever the user can outside `<ICEBOW_HOME>`.
 //! - **Hardened Job Object & Handle Hygiene:** Assigns the suspended child to a Job Object with
 //!   `KILL_ON_JOB_CLOSE`, `DIE_ON_UNHANDLED_EXCEPTION`, and all eight `JOB_OBJECT_UILIMIT_*`
 //!   restrictions, restricting inherited handles to the three stdio pipes.
@@ -88,7 +97,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
+use super::{super::manifest::PermissionsSpec, FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
 use crate::machine::{
     acl::{apply_sddl_security, leave_only_inherited, strip_verbatim_prefix},
     terminals::job::Tree,
@@ -102,6 +111,9 @@ const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES_VAL: usize = 0x0002_0009;
 const HRESULT_ALREADY_EXISTS: i32 = 0x8007_00B7u32 as i32;
 
 const LOW_INTEGRITY_SID: &str = "S-1-16-4096";
+/// What an AppContainer needs to use the network: `internetClient`, `internetClientServer` and
+/// `privateNetworkClientServer`.
+const NETWORK_CAPABILITIES: [&str; 3] = ["S-1-15-3-1", "S-1-15-3-2", "S-1-15-3-3"];
 const SDDL_MEDIUM_NO_READ_WRITE_FILE: &str = "S:(ML;;NRNW;;;ME)";
 const SDDL_MEDIUM_NO_READ_WRITE_DIR: &str = "S:(ML;OICI;NRNW;;;ME)";
 const SDDL_MEDIUM_NO_WRITE_FILE: &str = "S:(ML;;NW;;;ME)";
@@ -373,23 +385,24 @@ fn clean_canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).map(|p| strip_verbatim_prefix(&p)).unwrap_or_else(|_| strip_verbatim_prefix(path))
 }
 
+/// Whether `target` is `base` or somewhere under it, once links and aliases are resolved.
+fn is_within(base: &Path, target: &Path) -> bool {
+    let base = clean_canonical(base).to_string_lossy().to_ascii_lowercase();
+    let target = clean_canonical(target).to_string_lossy().to_ascii_lowercase();
+    let base = base.trim_end_matches(['\\', '/']);
+    target.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with(['\\', '/']))
+}
+
 /// Hard safety invariant: Windows sandbox ACL/SACL mutations are strictly confined inside
 /// `<ICEBOW_HOME>` and must NEVER touch user git repositories or `$USERPROFILE`.
 fn ensure_inside_icebow_home(icebow_home: &Path, target: &Path) -> Result<()> {
-    let base = clean_canonical(icebow_home);
-    let cand = clean_canonical(target);
-    let base_lc = base.to_string_lossy().to_ascii_lowercase();
-    let cand_lc = cand.to_string_lossy().to_ascii_lowercase();
-    let base_trimmed = base_lc.trim_end_matches(['\\', '/']);
-    if cand_lc == base_trimmed
-        || cand_lc.strip_prefix(base_trimmed).is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
-    {
+    if is_within(icebow_home, target) {
         return Ok(());
     }
     bail!(
         "refusing to modify Windows security descriptor on {} outside ICEBOW_HOME ({})",
-        cand.display(),
-        base.display()
+        clean_canonical(target).display(),
+        clean_canonical(icebow_home).display()
     )
 }
 
@@ -967,14 +980,15 @@ fn parse_node_permission_flag(version_stdout: &str) -> Option<&'static str> {
     }
 }
 
+/// Runs `node_exe --version` outside the sandbox, so `node_exe` must not come from a plugin.
 fn detect_node_permission_flag(node_exe: &Path) -> Option<&'static str> {
     use std::{collections::HashMap, os::windows::process::CommandExt};
 
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<&'static str>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, &'static str>>> = OnceLock::new();
     let key = clean_canonical(node_exe);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(&cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return cached;
+        return Some(cached);
     }
     let flag = std::process::Command::new(node_exe)
         .arg("--version")
@@ -982,9 +996,55 @@ fn detect_node_permission_flag(node_exe: &Path) -> Option<&'static str> {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| parse_node_permission_flag(&String::from_utf8_lossy(&o.stdout)));
+        .and_then(|o| parse_node_permission_flag(&String::from_utf8_lossy(&o.stdout)))?;
+    // Only a usable answer is kept, so updating Node.js takes effect without restarting `icebowd`.
     cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, flag);
-    flag
+    Some(flag)
+}
+
+/// The Permission Model flag `resolved` must run with, or `None` when it takes none: native
+/// programs, and plugins declaring `filesystem: "host"`. Fails when `resolved` would run Node.js
+/// without the file restrictions the plugin was approved with.
+fn required_node_permission_flag(
+    resolved: &Path,
+    cfg: &SpawnConfig<'_>,
+    fs_mode: FsMode,
+) -> Result<Option<&'static str>> {
+    if fs_mode == FsMode::Host {
+        return Ok(None);
+    }
+    let id = cfg.plugin_id;
+    let shown = resolved.display();
+    if is_batch_script(resolved) {
+        bail!(
+            "Plugin `{id}` starts through the batch script `{shown}`, and Windows cannot limit which files such a script reads. For an npm package, install it and set the plugin's command to `node` followed by the full path of the package's script. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly."
+        );
+    }
+    if !is_node_exe(resolved) {
+        return Ok(None);
+    }
+    if is_within(cfg.paths.plugin_dir, resolved) || is_within(cfg.paths.data_dir, resolved) {
+        bail!(
+            "Plugin `{id}` brings its own Node.js (`{shown}`), which Icebow cannot trust to limit which files it reads. Remove it from the plugin's folder so the Node.js installed on this computer is used."
+        );
+    }
+    let Some(flag) = detect_node_permission_flag(resolved) else {
+        bail!(
+            "Plugin `{id}` needs Node.js 20 or later to limit which files it reads, and `{shown}` is older or did not report its version. Update Node.js, then try again. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly."
+        );
+    };
+    Ok(Some(flag))
+}
+
+/// Whether `spawn_sandboxed` would start `program` with nothing to keep it from the user's files,
+/// though `permissions` ask for project files only. What it refuses to start reads nothing.
+pub(super) fn reads_user_files(program: &str, permissions: &PermissionsSpec, plugin_dir: &Path) -> bool {
+    let asks_for_projects =
+        matches!(FsMode::parse(&permissions.filesystem), FsMode::WorktreeRead | FsMode::WorktreeWrite);
+    asks_for_projects
+        && permissions.network.is_allowed()
+        && resolve_program(program, &strip_verbatim_prefix(plugin_dir), &BTreeMap::new())
+            .is_ok_and(|resolved| !is_node_exe(&resolved) && !is_batch_script(&resolved))
 }
 
 fn is_sensitive_windows_user_entry(name: &str) -> bool {
@@ -1015,6 +1075,10 @@ fn is_sensitive_windows_user_entry(name: &str) -> bool {
             | "appdata"
             | "ntuser.dat"
     )
+}
+
+fn is_node_modules(name: &OsStr) -> bool {
+    name.eq_ignore_ascii_case("node_modules")
 }
 
 /// If `canonical` sits underneath a Windows environment directory whose raw value uses an 8.3
@@ -1095,18 +1159,12 @@ fn push_unique_clean_path(out: &mut Vec<PathBuf>, candidate: &Path) {
 /// or `child_process` to escape preload restrictions.
 fn build_node_permission_args(
     node_exe: &Path,
+    perm_flag: &str,
     cfg: &SpawnConfig<'_>,
     fs_mode: FsMode,
     net_blocked: bool,
     preload: Option<&Path>,
 ) -> Vec<String> {
-    if fs_mode == FsMode::Host {
-        return Vec::new();
-    }
-    let Some(perm_flag) = detect_node_permission_flag(node_exe) else {
-        return Vec::new();
-    };
-
     let icebow_home_clean = clean_canonical(cfg.paths.icebow_home);
     let icebow_home_lower = icebow_home_clean.to_string_lossy().to_ascii_lowercase();
     let user_home_clean =
@@ -1140,7 +1198,17 @@ fn build_node_permission_args(
             // `plugin_dir` and `data_dir` are already granted above; never grant other `<ICEBOW_HOME>` files.
             continue;
         }
-        if canon.components().any(|c| c.as_os_str().to_str().is_some_and(is_sensitive_windows_user_entry)) {
+        // A script of an npm package needs the package's other files and the packages beside it.
+        // `npm install --global` puts them in `AppData`, whose other folders stay closed.
+        let packages = canon.ancestors().filter(|dir| dir.file_name().is_some_and(is_node_modules)).last();
+        let is_closed = |name: &str| {
+            is_sensitive_windows_user_entry(name) && !(packages.is_some() && name.eq_ignore_ascii_case("AppData"))
+        };
+        if canon.components().any(|c| c.as_os_str().to_str().is_some_and(is_closed)) {
+            continue;
+        }
+        if let Some(packages) = packages {
+            push_unique_clean_path(&mut read_paths, packages);
             continue;
         }
         push_unique_clean_path(&mut read_paths, &candidate);
@@ -1373,18 +1441,15 @@ fn resolve_program(program: &str, current_dir: &Path, child_env: &BTreeMap<Strin
         .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
     let exts: Vec<&str> = pathext_raw.split(';').map(str::trim).filter(|e| !e.is_empty()).collect();
 
+    // A name without an extension is tried with each `PATHEXT` one first: npm puts a Unix shell
+    // script named `npx` beside `npx.cmd`, and Windows cannot start that one.
     let try_with_exts = |base: PathBuf| -> Option<PathBuf> {
-        if base.is_file() {
-            return Some(base);
+        let exact = base.is_file().then(|| base.clone());
+        if exact.is_some() && base.extension().is_some() {
+            return exact;
         }
         let base_str = base.to_string_lossy();
-        for ext in &exts {
-            let cand = PathBuf::from(format!("{base_str}{ext}"));
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-        None
+        exts.iter().map(|ext| PathBuf::from(format!("{base_str}{ext}"))).find(|cand| cand.is_file()).or(exact)
     };
 
     let raw_path = Path::new(program);
@@ -1687,6 +1752,7 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
 
     let clean_cwd = strip_verbatim_prefix(cfg.current_dir);
     let resolved = resolve_program(cfg.program, &clean_cwd, &child_env)?;
+    let node_perm_flag = required_node_permission_flag(&resolved, cfg, fs_mode)?;
     if is_node_exe(&resolved) {
         // Never allow untrusted `NODE_OPTIONS` to inject `--import`/`--require` or weaken `--permission`.
         let node_opt_keys: Vec<String> =
@@ -1697,39 +1763,52 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
     }
     let job = create_hardened_job()?;
 
-    // 1. Prefer kernel AppContainer (`CapabilityCount = 0`) for non-Node native binaries when
-    //    `network` is blocked and `filesystem == "none"`. Node.js is excluded because Node's
-    //    startup `realpathSync` calls `lstat` on `C:\` and `%USERPROFILE%`, which AppContainer
-    //    denies without mutating host ACLs; Node.js uses the Low-IL Restricted-SID sandbox +
-    //    read-only `.icebow-no-net.cjs` preload below.
-    let try_ac = net_blocked
-        && fs_mode == FsMode::None
-        && !is_node_exe(&resolved)
-        && !is_batch_script(&resolved)
+    // 1. Prefer kernel AppContainer for non-Node native binaries when `filesystem == "none"`.
+    //    Node.js is excluded because Node's startup `realpathSync` calls `lstat` on `C:\` and
+    //    `%USERPROFILE%`, which AppContainer denies without mutating host ACLs; Node.js uses the
+    //    Low-IL Restricted-SID sandbox + Permission Model flags (and the read-only
+    //    `.icebow-no-net.cjs` preload) below.
+    let wants_ac = fs_mode == FsMode::None && !is_node_exe(&resolved);
+    let can_ac = wants_ac
         && is_system_accessible_exe(&resolved, cfg.paths.plugin_dir)
         && args_stay_within_plugin(cfg.args, cfg.paths.plugin_dir, cfg.paths.data_dir);
 
     let mut spawned_opt = None;
-    if try_ac && let Some((ac_guard, ac_sid_str)) = ensure_appcontainer_sid(cfg.plugin_id, cfg.paths.icebow_home) {
+    let mut ac_failure = None;
+    if can_ac && let Some((ac_guard, ac_sid_str)) = ensure_appcontainer_sid(cfg.plugin_id, cfg.paths.icebow_home) {
         {
             let _acl_guard = ACL_SEAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             seal_icebow_home(cfg.paths.icebow_home, &host_sids, Some(&ac_sid_str))?;
             prepare_sandbox_writable_dirs(cfg.plugin_id, cfg.paths, &host_sids, Some(&ac_sid_str))?;
         }
         let (app_path, cmdline) = build_windows_cmdline(&resolved, cfg.args, &child_env);
+        let granted: &[&str] = if net_blocked { &[] } else { &NETWORK_CAPABILITIES };
+        let capability_sids = granted.iter().map(|sid| convert_sid(sid)).collect::<Result<Vec<_>>>()?;
+        let mut capabilities: Vec<SID_AND_ATTRIBUTES> =
+            capability_sids.iter().map(|sid| SID_AND_ATTRIBUTES { Sid: sid.0, Attributes: SE_GROUP_ENABLED }).collect();
         let mut caps = SecurityCapabilities {
             app_container_sid: ac_guard.0,
-            capabilities: ptr::null_mut(),
-            capability_count: 0,
+            capabilities: if capabilities.is_empty() { ptr::null_mut() } else { capabilities.as_mut_ptr().cast() },
+            capability_count: capabilities.len() as u32,
             reserved: 0,
         };
-        if let Ok(res) = spawn_with_attributes(None, Some(&mut caps), &app_path, &cmdline, &clean_cwd, &child_env) {
-            spawned_opt = Some(res);
+        match spawn_with_attributes(None, Some(&mut caps), &app_path, &cmdline, &clean_cwd, &child_env) {
+            Ok(res) => spawned_opt = Some(res),
+            Err(why) => ac_failure = Some(why),
         }
+    }
+    // The token below would let a native program read whatever the user can.
+    if wants_ac && !net_blocked && spawned_opt.is_none() {
+        let why = ac_failure.map(|why| format!(" ({why:#})")).unwrap_or_default();
+        bail!(
+            "Plugin `{}` asks for no access to files, and Windows cannot keep `{}` from reading them{why}. Put the program in the plugin's folder or install it for all users (in Program Files), and give it no paths outside the plugin's folder. Icebow runs it as it is only if `{SANDBOX_ENV}=off` is set explicitly.",
+            cfg.plugin_id,
+            resolved.display()
+        );
     }
 
     // 2. Per-plugin Restricted-SID Low-Integrity token fallback (or primary mode for Node.js,
-    //    permitted network, or `worktree_read` accessing user repositories without mutating ACLs).
+    //    `filesystem: "host"`, or `worktree_*` accessing user repositories without mutating ACLs).
     let (pi, stdin_srv, stdout_srv, stderr_srv) = match spawned_opt {
         Some(ok) => ok,
         None => {
@@ -1749,8 +1828,9 @@ pub(super) fn spawn_sandboxed(cfg: &SpawnConfig<'_>) -> Result<SpawnedChild> {
                     }
                 }
                 if is_node_exe(&resolved) {
-                    let mut prefix =
-                        build_node_permission_args(&resolved, cfg, fs_mode, net_blocked, preload_path.as_deref());
+                    let mut prefix = node_perm_flag.map_or_else(Vec::new, |flag| {
+                        build_node_permission_args(&resolved, flag, cfg, fs_mode, net_blocked, preload_path.as_deref())
+                    });
                     if let Some(ref preload) = preload_path {
                         prefix.push("--require".to_owned());
                         prefix.push(preload.to_string_lossy().into_owned());

@@ -285,6 +285,8 @@ mod tests {
             enabled,
             running: false,
             sandboxed: false,
+            reads_user_files: false,
+            waits_for_node: false,
             inject: Vec::new(),
             tools: Vec::new(),
             canvases: Vec::new(),
