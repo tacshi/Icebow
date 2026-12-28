@@ -6,9 +6,8 @@ use icebow_proto::{
 use nsh_core::prelude::*;
 
 use super::super::{
-    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
-    flatten_panes, group_sessions, host_icon, match_project_for_pwd, matches_query, matches_session_query,
-    pane_subtitle,
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, flatten_panes, group_sessions,
+    host_icon, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
     prompt::{
         BlockedMode, BlockedPromptStabilizer, PromptAction, attention_caption, blocked_signature,
         classify_blocked_prompt, encode_prompt_action, select_blocked_screen,

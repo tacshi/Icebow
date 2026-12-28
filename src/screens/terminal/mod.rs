@@ -16,6 +16,7 @@ mod tests;
 pub(crate) mod upload;
 
 use self::stage::{TabDragBridge, body};
+pub(in crate::screens) use self::status::folder_name;
 pub(crate) use self::status::open_command_click;
 #[cfg(test)]
 pub(crate) use self::status::terminal_url_at;
@@ -23,7 +24,7 @@ pub(crate) use self::status::terminal_url_at;
 use self::status::{
     PaneWaitingState, disambiguate_titles, screen, terminal_quote_text, waiting_state, waiting_tab_name,
 };
-use self::status::{active_status_dot, folder_name, program_status_dot, resolved_titles, surface_badge_for, tab_title};
+use self::status::{active_status_dot, program_status_dot, resolved_titles, surface_badge_for, tab_title};
 #[cfg(test)]
 use crate::ui::pane_stage::SPLIT_GUTTER;
 use crate::{

@@ -6,9 +6,8 @@ use icebow_proto::{
 use nsh_core::prelude::*;
 
 use super::super::{
-    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
-    flatten_panes, group_sessions, host_icon, match_project_for_pwd, matches_query, matches_session_query,
-    pane_subtitle,
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, flatten_panes, group_sessions,
+    host_icon, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
     prompt::{
         BlockedMode, BlockedPromptStabilizer, PromptAction, attention_caption, blocked_signature,
         classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
@@ -325,6 +324,7 @@ fn context_strip_fit_chip_shows_server_cols_without_fit_text_and_triggers_claim(
                 Rc::new(|| {}),
                 "block:idle".into(),
                 tabs,
+                Rc::new(str::to_owned),
                 Rc::new(|_| {}),
                 Rc::new(|| {}),
                 Rc::new(|| {}),

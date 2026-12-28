@@ -14,6 +14,7 @@ mod query;
 mod sidebar;
 mod split;
 mod tab_drag;
+mod titles;
 mod view;
 
 #[cfg(test)]
@@ -31,8 +32,8 @@ use nsh_core::{platform::Lifecycle, prelude::*};
 use self::layout::hit_test_tab_drop_target;
 pub use self::layout::{
     DropTarget, FocusDir, PaneSlot, RexWindowView, SplitDivider, compute_window_slots, default_float_bounds,
-    disambiguate_window_titles, fallback_after_pane_close, fallback_after_window_close, hit_test_drop_target,
-    neighbor_in_direction, session_windows,
+    fallback_after_pane_close, fallback_after_window_close, hit_test_drop_target, neighbor_in_direction,
+    session_windows,
 };
 #[cfg(test)]
 pub(in crate::screens) use self::query::group_by_server;
@@ -158,6 +159,14 @@ impl RexPaneRow {
     /// App-badge tile for the Rex sidebar's stacked icon deck.
     pub(in crate::screens) fn icon_badge(&self) -> RexIconBadge {
         self.detected_tool().map_or(RexIconBadge::Terminal, RexIconBadge::Tool)
+    }
+
+    /// The name someone gave this pane, rather than the session's or the default `shell`.
+    pub(super) fn given_label(&self) -> Option<&str> {
+        let label = self.target.block_label.trim();
+        let given =
+            !label.is_empty() && label != self.target.session_label.trim() && !label.eq_ignore_ascii_case("shell");
+        given.then_some(label)
     }
 
     /// Clean program display name derived from the live foreground process (e.g. `"Homebrew"`,
@@ -1655,36 +1664,6 @@ pub(super) fn continue_in_icebow(
         }
     });
     desk.send(prompt);
-}
-
-pub(super) fn pane_tab_base_title(row: &RexPaneRow) -> String {
-    let base = sidebar::sidebar_pane_title(row);
-    if base.is_empty() { "shell".to_owned() } else { base }
-}
-
-/// Computes crisp, disambiguated tab labels for all panes in a Rex session: distinct names stay as
-/// given, while identical names (like multiple `zsh ~` or `shell` panes) are numbered (`shell 1`,
-/// `shell 2`, ...).
-pub(super) fn disambiguate_pane_titles(panes: &[RexPaneRow]) -> Vec<String> {
-    use std::collections::HashMap;
-    let bases: Vec<String> = panes.iter().map(pane_tab_base_title).collect();
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for base in &bases {
-        *counts.entry(base.as_str()).or_default() += 1;
-    }
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    bases
-        .iter()
-        .map(|base| {
-            if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
-                let idx = seen.entry(base.as_str()).or_default();
-                *idx += 1;
-                format!("{base} {idx}")
-            } else {
-                base.clone()
-            }
-        })
-        .collect()
 }
 
 pub(super) fn is_terminal_block(blk: &RexBlockInfo) -> bool {

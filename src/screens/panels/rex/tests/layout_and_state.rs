@@ -6,9 +6,8 @@ use icebow_proto::{
 use nsh_core::prelude::*;
 
 use super::super::{
-    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
-    flatten_panes, group_sessions, host_icon, match_project_for_pwd, matches_query, matches_session_query,
-    pane_subtitle,
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, flatten_panes, group_sessions,
+    host_icon, match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
     prompt::{
         BlockedMode, BlockedPromptStabilizer, PromptAction, attention_caption, blocked_signature,
         classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
@@ -449,7 +448,7 @@ fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
     assert_eq!(windows.len(), 2);
 
     // Window titles ignore default `Window <hex>` labels and append `+N` for split windows.
-    let titles = super::super::disambiguate_window_titles(&windows);
+    let titles = super::super::titles::window_tab_titles(&windows, str::to_owned);
     assert_eq!(titles[0], "claude +2");
     assert_eq!(titles[1], "logs");
 
@@ -598,6 +597,7 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
                 Rc::new(|| {}),
                 "block:idle".into(),
                 tabs,
+                Rc::new(str::to_owned),
                 Rc::new(|_| {}),
                 Rc::new(|| {}),
                 Rc::new(move || {

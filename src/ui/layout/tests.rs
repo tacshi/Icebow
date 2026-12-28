@@ -1815,6 +1815,10 @@ fn start_remote_bench(root: nsh_engine::Root) -> Result<nsh_testing::Headless, S
     cfg.viewport = Size::new(Points(390.0), Points(600.0));
     let mut app = nsh_testing::Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("id:row-29")?;
+    // A feed goes to its end by itself, and hears where it is a moment later: a remote steps from there.
+    if !app.settle() {
+        return Err("the page never came to rest".into());
+    }
     Ok(app)
 }
 

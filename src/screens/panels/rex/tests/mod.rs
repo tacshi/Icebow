@@ -8,8 +8,7 @@ use icebow_proto::{
 use nsh_core::prelude::*;
 
 use super::{
-    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
-    flatten_panes, group_sessions,
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, flatten_panes, group_sessions,
     helpers::pane_shows_continue_button,
     match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
     prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
@@ -557,34 +556,69 @@ fn group_sessions_aggregates_panes_preserves_order_and_picks_blocked_primary() {
 }
 
 #[test]
-fn disambiguate_pane_titles_numbers_duplicates_and_preserves_distinct_names() {
-    let make = |id: &str, block_label: &str, title: Option<&str>| RexPaneRow {
+fn rex_tabs_go_by_their_folder_and_program_and_number_only_duplicates() {
+    use super::titles::{pane_tab_titles, window_tab_titles};
+
+    const ICEBOW: &str = "/Users/ada/Code/Icebow";
+    let pane = |label: &str, title: Option<&str>, pwd: Option<&str>, process: Option<&str>| RexPaneRow {
         target: RexTarget {
-            host_id: "rockymac-rex".into(),
-            host_label: "rockymac-rex".into(),
+            host_id: "studio".into(),
+            host_label: "Studio".into(),
             session_id: "sess:1".into(),
-            session_label: "drifting-savanna".into(),
-            block_id: id.into(),
-            block_label: block_label.into(),
+            session_label: "Local".into(),
+            block_id: "block:1".into(),
+            block_label: label.into(),
         },
         title: title.map(str::to_owned),
-        pwd: Some("~".into()),
+        pwd: pwd.map(str::to_owned),
         program_state: None,
         program_kind: None,
         program_detail: None,
-        process: None,
+        process: process.map(str::to_owned),
         process_ancestors: Vec::new(),
     };
-    let same = vec![
-        make("b1", "shell", Some("zsh ~")),
-        make("b2", "shell", Some("zsh ~")),
-        make("b3", "shell", Some("zsh ~")),
-    ];
-    assert_eq!(disambiguate_pane_titles(&same), vec!["shell 1", "shell 2", "shell 3"]);
+    let written = |path: &str| path.replacen("/Users/ada", "~", 1);
+    let named = |pane: RexPaneRow| pane_tab_titles(&[pane], written).remove(0);
 
-    let mixed =
-        vec![make("b1", "", Some("zsh ~")), make("b2", "", Some("zsh ~")), make("b3", "claude", Some("claude"))];
-    assert_eq!(disambiguate_pane_titles(&mixed), vec!["zsh ~ 1", "zsh ~ 2", "claude"]);
+    // A shell at its prompt goes by its folder, whatever the shell put in the title.
+    let prompt = Some("ada@Studio:~/Code/Icebow");
+    assert_eq!(named(pane("shell", prompt, Some(ICEBOW), Some("zsh"))), "Icebow");
+    assert_eq!(named(pane("shell", Some("ada@Studio:~"), Some("/Users/ada"), Some("-zsh"))), "~");
+    assert_eq!(named(pane("shell", Some("zsh ~/Code/Icebow"), Some(ICEBOW), None)), "Icebow");
+    assert_eq!(named(pane("zsh", Some("zsh"), Some(ICEBOW), Some("zsh"))), "Icebow");
+    assert_eq!(named(pane("shell", None, Some("/"), Some("bash"))), "/");
+    assert_eq!(named(pane("shell", None, Some(r"C:\Users\ada\receipts"), Some("powershell.exe"))), "receipts");
+    // A program goes by its name and folder.
+    assert_eq!(named(pane("shell", Some("claude"), Some(ICEBOW), Some("claude"))), "claude \u{b7} Icebow");
+    assert_eq!(named(pane("shell", prompt, Some("/Users/ada"), Some("brew"))), "Homebrew \u{b7} ~");
+    assert_eq!(named(pane("shell", Some("zsh ~"), Some(ICEBOW), Some("htop-next"))), "htop-next \u{b7} Icebow");
+    // A given name, or a title the program set, stays as it is.
+    assert_eq!(named(pane("server", prompt, Some(ICEBOW), Some("zsh"))), "server");
+    assert_eq!(named(pane("shell", Some("Fix the tabs"), Some(ICEBOW), Some("claude"))), "Fix the tabs");
+    // With no folder known yet, it says what it can.
+    assert_eq!(named(pane("shell", None, None, None)), "shell");
+    assert_eq!(named(pane("shell", None, None, Some("zsh"))), "zsh");
+
+    let shell = |pwd: &str| pane("shell", None, Some(pwd), Some("zsh"));
+    let panes = [shell(ICEBOW), shell("/Users/ada"), shell("/tmp/Icebow")];
+    assert_eq!(pane_tab_titles(&panes, written), ["Icebow 1", "~", "Icebow 2"]);
+
+    let window = |label: &str, panes: Vec<RexPaneRow>| super::RexWindowView {
+        window_id: "win:1".into(),
+        label: label.into(),
+        focused_block_id: None,
+        zoomed_block_id: None,
+        layout: None,
+        floating_layers: Vec::new(),
+        panes,
+        server_window: true,
+    };
+    let windows = [
+        window("Window aa19428e", vec![shell(ICEBOW), shell("/Users/ada")]),
+        window("Window 84f4f418", vec![shell(ICEBOW)]),
+        window("logs", vec![shell(ICEBOW)]),
+    ];
+    assert_eq!(window_tab_titles(&windows, written), ["Icebow 1 +1", "Icebow 2", "logs"]);
 }
 
 #[test]
@@ -716,6 +750,11 @@ fn top_bar_panes_collapses_to_add_for_one_pane_and_renders_inline_tabs_for_multi
         "+ and trail overlap: {add2:?}, {trail2:?}"
     );
     assert!(t1.origin.y.0 + t1.size.height.0 <= BAR + 0.5, "Tabs must fit inside 44px bar: {t1:?}");
+
+    // The first tab goes by its folder, and says the whole path on hover.
+    app2.wait_for("id:rex-pane-tab-block:idle >> text:/^code$/")?;
+    app2.hover("id:rex-pane-name-block:idle")?;
+    app2.wait_for("id:rex-pane-tab-hint >> text:/^~\\/code$/")?;
 
     app2.press("id:rex-pane-tab-block:blocked")?;
     app2.press("id:rex-pane-add")?;
@@ -1091,6 +1130,7 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
             Rc::new(|| {}),
             "block:idle".into(),
             tabs,
+            Rc::new(str::to_owned),
             Rc::new(|_| {}),
             Rc::new(move || {
                 add.fetch_add(1, Ordering::Relaxed);

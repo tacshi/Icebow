@@ -26,13 +26,13 @@ use self::chrome::{detail_context_strip, should_show_context_strip};
 use super::{
     ActiveRex, DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, compute_window_slots,
     create::new_pane_view,
-    default_float_bounds, disambiguate_pane_titles, disambiguate_window_titles, fallback_after_pane_close,
-    fallback_after_window_close,
+    default_float_bounds, fallback_after_pane_close, fallback_after_window_close,
     helpers::{empty_state_with_action, pane_shows_continue_button},
     prompt::{BlockedBannerState, BlockedPromptStabilizer, PromptAction, encode_prompt_action},
     split::{
         SPLIT_GUTTER, StageDragLock, bind_terminal_autofocus as bind_autofocus, pane_head_height, rex_split_stage,
     },
+    titles::{pane_tab_titles, window_tab_titles},
 };
 #[cfg(test)]
 pub(super) use super::{
@@ -685,7 +685,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let tablet_state = (!is_desktop() && panes()).then(move || {
         let windows_dock_tabs = computed(move || {
             session_windows_memo.with(|windows| {
-                let titles = disambiguate_window_titles(windows);
+                let titles = window_tab_titles(windows, |path| host.written(path).to_string());
                 windows
                     .iter()
                     .zip(titles)
@@ -1319,7 +1319,7 @@ fn mobile_single_pane_pager(
     });
     let dock_tabs = computed(move || {
         session_tabs_memo.with(|panes| {
-            let titles = disambiguate_pane_titles(panes);
+            let titles = pane_tab_titles(panes, |path| host.written(path).to_string());
             panes
                 .iter()
                 .zip(titles)
