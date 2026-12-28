@@ -28,45 +28,33 @@ const MOST_COMMENTS: usize = 30;
 pub(super) fn schema() -> Value {
     json!({
         "name": FORGE,
-        "description": "Reads the code hosts connected in Icebow (GitHub, GitLab, Codeberg, Gitea/Forgejo, Bitbucket) \
-                        with the person's own sign-in, private repositories included; no local checkout needed. \
-                        `hosts` lists what is connected, `repos` the repositories the account can reach, `pulls` / \
-                        `issues` those of one repository, and `pull` / `issue` one of them in full with checks, \
-                        reviews and comments. Read-only.",
+        "description": "Reads the code hosts connected in Icebow (GitHub, GitLab, Codeberg, Gitea/Forgejo, \
+                        Bitbucket) with the person's own sign-in, private repositories included; no checkout needed. \
+                        `pull` and `issue` give one in full, with checks, reviews and comments.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["hosts", "repos", "pulls", "issues", "pull", "issue"],
-                    "description": "What to read."
-                },
+                "action": { "type": "string", "enum": ["hosts", "repos", "pulls", "issues", "pull", "issue"] },
                 "host": {
                     "type": "string",
-                    "description": "Host or kind, e.g. \"codeberg.org\" or \"codeberg\". Omit with `repos` for every connected host, or when only one fits."
+                    "description": "Host or kind, e.g. \"codeberg\"; omit for all, or when only one fits."
                 },
-                "repo": {
-                    "type": "string",
-                    "description": "Repository as \"owner/name\" (GitLab: \"group/subgroup/name\"). Omit for this session's own repository."
-                },
+                "repo": { "type": "string", "description": "\"owner/name\"; omit for this session's own." },
                 "state": {
                     "type": "string",
                     "enum": ["open", "closed", "merged", "all"],
-                    "description": "For `pulls` and `issues` (default \"open\"). \"merged\" is for `pulls`; GitLab and Bitbucket leave merged ones out of \"closed\"."
+                    "description": "For `pulls` and `issues` (default \"open\"). GitLab and Bitbucket leave merged ones out of \"closed\"."
                 },
                 "query": {
                     "type": "string",
-                    "description": "Optional text to filter `repos` by name, or `pulls` and `issues` by title."
+                    "description": "Filters `repos` by name, `pulls` and `issues` by title."
                 },
-                "number": {
-                    "type": "integer",
-                    "description": "Pull request or issue number (required for `pull` and `issue`)."
-                },
+                "number": { "type": "integer", "description": "Needed for `pull` and `issue`." },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_LIMIT,
-                    "description": "Most results to return, per host for `repos` (default 50)."
+                    "description": "Default 50; per host for `repos`."
                 }
             },
             "required": ["action"]

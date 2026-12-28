@@ -23,62 +23,55 @@ pub(super) fn schemas() -> [Value; 2] {
     });
     let list = json!({
         "name": LIST_SCHEDULES,
-        "description": "Lists the schedules of a computer (Settings \u{2192} Schedules): work Icebow begins there by \
-                        itself, each time in a new session. Says when each runs next and how it went last. Pass \
-                        `id` to read the whole request of one.",
+        "description": "Lists a computer's schedules: sessions Icebow begins there by itself at set times, when each \
+                        is next, and how it went last.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "computer": computer,
-                "id": { "type": "string", "description": "Schedule id; omit for all." }
+                "id": { "type": "string", "description": "Only this one, with its whole request." }
             }
         }
     });
     let manage = json!({
         "name": MANAGE_SCHEDULE,
-        "description": "Creates, updates (or pauses), removes, or starts now a schedule that begins a new session at \
-                        set times. Use only when the person wants recurring work; they are asked to allow each \
-                        change. For a one-time wait use watch_background instead.",
+        "description": "Creates, updates, pauses, removes or starts a schedule that begins a new session at set \
+                        times. Only for recurring work the person wants; they are asked to allow each change. To wait \
+                        for something once, use watch_background.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "enum": ["create", "update", "remove", "start"],
-                    "description": "\"create\" needs `request` and `time`; the others need `id`. \"update\" changes only what you pass; \"start\" begins its session now, besides its times."
+                    "description": "\"create\" needs `request` and `time`, the others `id`. \"update\" changes only what you pass; \"start\" begins one session now."
                 },
-                "id": { "type": "string", "description": "Schedule id from list_schedules." },
+                "id": { "type": "string" },
                 "computer": computer,
                 "request": {
                     "type": "string",
-                    "description": "Full task instructions for each session; it sees none of this chat."
+                    "description": "Full instructions; each session sees none of this chat."
                 },
                 "time": {
                     "type": "string",
-                    "description": "\"HH:MM\" (24-hour) for once a day, or \":MM\" for every hour at that minute, by that computer's clock."
+                    "description": "\"HH:MM\" once a day, or \":MM\" every hour, by that computer's clock."
                 },
                 "days": {
                     "type": "array",
                     "items": { "type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] },
-                    "description": "Days it runs on; omit when creating, or pass [], for every day."
+                    "description": "[], or none in a new one, is every day."
                 },
-                "project": {
-                    "type": "string",
-                    "description": "Name or path of a project on that computer (see list_computers) to work in; omit when creating, or pass \"\", for none."
-                },
+                "project": { "type": "string", "description": "Name or path of a project there; \"\" is none." },
                 "worktree": {
                     "type": "string",
                     "enum": ["share", "new"],
-                    "description": "\"share\" (default) works directly in the project; \"new\" gives each session an isolated git worktree and branch from the trunk."
+                    "description": "\"share\" (default) works in the project directly; \"new\" in a fresh git worktree and branch each time."
                 },
-                "agent": {
-                    "type": "string",
-                    "description": "Provider name/ID from list_agents; omit when creating, or pass \"\", for that computer's default."
-                },
-                "paused": { "type": "boolean", "description": "true keeps it without running it; false resumes it." },
+                "agent": { "type": "string", "description": "Provider name/ID; \"\" is that computer's default." },
+                "paused": { "type": "boolean", "description": "Keep it without running it." },
                 "seconds": {
                     "type": "integer",
-                    "description": "How long to wait for the person's answer (default 50, max 600); keep under your tool timeout."
+                    "description": "Max wait for the person's answer (default 50, max 600); keep under your tool timeout."
                 }
             },
             "required": ["action"]

@@ -142,36 +142,24 @@ pub(super) fn invoke_read_plugin_skill(home: &Path, given: &Value) -> Result<(St
 pub(super) fn propose_plugin_schema() -> Value {
     json!({
         "name": PROPOSE_PLUGIN,
-        "description": "Proposes installing, updating, or removing an Icebow host plugin via a one-tap confirmation card summarizing its tier, capabilities, and sandbox permissions.",
+        "description": "Asks the person to install, update or remove an Icebow plugin.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "enum": ["save", "delete"],
-                    "description": "'save' (install or update) or 'delete' (remove)."
+                    "description": "\"save\" installs or updates it."
                 },
-                "id": {
-                    "type": "string",
-                    "description": "Plugin slug (1-40 lowercase letters, digits, '-' or '_', starting with a letter)."
-                },
-                "source_dir": {
-                    "type": "string",
-                    "description": "Optional folder inside this session's workspace containing icebow-plugin.json."
-                },
+                "id": { "type": "string", "description": "Plugin slug." },
+                "source_dir": { "type": "string", "description": "Workspace folder with its icebow-plugin.json." },
                 "files": {
                     "type": "object",
                     "additionalProperties": { "type": "string" },
-                    "description": "Optional inline file map (e.g. {\"icebow-plugin.json\": \"...\", \"ui/panel.html\": \"...\"})."
+                    "description": "Or its files, as path to text."
                 },
-                "summary": {
-                    "type": "string",
-                    "description": "Short summary shown on the person's approval card."
-                },
-                "seconds": {
-                    "type": "integer",
-                    "description": "Max wait in seconds (default 60, max 600)."
-                }
+                "summary": { "type": "string", "description": "Short, shown to the person." },
+                "seconds": { "type": "integer", "description": "Max wait (default 60, max 600)." }
             },
             "required": ["action", "id"]
         }
