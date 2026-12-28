@@ -4,10 +4,11 @@
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
-use icebow_proto::{Call, Key, KeyModifiers, MouseButton, PointerPhase};
+use icebow_proto::{Call, Edge, Key, KeyModifiers, MouseButton, PointerPhase};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{Haptic, HapticImpact, prelude::*};
 
+use super::dialog::Dialog;
 use crate::{
     host::Host,
     keybindings::{NavZone, focus_scope},
@@ -59,6 +60,7 @@ pub(super) struct RemoteControls {
     right_click: Signal<bool>,
     modifiers: Signal<KeyModifiers>,
     last_point: Stored<(f64, f64)>,
+    dialog: Dialog,
 }
 
 impl RemoteControls {
@@ -76,6 +78,7 @@ impl RemoteControls {
             right_click: signal(false),
             modifiers: signal(KeyModifiers::default()),
             last_point: stored((0.5, 0.5)),
+            dialog: Dialog::new(),
         }
     }
 
@@ -96,7 +99,39 @@ impl RemoteControls {
     }
 
     pub(super) fn mode(self) -> ScreenInputMode {
-        self.mode.get()
+        self.dialog.mode().unwrap_or_else(|| self.mode.get())
+    }
+
+    fn mode_now(self) -> ScreenInputMode {
+        untracked(|| self.mode())
+    }
+
+    /// What a touch does now, in a line above the floating controls.
+    fn hint(self) -> SharedString {
+        if self.is_drag_locked() {
+            tr("app.looking_controls.dragging_glide_to_move_tap_to_drop")
+        } else if self.mode() == ScreenInputMode::Trackpad {
+            tr("app.looking_controls.glide_cursor_tap_click_2_finger_scroll_g")
+        } else if self.is_right_click_armed() {
+            tr("app.looking_controls.direct_touch_next_tap_will_right_click")
+        } else if self.dialog.is_shown() {
+            tr("app.looking_controls.tap_the_dialog_directly")
+        } else {
+            tr("app.looking_controls.tap_click_hold_right_click_pinch_zoom_gu")
+        }
+    }
+
+    pub(super) fn taps_from_ms(self) -> f64 {
+        self.dialog.taps_from_ms()
+    }
+
+    /// Lets go of what was held or armed for what was on the screen before, when a system dialog
+    /// comes, goes, or takes the place of another.
+    pub(super) fn follow_dialog(self, host: Host, looking: &Looking) {
+        if self.dialog.follow(looking) {
+            self.release_drag_lock(host, looking);
+            self.right_click.set(false);
+        }
     }
 
     pub(super) fn cursor(self) -> Signal<(f64, f64)> {
@@ -119,12 +154,46 @@ impl RemoteControls {
         self.drag_locked.set(locked);
     }
 
-    fn is_hud_shown(self) -> bool {
-        self.hud_shown.get()
+    /// Whether the floating controls show. Over a dialog they stay away from its buttons, if they
+    /// `cover` the picture, until asked for.
+    fn is_hud_shown(self, cover: impl Fn() -> bool) -> bool {
+        let shown = self.hud_shown.get();
+        self.dialog.hud(|| shown && !cover()).unwrap_or(shown)
     }
 
     fn set_hud_shown(self, shown: bool) {
-        self.hud_shown.set(shown);
+        if !self.dialog.choose_hud(shown) {
+            self.hud_shown.set(shown);
+        }
+    }
+
+    /// Whether the taskbar or Dock can be opened: not over a dialog, and not on a host that only
+    /// knows clicks.
+    fn can_show_bar(self, host: Host) -> bool {
+        host.screen_control() && !self.dialog.is_shown()
+    }
+
+    /// Opens a taskbar or Dock that hides itself, as the mouse does: by resting on its edge of the
+    /// screen.
+    fn show_bar(self, host: Host, looking: &Looking) {
+        let (x, y) = match looking.bar_edge() {
+            Edge::Bottom => (0.5, 1.0),
+            Edge::Left => (0.0, 0.5),
+            Edge::Right => (1.0, 0.5),
+            Edge::Top => (0.5, 0.0),
+        };
+        self.last_point.replace((x, y));
+        self.cursor.set((x, y));
+        let zoom = self.zoom.get_untracked();
+        if zoom.is_zoomed() {
+            let zoom = ZoomView::clamped(zoom.scale, x, y);
+            self.zoom.set(zoom);
+            host.set_screen_zoom(zoom);
+        }
+        let phase = if self.drag_locked.get_untracked() { PointerPhase::Drag } else { PointerPhase::Move };
+        if let Some(call) = looking.pointer_display(x, y, phase, MouseButton::Left) {
+            host.send_screen_input([call]);
+        }
     }
 
     pub(super) fn is_mobile_typing(self) -> bool {
@@ -188,17 +257,13 @@ impl RemoteControls {
     fn record_point(self, x: f64, y: f64) {
         let clamped = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
         self.last_point.replace(clamped);
-        if self.mode.get_untracked() == ScreenInputMode::Direct {
+        if self.mode_now() == ScreenInputMode::Direct {
             self.cursor.set(clamped);
         }
     }
 
     fn active_point(self) -> (f64, f64) {
-        if self.mode.get_untracked() == ScreenInputMode::Trackpad {
-            self.cursor.get_untracked()
-        } else {
-            self.last_point.get()
-        }
+        if self.mode_now() == ScreenInputMode::Trackpad { self.cursor.get_untracked() } else { self.last_point.get() }
     }
 
     pub(super) fn reset_zoom(self, host: Host) {
@@ -248,19 +313,42 @@ impl RemoteControls {
     fn toggle_mode(self, host: Host, looking: &Looking) {
         self.release_drag_lock(host, looking);
         self.right_click.set(false);
-        let next = match self.mode.get_untracked() {
+        let next = match self.mode_now() {
             ScreenInputMode::Trackpad => ScreenInputMode::Direct,
             ScreenInputMode::Direct => ScreenInputMode::Trackpad,
         };
-        self.mode.set(next);
+        if !self.dialog.choose_mode(next) {
+            self.mode.set(next);
+        } else if next == ScreenInputMode::Trackpad
+            && let Some(shown) = looking.frame_geometry()
+        {
+            // The cursor may lie outside the part of the screen the dialog is shown in.
+            self.cursor.set((shown.pic_x0 + shown.pic_w * 0.5, shown.pic_y0 + shown.pic_h * 0.5));
+        }
         if !is_desktop() {
             haptic(Haptic::Selection);
         }
     }
 }
 
+/// Whether the floating controls, `reach` high at the bottom of `room`, lie over the picture.
+fn hud_covers(picture: Option<(f64, f64)>, room: nsh_core::Size<Points>, reach: f32) -> bool {
+    let Some((width, height)) = picture.filter(|_| room.width.0 > 1.0 && room.height.0 > 1.0) else { return false };
+    let picture = nsh_core::Size::new(Points(width as f32), Points(height as f32));
+    let shown = ResizeMode::Contain.fit(picture, room, nsh_core::ObjectPosition::CENTER);
+    shown.origin.y.0 + shown.size.height.0 > room.height.0 - reach
+}
+
 pub(super) fn plain_press(key: Key) -> Call {
     Call::Press { key, modifiers: KeyModifiers::default() }
+}
+
+/// The entry of the shortcuts menu that opens the taskbar or Dock.
+const SHOW_BAR: &str = "show_bar";
+
+/// The name of a shortcut, with the keys it stands for, if it has any.
+fn with_keys(name: &str, keys: &str) -> String {
+    if keys.is_empty() { name.to_owned() } else { format!("{name} ({keys})") }
 }
 
 fn primary_hotkey(key: &str, shift: bool) -> Call {
@@ -709,6 +797,15 @@ fn mobile_hud_button_height() -> f32 {
     (small() - 10.0).max(32.0)
 }
 
+/// How far up from the bottom of the screen the open floating controls come, with their hint.
+fn mobile_hud_reach() -> f32 {
+    mobile_hud_button_height() + 50.0
+}
+
+fn bar_name(is_mac: bool) -> SharedString {
+    if is_mac { tr("app.looking_controls.show_dock") } else { tr("app.looking_controls.show_taskbar") }
+}
+
 /// Compact labeled pill used inside the mobile thumb-zone HUD so controls need no hover tooltips.
 fn hud_pill(
     glyph: impl Fn() -> Icon + Copy + 'static,
@@ -768,9 +865,16 @@ pub(super) fn mobile_thumb_hud(
     when(shown, move || {
         let is_trackpad = move || controls.mode() == ScreenInputMode::Trackpad;
         let on_leave = stored(on_leave.clone());
+        let hud_bounds = signal(nsh_core::Size::<Points>::default());
+        let covers = move || hud_covers(looking().size(), hud_bounds.get(), mobile_hud_reach());
+        let clear_the_bar = move || {
+            if untracked(covers) {
+                controls.set_hud_shown(false);
+            }
+        };
 
         let expanded = when(
-            move || controls.is_hud_shown(),
+            move || controls.is_hud_shown(covers),
             move || {
                 let mode_glyph = move || if is_trackpad() { Icon::Move } else { Icon::Crosshair };
                 let mode_caption = move || -> SharedString {
@@ -859,14 +963,32 @@ pub(super) fn mobile_thumb_hud(
                     });
                 });
 
-                let scroll_dir_btn = when(is_trackpad, move || {
-                    let inverted = move || controls.is_natural_scroll();
-                    let glyph = move || if inverted() { Icon::ChevronUp } else { Icon::ChevronDown };
-                    let spoken = move || -> SharedString { tr("app.looking_controls.2_finger_drag") };
-                    small_icon_button_sized(Icon::Refresh, mobile_hud_button_height(), spoken)
-                        .child(icon_of(glyph, 14.0))
-                        .style_when(inverted, |s| s.text_color(crate::ui::paint::PRIMARY))
+                let bar_btn = when(
+                    move || controls.can_show_bar(host),
+                    move || {
+                        small_icon_button_sized(Icon::BottomBar, mobile_hud_button_height(), move || {
+                            bar_name(looking().is_macos())
+                        })
                         .rounded_full()
+                        .test_id("screen-show-bar")
+                        .on_press(move || {
+                            controls.show_bar(host, &untracked(looking));
+                            clear_the_bar();
+                            haptic(Haptic::Selection);
+                        })
+                    },
+                );
+
+                let scroll_dir_btn = when(is_trackpad, move || {
+                    let natural = move || controls.is_natural_scroll();
+                    let name = move || -> SharedString {
+                        if natural() {
+                            tr("app.looking_controls.scroll_drag_down_scrolls_up")
+                        } else {
+                            tr("app.looking_controls.scroll_drag_down_scrolls_down")
+                        }
+                    };
+                    hud_pill(|| Icon::ArrowUpDown, || tr("app.looking_controls.scroll"), name, natural, false)
                         .test_id("screen-scroll-direction")
                         .on_press(move || {
                             controls.toggle_natural_scroll();
@@ -905,17 +1027,6 @@ pub(super) fn mobile_thumb_hud(
                     haptic(Haptic::Selection);
                 });
 
-                let status_hint = move || -> SharedString {
-                    if controls.is_drag_locked() {
-                        tr("app.looking_controls.dragging_glide_to_move_tap_to_drop")
-                    } else if is_trackpad() {
-                        tr("app.looking_controls.glide_cursor_tap_click_2_finger_scroll_g")
-                    } else if controls.is_right_click_armed() {
-                        tr("app.looking_controls.direct_touch_next_tap_will_right_click")
-                    } else {
-                        tr("app.looking_controls.tap_click_hold_right_click_pinch_zoom_gu")
-                    }
-                };
                 view()
                     .items_center()
                     .max_w(relative(1.0))
@@ -939,7 +1050,7 @@ pub(super) fn mobile_thumb_hud(
                                 haptic(Haptic::Selection);
                             })
                             .child(
-                                label(status_hint, Type::Micro)
+                                label(move || controls.hint(), Type::Micro)
                                     .text_color(crate::ui::paint::MUTED_FG)
                                     .number_of_lines(1),
                             )
@@ -962,8 +1073,9 @@ pub(super) fn mobile_thumb_hud(
                                 .child(drag_lock_btn)
                                 .child(right_click_btn)
                                 .child(keyboard_btn)
+                                .child(bar_btn)
                                 .child(scroll_dir_btn)
-                                .child(shortcuts_control(host, looking))
+                                .child(shortcuts_control(host, looking, controls, clear_the_bar))
                                 .child(clipboard_control(host))
                                 .child(guide_btn)
                                 .child(leave_btn)
@@ -973,9 +1085,8 @@ pub(super) fn mobile_thumb_hud(
             },
         );
 
-        let hud_bounds = signal(nsh_core::Size::<Points>::default());
         let collapsed = when(
-            move || !controls.is_hud_shown(),
+            move || !controls.is_hud_shown(covers),
             move || {
                 let drag_x = animated_value(0.0_f32);
                 let drag_y = animated_value(0.0_f32);
@@ -1354,8 +1465,22 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
 }
 
 /// Header popover / system menu for OS-aware remote keyboard shortcuts (including chords that the
-/// local OS or window manager normally intercepts, such as Switch app, Spotlight/Start, or Close tab).
-pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> impl IntoElement {
+/// local OS or window manager normally intercepts, such as Switch app, Spotlight/Start, or Close tab),
+/// and for the taskbar or Dock, which has no keys of its own: `on_bar` runs once it is asked for.
+pub(super) fn shortcuts_control(
+    host: Host,
+    looking: impl Fn() -> Looking + Copy + 'static,
+    controls: RemoteControls,
+    on_bar: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let send = move |id: &str| {
+        if id == SHOW_BAR {
+            controls.show_bar(host, &untracked(looking));
+            on_bar();
+        } else {
+            send_named_shortcut(host, looking, id);
+        }
+    };
     let listed = signal(false);
     let trigger = if is_desktop() {
         small_icon_button(Icon::Command, || tr("app.looking_controls.keyboard_shortcuts"))
@@ -1380,7 +1505,7 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
             ("find", tr("app.looking_controls.find"), if is_mac { "\u{2318}F" } else { "Ctrl+F" }),
             ("save", tr("common.save"), if is_mac { "\u{2318}S" } else { "Ctrl+S" }),
         ];
-        let system = [
+        let mut system = vec![
             ("switch_app", tr("app.looking_controls.switch_app"), if is_mac { "\u{2318}Tab" } else { "Alt+Tab" }),
             (
                 "launcher",
@@ -1391,6 +1516,9 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
             ("refresh", tr("common.refresh"), if is_mac { "\u{2318}R" } else { "F5" }),
             ("interrupt", tr("app.looking_controls.interrupt"), "Ctrl+C"),
         ];
+        if controls.can_show_bar(host) {
+            system.insert(2, (SHOW_BAR, bar_name(is_mac), ""));
+        }
         (edit, system)
     };
     if !is_desktop() {
@@ -1399,15 +1527,15 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
             vec![
                 MenuButtonItem::section(
                     tr("app.looking_controls.editing"),
-                    edit.into_iter().map(|(id, name, keys)| MenuButtonItem::new(id, format!("{name} ({keys})"))),
+                    edit.into_iter().map(|(id, name, keys)| MenuButtonItem::new(id, with_keys(&name, keys))),
                 ),
                 MenuButtonItem::section(
                     tr("app.looking_controls.system"),
-                    system.into_iter().map(|(id, name, keys)| MenuButtonItem::new(id, format!("{name} ({keys})"))),
+                    system.into_iter().map(|(id, name, keys)| MenuButtonItem::new(id, with_keys(&name, keys))),
                 ),
             ]
         };
-        let pick = move |key: &str| send_named_shortcut(host, looking, key);
+        let pick = send;
         return system_menu(|| tr("app.looking_controls.keyboard_shortcuts"), items, pick, trigger).into_element();
     }
     let menu = move || {
@@ -1434,15 +1562,15 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
                         .test_id(&format!("screen-shortcut-{id}"))
                         .accessibility_label({
                             let title = title.clone();
-                            move || Some(SharedString::from(format!("{title} ({keys})")))
+                            move || Some(SharedString::from(with_keys(&title, keys)))
                         })
                         .on_press(move || {
                             listed.set(false);
-                            send_named_shortcut(host, looking, id);
+                            send(id);
                         })
                         .nav_focus_in_trap(row_idx, 10, row_idx == 0, move || {
                             listed.set(false);
-                            send_named_shortcut(host, looking, id);
+                            send(id);
                             true
                         })
                         .child(label(title, Type::Step).number_of_lines(1))
@@ -1678,4 +1806,29 @@ pub(super) fn quick_keys_strip(
                     }),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn covers(picture: (f64, f64), room: (f32, f32)) -> bool {
+        hud_covers(Some(picture), nsh_core::Size::new(Points(room.0), Points(room.1)), 84.0)
+    }
+
+    #[test]
+    fn the_controls_cover_a_picture_that_reaches_the_bottom_of_the_screen() {
+        let (screen, dialog) = ((1920.0, 1080.0), (508.0, 443.0));
+        let (portrait, landscape) = ((393.0, 760.0), (852.0, 373.0));
+        assert!(!covers(screen, portrait) && !covers(dialog, portrait));
+        assert!(covers(screen, landscape) && covers(dialog, landscape));
+        assert!(!covers(screen, (0.0, 0.0)));
+        assert!(!hud_covers(None, nsh_core::Size::new(Points(852.0), Points(373.0)), 84.0));
+    }
+
+    #[test]
+    fn a_shortcut_without_keys_goes_by_its_name_alone() {
+        assert_eq!(with_keys("Undo", "Ctrl+Z"), "Undo (Ctrl+Z)");
+        assert_eq!(with_keys("Show taskbar", ""), "Show taskbar");
+    }
 }

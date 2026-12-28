@@ -44,9 +44,7 @@ fn access_item_about(mode: SidecarAccess, remote_mirror_computer: Option<&str>) 
     match mode {
         SidecarAccess::ReadOnly => tr_string("app.line_sidecar.inspect_files_diffs_and_web_search_only"),
         SidecarAccess::Workspace => match remote_mirror_computer.map(str::trim).filter(|c| !c.is_empty()) {
-            Some(comp) => {
-                tr_args_string("app.line_sidecar.runs_on_comp_edits_stay_on_comp", &[("comp", &comp), ("comp", &comp)])
-            }
+            Some(comp) => tr_args_string("app.line_sidecar.edits_stay_on_comp", &[("comp", &comp)]),
             None => tr_string("app.line_sidecar.can_edit_files_and_run_commands"),
         },
     }
@@ -207,18 +205,17 @@ fn build_sidecar_route_bar(bar: SidecarRouteBarInner) -> AnyElement {
 
     let context_picker = build_context_picker(handle, context_mode, on_pick_context);
 
-    let dest_text = move || match remote() {
-        Some(computer) if !computer.is_empty() => {
-            tr_args("app.line_sidecar.computer_right_pane", &[("computer", &computer)])
-        }
-        _ => tr("app.line_sidecar.right_pane"),
-    };
-    let destination = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
-        label(dest_text, Type::Meta)
-            .number_of_lines(1)
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .text_color(crate::ui::paint::MUTED_FG),
+    let destination = when(
+        move || remote().is_some_and(|name| !name.is_empty()),
+        move || {
+            view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
+                label(move || remote().unwrap_or_default(), Type::Meta)
+                    .number_of_lines(1)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(crate::ui::paint::MUTED_FG),
+            )
+        },
     );
 
     let route = view()
@@ -375,7 +372,7 @@ fn build_model_picker(
             .child(when(
                 move || has_models,
                 move || {
-                    view().gap_0p5().child(heading(tr("app.line_sidecar.model"))).child(
+                    view().gap_0p5().child(has_efforts.then(|| heading(tr("app.line_sidecar.model")))).child(
                         scroll().max_h(px(model_max_h)).label(Tr("app.line_sidecar.model")).child(
                             view().gap_0p5().child(each(
                                 models,
@@ -512,7 +509,7 @@ fn build_context_picker(
                 .child(tick(15.0, chosen))
         });
 
-        let body = view().gap_0p5().child(heading(tr("app.line_sidecar.context_packed"))).children(context_rows);
+        let body = view().gap_0p5().children(context_rows);
 
         card(CARD_W)
             .test_id("sidecar-context-picker")
@@ -565,7 +562,7 @@ fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoi
     if !models.is_empty() {
         sections.push(
             MenuButtonItem::section(
-                tr("app.line_sidecar.model"),
+                if efforts.is_empty() { SharedString::default() } else { tr("app.line_sidecar.model") },
                 models.iter().map(|c| {
                     let item = MenuButtonItem::new(format!("model:{}", c.key), c.name.clone()).checked(c.chosen);
                     if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
@@ -580,7 +577,7 @@ fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoi
 fn context_menu_items(context: SidecarContextMode) -> Vec<MenuButtonItem> {
     vec![
         MenuButtonItem::section(
-            tr("app.line_sidecar.context_packed"),
+            "",
             CONTEXT_ITEMS.into_iter().map(|(mode, title, about)| {
                 let (title, about) = (tr(title), tr(about));
                 MenuButtonItem::new(format!("context:{}", mode.as_str()), title)
@@ -1050,6 +1047,7 @@ mod tests {
         config.viewport = Size::new(Points(800.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:sidecar-model-chip").unwrap();
+        assert_eq!(app.screen().count("Right pane").unwrap(), 0);
         app.hover("id:sidecar-model-chip").unwrap();
         app.wait_for("id:sidecar-model-chip-tooltip >> text:/^Model 1 \u{00b7} High$/").unwrap();
 
@@ -1123,7 +1121,7 @@ mod tests {
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(Points(800.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
-        app.wait_for("text:ROCKYPC \u{00b7} Right pane").unwrap();
+        app.wait_for("text:/^ROCKYPC$/").unwrap();
         app.wait_for("id:sidecar-context-chip >> text:/Auto context/").unwrap();
 
         app.press("id:sidecar-context-chip").unwrap();
@@ -1201,7 +1199,7 @@ mod tests {
         // Open the live permission popover and verify remote scope note + Workspace & retry action.
         app.press("id:stage-role-access").unwrap();
         app.wait_for("id:stage-role-access-popover").unwrap();
-        app.wait_for("text:Runs on ROCKYPC \u{2014} edits stay on ROCKYPC").unwrap();
+        app.wait_for("text:Edits stay on ROCKYPC").unwrap();
         app.wait_for("id:sidecar-access-retry").unwrap();
         app.press("id:sidecar-access-retry").unwrap();
         app.wait_for("id:stage-role-access >> text:/Workspace/").unwrap();

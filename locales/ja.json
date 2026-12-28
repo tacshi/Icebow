@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "このセッションはフォルダーで作業していません。"
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 保存済み",
       "bytes_saved_as_saved": "%{bytes} · %{saved} として保存",
       "close_attached_files": "添付ファイルを閉じる",
       "close_handed_files": "受け取ったファイルを閉じる",
@@ -275,7 +276,6 @@
       "loading_changed_files": "変更ファイルを読み込み中…",
       "loading_details": "詳細を読み込み中…",
       "merge": "マージ",
-      "merge_conflicts": "マージコンフリクト",
       "merge_into": "マージ先：",
       "merge_method": "マージ方法",
       "merge_now": "今すぐマージ",
@@ -300,7 +300,6 @@
       "review_comments_n": "レビューコメント（%{n}）",
       "review_it_then_choose_merge_pr_again": "確認してから、もう一度「PR をマージ」を選んでください。",
       "review_pr": "PR をレビュー",
-      "reviewed_at_short": "%{short} でレビュー",
       "running_of_total_noun_running": "%{noun} %{total} 件中 %{running} 件が実行中",
       "running_still_running": "%{running} 件は実行中",
       "session": "セッション：",
@@ -603,7 +602,6 @@
       "clear_search": "検索を消去",
       "effort": "思考の深さ",
       "models": "モデル",
-      "no_effort": "%{model} には思考の深さの設定がありません。",
       "no_matching_models": "一致するモデルはありません。",
       "pin": "ピン留め",
       "pin_model": "モデルをピン留め",
@@ -612,7 +610,6 @@
       "search_models": "モデルを検索…",
       "search_models_2": "モデルを検索",
       "setting_value": "%{setting}：%{value}",
-      "star_a_model_to_keep_it_here_across_prov": "モデルにスターを付けると、プロバイダーを問わずここに表示されます。",
       "this_agent_hasnt_listed_any_models_yet": "このエージェントはまだモデルを提示していません。",
       "unpin": "ピン留めを解除",
       "unpin_model": "モデルのピン留めを解除",
@@ -719,7 +716,6 @@
       "select_name": "%{name} を選択",
       "show_hidden_files": "不可視ファイルを表示",
       "sort_order_order": "並び順: %{order}",
-      "stays_on_host_zero_upload": "%{host} に残ります · アップロードなし",
       "yesterday": "昨日"
     },
     "line_mention": {
@@ -800,7 +796,6 @@
       "blocked_n_actions_in_read_only": "読み取り専用で %{n} 件の操作をブロックしました",
       "bounded_parent_chat_recap": "親チャットの簡潔な振り返り",
       "can_edit_files_and_run_commands": "ファイル編集とコマンド実行が可能",
-      "computer_right_pane": "%{computer} · 右ペイン",
       "context_for_name_mode": "@%{name} のコンテキスト: %{context}",
       "context_packed": "渡すコンテキスト",
       "diff_goal": "差分 + 目標",
@@ -817,8 +812,7 @@
       "recent_summary": "直近の要約",
       "recovery": "復旧",
       "repo_only": "リポジトリのみ",
-      "right_pane": "右ペイン",
-      "runs_on_comp_edits_stay_on_comp": "%{comp} で実行 — 変更は %{comp} に残ります",
+      "edits_stay_on_comp": "変更は %{comp} に残ります",
       "switch_to_workspace_and_retry": "ワークスペースに切り替えて再試行",
       "switch_to_workspace_retry": "Workspace に切り替えて再試行",
       "title_chosen": "%{title}、選択中",
@@ -897,6 +891,8 @@
       "right_middle_click": "右 / 中クリック",
       "scroll": "スクロール",
       "scroll_down": "下にスクロール",
+      "scroll_drag_down_scrolls_down": "2本指で下にドラッグすると下にスクロール（タップで反転）",
+      "scroll_drag_down_scrolls_up": "2本指で下にドラッグすると上にスクロール（タップで反転）",
       "scroll_up": "上にスクロール",
       "scroll_wheel_2_finger": "ホイール / 2本指",
       "scroll_zoom": "スクロール / ズーム",
@@ -906,6 +902,8 @@
       "shortcuts": "ショートカット",
       "shortcuts_menu": "ショートカットメニュー（⌘）",
       "show_controls": "操作パネルを表示",
+      "show_dock": "Dockを表示",
+      "show_taskbar": "タスクバーを表示",
       "spotlight": "Spotlight",
       "start_menu": "スタートメニュー",
       "switch_app": "アプリ切り替え",
@@ -919,6 +917,7 @@
       "tap_click_hold_right_click_pinch_zoom_gu": "タップでクリック · 長押しで右クリック · ピンチで拡大 · ガイド",
       "tap_double_tap": "タップ / ダブルタップ",
       "tap_drag": "タップ / ドラッグ",
+      "tap_the_dialog_directly": "ダイアログを直接タップ · ガイド",
       "touch": "タッチ",
       "trackpad": "トラックパッド",
       "trackpad_mode_default": "トラックパッドモード（デフォルト）",
@@ -1019,9 +1018,7 @@
       "plan": "計画",
       "revise_the_plan": "計画を修正",
       "say_what_to_change_in_the_plan": "計画の変更点を伝える",
-      "select_any_words": "計画の語句を選択すると引用して変更点を伝えられます。エージェントがそれを反映して計画し直します。",
       "select_words_to_quote_them_and_say_what": "語句を選択すると引用して変更点を伝えられます。",
-      "type_changes_in_the_line_or_select_text": "入力欄に変更点を入力するか、上のテキストを選択して引用してください。",
       "what_to_change_in_the_plan": "計画の変更内容"
     },
     "panels_rex": {
@@ -1423,7 +1420,6 @@
       "dictated_tap_ok_to_send": "音声入力 · OK をタップして送信",
       "discard": "破棄",
       "for_the_next_session": "次のセッション用",
-      "for_this_session": "このセッション用",
       "fresh_sidecar": "新規サイドチャット",
       "handed": "受け取ったファイル",
       "keep_what_you_said": "元の発言を残す",
@@ -1557,16 +1553,14 @@
       "add_another_computer": "別のコンピューターを追加",
       "add_project_folder": "プロジェクトフォルダーを追加",
       "all_projects_n": "すべてのプロジェクト（%{n}）",
-      "cmd_1_to_5_picks_a_project": "⌘1〜⌘5 でプロジェクトを選択",
       "connecting_to_only": "%{only} に接続中…",
       "connecting_to_your_computers": "コンピューターに接続中…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1〜Ctrl+5 でプロジェクトを選択",
       "icebows_host_did_not_start": "Icebow のホストを起動できませんでした",
       "needs_no_folder": "フォルダーを使わない質問や作業に",
       "needs_no_folder_best_computer": "フォルダーを使わない作業に · 最適なコンピューターを選択",
       "nothing_here_yet": "まだ何もありません",
       "pair_with_your_computer": "コンピューターとペアリング",
-      "start_local_host_instead": "代わりにローカルホストを起動",
+      "start_local_host_instead": "代わりにここでセッションを実行",
       "starting_icebows_host": "Icebow のホストを起動中…",
       "still_trying_it_may_be_asleep_or_on_anot": "接続を試みています。スリープ中か別のネットワークにある可能性があります。",
       "still_trying_they_may_be_asleep_or_on_an": "接続を試みています。スリープ中か別のネットワークにある可能性があります。",
@@ -1576,7 +1570,7 @@
       "where_to_run": "実行場所",
       "work_in_title": "%{title} で作業",
       "work_in_title_on_primary_also_on_others": "%{primary} の %{title} で作業（%{others} にもあり）",
-      "you_can_also_run_a_local_host_on_this_co": "このコンピューターでローカルホストを実行することもできます。"
+      "you_can_also_run_a_local_host_on_this_co": "このコンピュータでセッションを実行することもできます。"
     },
     "sessions_team": {
       "another_computer": "別のコンピューター",
@@ -1632,7 +1626,7 @@
       "shortcut_profile": "ショートカットのプロファイル",
       "text_size": "文字サイズ",
       "theme": "テーマ",
-      "try_starting_local_host_again": "ローカルホストの起動を再試行"
+      "try_starting_local_host_again": "ここでのセッション実行を再試行"
     },
     "settings_instructions": {
       "1_word": "1 語",
@@ -1906,7 +1900,6 @@
       "leave_a_comment": "コメントを入力…",
       "leave_a_comment_2": "コメントを書く",
       "loading_failure_logs": "失敗ログを読み込み中…",
-      "markdown_supported": "Markdown が使えます",
       "open_check_on_github": "GitHub でチェックを開く",
       "open_on_github": "ブラウザーで開く",
       "open_session_id": "セッション %{id} を開く",
@@ -2055,13 +2048,11 @@
       "agent_quota_summary_toggle": "エージェントのクォータ: %{summary}。%{toggle}",
       "confirm": "確定",
       "confirm_using_spoken_target": "%{spoken_target} の使用を確定",
-      "couldnt_load_quota_yet_refresh_to_try_ag": "利用枠を読み込めませんでした。更新して再試行してください。",
+      "unavailable": "利用不可",
       "exp_left": "残り %{left}",
       "expires_in_left": "%{left} 後に期限切れ",
       "expiring": "期限間近",
       "expiring_soon": "まもなく期限切れ",
-      "extra_credits_amount": "追加クレジット: %{amount}",
-      "extra_credits_enabled": "追加クレジット有効",
       "hide_reset_timers_and_tickets": "リセット時刻とチケットを隠す",
       "n_reset_tickets": "リセットチケット %{n} 枚",
       "no_live_quota_readings_yet": "クォータの最新情報はまだありません。",
@@ -2075,7 +2066,6 @@
       "resetting": "リセット中…",
       "show_reset_timers_and_tickets": "リセット時刻とチケットを表示",
       "unlimited": "無制限",
-      "unlimited_credits": "クレジット無制限",
       "updated_ago": "%{ago}に更新",
       "use_spoken_target": "%{spoken_target} を使う"
     },
@@ -2559,7 +2549,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 移動 · ↩ 開く · Tab 範囲 · Esc 閉じる"
+      "hints": "%{switch} 切り替え · %{commands} コマンド"
     },
     "placeholder": {
       "all": "セッションやリポジトリを検索…",
@@ -2896,9 +2886,7 @@
         "rewind_to_here": "ここまで巻き戻す"
       },
       "canvas": {
-        "interactive": "インタラクティブキャンバス",
-        "open_a11y": "キャンバス「%{title}」を開く",
-        "rev": "キャンバス · rev %{rev}"
+        "open_a11y": "キャンバス「%{title}」を開く"
       },
       "compaction": {
         "compacted": "要約済み",
@@ -3529,19 +3517,17 @@
         "status_busy_many": "スリープ防止中 · %{count} 件のセッションが稼働中。",
         "status_busy_one": "スリープ防止中 · 1 件のセッションが稼働中。",
         "status_idle": "待機中 · セッション実行中はスリープを防止します。",
-        "status_off": "オフ · 通常通りスリープします。",
         "title": "スリープを防止",
         "while_busy": "実行中のみ"
       },
       "language": {
-        "about": "Icebow の表示言語。",
         "title": "言語"
       },
       "local_host": {
         "not_running": "停止中: %{reason}",
-        "off_about": "クライアント専用。セッションはペアリング先のコンピュータで実行され、ローカルホストは起動しません。",
-        "on_about": "このコンピュータで Icebow ホストを実行し、ローカルフォルダでも作業できるようにします。",
-        "title": "ローカルホストを実行"
+        "off_about": "このコンピュータは、ペアリング先のコンピュータのセッションを操作するだけです。",
+        "on_about": "エージェントがここのフォルダで作業でき、ペアリング済みのデバイスからこのコンピュータに接続できます。",
+        "title": "このコンピュータでセッションを実行"
       },
       "notifications": {
         "about": "Icebow がバックグラウンドのときにセッションが完了または対応を必要とする場合に通知します。",
@@ -3555,7 +3541,6 @@
         "unpin": "ピン留め解除"
       },
       "spelling": {
-        "about": "メッセージの入力中にチェックします。",
         "title": "スペルと文法をチェック"
       },
       "this_computer": "このコンピュータ",
@@ -3664,7 +3649,6 @@
         "bypass_heading": "プロキシをバイパスする対象（任意）",
         "bypass_label": "プロキシをバイパス",
         "bypass_note": "直接接続するホスト、ドメイン、または CIDR をカンマ区切りで指定します。ループバックアドレスは常にバイパスされます。",
-        "direct_connection": "直接接続。",
         "edit_a11y": "プロキシ設定を編集",
         "enter_url": "下にプロキシ URL を入力し、保存して適用してください。",
         "mode_custom": "カスタム",
@@ -3772,7 +3756,6 @@
           "paused": "一時停止中",
           "sessions_many": "%{count} 件のセッション",
           "sessions_one": "1 件のセッション",
-          "sessions_zero": "0 件のセッション",
           "waiting_tailscale": "Tailscale を待機中"
         },
         "subtitle": {
@@ -4002,11 +3985,8 @@
       },
       "scorecard": {
         "breaker_open": "5 回エラーが発生したため停止しました。再試行するにはプラグインを再読み込みしてください。",
-        "disabled": "無効 · 停止中",
-        "idle_stats": "待機中 · 成功 %{ok} · エラー %{err} · p50 %{p50}ms / p95 %{p95}ms · 再起動 %{restarts} 回",
-        "idle_zero": "待機中 · 初回使用時に起動",
-        "running_stats": "実行中 · 成功 %{ok} · エラー %{err} · p50 %{p50}ms / p95 %{p95}ms · 再起動 %{restarts} 回",
-        "running_zero": "実行中（呼び出し 0 回）"
+        "error_one": "1 回の呼び出しが失敗",
+        "error_many": "%{count} 回の呼び出しが失敗"
       },
       "secret": {
         "done_editing_a11y": "%{name} の編集を完了",
@@ -4025,17 +4005,16 @@
       "share_computers": "他のコンピュータに共有",
       "share_note": "同期コピーに変換します。元のフォルダへの今後の変更は反映されなくなります。",
       "source": {
-        "built_in": "内蔵 · コンピュータ間で同期",
+        "built_in": "内蔵",
         "custom": "カスタム",
         "custom_only_on": "カスタム · %{host} のみ",
-        "custom_synced": "カスタム · コンピュータ間で同期",
-        "github": "GitHub · コンピュータ間で同期",
-        "github_path": "GitHub · %{path} · コンピュータ間で同期",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "ローカルフォルダ（非同期）",
         "local_dir_path": "%{host} のローカルフォルダ · %{path}",
-        "mcp": "MCP サーバー · コンピュータ間で同期",
-        "remote_url": "リモート URL · コンピュータ間で同期",
-        "url_path": "URL · %{path} · コンピュータ間で同期"
+        "mcp": "MCP サーバー",
+        "remote_url": "リモート URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "クイックアクションにピン留め: /%{name}",
@@ -4309,14 +4288,19 @@
     "revert_pr_title": "PR #%{number} をリバートしますか？",
     "revert_pr_about": "PR #%{number} のマージ済み変更を取り消すリバート PR を作成します。",
     "reset_shortcuts_title": "すべてのカスタムショートカットをリセットしますか？",
-    "reset_shortcuts_about": "カスタムのキーボードおよびリモコン割り当てが現在のプリセットの初期値に戻ります。"
+    "reset_shortcuts_about": "カスタムのキーボードおよびリモコン割り当てが現在のプリセットの初期値に戻ります。",
+    "stop_hosting_title": "このコンピュータでのセッション実行を停止しますか？",
+    "stop_hosting_title_one": "稼働中の 1 件のセッションを停止しますか？",
+    "stop_hosting_title_many": "稼働中の %{count} 件のセッションを停止しますか？",
+    "stop_hosting_about_work": "%{name} で作業中のエージェントは中断されます。",
+    "stop_hosting_about_reach": "再びオンにするまで、ペアリング済みのデバイスから %{name} に接続できなくなります。",
+    "stop_hosting_action": "オフにする"
   },
   "i18n_fixes": {
     "on_host": "%{host}",
     "what_on_host": "%{what}（%{host}）",
     "index_of_total": "%{index} / %{total}",
     "pct_left": "残り %{pct}%",
-    "left": "残り",
     "quota_unavailable": "%{name} 利用不可",
     "quota_two_windows": "%{name} 5時間残り %{five}%、週間残り %{week}%",
     "quota_item_left": "%{name} 残り %{value}",

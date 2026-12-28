@@ -8,7 +8,7 @@ use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use crate::ui::room;
 use std::rc::Rc;
 
-use icebow_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
+use icebow_proto::{AgentQuota, QuotaWindow, ResetTickets};
 use nsh_base::theme;
 use nsh_core::{
     color::{Rgba, rgb},
@@ -127,7 +127,7 @@ pub struct QuotaEntry {
 /// What the strip shows for a quota-supported agent whose reading hasn't arrived or failed to load.
 const UNKNOWN: &str = "\u{2014}";
 /// The expanded strip's note for such an agent.
-const UNKNOWN_NOTE: &str = "app.widgets_quota.couldnt_load_quota_yet_refresh_to_try_ag";
+const UNKNOWN_NOTE: &str = "app.widgets_quota.unavailable";
 
 /// What a compact glance reads: one window, if any, and whether nothing runs.
 #[derive(Clone, Copy)]
@@ -234,15 +234,20 @@ pub fn tickets_label(available: u32) -> String {
     }
 }
 
-/// Countdown phrase for a window's reset time (`Resets in 2h 14m`, `Resetting…`, or empty if unknown).
-pub fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> String {
+/// Compact countdown and its spoken equivalent.
+fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> (String, String) {
     if resets_at_ms == 0 {
-        return String::new();
+        return Default::default();
     }
-    match timeline::resets_in(now_ms, resets_at_ms) {
-        left if left == tr_string("app.time.now") => tr_string("app.widgets_quota.resetting"),
-        left => tr_args_string("app.widgets_quota.resets_in_left", &[("left", &left)]),
+    if resets_at_ms as f64 <= now_ms {
+        let resetting = tr_string("app.widgets_quota.resetting");
+        return (resetting.clone(), resetting);
     }
+    let left = timeline::resets_in(now_ms, resets_at_ms);
+    (
+        tr_args_string("app.sessions_feed.in_time", &[("time", &left)]),
+        tr_args_string("app.widgets_quota.resets_in_left", &[("left", &left)]),
+    )
 }
 
 /// Reusable 3pt remaining-quota bar.
@@ -282,7 +287,7 @@ pub fn quota_glance_for(quota: &AgentQuota, model: &str) -> View {
 fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
     let is_spent = window.remaining_pct == 0;
     let tone = QuotaTone::of_window(window.remaining_pct, is_spent);
-    let reset = reset_phrase(now_ms, window.resets_at_ms);
+    let (countdown, reset) = reset_phrase(now_ms, window.resets_at_ms);
     let pct_text = format!("{}%", window.remaining_pct);
     let spoken = if reset.is_empty() {
         format!("{}: {pct_text} remaining", window.label)
@@ -301,7 +306,7 @@ fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
                 .text_color(crate::ui::paint::MUTED_FG),
         )
         .child((!reset.is_empty()).then(|| {
-            label(SharedString::from(reset), Type::Micro)
+            label(SharedString::from(countdown), Type::Micro)
                 .flex_shrink_0()
                 .tabular_nums()
                 .number_of_lines(1)
@@ -314,8 +319,7 @@ fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
                 .tabular_nums()
                 .number_of_lines(1)
                 .text_color(move || tone.text_color()),
-        )
-        .child(left_word());
+        );
     view()
         .gap_1()
         .accessible(true)
@@ -350,15 +354,9 @@ fn ticket_strip_height() -> f32 {
 }
 
 /// Decorative vertical dashed perforation separating a ticket's body from its tear-off `Use` stub.
-fn ticket_perforation(active: bool) -> View {
+fn ticket_perforation() -> View {
     let dashes: Vec<View> = (0..5)
-        .map(|_| {
-            view()
-                .w(px(1.0))
-                .h(px(3.0))
-                .rounded_full()
-                .bg(move || if active { tokens::ink(Ink::Live).opacity(0.36) } else { theme().border })
-        })
+        .map(|_| view().w(px(1.0)).h(px(3.0)).rounded_full().bg(move || tokens::ink(Ink::Live).opacity(0.36)))
         .collect();
     view()
         .flex_col()
@@ -374,7 +372,7 @@ fn ticket_perforation(active: bool) -> View {
 
 /// Full-height tear-off stub button on the trailing edge of a reset ticket strip, or inline
 /// `Cancel` / `Confirm` controls at matching height while confirming.
-fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElement {
+fn ticket_stub_trailing(stub: TicketStubAction) -> impl IntoElement {
     let confirming = stub.action.confirming;
     let on_use = stub.action.on_use;
     let confirm_key = stub.confirm_key;
@@ -449,7 +447,7 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
             .items_center()
             .self_stretch()
             .flex_shrink_0()
-            .child(ticket_perforation(active))
+            .child(ticket_perforation())
             .child(tear_off)
             .into_element()
     })
@@ -457,12 +455,7 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
 
 /// One tactile reset-ticket strip: leading info, expiry (hidden while confirming so the label
 /// keeps room), and an optional perforated tear-off `Use` stub on the trailing edge.
-fn ticket_strip(
-    lead: impl IntoElement,
-    expiry: Option<SharedString>,
-    active: bool,
-    stub: Option<TicketStubAction>,
-) -> View {
+fn ticket_strip(lead: impl IntoElement, expiry: Option<SharedString>, stub: Option<TicketStubAction>) -> View {
     let strip_h = ticket_strip_height();
     let confirm_state = stub.as_ref().map(|s| (s.action.confirming, s.confirm_key.clone()));
     let is_confirming_bg = confirm_state.clone();
@@ -492,7 +485,7 @@ fn ticket_strip(
         .when(!has_stub, |v| v.pr_2p5())
         .child(lead)
         .child(exp_node);
-    let trailing = stub.map(|s| ticket_stub_trailing(s, active));
+    let trailing = stub.map(ticket_stub_trailing);
     view()
         .flex_row()
         .items_center()
@@ -504,17 +497,11 @@ fn ticket_strip(
         .duration(motion::INSTANT)
         .ease_out()
         .bg(move || {
-            if !active {
-                return theme().muted.opacity(0.5);
-            }
             let confirming =
                 is_confirming_bg.as_ref().is_some_and(|(sig, key)| sig.get().as_deref() == Some(key.as_str()));
             if confirming { tokens::ink(Ink::LiveWash).opacity(0.9) } else { tokens::ink(Ink::LiveWash).opacity(0.55) }
         })
         .border_color(move || {
-            if !active {
-                return theme().border;
-            }
             let confirming =
                 is_confirming_border.as_ref().is_some_and(|(sig, key)| sig.get().as_deref() == Some(key.as_str()));
             if confirming { tokens::ink(Ink::Live).opacity(0.45) } else { tokens::ink(Ink::Live).opacity(0.22) }
@@ -526,7 +513,6 @@ fn ticket_strip(
 /// Reset tickets section shown in expanded quota views: quiet micro count header + tactile ticket
 /// stub strips when individual items are present, or a single summary strip otherwise.
 fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: Option<&UseTicketAction>) -> View {
-    let has_any = tickets.available > 0;
     let count = SharedString::from(tickets_label(tickets.available));
     let next_expires_ms = if tickets.next_expires_ms > 0 {
         tickets.next_expires_ms
@@ -551,12 +537,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
             .flex_row()
             .items_center()
             .gap_1p5()
-            .child(
-                view()
-                    .flex_shrink_0()
-                    .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground })
-                    .child(icon(Icon::Ticket, 13.0)),
-            )
+            .child(view().flex_shrink_0().text_color(move || tokens::ink(Ink::Live)).child(icon(Icon::Ticket, 13.0)))
             .child(
                 label(count, Type::Micro)
                     .flex_1()
@@ -564,13 +545,12 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                     .font_weight(STRONG)
                     .tabular_nums()
                     .number_of_lines(1)
-                    .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground }),
+                    .text_color(move || tokens::ink(Ink::Live)),
             );
-        if let Some(action) = use_ticket.filter(|_| has_any) {
+        if let Some(action) = use_ticket {
             return ticket_strip(
                 summary_lead,
                 expiry,
-                has_any,
                 Some(TicketStubAction {
                     action: action.clone(),
                     confirm_key: "next".to_owned(),
@@ -586,7 +566,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
             .px_2()
             .py_1()
             .rounded(crate::ui::paint::CORNER_SM)
-            .bg(move || if has_any { tokens::ink(Ink::LiveWash) } else { theme().muted.opacity(0.6) })
+            .bg(move || tokens::ink(Ink::LiveWash))
             .child(summary_lead)
             .child(expiry.map(|says| {
                 label(says, Type::Micro)
@@ -603,12 +583,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
         .flex_row()
         .items_center()
         .gap_1p5()
-        .child(
-            view()
-                .flex_shrink_0()
-                .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground })
-                .child(icon(Icon::Ticket, 13.0)),
-        )
+        .child(view().flex_shrink_0().text_color(move || tokens::ink(Ink::Live)).child(icon(Icon::Ticket, 13.0)))
         .child(
             label(count, Type::Micro)
                 .flex_1()
@@ -616,7 +591,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                 .font_weight(STRONG)
                 .tabular_nums()
                 .number_of_lines(1)
-                .text_color(move || if has_any { tokens::ink(Ink::Live) } else { theme().muted_foreground }),
+                .text_color(move || tokens::ink(Ink::Live)),
         )
         .child(header_expiry.map(|says| {
             label(says, Type::Micro)
@@ -643,55 +618,51 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                     tr_args_string("app.widgets_quota.exp_left", &[("left", &left)])
                 })
             });
-            let stub = has_any
-                .then(|| {
-                    use_ticket.map(|action| {
-                        let key = if item.id.is_empty() { format!("idx:{idx}") } else { item.id.clone() };
-                        let ticket_id = (!item.id.is_empty()).then(|| item.id.clone());
-                        TicketStubAction {
-                            action: action.clone(),
-                            confirm_key: key,
-                            ticket_id,
-                            spoken_target: tr_args_string("app.widgets_quota.reset_ticket_title", &[("title", &title)]),
-                        }
-                    })
-                })
-                .flatten();
+            let stub = use_ticket.map(|action| {
+                let key = if item.id.is_empty() { format!("idx:{idx}") } else { item.id.clone() };
+                let ticket_id = (!item.id.is_empty()).then(|| item.id.clone());
+                TicketStubAction {
+                    action: action.clone(),
+                    confirm_key: key,
+                    ticket_id,
+                    spoken_target: tr_args_string("app.widgets_quota.reset_ticket_title", &[("title", &title)]),
+                }
+            });
             let title_node = label(SharedString::from(title), Type::Micro)
                 .font_weight(FontWeight::MEDIUM)
                 .flex_1()
                 .min_w(px(0.0))
                 .number_of_lines(1)
-                .text_color(move || if has_any { theme().foreground } else { theme().muted_foreground });
-            ticket_strip(title_node, exp, has_any, stub)
+                .text_color(crate::ui::paint::FOREGROUND);
+            ticket_strip(title_node, exp, stub)
         })
         .collect();
     view().gap_1p5().child(header).child(view().gap_1p5().child(named_items))
 }
 
-fn credits_row(credits: &QuotaCredits) -> View {
-    let says = if credits.unlimited {
-        tr_string("app.widgets_quota.unlimited_credits")
-    } else if !credits.balance.is_empty() {
-        tr_args_string("app.widgets_quota.extra_credits_amount", &[("amount", &credits.balance)])
-    } else {
-        tr_string("app.widgets_quota.extra_credits_enabled")
-    };
-    view().child(label(SharedString::from(says), Type::Micro).text_color(crate::ui::paint::MUTED_FG))
+fn quota_rows(quota: &AgentQuota, now_ms: f64, detailed: bool, use_ticket: Option<&UseTicketAction>) -> View {
+    let mut rows: Vec<View> = quota.windows.iter().map(|window| window_row(window, now_ms)).collect();
+    if rows.is_empty() {
+        let balance = glance_text(quota);
+        if !balance.is_empty() {
+            rows.push(
+                view().child(label(SharedString::from(balance), Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+            );
+        }
+    }
+    if let Some(tickets) = quota.reset_tickets.as_ref().filter(|tickets| tickets.available > 0) {
+        rows.push(tickets_row(tickets, now_ms, detailed, use_ticket));
+    }
+    let body = if detailed { view().gap_2() } else { view().gap_1p5() };
+    body.child(rows)
 }
 
 /// Full per-agent quota breakdown (reused inside Settings → Agents expanded body) with an optional
 /// action to redeem a reset ticket.
 pub fn quota_details_with(quota: &AgentQuota, now_ms: f64, use_ticket: Option<UseTicketAction>) -> View {
-    let windows: Vec<View> = quota.windows.iter().map(|window| window_row(window, now_ms)).collect();
-    let tickets = quota.reset_tickets.as_ref().map(|tickets| tickets_row(tickets, now_ms, true, use_ticket.as_ref()));
-    let credits = quota.credits.as_ref().map(credits_row);
-    let updated = (quota.checked_ms > 0).then(|| {
-        let ago = timeline::ago(now_ms, quota.checked_ms).to_lowercase();
-        label(tr_args("app.widgets_quota.updated_ago", &[("ago", &ago)]), Type::Micro)
-            .text_color(crate::ui::paint::MUTED_FG)
-    });
-    view().gap_2().child(view().gap_2().child(windows)).child(tickets).child(credits).child(updated)
+    let updated = stale_label(quota.checked_ms, now_ms)
+        .map(|text| label(text, Type::Micro).text_color(crate::ui::paint::MUTED_FG));
+    quota_rows(quota, now_ms, true, use_ticket.as_ref()).child(updated)
 }
 
 /// One collapsed meter: a quota reading's `%` and bar, led by the agent's glyph.
@@ -923,9 +894,8 @@ fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, me
 
 /// Collapsed ring cell for multi-provider (`2+`) quota strips:
 /// - `pair_layout = true` (2 providers): ring beside stacked `5h` and `7d` tabular percentages.
-/// - `pair_layout = false` (3+ providers): ring beside its tightest remaining percentage, followed by
-///   `left` when `says_left` (a full row has no room for it).
-fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
+/// - `pair_layout = false` (3+ providers): ring beside its tightest remaining percentage.
+fn ring_cell(entry: &QuotaEntry, pair_layout: bool) -> View {
     let meter_id = format!("quota-meter-{}", entry.id);
 
     let (outer, inner, primary_text, primary_tone, secondary) = match &entry.quota {
@@ -995,8 +965,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
                             .tabular_nums()
                             .number_of_lines(1)
                             .text_color(move || primary_tone.text_color()),
-                    )
-                    .child(left_word());
+                    );
                 let row_7d = view()
                     .flex_row()
                     .items_baseline()
@@ -1009,8 +978,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
                             .tabular_nums()
                             .number_of_lines(1)
                             .text_color(sec_color),
-                    )
-                    .child(left_word());
+                    );
                 view().child(row_5h).child(row_7d)
             }
             None => view().child(
@@ -1032,19 +1000,11 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
             .child(meta);
     }
 
-    let says_left = says_left && primary_text.ends_with('%');
-    let pct_label = view()
-        .flex_row()
-        .items_baseline()
-        .gap(px(3.0))
-        .child(
-            label(primary_text, Type::Micro)
-                .font_weight(STRONG)
-                .tabular_nums()
-                .number_of_lines(1)
-                .text_color(move || primary_tone.text_color()),
-        )
-        .child(says_left.then(left_word));
+    let pct_label = label(primary_text, Type::Micro)
+        .font_weight(STRONG)
+        .tabular_nums()
+        .number_of_lines(1)
+        .text_color(move || primary_tone.text_color());
     // Sized from its content, so that a longer reading takes room from its neighbours' slack.
     view().flex_auto().flex_row().items_center().justify_center().gap_1().child(ring).child(pct_label)
 }
@@ -1057,11 +1017,6 @@ fn spoken_name(entry: &QuotaEntry, among: &[QuotaEntry]) -> String {
         }
         _ => entry.name.to_string(),
     }
-}
-
-/// `left` beside a percentage, for it not to read as how much was used.
-fn left_word() -> impl IntoElement {
-    label(Tr("i18n_fixes.left"), Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn entries_summary(entries: &[QuotaEntry]) -> String {
@@ -1117,14 +1072,19 @@ fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
     tr_args("app.widgets_quota.agent_quota_summary_toggle", &[("summary", &summary), ("toggle", &toggle)])
 }
 
-fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> String {
-    let latest = entries.iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms).max().unwrap_or(0);
-    if latest == 0 {
-        String::new()
-    } else {
-        let ago = timeline::ago(now_ms, latest).to_lowercase();
-        tr_args_string("app.widgets_quota.updated_ago", &[("ago", &ago)])
-    }
+fn stale_label(checked_ms: u64, now_ms: f64) -> Option<SharedString> {
+    const FRESH_MS: f64 = 5.0 * 60_000.0;
+    (checked_ms > 0 && now_ms - checked_ms as f64 >= FRESH_MS).then(|| {
+        let ago = timeline::ago(now_ms, checked_ms).to_lowercase();
+        tr_args("app.widgets_quota.updated_ago", &[("ago", &ago)])
+    })
+}
+
+/// The age of the oldest reading shown, so that one fresh agent does not hide another's stale one.
+fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> SharedString {
+    let checks = entries.iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms);
+    let oldest = checks.filter(|at| *at > 0).min().unwrap_or(0);
+    stale_label(oldest, now_ms).unwrap_or_default()
 }
 
 fn refresh_button(
@@ -1196,13 +1156,7 @@ fn quota_sections(
                                 .text_color(crate::ui::paint::MUTED_FG)
                         }));
                     let body = match &entry.quota {
-                        Some(quota) => {
-                            let windows: Vec<View> =
-                                quota.windows.iter().map(|window| window_row(window, now)).collect();
-                            let tickets = quota.reset_tickets.as_ref().map(|t| tickets_row(t, now, false, None));
-                            let credits = quota.credits.as_ref().map(credits_row);
-                            view().gap_1p5().child(windows).child(tickets).child(credits)
-                        }
+                        Some(quota) => quota_rows(quota, now, false, None),
                         None => view().child(
                             label(crate::i18n::l(UNKNOWN_NOTE), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
                         ),
@@ -1234,7 +1188,7 @@ pub fn quota_sheet(
     on_refresh: impl Fn() + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
 ) -> AnyElement {
-    let of = move || SharedString::from(updated_phrase(&entries(), now_ms()));
+    let of = move || updated_phrase(&entries(), now_ms());
     crate::keybindings::focus_scope(
         crate::keybindings::NavZone::Session,
         || true,
@@ -1313,7 +1267,6 @@ pub fn quota_strip(
                 let single = list.len() == 1;
                 let pair_layout = list.len() == 2;
                 let packed = pack_strip_rows(list.len());
-                let says_left = packed.iter().all(|row| row.len() < MAX_ROW_SLOTS);
                 untracked(move || {
                     let rows: Vec<View> = packed
                         .into_iter()
@@ -1321,11 +1274,7 @@ pub fn quota_strip(
                             let cells: Vec<View> = indices
                                 .into_iter()
                                 .map(|i| {
-                                    if single {
-                                        glance_cell(&list[i], true)
-                                    } else {
-                                        ring_cell(&list[i], pair_layout, says_left)
-                                    }
+                                    if single { glance_cell(&list[i], true) } else { ring_cell(&list[i], pair_layout) }
                                 })
                                 .collect();
                             view().w_full().flex_row().items_center().gap_1().child(cells)
@@ -1340,10 +1289,7 @@ pub fn quota_strip(
             move || open.get(),
             move || {
                 let sections = quota_sections(entries, now_ms, false);
-                let updated_text = move || {
-                    let phrase = updated_phrase(&entries(), now_ms());
-                    if phrase.is_empty() { tr("app.widgets_quota.quota") } else { SharedString::from(phrase) }
-                };
+                let updated_text = move || updated_phrase(&entries(), now_ms());
                 let refresh = refresh_button(crate::keybindings::NavZone::Sidebar, checking, on_refresh);
                 let foot = view()
                     .flex_row()

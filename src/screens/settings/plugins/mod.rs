@@ -145,8 +145,6 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     } else {
                         tr_string("common.error")
                     }
-                } else if p.scorecard.calls_ok > 0 {
-                    return SharedString::from(format!("{origin}{tier} \u{00b7} {}ms", p.scorecard.p50_latency_ms));
                 } else if p.running {
                     tr_string("common.running")
                 } else {

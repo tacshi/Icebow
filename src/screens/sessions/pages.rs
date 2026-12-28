@@ -29,9 +29,9 @@ use crate::{
     timeline,
     ui::{
         LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list, column_list_with_pull,
-        connecting_notice, home, home_around_line, just_chat_row, label, listing_with, note, notice, pairing, panes,
-        path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack, stacked_over_picture,
-        suggestion, waiting,
+        connecting_notice, hint_with_detail, home, home_around_line, just_chat_row, label, listing_with, note, notice,
+        pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack,
+        stacked_over_picture, suggestion, waiting,
     },
 };
 
@@ -441,12 +441,9 @@ pub(super) fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key
     first
 }
 
-fn shortcut_hint() -> SharedString {
-    if os() == nsh_core::platform::Os::MacOs {
-        tr("app.sessions_pages.cmd_1_to_5_picks_a_project")
-    } else {
-        tr("app.sessions_pages.ctrl_1_to_5_picks_a_project")
-    }
+/// The keys that pick the project `at` this place in the list, or the chat above them at 0.
+fn pick_keys(at: usize) -> SharedString {
+    if os() == nsh_core::platform::Os::MacOs { format!("\u{2318}{at}") } else { format!("Ctrl+{at}") }.into()
 }
 
 fn start(desk: Desk, field: LineField) -> impl IntoElement {
@@ -578,7 +575,15 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             let (there, id) = known.with_untracked(|entry| (entry.host, entry.project.id.clone()));
             pick(there, &id);
         };
+        let place = computed(move || {
+            known.with(|entry| recent.with(|list| list.iter().position(|listed| listed.key == entry.key)))
+        });
+        let keys = move || place.get().map(|at| pick_keys(at + 1)).unwrap_or_default();
+        let hint = desktop.then(|| {
+            hint_with_detail(keys, SharedString::default, Placement::Top, None).disabled(move || place.get().is_none())
+        });
         picked_tile_row(lead, move || name.get(), under, ago, move || picked.get())
+            .child(hint)
             .accessibility_label(spoken)
             .on_press(activate)
             .nav_focus_scoped(NavZone::Session, 1, 20, false, move || {
@@ -623,7 +628,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         let head = label(Tr("app.sessions_pages.where_to_run"), Type::Meta)
             .font_weight(STRONG)
             .text_color(crate::ui::paint::MUTED_FG);
-        let chat_shortcut = desktop.then(|| if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" });
+        let chat_shortcut = desktop.then(|| pick_keys(0));
         let just_chat = just_chat_row(chat_subtitle, folderless, chat_shortcut, choose_chat);
         let pinned_row = dynamic(move || pinned.get().map(|entry| project(signal(entry).read_only()).into_element()));
         let rows = view()
@@ -632,9 +637,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             .child(view().px_2().py_0p5().child(rule()))
             .child(each(move || recent.get(), key, move |known, _| project(known)))
             .child(pinned_row);
-        let listed = listing_with(head, more, move || all() > RECENT, open_all, rows);
-        let hint = desktop.then(|| note(shortcut_hint()).text_center().px_2p5());
-        view().gap_3().child(listed).child(hint)
+        listing_with(head, more, move || all() > RECENT, open_all, rows)
     };
     let listed = view().child(when(move || !recent.with(Vec::is_empty), listed));
     if panes() {

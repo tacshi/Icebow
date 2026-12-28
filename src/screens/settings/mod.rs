@@ -83,7 +83,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "settings.nav.general",
         Icon::Sliders,
         None,
-        "general language locale i18n english chinese japanese korean french spanish 语言 語言 言語 언어 langue idioma local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon notifications alerts push spelling grammar writing local editor ssh downloads files saved folder pinned quick actions spells commands",
+        "general language locale i18n english chinese japanese korean french spanish 语言 語言 言語 언어 langue idioma local host client remote mode run sessions here computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon notifications alerts push spelling grammar writing local editor ssh downloads files saved folder pinned quick actions spells commands",
     ));
     parts.push(part(
         APPEARANCE,

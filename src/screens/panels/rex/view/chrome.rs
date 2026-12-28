@@ -14,15 +14,15 @@ use crate::{
     host::{Host, RexSizeMismatch},
     keybindings::{ActionId, NavZone},
     screens::panels::rex::{
-        DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, continue_in_icebow,
-        disambiguate_pane_titles, disambiguate_window_titles, layout,
+        DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, continue_in_icebow, layout,
         prompt::{BlockedMode, PromptAction},
         split::rex_fit_chip,
         tab_drag::{self, TabDragScene},
+        titles::{pane_tab_titles, window_tab_titles},
     },
     ui::{
-        INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, compact, hint_on, icon,
-        icon_of, icon_text_button, ink, label,
+        INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, compact, hint_on,
+        hint_with_detail, icon, icon_of, icon_text_button, ink, label,
         pane_stage::tab_drag::{TabAction, TabDrag, TabPress, draggable_tab, new_tab_mark, tab_menu},
         panes, path_line, small, small_icon_button, small_icon_button_of, system_menu,
     },
@@ -113,9 +113,16 @@ pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElem
                 }),
             };
             let drag = TabDragScene { desk, host, open, windows };
-            top_bar_windows_strip(windows, active_block_id, actions, Some(drag))
+            top_bar_windows_strip(windows, active_block_id, written_on(host), actions, Some(drag))
         }))
     })
+}
+
+/// Writes a path as the person reads it, with `~` for their home folder.
+pub(in crate::screens::panels::rex) type Written = Rc<dyn Fn(&str) -> String>;
+
+fn written_on(host: Host) -> Written {
+    Rc::new(move |path| host.written(path).to_string())
 }
 
 /// What the window tabs do when they are used.
@@ -132,13 +139,15 @@ pub(super) struct StripActions {
 struct TabHead {
     index: usize,
     title: SharedString,
+    /// The whole path of its folder, shown on hover.
+    path: SharedString,
     selected: bool,
     window: RexWindowView,
 }
 
 impl TabHead {
-    fn all(windows: &[RexWindowView], active_block_id: &str) -> Vec<Self> {
-        let titles = disambiguate_window_titles(windows);
+    fn all(windows: &[RexWindowView], active_block_id: &str, written: &Written) -> Vec<Self> {
+        let titles = window_tab_titles(windows, |path| written(path));
         windows
             .iter()
             .zip(titles)
@@ -146,6 +155,12 @@ impl TabHead {
             .map(|(index, (window, title))| Self {
                 index,
                 title: title.into(),
+                path: window
+                    .primary_pane()
+                    .and_then(|p| p.pwd.as_deref())
+                    .map(|pwd| written(pwd))
+                    .unwrap_or_default()
+                    .into(),
                 selected: window.contains_block(active_block_id),
                 window: window.clone(),
             })
@@ -168,10 +183,12 @@ impl TabHead {
 pub(super) fn top_bar_windows_strip(
     windows: Memo<Vec<RexWindowView>>,
     active_block_id: Memo<String>,
+    written: Written,
     actions: StripActions,
     drag: Option<TabDragScene>,
 ) -> View {
-    let heads = computed(move || windows.with(|all| active_block_id.with(|active| TabHead::all(all, active))));
+    let heads =
+        computed(move || windows.with(|all| active_block_id.with(|active| TabHead::all(all, active, &written))));
     let many = move || windows.with(|all| all.len() > 1);
 
     let (adding, adding_nav) = (actions.adding.clone(), actions.adding.clone());
@@ -255,10 +272,9 @@ pub(super) fn top_bar_windows_strip(
 }
 
 fn window_tab(head: ReadSignal<TabHead>, actions: StripActions, drag: Option<TabDragScene>) -> AnyElement {
-    let (order, window_id, test_key, close_key) = head.with_untracked(|h| {
-        let id = h.id();
-        (h.order(), h.window.window_id.clone(), format!("rex-pane-tab-{id}"), format!("rex-pane-close-{id}"))
-    });
+    let (order, window_id, id) = head.with_untracked(|h| (h.order(), h.window.window_id.clone(), h.id().to_owned()));
+    let test_key = format!("rex-pane-tab-{id}");
+    let (name_key, close_key) = (format!("rex-pane-name-{id}"), format!("rex-pane-close-{id}"));
     let selected = move || head.with(|h| h.selected);
     let state = move || head.with(|h| h.window.aggregate_state());
     let press = TabPress::default();
@@ -298,6 +314,32 @@ fn window_tab(head: ReadSignal<TabHead>, actions: StripActions, drag: Option<Tab
             close_remote();
             true
         });
+
+    // The hint is on the name alone, so that it doesn't cover the close button's own.
+    let hinted = window_id.clone();
+    let hint = hint_with_detail(
+        move || head.with(|h| h.title.clone()),
+        move || head.with(|h| h.path.clone()),
+        Placement::Bottom,
+        Some("rex-pane-tab-hint"),
+    )
+    .disabled(move || drag.is_some_and(|scene| scene.bridge().drags(&hinted)));
+    let name = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .test_id(&name_key)
+        .child(lead)
+        .child(
+            label(move || head.with(|h| h.title.clone()), Type::Meta)
+                .style_when(selected, |s| s.font_weight(STRONG))
+                .number_of_lines(1_u32)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+        .child(hint);
 
     let (tab_press, choose_press) = (press.clone(), choose.clone());
     let dimmed = window_id.clone();
@@ -339,14 +381,7 @@ fn window_tab(head: ReadSignal<TabHead>, actions: StripActions, drag: Option<Tab
             choose();
             true
         })
-        .child(lead)
-        .child(
-            label(move || head.with(|h| h.title.clone()), Type::Meta)
-                .style_when(selected, |s| s.font_weight(STRONG))
-                .number_of_lines(1_u32)
-                .flex_shrink(1.0)
-                .min_w(px(0.0)),
-        )
+        .child(name)
         .child(close_btn);
     let Some(scene) = drag else { return tab.into_element() };
 
@@ -410,7 +445,13 @@ pub(in crate::screens::panels::rex) fn top_bar_panes_strip(
             }
         }),
     };
-    top_bar_windows_strip(computed(move || windows.clone()), computed(move || active_block_id.clone()), actions, None)
+    top_bar_windows_strip(
+        computed(move || windows.clone()),
+        computed(move || active_block_id.clone()),
+        Rc::new(str::to_owned),
+        actions,
+        None,
+    )
 }
 
 /// Builds the mobile `•••` pane menu sections (session pane switcher plus pane actions, including
@@ -423,18 +464,19 @@ pub(in crate::screens::panels::rex) fn mobile_pane_menu_items(
     is_split: bool,
     is_zoomed: bool,
 ) -> Vec<MenuButtonItem> {
-    mobile_pane_menu_items_with(panes, active_block, loading, is_split, is_zoomed, true)
+    mobile_pane_menu_items_with(panes, &str::to_owned, active_block, loading, is_split, is_zoomed, true)
 }
 
 pub(in crate::screens::panels::rex) fn mobile_pane_menu_items_with(
     panes: &[RexPaneRow],
+    written: &dyn Fn(&str) -> String,
     active_block: &str,
     loading: bool,
     is_split: bool,
     is_zoomed: bool,
     show_continue: bool,
 ) -> Vec<MenuButtonItem> {
-    let titles = disambiguate_pane_titles(panes);
+    let titles = pane_tab_titles(panes, written);
     let mut sections = Vec::new();
     if !panes.is_empty() {
         let entries = panes.iter().zip(titles).enumerate().map(|(i, (pane, title))| {
@@ -582,6 +624,7 @@ pub(super) fn detail_context_strip(
         on_reconnect,
         target.block_id,
         session_tabs,
+        written_on(host),
         on_pick_pane,
         on_add_pane,
         on_split_right,
@@ -611,6 +654,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
     on_reconnect: Rc<dyn Fn()>,
     active_block: String,
     session_tabs: Memo<Vec<RexPaneRow>>,
+    written: Written,
     on_pick_pane: Rc<dyn Fn(RexTarget)>,
     on_add_pane: Rc<dyn Fn()>,
     on_split_right: Rc<dyn Fn()>,
@@ -775,6 +819,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
                 let panes = session_tabs.get();
                 mobile_pane_menu_items_with(
                     &panes,
+                    &*written,
                     &active_block_for_items,
                     loading,
                     is_split,

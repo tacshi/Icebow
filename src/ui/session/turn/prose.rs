@@ -265,6 +265,28 @@ impl Quoting {
     }
 }
 
+/// Keeps a row above the rows after it while words in it are quoted. The Quote button and the
+/// reply hang out of their own row, and rows are drawn in order, so the next ones would cover them.
+/// A stacking order counts among siblings only: each row the words are nested in provides one.
+#[derive(Clone, Copy)]
+pub(super) struct Raised(Quoting);
+
+impl Raised {
+    /// For what is made after it in this scope. Call it before making the row's content.
+    pub(super) fn provide() -> Self {
+        let raised = Self(Quoting::new());
+        if let Some(around) = use_context::<Self>() {
+            around.0.track(move || raised.0.active());
+        }
+        provide_context(raised);
+        raised
+    }
+
+    pub(super) fn z_index(self) -> i32 {
+        i32::from(self.0.active())
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Marked {
     words: SharedString,
@@ -324,8 +346,12 @@ pub(super) fn quotable(
     let marked = signal(None::<Marked>);
     let settled = signal(true);
     let replying = signal(None::<Replying>);
+    let quotes = move || marked.with(Option::is_some) || replying.with(Option::is_some);
+    if let Some(row) = use_context::<Raised>() {
+        row.0.track(quotes);
+    }
     if let Some(quoting) = use_context::<Quoting>() {
-        quoting.track(move || marked.with(Option::is_some) || replying.with(Option::is_some));
+        quoting.track(quotes);
     }
     let typed = signal(String::new());
     let let_go = signal(None::<(f32, f32)>);
@@ -453,6 +479,7 @@ pub(super) fn quotable(
     );
     view()
         .relative()
+        .z_index(move || i32::from(quotes()))
         .on_layout(move |bounds: &Bounds<Points>| room.set((bounds.size.width.0, bounds.size.height.0)))
         .on_mouse_up(move |event: &MouseEvent| let_go.set(Some((event.position.x.0, event.position.y.0))))
         .child(shown)
@@ -561,6 +588,24 @@ mod tests {
         assert_eq!(at(Some((10.0, 60.0))), 0.0, "kept inside on the left");
         assert_eq!(at(Some((595.0, 60.0))), 600.0 - QUOTE_WIDTH, "kept inside on the right");
         assert_eq!(two_lines.quote_at(Some((40.0, 60.0)), 50.0).0, 0.0, "narrower than it, from the left");
+    }
+
+    #[test]
+    fn every_row_around_quoted_words_is_raised_until_they_are_let_go() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let marked = signal(false);
+        let (_scope, (outer, inner)) = nsh_core::element::create_root(|| {
+            let outer = Raised::provide();
+            let inner = Raised::provide();
+            inner.0.track(move || marked.get());
+            (outer, inner)
+        });
+        assert_eq!((outer.z_index(), inner.z_index()), (0, 0));
+        marked.set(true);
+        assert_eq!((outer.z_index(), inner.z_index()), (1, 1));
+        marked.set(false);
+        assert_eq!((outer.z_index(), inner.z_index()), (0, 0));
     }
 
     #[test]

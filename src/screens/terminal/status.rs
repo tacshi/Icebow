@@ -14,7 +14,7 @@ use crate::{
     ui::{Ink, NavFocusable, Size as ButtonSize, Type, Variant, button as ui_button, ink, label, notice, waiting},
 };
 
-pub(super) fn folder_name(folder: &str) -> String {
+pub(in crate::screens) fn folder_name(folder: &str) -> String {
     let trimmed = folder.trim_end_matches(['/', '\\']);
     trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(trimmed).to_owned()
 }

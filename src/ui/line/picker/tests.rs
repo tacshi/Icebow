@@ -520,7 +520,7 @@ fn MachineAndChatBench() -> impl IntoElement {
         let row = just_chat_row(
             || SharedString::from("Full agent \u{00b7} routes to the best computer"),
             move || folderless.get(),
-            Some("\u{2318}0"),
+            Some("\u{2318}0".into()),
             move || folderless.set(true),
         );
         view().size_full().p_6().gap_4().justify_end().child(status).child(machine).child(row)

@@ -241,7 +241,7 @@ impl Surface for HandedSurface {
                                         "app.files_handed.bytes_saved_as_saved",
                                         &[("bytes", &bytes), ("saved", &saved)],
                                     ),
-                                    None => format!("{bytes} \u{00b7} saved"),
+                                    None => tr_args_string("app.files_handed.bytes_saved", &[("bytes", &bytes)]),
                                 }
                             }
                             _ => bytes,

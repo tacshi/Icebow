@@ -10,7 +10,7 @@ mod cloud;
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on, picked_tile_row, tile_row},
+        button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on, no_project_tile, picked_tile_row, tile_row},
         chip::machine_chip,
         icons::{Icon, icon, icon_of},
         layout::{BarButton, PageBar, keyed_search, stack, stacked},
@@ -948,7 +948,7 @@ fn build_where_picker(picker: WherePickerInner, button: ButtonElement) -> AnyEle
             move || {
                 let chat_chosen = move || !has_active_chosen() && !has_cloud_chosen();
                 let row = tile_row(
-                    glyph_tile(Icon::Agent),
+                    no_project_tile(),
                     tr("app.line_picker.no_project"),
                     muted(tr("app.sessions_pages.needs_no_folder"), Type::Micro),
                     tick(chat_chosen),
@@ -1318,12 +1318,12 @@ where
 pub fn just_chat_row(
     subtitle: impl Fn() -> SharedString + Copy + 'static,
     picked: impl Fn() -> bool + Copy + 'static,
-    shortcut: Option<&'static str>,
+    shortcut: Option<SharedString>,
     on_chat: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let under = muted(subtitle, Type::Meta).number_of_lines(1);
     let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
-    picked_tile_row(glyph_tile(Icon::Agent), tr("app.line_picker.no_project"), under, view().child(key_hint), picked)
+    picked_tile_row(no_project_tile(), tr("app.line_picker.no_project"), under, view().child(key_hint), picked)
         .test_id("just-chat-row")
         .accessibility_label(tr("app.line_picker.no_project_needs_no_folder"))
         .on_press(on_chat)

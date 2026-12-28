@@ -857,13 +857,8 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
             })
         };
 
-        let footer = view()
-            .pt_2()
-            .border_t_1()
-            .border_color(crate::ui::paint::BORDER)
-            .gap_1p5()
-            .child(selection_strip)
-            .child(
+        let footer =
+            view().pt_2().border_t_1().border_color(crate::ui::paint::BORDER).gap_1p5().child(selection_strip).child(
                 view().flex_row().items_center().gap_2().child(attach_current_folder).child(
                     button(Variant::Primary, Size::Md, confirm_label)
                         .flex_1()
@@ -871,13 +866,6 @@ fn build_remote_file_picker(picker: RemoteFilePickerInner) -> AnyElement {
                         .test_id("remote-files-attach")
                         .on_press(confirm),
                 ),
-            )
-            .child(
-                muted(
-                    move || tr_args("app.line_file_browser.stays_on_host_zero_upload", &[("host", &host_name())]),
-                    Type::Micro,
-                )
-                .px_0p5(),
             );
 
         (heading, at_root, search_bar, toolbar, list_body, footer)

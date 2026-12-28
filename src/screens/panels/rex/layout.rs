@@ -1,7 +1,6 @@
 //! Pure window & split-pane geometry, divider extraction, spatial focus navigation, and 5-zone
 //! drag-to-rearrange hit testing for Rex sessions.
 
-use crate::i18n::tr_string;
 use std::collections::{HashMap, HashSet};
 
 use icebow_proto::{
@@ -9,7 +8,7 @@ use icebow_proto::{
     clean_rex_pwd,
 };
 
-use super::{RexPaneRow, RexRowState, RexTarget, disambiguate_pane_titles, is_terminal_block, pane_tab_base_title};
+use super::{RexPaneRow, RexRowState, RexTarget, is_terminal_block};
 pub use crate::ui::pane_stage::PaneDropZone as DropZone;
 use crate::ui::pane_stage::{PaneDropPreview, hit_test_rect_drop_zone, hit_test_rect_split_zone};
 
@@ -633,45 +632,6 @@ pub(super) fn is_default_window_label(label: &str) -> bool {
         return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit() || c.is_ascii_digit());
     }
     false
-}
-
-/// Computes distinct, compact titles for Rex window tabs (disambiguating duplicates and appending
-/// `+N` when a window contains multiple split panes, matching Icebow's native Terminal tabs).
-pub fn disambiguate_window_titles(windows: &[RexWindowView]) -> Vec<String> {
-    if windows.iter().all(|w| !w.server_window && w.panes.len() == 1) {
-        let flat: Vec<RexPaneRow> = windows.iter().filter_map(|w| w.panes.first().cloned()).collect();
-        return disambiguate_pane_titles(&flat);
-    }
-
-    let bases: Vec<String> = windows
-        .iter()
-        .map(|win| {
-            if !is_default_window_label(&win.label) {
-                return win.label.trim().to_owned();
-            }
-            win.primary_pane().map(pane_tab_base_title).unwrap_or_else(|| tr_string("app.rex_layout.shell"))
-        })
-        .collect();
-
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for base in &bases {
-        *counts.entry(base.as_str()).or_default() += 1;
-    }
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    bases
-        .iter()
-        .zip(windows.iter())
-        .map(|(base, win)| {
-            let named = if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
-                let idx = seen.entry(base.as_str()).or_default();
-                *idx += 1;
-                format!("{base} {idx}")
-            } else {
-                base.clone()
-            };
-            if win.panes.len() > 1 { format!("{named} +{}", win.panes.len() - 1) } else { named }
-        })
-        .collect()
 }
 
 /// Picks the next pane to focus after closing an entire window tab.

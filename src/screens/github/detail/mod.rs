@@ -16,7 +16,7 @@ use std::{
 
 use icebow_proto::{
     Base, Branching, Call, CheckItem, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, IssueDetail, IssueSummary,
-    Mergeability, ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying, SessionId,
+    ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying, SessionId,
 };
 use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange};
 use nsh_core::{
@@ -963,9 +963,6 @@ fn pull_detail_view(
                 if s.fork {
                     badges.push(gh_meta_pill(tr("app.github_detail.fork_pr")));
                 }
-                if s.mergeable == Mergeability::Conflicting && s.state.eq_ignore_ascii_case("open") {
-                    badges.push(gh_badge(Icon::Conflict, tr("app.github_detail.merge_conflicts"), GitHubTone::Danger));
-                }
                 match s.review_decision {
                     ReviewDecision::Approved => {
                         badges.push(gh_badge(Icon::Check, tr("app.github_detail.approved"), GitHubTone::Success))
@@ -977,20 +974,12 @@ fn pull_detail_view(
                     )),
                     _ => {}
                 }
-                if let Some(ref rev_sha) = s.reviewed_head_sha {
-                    let short = rev_sha.get(..7).unwrap_or(rev_sha);
-                    if rev_sha == &s.head_sha {
-                        badges.push(gh_meta_pill(tr_args_string(
-                            "app.github_detail.reviewed_at_short",
-                            &[("short", &short)],
-                        )));
-                    } else {
-                        badges.push(gh_badge(
-                            Icon::Refresh,
-                            tr("app.github_detail.updated_since_review"),
-                            GitHubTone::Accent,
-                        ));
-                    }
+                if s.reviewed_head_sha.as_ref().is_some_and(|reviewed| reviewed != &s.head_sha) {
+                    badges.push(gh_badge(
+                        Icon::Refresh,
+                        tr("app.github_detail.updated_since_review"),
+                        GitHubTone::Accent,
+                    ));
                 }
                 let branch_line = SharedString::from(format!(
                     "{} \u{2192} {} \u{b7} +{} -{} ({} files)",

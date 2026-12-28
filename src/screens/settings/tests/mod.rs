@@ -13,6 +13,7 @@ use super::{
         account_actions, add_to_order, agent_rows, custom_agent_row, move_in_order, remove_from_order,
         resolved_failover_order,
     },
+    general::stop_hosting_warning,
     host_sidebar_detail,
     network::{
         embedded_tailscale_status_line, normalize_relay_domain, own_relay_panel, proxy_about, proxy_mode_controls,
@@ -157,7 +158,7 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
     };
     assert_eq!(
         rex_host_compact_status(&rex_ssh, false),
-        (crate::ui::RexSettingsTone::Connected, "0 sessions".to_owned(), None)
+        (crate::ui::RexSettingsTone::Connected, "Connected".to_owned(), None)
     );
     let rex_paused = RexHostStatus { enabled: false, ..rex_connected.clone() };
     assert_eq!(
@@ -291,7 +292,7 @@ fn proxy_status_and_about_cover_system_none_and_custom_modes() {
     assert!(live && msg.contains("http://<redacted>@127.0.0.1:7890") && !msg.contains("secret"), "{msg}");
 
     let (live, msg) = proxy_status(ProxyMode::None, &default_saved, &active_sys);
-    assert!(!live && msg.contains("Direct connection"), "{msg}");
+    assert!(!live && msg.is_empty(), "{msg}");
 
     let (live, msg) = proxy_status(ProxyMode::Custom, &default_saved, &empty_sys);
     assert!(!live && msg.contains("Enter a proxy URL"), "{msg}");
@@ -799,7 +800,7 @@ fn proxy_mode_controls_mount_ios_system_segmented_control_and_switch_modes() -> 
 
 #[test]
 fn read_log_tail_discards_partial_first_line_including_split_utf8_codepoints() {
-    let dir = std::env::temp_dir().join(format!("icebow-log-tail-split-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("icebow-log-tail-partial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("icebowd.log");
@@ -992,4 +993,18 @@ fn desktop_network_merges_paired_computer_rex_servers_into_one_section() -> Resu
     assert_eq!(app.screen().count("id:rex-host-menu")?, 0);
 
     Ok(())
+}
+
+#[test]
+fn turning_off_sessions_here_asks_first_only_when_it_ends_work_or_cuts_off_a_device() {
+    let asked = |active, paired| {
+        stop_hosting_warning(active, paired, "Studio").map(|(title, about)| (title.to_string(), about.to_string()))
+    };
+    let reach = "Your paired devices won\u{2019}t be able to reach Studio until you turn this back on.";
+    let work = "Agents working on Studio will be interrupted.";
+
+    assert_eq!(asked(0, false), None);
+    assert_eq!(asked(0, true), Some(("Stop running sessions on this computer?".into(), reach.into())));
+    assert_eq!(asked(1, false), Some(("Stop 1 active session?".into(), work.into())));
+    assert_eq!(asked(3, true), Some(("Stop 3 active sessions?".into(), reach.into())));
 }

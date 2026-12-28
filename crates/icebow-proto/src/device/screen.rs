@@ -83,12 +83,37 @@ pub struct Picture {
     /// Remote host operating system (`"macos"` or `"windows"`) for OS-aware shortcut labels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
+    /// Which edge of the screen the taskbar or Dock is on, when the host tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar: Option<Edge>,
+}
+
+/// An edge of a display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+    Top,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Prompt {
     pub display: usize,
     pub area: Area,
+    /// The window that asks, when the host tells: one dialog can take the place of another just
+    /// like it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+}
+
+impl Prompt {
+    /// Whether this is the dialog `before` was, which may have moved or grown since.
+    pub fn continues(&self, before: &Self) -> bool {
+        if self.window.is_some() && before.window.is_some() { self.window == before.window } else { self == before }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -189,6 +214,19 @@ mod tests {
         assert!(!picture.locked && picture.prompt.is_none() && !picture.displays[0].main);
         assert_eq!(picture.hash, None);
         assert_eq!(picture.clipboard_seq, None);
+        assert_eq!(picture.bar, None);
+    }
+
+    #[test]
+    fn a_dialog_goes_by_its_window_and_without_one_by_its_place() {
+        let area = Area { x: 10.0, y: 10.0, width: 400.0, height: 300.0 };
+        let first = Prompt { display: 0, area, window: Some(7) };
+        let moved = Prompt { area: Area { x: 50.0, ..area }, ..first };
+        assert!(moved.continues(&first));
+        assert!(!Prompt { window: Some(8), ..first }.continues(&first));
+        let older = |prompt: Prompt| Prompt { window: None, ..prompt };
+        assert!(older(first).continues(&older(first)));
+        assert!(!older(moved).continues(&older(first)));
     }
 
     #[test]

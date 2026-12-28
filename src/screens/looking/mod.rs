@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod controls;
+mod dialog;
 
 use controls::{
     ROW_HEIGHT, RemoteControls, clipboard_control, clipboard_status_pill, controls_guide_button, handle_screen_action,
@@ -438,6 +439,10 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
             remote_controls.dismiss_overlays();
         }
     });
+    effect(move || {
+        let current = looking();
+        untracked(|| remote_controls.follow_dialog(host, &current));
+    });
 
     focus_scope(
         NavZone::Session,
@@ -478,7 +483,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 ))
                 .child(when(
                     move || is_desktop() && sees() && !looking().locked(),
-                    move || shortcuts_control(host, looking),
+                    move || shortcuts_control(host, looking, remote_controls, || {}),
                 ))
                 .child(when(move || is_desktop() && sees() && !looking().locked(), move || clipboard_control(host)))
                 .child(when(
@@ -518,6 +523,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                     move || remote_controls.mode(),
                     remote_controls.cursor(),
                     remote_controls.drag_locked(),
+                    move || remote_controls.taps_from_ms(),
                     move |action| {
                         if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
                             input_focused.set(false);
@@ -875,6 +881,7 @@ fn full_screen(
                 remote_controls.cursor(),
                 remote_controls.drag_locked(),
                 move || remote_controls.is_natural_scroll(),
+                move || remote_controls.taps_from_ms(),
                 move |action| {
                     if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
                         input_focused.set(false);

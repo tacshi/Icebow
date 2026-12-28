@@ -1,4 +1,5 @@
 use super::*;
+use icebow_proto::QuotaCredits;
 
 fn sample_quota(pct: u8, resets_at_ms: u64, tickets: Option<u32>) -> AgentQuota {
     AgentQuota {
@@ -76,9 +77,9 @@ fn subtitle_and_reset_phrase_format_cleanly() {
 
     let spent = sample_quota(0, two_hours, Some(1));
     assert_eq!(quota_subtitle_for(&spent, "", now), "0% left \u{00b7} resets in 2h 14m");
-    assert_eq!(reset_phrase(now, two_hours), "Resets in 2h 14m");
-    assert_eq!(reset_phrase(now, 500_000), "Resetting\u{2026}");
-    assert_eq!(reset_phrase(now, 0), "");
+    assert_eq!(reset_phrase(now, two_hours), ("in 2h 14m".into(), "Resets in 2h 14m".into()));
+    assert_eq!(reset_phrase(now, 500_000).0, "Resetting\u{2026}");
+    assert_eq!(reset_phrase(now, 0).0, "");
 
     let agy = AgentQuota {
         windows: vec![
@@ -155,7 +156,11 @@ fn worst_tone_and_button_label_summarize_entries() {
     assert_eq!(quota_button_spoken(&[]), "Quota");
     assert_eq!(quota_button_spoken(&[spent, low]), "Agent quota: Codex 0% left, Antigravity 5% left");
     assert_eq!(quota_button_spoken(&[failed]), "Agent quota: Claude Code unavailable");
-    assert_eq!(updated_phrase(&[healthy], now + 120_000.0), "Updated 2 min ago");
+    assert!(updated_phrase(std::slice::from_ref(&healthy), now + 120_000.0).is_empty());
+    assert_eq!(updated_phrase(std::slice::from_ref(&healthy), now + 300_000.0), "Updated 5 min ago");
+    let mut fresh = healthy.clone();
+    fresh.quota.as_mut().unwrap().checked_ms = 1_300_000;
+    assert_eq!(updated_phrase(&[fresh, healthy], now + 300_000.0), "Updated 5 min ago", "the oldest reading counts");
 }
 
 #[test]
@@ -302,7 +307,7 @@ fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour()
     let strip = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
     assert!(claude_ring.origin.x.0 >= strip.origin.x.0);
     assert!(agy_ring.origin.x.0 + agy_ring.size.width.0 <= strip.origin.x.0 + strip.size.width.0);
-    assert_eq!(app.screen().count("left").unwrap(), 3);
+    assert_eq!(app.screen().count("left").unwrap(), 0);
 
     // Expand and verify Claude 5h (92%), Claude/GPT 5-hour (0%), and weekly limits appear in the expanded breakdown.
     app.press("id:quota-toggle").unwrap();
@@ -592,7 +597,7 @@ fn phone_quota_capsule_button_opens_and_closes_sheet() {
                     id: "claude".into(),
                     name: "Claude Code".into(),
                     glyph: Icon::Claude,
-                    quota: Some(sample_quota(0, 1_000_000 + 3_600_000, None)),
+                    quota: Some(sample_quota(0, 1_000_000 + 3_600_000, Some(0))),
                     host: None,
                 },
                 QuotaEntry {
@@ -642,7 +647,9 @@ fn phone_quota_capsule_button_opens_and_closes_sheet() {
     app.wait_for("Antigravity").unwrap();
     app.wait_for("5%").unwrap();
     app.wait_for("1 reset ticket").unwrap();
-    app.wait_for("Updated 2 min ago").unwrap();
+    assert_eq!(app.screen().count("0 reset tickets").unwrap(), 0);
+    assert_eq!(app.screen().count("Updated 2 min ago").unwrap(), 0);
+    app.wait_for("in 58m").unwrap();
     app.press("label:Refresh quota").unwrap();
     app.wait_for("text:refreshes:1").unwrap();
     app.press("label:Back to sessions").unwrap();
@@ -849,6 +856,7 @@ fn phone_quota_sheet_renders_compact_reset_ticket_summary_pill() {
 
     app.wait_for("id:quota-sheet").unwrap();
     app.wait_for("2 reset tickets").unwrap();
+    assert_eq!(app.screen().count(r"text:/\$2\.9K/").unwrap(), 0);
     app.wait_for("Expires in 4d 10h").unwrap();
     assert_eq!(
         app.screen().count("Full reset (Weekly + 5 hr)").unwrap(),
@@ -870,7 +878,7 @@ fn phone_quota_sheet_renders_compact_reset_ticket_summary_pill() {
 }
 
 #[test]
-fn strip_stays_visible_with_retry_note_when_supported_provider_fetch_fails() {
+fn strip_stays_visible_with_refresh_when_supported_provider_fetch_fails() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;

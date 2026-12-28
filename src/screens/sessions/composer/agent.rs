@@ -325,7 +325,7 @@ pub(super) fn choose_agent_option(desk: Desk, option: &SharedString, value: &Sha
 
 pub(super) fn agent_menu_title(desk: Desk) -> SharedString {
     if desk.current().open_session().is_some() {
-        tr("app.sessions_composer.for_this_session")
+        SharedString::default()
     } else {
         tr("app.sessions_composer.for_the_next_session")
     }

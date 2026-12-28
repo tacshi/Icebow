@@ -34,6 +34,7 @@ const TRACKPAD_TAP_MAX_MS: f64 = 280.0;
 const TWO_FINGER_TAP_MAX_MS: f64 = 300.0;
 const TWO_FINGER_TAP_MAX_PT: f32 = 14.0;
 const PINCH_THRESHOLD_PT: f32 = 14.0;
+const EDGE_REACH_PT: f64 = 4.0;
 const DOUBLE_CLICK_MS: f64 = 400.0;
 const DOUBLE_CLICK_DIST_PT: f32 = 14.0;
 const DRAG_INTERVAL_MS: f64 = 32.0;
@@ -135,6 +136,29 @@ fn fitted_base(
     (shown.size.width.0 > 0.0 && shown.size.height.0 > 0.0).then_some(shown)
 }
 
+/// The part of the display in view, as `(x0, y0, width, height)` shares of it.
+fn part_shown(geometry: Option<FrameGeometry>, zoom: ZoomView) -> (f64, f64, f64, f64) {
+    if zoom.is_zoomed() {
+        zoom.rect()
+    } else {
+        geometry.map_or((0.0, 0.0, 1.0, 1.0), |g| (g.pic_x0, g.pic_y0, g.pic_w, g.pic_h))
+    }
+}
+
+/// Where the cursor comes to along one axis: from `at`, by `step`, kept in `from..=to`. Pushed
+/// towards an edge and within `reach` of it, it goes all the way: a hidden taskbar or Dock opens
+/// only from the last pixels, which are too few to hit with a finger.
+fn glided(at: f64, step: f64, (from, to): (f64, f64), reach: f64) -> f64 {
+    let next = at + step;
+    if step > 0.0 && next >= to - reach {
+        to
+    } else if step < 0.0 && next <= from + reach {
+        from
+    } else {
+        next.clamp(from, to)
+    }
+}
+
 /// Maps a point `at` inside `room` to full-display normalized `(fx, fy)` (`0.0..=1.0`),
 /// accounting for both active zoom and host-side cropped frames (such as system prompts).
 fn display_share(
@@ -156,13 +180,7 @@ fn display_share(
         }
         (vx, vy)
     };
-    let (x0, y0, w, h) = if zoom.is_zoomed() {
-        zoom.rect()
-    } else if let Some(g) = geometry {
-        (g.pic_x0, g.pic_y0, g.pic_w, g.pic_h)
-    } else {
-        (0.0, 0.0, 1.0, 1.0)
-    };
+    let (x0, y0, w, h) = part_shown(geometry, zoom);
     Some(((x0 + vx * w).clamp(0.0, 1.0), (y0 + vy * h).clamp(0.0, 1.0)))
 }
 
@@ -176,13 +194,7 @@ fn display_to_room(
     fy: f64,
 ) -> Option<Point<Points>> {
     let base = fitted_base(pictures, geometry, room, zoom.is_zoomed())?;
-    let (x0, y0, w, h) = if zoom.is_zoomed() {
-        zoom.rect()
-    } else if let Some(g) = geometry {
-        (g.pic_x0, g.pic_y0, g.pic_w, g.pic_h)
-    } else {
-        (0.0, 0.0, 1.0, 1.0)
-    };
+    let (x0, y0, w, h) = part_shown(geometry, zoom);
     let vx = ((fx - x0) / w.max(0.001)) as f32;
     let vy = ((fy - y0) / h.max(0.001)) as f32;
     Some(Point::new(px(base.origin.x.0 + vx * base.size.width.0), px(base.origin.y.0 + vy * base.size.height.0)))
@@ -360,6 +372,11 @@ struct ScreenGesture {
     pinch_start_dist: f32,
     pinch_start_mid: Point<Points>,
     pinch_start_zoom: ZoomView,
+    /// Whether the touch moves the cursor, for as long as it lasts: the mode can change under it,
+    /// as when a system dialog comes up.
+    trackpad: bool,
+    /// When it began, by this device's clock.
+    touched_ms: f64,
     /// True if this touch began as a quick second tap in Trackpad mode (double-tap & drag).
     tap_drag_armed: bool,
 }
@@ -368,6 +385,8 @@ struct ScreenGesture {
 struct LastClick {
     at: Point<Points>,
     timestamp: f64,
+    /// When its touch began, by this device's clock.
+    touched_ms: f64,
     count: u8,
 }
 
@@ -458,7 +477,8 @@ fn virtual_cursor_mark(
 /// The computer's screen with full direct & trackpad manipulation: click, double/triple-click,
 /// right/middle-click, live dragging, pinch-to-zoom with host-side sharp cropping, virtual trackpad
 /// cursor with pointer acceleration & drag-lock, scroll wheel / two-finger scroll, and hardware
-/// keyboard + shortcut forwarding while `take_keys` is true.
+/// keyboard + shortcut forwarding while `take_keys` is true. A touch that began before
+/// `taps_from_ms` presses nothing, as the picture may have changed under it.
 #[allow(clippy::too_many_arguments)]
 pub fn screen_picture(
     source: impl Fn() -> SharedString + Copy + 'static,
@@ -467,10 +487,22 @@ pub fn screen_picture(
     mode: impl Fn() -> ScreenInputMode + Copy + 'static,
     cursor: Signal<(f64, f64)>,
     drag_locked: Signal<bool>,
+    taps_from_ms: impl Fn() -> f64 + Copy + 'static,
     on_action: impl Fn(ScreenAction) + Copy + 'static,
     take_keys: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    screen_picture_with_scroll(source, geometry, zoom, mode, cursor, drag_locked, || false, on_action, take_keys)
+    screen_picture_with_scroll(
+        source,
+        geometry,
+        zoom,
+        mode,
+        cursor,
+        drag_locked,
+        || false,
+        taps_from_ms,
+        on_action,
+        take_keys,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -482,6 +514,7 @@ pub fn screen_picture_with_scroll(
     cursor: Signal<(f64, f64)>,
     drag_locked: Signal<bool>,
     natural_trackpad_scroll: impl Fn() -> bool + Copy + 'static,
+    taps_from_ms: impl Fn() -> f64 + Copy + 'static,
     on_action: impl Fn(ScreenAction) + Copy + 'static,
     take_keys: impl Fn() -> bool + Copy + 'static,
 ) -> View {
@@ -493,6 +526,7 @@ pub fn screen_picture_with_scroll(
         cursor,
         drag_locked,
         natural_trackpad_scroll,
+        taps_from_ms,
         on_action,
         take_keys,
     )
@@ -510,7 +544,18 @@ fn screen_picture_with(
     on_action: impl Fn(ScreenAction) + Copy + 'static,
     take_keys: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    screen_picture_with_options(pictures, geometry, zoom, mode, cursor, drag_locked, || false, on_action, take_keys)
+    screen_picture_with_options(
+        pictures,
+        geometry,
+        zoom,
+        mode,
+        cursor,
+        drag_locked,
+        || false,
+        || 0.0,
+        on_action,
+        take_keys,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -522,6 +567,7 @@ fn screen_picture_with_options(
     cursor: Signal<(f64, f64)>,
     drag_locked: Signal<bool>,
     natural_trackpad_scroll: impl Fn() -> bool + Copy + 'static,
+    taps_from_ms: impl Fn() -> f64 + Copy + 'static,
     on_action: impl Fn(ScreenAction) + Copy + 'static,
     take_keys: impl Fn() -> bool + Copy + 'static,
 ) -> View {
@@ -602,11 +648,18 @@ fn screen_picture_with_options(
 
     let touch_event = move |event: &TouchEvent| {
         let now = if event.timestamp > 0.0 { event.timestamp } else { unix_ms() };
-        let trackpad = untracked(mode) == ScreenInputMode::Trackpad;
         let active: Vec<&nsh_core::TouchPoint> = match event.phase {
             TouchPhase::End | TouchPhase::Cancel => event.points.iter().filter(|p| !p.changed).collect(),
             _ => event.points.iter().collect(),
         };
+
+        let lasting = gesture.get_untracked().filter(|_| event.phase != TouchPhase::Start || active.len() >= 2);
+        let trackpad = lasting.map_or_else(|| untracked(mode) == ScreenInputMode::Trackpad, |gesture| gesture.trackpad);
+        let touched_ms = lasting.map_or_else(unix_ms, |gesture| gesture.touched_ms);
+        let taps_from_ms = untracked(taps_from_ms);
+        let presses = touched_ms >= taps_from_ms;
+        // A click on what was there before is not the first half of a double click on this.
+        last_click.with(|last| *last = last.take_if(|last| last.touched_ms >= taps_from_ms));
 
         match event.phase {
             TouchPhase::Start => {
@@ -649,6 +702,8 @@ fn screen_picture_with_options(
                             pinch_start_dist: dist,
                             pinch_start_mid: mid,
                             pinch_start_zoom: zoom.get_untracked(),
+                            trackpad,
+                            touched_ms,
                             tap_drag_armed: false,
                         }));
                     }
@@ -682,6 +737,8 @@ fn screen_picture_with_options(
                     pinch_start_dist: 1.0,
                     pinch_start_mid: at,
                     pinch_start_zoom: zoom.get_untracked(),
+                    trackpad,
+                    touched_ms,
                     tap_drag_armed,
                 }));
                 if touch_hold {
@@ -800,7 +857,7 @@ fn screen_picture_with_options(
                             return;
                         }
                         let (cx, cy) = cursor.get_untracked();
-                        if current.tap_drag_armed && !drag_locked.get_untracked() {
+                        if presses && current.tap_drag_armed && !drag_locked.get_untracked() {
                             current.mode = ScreenGestureMode::Dragging;
                             haptic(Haptic::Impact(HapticImpact::Medium));
                             on_action(ScreenAction::Dragging(true));
@@ -828,11 +885,22 @@ fn screen_picture_with_options(
                         let speed = step_x.hypot(step_y);
                         let z = zoom.get_untracked();
                         // Smooth pointer acceleration: 1:1 precision when moving slowly, faster glide on flicks.
-                        let gain = (1.0 + f64::from(speed) * 0.035).min(2.5) / z.scale;
-                        let dfx = (f64::from(step_x) / f64::from(base_sz.width.0.max(1.0))) * gain;
-                        let dfy = (f64::from(step_y) / f64::from(base_sz.height.0.max(1.0))) * gain;
+                        let gain = (1.0 + f64::from(speed) * 0.035).min(2.5);
+                        let (x0, y0, w, h) = part_shown(untracked(geometry), z);
+                        // A point of glide, as a share of the display.
+                        let (px_x, px_y) =
+                            (w / f64::from(base_sz.width.0.max(1.0)), h / f64::from(base_sz.height.0.max(1.0)));
+                        // A zoomed view follows the cursor across the display; a close-up of a dialog stays.
+                        let (across, down) = if z.is_zoomed() {
+                            ((0.0, 1.0), (0.0, 1.0))
+                        } else {
+                            ((x0, (x0 + w).min(1.0)), (y0, (y0 + h).min(1.0)))
+                        };
                         let (cx, cy) = cursor.get_untracked();
-                        let next_c = ((cx + dfx).clamp(0.0, 1.0), (cy + dfy).clamp(0.0, 1.0));
+                        let next_c = (
+                            glided(cx, f64::from(step_x) * gain * px_x, across, EDGE_REACH_PT * px_x),
+                            glided(cy, f64::from(step_y) * gain * px_y, down, EDGE_REACH_PT * px_y),
+                        );
                         cursor.set(next_c);
                         if z.is_zoomed() {
                             let followed = z.follow(next_c.0, next_c.1);
@@ -859,7 +927,7 @@ fn screen_picture_with_options(
                 // Direct mode (desktop mouse or mobile direct touch).
                 match current.mode {
                     ScreenGestureMode::Pending | ScreenGestureMode::RightClickPending => {
-                        if moved_points(current.origin, to) >= DRAG_THRESHOLD_PT {
+                        if presses && moved_points(current.origin, to) >= DRAG_THRESHOLD_PT {
                             current.hold_round = None;
                             current.mode = ScreenGestureMode::Dragging;
                             current.last_point = to;
@@ -917,6 +985,17 @@ fn screen_picture_with_options(
                 let Some(current) = gesture.get_untracked() else { return };
                 gesture.set(None);
                 let to = event.points.first().map_or(current.last_point, |p| p.location);
+
+                if !presses
+                    && matches!(
+                        current.mode,
+                        ScreenGestureMode::Pending
+                            | ScreenGestureMode::RightClickPending
+                            | ScreenGestureMode::TwoFingerPending
+                    )
+                {
+                    return;
+                }
 
                 match current.mode {
                     ScreenGestureMode::Pinching => {
@@ -1056,7 +1135,7 @@ fn screen_picture_with_options(
                                     }
                                     _ => 1,
                                 };
-                                *prev = Some(LastClick { at: to, timestamp: now, count });
+                                *prev = Some(LastClick { at: to, timestamp: now, touched_ms, count });
                                 count
                             });
                             if let Some(vis) = display_to_room(
@@ -1082,7 +1161,7 @@ fn screen_picture_with_options(
                                     }
                                     _ => 1,
                                 };
-                                *prev = Some(LastClick { at: to, timestamp: now, count });
+                                *prev = Some(LastClick { at: to, timestamp: now, touched_ms, count });
                                 count
                             });
                             flash_tap(to, false);
@@ -1129,6 +1208,9 @@ fn screen_picture_with_options(
     };
 
     let context_menu = move |event: &ContextMenuEvent| {
+        if unix_ms() < untracked(taps_from_ms) {
+            return;
+        }
         if taking.get_untracked() {
             surface.focus();
         }
@@ -1140,6 +1222,7 @@ fn screen_picture_with_options(
 
     let aux_click = move |event: &AuxClickEvent| {
         if event.button == AuxClickButton::Middle
+            && unix_ms() >= untracked(taps_from_ms)
             && let Some((x, y)) = share_point(event.position, false)
         {
             flash_tap(event.position, false);

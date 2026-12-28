@@ -52,59 +52,64 @@ pub(super) fn provider_rail(
         query.set(String::new());
         shelf.update(|now| *now = if *now == Shelf::Pinned { Shelf::Chosen } else { Shelf::Pinned });
     };
-    let pinned_row = rail_item(pinned_selected)
-        .accessibility_label(tr("app.line_agent.pinned_models"))
-        .on_press(pinned_press)
-        .nav_focus_scoped(NavZone::Session, 1, 0, false, move || {
-            pinned_press();
-            true
-        })
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .min_w(px(0.0))
+    let pinned_row = when(
+        move || pin_count() > 0,
+        move || {
+            let row = rail_item(pinned_selected)
+                .accessibility_label(tr("app.line_agent.pinned_models"))
+                .on_press(pinned_press)
+                .nav_focus_scoped(NavZone::Session, 1, 0, false, move || {
+                    pinned_press();
+                    true
+                })
                 .child(
                     view()
-                        .size(px(14.0))
-                        .flex_shrink_0()
+                        .flex_row()
                         .items_center()
-                        .justify_center()
-                        .style_with(move |s| {
-                            if pinned_selected() {
-                                s.text_color(crate::ui::paint::ATTENTION_TEXT)
-                            } else {
-                                s.text_color(crate::ui::paint::MUTED_FG)
-                            }
-                        })
-                        .child(icon_of(move || if pinned_selected() { Icon::StarFilled } else { Icon::Star }, 14.0)),
-                )
-                .child(
-                    label(Tr("app.line_agent.pinned"), Type::Meta)
-                        .number_of_lines(1)
-                        .flex_1()
+                        .gap_1p5()
                         .min_w(px(0.0))
-                        .style_with(move |s| {
-                            if pinned_selected() {
-                                s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
-                            } else {
-                                s.font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::FOREGROUND)
-                            }
-                        }),
-                )
-                .child(when(
-                    move || pin_count() > 0,
-                    move || {
-                        label(move || SharedString::from(pin_count().to_string()), Type::Micro)
-                            .tabular_nums()
-                            .flex_shrink_0()
-                            .text_color(crate::ui::paint::MUTED_FG)
-                    },
-                )),
-        );
-
-    let separator = view().h(px(1.0)).mx_1().my_1().flex_shrink_0().bg(crate::ui::paint::BORDER);
+                        .child(
+                            view()
+                                .size(px(14.0))
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .style_with(move |s| {
+                                    if pinned_selected() {
+                                        s.text_color(crate::ui::paint::ATTENTION_TEXT)
+                                    } else {
+                                        s.text_color(crate::ui::paint::MUTED_FG)
+                                    }
+                                })
+                                .child(icon_of(
+                                    move || if pinned_selected() { Icon::StarFilled } else { Icon::Star },
+                                    14.0,
+                                )),
+                        )
+                        .child(
+                            label(Tr("app.line_agent.pinned"), Type::Meta)
+                                .number_of_lines(1)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .style_with(move |s| {
+                                    if pinned_selected() {
+                                        s.font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND)
+                                    } else {
+                                        s.font_weight(FontWeight::MEDIUM).text_color(crate::ui::paint::FOREGROUND)
+                                    }
+                                }),
+                        )
+                        .child(
+                            label(move || SharedString::from(pin_count().to_string()), Type::Micro)
+                                .tabular_nums()
+                                .flex_shrink_0()
+                                .text_color(crate::ui::paint::MUTED_FG),
+                        ),
+                );
+            let separator = view().h(px(1.0)).mx_1().my_1().flex_shrink_0().bg(crate::ui::paint::BORDER);
+            view().gap_0p5().child(row).child(separator)
+        },
+    );
 
     let provider = move |taker: ReadSignal<Taker>, index: ReadSignal<usize>| {
         let key = stored(taker.with_untracked(|t| t.key.clone()));
@@ -208,13 +213,11 @@ pub(super) fn provider_rail(
         .border_r(px(1.0))
         .border_color(crate::ui::paint::BORDER)
         .bg(|| theme().muted.opacity(0.30))
-        .child(scroll().flex_1().min_h(px(0.0)).label(Tr("app.line_agent.which_agent")).child(
-            view().p_1p5().gap_0p5().child(pinned_row).child(separator).child(each(
-                takers,
-                |t: &Taker| t.key.clone(),
-                provider,
-            )),
-        ))
+        .child(
+            scroll().flex_1().min_h(px(0.0)).label(Tr("app.line_agent.which_agent")).child(
+                view().p_1p5().gap_0p5().child(pinned_row).child(each(takers, |t: &Taker| t.key.clone(), provider)),
+            ),
+        )
 }
 
 fn rail_item(selected: impl Fn() -> bool + Copy + 'static) -> nsh_base::ButtonElement {

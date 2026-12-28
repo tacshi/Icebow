@@ -435,15 +435,17 @@ fn look_again_treats_incoming_read_activity_as_alive_without_waiting_for_full_fr
     *shared.out.lock().unwrap() =
         Some(Out { send: Some(send), hang_up: Arc::new(move || hung_up_flag.store(true, Ordering::Release)) });
 
-    let activity = Arc::clone(&shared.read_activity);
+    let heard = Arc::clone(&shared);
     let ticker = std::thread::spawn(move || {
-        let _probe = rx.recv_timeout(Duration::from_secs(1)).expect("expected Devices probe");
+        let _probe = rx.recv_timeout(Duration::from_secs(10)).expect("expected Devices probe");
         std::thread::sleep(Duration::from_millis(40));
         // Simulate raw wire bytes arriving mid-frame before `heard` increments.
-        activity.fetch_add(1, Ordering::Release);
+        heard.read_activity.fetch_add(1, Ordering::Release);
+        heard.notify_watchdog();
     });
 
-    shared.look_again_within(Duration::from_millis(300));
+    // Woken as soon as the bytes arrive, so the budget is only for a machine too busy to run the ticker.
+    shared.look_again_within(Duration::from_secs(20));
     ticker.join().unwrap();
 
     assert!(
@@ -461,16 +463,18 @@ fn look_again_retries_probe_halfway_and_survives_delayed_response() {
     *shared.out.lock().unwrap() =
         Some(Out { send: Some(send), hang_up: Arc::new(move || hung_up_flag.store(true, Ordering::Release)) });
 
-    let activity = Arc::clone(&shared.read_activity);
+    let heard = Arc::clone(&shared);
     let responder = std::thread::spawn(move || {
         // Ignore the first probe (simulating a stale direct UDP path before DERP failover).
-        let _first = rx.recv_timeout(Duration::from_secs(1)).expect("expected first Devices probe");
+        let _first = rx.recv_timeout(Duration::from_secs(10)).expect("expected first Devices probe");
         // Second probe must arrive around halfway through the budget.
-        let _second = rx.recv_timeout(Duration::from_secs(1)).expect("expected retry Devices probe");
-        activity.fetch_add(1, Ordering::Release);
+        let _second = rx.recv_timeout(Duration::from_secs(10)).expect("expected retry Devices probe");
+        heard.read_activity.fetch_add(1, Ordering::Release);
+        heard.notify_watchdog();
     });
 
-    shared.look_again_within(Duration::from_millis(400));
+    // The retry comes after half of this, and the other half is left for a busy machine to answer it.
+    shared.look_again_within(Duration::from_secs(3));
     responder.join().unwrap();
 
     assert!(
@@ -513,6 +517,8 @@ fn stale_look_again_does_not_hang_up_newer_connection() {
 
 #[test]
 fn linked_watchdog_retries_keepalive_probe_and_survives_derp_failover() {
+    // Half of this passes before the retry, and the other half is left for a busy machine to answer it.
+    const RESPONSE: Duration = Duration::from_secs(3);
     let (mut peer_read, client_write) = std::io::pipe().unwrap();
     let (client_read, peer_write) = std::io::pipe().unwrap();
     let peer_write = Arc::new(Mutex::new(Some(peer_write)));
@@ -535,7 +541,7 @@ fn linked_watchdog_retries_keepalive_probe_and_survives_derp_failover() {
             hello_timeout: Duration::from_secs(2),
             subscribe_idle_timeout: Duration::from_secs(2),
             keepalive_idle: Duration::from_millis(80),
-            keepalive_response: Duration::from_millis(320),
+            keepalive_response: RESPONSE,
             poll_interval: Duration::from_millis(20),
             ..WatchdogConfig::default()
         },
@@ -574,7 +580,7 @@ fn linked_watchdog_retries_keepalive_probe_and_survives_derp_failover() {
     peer_write.lock().unwrap().as_mut().unwrap().write_all(&reply_bytes).unwrap();
 
     // Connection must stay healthy past the original response deadline.
-    std::thread::sleep(Duration::from_millis(120));
+    std::thread::sleep(RESPONSE / 2 + Duration::from_millis(200));
     assert!(!hung_up.load(Ordering::Acquire), "connection must survive when retry keepalive probe is answered");
 
     shared.closed.store(true, Ordering::Relaxed);

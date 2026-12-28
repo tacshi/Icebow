@@ -805,6 +805,59 @@ impl PluginSpec for WatchTypedSpace {
     }
 }
 
+/// Keeps what is typed right after a mark out of it, as Markdown does after the closing delimiter.
+///
+/// The delimiter's input rule closes the mark only until the caret is set again, as a caret the
+/// phone's keyboard reports does, and a draft put back has no rule run on it at all. So a caret that
+/// comes to a mark's end is out of the mark, unless it was typing or deleting in it.
+struct CloseMarks;
+
+impl PluginSpec for CloseMarks {
+    fn key(&self) -> PluginKey {
+        PluginKey::new("composer-close-marks")
+    }
+
+    fn append_transaction(&self, trs: &[Transaction], old: &EditorState, new: &EditorState) -> Option<Transaction> {
+        let edited = trs.iter().any(|tr| tr.doc_changed());
+        let moved = edited || trs.iter().any(Transaction::selection_set);
+        let caret = new.selection();
+        // Marks already chosen for the next letter, by the rule or a shortcut, stand.
+        if !moved || !caret.empty() || new.stored_marks().is_some() {
+            return None;
+        }
+        let at = caret.resolved_head();
+        let goes_on = at.node_after();
+        let written_in = if edited { marks_written_in(old, new) } else { Vec::new() };
+        let marks = at.marks();
+        let open: Vec<Mark> = marks
+            .iter()
+            .filter(|mark| {
+                goes_on.as_ref().is_some_and(|next| mark.is_in_set(next.marks())) || mark.is_in_set(&written_in)
+            })
+            .cloned()
+            .collect();
+        if open.len() == marks.len() {
+            return None;
+        }
+        let mut tr = new.tr();
+        tr.set_stored_marks(Some(open));
+        Some(tr)
+    }
+}
+
+/// The marks an edit that made `new` from `old` was made in: those the next letter would have had,
+/// and for a deletion those of the text before the caret, which it takes from.
+fn marks_written_in(old: &EditorState, new: &EditorState) -> Vec<Mark> {
+    let from = old.selection().resolved_from();
+    let mut marks = old.stored_marks().map_or_else(|| from.marks(), <[Mark]>::to_vec);
+    if new.doc().content().size() < old.doc().content().size()
+        && let Some(before) = from.node_before()
+    {
+        marks.extend(before.marks().iter().cloned());
+    }
+    marks
+}
+
 struct SubmitOnEnter {
     returned: Signal<u64>,
     /// Lists of offers showing: a software return picks from them rather than adding a line.
@@ -886,6 +939,7 @@ fn session(
     let mut plugins: Vec<Plugin> = vec![
         Arc::new(SubmitOnEnter { returned, offering: offers.0, soft_picked: offers.1, spell_menu }),
         Arc::new(WatchTypedSpace { flag: typed_space }),
+        Arc::new(CloseMarks),
         keymap(bindings),
         spell::plugin(),
     ];

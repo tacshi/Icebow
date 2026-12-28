@@ -205,10 +205,15 @@ mod tests {
             width: 1280,
             height: 720,
             locked: false,
-            prompt: Some(Prompt { display: 0, area: Area { x: 1000.0, y: 500.0, width: 460.0, height: 380.0 } }),
+            prompt: Some(Prompt {
+                display: 0,
+                area: Area { x: 1000.0, y: 500.0, width: 460.0, height: 380.0 },
+                window: Some(7),
+            }),
             hash: Some(99),
             clipboard_seq: Some(4),
             os: Some("windows".into()),
+            bar: None,
         };
         let resp = HelperResponse::Picture(Box::new(pic));
         buf.clear();

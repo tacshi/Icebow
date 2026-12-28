@@ -217,7 +217,8 @@ fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), Str
     say(&mut app, "Plan the next step")?;
     app.wait_for("text:/^Set to: model default, mode plan\\.$/")?;
     app.press(AGENT)?;
-    app.wait_for("text:/^For this session$/")?;
+    app.wait_for("id:agent-picker")?;
+    app.wait_for_gone("text:/^For the next session$/", GONE)?;
     app.wait_for("label:Mode: Plan only")?;
     app.wait_for("label:Large")?;
     Ok(())

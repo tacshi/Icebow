@@ -1313,7 +1313,7 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
     app.wait_for("text:/Looked\\./ >> nth=0")?;
     app.wait_for("label:/^Agent: Wren/")?;
     app.press("label:/^Agent: Wren/")?;
-    app.wait_for("text:/^For this session$/")?;
+    app.wait_for("id:agent-picker")?;
     app.wait_for("label:Wren, chosen")?;
     Ok(())
 }

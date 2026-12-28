@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "This session works in no folder."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · saved",
       "bytes_saved_as_saved": "%{bytes} · saved as %{saved}",
       "close_attached_files": "Close attached files",
       "close_handed_files": "Close files for you",
@@ -275,7 +276,6 @@
       "loading_changed_files": "Loading changed files…",
       "loading_details": "Loading details…",
       "merge": "Merge",
-      "merge_conflicts": "Merge conflicts",
       "merge_into": "Merge into",
       "merge_method": "Merge method",
       "merge_now": "Merge now",
@@ -300,7 +300,6 @@
       "review_comments_n": "Review comments (%{n})",
       "review_it_then_choose_merge_pr_again": "Review it, then choose Merge PR again.",
       "review_pr": "Review PR",
-      "reviewed_at_short": "Reviewed at %{short}",
       "running_of_total_noun_running": "%{running} of %{total} %{noun} running",
       "running_still_running": "%{running} still running",
       "session": "Session:",
@@ -603,7 +602,6 @@
       "clear_search": "Clear search",
       "effort": "Effort",
       "models": "Models",
-      "no_effort": "%{model} has no effort setting.",
       "no_matching_models": "No matching models.",
       "pin": "Pin",
       "pin_model": "Pin model",
@@ -612,7 +610,6 @@
       "search_models": "Search models…",
       "search_models_2": "Search models",
       "setting_value": "%{setting}: %{value}",
-      "star_a_model_to_keep_it_here_across_prov": "Star a model to keep it here across providers.",
       "this_agent_hasnt_listed_any_models_yet": "This agent hasn’t listed any models yet.",
       "unpin": "Unpin",
       "unpin_model": "Unpin model",
@@ -719,7 +716,6 @@
       "select_name": "Select %{name}",
       "show_hidden_files": "Show hidden files",
       "sort_order_order": "Sort order: %{order}",
-      "stays_on_host_zero_upload": "Stays on %{host} · zero upload",
       "yesterday": "Yesterday"
     },
     "line_mention": {
@@ -800,7 +796,6 @@
       "blocked_n_actions_in_read_only": "Blocked %{n} actions in Read-only",
       "bounded_parent_chat_recap": "Bounded parent chat recap",
       "can_edit_files_and_run_commands": "Can edit files and run commands",
-      "computer_right_pane": "%{computer} · Right pane",
       "context_for_name_mode": "Context for @%{name}: %{context}",
       "context_packed": "Context packed",
       "diff_goal": "Diff + Goal",
@@ -817,8 +812,7 @@
       "recent_summary": "Recent summary",
       "recovery": "Recovery",
       "repo_only": "Repo only",
-      "right_pane": "Right pane",
-      "runs_on_comp_edits_stay_on_comp": "Runs on %{comp} — edits stay on %{comp}",
+      "edits_stay_on_comp": "Edits stay on %{comp}",
       "switch_to_workspace_and_retry": "Switch to Workspace and retry",
       "switch_to_workspace_retry": "Switch to Workspace & retry",
       "title_chosen": "%{title}, chosen",
@@ -897,6 +891,8 @@
       "right_middle_click": "Right / Middle click",
       "scroll": "Scroll",
       "scroll_down": "Scroll down",
+      "scroll_drag_down_scrolls_down": "2-finger drag down scrolls down (tap to reverse)",
+      "scroll_drag_down_scrolls_up": "2-finger drag down scrolls up (tap to reverse)",
       "scroll_up": "Scroll up",
       "scroll_wheel_2_finger": "Scroll wheel / 2-finger",
       "scroll_zoom": "Scroll / Zoom",
@@ -906,6 +902,8 @@
       "shortcuts": "Shortcuts",
       "shortcuts_menu": "Shortcuts menu (⌘)",
       "show_controls": "Show controls",
+      "show_dock": "Show Dock",
+      "show_taskbar": "Show taskbar",
       "spotlight": "Spotlight",
       "start_menu": "Start menu",
       "switch_app": "Switch app",
@@ -919,6 +917,7 @@
       "tap_click_hold_right_click_pinch_zoom_gu": "Tap click · Hold right-click · Pinch zoom · Guide",
       "tap_double_tap": "Tap / Double-tap",
       "tap_drag": "Tap / Drag",
+      "tap_the_dialog_directly": "Tap the dialog directly · Guide",
       "touch": "Touch",
       "trackpad": "Trackpad",
       "trackpad_mode_default": "Trackpad mode (default)",
@@ -1019,9 +1018,7 @@
       "plan": "Plan",
       "revise_the_plan": "Revise the plan",
       "say_what_to_change_in_the_plan": "Say what to change in the plan",
-      "select_any_words": "Select any words of the plan to quote them and say what to change: its agent plans again with what you say.",
       "select_words_to_quote_them_and_say_what": "Select words to quote them and say what to change.",
-      "type_changes_in_the_line_or_select_text": "Type changes in the message box, or select text above to quote.",
       "what_to_change_in_the_plan": "What to change in the plan"
     },
     "panels_rex": {
@@ -1423,7 +1420,6 @@
       "dictated_tap_ok_to_send": "Dictated · Tap OK to send",
       "discard": "Discard",
       "for_the_next_session": "For the next session",
-      "for_this_session": "For this session",
       "fresh_sidecar": "Fresh side chat",
       "handed": "Files for you",
       "keep_what_you_said": "Keep what you said",
@@ -1557,16 +1553,14 @@
       "add_another_computer": "Add another computer",
       "add_project_folder": "Add a project folder",
       "all_projects_n": "All projects (%{n})",
-      "cmd_1_to_5_picks_a_project": "⌘1 to ⌘5 picks a project",
       "connecting_to_only": "Connecting to %{only}…",
       "connecting_to_your_computers": "Connecting to your computers…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 to Ctrl+5 picks a project",
       "icebows_host_did_not_start": "Icebow’s host did not start",
       "needs_no_folder": "For questions and tasks that need no folder",
       "needs_no_folder_best_computer": "For tasks that need no folder · picks the best computer",
       "nothing_here_yet": "Nothing here yet",
       "pair_with_your_computer": "Pair with your computer",
-      "start_local_host_instead": "Start local host instead",
+      "start_local_host_instead": "Run sessions here instead",
       "starting_icebows_host": "Starting Icebow’s host…",
       "still_trying_it_may_be_asleep_or_on_anot": "Still trying. It may be asleep or on another network.",
       "still_trying_they_may_be_asleep_or_on_an": "Still trying. They may be asleep or on another network.",
@@ -1576,7 +1570,7 @@
       "where_to_run": "Where to run",
       "work_in_title": "Work in %{title}",
       "work_in_title_on_primary_also_on_others": "Work in %{title} on %{primary}, also on %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "You can also run a local host on this computer."
+      "you_can_also_run_a_local_host_on_this_co": "You can also run sessions on this computer."
     },
     "sessions_team": {
       "another_computer": "another computer",
@@ -1632,7 +1626,7 @@
       "shortcut_profile": "Shortcut profile",
       "text_size": "Text size",
       "theme": "Theme",
-      "try_starting_local_host_again": "Try starting local host again"
+      "try_starting_local_host_again": "Try running sessions here again"
     },
     "settings_instructions": {
       "1_word": "1 word",
@@ -1906,7 +1900,6 @@
       "leave_a_comment": "Leave a comment…",
       "leave_a_comment_2": "Leave a comment",
       "loading_failure_logs": "Loading failure logs…",
-      "markdown_supported": "Markdown supported",
       "open_check_on_github": "Open check on GitHub",
       "open_on_github": "Open in browser",
       "open_session_id": "Open session %{id}",
@@ -2055,13 +2048,11 @@
       "agent_quota_summary_toggle": "Agent quota: %{summary}. %{toggle}",
       "confirm": "Confirm",
       "confirm_using_spoken_target": "Confirm using %{spoken_target}",
-      "couldnt_load_quota_yet_refresh_to_try_ag": "Couldn’t load quota yet. Refresh to try again.",
+      "unavailable": "Unavailable",
       "exp_left": "Exp. %{left}",
       "expires_in_left": "Expires in %{left}",
       "expiring": "Expiring",
       "expiring_soon": "Expiring soon",
-      "extra_credits_amount": "Extra credits: %{amount}",
-      "extra_credits_enabled": "Extra credits enabled",
       "hide_reset_timers_and_tickets": "Hide reset timers and tickets",
       "n_reset_tickets": "%{n} reset tickets",
       "no_live_quota_readings_yet": "No live quota readings yet.",
@@ -2075,7 +2066,6 @@
       "resetting": "Resetting…",
       "show_reset_timers_and_tickets": "Show reset timers and tickets",
       "unlimited": "Unlimited",
-      "unlimited_credits": "Unlimited credits",
       "updated_ago": "Updated %{ago}",
       "use_spoken_target": "Use %{spoken_target}"
     },
@@ -2559,7 +2549,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ Navigate · ↩ Open · Tab Scope · Esc Close"
+      "hints": "%{switch} Switch · %{commands} Commands"
     },
     "placeholder": {
       "all": "Search sessions or repos…",
@@ -2896,9 +2886,7 @@
         "rewind_to_here": "Rewind to here"
       },
       "canvas": {
-        "interactive": "Interactive canvas",
-        "open_a11y": "Open canvas %{title}",
-        "rev": "Canvas · rev %{rev}"
+        "open_a11y": "Open canvas %{title}"
       },
       "compaction": {
         "compacted": "Compacted",
@@ -3529,19 +3517,17 @@
         "status_busy_many": "Holding system awake · %{count} sessions active.",
         "status_busy_one": "Holding system awake · 1 session active.",
         "status_idle": "Idle · Keeps awake while sessions are running.",
-        "status_off": "Off · System sleeps normally.",
         "title": "Keep awake",
         "while_busy": "While busy"
       },
       "language": {
-        "about": "Display language for Icebow.",
         "title": "Language"
       },
       "local_host": {
         "not_running": "Not running: %{reason}",
-        "off_about": "Client only. Sessions run on your paired computers; no local host runs here.",
-        "on_about": "Runs Icebow’s host here so you can work on local folders too.",
-        "title": "Run local host"
+        "off_about": "This computer only controls sessions on your paired computers.",
+        "on_about": "Agents can work in folders here, and your paired devices can reach this computer.",
+        "title": "Run sessions on this computer"
       },
       "notifications": {
         "about": "When a session finishes or needs you while Icebow is in the background.",
@@ -3555,7 +3541,6 @@
         "unpin": "Unpin"
       },
       "spelling": {
-        "about": "While you type a message.",
         "title": "Check spelling and grammar"
       },
       "this_computer": "This computer",
@@ -3664,7 +3649,6 @@
         "bypass_heading": "Bypass proxy for (optional)",
         "bypass_label": "Bypass proxy for",
         "bypass_note": "Comma-separated hosts, domains, or CIDRs that connect directly. Loopback addresses are always bypassed.",
-        "direct_connection": "Direct connection.",
         "edit_a11y": "Edit proxy settings",
         "enter_url": "Enter a proxy URL below and save to apply.",
         "mode_custom": "Custom",
@@ -3772,7 +3756,6 @@
           "paused": "Paused",
           "sessions_many": "%{count} sessions",
           "sessions_one": "1 session",
-          "sessions_zero": "0 sessions",
           "waiting_tailscale": "Waiting for Tailscale"
         },
         "subtitle": {
@@ -4002,11 +3985,8 @@
       },
       "scorecard": {
         "breaker_open": "Stopped after 5 errors. Reload the plugin to try again.",
-        "disabled": "Disabled · Not running",
-        "idle_stats": "Idle · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} restarts",
-        "idle_zero": "Idle · Starts on first use",
-        "running_stats": "Running · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} restarts",
-        "running_zero": "Running (0 calls)"
+        "error_one": "1 call failed",
+        "error_many": "%{count} calls failed"
       },
       "secret": {
         "done_editing_a11y": "Done editing %{name}",
@@ -4025,17 +4005,16 @@
       "share_computers": "Share to other computers",
       "share_note": "Turns this into a synced copy; later edits in the original folder won't flow in.",
       "source": {
-        "built_in": "Built-in · Syncs across computers",
+        "built_in": "Built-in",
         "custom": "Custom",
         "custom_only_on": "Custom · Only on %{host}",
-        "custom_synced": "Custom · Syncs across computers",
-        "github": "GitHub · Syncs across computers",
-        "github_path": "GitHub · %{path} · Syncs across computers",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "Local folder (not synced)",
         "local_dir_path": "Local folder on %{host} · %{path}",
-        "mcp": "MCP server · Syncs across computers",
-        "remote_url": "Remote URL · Syncs across computers",
-        "url_path": "URL · %{path} · Syncs across computers"
+        "mcp": "MCP server",
+        "remote_url": "Remote URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "Pin quick action: /%{name}",
@@ -4309,14 +4288,19 @@
     "revert_pr_title": "Revert PR #%{number}?",
     "revert_pr_about": "This opens a revert pull request undoing the merged changes from PR #%{number}.",
     "reset_shortcuts_title": "Reset all custom shortcuts?",
-    "reset_shortcuts_about": "All custom keyboard and remote bindings will return to the active preset defaults."
+    "reset_shortcuts_about": "All custom keyboard and remote bindings will return to the active preset defaults.",
+    "stop_hosting_title": "Stop running sessions on this computer?",
+    "stop_hosting_title_one": "Stop 1 active session?",
+    "stop_hosting_title_many": "Stop %{count} active sessions?",
+    "stop_hosting_about_work": "Agents working on %{name} will be interrupted.",
+    "stop_hosting_about_reach": "Your paired devices won’t be able to reach %{name} until you turn this back on.",
+    "stop_hosting_action": "Turn Off"
   },
   "i18n_fixes": {
     "on_host": "on %{host}",
     "what_on_host": "%{what} on %{host}",
     "index_of_total": "%{index} of %{total}",
     "pct_left": "%{pct}% left",
-    "left": "left",
     "quota_unavailable": "%{name} unavailable",
     "quota_two_windows": "%{name} 5-hour %{five}% left, weekly %{week}% left",
     "quota_item_left": "%{name} %{value} left",

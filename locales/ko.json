@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "이 세션은 폴더에서 작업하지 않습니다."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 저장됨",
       "bytes_saved_as_saved": "%{bytes} · %{saved}(으)로 저장됨",
       "close_attached_files": "첨부 파일 닫기",
       "close_handed_files": "받은 파일 닫기",
@@ -275,7 +276,6 @@
       "loading_changed_files": "변경된 파일 불러오는 중…",
       "loading_details": "세부 정보 불러오는 중…",
       "merge": "병합",
-      "merge_conflicts": "병합 충돌",
       "merge_into": "병합 대상",
       "merge_method": "병합 방식",
       "merge_now": "지금 병합",
@@ -300,7 +300,6 @@
       "review_comments_n": "리뷰 댓글(%{n})",
       "review_it_then_choose_merge_pr_again": "검토한 다음 PR 병합을 다시 선택하세요.",
       "review_pr": "PR 검토",
-      "reviewed_at_short": "%{short}에서 검토",
       "running_of_total_noun_running": "%{noun} %{total}개 중 %{running}개 실행 중",
       "running_still_running": "%{running}개 아직 실행 중",
       "session": "세션:",
@@ -603,7 +602,6 @@
       "clear_search": "검색 지우기",
       "effort": "노력 수준",
       "models": "모델",
-      "no_effort": "%{model}에는 노력 수준 설정이 없습니다.",
       "no_matching_models": "일치하는 모델이 없습니다.",
       "pin": "고정",
       "pin_model": "모델 고정",
@@ -612,7 +610,6 @@
       "search_models": "모델 검색…",
       "search_models_2": "모델 검색",
       "setting_value": "%{setting}: %{value}",
-      "star_a_model_to_keep_it_here_across_prov": "모델에 별표를 달면 제공업체에 상관없이 여기에 유지됩니다.",
       "this_agent_hasnt_listed_any_models_yet": "이 에이전트는 아직 모델 목록을 제공하지 않았습니다.",
       "unpin": "고정 해제",
       "unpin_model": "모델 고정 해제",
@@ -719,7 +716,6 @@
       "select_name": "%{name} 선택",
       "show_hidden_files": "숨김 파일 표시",
       "sort_order_order": "정렬 순서: %{order}",
-      "stays_on_host_zero_upload": "%{host}에 유지 · 업로드 없음",
       "yesterday": "어제"
     },
     "line_mention": {
@@ -800,7 +796,6 @@
       "blocked_n_actions_in_read_only": "읽기 전용에서 작업 %{n}개를 차단했습니다",
       "bounded_parent_chat_recap": "상위 대화의 간략한 요약",
       "can_edit_files_and_run_commands": "파일 편집 및 명령 실행 가능",
-      "computer_right_pane": "%{computer} · 오른쪽 패널",
       "context_for_name_mode": "@%{name}의 컨텍스트: %{context}",
       "context_packed": "전달할 컨텍스트",
       "diff_goal": "Diff + 목표",
@@ -817,8 +812,7 @@
       "recent_summary": "최근 요약",
       "recovery": "복구",
       "repo_only": "저장소만",
-      "right_pane": "오른쪽 패널",
-      "runs_on_comp_edits_stay_on_comp": "%{comp}에서 실행 — 변경 사항은 %{comp}에 남음",
+      "edits_stay_on_comp": "변경 사항은 %{comp}에 남습니다",
       "switch_to_workspace_and_retry": "작업 공간으로 전환하고 다시 시도",
       "switch_to_workspace_retry": "Workspace로 전환 후 재시도",
       "title_chosen": "%{title}, 선택됨",
@@ -897,6 +891,8 @@
       "right_middle_click": "오른쪽 / 가운데 클릭",
       "scroll": "스크롤",
       "scroll_down": "아래로 스크롤",
+      "scroll_drag_down_scrolls_down": "두 손가락으로 아래로 드래그하면 아래로 스크롤(탭하면 반전)",
+      "scroll_drag_down_scrolls_up": "두 손가락으로 아래로 드래그하면 위로 스크롤(탭하면 반전)",
       "scroll_up": "위로 스크롤",
       "scroll_wheel_2_finger": "휠 / 두 손가락",
       "scroll_zoom": "스크롤 / 확대",
@@ -906,6 +902,8 @@
       "shortcuts": "단축키",
       "shortcuts_menu": "단축키 메뉴(⌘)",
       "show_controls": "컨트롤 보기",
+      "show_dock": "Dock 보기",
+      "show_taskbar": "작업 표시줄 보기",
       "spotlight": "Spotlight",
       "start_menu": "시작 메뉴",
       "switch_app": "앱 전환",
@@ -919,6 +917,7 @@
       "tap_click_hold_right_click_pinch_zoom_gu": "탭 클릭 · 길게 눌러 오른쪽 클릭 · 핀치 확대 · 가이드",
       "tap_double_tap": "탭 / 두 번 탭",
       "tap_drag": "탭 / 드래그",
+      "tap_the_dialog_directly": "대화상자를 직접 탭 · 가이드",
       "touch": "터치",
       "trackpad": "트랙패드",
       "trackpad_mode_default": "트랙패드 모드(기본값)",
@@ -1019,9 +1018,7 @@
       "plan": "계획",
       "revise_the_plan": "계획 수정",
       "say_what_to_change_in_the_plan": "계획에서 바꿀 점 말하기",
-      "select_any_words": "계획의 단어를 선택해 인용하고 바꿀 점을 말하세요. 에이전트가 반영해 다시 계획합니다.",
       "select_words_to_quote_them_and_say_what": "단어를 선택해 인용하고 바꿀 점을 말하세요.",
-      "type_changes_in_the_line_or_select_text": "입력창에 변경 사항을 적거나 위 텍스트를 선택해 인용하세요.",
       "what_to_change_in_the_plan": "계획에서 바꿀 내용"
     },
     "panels_rex": {
@@ -1423,7 +1420,6 @@
       "dictated_tap_ok_to_send": "받아쓰기 · OK를 눌러 보내기",
       "discard": "버리기",
       "for_the_next_session": "다음 세션에 적용",
-      "for_this_session": "이 세션에 적용",
       "fresh_sidecar": "새 보조 채팅",
       "handed": "받은 파일",
       "keep_what_you_said": "말한 내용 유지",
@@ -1557,16 +1553,14 @@
       "add_another_computer": "다른 컴퓨터 추가",
       "add_project_folder": "프로젝트 폴더 추가",
       "all_projects_n": "모든 프로젝트(%{n})",
-      "cmd_1_to_5_picks_a_project": "⌘1~⌘5 프로젝트 선택",
       "connecting_to_only": "%{only}에 연결 중…",
       "connecting_to_your_computers": "컴퓨터에 연결 중…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1~Ctrl+5 프로젝트 선택",
       "icebows_host_did_not_start": "Icebow 호스트가 시작되지 않았습니다",
       "needs_no_folder": "폴더가 필요 없는 질문과 작업용",
       "needs_no_folder_best_computer": "폴더가 필요 없는 작업용 · 가장 적합한 컴퓨터 선택",
       "nothing_here_yet": "아직 아무것도 없습니다",
       "pair_with_your_computer": "컴퓨터와 페어링",
-      "start_local_host_instead": "대신 로컬 호스트 시작",
+      "start_local_host_instead": "대신 여기서 세션 실행",
       "starting_icebows_host": "Icebow 호스트 시작 중…",
       "still_trying_it_may_be_asleep_or_on_anot": "계속 시도 중입니다. 절전 상태이거나 다른 네트워크에 있을 수 있습니다.",
       "still_trying_they_may_be_asleep_or_on_an": "계속 시도 중입니다. 절전 상태이거나 다른 네트워크에 있을 수 있습니다.",
@@ -1576,7 +1570,7 @@
       "where_to_run": "실행 위치",
       "work_in_title": "%{title}에서 작업",
       "work_in_title_on_primary_also_on_others": "%{primary}의 %{title}에서 작업, %{others}에도 있음",
-      "you_can_also_run_a_local_host_on_this_co": "이 컴퓨터에서 로컬 호스트를 실행할 수도 있습니다."
+      "you_can_also_run_a_local_host_on_this_co": "이 컴퓨터에서 세션을 실행할 수도 있습니다."
     },
     "sessions_team": {
       "another_computer": "다른 컴퓨터",
@@ -1632,7 +1626,7 @@
       "shortcut_profile": "단축키 프로필",
       "text_size": "텍스트 크기",
       "theme": "테마",
-      "try_starting_local_host_again": "로컬 호스트 시작 다시 시도"
+      "try_starting_local_host_again": "여기서 세션 실행 다시 시도"
     },
     "settings_instructions": {
       "1_word": "1단어",
@@ -1906,7 +1900,6 @@
       "leave_a_comment": "댓글 남기기…",
       "leave_a_comment_2": "댓글 남기기",
       "loading_failure_logs": "실패 로그 불러오는 중…",
-      "markdown_supported": "Markdown 지원",
       "open_check_on_github": "GitHub에서 검사 열기",
       "open_on_github": "브라우저에서 열기",
       "open_session_id": "세션 %{id} 열기",
@@ -2055,13 +2048,11 @@
       "agent_quota_summary_toggle": "에이전트 할당량: %{summary}. %{toggle}",
       "confirm": "확인",
       "confirm_using_spoken_target": "%{spoken_target} 사용 확인",
-      "couldnt_load_quota_yet_refresh_to_try_ag": "아직 할당량을 불러오지 못했습니다. 새로고침해 다시 시도하세요.",
+      "unavailable": "사용할 수 없음",
       "exp_left": "%{left} 남음",
       "expires_in_left": "%{left} 후 만료",
       "expiring": "만료 임박",
       "expiring_soon": "곧 만료",
-      "extra_credits_amount": "추가 크레딧: %{amount}",
-      "extra_credits_enabled": "추가 크레딧 사용 중",
       "hide_reset_timers_and_tickets": "초기화 시간과 이용권 숨기기",
       "n_reset_tickets": "초기화 이용권 %{n}장",
       "no_live_quota_readings_yet": "아직 실시간 할당량 정보가 없습니다.",
@@ -2075,7 +2066,6 @@
       "resetting": "초기화 중…",
       "show_reset_timers_and_tickets": "초기화 시간과 이용권 보기",
       "unlimited": "무제한",
-      "unlimited_credits": "크레딧 무제한",
       "updated_ago": "%{ago} 업데이트",
       "use_spoken_target": "%{spoken_target} 사용"
     },
@@ -2559,7 +2549,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 이동 · ↩ 열기 · Tab 범위 · Esc 닫기"
+      "hints": "%{switch} 전환 · %{commands} 명령"
     },
     "placeholder": {
       "all": "세션 또는 저장소 검색…",
@@ -2896,9 +2886,7 @@
         "rewind_to_here": "여기로 되감기"
       },
       "canvas": {
-        "interactive": "대화형 캔버스",
-        "open_a11y": "%{title} 캔버스 열기",
-        "rev": "캔버스 · 리비전 %{rev}"
+        "open_a11y": "%{title} 캔버스 열기"
       },
       "compaction": {
         "compacted": "압축됨",
@@ -3529,19 +3517,17 @@
         "status_busy_many": "시스템 잠자기 방지 중 · %{count}개 세션 활성.",
         "status_busy_one": "시스템 잠자기 방지 중 · 1개 세션 활성.",
         "status_idle": "유휴 · 세션이 실행 중일 때 잠자기를 방지합니다.",
-        "status_off": "꺼짐 · 시스템이 정상적으로 잠자기 상태가 됩니다.",
         "title": "잠자기 방지",
         "while_busy": "작업 중일 때"
       },
       "language": {
-        "about": "Icebow 표시 언어입니다.",
         "title": "언어"
       },
       "local_host": {
         "not_running": "실행 중이 아님: %{reason}",
-        "off_about": "클라이언트 전용입니다. 세션은 페어링된 컴퓨터에서 실행되며 로컬 호스트는 실행되지 않습니다.",
-        "on_about": "이 컴퓨터에서 Icebow 호스트를 실행해 로컬 폴더에서도 작업할 수 있습니다.",
-        "title": "로컬 호스트 실행"
+        "off_about": "이 컴퓨터는 페어링된 컴퓨터의 세션을 제어하기만 합니다.",
+        "on_about": "에이전트가 이 컴퓨터의 폴더에서 작업할 수 있고, 페어링된 기기에서 이 컴퓨터에 연결할 수 있습니다.",
+        "title": "이 컴퓨터에서 세션 실행"
       },
       "notifications": {
         "about": "Icebow가 백그라운드에 있을 때 세션이 완료되거나 확인이 필요하면 알립니다.",
@@ -3555,7 +3541,6 @@
         "unpin": "고정 해제"
       },
       "spelling": {
-        "about": "메시지를 입력하는 동안 검사합니다.",
         "title": "맞춤법 및 문법 검사"
       },
       "this_computer": "이 컴퓨터",
@@ -3664,7 +3649,6 @@
         "bypass_heading": "프록시 우회 대상 (선택)",
         "bypass_label": "프록시 우회 대상",
         "bypass_note": "직접 연결할 호스트, 도메인 또는 CIDR을 쉼표로 구분해 입력하세요. 루프백 주소는 항상 우회됩니다.",
-        "direct_connection": "직접 연결.",
         "edit_a11y": "프록시 설정 편집",
         "enter_url": "적용하려면 아래에 프록시 URL을 입력하고 저장하세요.",
         "mode_custom": "사용자 지정",
@@ -3772,7 +3756,6 @@
           "paused": "일시 정지됨",
           "sessions_many": "세션 %{count}개",
           "sessions_one": "세션 1개",
-          "sessions_zero": "세션 0개",
           "waiting_tailscale": "Tailscale 대기 중"
         },
         "subtitle": {
@@ -4002,11 +3985,8 @@
       },
       "scorecard": {
         "breaker_open": "오류가 5회 발생해 중지되었습니다. 다시 시도하려면 플러그인을 다시 불러오세요.",
-        "disabled": "비활성화됨 · 실행 중 아님",
-        "idle_stats": "유휴 · 성공 %{ok} · 오류 %{err} · p50 %{p50}ms / p95 %{p95}ms · 재시작 %{restarts}회",
-        "idle_zero": "유휴 · 처음 사용할 때 시작됨",
-        "running_stats": "실행 중 · 성공 %{ok} · 오류 %{err} · p50 %{p50}ms / p95 %{p95}ms · 재시작 %{restarts}회",
-        "running_zero": "실행 중 (호출 0회)"
+        "error_one": "호출 1회 실패",
+        "error_many": "호출 %{count}회 실패"
       },
       "secret": {
         "done_editing_a11y": "%{name} 편집 완료",
@@ -4025,17 +4005,16 @@
       "share_computers": "다른 컴퓨터와 공유",
       "share_note": "동기화 사본으로 전환됩니다. 이후 원본 폴더의 수정 내용은 반영되지 않습니다.",
       "source": {
-        "built_in": "내장 · 컴퓨터 간 동기화",
+        "built_in": "내장",
         "custom": "사용자 지정",
         "custom_only_on": "사용자 지정 · %{host}에만 있음",
-        "custom_synced": "사용자 지정 · 컴퓨터 간 동기화",
-        "github": "GitHub · 컴퓨터 간 동기화",
-        "github_path": "GitHub · %{path} · 컴퓨터 간 동기화",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "로컬 폴더 (동기화 안 됨)",
         "local_dir_path": "%{host}의 로컬 폴더 · %{path}",
-        "mcp": "MCP 서버 · 컴퓨터 간 동기화",
-        "remote_url": "원격 URL · 컴퓨터 간 동기화",
-        "url_path": "URL · %{path} · 컴퓨터 간 동기화"
+        "mcp": "MCP 서버",
+        "remote_url": "원격 URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "빠른 작업에 고정: /%{name}",
@@ -4309,14 +4288,19 @@
     "revert_pr_title": "PR #%{number}을(를) 되돌리시겠습니까?",
     "revert_pr_about": "PR #%{number}의 병합된 변경 사항을 취소하는 되돌리기 PR을 생성합니다.",
     "reset_shortcuts_title": "모든 사용자 지정 단축키를 초기화하시겠습니까?",
-    "reset_shortcuts_about": "사용자 지정 키보드 및 리모컨 바인딩이 현재 프리셋 기본값으로 복원됩니다."
+    "reset_shortcuts_about": "사용자 지정 키보드 및 리모컨 바인딩이 현재 프리셋 기본값으로 복원됩니다.",
+    "stop_hosting_title": "이 컴퓨터에서 세션 실행을 중지하시겠습니까?",
+    "stop_hosting_title_one": "활성 세션 1개를 중지하시겠습니까?",
+    "stop_hosting_title_many": "활성 세션 %{count}개를 중지하시겠습니까?",
+    "stop_hosting_about_work": "%{name}에서 작업 중인 에이전트가 중단됩니다.",
+    "stop_hosting_about_reach": "다시 켤 때까지 페어링된 기기에서 %{name}에 연결할 수 없습니다.",
+    "stop_hosting_action": "끄기"
   },
   "i18n_fixes": {
     "on_host": "%{host}",
     "what_on_host": "%{what} (%{host})",
     "index_of_total": "%{index} / %{total}",
     "pct_left": "%{pct}% 남음",
-    "left": "남음",
     "quota_unavailable": "%{name} 사용 불가",
     "quota_two_windows": "%{name} 5시간 %{five}% 남음, 주간 %{week}% 남음",
     "quota_item_left": "%{name} %{value} 남음",

@@ -3,7 +3,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
     sync::{
-        Mutex,
+        Mutex, PoisonError,
         atomic::{AtomicU8, Ordering},
     },
     thread::sleep,
@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Area, Bytes, ClipboardContent, Display, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
+    Area, Bytes, ClipboardContent, Display, Edge, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
 };
 
 use super::{Asking, LookOutcome, MAX_CLIPBOARD_BYTES, PROMPT_CACHE_TTL, hash_frame, holds, inside};
@@ -24,6 +24,7 @@ const NOT_MOVED: &str = "Icebow\u{2019}s host on that computer may not use its m
 
 const ASKERS: [&str; 4] = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", "CoreServicesUIAgent"];
 
+const DOCK_CACHE_TTL: Duration = Duration::from_secs(5);
 const REST: Duration = Duration::from_millis(15);
 const HOLD: Duration = Duration::from_millis(12);
 const CLICK_GAP: Duration = Duration::from_millis(25);
@@ -96,6 +97,7 @@ unsafe extern "C" {
     fn CGRectMakeWithDictionaryRepresentation(dictionary: Ref, rect: *mut CGRect) -> bool;
     static kCGWindowOwnerName: Ref;
     static kCGWindowBounds: Ref;
+    static kCGWindowNumber: Ref;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -132,6 +134,10 @@ unsafe extern "C" {
     fn CFStringGetTypeID() -> usize;
     fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
     fn CFStringGetCString(string: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> u8;
+    fn CFPreferencesAppSynchronize(app: Ref) -> u8;
+    fn CFPreferencesCopyAppValue(key: Ref, app: Ref) -> Ref;
     fn CFNumberCreate(allocator: Ref, kind: isize, value: *const c_void) -> Ref;
     fn CFDictionaryCreate(
         allocator: Ref,
@@ -155,6 +161,7 @@ unsafe extern "C" {
 
 const UTF8: u32 = 0x0800_0100;
 const DOUBLE: isize = 13;
+const SIGNED_64: isize = 4;
 const ON_SCREEN_ONLY: u32 = 1 << 0;
 const NOT_THE_DESKTOP: u32 = 1 << 4;
 const MOUSE_MOVED: u32 = 5;
@@ -212,6 +219,15 @@ fn string(of: Ref) -> Option<String> {
     let mut buffer = [0 as c_char; 256];
     let read = unsafe { CFStringGetCString(of, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) };
     (read != 0).then(|| unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())
+}
+
+fn whole_number(of: Ref) -> Option<u64> {
+    if of.is_null() || unsafe { CFGetTypeID(of) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut value = 0_i64;
+    let read = unsafe { CFNumberGetValue(of, SIGNED_64, (&raw mut value).cast()) };
+    (read != 0).then(|| u64::try_from(value).ok()).flatten()
 }
 
 fn displays() -> Vec<(u32, CGRect)> {
@@ -321,6 +337,7 @@ pub(super) fn look(
         hash: Some(hash),
         clipboard_seq: clip_seq,
         os: Some("macos".into()),
+        bar: Some(dock_edge()),
     }))
 }
 
@@ -412,6 +429,34 @@ fn locked() -> bool {
     }
 }
 
+/// The edge a Dock's `orientation` setting stands for. One never moved has none.
+fn edge_named(orientation: Option<&str>) -> Edge {
+    match orientation {
+        Some("left") => Edge::Left,
+        Some("right") => Edge::Right,
+        _ => Edge::Bottom,
+    }
+}
+
+fn dock_edge() -> Edge {
+    static KNOWN: Mutex<Option<(Instant, Edge)>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, edge)) = *known
+        && now.saturating_duration_since(at) < DOCK_CACHE_TTL
+    {
+        return edge;
+    }
+    let orientation = text(c"com.apple.dock").zip(text(c"orientation")).and_then(|(app, key)| unsafe {
+        CFPreferencesAppSynchronize(app.0);
+        let value = Owned::new(CFPreferencesCopyAppValue(key.0, app.0))?;
+        (CFGetTypeID(value.0) == CFStringGetTypeID()).then(|| string(value.0)).flatten()
+    });
+    let edge = edge_named(orientation.as_deref());
+    *known = Some((now, edge));
+    edge
+}
+
 pub(super) fn asking() -> Asking {
     if prompt().is_some() { Asking::Remote } else { Asking::No }
 }
@@ -452,7 +497,8 @@ pub(super) fn prompt() -> Option<Prompt> {
                 width: bounds.size.x,
                 height: bounds.size.y,
             };
-            return Some(Prompt { display: on, area });
+            let window = whole_number(CFDictionaryGetValue(window, kCGWindowNumber));
+            return Some(Prompt { display: on, area, window });
         }
     }
     None
@@ -791,6 +837,14 @@ pub(super) fn clipboard_set(text: &str, paste: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dock_is_at_the_bottom_unless_moved_to_a_side() {
+        assert_eq!(edge_named(None), Edge::Bottom);
+        assert_eq!(edge_named(Some("bottom")), Edge::Bottom);
+        assert_eq!(edge_named(Some("left")), Edge::Left);
+        assert_eq!(edge_named(Some("right")), Edge::Right);
+    }
 
     #[test]
     fn a_password_is_typed_on_the_keys_it_is_written_with() {

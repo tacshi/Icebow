@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "Esta sesión no trabaja en ninguna carpeta."
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · guardado",
       "bytes_saved_as_saved": "%{bytes} · guardado como %{saved}",
       "close_attached_files": "Cerrar archivos adjuntos",
       "close_handed_files": "Cerrar archivos para ti",
@@ -275,7 +276,6 @@
       "loading_changed_files": "Cargando archivos modificados…",
       "loading_details": "Cargando detalles…",
       "merge": "Fusionar",
-      "merge_conflicts": "Conflictos de fusión",
       "merge_into": "Fusionar en",
       "merge_method": "Método de fusión",
       "merge_now": "Fusionar ahora",
@@ -300,7 +300,6 @@
       "review_comments_n": "Comentarios de revisión (%{n})",
       "review_it_then_choose_merge_pr_again": "Revísalo y vuelve a elegir Fusionar PR.",
       "review_pr": "Revisar PR",
-      "reviewed_at_short": "Revisada en %{short}",
       "running_of_total_noun_running": "%{running} de %{total} %{noun} en curso",
       "running_still_running": "%{running} aún en curso",
       "session": "Sesión:",
@@ -603,7 +602,6 @@
       "clear_search": "Borrar búsqueda",
       "effort": "Esfuerzo",
       "models": "Modelos",
-      "no_effort": "%{model} no tiene ajuste de esfuerzo.",
       "no_matching_models": "No hay modelos que coincidan.",
       "pin": "Fijar",
       "pin_model": "Fijar modelo",
@@ -612,7 +610,6 @@
       "search_models": "Buscar modelos…",
       "search_models_2": "Buscar modelos",
       "setting_value": "%{setting}: %{value}",
-      "star_a_model_to_keep_it_here_across_prov": "Marca un modelo con una estrella para tenerlo aquí con cualquier proveedor.",
       "this_agent_hasnt_listed_any_models_yet": "Este agente aún no ha listado modelos.",
       "unpin": "Desfijar",
       "unpin_model": "Desfijar modelo",
@@ -719,7 +716,6 @@
       "select_name": "Seleccionar %{name}",
       "show_hidden_files": "Mostrar archivos ocultos",
       "sort_order_order": "Orden: %{order}",
-      "stays_on_host_zero_upload": "Se queda en %{host} · sin subida",
       "yesterday": "Ayer"
     },
     "line_mention": {
@@ -800,7 +796,6 @@
       "blocked_n_actions_in_read_only": "%{n} acciones bloqueadas en solo lectura",
       "bounded_parent_chat_recap": "Breve resumen del chat principal",
       "can_edit_files_and_run_commands": "Puede editar archivos y ejecutar comandos",
-      "computer_right_pane": "%{computer} · Panel derecho",
       "context_for_name_mode": "Contexto para @%{name}: %{context}",
       "context_packed": "Contexto incluido",
       "diff_goal": "Diff + objetivo",
@@ -817,8 +812,7 @@
       "recent_summary": "Resumen reciente",
       "recovery": "Recuperación",
       "repo_only": "Solo repositorio",
-      "right_pane": "Panel derecho",
-      "runs_on_comp_edits_stay_on_comp": "Se ejecuta en %{comp}; los cambios quedan en %{comp}",
+      "edits_stay_on_comp": "Los cambios quedan en %{comp}",
       "switch_to_workspace_and_retry": "Cambiar a Espacio de trabajo y reintentar",
       "switch_to_workspace_retry": "Cambiar a Workspace y reintentar",
       "title_chosen": "%{title}, seleccionado",
@@ -897,6 +891,8 @@
       "right_middle_click": "Clic derecho / central",
       "scroll": "Desplazar",
       "scroll_down": "Desplazar hacia abajo",
+      "scroll_drag_down_scrolls_down": "Arrastrar hacia abajo con 2 dedos desplaza hacia abajo (toca para invertir)",
+      "scroll_drag_down_scrolls_up": "Arrastrar hacia abajo con 2 dedos desplaza hacia arriba (toca para invertir)",
       "scroll_up": "Desplazar hacia arriba",
       "scroll_wheel_2_finger": "Rueda / 2 dedos",
       "scroll_zoom": "Desplazar / ampliar",
@@ -906,6 +902,8 @@
       "shortcuts": "Atajos",
       "shortcuts_menu": "Menú de atajos (⌘)",
       "show_controls": "Mostrar controles",
+      "show_dock": "Mostrar el Dock",
+      "show_taskbar": "Mostrar la barra de tareas",
       "spotlight": "Spotlight",
       "start_menu": "Menú Inicio",
       "switch_app": "Cambiar de app",
@@ -919,6 +917,7 @@
       "tap_click_hold_right_click_pinch_zoom_gu": "Toca: clic · Mantén: clic derecho · Pellizca: zoom · Guía",
       "tap_double_tap": "Toque / doble toque",
       "tap_drag": "Tocar / arrastrar",
+      "tap_the_dialog_directly": "Toca el cuadro de diálogo directamente · Guía",
       "touch": "Táctil",
       "trackpad": "Trackpad",
       "trackpad_mode_default": "Modo trackpad (predeterminado)",
@@ -1019,9 +1018,7 @@
       "plan": "Plan",
       "revise_the_plan": "Revisar el plan",
       "say_what_to_change_in_the_plan": "Di qué cambiar en el plan",
-      "select_any_words": "Selecciona palabras del plan para citarlas y decir qué cambiar: su agente replanifica con lo que digas.",
       "select_words_to_quote_them_and_say_what": "Selecciona palabras para citarlas y decir qué cambiar.",
-      "type_changes_in_the_line_or_select_text": "Escribe los cambios en el cuadro de mensaje o selecciona texto arriba para citarlo.",
       "what_to_change_in_the_plan": "Qué cambiar en el plan"
     },
     "panels_rex": {
@@ -1423,7 +1420,6 @@
       "dictated_tap_ok_to_send": "Dictado · Toca OK para enviar",
       "discard": "Descartar",
       "for_the_next_session": "Para la próxima sesión",
-      "for_this_session": "Para esta sesión",
       "fresh_sidecar": "Sesión auxiliar nueva",
       "handed": "Archivos para ti",
       "keep_what_you_said": "Conservar lo que dijiste",
@@ -1557,16 +1553,14 @@
       "add_another_computer": "Añadir otro equipo",
       "add_project_folder": "Añadir una carpeta de proyecto",
       "all_projects_n": "Todos los proyectos (%{n})",
-      "cmd_1_to_5_picks_a_project": "⌘1 a ⌘5 elige un proyecto",
       "connecting_to_only": "Conectando con %{only}…",
       "connecting_to_your_computers": "Conectando con tus equipos…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 a Ctrl+5 elige un proyecto",
       "icebows_host_did_not_start": "El host de Icebow no se inició",
       "needs_no_folder": "Para preguntas y tareas que no necesitan carpeta",
       "needs_no_folder_best_computer": "Para tareas sin carpeta · elige el mejor equipo",
       "nothing_here_yet": "Aún no hay nada",
       "pair_with_your_computer": "Emparejar con tu equipo",
-      "start_local_host_instead": "Iniciar un host local en su lugar",
+      "start_local_host_instead": "Ejecutar sesiones aquí",
       "starting_icebows_host": "Iniciando el host de Icebow…",
       "still_trying_it_may_be_asleep_or_on_anot": "Sigue intentándolo. Puede que esté en reposo o en otra red.",
       "still_trying_they_may_be_asleep_or_on_an": "Sigue intentándolo. Puede que estén en reposo o en otra red.",
@@ -1576,7 +1570,7 @@
       "where_to_run": "Dónde ejecutar",
       "work_in_title": "Trabajar en %{title}",
       "work_in_title_on_primary_also_on_others": "Trabajar en %{title} en %{primary}, también en %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "También puedes ejecutar un host local en este equipo."
+      "you_can_also_run_a_local_host_on_this_co": "También puedes ejecutar sesiones en este equipo."
     },
     "sessions_team": {
       "another_computer": "otro equipo",
@@ -1632,7 +1626,7 @@
       "shortcut_profile": "Perfil de atajos",
       "text_size": "Tamaño del texto",
       "theme": "Tema",
-      "try_starting_local_host_again": "Volver a intentar iniciar el host local"
+      "try_starting_local_host_again": "Volver a intentar ejecutar sesiones aquí"
     },
     "settings_instructions": {
       "1_word": "1 palabra",
@@ -1906,7 +1900,6 @@
       "leave_a_comment": "Deja un comentario…",
       "leave_a_comment_2": "Dejar un comentario",
       "loading_failure_logs": "Cargando registros del fallo…",
-      "markdown_supported": "Admite Markdown",
       "open_check_on_github": "Abrir la comprobación en GitHub",
       "open_on_github": "Abrir en el navegador",
       "open_session_id": "Abrir la sesión %{id}",
@@ -2055,13 +2048,11 @@
       "agent_quota_summary_toggle": "Cuota del agente: %{summary}. %{toggle}",
       "confirm": "Confirmar",
       "confirm_using_spoken_target": "Confirmar el uso de %{spoken_target}",
-      "couldnt_load_quota_yet_refresh_to_try_ag": "No se pudo cargar la cuota. Actualiza para reintentarlo.",
+      "unavailable": "No disponible",
       "exp_left": "Cad. %{left}",
       "expires_in_left": "Caduca en %{left}",
       "expiring": "Por caducar",
       "expiring_soon": "Caduca pronto",
-      "extra_credits_amount": "Créditos extra: %{amount}",
-      "extra_credits_enabled": "Créditos extra activados",
       "hide_reset_timers_and_tickets": "Ocultar temporizadores y vales",
       "n_reset_tickets": "%{n} vales de restablecimiento",
       "no_live_quota_readings_yet": "Aún no hay lecturas de cuota en directo.",
@@ -2075,7 +2066,6 @@
       "resetting": "Restableciendo…",
       "show_reset_timers_and_tickets": "Mostrar temporizadores y vales",
       "unlimited": "Ilimitado",
-      "unlimited_credits": "Créditos ilimitados",
       "updated_ago": "Actualizado %{ago}",
       "use_spoken_target": "Usar %{spoken_target}"
     },
@@ -2559,7 +2549,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ Navegar · ↩ Abrir · Tab Ámbito · Esc Cerrar"
+      "hints": "%{switch} Cambiar · %{commands} Comandos"
     },
     "placeholder": {
       "all": "Buscar sesiones o repos…",
@@ -2896,9 +2886,7 @@
         "rewind_to_here": "Retroceder hasta aquí"
       },
       "canvas": {
-        "interactive": "Lienzo interactivo",
-        "open_a11y": "Abrir lienzo %{title}",
-        "rev": "Lienzo · rev %{rev}"
+        "open_a11y": "Abrir lienzo %{title}"
       },
       "compaction": {
         "compacted": "Compactado",
@@ -3529,19 +3517,17 @@
         "status_busy_many": "Manteniendo activo · %{count} sesiones activas.",
         "status_busy_one": "Manteniendo activo · 1 sesión activa.",
         "status_idle": "Inactivo · Mantiene el equipo activo mientras haya sesiones en curso.",
-        "status_off": "Desactivado · El sistema entra en reposo normalmente.",
         "title": "Mantener despierto",
         "while_busy": "Si está ocupado"
       },
       "language": {
-        "about": "Idioma de visualización de Icebow.",
         "title": "Idioma"
       },
       "local_host": {
         "not_running": "No se está ejecutando: %{reason}",
-        "off_about": "Solo cliente. Las sesiones se ejecutan en tus equipos vinculados; aquí no corre un host local.",
-        "on_about": "Ejecuta el host de Icebow aquí para trabajar también con carpetas locales.",
-        "title": "Ejecutar host local"
+        "off_about": "Este equipo solo controla sesiones en tus equipos vinculados.",
+        "on_about": "Los agentes pueden trabajar en carpetas de este equipo y tus dispositivos vinculados pueden acceder a él.",
+        "title": "Ejecutar sesiones en este equipo"
       },
       "notifications": {
         "about": "Cuando una sesión termina o te necesita mientras Icebow está en segundo plano.",
@@ -3555,7 +3541,6 @@
         "unpin": "Desfijar"
       },
       "spelling": {
-        "about": "Mientras escribes un mensaje.",
         "title": "Revisar ortografía y gramática"
       },
       "this_computer": "Este equipo",
@@ -3664,7 +3649,6 @@
         "bypass_heading": "Omitir proxy para (opcional)",
         "bypass_label": "Omitir proxy para",
         "bypass_note": "Hosts, dominios o CIDRs separados por comas que se conectan directamente. Las direcciones loopback siempre se omiten.",
-        "direct_connection": "Conexión directa.",
         "edit_a11y": "Editar ajustes del proxy",
         "enter_url": "Introduce abajo una URL de proxy y guarda para aplicarla.",
         "mode_custom": "Personalizado",
@@ -3772,7 +3756,6 @@
           "paused": "En pausa",
           "sessions_many": "%{count} sesiones",
           "sessions_one": "1 sesión",
-          "sessions_zero": "0 sesiones",
           "waiting_tailscale": "Esperando a Tailscale"
         },
         "subtitle": {
@@ -4002,11 +3985,8 @@
       },
       "scorecard": {
         "breaker_open": "Detenido tras 5 errores. Recarga el complemento para intentarlo de nuevo.",
-        "disabled": "Desactivado · Sin ejecutar",
-        "idle_stats": "Inactivo · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} reinicios",
-        "idle_zero": "Inactivo · Se inicia al primer uso",
-        "running_stats": "En ejecución · %{ok} ok · %{err} err · p50 %{p50}ms / p95 %{p95}ms · %{restarts} reinicios",
-        "running_zero": "En ejecución (0 llamadas)"
+        "error_one": "1 llamada fallida",
+        "error_many": "%{count} llamadas fallidas"
       },
       "secret": {
         "done_editing_a11y": "Terminar edición de %{name}",
@@ -4025,17 +4005,16 @@
       "share_computers": "Compartir con otros equipos",
       "share_note": "Convierte esto en una copia sincronizada; los cambios posteriores en la carpeta original no se propagarán.",
       "source": {
-        "built_in": "Integrado · Se sincroniza entre equipos",
+        "built_in": "Integrado",
         "custom": "Personalizado",
         "custom_only_on": "Personalizado · Solo en %{host}",
-        "custom_synced": "Personalizado · Se sincroniza entre equipos",
-        "github": "GitHub · Se sincroniza entre equipos",
-        "github_path": "GitHub · %{path} · Se sincroniza entre equipos",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "Carpeta local (sin sincronizar)",
         "local_dir_path": "Carpeta local en %{host} · %{path}",
-        "mcp": "Servidor MCP · Se sincroniza entre equipos",
-        "remote_url": "URL remota · Se sincroniza entre equipos",
-        "url_path": "URL · %{path} · Se sincroniza entre equipos"
+        "mcp": "Servidor MCP",
+        "remote_url": "URL remota",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "Fijar acción rápida: /%{name}",
@@ -4309,14 +4288,19 @@
     "revert_pr_title": "¿Revertir el PR #%{number}?",
     "revert_pr_about": "Esto abrirá un pull request de reversión que deshace los cambios fusionados del PR #%{number}.",
     "reset_shortcuts_title": "¿Restablecer todos los atajos personalizados?",
-    "reset_shortcuts_about": "Todos los atajos personalizados de teclado y control remoto volverán a los valores predeterminados del perfil activo."
+    "reset_shortcuts_about": "Todos los atajos personalizados de teclado y control remoto volverán a los valores predeterminados del perfil activo.",
+    "stop_hosting_title": "¿Dejar de ejecutar sesiones en este equipo?",
+    "stop_hosting_title_one": "¿Detener 1 sesión activa?",
+    "stop_hosting_title_many": "¿Detener %{count} sesiones activas?",
+    "stop_hosting_about_work": "Se interrumpirá a los agentes que trabajan en %{name}.",
+    "stop_hosting_about_reach": "Tus dispositivos vinculados no podrán acceder a %{name} hasta que vuelvas a activar esta opción.",
+    "stop_hosting_action": "Desactivar"
   },
   "i18n_fixes": {
     "on_host": "en %{host}",
     "what_on_host": "%{what} en %{host}",
     "index_of_total": "%{index} de %{total}",
     "pct_left": "%{pct}% restante",
-    "left": "restante",
     "quota_unavailable": "%{name} no disponible",
     "quota_two_windows": "%{name} 5 h %{five}% restante, semanal %{week}% restante",
     "quota_item_left": "%{name} %{value} restante",

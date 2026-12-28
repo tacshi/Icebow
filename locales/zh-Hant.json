@@ -192,6 +192,7 @@
       "this_session_works_in_no_folder": "此工作階段未在任何資料夾中工作。"
     },
     "files_handed": {
+      "bytes_saved": "%{bytes} · 已儲存",
       "bytes_saved_as_saved": "%{bytes} · 已儲存為 %{saved}",
       "close_attached_files": "關閉附件",
       "close_handed_files": "關閉交付檔案",
@@ -275,7 +276,6 @@
       "loading_changed_files": "正在載入已變更的檔案…",
       "loading_details": "正在載入詳細資料…",
       "merge": "合併",
-      "merge_conflicts": "合併衝突",
       "merge_into": "合併到",
       "merge_method": "合併方式",
       "merge_now": "立即合併",
@@ -300,7 +300,6 @@
       "review_comments_n": "審查評論（%{n}）",
       "review_it_then_choose_merge_pr_again": "請先審核，再重新選擇「合併 PR」。",
       "review_pr": "審查 PR",
-      "reviewed_at_short": "審查於 %{short}",
       "running_of_total_noun_running": "%{total} 項%{noun}中 %{running} 項執行中",
       "running_still_running": "%{running} 項仍在執行",
       "session": "工作階段：",
@@ -603,7 +602,6 @@
       "clear_search": "清除搜尋",
       "effort": "推理強度",
       "models": "模型",
-      "no_effort": "%{model} 沒有推理強度設定。",
       "no_matching_models": "沒有符合的模型。",
       "pin": "釘選",
       "pin_model": "釘選模型",
@@ -612,7 +610,6 @@
       "search_models": "搜尋模型…",
       "search_models_2": "搜尋模型",
       "setting_value": "%{setting}：%{value}",
-      "star_a_model_to_keep_it_here_across_prov": "為模型加上星號，即可跨供應商保留在此。",
       "this_agent_hasnt_listed_any_models_yet": "此代理尚未列出任何模型。",
       "unpin": "取消釘選",
       "unpin_model": "取消釘選模型",
@@ -719,7 +716,6 @@
       "select_name": "選取 %{name}",
       "show_hidden_files": "顯示隱藏檔案",
       "sort_order_order": "排序方式：%{order}",
-      "stays_on_host_zero_upload": "保留在 %{host} 上 · 無需上傳",
       "yesterday": "昨天"
     },
     "line_mention": {
@@ -800,7 +796,6 @@
       "blocked_n_actions_in_read_only": "唯讀模式下攔截了 %{n} 個操作",
       "bounded_parent_chat_recap": "主對話的簡要回顧",
       "can_edit_files_and_run_commands": "可編輯檔案並執行指令",
-      "computer_right_pane": "%{computer} · 右側窗格",
       "context_for_name_mode": "@%{name} 的脈絡：%{context}",
       "context_packed": "打包的脈絡",
       "diff_goal": "差異 + 目標",
@@ -817,8 +812,7 @@
       "recent_summary": "近期摘要",
       "recovery": "復原",
       "repo_only": "僅儲存庫",
-      "right_pane": "右側窗格",
-      "runs_on_comp_edits_stay_on_comp": "在 %{comp} 上執行 — 修改保留在 %{comp}",
+      "edits_stay_on_comp": "修改保留在 %{comp}",
       "switch_to_workspace_and_retry": "切換到「工作區」並重試",
       "switch_to_workspace_retry": "切換到工作區權限並重試",
       "title_chosen": "%{title}，已選取",
@@ -897,6 +891,8 @@
       "right_middle_click": "右鍵 / 中鍵點按",
       "scroll": "捲動",
       "scroll_down": "向下捲動",
+      "scroll_drag_down_scrolls_down": "雙指向下拖移時向下捲動（點按反轉）",
+      "scroll_drag_down_scrolls_up": "雙指向下拖移時向上捲動（點按反轉）",
       "scroll_up": "向上捲動",
       "scroll_wheel_2_finger": "滾輪 / 雙指",
       "scroll_zoom": "捲動 / 縮放",
@@ -906,6 +902,8 @@
       "shortcuts": "快速鍵",
       "shortcuts_menu": "快速鍵選單（⌘）",
       "show_controls": "顯示控制列",
+      "show_dock": "顯示 Dock",
+      "show_taskbar": "顯示工作列",
       "spotlight": "Spotlight",
       "start_menu": "開始功能表",
       "switch_app": "切換 App",
@@ -919,6 +917,7 @@
       "tap_click_hold_right_click_pinch_zoom_gu": "點按點選 · 長按右鍵 · 開合縮放 · 指南",
       "tap_double_tap": "點按 / 點兩下",
       "tap_drag": "點按 / 拖移",
+      "tap_the_dialog_directly": "直接點按對話框 · 指南",
       "touch": "觸控",
       "trackpad": "觸控板",
       "trackpad_mode_default": "觸控板模式（預設）",
@@ -1019,9 +1018,7 @@
       "plan": "計畫",
       "revise_the_plan": "修改計畫",
       "say_what_to_change_in_the_plan": "說明要如何修改計畫",
-      "select_any_words": "選取計畫中的任意文字即可引用並說明修改意見：代理會依你的意見重新規劃。",
       "select_words_to_quote_them_and_say_what": "選取文字即可引用並說明修改意見。",
-      "type_changes_in_the_line_or_select_text": "在輸入列中輸入修改意見，或選取上方文字進行引用。",
       "what_to_change_in_the_plan": "計畫中要修改的內容"
     },
     "panels_rex": {
@@ -1423,7 +1420,6 @@
       "dictated_tap_ok_to_send": "聽寫內容 · 點按確定傳送",
       "discard": "捨棄",
       "for_the_next_session": "用於下一個工作階段",
-      "for_this_session": "用於此工作階段",
       "fresh_sidecar": "全新副工作階段",
       "handed": "交付檔案",
       "keep_what_you_said": "保留原話",
@@ -1557,16 +1553,14 @@
       "add_another_computer": "新增另一台電腦",
       "add_project_folder": "加入專案資料夾",
       "all_projects_n": "全部專案（%{n}）",
-      "cmd_1_to_5_picks_a_project": "⌘1 到 ⌘5 選擇專案",
       "connecting_to_only": "正在連接 %{only}…",
       "connecting_to_your_computers": "正在連接你的電腦…",
-      "ctrl_1_to_5_picks_a_project": "Ctrl+1 到 Ctrl+5 選擇專案",
       "icebows_host_did_not_start": "Icebow 的主機未能啟動",
       "needs_no_folder": "適合不需要資料夾的問題和工作",
       "needs_no_folder_best_computer": "適合不需要資料夾的工作 · 自動選擇最合適的電腦",
       "nothing_here_yet": "這裡還什麼都沒有",
       "pair_with_your_computer": "與你的電腦配對",
-      "start_local_host_instead": "改為啟動本機主機",
+      "start_local_host_instead": "改為在本機執行工作階段",
       "starting_icebows_host": "正在啟動 Icebow 的主機…",
       "still_trying_it_may_be_asleep_or_on_anot": "仍在嘗試。它可能在睡眠或位於其他網路。",
       "still_trying_they_may_be_asleep_or_on_an": "仍在嘗試。它們可能在睡眠或位於其他網路。",
@@ -1576,7 +1570,7 @@
       "where_to_run": "執行位置",
       "work_in_title": "在 %{title} 中工作",
       "work_in_title_on_primary_also_on_others": "在 %{primary} 上處理 %{title}，也存在於 %{others}",
-      "you_can_also_run_a_local_host_on_this_co": "你也可以在這台電腦上執行本機主機。"
+      "you_can_also_run_a_local_host_on_this_co": "你也可以在這台電腦上執行工作階段。"
     },
     "sessions_team": {
       "another_computer": "另一台電腦",
@@ -1632,7 +1626,7 @@
       "shortcut_profile": "快速鍵設定檔",
       "text_size": "文字大小",
       "theme": "主題",
-      "try_starting_local_host_again": "重新嘗試啟動本機主機"
+      "try_starting_local_host_again": "重新嘗試在本機執行工作階段"
     },
     "settings_instructions": {
       "1_word": "1 詞",
@@ -1906,7 +1900,6 @@
       "leave_a_comment": "留下留言…",
       "leave_a_comment_2": "留下意見",
       "loading_failure_logs": "正在載入失敗記錄…",
-      "markdown_supported": "支援 Markdown",
       "open_check_on_github": "在 GitHub 上開啟檢查",
       "open_on_github": "在瀏覽器中開啟",
       "open_session_id": "開啟工作階段 %{id}",
@@ -2055,13 +2048,11 @@
       "agent_quota_summary_toggle": "代理額度：%{summary}。%{toggle}",
       "confirm": "確認",
       "confirm_using_spoken_target": "確認使用 %{spoken_target}",
-      "couldnt_load_quota_yet_refresh_to_try_ag": "暫時無法載入額度。重新整理即可重試。",
+      "unavailable": "無法使用",
       "exp_left": "%{left} 後到期",
       "expires_in_left": "%{left} 後到期",
       "expiring": "即將到期",
       "expiring_soon": "即將到期",
-      "extra_credits_amount": "額外額度：%{amount}",
-      "extra_credits_enabled": "已啟用額外額度",
       "hide_reset_timers_and_tickets": "隱藏重設時間和重設券",
       "n_reset_tickets": "%{n} 張重設券",
       "no_live_quota_readings_yet": "尚無即時額度資料。",
@@ -2075,7 +2066,6 @@
       "resetting": "正在重設…",
       "show_reset_timers_and_tickets": "顯示重設時間和重設券",
       "unlimited": "無限",
-      "unlimited_credits": "無限額外額度",
       "updated_ago": "%{ago}更新",
       "use_spoken_target": "使用 %{spoken_target}"
     },
@@ -2559,7 +2549,7 @@
       }
     },
     "footer": {
-      "hints": "↑↓ 導覽 · ↩ 開啟 · Tab 切換範圍 · Esc 關閉"
+      "hints": "%{switch} 切換 · %{commands} 指令"
     },
     "placeholder": {
       "all": "搜尋工作階段或儲存庫…",
@@ -2896,9 +2886,7 @@
         "rewind_to_here": "回溯至此處"
       },
       "canvas": {
-        "interactive": "互動畫布",
-        "open_a11y": "開啟畫布 %{title}",
-        "rev": "畫布 · 修訂版 %{rev}"
+        "open_a11y": "開啟畫布 %{title}"
       },
       "compaction": {
         "compacted": "已壓縮",
@@ -3529,19 +3517,17 @@
         "status_busy_many": "正在保持系統喚醒 · %{count} 個活躍工作階段。",
         "status_busy_one": "正在保持系統喚醒 · 1 個活躍工作階段。",
         "status_idle": "閒置 · 工作階段執行期間保持系統喚醒。",
-        "status_off": "已關閉 · 系統正常睡眠。",
         "title": "保持喚醒",
         "while_busy": "忙碌時"
       },
       "language": {
-        "about": "Icebow 的介面顯示語言。",
         "title": "語言"
       },
       "local_host": {
         "not_running": "未執行：%{reason}",
-        "off_about": "僅用戶端模式。工作階段在已配對的電腦上執行，本機不執行主機。",
-        "on_about": "在本機執行 Icebow 主機，以便同時處理本機資料夾。",
-        "title": "執行本機主機"
+        "off_about": "這台電腦僅用於操控已配對電腦上的工作階段。",
+        "on_about": "代理可以在本機資料夾中工作，已配對的裝置也可以連線到這台電腦。",
+        "title": "在這台電腦上執行工作階段"
       },
       "notifications": {
         "about": "當 Icebow 在背景執行且工作階段完成或需要處理時顯示通知。",
@@ -3555,7 +3541,6 @@
         "unpin": "取消釘選"
       },
       "spelling": {
-        "about": "在輸入訊息時檢查。",
         "title": "檢查拼字和文法"
       },
       "this_computer": "這台電腦",
@@ -3664,7 +3649,6 @@
         "bypass_heading": "略過代理伺服器的位址（選填）",
         "bypass_label": "略過代理伺服器",
         "bypass_note": "以逗號分隔要直接連線的主機、網域或 CIDR。本機回環位址一律略過。",
-        "direct_connection": "直接連線。",
         "edit_a11y": "編輯代理伺服器設定",
         "enter_url": "請在下方輸入代理伺服器 URL 並儲存以套用。",
         "mode_custom": "自訂",
@@ -3772,7 +3756,6 @@
           "paused": "已暫停",
           "sessions_many": "%{count} 個工作階段",
           "sessions_one": "1 個工作階段",
-          "sessions_zero": "0 個工作階段",
           "waiting_tailscale": "等待 Tailscale"
         },
         "subtitle": {
@@ -4002,11 +3985,8 @@
       },
       "scorecard": {
         "breaker_open": "連續發生 5 次錯誤後已停止。請重新載入外掛以重試。",
-        "disabled": "已停用 · 未執行",
-        "idle_stats": "閒置 · %{ok} 成功 · %{err} 錯誤 · p50 %{p50}ms / p95 %{p95}ms · 重啟 %{restarts} 次",
-        "idle_zero": "閒置 · 首次使用時啟動",
-        "running_stats": "執行中 · %{ok} 成功 · %{err} 錯誤 · p50 %{p50}ms / p95 %{p95}ms · 重啟 %{restarts} 次",
-        "running_zero": "執行中（0 次呼叫）"
+        "error_one": "1 次呼叫失敗",
+        "error_many": "%{count} 次呼叫失敗"
       },
       "secret": {
         "done_editing_a11y": "完成編輯 %{name}",
@@ -4025,17 +4005,16 @@
       "share_computers": "分享至其他電腦",
       "share_note": "將轉換為同步複本；後續在原資料夾所做的編輯不會自動匯入。",
       "source": {
-        "built_in": "內建 · 跨電腦同步",
+        "built_in": "內建",
         "custom": "自訂",
         "custom_only_on": "自訂 · 僅限 %{host}",
-        "custom_synced": "自訂 · 跨電腦同步",
-        "github": "GitHub · 跨電腦同步",
-        "github_path": "GitHub · %{path} · 跨電腦同步",
+        "github": "GitHub",
+        "github_path": "GitHub · %{path}",
         "local_dir": "本機資料夾（不同步）",
         "local_dir_path": "%{host} 上的本機資料夾 · %{path}",
-        "mcp": "MCP 伺服器 · 跨電腦同步",
-        "remote_url": "遠端 URL · 跨電腦同步",
-        "url_path": "URL · %{path} · 跨電腦同步"
+        "mcp": "MCP 伺服器",
+        "remote_url": "遠端 URL",
+        "url_path": "URL · %{path}"
       },
       "spells": {
         "pin": "釘選為快捷操作：/%{name}",
@@ -4309,14 +4288,19 @@
     "revert_pr_title": "還原 PR #%{number}？",
     "revert_pr_about": "這將建立還原 Pull Request 以撤銷 PR #%{number} 已合併的變更。",
     "reset_shortcuts_title": "重設所有自訂快捷鍵？",
-    "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。"
+    "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。",
+    "stop_hosting_title": "不再在這台電腦上執行工作階段？",
+    "stop_hosting_title_one": "停止 1 個活躍工作階段？",
+    "stop_hosting_title_many": "停止 %{count} 個活躍工作階段？",
+    "stop_hosting_about_work": "正在 %{name} 上工作的代理將被中斷。",
+    "stop_hosting_about_reach": "重新開啟之前，已配對的裝置將無法連線到 %{name}。",
+    "stop_hosting_action": "關閉"
   },
   "i18n_fixes": {
     "on_host": "位於 %{host}",
     "what_on_host": "%{what} · %{host}",
     "index_of_total": "第 %{index} / %{total} 項",
     "pct_left": "剩餘 %{pct}%",
-    "left": "剩餘",
     "quota_unavailable": "%{name} 無法使用",
     "quota_two_windows": "%{name} 5 小時剩餘 %{five}%，每週剩餘 %{week}%",
     "quota_item_left": "%{name} 剩餘 %{value}",
