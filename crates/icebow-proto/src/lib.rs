@@ -24,7 +24,7 @@ pub use control::{
     parse_card_blocks, submitting_action,
 };
 pub use device::{
-    Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,
+    Area, ClipboardContent, Display, Edge, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,
     Permissions, Picture, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot,
     System, Touch,
 };

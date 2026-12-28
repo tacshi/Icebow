@@ -478,6 +478,7 @@ fn screen_picture_forwards_direct_letter_and_control_key_presses() {
                 || ScreenInputMode::Direct,
                 cursor,
                 drag_locked,
+                || 0.0,
                 move |action| match action {
                     ScreenAction::Key(RemoteKey::Text(text)) => events.update(|log| log.push_str(&text)),
                     ScreenAction::Key(RemoteKey::Key(key, _)) => {
@@ -972,6 +973,7 @@ fn trackpad_two_finger_downward_drag_scrolls_down_and_respects_natural_toggle() 
                 cursor,
                 drag_locked,
                 move || natural.get(),
+                || 0.0,
                 move |action| {
                     if let ScreenAction::Scroll { dy, .. } = action {
                         let tag = if dy > 0.0 { "down" } else { "up" };
@@ -1064,4 +1066,259 @@ fn trackpad_two_finger_downward_drag_scrolls_down_and_respects_natural_toggle() 
     ])
     .unwrap();
     app.wait_for("text:dir:down,up").unwrap();
+}
+
+#[test]
+fn a_cursor_pushed_close_to_an_edge_reaches_it_and_can_leave_it() {
+    let whole = (0.0, 1.0);
+    assert_eq!(glided(0.5, 0.1, whole, 0.01), 0.6);
+    assert_eq!(glided(0.98, 0.012, whole, 0.01), 1.0);
+    assert_eq!(glided(0.02, -0.012, whole, 0.01), 0.0);
+    // Away from the edge, or along it, nothing pulls it back.
+    assert_eq!(glided(1.0, -0.004, whole, 0.01), 0.996);
+    assert_eq!(glided(0.996, 0.0, whole, 0.01), 0.996);
+    // A cursor left outside a dialog's close-up comes into it.
+    assert_eq!(glided(0.1, 0.02, (0.4, 0.6), 0.01), 0.4);
+}
+
+#[test]
+fn a_tap_under_which_a_dialog_came_up_presses_nothing_and_the_next_lands_at_the_finger() {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{Headless, TouchAction, TouchPointer};
+
+    #[component]
+    fn DialogSurface() -> impl IntoElement {
+        let log = signal(String::new());
+        let zoom = signal(ZoomView::default());
+        let cursor = signal((0.5, 0.5));
+        let drag_locked = signal(false);
+        let mode = signal(ScreenInputMode::Trackpad);
+        let taps_from = signal(0.0);
+        let pictures = signal(Pictures::default());
+        pictures.update(|p| {
+            p.arrived("frame".into());
+            p.loaded(0, Size::new(Points(400.0), Points(800.0)));
+        });
+        let geom =
+            FrameGeometry { display_w: 400.0, display_h: 800.0, pic_x0: 0.0, pic_y0: 0.0, pic_w: 1.0, pic_h: 1.0 };
+        crate::app_window().id("dialog-screen").open(true).content(move || {
+            let surface = screen_picture_with_options(
+                pictures,
+                move || Some(geom),
+                zoom,
+                move || mode.get(),
+                cursor,
+                drag_locked,
+                || false,
+                move || taps_from.get(),
+                move |action| match action {
+                    // The first touch has only just begun when the dialog comes up.
+                    ScreenAction::Focus if mode.get_untracked() == ScreenInputMode::Trackpad => {
+                        mode.set(ScreenInputMode::Direct);
+                        taps_from.set(unix_ms() + 1.0);
+                    }
+                    ScreenAction::Click { x, clicks, .. } => {
+                        let side = if x < 0.4 {
+                            "left"
+                        } else if x > 0.6 {
+                            "right"
+                        } else {
+                            "cursor"
+                        };
+                        log.update(|s| s.push_str(&format!("[{side} x{clicks}]")));
+                    }
+                    ScreenAction::Pointer { phase: PointerPhase::Down, .. } => log.update(|s| s.push_str("[down]")),
+                    _ => {}
+                },
+                || true,
+            )
+            .test_id("remote-dialog");
+            view().w(px(400.0)).h(px(800.0)).child(surface).child(text(move || format!("taps:{}", log.get())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<DialogSurface>());
+    config.environment.os = Os::Ios;
+    config.environment.idiom = Idiom::Phone;
+    config.viewport = Size::new(Points(400.0), Points(840.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:remote-dialog").unwrap();
+    for (finger, x) in [(1, 100.0), (2, 300.0)] {
+        app.touch(&[TouchPointer::new(
+            finger,
+            vec![
+                TouchAction::Down { target: "id:remote-dialog".into(), position: Some(Point::new(px(x), px(200.0))) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(60)) },
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+    }
+    app.wait_for("text:taps:[right x1]").unwrap();
+}
+
+#[test]
+fn a_glide_over_a_dialogs_close_up_is_scaled_to_it_and_stays_in_it() {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{Headless, TouchAction, TouchPointer};
+
+    #[component]
+    fn CloseUpSurface() -> impl IntoElement {
+        let zoom = signal(ZoomView::default());
+        let cursor = signal((0.5, 0.5));
+        let drag_locked = signal(false);
+        let pictures = signal(Pictures::default());
+        pictures.update(|p| {
+            p.arrived("frame".into());
+            p.loaded(0, Size::new(Points(400.0), Points(800.0)));
+        });
+        let geom =
+            FrameGeometry { display_w: 2000.0, display_h: 4000.0, pic_x0: 0.4, pic_y0: 0.4, pic_w: 0.2, pic_h: 0.2 };
+        let place = move || {
+            let (x, _) = cursor.get();
+            if x == 0.5 {
+                "start"
+            } else if x < 0.599 {
+                "inside"
+            } else if x <= 0.601 {
+                "edge"
+            } else {
+                "outside"
+            }
+        };
+        crate::app_window().id("close-up").open(true).content(move || {
+            let surface = screen_picture_with(
+                pictures,
+                move || Some(geom),
+                zoom,
+                || ScreenInputMode::Trackpad,
+                cursor,
+                drag_locked,
+                |_| {},
+                || true,
+            )
+            .test_id("remote-close-up");
+            view().w(px(400.0)).h(px(800.0)).child(surface).child(text(move || format!("cursor:{}", place())))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<CloseUpSurface>());
+    config.environment.os = Os::Ios;
+    config.environment.idiom = Idiom::Phone;
+    config.viewport = Size::new(Points(400.0), Points(840.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:remote-close-up").unwrap();
+    let mut glide = |finger, to: f32| {
+        app.touch(&[TouchPointer::new(
+            finger,
+            vec![
+                TouchAction::Down {
+                    target: "id:remote-close-up".into(),
+                    position: Some(Point::new(px(40.0), px(400.0))),
+                },
+                TouchAction::Pause { duration: Some(Duration::from_millis(40)) },
+                TouchAction::Move { position: Point::new(px(to), px(400.0)) },
+                TouchAction::Pause { duration: Some(Duration::from_millis(40)) },
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        app.wait_for(if to < 100.0 { "text:cursor:inside" } else { "text:cursor:edge" }).unwrap();
+    };
+    glide(1, 80.0);
+    glide(2, 360.0);
+}
+
+#[test]
+fn a_swipe_right_after_a_dialog_is_answered_drags_nothing() {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{Headless, TouchAction, TouchPointer};
+
+    fn answered(goes: bool) -> impl IntoElement {
+        let log = signal(String::new());
+        let zoom = signal(ZoomView::default());
+        let cursor = signal((0.5, 0.5));
+        let drag_locked = signal(false);
+        let taps_from = signal(0.0);
+        let pictures = signal(Pictures::default());
+        pictures.update(|p| {
+            p.arrived("frame".into());
+            p.loaded(0, Size::new(Points(400.0), Points(800.0)));
+        });
+        crate::app_window().id("answered-screen").open(true).content(move || {
+            let surface = screen_picture_with_options(
+                pictures,
+                || None,
+                zoom,
+                || ScreenInputMode::Trackpad,
+                cursor,
+                drag_locked,
+                || false,
+                move || taps_from.get(),
+                move |action| match action {
+                    ScreenAction::Click { .. } => {
+                        log.update(|s| s.push_str("click"));
+                        if goes {
+                            taps_from.set(unix_ms());
+                        }
+                    }
+                    ScreenAction::Pointer { phase: PointerPhase::Down, .. } => log.update(|s| s.push_str(" drag")),
+                    ScreenAction::Pointer { phase: PointerPhase::Move, .. } => {
+                        log.update(|s| {
+                            if !s.ends_with("glide") {
+                                s.push_str(" glide");
+                            }
+                        });
+                    }
+                    _ => {}
+                },
+                || true,
+            )
+            .test_id("remote-answered");
+            view().w(px(400.0)).h(px(800.0)).child(surface).child(text(move || format!("did:{}", log.get())))
+        })
+    }
+
+    #[component]
+    fn Stays() -> impl IntoElement {
+        answered(false)
+    }
+
+    #[component]
+    fn Goes() -> impl IntoElement {
+        answered(true)
+    }
+
+    for (root, did) in [(Root::of::<Stays>(), "text:did:click drag"), (Root::of::<Goes>(), "text:did:click glide")] {
+        let mut config = EngineConfig::new(root);
+        config.environment.os = Os::Ios;
+        config.environment.idiom = Idiom::Phone;
+        config.viewport = Size::new(Points(400.0), Points(840.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:remote-answered").unwrap();
+        let down = || TouchAction::Down {
+            target: "id:remote-answered".into(),
+            position: Some(Point::new(px(100.0), px(400.0))),
+        };
+        let pause = |ms| TouchAction::Pause { duration: Some(Duration::from_millis(ms)) };
+        app.touch(&[TouchPointer::new(
+            1,
+            vec![
+                down(),
+                pause(30),
+                TouchAction::Up,
+                pause(40),
+                down(),
+                pause(20),
+                TouchAction::Move { position: Point::new(px(200.0), px(400.0)) },
+                pause(40),
+                TouchAction::Up,
+            ],
+        )])
+        .unwrap();
+        app.wait_for(did).unwrap();
+    }
 }

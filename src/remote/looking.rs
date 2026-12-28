@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use icebow_proto::{Area, Call, MouseButton, Picture, PointerPhase};
+use icebow_proto::{Area, Call, Edge, MouseButton, Picture, PointerPhase, Prompt};
 use nsh_core::prelude::*;
 
 const WHOLE: u32 = 1600;
@@ -266,6 +266,31 @@ impl Looking {
         self.picture.as_ref().is_some_and(|picture| picture.prompt.is_some())
     }
 
+    /// The system dialog on the screen, however much of the screen is shown.
+    pub(crate) fn dialog(&self) -> Option<Prompt> {
+        self.picture.as_ref().filter(|picture| !picture.locked)?.prompt
+    }
+
+    /// Whether a system dialog is asked for close up, or zoomed in on, rather than the whole screen.
+    pub(crate) fn asks_here(&self) -> bool {
+        self.dialog().is_some() && !self.whole
+    }
+
+    /// The edge a taskbar or Dock is on: the bottom one, unless the host says otherwise.
+    pub(crate) fn bar_edge(&self) -> Edge {
+        self.picture.as_ref().and_then(|picture| picture.bar).unwrap_or_default()
+    }
+
+    /// The part of the display shown for the system dialog that fills the picture.
+    pub(crate) fn close_up(&self) -> Option<Area> {
+        if !self.asks_here() || self.zoom.is_zoomed() {
+            return None;
+        }
+        let shown = self.frame_geometry()?;
+        let cropped = shown.pic_w < 0.999 || shown.pic_h < 0.999;
+        self.picture.as_ref().filter(|_| cropped).map(|picture| picture.view)
+    }
+
     pub(crate) fn whole(&self) -> bool {
         self.whole
     }
@@ -420,7 +445,7 @@ fn around(area: Area) -> Area {
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{Bytes, Display, Prompt};
+    use icebow_proto::{Bytes, Display};
 
     use super::*;
 
@@ -439,12 +464,14 @@ mod tests {
             hash: Some(42),
             clipboard_seq: Some(7),
             os: Some("macos".into()),
+            bar: None,
         }
     }
 
     #[test]
     fn while_the_system_asks_the_picture_is_of_its_question_unless_the_whole_screen_was_chosen() {
-        let question = Prompt { display: 1, area: Area { x: 551.0, y: 114.0, width: 410.0, height: 358.0 } };
+        let question =
+            Prompt { display: 1, area: Area { x: 551.0, y: 114.0, width: 410.0, height: 358.0 }, window: None };
         let mut looking = Looking::default();
         looking.shown(picture(Some(question)));
         let Call::Look { display: 1, view: Some(view), width, .. } = looking.next() else {
@@ -457,6 +484,28 @@ mod tests {
         looking.choose_whole(false);
         looking.shown(picture(None));
         assert_eq!(looking.next(), Call::Look { display: 1, view: None, width: WHOLE, since: None, quality: None });
+    }
+
+    #[test]
+    fn a_dialog_is_close_up_only_once_the_picture_is_of_it() {
+        let question =
+            Prompt { display: 1, area: Area { x: 551.0, y: 114.0, width: 410.0, height: 358.0 }, window: None };
+        let mut looking = Looking::default();
+        looking.shown(picture(Some(question)));
+        // Its first picture is still of the whole screen.
+        assert!(looking.asks_here() && looking.close_up().is_none());
+        let mut shown = picture(Some(question));
+        shown.view = Area { x: 527.0, y: 90.0, width: 458.0, height: 406.0 };
+        looking.shown(shown.clone());
+        assert_eq!(looking.close_up(), Some(shown.view));
+        looking.set_zoom(ZoomView::clamped(2.0, 0.5, 0.3), 0.0);
+        assert!(looking.asks_here() && looking.close_up().is_none());
+        looking.choose_whole(true);
+        assert!(!looking.asks_here() && looking.close_up().is_none());
+        looking.choose_whole(false);
+        shown.locked = true;
+        looking.shown(shown);
+        assert!(!looking.asks_here() && looking.close_up().is_none());
     }
 
     #[test]
@@ -499,7 +548,8 @@ mod tests {
 
     #[test]
     fn while_locked_the_whole_screen_is_shown_even_when_a_prompt_lies_behind_it() {
-        let question = Prompt { display: 1, area: Area { x: 551.0, y: 114.0, width: 410.0, height: 358.0 } };
+        let question =
+            Prompt { display: 1, area: Area { x: 551.0, y: 114.0, width: 410.0, height: 358.0 }, window: None };
         let mut locked = picture(Some(question));
         locked.locked = true;
         let mut looking = Looking::default();
