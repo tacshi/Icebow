@@ -18,7 +18,7 @@ use crate::{
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_button, bindable, compact, icon_of, ink, label,
-        plan_name, quotes_going, reading, small_icon_button_of,
+        plan_name, quotes_going, reading, small_icon_button_of, stage_scroll,
     },
 };
 
@@ -305,35 +305,15 @@ impl Surface for PlanSurface {
                     .text_pretty()
                     .text_color(crate::ui::paint::MUTED_FG)
                 });
-                let page_ref = element_ref();
-                let seen_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
-                let max_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
-                if let Some(kb) = crate::keybindings::current_keybindings() {
-                    let seen_scroll = std::rc::Rc::clone(&seen_y);
-                    let max_scroll = std::rc::Rc::clone(&max_y);
-                    kb.set_stage_scroll(move |delta: f32| {
-                        let next = (seen_scroll.get() + delta).clamp(0.0, max_scroll.get());
-                        seen_scroll.set(next);
-                        page_ref.scroll_to(Point::new(px(0.0), px(next)), false);
-                    });
-                }
-                let page = scroll()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .element_ref(&page_ref)
-                    .on_scroll(move |moved: &ScrollEvent| {
-                        max_y.set((moved.content_size.height.0 - moved.size.height.0).max(0.0));
-                        seen_y.set(moved.offset.y.0);
-                    })
-                    .child(
-                        view()
-                            .w_full()
-                            .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().py_5().gap_4())
-                            .style_when(move || !is_full(), |s| s.px_4().py_4().gap_3())
-                            .test_id("plan-review")
-                            .child(hint)
-                            .child(prose),
-                    );
+                let page = stage_scroll().child(
+                    view()
+                        .w_full()
+                        .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().py_5().gap_4())
+                        .style_when(move || !is_full(), |s| s.px_4().py_4().gap_3())
+                        .test_id("plan-review")
+                        .child(hint)
+                        .child(prose),
+                );
                 let foot = asks.map(|request| feedback(desk, host, ctx, &session, &request));
                 view().flex_1().min_h(px(0.0)).child(page).child(foot).into_element()
             })

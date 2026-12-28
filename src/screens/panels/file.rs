@@ -24,7 +24,7 @@ use crate::{
     ui::{
         Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, file_size, icon_of, icon_text_button, ink,
         is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button, small_icon_button_of,
-        waiting,
+        stage_scroll, waiting,
     },
 };
 
@@ -690,9 +690,7 @@ fn binary_file_view(
         ))
         .child(actions)
         .child(when(move || status().is_some(), move || note(move || status().unwrap_or_default()).text_center()));
-    scroll()
-        .flex_1()
-        .min_h(px(0.0))
+    stage_scroll()
         .child(view().w_full().min_h(relative(1.0)).items_center().justify_center().test_id("file-view").child(card))
 }
 
@@ -1162,7 +1160,7 @@ impl Surface for FileSurface {
                                 }
                             },
                         );
-                        scroll().flex_1().min_h(px(0.0)).child(
+                        stage_scroll().child(
                             view()
                                 .w_full()
                                 .style_when(is_full, |s| s.max_w(px(READING)).self_center().px_6().py_5().gap_4())
@@ -1277,6 +1275,14 @@ impl Surface for FileSurface {
                                 .child(quote)
                                 .child(reply)
                         });
+                        if let Some(kb) = crate::keybindings::current_keybindings() {
+                            kb.set_stage_scroll(move |delta: f32| {
+                                if let Some(api) = code_ref.api::<EditorApi>() {
+                                    let at = api.scroll_offset();
+                                    api.set_scroll_offset(Point::new(at.x, px((at.y.0 + delta).max(0.0))));
+                                }
+                            });
+                        }
                         let code = editor()
                             .component_ref(&code_ref)
                             .value(move || {
