@@ -132,8 +132,10 @@ struct State {
     screen: Vec<Row>,
     scrollback: VecDeque<Row>,
     max_scrollback: usize,
-    /// The primary screen while the alternate one shows.
-    primary: Option<(Vec<Row>, Saved)>,
+    /// The primary screen while the alternate one shows, with its cursor and
+    /// what its program asked of the cursor's blinking: vim and others exit
+    /// with a steady cursor set, which is not the shell's to keep.
+    primary: Option<(Vec<Row>, Saved, Option<bool>)>,
     x: usize,
     y: usize,
     /// The last column was printed: the next character wraps first.
@@ -319,7 +321,7 @@ impl State {
             .is_none()
             .then_some((&mut self.scrollback, self.max_scrollback));
         resize_grid(&mut self.screen, &mut self.y, cols, rows, active_scrollback);
-        if let Some((primary, saved)) = &mut self.primary {
+        if let Some((primary, saved, _)) = &mut self.primary {
             resize_grid(
                 primary,
                 &mut saved.y,
@@ -487,10 +489,11 @@ impl State {
                     &mut self.screen,
                     vec![blank(self.cols, TerminalStyle::default()); self.rows],
                 );
-                self.primary = Some((screen, cursor));
+                self.primary = Some((screen, cursor, self.cursor_blinking));
             }
-            (false, Some((screen, saved))) => {
+            (false, Some((screen, saved, blinking))) => {
                 self.screen = screen;
+                self.cursor_blinking = blinking;
                 if save_cursor {
                     self.goto(saved.x, saved.y);
                     self.style = saved.style;
@@ -927,6 +930,18 @@ mod tests {
         t.feed(b"\x1b[?1049l");
         assert_eq!(screen(&t)[0], "shell");
         assert!(!t.modes().alternate_screen);
+    }
+
+    #[test]
+    fn exiting_alternate_screen_restores_the_cursor_blink() {
+        let mut t = term(5, 2);
+        t.feed(b"\x1b[?1049h\x1b[2 q");
+        assert_eq!(t.cursor().unwrap().blinking, Some(false));
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(t.cursor().unwrap().blinking, None);
+
+        t.feed(b"\x1b[6 q\x1b[?1049h\x1b[?12h\x1b[?1049l");
+        assert_eq!(t.cursor().unwrap().blinking, Some(false));
     }
 
     #[test]
