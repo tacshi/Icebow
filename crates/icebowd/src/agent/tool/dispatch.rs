@@ -5,8 +5,8 @@ use std::{path::Path, time::Duration};
 use icebow_proto::{
     Base, Branching, CANVAS_PRODUCER_AGENT, Call, CanvasDisplay, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar,
     Described, Errand, GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand,
-    PreviewFocus, RemoteJob, ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TerminalId,
-    clamp_canvas_height, normalize_loopback_url,
+    PreviewFocus, RemoteJob, ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TeamTaskEdit,
+    TeamTaskStatus, TerminalId, clamp_canvas_height, normalize_loopback_url,
 };
 use serde_json::{Value, json};
 
@@ -51,6 +51,13 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
     };
     let text =
         |key: &str| given[key].as_str().map(str::to_owned).ok_or_else(|| format!("{name} needs `{key}`, as text."));
+    let number = |key: &str| match &given[key] {
+        Value::Null => Ok(None),
+        value => match value.as_u64().and_then(|number| u32::try_from(number).ok()) {
+            Some(number) => Ok(Some(number)),
+            None => Err(format!("{name}: `{key}` must be a number.")),
+        },
+    };
     let wait = given["seconds"].as_u64().unwrap_or(0);
     let errand = |answer: Value| {
         let errand: Errand = serde_json::from_value(answer["errand"].clone()).map_err(|why| why.to_string())?;
@@ -65,7 +72,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                  effort: Option<String>,
                  chosen: Vec<Chosen>,
                  branching: Option<Branching>,
-                 report: bool| Call::Errand {
+                 report: bool,
+                 task: Option<u32>| Call::Errand {
         session: session.clone(),
         computer: maybe("computer").unwrap_or_default(),
         capability,
@@ -78,6 +86,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         chosen,
         branching,
         report,
+        task,
         wait,
     };
     match name {
@@ -156,6 +165,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     chosen,
                     branching,
                     report,
+                    number("task")?,
                 ),
                 client_timeout_for_wait(wait),
             )?)
@@ -168,7 +178,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             }
             errand(icebow_client::ask_once_with_timeout(
                 home,
-                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new(), None, true),
+                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new(), None, true, None),
                 client_timeout_for_wait(wait),
             )?)
         }
@@ -717,7 +727,38 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     let answer = icebow_client::ask_once(home, call)?;
                     Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
                 }
-                other => Err(format!("{name}: unknown action `{other}` (use \"read\" or \"post\").")),
+                "task" => {
+                    let status = match maybe("status") {
+                        Some(word) => match TeamTaskStatus::named(&word.trim().to_ascii_lowercase()) {
+                            TeamTaskStatus::Unknown => return Err(format!("{name}: unknown status `{word}`.")),
+                            status => Some(status),
+                        },
+                        None => None,
+                    };
+                    let after = match &given["after"] {
+                        Value::Null => None,
+                        ids => Some(
+                            serde_json::from_value(ids.clone())
+                                .map_err(|_| format!("{name}: `after` must be a list of task numbers."))?,
+                        ),
+                    };
+                    // An empty one says something here: no details, or nobody to do it.
+                    let worded = |key: &str| given[key].as_str().map(|value| value.trim().to_owned());
+                    let owner = worded("owner").map(|id| SessionId(id.trim_start_matches('@').to_owned()));
+                    let edit = TeamTaskEdit {
+                        task: number("task")?,
+                        title: maybe("title"),
+                        details: worded("details"),
+                        status,
+                        owner,
+                        after,
+                        seen_ms: None,
+                    };
+                    let call =
+                        Call::BoardTask { session: session.clone(), edit, from_user: false, author_session: None };
+                    Ok((icebow_client::ask_once(home, call)?.to_string(), None))
+                }
+                other => Err(format!("{name}: unknown action `{other}` (use \"read\", \"post\" or \"task\").")),
             }
         }
         FORGE => Ok((forge::invoke(home, session, given)?, None)),

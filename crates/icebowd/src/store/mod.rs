@@ -33,7 +33,9 @@ mod words;
 pub(crate) use claims::{Claimed, Holding};
 pub(crate) use github::PrWatchRecord;
 pub(crate) use schedules::NewScheduleRun;
-pub(crate) use team::{RemoteMemberRegistration, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery};
+pub(crate) use team::{
+    RemoteMemberRegistration, TaskEdited, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery,
+};
 
 use schema::SCHEMA;
 pub(crate) use words::said_in;
@@ -850,6 +852,14 @@ impl Store {
             tx.commit()?;
         }
         Ok(Self { db, branches: HashMap::new(), logos: HashMap::new() })
+    }
+
+    pub(crate) fn team_query(&self, query: TeamQuery<'_>) -> Result<TeamInfo> {
+        team::answer(&self.db, query)
+    }
+
+    pub(crate) fn team_mutate(&mut self, op: TeamOp<'_>) -> Result<TeamMut> {
+        team::change(&mut self.db, op)
     }
 
     pub(super) fn row(&self, session: &SessionId) -> Result<i64> {

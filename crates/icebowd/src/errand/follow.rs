@@ -149,20 +149,7 @@ impl Following<'_> {
                     Update::Started(session) => {
                         route_guard.take();
                         if self.aim.to.is_none() {
-                            self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
-                            let child_title = super::brief(&self.aim.asked_text);
-                            self.host.register_team_child(
-                                &self.entry.session,
-                                &self.aim.rule(),
-                                &session,
-                                &self.aim.computer,
-                                &child_title,
-                                self.aim.agent.as_deref().unwrap_or_default(),
-                                &self.aim.resolved_agent_name(),
-                                (!self.aim.model_name.is_empty()).then_some(self.aim.model_name.as_str()),
-                                (!self.aim.effort_name.is_empty()).then_some(self.aim.effort_name.as_str()),
-                                None,
-                            );
+                            self.joined(&session);
                             self.host.record_spawned(
                                 &self.entry.session,
                                 Item::Spawned {
@@ -287,6 +274,25 @@ impl Following<'_> {
         Ok((final_done, answer))
     }
 
+    /// Takes in `session`, which was started for the one that asked, as a member of its team.
+    fn joined(&self, session: &SessionId) {
+        let aim = self.aim;
+        self.host.record_child(&self.entry.session, &aim.rule(), session);
+        self.host.register_team_child(
+            &self.entry.session,
+            &aim.rule(),
+            session,
+            &aim.computer,
+            &super::brief(&aim.asked_text),
+            aim.agent.as_deref().unwrap_or_default(),
+            &aim.resolved_agent_name(),
+            (!aim.model_name.is_empty()).then_some(aim.model_name.as_str()),
+            (!aim.effort_name.is_empty()).then_some(aim.effort_name.as_str()),
+            None,
+            aim.task,
+        );
+    }
+
     async fn call_off(&mut self, theirs: Option<SessionId>, mine: Mine) {
         let known = match (theirs, mine) {
             (Some(theirs), mine) if mine != Mine::Unknown => Some((theirs, mine)),
@@ -308,20 +314,7 @@ impl Following<'_> {
                 match self.updates.recv().await? {
                     Update::Started(session) => {
                         if self.aim.to.is_none() {
-                            self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
-                            let child_title = super::brief(&self.aim.asked_text);
-                            self.host.register_team_child(
-                                &self.entry.session,
-                                &self.aim.rule(),
-                                &session,
-                                &self.aim.computer,
-                                &child_title,
-                                self.aim.agent.as_deref().unwrap_or_default(),
-                                &self.aim.resolved_agent_name(),
-                                (!self.aim.model_name.is_empty()).then_some(self.aim.model_name.as_str()),
-                                (!self.aim.effort_name.is_empty()).then_some(self.aim.effort_name.as_str()),
-                                None,
-                            );
+                            self.joined(&session);
                         }
                         theirs = Some(session);
                     }

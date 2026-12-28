@@ -1,14 +1,17 @@
 //! SQLite persistence for general session teams (any session plus all sessions it starts across
-//! computers) and their shared message boards.
+//! computers), their shared message boards and what they have to do.
+
+mod tasks;
 
 use anyhow::Result;
 use icebow_proto::{
     Asker, BoardPost, Chosen, Event, HostId, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, Request, SessionId,
-    SessionTeam, Task, TeamMember, TeamMemberState, TeamSnapshot, parse_board_mentions,
+    SessionTeam, Task, TeamMember, TeamMemberState, TeamSnapshot, TeamTaskEdit, parse_board_mentions,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Store, changed, lookup_row, now_ms, row_in, state_named};
+pub(crate) use self::tasks::TaskEdited;
+use super::{changed, lookup_row, now_ms, row_in, state_named};
 
 fn public_id_in(db: &Connection, id: i64) -> Result<SessionId> {
     let public: String =
@@ -83,7 +86,6 @@ pub(crate) enum TeamOp<'a> {
     RegisterRemote {
         root: &'a SessionId,
         reg: &'a RemoteMemberRegistration<'a>,
-        max_wakes: u32,
     },
     BindRemoteChildMeta {
         member: &'a SessionId,
@@ -115,6 +117,12 @@ pub(crate) enum TeamOp<'a> {
         author_title: &'a str,
         body: &'a str,
     },
+    /// Adds or changes a task, for the member `by`, or for the person.
+    EditTask {
+        root: &'a SessionId,
+        by: Option<&'a SessionId>,
+        edit: &'a TeamTaskEdit,
+    },
     /// Gives the posts others wrote that `member_session` was not given yet, oldest first, and
     /// takes them as given.
     TakeUnread {
@@ -141,17 +149,15 @@ pub(crate) enum TeamOp<'a> {
     },
 }
 
-/// Mutation outcome returned by [`Store::team_mutate`].
+/// What a [`TeamOp`] came to.
 pub(crate) enum TeamMut {
     Ensured(Option<Event>),
     RegisteredLocal(Vec<Event>),
-    Updated {
-        snap: TeamSnapshot,
-        event: Option<Event>,
-    },
+    RegisteredRemote(Option<Event>),
     MaybeUpdated(Option<(TeamSnapshot, Option<Event>)>),
     BoundMeta(Event),
     Posted(BoardPost),
+    TaskEdited(Box<TaskEdited>),
     Unread(Vec<BoardPost>),
     GivenBack,
     /// Automatic wakes since the person last said something, with this one.
@@ -260,7 +266,12 @@ fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<
         }
     }
 
-    let meta = if total_members == 0 {
+    let has_tasks: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_tasks WHERE root_session_id = ?1 AND status != 'removed')",
+        [root_row],
+        |row| row.get(0),
+    )?;
+    let meta = if total_members == 0 && !has_tasks {
         None
     } else {
         Some(SessionTeam {
@@ -471,6 +482,7 @@ fn load_snapshot_in(
         title,
         members,
         posts,
+        tasks: tasks::tasks_in(db, root_row)?,
         wakes_paused: (auto_wakes.max(0) as u32) >= max_wakes,
         updated_ms: updated_ms.max(0) as u64,
     }))
@@ -583,7 +595,7 @@ fn active_teams_in(db: &Connection, max_wakes: u32) -> Result<Vec<TeamSnapshot>>
     let mut out = Vec::with_capacity(rows.len());
     for root_row in rows {
         if let Some(snap) = load_snapshot_in(db, root_row, None, max_wakes)?
-            && (!snap.members.is_empty() || !snap.posts.is_empty())
+            && !(snap.members.is_empty() && snap.posts.is_empty() && snap.tasks.is_empty())
         {
             out.push(snap);
         }
@@ -724,12 +736,7 @@ fn register_local_in(db: &mut Connection, root: &SessionId, parent: &SessionId, 
     Ok(TeamMut::RegisteredLocal(events))
 }
 
-fn register_remote_in(
-    db: &mut Connection,
-    root: &SessionId,
-    reg: &RemoteMemberRegistration<'_>,
-    max_wakes: u32,
-) -> Result<TeamMut> {
+fn register_remote_in(db: &mut Connection, root: &SessionId, reg: &RemoteMemberRegistration<'_>) -> Result<TeamMut> {
     let now = now_ms();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let root_row = row_in(&tx, root)?;
@@ -779,10 +786,8 @@ fn register_remote_in(
     tx.execute("UPDATE teams SET updated_ms = ?2 WHERE root_session_id = ?1", params![root_row, now])?;
 
     let event = recompute_root_meta_in(&tx, root_row)?;
-    let snap = load_snapshot_in(&tx, root_row, None, max_wakes)?
-        .ok_or_else(|| anyhow::anyhow!("team missing while registering remote member"))?;
     tx.commit()?;
-    Ok(TeamMut::Updated { snap, event })
+    Ok(TeamMut::RegisteredRemote(event))
 }
 
 fn bind_remote_child_meta_in(
@@ -1098,86 +1103,81 @@ fn refresh_for_session_in(db: &mut Connection, session: &SessionId, max_wakes: u
     Ok(TeamMut::MaybeUpdated(snap.map(|s| (s, event))))
 }
 
-impl Store {
-    /// Executes a read-only Team / Board query against SQLite.
-    pub(crate) fn team_query(&self, query: TeamQuery<'_>) -> Result<TeamInfo> {
-        match query {
-            TeamQuery::Membership(session) => Ok(TeamInfo::Membership(membership_in(&self.db, session)?)),
-            TeamQuery::Snapshot { session, since_post, max_wakes } => {
-                Ok(TeamInfo::Snapshot(snapshot_in(&self.db, session, since_post, max_wakes)?))
-            }
-            TeamQuery::Active { max_wakes } => Ok(TeamInfo::Active(active_teams_in(&self.db, max_wakes)?)),
-            TeamQuery::Members(root) => Ok(TeamInfo::Members(members_in(&self.db, root)?)),
-            TeamQuery::LiveCount(session) => Ok(TeamInfo::Count(live_count_in(&self.db, session)?)),
+/// Answers a question about a team.
+pub(super) fn answer(db: &Connection, query: TeamQuery<'_>) -> Result<TeamInfo> {
+    match query {
+        TeamQuery::Membership(session) => Ok(TeamInfo::Membership(membership_in(db, session)?)),
+        TeamQuery::Snapshot { session, since_post, max_wakes } => {
+            Ok(TeamInfo::Snapshot(snapshot_in(db, session, since_post, max_wakes)?))
         }
+        TeamQuery::Active { max_wakes } => Ok(TeamInfo::Active(active_teams_in(db, max_wakes)?)),
+        TeamQuery::Members(root) => Ok(TeamInfo::Members(members_in(db, root)?)),
+        TeamQuery::LiveCount(session) => Ok(TeamInfo::Count(live_count_in(db, session)?)),
     }
+}
 
-    /// Executes an atomic Team / Board mutation in SQLite.
-    pub(crate) fn team_mutate(&mut self, op: TeamOp<'_>) -> Result<TeamMut> {
-        match op {
-            TeamOp::Ensure(root) => ensure_in(&mut self.db, root),
-            TeamOp::RegisterLocal { root, parent, member } => register_local_in(&mut self.db, root, parent, member),
-            TeamOp::RegisterRemote { root, reg, max_wakes } => register_remote_in(&mut self.db, root, reg, max_wakes),
-            TeamOp::BindRemoteChildMeta { member, root, root_host, root_computer } => {
-                bind_remote_child_meta_in(&mut self.db, member, root, root_host, root_computer)
-            }
-            TeamOp::UpdateRemote {
-                root,
-                caller_host,
-                member_session,
-                sync_seq,
-                title,
-                state,
-                activity,
-                branch,
-                agent_id,
-                agent_name,
-                model,
-                effort,
-                tasks,
-                request_title,
-                reset_wakes,
-                max_wakes,
-            } => update_remote_in(
-                &mut self.db,
-                root,
-                caller_host,
-                member_session,
-                sync_seq,
-                title,
-                state,
-                activity,
-                branch,
-                agent_id,
-                agent_name,
-                model,
-                effort,
-                tasks,
-                request_title,
-                reset_wakes,
-                max_wakes,
-            ),
-            TeamOp::AppendPost { root, author, author_title, body } => {
-                append_post_in(&mut self.db, root, author, author_title, body)
-            }
-            TeamOp::TakeUnread { root, member_session } => take_unread_in(&mut self.db, root, member_session),
-            TeamOp::GiveBack { root, member_session, seq } => give_back_in(&self.db, root, member_session, seq),
-            TeamOp::CountWake(root) => count_wake_in(&self.db, root, 1),
-            TeamOp::UncountWake(root) => count_wake_in(&self.db, root, -1),
-            TeamOp::ResetAutoWakes { session, max_wakes } => reset_auto_wakes_in(&mut self.db, session, max_wakes),
-            TeamOp::RefreshForSession { session, max_wakes } => {
-                refresh_for_session_in(&mut self.db, session, max_wakes)
-            }
+/// Makes a change to a team, all of it or none.
+pub(super) fn change(db: &mut Connection, op: TeamOp<'_>) -> Result<TeamMut> {
+    match op {
+        TeamOp::Ensure(root) => ensure_in(db, root),
+        TeamOp::RegisterLocal { root, parent, member } => register_local_in(db, root, parent, member),
+        TeamOp::RegisterRemote { root, reg } => register_remote_in(db, root, reg),
+        TeamOp::BindRemoteChildMeta { member, root, root_host, root_computer } => {
+            bind_remote_child_meta_in(db, member, root, root_host, root_computer)
         }
+        TeamOp::UpdateRemote {
+            root,
+            caller_host,
+            member_session,
+            sync_seq,
+            title,
+            state,
+            activity,
+            branch,
+            agent_id,
+            agent_name,
+            model,
+            effort,
+            tasks,
+            request_title,
+            reset_wakes,
+            max_wakes,
+        } => update_remote_in(
+            db,
+            root,
+            caller_host,
+            member_session,
+            sync_seq,
+            title,
+            state,
+            activity,
+            branch,
+            agent_id,
+            agent_name,
+            model,
+            effort,
+            tasks,
+            request_title,
+            reset_wakes,
+            max_wakes,
+        ),
+        TeamOp::AppendPost { root, author, author_title, body } => append_post_in(db, root, author, author_title, body),
+        TeamOp::EditTask { root, by, edit } => Ok(TeamMut::TaskEdited(Box::new(tasks::edit_in(db, root, by, edit)?))),
+        TeamOp::TakeUnread { root, member_session } => take_unread_in(db, root, member_session),
+        TeamOp::GiveBack { root, member_session, seq } => give_back_in(db, root, member_session, seq),
+        TeamOp::CountWake(root) => count_wake_in(db, root, 1),
+        TeamOp::UncountWake(root) => count_wake_in(db, root, -1),
+        TeamOp::ResetAutoWakes { session, max_wakes } => reset_auto_wakes_in(db, session, max_wakes),
+        TeamOp::RefreshForSession { session, max_wakes } => refresh_for_session_in(db, session, max_wakes),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Taken;
+    use crate::store::{Store, Taken};
 
-    fn temp_store() -> Store {
+    pub(super) fn temp_store() -> Store {
         let dir =
             std::env::temp_dir().join(format!("icebow-team-store-{}-{}", std::process::id(), crate::store::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1185,7 +1185,7 @@ mod tests {
         Store::open(&dir.join("icebow.db")).unwrap()
     }
 
-    fn open_test_session(store: &mut Store, title: &str, says: &str) -> SessionId {
+    pub(super) fn open_test_session(store: &mut Store, title: &str, says: &str) -> SessionId {
         let taken = Taken { agent: "Antigravity", choice: "agy", hops: 0 };
         let Event::Session { session, .. } = store.start(title, says, &[], taken, None).unwrap() else {
             panic!("expected session event");
@@ -1214,11 +1214,9 @@ mod tests {
             effort: Some("High"),
             branch: Some("w-gpu99"),
         };
-        let TeamMut::Updated { snap, .. } =
-            store.team_mutate(TeamOp::RegisterRemote { root: &root, reg: &reg, max_wakes: 24 }).unwrap()
-        else {
-            panic!("expected Updated");
-        };
+        store.team_mutate(TeamOp::RegisterRemote { root: &root, reg: &reg }).unwrap();
+        let shown = TeamQuery::Snapshot { session: &root, since_post: None, max_wakes: 24 };
+        let TeamInfo::Snapshot(Some(snap)) = store.team_query(shown).unwrap() else { panic!("expected a team") };
         assert_eq!(snap.members.len(), 2);
         let remote = snap.members.iter().find(|m| m.session == remote_sid).unwrap();
         assert_eq!(remote.host, Some(peer_host.clone()));

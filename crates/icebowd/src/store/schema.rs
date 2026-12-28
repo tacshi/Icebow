@@ -322,6 +322,18 @@ CREATE TABLE IF NOT EXISTS team_posts (
     at_ms INTEGER NOT NULL,
     PRIMARY KEY (root_session_id, seq)
 );
+CREATE TABLE IF NOT EXISTS team_tasks (
+    root_session_id INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'todo',
+    owner TEXT NOT NULL DEFAULT '',
+    after_json TEXT NOT NULL DEFAULT '[]',
+    added_by TEXT NOT NULL DEFAULT '',
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (root_session_id, id)
+);
 CREATE TABLE IF NOT EXISTS schedule_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     schedule_id TEXT NOT NULL,

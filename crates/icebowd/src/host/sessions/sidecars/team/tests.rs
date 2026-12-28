@@ -1,3 +1,5 @@
+use icebow_proto::{TeamTask, TeamTaskEdit, TeamTaskStatus};
+
 use super::*;
 use crate::{host::shared::Screen, store::Taken};
 
@@ -56,6 +58,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
         None,
         None,
         None,
+        None,
     );
 
     // Deadlock test: holding `self.store()` across `self.tell()` for a team child must NEVER hang.
@@ -82,6 +85,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
         Some("Sonnet"),
         Some("High"),
         Some("w-gpu1"),
+        None,
     );
 
     // Live limit check respects Settings (`team_max_live`) both locally and across computers via `TeamRead`.
@@ -392,6 +396,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
                 model: None,
                 effort: None,
                 branch: None,
+                task: None,
             },
             Some(&peer_b_dev),
             Screen::Elsewhere,
@@ -416,6 +421,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
             model: None,
             effort: None,
             branch: None,
+            task: None,
         },
         Some(&peer_a_dev),
         Screen::Elsewhere,
@@ -479,6 +485,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
             model: None,
             effort: None,
             branch: None,
+            task: None,
         },
         Some(&peer_a_dev),
         Screen::Elsewhere,
@@ -509,6 +516,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
         "Lag child",
         "codex",
         "Codex",
+        None,
         None,
         None,
         None,
@@ -579,7 +587,7 @@ async fn a_turn_reported_twice_by_another_computer_is_logged_once() {
     let device = icebow_link::pair_with(&folder, &peer, &["127.0.0.1:4443".into()], "ROCKYPC").unwrap();
     icebow_link::keep_screen(&folder, &device);
     let member = SessionId("w-far1".into());
-    host.register_team_child(&parent, &peer, &member, "ROCKYPC", "Far", "codex", "Codex", None, None, None);
+    host.register_team_child(&parent, &peer, &member, "ROCKYPC", "Far", "codex", "Codex", None, None, None, None);
     for sync_seq in 1..=2 {
         let sync = Call::TeamRemoteSync {
             root: parent.clone(),
@@ -630,7 +638,7 @@ fn parent_and_child(name: &str) -> (std::path::PathBuf, Arc<crate::host::Host>, 
     };
     let (parent, child) = (start("Parent"), start("Child"));
     let here = HostId(THIS_COMPUTER.into());
-    host.register_team_child(&parent, &here, &child, "here", "Child", "codex", "Codex", None, None, None);
+    host.register_team_child(&parent, &here, &child, "here", "Child", "codex", "Codex", None, None, None, None);
     (home, host, parent, child)
 }
 
@@ -732,5 +740,188 @@ async fn what_could_not_be_delivered_stays_unread_and_comes_once_the_parent_can_
     let told = board_told(&host, &parent, 1).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("Ready to merge."), "{told:?}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+fn task_by(session: &SessionId, edit: TeamTaskEdit) -> Call {
+    Call::BoardTask { session: session.clone(), edit, from_user: false, author_session: None }
+}
+
+fn new_task(title: &str, after: &[u32]) -> TeamTaskEdit {
+    TeamTaskEdit { title: Some(title.into()), after: Some(after.to_vec()), ..TeamTaskEdit::default() }
+}
+
+/// Hands task `id` of `lead`'s team to `member`, as starting a session for it does.
+async fn hands(host: &crate::host::Host, lead: &SessionId, member: &SessionId, id: u32) {
+    let task = host.task_to_hand(lead, id).await.unwrap();
+    host.take_task(lead, &task).await.unwrap();
+    host.sessions.hand_task(lead, lead, member, id);
+}
+
+fn done(task: u32) -> TeamTaskEdit {
+    TeamTaskEdit { task: Some(task), status: Some(TeamTaskStatus::Done), ..TeamTaskEdit::default() }
+}
+
+#[tokio::test]
+async fn the_lead_is_told_what_others_made_ready_and_not_what_it_did_itself() {
+    let (home, host, lead, member) = parent_and_child("ready");
+    ends(&host, &lead, SessionState::Done, "Waiting for the child");
+    for (title, after) in [("Store drafts", &[][..]), ("Send drafts", &[1]), ("List drafts", &[1]), ("Test it", &[2])] {
+        host.answer_on(task_by(&lead, new_task(title, after)), None, Screen::Own).await.unwrap();
+    }
+    hands(&host, &lead, &member, 1).await;
+    assert!(logged(&host, &lead).is_empty(), "the lead knows what it added");
+
+    let ended = host.answer_on(task_by(&member, done(1)), None, Screen::Own).await.unwrap();
+    assert_eq!((&ended["task"]["status"], &ended["ready"]), (&json!("done"), &json!([2, 3])));
+    let told = board_told(&host, &lead, 1).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let note = "Done: task 1 (Store drafts). Ready to start: task 2 (Send drafts), task 3 (List drafts).";
+    assert!(told[0].contains(note), "{told:?}");
+
+    let not_its = host.answer_on(task_by(&member, done(2)), None, Screen::Own).await.unwrap_err();
+    assert!(not_its.to_string().contains("Only the lead"), "{not_its:#}");
+    host.answer_on(task_by(&lead, done(2)), None, Screen::Own).await.unwrap();
+    assert_eq!(logged(&host, &lead), [note], "nothing more is said to a lead that did it itself");
+
+    // What the person adds is for the lead to hand out, and takes none of its automatic wakes.
+    let by_person = Call::BoardTask {
+        session: lead.clone(),
+        edit: new_task("Write the release note", &[]),
+        from_user: true,
+        author_session: None,
+    };
+    let added = host.answer_on(by_person, None, Screen::Own).await.unwrap();
+    assert_eq!(added["task"]["added_by"], json!(null));
+    assert_eq!(logged(&host, &lead)[1], "Ready to start: task 5 (Write the release note).");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_task_is_handed_out_once_it_is_ready_and_nobody_works_on_it() {
+    let (home, host, lead, member) = parent_and_child("hand");
+    for (title, after) in [("Store drafts", &[][..]), ("Send drafts", &[1])] {
+        host.answer_on(task_by(&lead, new_task(title, after)), None, Screen::Own).await.unwrap();
+    }
+    let hand = async |asker: &SessionId, id| {
+        host.task_to_hand(asker, id).await.map(|task| task.title).map_err(|why| why.to_string())
+    };
+    assert_eq!(hand(&lead, 1).await.unwrap(), "Store drafts");
+    assert!(hand(&lead, 2).await.unwrap_err().contains("comes after task 1"));
+    assert!(hand(&lead, 7).await.unwrap_err().contains("no task 7"));
+    assert!(hand(&member, 1).await.unwrap_err().contains("Only the lead"));
+
+    hands(&host, &lead, &member, 1).await;
+    let task = host.sessions.team_snapshot_for(&lead).unwrap().unwrap().tasks.remove(0);
+    assert_eq!((task.status, task.owner), (TeamTaskStatus::Doing, Some(member.clone())));
+    assert!(hand(&lead, 1).await.unwrap_err().contains("works on task 1 now"));
+    assert_eq!(hand(&member, 1).await.unwrap(), "Store drafts", "it may pass on its own");
+
+    // One whose owner is no longer at it can be handed to another.
+    ends(&host, &member, SessionState::Stopped, "Stopped by you.");
+    assert_eq!(hand(&lead, 1).await.unwrap(), "Store drafts");
+    host.answer_on(task_by(&lead, done(1)), None, Screen::Own).await.unwrap();
+    assert!(hand(&lead, 1).await.unwrap_err().contains("done already"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_member_on_another_computer_changes_tasks_through_that_computer_only() {
+    let (home, host, lead, _) = parent_and_child("far-task");
+    let paired = |letter: &str, port: u16| {
+        let peer = HostId(letter.repeat(64));
+        let folder = icebow_link::other(&home, &peer);
+        let device = icebow_link::pair_with(&folder, &peer, &[format!("127.0.0.1:{port}")], "PC").unwrap();
+        icebow_link::keep_screen(&folder, &device);
+        (peer, device)
+    };
+    let ((peer, device), (_, other)) = (paired("a", 4445), paired("b", 4446));
+    host.answer_on(task_by(&lead, new_task("Measure it", &[])), None, Screen::Own).await.unwrap();
+    let far = SessionId("w-far1".into());
+    let measure = host.task_to_hand(&lead, 1).await.unwrap();
+    host.take_task(&lead, &measure).await.unwrap();
+    host.register_team_child(&lead, &peer, &far, "PC", "Far", "codex", "Codex", None, None, None, Some(1));
+
+    let by_far = || Call::BoardTask {
+        session: lead.clone(),
+        edit: done(1),
+        from_user: false,
+        author_session: Some(far.clone()),
+    };
+    assert!(host.answer_on(by_far(), Some(&other), Screen::Elsewhere).await.is_err());
+    assert!(host.answer_on(by_far(), None, Screen::Elsewhere).await.is_err());
+    let ended = host.answer_on(by_far(), Some(&device), Screen::Elsewhere).await.unwrap();
+    assert_eq!((&ended["task"]["owner"], &ended["task"]["status"]), (&json!("w-far1"), &json!("done")));
+
+    let as_person = Call::BoardTask { session: lead.clone(), edit: done(1), from_user: true, author_session: None };
+    assert!(host.answer_on(as_person, Some(&device), Screen::Elsewhere).await.is_err());
+
+    // One that names no session does not speak for the lead, on a task or a post.
+    let unnamed = host.answer_on(task_by(&lead, done(1)), Some(&device), Screen::Elsewhere).await.unwrap_err();
+    assert!(unnamed.to_string().contains("which of its sessions"), "{unnamed:#}");
+    let post = Call::BoardPost { session: lead.clone(), body: "Hi".into(), from_user: false, author_session: None };
+    assert!(host.answer_on(post, Some(&device), Screen::Elsewhere).await.is_err());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_task_is_handed_to_one_session_only_and_given_back_when_none_was_started() {
+    let (home, host, lead, member) = parent_and_child("take");
+    host.answer_on(task_by(&member, new_task("Store drafts", &[])), None, Screen::Own).await.unwrap();
+    let now = || host.sessions.team_snapshot_for(&lead).unwrap().unwrap().tasks.remove(0);
+
+    // Both looked while it was free: the first to take it has it.
+    let (by_lead, by_member) =
+        (host.task_to_hand(&lead, 1).await.unwrap(), host.task_to_hand(&member, 1).await.unwrap());
+    let taken = host.take_task(&lead, &by_lead).await.unwrap();
+    assert_eq!((now().status, now().owner), (TeamTaskStatus::Doing, Some(lead.clone())));
+    let late = host.take_task(&member, &by_member).await.unwrap_err();
+    assert!(late.to_string().contains("changed meanwhile"), "{late:#}");
+    let leads = host.task_to_hand(&member, 1).await.unwrap_err();
+    assert!(leads.to_string().contains("The lead has task 1"), "{leads:#}");
+
+    host.give_back_task(&lead, &by_lead, &taken).await;
+    assert_eq!((now().status, now().owner), (TeamTaskStatus::Todo, None));
+
+    // What the person did with it meanwhile stands.
+    let task = host.task_to_hand(&lead, 1).await.unwrap();
+    let taken = host.take_task(&lead, &task).await.unwrap();
+    let by_person = Call::BoardTask { session: lead.clone(), edit: done(1), from_user: true, author_session: None };
+    host.answer_on(by_person, None, Screen::Own).await.unwrap();
+    host.sessions.hand_task(&lead, &lead, &member, 1);
+    host.give_back_task(&lead, &task, &taken).await;
+    assert_eq!((now().status, now().owner), (TeamTaskStatus::Done, Some(lead.clone())));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_change_is_told_by_what_became_of_the_task() {
+    let task = |status| TeamTask { id: 1, title: "Store drafts".into(), status, ..TeamTask::default() };
+    let told = |was, now| super::tasks::moment_of(was, &task(now));
+    assert_eq!(told(None, TeamTaskStatus::Todo), "Added task 1: Store drafts");
+    assert_eq!(told(Some(TeamTaskStatus::Todo), TeamTaskStatus::Todo), "Changed task 1: Store drafts");
+    assert_eq!(told(Some(TeamTaskStatus::Doing), TeamTaskStatus::Todo), "Moved task 1 back to To do: Store drafts");
+    assert_eq!(told(Some(TeamTaskStatus::Todo), TeamTaskStatus::Doing), "Started task 1: Store drafts");
+}
+
+#[tokio::test]
+async fn a_read_only_sidecar_changes_no_task_and_starts_no_team() {
+    let (home, host, lead, _) = parent_and_child("looks");
+    let role = icebow_proto::SessionSidecar {
+        agent_id: "agy".into(),
+        handle: "agy".into(),
+        label: "Antigravity".into(),
+        parent: lead.clone(),
+        parent_host: None,
+        access: icebow_proto::SidecarAccess::ReadOnly,
+        model: None,
+        effort: None,
+    };
+    let taken = Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+    let started = host.shared.store().begin_role("Look", "Starting", &[], taken, &role).unwrap();
+    let Event::Session { session: sidecar, .. } = started else { panic!("expected a session") };
+    let refused = host.answer_on(task_by(&sidecar.id, new_task("Mine", &[])), None, Screen::Own).await.unwrap_err();
+    assert!(refused.to_string().contains("Read-only sidecar `@agy` cannot call `board`"), "{refused:#}");
+    assert!(host.sessions.team_snapshot_for(&sidecar.id).unwrap().is_none_or(|team| team.tasks.is_empty()));
     let _ = std::fs::remove_dir_all(&home);
 }

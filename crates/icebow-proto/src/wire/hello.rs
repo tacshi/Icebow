@@ -50,6 +50,8 @@ pub enum Feature {
     SearchSessions,
     /// The person can commit, push, discard and more themselves (`git.status`, `git.act`).
     GitActs,
+    /// Teams have tasks (`board.task`, `TeamSnapshot.tasks`).
+    TeamTasks,
 }
 
 impl Feature {
@@ -70,6 +72,7 @@ impl Feature {
             Feature::RewindFiles => "rewind_files",
             Feature::SearchSessions => "search_sessions",
             Feature::GitActs => "git_acts",
+            Feature::TeamTasks => "team_tasks",
         }
     }
 }

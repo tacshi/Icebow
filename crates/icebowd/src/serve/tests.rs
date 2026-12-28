@@ -115,6 +115,12 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             from_user: true,
             author_session: None,
         },
+        Call::BoardTask {
+            session: SessionId("w1".into()),
+            edit: icebow_proto::TeamTaskEdit::default(),
+            from_user: true,
+            author_session: None,
+        },
         Call::BoardPost {
             session: SessionId("w1".into()),
             body: "spoofed remote member".into(),
@@ -179,6 +185,12 @@ fn agent_local_call_allowlist_blocks_self_approval_and_host_mutation_while_allow
             summary: "All checks green.".into(),
         },
         Call::TeamRead { session: SessionId("w1".into()), since_post: None },
+        Call::BoardTask {
+            session: SessionId("w1".into()),
+            edit: icebow_proto::TeamTaskEdit::default(),
+            from_user: false,
+            author_session: None,
+        },
         Call::BoardPost {
             session: SessionId("w1".into()),
             body: "@root status update".into(),

@@ -150,6 +150,7 @@ mod tests {
             "tides was not copied here for this command, so the answer may be out of date: it is too large to copy.",
             "To sessions with Icebow\u{2019}s tools",
             "Tidy the tide tables",
+            "Moved task 12 back to To do: Drafts: keep them",
         ] {
             assert_eq!(said(text).as_str(), text);
         }

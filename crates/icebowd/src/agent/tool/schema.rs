@@ -90,6 +90,10 @@ pub(super) fn tools() -> Value {
                         "type": "boolean",
                         "description": "Log on the team board, and wake you, when its turns end (default true)."
                     },
+                    "task": {
+                        "type": "integer",
+                        "description": "Board task to hand over."
+                    },
                     "agent": {
                         "type": "string",
                         "description": "Provider name/ID, or \"auto\" for a healthy one with quota left; omit for the default."
@@ -633,17 +637,28 @@ fn board_schema() -> Value {
     json!({
         "name": BOARD,
         "description": "The team board of this session and those started from it, on any computer. \"read\" gives \
-                        the posts and what each member is doing; \"post\" shares what teammates need: a decision, a \
-                        finding or a blocker. How each member's turn ended is logged by itself.",
+                        the tasks, posts and what each member is doing; \"post\" shares what teammates need: a decision, \
+                        a finding or a blocker; \"task\" adds a task, as before you split work, or changes one. \
+                        How each member's turn ended is logged by itself.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["read", "post"] },
+                "action": { "type": "string", "enum": ["read", "post", "task"] },
                 "message": {
                     "type": "string",
                     "description": "What to post. `@<session_id>`, `@parent`, `@root` or `@all` wakes them; without one it wakes nobody."
                 },
-                "since": { "type": "integer", "description": "Read only posts after this number." }
+                "since": { "type": "integer", "description": "Read only posts after this number." },
+                "task": { "type": "integer", "description": "Number of the one to change." },
+                "title": { "type": "string" },
+                "details": { "type": "string" },
+                "status": { "type": "string", "enum": ["todo", "doing", "review", "done", "removed"] },
+                "owner": { "type": "string", "description": "Session ID, or \"\" for nobody." },
+                "after": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "description": "Tasks to do first."
+                }
             },
             "required": ["action"]
         }
