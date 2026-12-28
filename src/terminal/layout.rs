@@ -837,12 +837,14 @@ impl Tabs {
         let Some(from) = slots.iter().find(|slot| slot.focused) else { return };
         let (x, y) = from.rect.middle();
         let ahead = |slot: &&Slot| {
-            let (sx, sy) = slot.rect.middle();
+            let (to, from) = (slot.rect, from.rect);
+            let beside = to.y < from.y + from.h - 1e-4 && from.y < to.y + to.h - 1e-4;
+            let stacked = to.x < from.x + from.w - 1e-4 && from.x < to.x + to.w - 1e-4;
             match way {
-                Way::Left => slot.rect.x + slot.rect.w <= from.rect.x + 1e-4 && (sy - y).abs() < from.rect.h,
-                Way::Right => slot.rect.x >= from.rect.x + from.rect.w - 1e-4 && (sy - y).abs() < from.rect.h,
-                Way::Up => slot.rect.y + slot.rect.h <= from.rect.y + 1e-4 && (sx - x).abs() < from.rect.w,
-                Way::Down => slot.rect.y >= from.rect.y + from.rect.h - 1e-4 && (sx - x).abs() < from.rect.w,
+                Way::Left => beside && to.x + to.w <= from.x + 1e-4,
+                Way::Right => beside && to.x >= from.x + from.w - 1e-4,
+                Way::Up => stacked && to.y + to.h <= from.y + 1e-4,
+                Way::Down => stacked && to.y >= from.y + from.h - 1e-4,
             }
         };
         let distance = |slot: &&Slot| {
@@ -1131,6 +1133,18 @@ mod tests {
         assert_eq!(tabs.focused(), Some(left));
         tabs.go(Way::Right);
         assert!(tabs.focused() == Some(right) || tabs.focused() == Some(below));
+    }
+
+    #[test]
+    fn the_arrows_reach_a_tall_neighbour_from_a_short_pane() {
+        let mut tabs = Tabs::default();
+        let left = tabs.new_tab();
+        tabs.split(Across::Right).unwrap();
+        tabs.split(Across::Down).unwrap();
+        let corner = tabs.split(Across::Down).unwrap();
+        assert_eq!(tabs.focused(), Some(corner));
+        tabs.go(Way::Left);
+        assert_eq!(tabs.focused(), Some(left));
     }
 
     #[test]

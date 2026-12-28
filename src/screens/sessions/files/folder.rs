@@ -13,7 +13,7 @@ use crate::{
     desk::Desk,
     host::{FileTree, Host},
     keybindings::NavZone,
-    ui::{Icon, NavFocusable, Type, icon, label, note, small_icon_button, tool_button, waiting},
+    ui::{Icon, NavFocusable, Type, icon, label, note, small_icon_button, stage_scroll, tool_button, waiting},
 };
 
 const INDENT: f32 = 14.0;
@@ -457,11 +457,7 @@ impl FolderTab {
                     .min_h(px(0.0))
                     .relative()
                     .child(
-                        scroll()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .label(Tr("app.files_folder.folder"))
-                            .child(view().px_1p5().py_1p5().child(rows)),
+                        stage_scroll().label(Tr("app.files_folder.folder")).child(view().px_1p5().py_1p5().child(rows)),
                     )
                     .child(when(move || !roots_known(), || waiting(tr("app.files_folder.listing"))))
                     .child(when(empty, || {

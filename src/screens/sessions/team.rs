@@ -21,8 +21,8 @@ use crate::{
         BarButton, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type, Variant,
         auto_collapse_hold, branch_status_mark, brief_text, button, concise_outcome, crisp_ring, disclosure_chevron,
         fingers, format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms, pressable,
-        quiet_tree_card, small_icon_button, step_rail_list, tool_button, touch_target, tree_divider, tree_header_glyph,
-        tree_meta_text, tree_row_divider,
+        quiet_tree_card, small_icon_button, stage_scroll, step_rail_list, tool_button, touch_target, tree_divider,
+        tree_header_glyph, tree_meta_text, tree_row_divider,
     },
 };
 
@@ -769,9 +769,7 @@ fn render_team_roster(
             move |m, at| team_member_branch(desk, gh, root_host, m, at, clock, focused_member),
         ));
 
-    scroll()
-        .flex_1()
-        .min_h(px(0.0))
+    stage_scroll()
         .test_id("team-roster")
         .child(
             view().p_3().gap_3().child(attention_strip).child(paused_banner).child(quiet_tree_card(any_active, body)),
@@ -918,7 +916,7 @@ fn render_board(
         .min_h(px(0.0))
         .test_id("team-board")
         .child(paused_banner)
-        .child(scroll().flex_1().min_h(px(0.0)).child(feed))
+        .child(stage_scroll().child(feed))
         .child(composer)
         .into_element()
 }

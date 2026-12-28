@@ -1781,3 +1781,89 @@ fn following_stops_when_scrolled_up_and_resumes_auto_scroll_when_scrolled_back_t
     );
     Ok(())
 }
+
+/// `page` in a window under buttons that press Up and Down on a remote in Stage mode.
+fn remote_bench(page: impl IntoElement) -> impl IntoElement {
+    use crate::ui::{Size as ButtonSize, Variant, button};
+
+    let kb = crate::keybindings::current_keybindings().expect("the bench provides keybindings");
+    let press = move |name: &'static str, delta: f32| {
+        button(Variant::Ghost, ButtonSize::Sm, name).test_id(name).on_press(move || {
+            assert!(kb.scroll_stage(delta), "a Stage page must take the remote's scroll");
+            assert!(!kb.scroll_feed(delta), "a Stage page must leave the main conversation's scroll alone");
+        })
+    };
+    let rows = view().flex_row().child(press("remote-up", -240.0)).child(press("remote-down", 240.0));
+    view().flex_1().min_h(px(0.0)).child(rows).child(page)
+}
+
+fn remote_bench_rows() -> impl IntoElement {
+    each(
+        || (0..30_usize).collect::<Vec<_>>(),
+        |i| i.to_string(),
+        |i, _| {
+            let idx = i.get_untracked();
+            view().test_id(&format!("row-{idx}")).h(px(64.0)).child(text(format!("Row {idx}")))
+        },
+    )
+}
+
+fn start_remote_bench(root: nsh_engine::Root) -> Result<nsh_testing::Headless, String> {
+    let mut cfg = nsh_engine::EngineConfig::new(root);
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(390.0), Points(600.0));
+    let mut app = nsh_testing::Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:row-29")?;
+    Ok(app)
+}
+
+fn row_top(app: &nsh_testing::Headless) -> Result<f32, String> {
+    Ok(app.screen().layout("id:row-15")?.ok_or("missing row-15")?.bounds.origin.y.0)
+}
+
+#[test]
+fn a_remote_scrolls_the_session_feed_in_the_stage() -> Result<(), String> {
+    use crate::keybindings::{Keybindings, KeybindingsConfig};
+
+    #[component]
+    fn StageFeedBench() -> impl IntoElement {
+        provide_context(Keybindings::in_memory(KeybindingsConfig::default()));
+        let content = || remote_bench(following_in_stage(remote_bench_rows(), || Some(1), || true, || false, || {}));
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    let mut app = start_remote_bench(nsh_engine::Root::of::<StageFeedBench>())?;
+    let at_end = row_top(&app)?;
+    app.press("id:remote-up")?;
+    app.wait_for("label:Scroll to the latest")?;
+    assert!((row_top(&app)? - at_end - 240.0).abs() <= 1.0, "Up scrolls back through the conversation");
+    app.press("id:remote-down")?;
+    app.wait_for_gone("label:Scroll to the latest", Duration::from_secs(2))?;
+    assert!((row_top(&app)? - at_end).abs() <= 1.0, "Down returns to its end, and follows it again");
+    Ok(())
+}
+
+#[test]
+fn a_remote_scrolls_a_stage_page_that_was_never_scrolled_before() -> Result<(), String> {
+    use crate::keybindings::{Keybindings, KeybindingsConfig};
+
+    #[component]
+    fn StagePageBench() -> impl IntoElement {
+        provide_context(Keybindings::in_memory(KeybindingsConfig::default()));
+        let content = || remote_bench(stage_scroll().child(view().child(remote_bench_rows())));
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    let mut app = start_remote_bench(nsh_engine::Root::of::<StagePageBench>())?;
+    let at_top = row_top(&app)?;
+    app.press("id:remote-down")?;
+    assert!((at_top - row_top(&app)? - 240.0).abs() <= 1.0, "the first Down moves it");
+    for _ in 0..12 {
+        app.press("id:remote-down")?;
+    }
+    let at_end = row_top(&app)?;
+    app.press("id:remote-up")?;
+    assert!((row_top(&app)? - at_end - 240.0).abs() <= 1.0, "Up answers at once after Down ran past the end");
+    Ok(())
+}

@@ -15,11 +15,13 @@ use nsh_core::prelude::*;
 mod card_blocks;
 mod compaction;
 mod drawing;
+mod hand_back;
 mod notice;
 mod said;
 mod work;
 
 pub use card_blocks::KeptInputs;
+pub use hand_back::HandBack;
 use said::{said, swipe_to_quote};
 pub use work::Unfolded;
 use work::work;
@@ -44,12 +46,16 @@ use self::{
 use super::error_card::executor_error_card;
 use crate::{
     i18n::{Tr, tr, tr_args, tr_string},
+    keybindings::ActionId,
     timeline::{
         Answer, Back, Block, CanvasCard, CompactionCard, Entry, Fork, Going, Picture, PluginCardData, Reply, RoleCard,
         Said, SpawnedCard, Stands, Visual, Work, ago,
     },
     ui::{
-        button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring, icon_text_button_of, message_act},
+        button::{
+            NavFocusable, Size as ButtonSize, Variant, action_badge, button, focus_ring, icon_text_button_of,
+            message_act,
+        },
         icons::{Icon, icon},
         line::{ChipSurface, Fill, Naming},
         motion,
@@ -165,7 +171,7 @@ fn copy_act(words: impl Fn() -> SharedString + 'static) -> ButtonElement {
     })
 }
 
-fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(&str)>) -> ButtonElement {
+fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(&str)>) -> View {
     let sent = signal(false);
     let do_send = Rc::new(move || {
         let text = words();
@@ -180,7 +186,9 @@ fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(
         });
     });
     let do_send_nav = Rc::clone(&do_send);
-    icon_text_button_of(
+    let at = element_ref();
+    let ok_quotes = HandBack::current().map(|all| all.offer(at, do_send.clone()));
+    let act = icon_text_button_of(
         Variant::Default,
         ButtonSize::Xs,
         move || if sent.get() { Icon::Check } else { Icon::Quote },
@@ -193,6 +201,8 @@ fn send_to_main_act(words: impl Fn() -> SharedString + 'static, send: Rc<dyn Fn(
         do_send_nav();
         true
     })
+    .child(ok_quotes.map(|quotes| action_badge(ActionId::CardPrimary, false, quotes)));
+    view().element_ref(&at).child(act)
 }
 
 fn when_said(at: impl Fn() -> u64 + 'static, now: Signal<f64>) -> impl IntoElement {

@@ -709,3 +709,35 @@ fn on_a_mac_cmd_w_closes_focused_terminal_panes_and_yields_when_line_is_focused(
     app.wait_for("text:/^hiok$/")?;
     Ok(())
 }
+
+#[test]
+fn on_a_mac_and_a_tablet_option_cmd_arrows_move_the_keyboard_between_split_panes() -> Result<(), String> {
+    for name in ["mac", "tablet"] {
+        let bench = Bench::new(&format!("pane-arrows-{name}"));
+        let _host = bench.host(5);
+        let mut app = if name == "mac" { bench.mac(PANES) } else { bench.touch(PANES) };
+        app.wait_for("Nothing here yet")?;
+        app.press("id:terminal-button")?;
+        app.wait_until("a shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+        type_keys(&mut app, &format!("alias here='echo at-{name}one'\n"))?;
+        app.press_key("cmd+d")?;
+        app.wait_for("id:terminal-pane-header-2")?;
+        app.wait_until("the split shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+        type_keys(&mut app, &format!("alias here='echo at-{name}two'\n"))?;
+
+        app.press_key("cmd+alt+left")?;
+        type_keys(&mut app, "here\n")?;
+        app.wait_for(&format!("text:/^at-{name}one$/"))?;
+        app.press_key("cmd+alt+right")?;
+        type_keys(&mut app, "here\n")?;
+        app.wait_for(&format!("text:/^at-{name}two$/"))?;
+
+        // While the Line has the keyboard, the arrows leave it there.
+        app.type_text(LINE, "hi")?;
+        app.press_key("cmd+alt+right")?;
+        app.press_key("cmd+alt+down")?;
+        app.press_keys(&["o", "k"])?;
+        app.wait_for("text:/^hiok$/")?;
+    }
+    Ok(())
+}

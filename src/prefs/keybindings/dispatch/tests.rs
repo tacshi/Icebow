@@ -500,3 +500,70 @@ fn non_apple_alt_arrows_reach_focused_terminal_instead_of_nav_history() -> Resul
     assert_eq!(FORWARD.load(Ordering::SeqCst), 2);
     Ok(())
 }
+
+#[test]
+fn option_cmd_arrows_move_between_panes_on_mac_and_ipad_and_yield_when_no_terminal_takes_them() -> Result<(), String> {
+    use std::sync::Mutex;
+
+    static MOVES: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+    static FALLTHROUGH: AtomicUsize = AtomicUsize::new(0);
+
+    #[component]
+    fn PaneFocusHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig::default());
+        provide_context(kb);
+        let takes_keys = signal(true);
+        // Simulates a focused file editor, where Cmd+Option+Up adds a caret.
+        on_key_with("cmd+alt+up", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| {
+            FALLTHROUGH.fetch_add(1, Ordering::SeqCst);
+        });
+        for (action, name) in [
+            (ActionId::TerminalFocusLeft, "left"),
+            (ActionId::TerminalFocusRight, "right"),
+            (ActionId::TerminalFocusUp, "up"),
+            (ActionId::TerminalFocusDown, "down"),
+        ] {
+            kb.register_action_when(
+                action,
+                move || takes_keys.get(),
+                move || {
+                    MOVES.lock().unwrap().push(name);
+                    true
+                },
+            );
+        }
+        let content =
+            move || {
+                view().flex_1().child(kb.keyboard_host()).child(nsh_base::input().test_id("term-input")).child(
+                    nsh_base::button().test_id("yield").on_press(move || takes_keys.set(false)).child(text("Yield")),
+                )
+            };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(content).into_element()
+        } else {
+            content().into_element()
+        }
+    }
+
+    for os in [Os::MacOs, Os::Ios] {
+        MOVES.lock().unwrap().clear();
+        FALLTHROUGH.store(0, Ordering::SeqCst);
+        let mut config = EngineConfig::new(Root::of::<PaneFocusHarness>());
+        config.environment.os = os;
+        config.viewport = Size::new(Points(1180.0), Points(820.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:term-input")?;
+        app.type_text("id:term-input", "ls")?;
+        for key in ["cmd+alt+left", "cmd+alt+right", "cmd+alt+up", "cmd+alt+down", "ctrl+shift+left"] {
+            app.press_key(key)?;
+        }
+        assert_eq!(*MOVES.lock().unwrap(), ["left", "right", "up", "down", "left"], "on {os:?}");
+        assert_eq!(FALLTHROUGH.load(Ordering::SeqCst), 0, "on {os:?}");
+
+        app.press("id:yield")?;
+        app.press_key("cmd+alt+up")?;
+        assert_eq!(MOVES.lock().unwrap().len(), 5, "on {os:?}");
+        assert_eq!(FALLTHROUGH.load(Ordering::SeqCst), 1, "on {os:?}");
+    }
+    Ok(())
+}

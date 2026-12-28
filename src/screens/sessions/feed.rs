@@ -21,10 +21,10 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going},
     ui::{
-        Icon, KeptInputs, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus,
-        RoleCards, Size, Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage,
-        history, icon_action_button, note, offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip,
-        unfolded, waiting, waiting_list,
+        HandBack, Icon, KeptInputs, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting,
+        RoleCardStatus, RoleCards, Size, Unfolded, Variant, Waiting, action_button, bindable, button, following,
+        following_in_stage, history, icon_action_button, note, offer_card, panes, row, said_by_person,
+        stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
     },
 };
 
@@ -1268,6 +1268,8 @@ fn opened_feed_live(
             field.focus();
         }),
     });
+    let page = element_ref();
+    let hand_back = if in_stage { HandBack::provide(page) } else { None };
     let draft_hint = when(
         move || {
             let s = of();
@@ -1353,11 +1355,17 @@ fn opened_feed_live(
     let hide_latest =
         move || quoting.active() || (!in_stage && desk.drafts().quotes().with(|quotes| !quotes.is_empty()));
     let feed = if in_stage {
-        following_in_stage(unfolded(detail), sent, live, hide_latest).into_element()
+        let looked = move || {
+            if let Some(hand_back) = hand_back {
+                hand_back.look();
+            }
+        };
+        following_in_stage(unfolded(detail), sent, live, hide_latest, looked).into_element()
     } else {
         following(unfolded(detail), sent, live, hide_latest).into_element()
     };
     view()
+        .element_ref(&page)
         .flex_1()
         .min_h(px(0.0))
         .relative()

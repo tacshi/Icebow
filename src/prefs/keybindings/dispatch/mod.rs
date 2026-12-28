@@ -22,7 +22,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::{
     binding::Binding,
     catalog::{ActionId, ActionScope, PluginPresetSpec, Preset},
-    spatial::{FocusScope, NavAction, NavZone, SpatialNav},
+    spatial::{FocusScope, NavAction, NavMode, NavZone, SpatialNav},
     store::{BadgeMode, KeybindingsConfig},
 };
 
@@ -95,9 +95,10 @@ pub(crate) struct ExternalMicProvider {
 pub(crate) enum CardPriority {
     Notice = 1,
     Plugin = 2,
-    Offer = 3,
-    Request = 4,
-    PlanSurface = 5,
+    Reply = 3,
+    Offer = 4,
+    Request = 5,
+    PlanSurface = 6,
 }
 
 /// Handlers for semantic button slots on a mounted interactive card.
@@ -105,6 +106,8 @@ pub(crate) enum CardPriority {
 #[derive(Clone, Default)]
 pub(crate) struct CardHandlers {
     pub(crate) primary: Option<Rc<dyn Fn() -> bool>>,
+    /// The words for what `primary` does, where a hint has the room to say so.
+    pub(crate) primary_says: Option<&'static str>,
     pub(crate) secondary: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) reject: Option<Rc<dyn Fn() -> bool>>,
     pub(crate) reject_always: Option<Rc<dyn Fn() -> bool>>,
@@ -177,6 +180,8 @@ struct CardRegistration {
     priority: CardPriority,
     mounted_at_ms: f64,
     visible: Option<Memo<bool>>,
+    /// Whether it is in the Stage. The remote's Stage mode acts on those cards alone.
+    in_stage: bool,
     handlers: CardHandlers,
 }
 
@@ -1073,11 +1078,21 @@ impl Keybindings {
     }
 
     pub(crate) fn register_card(self, priority: CardPriority, handlers: CardHandlers) -> u64 {
+        self.register_card_when(PaneActive::current(), priority, handlers)
+    }
+
+    /// Like [`Self::register_card`], for a card that takes actions only while `visible` holds.
+    pub(crate) fn register_card_when(
+        self,
+        visible: Option<Memo<bool>>,
+        priority: CardPriority,
+        handlers: CardHandlers,
+    ) -> u64 {
         let id = next_id();
         let mounted_at_ms = unix_ms();
-        let visible = PaneActive::current();
+        let in_stage = super::spatial::current_focus_scope().is_some_and(|scope| scope.zone == NavZone::Stage);
         self.cards.with(|cards| {
-            cards.push(CardRegistration { id, priority, mounted_at_ms, visible, handlers });
+            cards.push(CardRegistration { id, priority, mounted_at_ms, visible, in_stage, handlers });
         });
         self.cards_version.update(|v| *v = v.wrapping_add(1));
 
@@ -1111,7 +1126,16 @@ impl Keybindings {
             return None;
         }
         let selected = self.selected_card.get();
-        self.cards.with(|cards| resolve_active_card_id(cards, selected, true))
+        let stage_only = self.nav.mode() == NavMode::Stage;
+        self.cards.with(|cards| resolve_active_card_id(cards, selected, stage_only, true))
+    }
+
+    /// What the active card's primary action does, when it has words for it.
+    pub(crate) fn active_card_says(self) -> Option<SharedString> {
+        let active_id = self.active_card_id()?;
+        let says =
+            self.cards.with(|cards| cards.iter().find(|c| c.id == active_id).and_then(|c| c.handlers.primary_says))?;
+        Some(tr(says))
     }
 
     pub(crate) fn is_active_card(self, card_id: u64) -> bool {
@@ -1122,13 +1146,17 @@ impl Keybindings {
         if self.overlay_blocks_cards.get_untracked() {
             return false;
         }
+        let stage_only = self.nav.mode_untracked() == NavMode::Stage;
         let next = self.cards.with(|cards| {
-            let visible_ids: Vec<u64> =
-                cards.iter().filter(|c| c.visible.is_none_or(|gate| gate.get_untracked())).map(|c| c.id).collect();
+            let visible_ids: Vec<u64> = cards
+                .iter()
+                .filter(|c| (c.in_stage || !stage_only) && c.visible.is_none_or(|gate| gate.get_untracked()))
+                .map(|c| c.id)
+                .collect();
             if visible_ids.len() < 2 {
                 return None;
             }
-            let current = resolve_active_card_id(cards, self.selected_card.get_untracked(), false)?;
+            let current = resolve_active_card_id(cards, self.selected_card.get_untracked(), stage_only, false)?;
             let pos = visible_ids.iter().position(|id| *id == current)?;
             let len = visible_ids.len() as isize;
             let target = (pos as isize + dir).rem_euclid(len) as usize;
@@ -1186,8 +1214,9 @@ impl Keybindings {
         let guard_ms = self.config.with_untracked(|cfg| cfg.arrival_guard_ms) as f64;
         let now = unix_ms();
         let selected = self.selected_card.get_untracked();
+        let stage_only = self.nav.mode_untracked() == NavMode::Stage;
         let target = self.cards.with(|cards| {
-            let active_id = resolve_active_card_id(cards, selected, false)?;
+            let active_id = resolve_active_card_id(cards, selected, stage_only, false)?;
             let card = cards.iter().find(|c| c.id == active_id)?;
             if action.guarded_on_card_arrival() && guard_ms > 0.0 && (now - card.mounted_at_ms) < guard_ms {
                 return None;
@@ -1454,7 +1483,12 @@ fn scope_rank(scope: ActionScope) -> u8 {
     }
 }
 
-fn resolve_active_card_id(cards: &[CardRegistration], selected: Option<u64>, tracked: bool) -> Option<u64> {
+fn resolve_active_card_id(
+    cards: &[CardRegistration],
+    selected: Option<u64>,
+    stage_only: bool,
+    tracked: bool,
+) -> Option<u64> {
     let mut visible: Vec<(usize, &CardRegistration)> = Vec::with_capacity(cards.len());
     for (idx, card) in cards.iter().enumerate() {
         let is_vis = match card.visible {
@@ -1462,7 +1496,7 @@ fn resolve_active_card_id(cards: &[CardRegistration], selected: Option<u64>, tra
             Some(gate) => gate.get_untracked(),
             None => true,
         };
-        if is_vis {
+        if is_vis && (card.in_stage || !stage_only) {
             visible.push((idx, card));
         }
     }

@@ -476,6 +476,10 @@ fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
         super::super::neighbor_in_direction(&slots, "block:idle", super::super::FocusDir::Right).map(|t| t.block_id),
         Some("block:working".into())
     );
+    // The full-height left pane has nothing above or below it: the stacked panes are diagonal.
+    for dir in [super::super::FocusDir::Up, super::super::FocusDir::Down] {
+        assert_eq!(super::super::neighbor_in_direction(&slots, "block:idle", dir), None, "{dir:?}");
+    }
 
     // Zoomed state hides sibling panes and clears dividers while preserving `split = true`.
     let mut zoomed_win = windows[0].clone();

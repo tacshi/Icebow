@@ -178,10 +178,14 @@ pub(crate) enum ActionId {
     TerminalNewTab,
     TerminalNextTab,
     TerminalPrevTab,
+    TerminalFocusLeft,
+    TerminalFocusRight,
+    TerminalFocusUp,
+    TerminalFocusDown,
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 61] = [
+    pub(crate) const ALL: [Self; 65] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -247,6 +251,10 @@ impl ActionId {
         Self::TerminalNewTab,
         Self::TerminalNextTab,
         Self::TerminalPrevTab,
+        Self::TerminalFocusLeft,
+        Self::TerminalFocusRight,
+        Self::TerminalFocusUp,
+        Self::TerminalFocusDown,
     ];
 
     pub(crate) const fn card_choice(index: usize) -> Option<Self> {
@@ -331,6 +339,10 @@ impl ActionId {
             Self::TerminalNewTab => "terminal.new_tab",
             Self::TerminalNextTab => "terminal.next_tab",
             Self::TerminalPrevTab => "terminal.prev_tab",
+            Self::TerminalFocusLeft => "terminal.focus_left",
+            Self::TerminalFocusRight => "terminal.focus_right",
+            Self::TerminalFocusUp => "terminal.focus_up",
+            Self::TerminalFocusDown => "terminal.focus_down",
         }
     }
 
@@ -402,6 +414,10 @@ impl ActionId {
             Self::TerminalNewTab => tr("app.keybindings_catalog.new_terminal_tab"),
             Self::TerminalNextTab => tr("app.keybindings_catalog.next_terminal_tab"),
             Self::TerminalPrevTab => tr("app.keybindings_catalog.previous_terminal_tab"),
+            Self::TerminalFocusLeft => tr("app.keybindings_catalog.focus_pane_left"),
+            Self::TerminalFocusRight => tr("app.keybindings_catalog.focus_pane_right"),
+            Self::TerminalFocusUp => tr("app.keybindings_catalog.focus_pane_up"),
+            Self::TerminalFocusDown => tr("app.keybindings_catalog.focus_pane_down"),
         }
     }
 
@@ -468,6 +484,10 @@ impl ActionId {
             Self::TerminalNewTab => tr("app.keybindings_catalog.open_a_new_terminal_tab_or_rex_window"),
             Self::TerminalNextTab => tr("app.keybindings_catalog.switch_to_the_next_terminal_or_rex_tab"),
             Self::TerminalPrevTab => tr("app.keybindings_catalog.switch_to_the_previous_terminal_or_rex_t"),
+            Self::TerminalFocusLeft => tr("app.keybindings_catalog.move_to_the_terminal_or_rex_pane_left"),
+            Self::TerminalFocusRight => tr("app.keybindings_catalog.move_to_the_terminal_or_rex_pane_right"),
+            Self::TerminalFocusUp => tr("app.keybindings_catalog.move_to_the_terminal_or_rex_pane_up"),
+            Self::TerminalFocusDown => tr("app.keybindings_catalog.move_to_the_terminal_or_rex_pane_down"),
         }
     }
 
@@ -536,7 +556,11 @@ impl ActionId {
             | Self::CloseFocused
             | Self::TerminalNewTab
             | Self::TerminalNextTab
-            | Self::TerminalPrevTab => ActionGroup::Stage,
+            | Self::TerminalPrevTab
+            | Self::TerminalFocusLeft
+            | Self::TerminalFocusRight
+            | Self::TerminalFocusUp
+            | Self::TerminalFocusDown => ActionGroup::Stage,
         }
     }
 
@@ -562,7 +586,11 @@ impl ActionId {
                 | Self::CloseFocused
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
-                | Self::TerminalPrevTab => ActionScope::Terminal,
+                | Self::TerminalPrevTab
+                | Self::TerminalFocusLeft
+                | Self::TerminalFocusRight
+                | Self::TerminalFocusUp
+                | Self::TerminalFocusDown => ActionScope::Terminal,
                 Self::StageToggleTerminal | Self::StageToggleFiles | Self::StageToggleFull | Self::NavStageMode => {
                     ActionScope::Global
                 }
@@ -631,6 +659,10 @@ impl ActionId {
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab
+                | Self::TerminalFocusLeft
+                | Self::TerminalFocusRight
+                | Self::TerminalFocusUp
+                | Self::TerminalFocusDown
                 | Self::ComposerAcceptPrediction
                 | Self::ComposerSendPrediction
                 | Self::ComposerSend
@@ -646,7 +678,7 @@ impl ActionId {
 
     /// Actions bound on non-desktop hardware keyboards (e.g. iPad Magic Keyboard / Bluetooth
     /// keyboard) so `Cmd+T`, `Cmd+W`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`,
-    /// `Ctrl+PageUp/Down`, and `Cmd+J` work seamlessly without intercepting desktop-only shortcuts.
+    /// `Ctrl+PageUp/Down`, `Cmd+Option+Arrow`, and `Cmd+J` work seamlessly without intercepting desktop-only shortcuts.
     pub(crate) fn is_touch_hardware_shortcut(self) -> bool {
         matches!(
             self,
@@ -654,6 +686,10 @@ impl ActionId {
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab
+                | Self::TerminalFocusLeft
+                | Self::TerminalFocusRight
+                | Self::TerminalFocusUp
+                | Self::TerminalFocusDown
                 | Self::StageSplitTerminal
                 | Self::StageSplitTerminalDown
                 | Self::StageZoomTerminal
@@ -662,11 +698,22 @@ impl ActionId {
     }
 
     /// Whether this action's keyboard binding should only be mounted while an active handler can
-    /// handle it, allowing chords like `Cmd+W` to fall through to the focused OS window and
+    /// handle it, allowing chords like `Cmd+W` to fall through to the focused OS window,
+    /// `Cmd+Option+Up/Down` to add carets in a focused file editor, and
     /// modified card chords (`Option+Delete`, `Option+Enter`, `Option+Shift+Enter`) to reach text
     /// inputs and terminals when no active card handles them.
     pub(crate) fn conditional_capture(self) -> bool {
-        matches!(self, Self::CloseFocused | Self::CardPrimary | Self::CardSecondary | Self::CardReject)
+        matches!(
+            self,
+            Self::CloseFocused
+                | Self::TerminalFocusLeft
+                | Self::TerminalFocusRight
+                | Self::TerminalFocusUp
+                | Self::TerminalFocusDown
+                | Self::CardPrimary
+                | Self::CardSecondary
+                | Self::CardReject
+        )
     }
 
     /// Default desktop keyboard bindings for `self` on `os`.
@@ -806,7 +853,18 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         }
         ActionId::TerminalNextTab => vec![k("ctrl+pagedown")],
         ActionId::TerminalPrevTab => vec![k("ctrl+pageup")],
+        ActionId::TerminalFocusLeft => focus_pane_keys("left", apple),
+        ActionId::TerminalFocusRight => focus_pane_keys("right", apple),
+        ActionId::TerminalFocusUp => focus_pane_keys("up", apple),
+        ActionId::TerminalFocusDown => focus_pane_keys("down", apple),
     }
+}
+
+/// `Cmd+Option+Arrow` as in the Rex app on Apple platforms (off them it would be `Ctrl+Alt+Arrow`,
+/// which desktops keep for workspaces), and `Ctrl+Shift+Arrow` everywhere.
+fn focus_pane_keys(arrow: &str, apple: bool) -> Vec<Binding> {
+    let everywhere = Binding::key(format!("ctrl+shift+{arrow}"));
+    if apple { vec![Binding::key(format!("mod+alt+{arrow}")), everywhere] } else { vec![everywhere] }
 }
 
 #[cfg(test)]

@@ -373,7 +373,10 @@ pub(crate) fn remote_mode_hint_strip(
                                 }
                             }
                             NavMode::Stage => {
-                                SharedString::from("\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK Act \u{00b7} < Back")
+                                let act = plugin.keybindings().active_card_says().unwrap_or_else(|| SharedString::from("Act"));
+                                SharedString::from(format!(
+                                    "\u{25b2}\u{25bc} Scroll \u{00b7} \u{25c0}\u{25b6} Tabs \u{00b7} OK {act} \u{00b7} < Back"
+                                ))
                             }
                         }
                     }
@@ -500,7 +503,7 @@ pub(crate) fn remote_hud_overlay(plugin: TvRemotePlugin) -> impl IntoElement {
             match nav.mode() {
                 NavMode::Session => SharedString::from("Approve or send draft / Allow always"),
                 NavMode::Navigate => SharedString::from("Open session / Settle or pin"),
-                NavMode::Stage => SharedString::from("Approve/merge or toggle zoom"),
+                NavMode::Stage => SharedString::from("Quote, approve or merge / Toggle zoom"),
             }
         };
         let mic_desc = move || -> SharedString {
