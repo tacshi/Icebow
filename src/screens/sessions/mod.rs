@@ -330,7 +330,7 @@ fn top(
         if desk.glancing() {
             return BarTitle::plain(glance::title(desk));
         }
-        if let Some(rex_title) = ways.rex.desktop_bar_title() {
+        if let Some(rex_title) = ways.rex.desktop_bar_title(desk) {
             return rex_title;
         }
         match host().shown_session() {

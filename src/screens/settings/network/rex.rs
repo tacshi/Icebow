@@ -1152,6 +1152,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .map(|m| {
                     let h = &m.primary.status;
                     let (title, _, _) = rex_host_presentation(
+                        desk,
                         m.primary.host,
                         &h.host,
                         &h.label,
@@ -1223,6 +1224,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         let can_edit = edit_source.is_some();
                         let can_remove = can_edit;
                         let (title, effective_icon, is_local) = rex_host_presentation(
+                            desk,
                             primary_host,
                             &host_item.host,
                             &host_item.label,

@@ -10,6 +10,7 @@ use super::{
     rex_detail_display_label, session_windows,
 };
 use crate::{
+    desk::Desk,
     host::Host,
     ui::{GitHubTone, Icon},
 };
@@ -122,8 +123,13 @@ pub(in crate::screens) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRo
     flatten_panes_with(list, |h| h.label.clone())
 }
 
-pub(super) fn flatten_panes_for_host(host: Host, list: &RexListSnapshot, untracked_read: bool) -> Vec<RexPaneRow> {
-    flatten_panes_with(list, |h| rex_detail_display_label(host, h, untracked_read))
+pub(super) fn flatten_panes_for_host(
+    desk: Desk,
+    host: Host,
+    list: &RexListSnapshot,
+    untracked_read: bool,
+) -> Vec<RexPaneRow> {
+    flatten_panes_with(list, |h| rex_detail_display_label(desk, host, h, untracked_read))
 }
 
 fn flatten_panes_with(list: &RexListSnapshot, label_of: impl Fn(&RexHostDetail) -> String) -> Vec<RexPaneRow> {
@@ -293,13 +299,14 @@ pub(super) fn session_panes(
 }
 
 pub(super) fn session_panes_for_host(
+    desk: Desk,
     icebow_host: Host,
     list: &RexListSnapshot,
     host_id: &str,
     host_label: &str,
     session_id: &str,
 ) -> Vec<RexPaneRow> {
-    session_panes_with(list, host_id, host_label, session_id, |h| rex_detail_display_label(icebow_host, h, false))
+    session_panes_with(list, host_id, host_label, session_id, |h| rex_detail_display_label(desk, icebow_host, h, false))
 }
 
 fn session_panes_with(

@@ -1036,6 +1036,80 @@ fn resolve_rex_host_presentation_uses_this_mac_on_desktop_and_real_name_on_mobil
     assert!(prompt.contains("host=\"rockymac-rex\""), "{prompt}");
 }
 
+#[test]
+fn rex_server_on_a_paired_computer_goes_by_that_computers_name() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::HostSettings;
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    fn server(id: &str, label: &str) -> RexHostDetail {
+        RexHostDetail {
+            id: id.into(),
+            label: label.into(),
+            host: format!("{id}.taild4099.ts.net"),
+            icon: Some("rex".into()),
+            state: RexHostState::Connected,
+            ..RexHostDetail::default()
+        }
+    }
+
+    #[component]
+    fn PairedRexNameBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-rex-paired-name-{}", std::process::id()));
+            let (pc_home, mac_home) = (root.join("pc"), root.join("mac"));
+            let _ = std::fs::create_dir_all(&pc_home);
+            let _ = std::fs::create_dir_all(&mac_home);
+            let desk = Desk::test_with_homes(&[pc_home, mac_home]);
+            let hosts = untracked(|| desk.hosts());
+            let (pc, mac) = (hosts[0], hosts[1]);
+            pc.hear_for_test(Update::Link(Link::Connected));
+            mac.hear_for_test(Update::Link(Link::Connected));
+            pc.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "ROCKYPC".into(),
+                ..HostSettings::default()
+            })));
+            mac.hear_for_test(Update::Host("RockyMac".into()));
+            pc.rex_list().set(Some(RexListSnapshot {
+                hosts: vec![
+                    server("rockymac-rex", "rockymac-rex"),
+                    server("rockymac-rex-1", "Work Rig"),
+                    server("studio-rex", "studio-rex"),
+                ],
+                ..RexListSnapshot::default()
+            }));
+            cleanup(move || {
+                pc.end();
+                mac.end();
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            let shown = move || {
+                let servers = super::super::collect_rex_servers(desk);
+                let named = servers.iter().map(|(_, group)| {
+                    let icon = group.host_icon.as_deref().unwrap_or_default();
+                    format!("{}={}/{icon}/{}", group.host_id, group.display_name(), group.is_local)
+                });
+                named.collect::<Vec<_>>().join(", ")
+            };
+            view().child(text(shown))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PairedRexNameBench>());
+    cfg.viewport = nsh_core::Size::new(Points(900.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    // A name someone gave, and a server on a computer that is not paired, stay as they are.
+    app.wait_for(
+        "text:rockymac-rex=RockyMac/computer/false, studio-rex=studio-rex/rex/false, \
+         rockymac-rex-1=Work Rig/computer/false",
+    )?;
+    Ok(())
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 #[test]
 fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_modes()

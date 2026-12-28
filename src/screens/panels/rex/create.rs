@@ -45,6 +45,7 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
                         .filter(|h| h.state == RexHostState::Connected)
                         .map(|h| {
                             let (display_label, effective_icon, _) = super::rex_host_presentation(
+                                desk,
                                 host,
                                 &h.host,
                                 &h.label,

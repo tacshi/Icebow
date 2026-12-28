@@ -75,6 +75,7 @@ fn candidate_priority(
 
 #[allow(clippy::too_many_arguments)]
 fn collect_list_candidates(
+    desk: Desk,
     host: Host,
     host_idx: usize,
     host_connected: bool,
@@ -105,6 +106,7 @@ fn collect_list_candidates(
         );
         let (display_label, effective_icon, is_local) = if untracked_read {
             rex_host_presentation_untracked(
+                desk,
                 host,
                 &detail.host,
                 &detail.label,
@@ -114,6 +116,7 @@ fn collect_list_candidates(
             )
         } else {
             rex_host_presentation(
+                desk,
                 host,
                 &detail.host,
                 &detail.label,
@@ -139,6 +142,7 @@ pub(in crate::screens) fn collect_rex_servers(desk: Desk) -> Vec<(Host, RexServe
         host.rex_list().with(|list| {
             if let Some(l) = list.as_ref() {
                 collect_list_candidates(
+                    desk,
                     host,
                     host_idx,
                     host_connected,
@@ -169,6 +173,7 @@ pub(in crate::screens) fn collect_rex_servers_untracked(desk: Desk) -> Vec<(Host
         host.rex_list().with_untracked(|list| {
             if let Some(l) = list.as_ref() {
                 collect_list_candidates(
+                    desk,
                     host,
                     host_idx,
                     host_connected,
@@ -202,6 +207,7 @@ pub(in crate::screens) fn collect_rex_servers_with_fallback(desk: Desk) -> (Vec<
             if let Some(l) = list.as_ref() {
                 had_list = true;
                 collect_list_candidates(
+                    desk,
                     host,
                     host_idx,
                     host_connected,
