@@ -64,28 +64,9 @@ pub(super) fn said(
             .child(each(
                 about_keyed,
                 |(idx, quote): &(usize, Quote)| (*idx, quote.words.clone()),
-                move |item, _| sent_quote(item, on_look),
+                move |item, _| sent_quote(item, on_ask, on_look),
             ))
-            .child(when(
-                move || !words().trim().is_empty(),
-                move || {
-                    quotable(
-                        numbered_code_blocks(words::reading(
-                            text_view(),
-                            words,
-                            MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
-                            Vec::new(),
-                            Fill::Bubble,
-                        ))
-                        .gap_1p5()
-                        .text_size(px(room::prose()))
-                        .line_height(px(room::prose_line()))
-                        .text_color(crate::ui::paint::FOREGROUND),
-                        words,
-                        on_ask,
-                    )
-                },
-            ))
+            .child(when(move || !words().trim().is_empty(), move || in_own_words(words, on_ask)))
     });
     let sending_status = when(is_sending, || {
         let arrives = motion().entering(motion::line_arrives());
@@ -132,6 +113,21 @@ pub(super) fn said(
         turn
     };
     swipe_to_quote(turn, words, on_ask, "swipe-quote-said").z_index(move || raised.z_index())
+}
+
+/// Words the person wrote, in the Line or about a quote: read as Markdown with the line breaks they
+/// typed, what they name as chips.
+fn in_own_words(words: impl Fn() -> SharedString + Copy + 'static, on_ask: impl Fn(Quote) + Copy + 'static) -> View {
+    let options = MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() };
+    quotable(
+        numbered_code_blocks(words::reading(text_view(), words, options, Vec::new(), Fill::Bubble))
+            .gap_1p5()
+            .text_size(px(room::prose()))
+            .line_height(px(room::prose_line()))
+            .text_color(crate::ui::paint::FOREGROUND),
+        words,
+        on_ask,
+    )
 }
 
 const QUICK_QUOTE_MAX_CHARS: usize = 280;
@@ -272,6 +268,7 @@ const BUBBLE: f32 = 0.8;
 /// shows small, opened by `on_look` when pressed.
 fn sent_quote(
     quote: ReadSignal<(usize, Quote)>,
+    on_ask: impl Fn(Quote) + Copy + 'static,
     on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 ) -> View {
     let words = move || SharedString::from(quote.with(|(_, quote)| quote.words.clone()));
@@ -298,15 +295,12 @@ fn sent_quote(
             .child(label(body, Type::Step).number_of_lines(2_u32).text_color(crate::ui::paint::MUTED_FG)),
         (None, None) => quoted(words),
     };
-    view().gap_1p5().child(shown).child(when(
-        move || quote.with(|(_, quote)| !quote.reply.is_empty()),
-        move || {
-            text(reply)
-                .text_size(px(room::prose()))
-                .line_height(px(room::prose_line()))
-                .text_color(crate::ui::paint::FOREGROUND)
-        },
-    ))
+    let raised = Raised::provide();
+    view()
+        .z_index(move || raised.z_index())
+        .gap_1p5()
+        .child(shown)
+        .child(when(move || quote.with(|(_, quote)| !quote.reply.is_empty()), move || in_own_words(reply, on_ask)))
 }
 
 const THUMBNAIL: f32 = 64.0;

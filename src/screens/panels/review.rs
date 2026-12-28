@@ -83,7 +83,7 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
     let active_sig = signal(false);
     let active = move || active_sig.get();
     let do_revise: Rc<dyn Fn()> = Rc::new(move || {
-        host.revise();
+        desk.revise(host);
         desk.stage().close_opened_plan();
     });
     let revise_click = do_revise.clone();

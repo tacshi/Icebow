@@ -96,6 +96,28 @@ fn what_is_said_about_a_plan_on_its_page_sends_it_back_to_planning_with_those_wo
 }
 
 #[test]
+fn a_session_named_in_what_is_said_about_a_plan_goes_with_it() -> Result<(), String> {
+    let bench = Bench::new("plan-revised-naming");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Chart the tides for Whitby")?;
+    app.wait_for("text:/^Looked\\./")?;
+    let charted = bench.session_id(1);
+    app.press("label:New session")?;
+    app.wait_for("text:/^\u{200b}?Say what you want/")?;
+    proposed(&mut app)?;
+    app.press(READ_PLAN)?;
+    app.wait_for("id:stage >> id:plan-review")?;
+    app.press("id:stage >> label:Fill the window")?;
+    app.wait_for("label:What to change in the plan")?;
+    app.type_text("label:What to change in the plan", &format!("Do it as {} did", charted.0))?;
+    app.press("id:stage >> text:/^Revise the plan$/")?;
+    app.wait_for_gone("id:plan-review", GONE)?;
+    app.wait_for("text:/The person points at another piece of their work in Icebow/")
+}
+
+#[test]
 fn the_agents_questions_are_answered_on_their_card_by_picking_and_in_ones_own_words() -> Result<(), String> {
     let bench = Bench::new("questions");
     let _host = bench.host_with_agent();

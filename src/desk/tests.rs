@@ -1786,3 +1786,113 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
     drop(app);
     result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
 }
+
+/// Runs `check` on a desk with two computers, this one first, each hearing what it is told.
+fn on_two_computers(name: &'static str, check: fn(&super::Desk) -> Result<(), String>) -> Result<(), String> {
+    use std::sync::Mutex;
+
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    type Check = fn(&super::Desk) -> Result<(), String>;
+    // The engine has a thread of its own, so what it runs and what came of it are kept here, one
+    // test at a time.
+    static TURN: Mutex<()> = Mutex::new(());
+    static CHECK: Mutex<Option<(&'static str, Check)>> = Mutex::new(None);
+    static OUTCOME: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+
+    #[component]
+    fn TwoComputers() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let (name, check) = CHECK.lock().unwrap().take().expect("a check to run");
+            let root = std::env::temp_dir().join(format!("icebow-{name}-{}", std::process::id()));
+            let homes = [root.join("mac"), root.join("pc")];
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = super::Desk::test_with_homes(&homes);
+            *OUTCOME.lock().unwrap() = Some(untracked(|| check(&desk)));
+            cleanup(move || {
+                for host in untracked(|| desk.hosts()) {
+                    host.end();
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            view().w(px(40.0)).h(px(20.0)).test_id("checked").child(text("done"))
+        })
+    }
+
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *CHECK.lock().unwrap() = Some((name, check));
+    *OUTCOME.lock().unwrap() = None;
+    let mut config = EngineConfig::new(Root::of::<TwoComputers>());
+    config.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:checked")?;
+    drop(app);
+    OUTCOME.lock().unwrap().take().unwrap_or_else(|| Err("nothing was checked".into()))
+}
+
+fn done_session(id: &str, title: &str, at: u64) -> icebow_proto::SessionSummary {
+    make_session(id, title, icebow_proto::SessionState::Done, 1, at)
+}
+
+#[test]
+fn sessions_named_in_what_is_said_about_a_quote_go_with_the_message() -> Result<(), String> {
+    use icebow_client::Update;
+    use icebow_proto::{Quote, SessionId};
+
+    on_two_computers("quote-names", |desk| {
+        let hosts = desk.hosts();
+        let (mac, pc) = (hosts[0], hosts[1]);
+        mac.hear_for_test(Update::Sessions(vec![
+            done_session("w-4k9m2x", "Schedules", 100),
+            done_session("w-7646zm", "The one open", 200),
+            done_session("w-bfyy65", "Only quoted", 300),
+        ]));
+        pc.hear_for_test(Update::Host("ROCKYPC".into()));
+        pc.hear_for_test(Update::Sessions(vec![done_session("w191", "On the PC", 400)]));
+        let open = SessionId("w-7646zm".into());
+        let quote = |words: &str, reply: &str| Quote { words: words.into(), reply: reply.into() };
+        desk.ask_about(&mac, &open, quote("wake a lead", "w-4k9m2x does that, and w-7646zm is here"));
+        desk.ask_about(&mac, &open, quote("see w-bfyy65", "w191 did"));
+
+        let (text, pointed) = desk.with_sessions_named("Compare with w-4k9m2x", mac);
+        let named: Vec<&str> = pointed.iter().map(|at| at.session.0.as_str()).collect();
+        if text != "Compare with w-4k9m2x" || named != ["w-4k9m2x", "w191"] {
+            return Err(format!(
+                "each session the person names goes along once, not the open one: {text:?}, {named:?}"
+            ));
+        }
+        let replies: Vec<String> = desk.drafts().quotes().get().into_iter().map(|quote| quote.reply).collect();
+        if replies != ["w-4k9m2x does that, and w-7646zm is here", "w191 on ROCKYPC did"] {
+            return Err(format!("a legacy id on another computer gets its name: {replies:?}"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn the_session_whose_whole_id_is_written_in_a_quotes_reply_is_offered_first() -> Result<(), String> {
+    use icebow_client::Update;
+
+    use crate::ui::Asked;
+
+    on_two_computers("quote-offers", |desk| {
+        let hosts = desk.hosts();
+        let newer = (170..179).map(|n| done_session(&format!("w{n}"), "Newer", 1000 + n));
+        hosts[0].hear_for_test(Update::Sessions(newer.collect()));
+        hosts[1].hear_for_test(Update::Sessions(vec![done_session("w17", "The one written", 100)]));
+        for (written, asked) in
+            [("As in w17", Asked::Session("w17".into())), ("As in @w17", Asked::Mention("w17".into()))]
+        {
+            let offered = desk.session_offers(written, &asked);
+            let ids: Vec<&str> = offered.iter().map(|listed| listed.session.id.0.as_str()).collect();
+            if ids != ["w17", "w178", "w177", "w176", "w175", "w174"] {
+                return Err(format!("{written:?} offers {ids:?}"));
+            }
+        }
+        Ok(())
+    })
+}

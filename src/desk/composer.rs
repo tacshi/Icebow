@@ -14,8 +14,8 @@ use std::{
 };
 
 use icebow_proto::{
-    AgentCommand, AgentOffer, ArtifactFile, FoundFile, HostId, OptionKind, SessionId, SessionSummary, SidecarAccess,
-    SidecarContextMode, provider_handles,
+    AgentCommand, AgentOffer, ArtifactFile, FoundFile, HostId, OptionKind, Quote, SessionId, SessionSummary,
+    SidecarAccess, SidecarContextMode, provider_handles,
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
@@ -669,12 +669,13 @@ impl Desk {
         pick_bare_session(candidates, context_updated_ms)
     }
 
-    /// The sessions `words` written on `own` name by their ids (`w4`, `w7 on The studio PC`), each
+    /// The sessions the words `said` on `own` name by their ids (`w4`, `w7 on The studio PC`), each
     /// once, but the session open there: those its agent is told about with them.
-    fn pointed_in(&self, words: &str, own: Host) -> Vec<Pointed> {
+    fn pointed_in<'a>(&self, said: impl IntoIterator<Item = &'a str>, own: Host) -> Vec<Pointed> {
         let open = own.open_session().map(|s| s.id);
+        let computers = self.computers();
         let mut pointed: Vec<Pointed> = Vec::new();
-        for name in naming::prose_names_in(words, &self.computers()) {
+        for name in said.into_iter().flat_map(|words| naming::prose_names_in(words, &computers)) {
             let session = SessionId(name.id);
             let Some((host, _)) = self.resolve_session(&session, name.on.as_deref(), own, open.as_ref()) else {
                 continue;
@@ -844,11 +845,26 @@ impl Desk {
                 }
             }
         }
-        let (text, pointed) = untracked(|| {
-            let computers = self.computers();
-            let open = host.open_session().map(|s| s.id);
-            let own_home = host.place().home().clone();
-            let qualified = naming::qualify_sessions(&text, &computers, |name| {
+        let (text, pointed) = untracked(|| self.with_sessions_named(&text, host));
+        host.send(text, pointed, mentioned_ids);
+    }
+
+    /// Sends what was said about the plan open on `host`, which sends its agent back to planning
+    /// with it. It goes to that agent whatever it names: a plan is no other's to change.
+    pub(crate) fn revise(&self, host: Host) {
+        let (text, pointed) = untracked(|| self.with_sessions_named(&self.drafts.draft().get_untracked(), host));
+        host.revise(text, pointed);
+    }
+
+    /// `text` as it goes to `host`, and the sessions named in it and in what the person said about
+    /// each quote going with it. A legacy id that means a session on another computer is given that
+    /// computer's name, in the quotes' replies too.
+    pub(super) fn with_sessions_named(&self, text: &str, host: Host) -> (String, Vec<Pointed>) {
+        let computers = self.computers();
+        let open = host.open_session().map(|s| s.id);
+        let own_home = host.place().home().clone();
+        let qualified = |words: &str| {
+            naming::qualify_sessions(words, &computers, |name| {
                 let id = SessionId(name.id.clone());
                 if !id.is_legacy() {
                     return None;
@@ -857,11 +873,19 @@ impl Desk {
                 let elsewhere = *resolved.place().home() != own_home;
                 (elsewhere && (!resolved.elsewhere() || resolved.host_name().is_some()))
                     .then(|| resolved.called().to_string())
-            });
-            let pointed = self.pointed_in(&qualified, host);
-            (qualified, pointed)
-        });
-        host.send(text, pointed, mentioned_ids);
+            })
+        };
+        let text = qualified(text);
+        let quotes = self.drafts.quotes();
+        let about = quotes.get_untracked();
+        let named: Vec<Quote> =
+            about.iter().map(|quote| Quote { words: quote.words.clone(), reply: qualified(&quote.reply) }).collect();
+        let said = std::iter::once(text.as_str()).chain(named.iter().map(|quote| quote.reply.as_str()));
+        let pointed = self.pointed_in(said, host);
+        if named != about {
+            quotes.set(named);
+        }
+        (text, pointed)
     }
 
     /// Runs one of Icebow's own commands, `asked` being what follows its name in `text`.
@@ -1187,7 +1211,11 @@ impl Desk {
     pub(crate) fn offers(&self) -> Vec<Offered> {
         let typed = match self.asked.get() {
             None => return Vec::new(),
-            Some(Asked::Session(token)) => return self.bare_session_offers(&token),
+            Some(Asked::Session(token)) => {
+                let draft = self.drafts.draft().get();
+                let offered = self.bare_session_offers(&draft, &token).into_iter();
+                return offered.map(|listed| Offered::Session(Box::new(listed))).collect();
+            }
             Some(Asked::Mention(typed)) => typed,
         };
         if let Some((prefix, sub_query)) = typed.split_once(':')
@@ -1235,32 +1263,41 @@ impl Desk {
         merge_non_empty_offers(extras, files, sessions, OFFERED)
     }
 
-    /// Sessions a bare `w-<code>` being typed may name: with only `w-` written, the ones working
-    /// now and then the done ones not yet settled; once some of the code is written, any whose id
-    /// starts with it, working ones first.
-    fn bare_session_offers(&self, token: &str) -> Vec<Offered> {
-        let draft = self.drafts.draft().get();
+    /// The sessions to offer for what is `asked` in `draft`, a quote's reply: by id only, after an
+    /// `@` as for a bare `w-`.
+    pub(crate) fn session_offers(&self, draft: &str, asked: &Asked) -> Vec<Listed> {
+        match asked {
+            Asked::Session(token) => self.bare_session_offers(draft, token),
+            Asked::Mention(typed) => {
+                let sessions = self.sessions_matching(draft, &format!("@{typed}"), &typed.to_lowercase());
+                sessions.into_iter().map(|(_, listed)| listed).take(OFFERED).collect()
+            }
+        }
+    }
+
+    /// Sessions a bare `w-<code>` being typed in `draft` may name: with only `w-` written, the ones
+    /// working now and then the done ones not yet settled; once some of the code is written, any
+    /// whose id starts with it, working ones first.
+    fn bare_session_offers(&self, draft: &str, token: &str) -> Vec<Listed> {
         let asked = token.to_lowercase();
         let only_unsettled = asked == "w-";
-        let mut sessions: Vec<_> = self
-            .sessions_matching(&draft, token, &asked)
+        self.sessions_matching(draft, token, &asked)
             .into_iter()
-            .map(|(rank, listed)| (session_offer_tier(&listed.session), rank, listed))
-            .filter(|(tier, ..)| !only_unsettled || *tier <= 1)
-            .collect();
-        // Stable: within one tier and match rank, the order `sessions_matching` gave stays.
-        sessions.sort_by_key(|(tier, rank, _)| (*tier, *rank));
-        sessions.into_iter().take(OFFERED).map(|(.., listed)| Offered::Session(Box::new(listed))).collect()
+            .map(|(_, listed)| listed)
+            .filter(|listed| !only_unsettled || session_offer_tier(&listed.session) <= 1)
+            .take(OFFERED)
+            .collect()
     }
 
     /// The sessions `asked` (lowercased) names by id, with their match rank, that can still be
     /// pointed at from `draft`: not archived, not a sidecar, not the one open here, and not already
     /// named in `draft` outside the `token` being typed. Ordered by lifecycle tier (working -> done
-    /// -> settled), the current computer first when filtering by id, then most recently started.
+    /// -> settled), then match rank (a whole id before the start of one), the current computer first
+    /// when filtering by id, then most recently started.
     fn sessions_matching(&self, draft: &str, token: &str, asked: &str) -> Vec<(u8, Listed)> {
         let current_home = self.current().place().home().clone();
         let committed_draft = without_active_query(draft, token);
-        let pointed = self.pointed_in(&committed_draft, self.current());
+        let pointed = self.pointed_in([committed_draft.as_str()], self.current());
         let offered = |listed: &Listed| {
             let home = listed.host.place().home().clone();
             let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
@@ -1272,13 +1309,14 @@ impl Desk {
             }
             session_mention_rank(&listed.session.id.0, asked)
         };
-        let mut sessions = self.sessions();
-        sessions.sort_by_key(|listed| {
+        let mut sessions: Vec<(u8, Listed)> =
+            self.sessions().into_iter().filter_map(|listed| Some((offered(&listed)?, listed))).collect();
+        sessions.sort_by_key(|(rank, listed)| {
             let tier = session_offer_tier(&listed.session);
             let elsewhere = !asked.is_empty() && listed.host.place().home() != &current_home;
-            (tier, elsewhere, std::cmp::Reverse(super::begun(&listed.session)))
+            (tier, *rank, elsewhere, std::cmp::Reverse(super::begun(&listed.session)))
         });
-        sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed))).collect()
+        sessions
     }
 
     pub(crate) fn take(&self, offered: &Offered) {
