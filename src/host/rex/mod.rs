@@ -86,16 +86,13 @@ impl Host {
             icon: pair.icon,
         };
         self.spawn_task(async move {
-            match super::off_thread(move || asker.ask(call, std::time::Duration::from_secs(10))).await {
-                Some(Ok(_)) => {
+            match asker.answer(call, std::time::Duration::from_secs(10)).await {
+                Ok(_) => {
                     self.say(crate::i18n::tr_args("settings.network.rex.paired_toast", &[("name", &shown_name)]));
                     on_ok();
                 }
-                Some(Err(err)) => {
+                Err(err) => {
                     self.say(crate::i18n::tr_args("settings.network.rex.pair_failed_toast", &[("error", &err)]));
-                }
-                None => {
-                    self.say(tr("common.host_did_not_hear"));
                 }
             }
         });

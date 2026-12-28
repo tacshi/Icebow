@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use tokio::{
@@ -61,6 +66,9 @@ struct Served {
     answers: Answers,
 }
 
+/// The doors that are open, for [`handed`].
+static OPEN: Mutex<Vec<Weak<Served>>> = Mutex::new(Vec::new());
+
 fn secret() -> Result<String> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the host could not make a secret: {why}"))?;
@@ -78,6 +86,11 @@ pub(crate) fn open(page: &'static str, answers: Answers) -> Result<Door> {
     let port = listener.local_addr()?.port();
     let listener = TcpListener::from_std(listener)?;
     let served = Arc::new(Served { port, key: secret()?, pass: secret()?, token: secret()?, page, answers });
+    {
+        let mut open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        open.retain(|door| door.strong_count() > 0);
+        open.push(Arc::downgrade(&served));
+    }
     let key = served.key.clone();
     let gate = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let task = tokio::spawn(async move {
@@ -101,9 +114,42 @@ pub(crate) fn open(page: &'static str, answers: Answers) -> Result<Door> {
     Ok(Door { port, key, task })
 }
 
+/// What the open door that `path` names (`<key>/<name>`, as after [`Door::files`]'s `/get/`) hands
+/// over there, for one who comes by a door of the host's own rather than by its port.
+pub(crate) async fn handed(path: &str) -> Reply {
+    let Some((key, name)) = path.split_once('/') else { return Reply::plain("404 Not Found") };
+    let door = {
+        let open = OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        open.iter().filter_map(Weak::upgrade).find(|door| same(key, &door.key))
+    };
+    match door {
+        Some(door) => door.hand(name, false).await,
+        None => Reply::plain("404 Not Found"),
+    }
+}
+
+impl Served {
+    async fn hand(&self, name: &str, head_only: bool) -> Reply {
+        let (answers, named) = (self.answers.clone(), HashMap::from([("name".to_owned(), unescaped(name, false))]));
+        let found = tokio::task::spawn_blocking(move || answers(GET, &named)).await.ok().flatten();
+        let reply = match found {
+            Some(Told::File(file)) => Reply::file(file).await,
+            // An SVG opened as a page of its own runs nothing.
+            Some(Told::Picture(kind, body)) => {
+                Reply::of(kind, body, vec!["Content-Security-Policy: default-src 'none'; sandbox".to_owned()])
+            }
+            _ => Reply::plain("404 Not Found"),
+        };
+        Reply { head_only, ..reply }
+    }
+}
+
 pub(crate) struct Reply {
     status: &'static str,
     kind: &'static str,
+    keeps: &'static str,
+    /// Which pages may load it.
+    loads: &'static str,
     more: Vec<String>,
     body: Vec<u8>,
     file: Option<(tokio::fs::File, u64)>,
@@ -112,13 +158,41 @@ pub(crate) struct Reply {
 
 impl Reply {
     pub(crate) fn plain(status: &'static str) -> Self {
-        let body = status.as_bytes().to_vec();
-        Self { status, kind: "text/plain; charset=utf-8", more: Vec::new(), body, file: None, head_only: false }
+        Self::saying(status, status)
+    }
+
+    /// `says`, for a person to read, with a `status` of its own.
+    pub(crate) fn saying(status: &'static str, says: &str) -> Self {
+        Self { status, ..Self::of("text/plain; charset=utf-8", says.as_bytes().to_vec(), Vec::new()) }
     }
 
     /// `body`, of the media type `kind`, with the header lines `more`.
     pub(crate) fn of(kind: &'static str, body: Vec<u8>, more: Vec<String>) -> Self {
-        Self { status: "200 OK", kind, more, body, file: None, head_only: false }
+        Self {
+            status: "200 OK",
+            kind,
+            keeps: "no-store",
+            loads: "same-origin",
+            more,
+            body,
+            file: None,
+            head_only: false,
+        }
+    }
+
+    /// Lets a browser keep it as `Cache-Control` says; it keeps nothing otherwise.
+    pub(crate) fn kept(self, keeps: &'static str) -> Self {
+        Self { keeps, ..self }
+    }
+
+    /// Only what is said of it, for one who asks by `HEAD` what there is and not for it.
+    pub(crate) fn told_only(self) -> Self {
+        Self { head_only: true, ..self }
+    }
+
+    /// Lets a page kept apart in a sandbox load it too, which counts as of no site.
+    pub(crate) fn for_frames(self) -> Self {
+        Self { loads: "cross-origin", ..self }
     }
 
     async fn file(path: PathBuf) -> Self {
@@ -169,14 +243,8 @@ impl Reply {
             _ => None,
         };
         let how = if inline_kind.is_some() { "inline" } else { "attachment" };
-        Self {
-            status: "200 OK",
-            kind: inline_kind.unwrap_or("application/octet-stream"),
-            more: vec![format!("Content-Disposition: {how}; filename=\"{name}\"")],
-            body: Vec::new(),
-            file: Some(file),
-            head_only: false,
-        }
+        let more = vec![format!("Content-Disposition: {how}; filename=\"{name}\"")];
+        Self { file: Some(file), ..Self::of(inline_kind.unwrap_or("application/octet-stream"), Vec::new(), more) }
     }
 }
 
@@ -258,25 +326,7 @@ async fn answer(head: &[u8], served: &Served) -> Reply {
         if !same(key, &served.key) {
             return Reply::plain("404 Not Found");
         }
-        let (answers, named) = (served.answers.clone(), HashMap::from([("name".to_owned(), unescaped(name, false))]));
-        let found = tokio::task::spawn_blocking(move || answers(GET, &named)).await.ok().flatten();
-        return match found {
-            Some(Told::File(file)) => {
-                let mut reply = Reply::file(file).await;
-                reply.head_only = is_head;
-                reply
-            }
-            Some(Told::Picture(kind, body)) => Reply {
-                status: "200 OK",
-                kind,
-                // An SVG opened as a page of its own runs nothing.
-                more: vec!["Content-Security-Policy: default-src 'none'; sandbox".to_owned()],
-                body,
-                file: None,
-                head_only: is_head,
-            },
-            _ => Reply { head_only: is_head, ..Reply::plain("404 Not Found") },
-        };
+        return served.hand(name, is_head).await;
     }
     let passes = header("cookie").is_some_and(|sent| {
         sent.split(';')
@@ -338,9 +388,9 @@ impl Reply {
         let mut reply = self;
         let length = reply.file.as_ref().map_or(reply.body.len() as u64, |(_, length)| *length);
         let mut sent = format!(
-            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: no-store\r\n\
-         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n",
-            reply.status, reply.kind,
+            "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: {}\r\n\
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: {}\r\n",
+            reply.status, reply.kind, reply.keeps, reply.loads,
         );
         for line in &reply.more {
             sent.push_str(line);

@@ -289,6 +289,17 @@ if [[ -d "$ROOT/tailscale-bridge" ]]; then
   fi
 fi
 
+# Icebow for a browser, which icebowd serves. A debug build takes it as it was built last.
+if [[ "$MODE" == release ]]; then
+  bash "$ROOT/scripts/build-web.sh"
+fi
+if [[ -f "$OUT/web/$APP_NAME/index.html" ]]; then
+  cp -cR "$OUT/web/$APP_NAME" "$APP/Contents/Resources/icebow-web" 2>/dev/null ||
+    cp -R "$OUT/web/$APP_NAME" "$APP/Contents/Resources/icebow-web"
+else
+  echo "Note: this debug build has no Icebow for browsers: scripts/build-web.sh makes it." >&2
+fi
+
 if [[ "$IDENTITY" == - ]]; then
   echo "Signing ad hoc: the app will not pass Gatekeeper on other Macs." >&2
 else

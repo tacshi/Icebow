@@ -18,10 +18,8 @@ use tokio::{
 };
 
 use crate::{
-    bridge,
-    carrier::{
-        Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, Transport, classify_addr, classify_connection, runtime, send_open,
-    },
+    PortProbe, Transport, bridge,
+    carrier::{Open, PROBE_CLOSED, PROBE_DENIED, PROBE_OPEN, classify_addr, classify_connection, runtime, send_open},
     conn::LinkConn,
 };
 
@@ -32,19 +30,6 @@ const REMOTE_PROBE_WAIT: Duration = Duration::from_secs(3);
 const LOOPBACK_IPV4_HEAD_START: Duration = Duration::from_millis(50);
 const ASYNC_REBIND_RETRY_DELAYS: &[Duration] =
     &[Duration::from_millis(2), Duration::from_millis(3), Duration::from_millis(5), Duration::from_millis(5)];
-
-/// Result of checking whether a loopback TCP port is listening on a host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortProbe {
-    /// A server accepted a loopback TCP connection on the port.
-    Open,
-    /// Nothing answered on loopback for the port.
-    Closed,
-    /// The paired host refuses tunneling to the port (e.g. "Allow localhost previews" is off).
-    Denied,
-    /// The paired host is disconnected, timed out, or runs an older daemon without `Open::Probe`.
-    Unavailable,
-}
 
 impl PortProbe {
     /// What a far host's answer to a probe says, by the link's probe codes; no answer is `Unavailable`.

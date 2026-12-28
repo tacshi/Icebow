@@ -10,7 +10,6 @@
       "not_sent": "未送信",
       "open_the_session_it_is_for_then_try_agai": "対象のセッションを開いてから、もう一度お試しください。",
       "sending": "送信中…",
-      "sending_did_not_finish": "送信が完了しませんでした。",
       "sent_to_chat": "チャットに送信しました",
       "there_was_nothing_in_it_to_send": "送信する内容がありませんでした。"
     },
@@ -20,7 +19,6 @@
       "connect_cloudflare": "Cloudflare を接続",
       "connect_cloudflare_hint": "Cloudflare アカウントを接続すると、CLI なしで公開リンクを直接発行できます。",
       "copy_link": "リンクをコピー",
-      "could_not_load_cloudflare_accounts": "Cloudflare アカウントを読み込めませんでした。",
       "could_not_save_canvas_html": "Canvas の HTML を保存できませんでした。",
       "could_not_save_canvas_html_why": "Canvas の HTML を保存できませんでした：%{why}",
       "export_open_cloudflare_drop": "書き出して Cloudflare Drop を開く",
@@ -36,7 +34,6 @@
       "publishes_a_standalone_snapshot_public_t": "Canvas の状態を含む永続的な公開スナップショットを発行します。Cloudflare で Worker を削除するまで公開され続けます。",
       "publishes_to_account_permanent": "%{account} に公開します。Cloudflare で Worker を削除するまで公開され続けます。",
       "publishing": "公開中…",
-      "publishing_the_canvas_did_not_complete": "Canvas の公開が完了しませんでした。",
       "saved_file_name_drag_it_onto_cloudflare": "%{file_name} を保存しました。Cloudflare Drop にドラッグしてください。",
       "saved_file_name_to_folder": "%{file_name} を %{folder} に保存しました。",
       "saved_name": "%{name} を保存しました",
@@ -1710,6 +1707,9 @@
       "pane_actions": "ペインの操作",
       "reconnect_terminal_stream": "ターミナルストリームを再接続"
     },
+    "stage": {
+      "a_browser_cannot_preview_what_a_computer": "コンピューターが自分自身にだけ公開しているものは、ブラウザーではプレビューできません。Icebow アプリを使ってください。"
+    },
     "status": {
       "asking": "確認中…",
       "connecting": "接続中…",
@@ -1791,7 +1791,6 @@
       "choose_files_title": "ターミナルにファイルをアップロード",
       "clipboard_is_empty": "クリップボードは空です。",
       "the_file_chooser_could_not_open_why": "ファイル選択を開けませんでした：%{why}",
-      "the_file_could_not_be_uploaded": "ファイルをアップロードできませんでした。",
       "upload_button": "アップロード",
       "upload_file": "ファイルをアップロード…",
       "upload_photo": "写真をアップロード…"
@@ -3286,9 +3285,6 @@
       "disconnecting": "切断中…",
       "empty": "まだありません。GitHub、GitLab、Linear、Slack などを追加できます。",
       "error": {
-        "disconnect_account_failed": "そのアカウントを切断できませんでした。もう一度お試しください。",
-        "disconnect_service_failed": "そのサービスを切断できませんでした。もう一度お試しください。",
-        "discover_failed": "サインイン情報を自動検出できませんでした。",
         "discover_manual": "サインイン情報を自動検出できませんでした。「詳細オプション」から入力してください。",
         "enter_client_id": "続行するにはクライアント ID を入力してください。",
         "enter_domain": "先にサービスのドメインを入力してください。",
@@ -3296,19 +3292,12 @@
         "enter_server": "先にサーバーアドレスを入力してください。",
         "enter_server_open": "Icebow が開く先を特定できるよう、先にサーバーアドレスを入力してください。",
         "fill_urls": "「詳細を自動取得」を使うか、「詳細オプション」で両方のアドレスを入力してください。",
-        "finish_sign_in_failed": "サインインを完了できませんでした。もう一度お試しください。",
         "github_code_expired": "GitHub で確認される前にサインインコードの有効期限が切れました。最初からやり直して新しいコードを取得してください。",
         "github_no_code": "GitHub からサインインコードが返されませんでした。もう一度お試しください。",
-        "github_sign_out_failed": "GitHub からサインアウトできませんでした。もう一度お試しください。",
-        "github_start_failed": "GitHub のサインインを開始できませんでした。もう一度お試しください。",
-        "import_cli_failed": "CLI のサインイン情報をインポートできませんでした。もう一度お試しください。",
         "no_host_online": "現在オンラインのペアリング済みコンピュータがありません。",
         "paste_api_key": "続行するには API キーを貼り付けてください。",
         "paste_callback": "ブラウザの確認リンクまたはコードを貼り付けてください。",
-        "paste_sign_in_key": "続行するにはサインインキーを貼り付けてください。",
-        "save_connection_failed": "その接続を保存できませんでした。もう一度お試しください。",
-        "save_key_failed": "そのキーを保存できませんでした。もう一度お試しください。",
-        "start_sign_in_failed": "サインインを開始できませんでした。もう一度お試しください。"
+        "paste_sign_in_key": "続行するにはサインインキーを貼り付けてください。"
       },
       "for_custom_plugins": "%{subtitle} · カスタムプラグイン用",
       "forge": {
@@ -3825,19 +3814,12 @@
     "paired": {
       "add_computer": "コンピュータを追加…",
       "add_help_code": "相手のコンピュータで Icebow の「設定 › デバイス」を開き、「デバイスを追加」を選びます。表示されたコードを入力するか、別ネットワークの場合は長いコードを貼り付けてください。",
+      "add_help_page": "相手のコンピュータで Icebow の「設定 › デバイス」を開き、「デバイスを追加」を選びます。表示されたコードを入力してください。",
       "add_help_own": "もう一台のコンピュータで Icebow の「設定 › デバイス」を開き、「デバイスを追加」を選びます。表示されたコードを入力するか、別ネットワークの場合は長いコードを貼り付けてください。ペアリングするとお互いのセッションが表示されます。",
       "add_help_scan": "コンピュータで Icebow の「設定 › デバイス」を開き、「デバイスを追加」を選びます。表示されたコードを入力またはスキャンしてください。この%{device}は同じ Wi‑Fi に接続している必要があります。",
       "any_enabled": "有効なモデルすべて",
       "ask_me_first": "事前に確認する",
       "away": "オフライン",
-      "browser": {
-        "about": "このコンピュータからだけ届くアドレスでセッションを開きます。許可したブラウザはデバイスと一緒に表示されます。",
-        "group": "ブラウザ",
-        "open": "開く",
-        "open_about": "このコンピュータのブラウザで開きます。アドレスは5分間、1回だけ使えます。",
-        "open_title": "ブラウザを許可",
-        "title": "ブラウザで Icebow を使う"
-      },
       "copied_long_code": "コピーしました。もう一台のコンピュータの Icebow に貼り付けてください。5 分間、1 回のみ有効です。",
       "defaults_only": "デフォルトのみ",
       "devices_group": "スマートフォンとその他のデバイス",

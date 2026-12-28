@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     carrier::{self, Hears, LOCAL_CONNECT_WAIT, Local, Loopback, SAYS_SECRET, Says, same, write_loopback},
-    line::Line,
+    dial::Line,
 };
 
 pub fn home() -> PathBuf {

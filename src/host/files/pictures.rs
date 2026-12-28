@@ -318,6 +318,12 @@ pub(in crate::host) fn picture_bytes(src: &str, bg: [u8; 3]) -> Result<(Vec<u8>,
     Ok((bytes, ext))
 }
 
+/// Whether the file at `address` is an SVG, going by its name there.
+pub(in crate::host) fn drawn_as_svg(address: &str) -> bool {
+    let name = address.split(['?', '#']).next().unwrap_or(address);
+    Path::new(name).extension().is_some_and(|ending| ending.eq_ignore_ascii_case("svg"))
+}
+
 pub(in crate::host) fn picture_data_uri(src: &str, bg: [u8; 3]) -> Result<String, String> {
     use nsh_core::platform::clipboard::{data_uri, decode_data_uri};
     if let Some(svg_bytes) = decode_svg_data_uri(src) {
@@ -346,8 +352,28 @@ impl Host {
         let host = *self;
         let src = src.to_string();
         let bg = card_rgb();
+        if IN_BROWSER {
+            // A page may write to the clipboard only while the press that asked for it lasts, so nothing
+            // is waited for. The browser fetches what is not in the address itself, and makes a
+            // picture for the clipboard of none that is drawn as an SVG.
+            let picture = if src.starts_with("data:") {
+                picture_data_uri(&src, bg)
+            } else if drawn_as_svg(&src) {
+                Err(tr_string("app.host.that_picture_could_not_be_copied"))
+            } else {
+                Ok(src)
+            };
+            return match picture {
+                Ok(uri) => {
+                    set_clipboard_image(uri);
+                    on_copied();
+                }
+                Err(why) => host.say(why),
+            };
+        }
         self.task(async move {
-            match off_thread(move || picture_data_uri(&src, bg)).await {
+            let picture = off_thread(move || picture_data_uri(&src, bg)).await;
+            match picture {
                 Some(Ok(uri)) => {
                     set_clipboard_image(uri);
                     on_copied();
@@ -370,6 +396,23 @@ impl Host {
         Ok((place, file_name))
     }
 
+    /// Has the browser download the picture (or sketch, rasterized to PNG) at `src`.
+    fn download_picture(name: &str, src: &str, bg: [u8; 3]) -> Result<(), String> {
+        use nsh_core::platform::clipboard::decode_data_uri;
+        let ending = |name: &str| Path::new(name).extension().map(|ending| ending.to_string_lossy().into_owned());
+        let (address, ext) = if src.starts_with("data:") {
+            let address = picture_data_uri(src, bg)?;
+            let ext = decode_data_uri(&address).map_or("png", |(mime, _)| ext_for_mime(mime)).to_owned();
+            (address, ext)
+        } else {
+            let ext =
+                ending(name).filter(|_| is_image_name(name)).or_else(|| ending(src).filter(|_| is_image_name(src)));
+            (src.to_owned(), ext.unwrap_or_else(|| "png".to_owned()))
+        };
+        device_files::download(&address, &picture_file_name(name, &ext));
+        Ok(())
+    }
+
     /// Saves the picture (or sketch, rasterized to PNG) at `src` to downloads and, on mobile,
     /// opens the system share sheet so it can be saved to Photos or Files.
     pub(crate) fn save_picture(&self, name: SharedString, src: SharedString, on_saved: Rc<dyn Fn()>) {
@@ -377,6 +420,12 @@ impl Host {
         let name = name.to_string();
         let src = src.to_string();
         let bg = card_rgb();
+        if IN_BROWSER {
+            return match Self::download_picture(&name, &src, bg) {
+                Ok(()) => on_saved(),
+                Err(why) => self.say(why),
+            };
+        }
         self.task(async move {
             let saved = off_thread(move || Self::write_downloaded_picture(&name, &src, bg)).await;
             match saved {
@@ -497,6 +546,9 @@ impl Host {
             self.say(tr("app.host_pictures.this_host_does_not_support_downloading_t"));
             return;
         };
+        if IN_BROWSER {
+            return self.download(&from, &loaded.download);
+        }
         let host = *self;
         let download = loaded.download.clone();
         let display_name = loaded.name.clone();
@@ -528,6 +580,13 @@ impl Host {
                 drop(open_path(path));
             } else {
                 drop(reveal_path(path));
+            }
+            return;
+        }
+        // Another tab shows it, as the browser itself does.
+        if let Some(address) = open.from.filter(|_| IN_BROWSER) {
+            if let Some(address) = icebow_client::file_url(&address, &loaded.download) {
+                drop(open_url(&address));
             }
             return;
         }

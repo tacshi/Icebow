@@ -1,99 +1,47 @@
 mod frames;
+mod heard;
 mod patience;
 mod steps;
+#[cfg(not(target_arch = "wasm32"))]
+mod threads;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use std::{
     collections::HashMap,
-    io::{Read, Write},
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use icebow_link::{DialCancel, DialError, Doors, Invitation, Line, PortProbe};
+use icebow_link::{DialCancel, Doors, Invitation, PortProbe};
 #[cfg(test)]
 use icebow_proto::Answer;
 use icebow_proto::{
-    Call, CanvasScope, CompactMode, Event, Feature, Frame, Hello, HostId, Item, ProjectId, Reader, Seq, SessionId,
-    TerminalId, agree, try_encode_wire,
+    Call, CanvasScope, CompactMode, Frame, HostId, ProjectId, Seq, SessionId, TerminalId, try_encode_wire,
 };
 
 pub(crate) use self::frames::next;
-use self::{
-    patience::{KEEPALIVE_IDLE_BACKGROUND, SLEEP_JUMP_THRESHOLD, WatchdogConfig, retry_backoff, wall_now_ms},
-    steps::{apply_step, compaction_label},
-};
+use self::patience::{WatchdogConfig, retry_backoff};
+#[cfg(not(target_arch = "wasm32"))]
+use self::threads::{Reply, Says, answer, ask, awake, result_at, start};
+#[cfg(target_arch = "wasm32")]
+use self::web::{Reply, Says, answer, ask, awake, result_at, start};
 use crate::{
-    link::{By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step, Update},
+    link::{Link, Printed, Said, Step, Update},
     outbox::Outbox,
-    pair,
-    sessions::{Heard, Sessions},
+    sessions::Sessions,
 };
 
-const ANSWERS: Duration = Duration::from_secs(6);
 const MAX_WATCHED: usize = 96;
-
-struct TrackingRead {
-    inner: Box<dyn Read + Send>,
-    epoch: Instant,
-    last_read_ms: Arc<AtomicU64>,
-    last_read_wall_ms: Arc<AtomicU64>,
-    wall_now_ms: fn() -> u64,
-    read_activity: Arc<AtomicU64>,
-    shared: Arc<Shared>,
-}
-
-impl Read for TrackingRead {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if n > 0 {
-            let ms = self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
-            self.last_read_ms.store(ms.max(1), Ordering::Release);
-            self.last_read_wall_ms.store((self.wall_now_ms)(), Ordering::Release);
-            self.read_activity.fetch_add(1, Ordering::Release);
-            // Only wake the watchdog thread while a keepalive or `look_again` probe is actively
-            // waiting for a reply; normal streaming lets the watchdog sleep to its deadline.
-            if self.shared.watchdog_probing.load(Ordering::Acquire) > 0 {
-                self.shared.notify_watchdog();
-            }
-        }
-        Ok(n)
-    }
-}
-
-struct SetOnDrop {
-    flag: Arc<AtomicBool>,
-    shared: Arc<Shared>,
-}
-
-impl Drop for SetOnDrop {
-    fn drop(&mut self) {
-        self.flag.store(true, Ordering::Release);
-        self.shared.notify_watchdog();
-    }
-}
-
-struct ClearDialCancel<'a>(&'a Mutex<Option<DialCancel>>);
-
-impl Drop for ClearDialCancel<'_> {
-    fn drop(&mut self) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-}
-
-struct ClearProbeGen<'a>(&'a AtomicU64, u64);
-
-impl Drop for ClearProbeGen<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.compare_exchange(self.1, 0, Ordering::AcqRel, Ordering::Acquire);
-    }
-}
 
 pub(crate) const VERSIONS: &str = "This app and this host speak different versions of Icebow. Update the older one.";
 const UNANSWERED: &str = "The connection to the host was lost before it answered.";
+const NOT_OPEN: &str = "The connection to the host is not open.";
+const NO_ANSWER: &str = "The other computer did not answer.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
@@ -115,7 +63,7 @@ pub enum SubscribeMode {
 }
 
 struct Out {
-    send: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    send: Option<Says>,
     hang_up: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -144,8 +92,11 @@ struct Shared {
     closed: AtomicBool,
     doors: Doors,
     heard: AtomicU64,
+    // A page watches its connection where it reads it (`web`): these are of the thread that does elsewhere.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     read_activity: Arc<AtomicU64>,
     conn_gen: AtomicU64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     probing_gen: AtomicU64,
     again: AtomicBool,
     compress: AtomicBool,
@@ -153,26 +104,17 @@ struct Shared {
     background: AtomicBool,
     wake_lock: Mutex<u64>,
     wake_cv: Condvar,
+    #[cfg(target_arch = "wasm32")]
+    woken: tokio::sync::Notify,
+    /// Asks a page's connection whether its host is still there.
+    #[cfg(target_arch = "wasm32")]
+    looks: tokio::sync::Notify,
     wd_lock: Mutex<u64>,
     wd_cv: Condvar,
     /// Number of active keepalive / `look_again` probe waiters that need immediate wakeup on read.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     watchdog_probing: AtomicU64,
     dial_cancel: Mutex<Option<DialCancel>>,
-}
-
-struct ProbingGuard<'a>(&'a AtomicU64);
-
-impl<'a> ProbingGuard<'a> {
-    fn enter(counter: &'a AtomicU64) -> Self {
-        counter.fetch_add(1, Ordering::AcqRel);
-        Self(counter)
-    }
-}
-
-impl Drop for ProbingGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,7 +175,7 @@ enum Asking {
         call_id: String,
     },
     /// A request-reply call awaited directly by a caller on the already-open connection.
-    Reply(std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>),
+    Reply(Reply),
     /// Opens a terminal (`Call::OpenTerminal`, `Call::Run`, `Call::SignIn`) tagged for a pane so
     /// host-side failures surface on that pane instead of leaving it stuck on `"Starting…"`.
     OpenTerminal {
@@ -447,6 +389,7 @@ impl Shared {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn hang_up_gen(&self, expected_gen: u64, again: bool) {
         let out = {
             let mut slot = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -469,16 +412,15 @@ impl Shared {
         self.wd_cv.notify_all();
     }
 
-    fn wait_watchdog(&self, duration: Duration, mut stop: impl FnMut() -> bool) {
-        if duration.is_zero() || stop() {
-            return;
+    /// Ends the wait for the next try.
+    fn wake(&self) {
+        {
+            let mut epoch = self.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
+            *epoch = epoch.wrapping_add(1);
         }
-        let guard = self.wd_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let seen = *guard;
-        if stop() {
-            return;
-        }
-        let _ = self.wd_cv.wait_timeout_while(guard, duration, |epoch| *epoch == seen && !stop());
+        self.wake_cv.notify_all();
+        #[cfg(target_arch = "wasm32")]
+        self.woken.notify_one();
     }
 
     fn wake_keeper(&self, cancel_dial: bool) {
@@ -488,11 +430,7 @@ impl Shared {
                 cancel.cancel();
             }
         }
-        {
-            let mut epoch = self.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
-            *epoch = epoch.wrapping_add(1);
-        }
-        self.wake_cv.notify_all();
+        self.wake();
         self.notify_watchdog();
     }
 
@@ -516,68 +454,6 @@ impl Shared {
             return true;
         }
         self.ask(Call::Devices {})
-    }
-
-    fn look_again(&self) {
-        self.look_again_within(ANSWERS);
-    }
-
-    fn look_again_within(&self, budget: Duration) {
-        let (conn_gen, has_out, has_send) = {
-            let out = self.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let conn_gen = self.conn_gen.load(Ordering::Acquire);
-            match out.as_ref() {
-                Some(o) => (conn_gen, true, o.send.is_some()),
-                None => (conn_gen, false, false),
-            }
-        };
-        if !has_out {
-            self.wake_keeper(true);
-            return;
-        }
-        if self.probing_gen.swap(conn_gen, Ordering::AcqRel) == conn_gen {
-            return;
-        }
-        let _clear_probe = ClearProbeGen(&self.probing_gen, conn_gen);
-        let heard = self.heard.load(Ordering::Relaxed);
-        let read_activity = self.read_activity.load(Ordering::Acquire);
-        let sent_probe = if has_send { self.probe_connection(true) } else { false };
-        if has_send && !sent_probe {
-            if self.conn_gen.load(Ordering::Acquire) == conn_gen {
-                self.wake_keeper(true);
-            }
-            return;
-        }
-        let _probing = ProbingGuard::enter(&self.watchdog_probing);
-        let asked = Instant::now();
-        let retry_at = budget / 2;
-        let mut retried = !sent_probe;
-        loop {
-            if self.conn_gen.load(Ordering::Acquire) != conn_gen {
-                return;
-            }
-            if self.heard.load(Ordering::Relaxed) != heard
-                || self.read_activity.load(Ordering::Acquire) != read_activity
-            {
-                return;
-            }
-            let elapsed = asked.elapsed();
-            if elapsed >= budget {
-                break;
-            }
-            if !retried && elapsed >= retry_at {
-                retried = true;
-                let _ = self.probe_connection(false);
-            }
-            let next_target = if !retried { retry_at } else { budget };
-            let wait = next_target.saturating_sub(asked.elapsed());
-            self.wait_watchdog(wait, || {
-                self.conn_gen.load(Ordering::Acquire) != conn_gen
-                    || self.heard.load(Ordering::Relaxed) != heard
-                    || self.read_activity.load(Ordering::Acquire) != read_activity
-            });
-        }
-        self.hang_up_gen(conn_gen, true);
     }
 }
 
@@ -622,6 +498,10 @@ impl Client {
             background: AtomicBool::new(false),
             wake_lock: Mutex::new(0),
             wake_cv: Condvar::new(),
+            #[cfg(target_arch = "wasm32")]
+            woken: tokio::sync::Notify::new(),
+            #[cfg(target_arch = "wasm32")]
+            looks: tokio::sync::Notify::new(),
             wd_lock: Mutex::new(0),
             wd_cv: Condvar::new(),
             watchdog_probing: AtomicU64::new(0),
@@ -640,7 +520,7 @@ impl Client {
             subscribe_synced: None,
             last_link: None,
         };
-        std::thread::spawn(move || keeper.keep());
+        start(keeper);
         Self { host, shared }
     }
 
@@ -652,6 +532,7 @@ impl Client {
 
     pub fn pair(&self, code: &str) {
         *self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(code.trim().to_owned());
+        self.shared.wake();
     }
 
     pub fn ask(&self, call: Call) -> bool {
@@ -723,11 +604,7 @@ impl Client {
     }
 
     pub fn awake(&self) {
-        let shared = self.shared.clone();
-        std::thread::spawn(move || {
-            shared.doors.reopen();
-            shared.look_again();
-        });
+        awake(self.shared.clone());
     }
 
     /// Tells the client whether the host UI is currently backgrounded so reconnect backoff and
@@ -738,10 +615,7 @@ impl Client {
             self.shared.notify_watchdog();
             if !background {
                 // Returning to foreground: interrupt any long background retry backoff.
-                let mut epoch = self.shared.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
-                *epoch = epoch.wrapping_add(1);
-                drop(epoch);
-                self.shared.wake_cv.notify_all();
+                self.shared.wake();
             }
         }
     }
@@ -788,12 +662,14 @@ impl Client {
 pub struct Asker(Arc<Shared>);
 
 impl Asker {
+    /// Sends `call`, and stops this thread until its answer.
     pub fn ask(&self, call: Call, timeout: Duration) -> Result<serde_json::Value, String> {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        if self.0.awaited(call, Asking::Reply(tx)).is_none() {
-            return Err("The connection to the host is not open.".to_owned());
-        }
-        rx.recv_timeout(timeout).map_err(|_| "The other computer did not answer.".to_owned())?
+        ask(&self.0, call, timeout)
+    }
+
+    /// Sends `call`, and gives its answer without stopping anything meanwhile.
+    pub async fn answer(&self, call: Call, timeout: Duration) -> Result<serde_json::Value, String> {
+        answer(self.0.clone(), call, timeout).await
     }
 }
 
@@ -856,7 +732,33 @@ struct Keeper {
     last_link: Option<Link>,
 }
 
+/// What a keeper does once a connection ended.
+enum Next {
+    Closed,
+    Again,
+    After(Duration),
+}
+
 impl Keeper {
+    /// Tells of `link`, how a connection ended, and when to try again. `heard` is how many had come about
+    /// before it, and `failures` counts those since that did not.
+    fn ended(&mut self, link: Link, heard: u64, failures: &mut u32) -> Next {
+        let connected = self.shared.heard.load(Ordering::Relaxed) != heard;
+        *failures = if connected { 0 } else { failures.saturating_add(1) };
+        self.lost();
+        if self.closed() {
+            self.give_back(self.shared.outbox.clear());
+            return Next::Closed;
+        }
+        if self.shared.again.swap(false, Ordering::Relaxed) {
+            *failures = 0;
+            self.emit_link(Link::Connecting);
+            return Next::Again;
+        }
+        self.emit_link(link);
+        Next::After(retry_backoff(*failures, self.shared.background.load(Ordering::Acquire)))
+    }
+
     fn emit_link(&mut self, link: Link) {
         if self.last_link.as_ref() != Some(&link) {
             emit(&self.hear, Update::Link(link.clone()));
@@ -896,711 +798,41 @@ impl Keeper {
         }
     }
 
-    fn keep(mut self) {
-        if let Some(name) = self.kept().and_then(|home| icebow_link::host_name(home)) {
-            emit(&self.hear, Update::Host(name));
+    /// Settles what a connection left open when it went.
+    fn lost(&mut self) {
+        for (session, timeline) in &mut self.timelines {
+            if std::mem::take(&mut timeline.replaying) {
+                emit(&self.hear, Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
+            }
         }
-        self.emit_link(Link::Connecting);
-        let mut consecutive_failures: u32 = 0;
-        while !self.closed() {
-            let before_heard = self.shared.heard.load(Ordering::Relaxed);
-            let link = self.connection().unwrap_or_else(Link::Lost);
-            let was_connected = self.shared.heard.load(Ordering::Relaxed) != before_heard;
-            if was_connected {
-                consecutive_failures = 0;
-            } else {
-                consecutive_failures = consecutive_failures.saturating_add(1);
-            }
-            for (session, timeline) in &mut self.timelines {
-                if std::mem::take(&mut timeline.replaying) {
-                    emit(&self.hear, Update::Steps { session: session.clone(), steps: timeline.steps.clone() });
-                }
-            }
-            if let Some(out) = self.shared.out.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                (out.hang_up)();
-            }
-            emit(&self.hear, Update::Transport(None));
-            let (unsent, dropped_calls) = self.shared.unanswered();
-            self.give_back(unsent);
-            for dropped in dropped_calls {
-                emit(
-                    &self.hear,
-                    Update::PluginAnswered {
-                        scope: dropped.scope,
-                        plugin: dropped.plugin,
-                        canvas: dropped.canvas,
-                        call_id: dropped.call_id,
-                        result: Err(UNANSWERED.to_owned()),
-                    },
-                );
-            }
-            if self.closed() {
-                self.give_back(self.shared.outbox.clear());
-                return;
-            }
-            let again = self.shared.again.swap(false, Ordering::Relaxed);
-            if again {
-                consecutive_failures = 0;
-            }
-            let link = if again { Link::Connecting } else { link };
-            self.emit_link(link);
-            if !again {
-                let background = self.shared.background.load(Ordering::Acquire);
-                let delay = retry_backoff(consecutive_failures, background);
-                let guard = self.shared.wake_lock.lock().unwrap_or_else(|p| p.into_inner());
-                let seen_epoch = *guard;
-                let (guard, _) = self
-                    .shared
-                    .wake_cv
-                    .wait_timeout_while(guard, delay, |epoch| {
-                        *epoch == seen_epoch && !self.closed() && !self.shared.again.load(Ordering::Relaxed)
-                    })
-                    .unwrap_or_else(|p| p.into_inner());
-                if *guard != seen_epoch {
-                    consecutive_failures = 0;
-                }
-            }
+        if let Some(out) = self.shared.out.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            (out.hang_up)();
+        }
+        emit(&self.hear, Update::Transport(None));
+        let (unsent, dropped_calls) = self.shared.unanswered();
+        self.give_back(unsent);
+        for dropped in dropped_calls {
+            emit(
+                &self.hear,
+                Update::PluginAnswered {
+                    scope: dropped.scope,
+                    plugin: dropped.plugin,
+                    canvas: dropped.canvas,
+                    call_id: dropped.call_id,
+                    result: Err(UNANSWERED.to_owned()),
+                },
+            );
         }
     }
 
-    fn reach(&mut self) -> Result<Line, Link> {
-        match &self.host {
-            Host::Here(home) => icebow_link::reach_locally(home).map_err(|_| Link::NoHost),
-            Host::Linked { home, name, .. } => {
-                let code = self.shared.code.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
-                if let Some(code) = code {
-                    let paired = pair::given(&code).and_then(|given| pair::pair(&given, name, |_| Ok(home.clone())));
-                    if let Err(why) = paired {
-                        emit(&self.hear, Update::Refused(why));
-                    }
-                }
-                let now = icebow_link::host_of(home);
-                if self.dialed.is_some() && self.dialed != now {
-                    self.give_back(self.shared.outbox.clear());
-                    self.sessions = Sessions::default();
-                    *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                    self.timelines.clear();
-                    self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
-                    self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
-                }
-                self.dialed = now;
-                let cancel = DialCancel::new();
-                {
-                    let mut slot = self.shared.dial_cancel.lock().unwrap_or_else(|p| p.into_inner());
-                    if self.closed() {
-                        return Err(Link::Unreachable);
-                    }
-                    *slot = Some(cancel.clone());
-                }
-                let _clear_cancel = ClearDialCancel(&self.shared.dial_cancel);
-                match icebow_link::dial_until(home, &cancel) {
-                    Ok(line) => Ok(line),
-                    Err(DialError::Unpaired) => {
-                        self.give_back(self.shared.outbox.clear());
-                        self.sessions = Sessions::default();
-                        *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                        self.timelines.clear();
-                        self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
-                        self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
-                        Err(Link::Unpaired)
-                    }
-                    Err(DialError::Unreachable) => Err(Link::Unreachable),
-                    Err(DialError::Device(why)) => Err(Link::Lost(format!("This device could not start: {why}."))),
-                }
-            }
-        }
-    }
-
-    fn connection(&mut self) -> Result<Link, String> {
-        let line = match self.reach() {
-            Ok(line) => line,
-            Err(link) => return Ok(link),
-        };
-        self.run_line(line)
-    }
-
-    fn run_line(&mut self, line: Line) -> Result<Link, String> {
-        let Line { read: raw_stream, write, hang_up, way } = line;
-        let epoch = Instant::now();
-        let last_read_ms = Arc::new(AtomicU64::new(0));
-        let last_read_wall_ms = Arc::new(AtomicU64::new(0));
-        let mut stream = TrackingRead {
-            inner: raw_stream,
-            epoch,
-            last_read_ms: Arc::clone(&last_read_ms),
-            last_read_wall_ms: Arc::clone(&last_read_wall_ms),
-            wall_now_ms: self.watchdog.wall_now_ms,
-            read_activity: Arc::clone(&self.shared.read_activity),
-            shared: Arc::clone(&self.shared),
-        };
-        let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
-        let mut write = write;
-        let (send, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
-        let stop = hang_up.clone();
-        let conn_done = Arc::new(AtomicBool::new(false));
-        let _mark_conn_done = SetOnDrop { flag: Arc::clone(&conn_done), shared: Arc::clone(&self.shared) };
-        let subscribe_synced = Arc::new(AtomicBool::new(matches!(self.subscribe, SubscribeMode::None)));
-        self.subscribe_synced = Some(Arc::clone(&subscribe_synced));
-        self.shared.subscribe_full.store(matches!(self.subscribe, SubscribeMode::Full), Ordering::Release);
-        self.shared.subscribe_synced.store(false, Ordering::Release);
-        let conn_gen = {
-            let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
-            if self.closed() {
-                hang_up();
-                return Err(UNANSWERED.into());
-            }
-            let next_gen = self.shared.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1);
-            // Publish the shutdown handle before waiting for the handshake.
-            *out = Some(Out { send: None, hang_up: hang_up.clone() });
-            next_gen
-        };
-        let is_local = matches!(self.host, Host::Here(_));
-        let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
-        let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|e| e.to_string())?;
-        let hello_bytes = try_encode_wire(&hello, false).map_err(|e| e.to_string())?;
-        let asked_ms = wall_now_ms();
-        if write.write_all(&hello_bytes).is_err() {
-            hang_up();
-            return if is_local { Ok(Link::NoHost) } else { Err("The connection to the host was lost.".to_owned()) };
-        }
-        let handshake_done = Arc::new(AtomicBool::new(false));
-        let subscribe_stalled = Arc::new(AtomicBool::new(false));
-        {
-            let shared = Arc::clone(&self.shared);
-            let done = Arc::clone(&handshake_done);
-            let synced = Arc::clone(&subscribe_synced);
-            let stalled = Arc::clone(&subscribe_stalled);
-            let finished = Arc::clone(&conn_done);
-            let last_read = Arc::clone(&last_read_ms);
-            let last_read_wall = Arc::clone(&last_read_wall_ms);
-            let timeout_hangup = hang_up.clone();
-            let cfg = self.watchdog;
-            let custom_clock = !std::ptr::fn_addr_eq(cfg.wall_now_ms, wall_now_ms as fn() -> u64);
-            let mut baseline_wall_ms = (cfg.wall_now_ms)();
-            let mut last_tick_mono = Instant::now();
-            let mut last_tick_wall_ms = baseline_wall_ms;
-            std::thread::spawn(move || {
-                let deadline = Instant::now() + cfg.hello_timeout;
-                while !done.load(Ordering::Acquire) && !finished.load(Ordering::Acquire) {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        break;
-                    }
-                    shared
-                        .wait_watchdog(remaining, || done.load(Ordering::Acquire) || finished.load(Ordering::Acquire));
-                }
-                if !done.load(Ordering::Acquire) {
-                    if !finished.load(Ordering::Acquire) {
-                        timeout_hangup();
-                    }
-                    return;
-                }
-                let mut baseline_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                while !finished.load(Ordering::Acquire) {
-                    let now_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    let last_ms = last_read.load(Ordering::Acquire).max(baseline_ms);
-                    let mono_idle = Duration::from_millis(now_ms.saturating_sub(last_ms));
-
-                    // `Instant` pauses during iOS/macOS OS sleep (`CLOCK_UPTIME_RAW`), so compare
-                    // both wall-clock idle and per-tick wall-vs-monotonic drift to detect sleep
-                    // even if a stale buffered byte arrived on wake.
-                    let now_wall_ms = (cfg.wall_now_ms)();
-                    let tick_mono = last_tick_mono.elapsed();
-                    let tick_wall = Duration::from_millis(now_wall_ms.saturating_sub(last_tick_wall_ms));
-                    last_tick_mono = Instant::now();
-                    last_tick_wall_ms = now_wall_ms;
-                    let sleep_jump = tick_wall.saturating_sub(tick_mono) >= SLEEP_JUMP_THRESHOLD;
-
-                    let last_wall = last_read_wall.load(Ordering::Acquire).max(baseline_wall_ms);
-                    let wall_idle = Duration::from_millis(now_wall_ms.saturating_sub(last_wall));
-
-                    let idle = mono_idle.max(wall_idle);
-
-                    if !synced.load(Ordering::Acquire) {
-                        if idle >= cfg.subscribe_idle_timeout {
-                            stalled.store(true, Ordering::Release);
-                            shared.hang_up_gen(conn_gen, true);
-                            return;
-                        }
-                        let wait = cfg.subscribe_idle_timeout.saturating_sub(idle);
-                        let wait = if custom_clock { wait.min(cfg.poll_interval) } else { wait };
-                        shared
-                            .wait_watchdog(wait, || finished.load(Ordering::Acquire) || synced.load(Ordering::Acquire));
-                        continue;
-                    }
-
-                    let effective_keepalive = if !is_local && shared.background.load(Ordering::Acquire) {
-                        cfg.keepalive_idle.max(KEEPALIVE_IDLE_BACKGROUND)
-                    } else {
-                        cfg.keepalive_idle
-                    };
-
-                    if sleep_jump || idle >= effective_keepalive {
-                        let woke_from_sleep = sleep_jump
-                            || (wall_idle >= effective_keepalive
-                                && wall_idle.saturating_sub(mono_idle) >= SLEEP_JUMP_THRESHOLD);
-                        let _probing = ProbingGuard::enter(&shared.watchdog_probing);
-                        let before_activity = shared.read_activity.load(Ordering::Acquire);
-                        if !shared.probe_connection(woke_from_sleep) {
-                            return;
-                        }
-                        let probe_started = Instant::now();
-                        let probe_deadline = probe_started + cfg.keepalive_response;
-                        let retry_at = cfg.keepalive_response / 2;
-                        let mut retried = false;
-                        let mut answered = false;
-                        loop {
-                            if finished.load(Ordering::Acquire) {
-                                return;
-                            }
-                            if shared.read_activity.load(Ordering::Acquire) != before_activity {
-                                answered = true;
-                                break;
-                            }
-                            let now = Instant::now();
-                            if now >= probe_deadline {
-                                break;
-                            }
-                            if !retried && probe_started.elapsed() >= retry_at {
-                                retried = true;
-                                if !shared.probe_connection(false) {
-                                    return;
-                                }
-                            }
-                            let next_at = if !retried { probe_started + retry_at } else { probe_deadline };
-                            let wait = next_at.saturating_duration_since(Instant::now());
-                            shared.wait_watchdog(wait, || {
-                                finished.load(Ordering::Acquire)
-                                    || shared.read_activity.load(Ordering::Acquire) != before_activity
-                            });
-                        }
-                        if !answered && !finished.load(Ordering::Acquire) {
-                            shared.hang_up_gen(conn_gen, true);
-                            return;
-                        }
-                        baseline_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                        baseline_wall_ms = (cfg.wall_now_ms)();
-                        last_tick_mono = Instant::now();
-                        last_tick_wall_ms = baseline_wall_ms;
-                        continue;
-                    }
-
-                    let wait = effective_keepalive.saturating_sub(idle);
-                    let wait = if custom_clock { wait.min(cfg.poll_interval) } else { wait };
-                    shared.wait_watchdog(wait, || finished.load(Ordering::Acquire));
-                }
-            });
-        }
-        let mut reader = Reader::default();
-        let hello_frame = next(&mut stream, &mut reader);
-        let heard_ms = wall_now_ms();
-        handshake_done.store(true, Ordering::Release);
-        self.shared.notify_watchdog();
-        match hello_frame {
-            Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
-                self.shared.compress.store(theirs.has(Feature::Deflate), Ordering::Relaxed);
-                self.shared.light_errand.store(theirs.has(Feature::LightErrand), Ordering::Relaxed);
-                self.shared.said_once.store(theirs.has(Feature::SaidOnce), Ordering::Relaxed);
-                if let Some(way) = way {
-                    let hear = self.hear.clone();
-                    way.watch_transport(move |transport| {
-                        (hear.lock().unwrap_or_else(|p| p.into_inner()))(Update::Transport(Some(transport)));
-                    });
-                    self.shared.doors.go(way);
-                }
-                emit(&self.hear, Update::ShowsScreen(theirs.has(Feature::Screen)));
-                emit(&self.hear, Update::ScreenControl(theirs.has(Feature::ScreenControl)));
-                emit(&self.hear, Update::ChoosesBranches(theirs.has(Feature::Branches)));
-                emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
-                emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
-                emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
-                emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
-                emit(&self.hear, Update::RewindsFiles(theirs.has(Feature::RewindFiles)));
-                emit(&self.hear, Update::SearchesSessions(theirs.has(Feature::SearchSessions)));
-                emit(&self.hear, Update::OpensInBrowsers(theirs.has(Feature::Web)));
-                emit(&self.hear, Update::ActsOnGit(theirs.has(Feature::GitActs)));
-                emit(&self.hear, Update::ClockAhead(theirs.clock_ahead_ms(asked_ms, heard_ms)));
-                self.named(theirs.name);
-                if let Some(home) = theirs.home {
-                    emit(&self.hear, Update::Home(home));
-                }
-            }
-            Ok(Frame::Bye { reason }) => {
-                hang_up();
-                return Err(reason);
-            }
-            Ok(_) => {
-                hang_up();
-                return Err(VERSIONS.into());
-            }
-            Err(why) => {
-                hang_up();
-                return if is_local { Ok(Link::NoHost) } else { Err(why) };
-            }
-        }
-        std::thread::Builder::new()
-            .name("icebow writer".into())
-            .spawn(move || {
-                for bytes in queued {
-                    if write.write_all(&bytes).is_err() {
-                        stop();
-                        break;
-                    }
-                }
-            })
-            .map_err(|why| why.to_string())?;
-        {
-            let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(out) = out.as_mut() else { return Err(UNANSWERED.into()) };
-            out.send = Some(send);
-        }
-        self.shared.heard.fetch_add(1, Ordering::Relaxed);
-        match &self.subscribe {
-            SubscribeMode::Full => {
-                if self.shared.awaited(Call::Subscribe { cursor: self.sessions.cursor() }, Asking::Subscribe).is_none()
-                {
-                    return Err("The connection to the host was lost.".to_owned());
-                }
-                self.shared.act(Call::Devices {});
-                self.shared.act(Call::Terminals {});
-                let following = self.shared.following.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-                for terminal in following {
-                    self.shared.act(Call::AttachTerminal { terminal });
-                }
-                let pushed = self.shared.pushed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-                if let Some(pushed) = pushed {
-                    self.shared.act(pushed);
-                }
-            }
-            SubscribeMode::Light { session } => {
-                let subscribed = if self.shared.light_errand.load(Ordering::Relaxed) {
-                    self.shared.awaited(Call::SubscribeLight { session: session.clone() }, Asking::Subscribe).is_some()
-                } else {
-                    self.shared.awaited(Call::Subscribe { cursor: self.sessions.cursor() }, Asking::Subscribe).is_some()
-                };
-                if !subscribed {
-                    return Err("The connection to the host was lost.".to_owned());
-                }
-            }
-            SubscribeMode::None => {}
-        }
-        let watched = self.shared.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        let watched_set: std::collections::HashSet<&SessionId> = watched.iter().collect();
-        self.timelines.retain(|s, _| watched_set.contains(s));
-        self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).retain(|s, _| watched_set.contains(s));
-        let mut unsent_watched: Vec<SessionId> = Vec::new();
-        let mut queue_full = false;
-        for session in watched.iter().rev() {
-            if queue_full {
-                unsent_watched.push(session.clone());
-                continue;
-            }
-            let cursor = self.timelines.get(session).and_then(|timeline| timeline.cursor);
-            match self
-                .shared
-                .awaited_best_effort(Call::Watch { session: session.clone(), cursor }, Asking::Watch(session.clone()))
-            {
-                BestEffortSend::Sent => {}
-                BestEffortSend::Full => {
-                    queue_full = true;
-                    unsent_watched.push(session.clone());
-                }
-                BestEffortSend::Disconnected => {
-                    return Err("The connection to the host was lost.".to_owned());
-                }
-            }
-        }
-        if !unsent_watched.is_empty() {
-            let drop_set: std::collections::HashSet<&SessionId> = unsent_watched.iter().collect();
-            self.shared
-                .watched
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .retain(|s| !drop_set.contains(s));
-            self.timelines.retain(|s, _| !drop_set.contains(s));
-            self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).retain(|s, _| !drop_set.contains(s));
-        }
-        self.shared.give_said(None);
-        self.emit_link(Link::Connected);
-        loop {
-            let frame = match next(&mut stream, &mut reader) {
-                Ok(frame) => frame,
-                Err(why) => {
-                    if subscribe_stalled.load(Ordering::Acquire) {
-                        // `Hello` already succeeded, so the host is alive; report a transient
-                        // drop (`Link::Lost` + reconnect) rather than `Link::NoHost` so the app
-                        // does not spawn a duplicate `icebowd start`.
-                        return Err("Timed out waiting for the host's initial state.".to_owned());
-                    }
-                    return Err(why);
-                }
-            };
-            self.shared.heard.fetch_add(1, Ordering::Relaxed);
-            match frame {
-                Frame::Event(event) => {
-                    let gone_id = match &event {
-                        Event::Gone { id, .. } => Some(id.clone()),
-                        _ => None,
-                    };
-                    let heard = self.sessions.hear(event);
-                    *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = self.sessions.cursor();
-                    match heard {
-                        Heard::Sessions => {
-                            if let Some(gone) = gone_id {
-                                self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != gone);
-                                self.timelines.remove(&gone);
-                                self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).remove(&gone);
-                            }
-                            emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
-                        }
-                        Heard::Projects => emit(&self.hear, Update::Projects(self.sessions.projects().to_vec())),
-                        Heard::Devices(devices) => emit(&self.hear, Update::Devices(devices)),
-                        Heard::Everything => {
-                            if let Some(synced) = &self.subscribe_synced {
-                                synced.store(true, Ordering::Release);
-                            }
-                            self.shared.subscribe_synced.store(true, Ordering::Release);
-                            self.shared.notify_watchdog();
-                            if matches!(self.subscribe, SubscribeMode::Full) {
-                                let known: std::collections::HashSet<&SessionId> =
-                                    self.sessions.list().iter().map(|s| &s.id).collect();
-                                self.shared
-                                    .watched
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .retain(|s| known.contains(s));
-                                self.timelines.retain(|s, _| known.contains(s));
-                                self.shared
-                                    .cursors
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .retain(|s, _| known.contains(s));
-                            }
-                            emit(&self.hear, Update::Projects(self.sessions.projects().to_vec()));
-                            emit(&self.hear, Update::Sessions(self.sessions.list().to_vec()));
-                        }
-                        Heard::Stale => {}
-                        Heard::Gap => match &self.subscribe {
-                            SubscribeMode::Light { session } if self.shared.light_errand.load(Ordering::Relaxed) => {
-                                let _ = self
-                                    .shared
-                                    .awaited(Call::SubscribeLight { session: session.clone() }, Asking::Subscribe);
-                            }
-                            SubscribeMode::None => {}
-                            _ => {
-                                let _ = self.shared.awaited(Call::Subscribe { cursor: None }, Asking::Subscribe);
-                            }
-                        },
-                    }
-                }
-                Frame::ResponsePart { .. } | Frame::EventPart { .. } => {
-                    return Err("Incomplete event from the host.".into());
-                }
-                Frame::Replay { session, finished } => {
-                    if !self.shared.is_watched(&session) {
-                        self.timelines.remove(&session);
-                        continue;
-                    }
-                    let timeline = self.timelines.entry(session.clone()).or_default();
-                    timeline.replaying = !finished;
-                    if finished {
-                        timeline.synced = true;
-                        emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
-                    }
-                }
-                Frame::Item { session, seq, at, item } => {
-                    if !self.shared.is_watched(&session) {
-                        self.timelines.remove(&session);
-                        continue;
-                    }
-                    let timeline = self.timelines.entry(session.clone()).or_default();
-                    if timeline.cursor.is_none_or(|heard| seq > heard) {
-                        timeline.cursor = Some(seq);
-                        self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), seq);
-                        let step = |text: String, by: By| Step {
-                            text,
-                            by,
-                            about: Vec::new(),
-                            from: None,
-                            drawn: None,
-                            canvas: None,
-                            plugin_card: None,
-                            role: None,
-                            spawned: None,
-                            compacted: None,
-                            detail: None,
-                            files: Vec::new(),
-                            mentions: Vec::new(),
-                            todos: Vec::new(),
-                            at,
-                            seq: seq.0,
-                            point: None,
-                        };
-                        match item {
-                            Item::Step { text, moment, detail } => {
-                                apply_step(&mut timeline.steps, text, moment, detail, at, seq.0);
-                            }
-                            Item::Withdrawn { held } => {
-                                emit(&self.hear, Update::Delivery { session, held, turn: None });
-                                continue;
-                            }
-                            Item::Said { delivery, text, about, from, files } => {
-                                if let Some(delivery) = delivery {
-                                    emit(
-                                        &self.hear,
-                                        Update::Delivery {
-                                            session: session.clone(),
-                                            held: delivery.held,
-                                            turn: Some(delivery.turn),
-                                        },
-                                    );
-                                }
-                                timeline.steps.push(Step { about, from, files, ..step(text, By::Person) });
-                            }
-                            Item::Mentions { sessions } => {
-                                timeline.steps.push(Step { mentions: sessions, ..step(String::new(), By::Mentions) });
-                            }
-                            Item::Note { text } => timeline.steps.push(step(text, By::AgentSaid)),
-                            Item::Visual { title, svg } => {
-                                timeline.steps.push(Step { drawn: Some(svg), ..step(title, By::Visual) });
-                            }
-                            Item::Canvas { producer, id, title, rev } => {
-                                timeline.steps.push(Step {
-                                    canvas: Some(CanvasRef { producer, id, rev }),
-                                    ..step(title, By::Canvas)
-                                });
-                            }
-                            Item::PluginCard { plugin, card_id, title, subtitle, body, blocks, tone, actions } => {
-                                if let Some(existing) = timeline.steps.iter_mut().find(|s| {
-                                    s.plugin_card.as_ref().is_some_and(|c| c.plugin == plugin && c.card_id == card_id)
-                                }) {
-                                    existing.text = title;
-                                    existing.plugin_card =
-                                        Some(PluginCardRef { plugin, card_id, subtitle, body, blocks, tone, actions });
-                                } else {
-                                    timeline.steps.push(Step {
-                                        plugin_card: Some(PluginCardRef {
-                                            plugin,
-                                            card_id,
-                                            subtitle,
-                                            body,
-                                            blocks,
-                                            tone,
-                                            actions,
-                                        }),
-                                        ..step(title, By::PluginCard)
-                                    });
-                                }
-                            }
-                            Item::Role { handle, label, agent, child, asked, host, computer } => {
-                                timeline.steps.push(Step {
-                                    role: Some(RoleRef { handle, label, agent, child, host, computer }),
-                                    ..step(asked, By::Role)
-                                });
-                            }
-                            Item::Spawned { child, computer, here, agent, model, effort, swapped_from, asked } => {
-                                timeline.steps.push(Step {
-                                    spawned: Some(SpawnedRef {
-                                        child,
-                                        computer,
-                                        here,
-                                        agent,
-                                        model,
-                                        effort,
-                                        swapped_from,
-                                    }),
-                                    ..step(asked, By::Spawned)
-                                });
-                            }
-                            Item::Todos { items } => {
-                                timeline.steps.push(Step { todos: items, ..step(String::new(), By::Todos) });
-                            }
-                            Item::Proposal { text } => timeline.steps.push(step(text, By::Proposal)),
-                            Item::Picture { file, step: of } => {
-                                timeline.steps.push(Step {
-                                    files: vec![file.clone()],
-                                    detail: of.map(|id| icebow_proto::StepDetail { id, ..Default::default() }),
-                                    ..step(file.name, By::Picture)
-                                });
-                            }
-                            Item::Message { text, turn } => {
-                                timeline.steps.push(step(text.clone(), By::Answer));
-                                emit(&self.hear, Update::Message { session: session.clone(), text, turn });
-                            }
-                            Item::Point { of, point } => {
-                                let said =
-                                    timeline.steps.iter_mut().find(|step| step.seq == of && step.by == By::Person);
-                                let Some(said) = said else { continue };
-                                said.point = Some(point);
-                            }
-                            Item::Rewound { to } => timeline.steps.retain(|step| step.seq < to),
-                            Item::Compacted { id, status, trigger, before_tokens, after_tokens, summary, error } => {
-                                let label = compaction_label(status, before_tokens, after_tokens, error.as_deref());
-                                let info = CompactionRef {
-                                    id: id.clone(),
-                                    status,
-                                    trigger,
-                                    before_tokens,
-                                    after_tokens,
-                                    summary,
-                                    error,
-                                };
-                                if let Some(existing) =
-                                    timeline.steps.iter_mut().find(|s| s.compacted.as_ref().is_some_and(|c| c.id == id))
-                                {
-                                    existing.text = label;
-                                    existing.compacted = Some(info);
-                                    existing.at = at;
-                                } else {
-                                    timeline.steps.push(Step { compacted: Some(info), ..step(label, By::Compacted) });
-                                }
-                            }
-                            Item::CompletionReview { answer, accepted } => {
-                                timeline.steps.push(step(String::new(), By::CompletionReview { answer, accepted }));
-                            }
-                            Item::Unknown => continue,
-                        }
-                        if !timeline.replaying {
-                            timeline.synced = true;
-                            emit(&self.hear, Update::Steps { session, steps: timeline.steps.clone() });
-                        }
-                    }
-                }
-                Frame::Saying { session, text } => emit(&self.hear, Update::Saying { session, text }),
-                Frame::Busy { session, text } => emit(&self.hear, Update::Busy { session, text }),
-                Frame::Res { id, answer } => self.answered(id, answer),
-                Frame::Settings(settings) => emit(&self.hear, Update::Settings(settings)),
-                Frame::Reach { reach } => self.moved(&reach),
-                Frame::Asking { asking, at_computer } => emit(&self.hear, Update::Asking { asking, at_computer }),
-                Frame::Activity(activity) => emit(&self.hear, Update::Activity(activity)),
-                Frame::Output { terminal, data, fresh } => {
-                    emit(&self.hear, Update::Output { terminal, data: data.0, fresh })
-                }
-                Frame::Copied { terminal, text } => emit(&self.hear, Update::Copied { terminal, text }),
-                Frame::Terminals { terminals } => emit(&self.hear, Update::Terminals(terminals)),
-                Frame::Simulators { simulators } => emit(&self.hear, Update::Simulators(simulators)),
-                Frame::Canvas { canvas } => emit(&self.hear, Update::Canvas(canvas)),
-                Frame::CanvasRemoved { scope, producer, id } => {
-                    emit(&self.hear, Update::CanvasRemoved { scope, producer, id })
-                }
-                Frame::PreviewCommand { request_id, session, command } => {
-                    emit(&self.hear, Update::PreviewCommand { request_id, session, command })
-                }
-                Frame::RexList(list) => emit(&self.hear, Update::RexList(list)),
-                Frame::RexPane(pane) => emit(&self.hear, Update::RexPane(pane)),
-                Frame::RexOutput { host_id, session_id, block_id, data, fresh, nonce } => {
-                    emit(&self.hear, Update::RexOutput { host_id, session_id, block_id, data: data.0, fresh, nonce })
-                }
-                Frame::RexError { host_id, session_id, block_id, error } => {
-                    emit(&self.hear, Update::RexError { host_id, session_id, block_id, error })
-                }
-                Frame::Team(snapshot) => emit(&self.hear, Update::Team(snapshot)),
-                Frame::BoardPost { root, post } => emit(&self.hear, Update::BoardPost { root, post }),
-                Frame::PluginHaptic(command) => emit(&self.hear, Update::PluginHaptic(command)),
-                Frame::Bye { reason } => return Err(reason),
-                Frame::Hello(_) | Frame::Req { .. } => {}
-            }
-        }
+    /// Lets go of all that was heard from a host that this device no longer sees.
+    fn start_over(&mut self) {
+        self.give_back(self.shared.outbox.clear());
+        self.sessions = Sessions::default();
+        *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.timelines.clear();
+        self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     /// Points the pictures of `detail` where this device reaches them; one it cannot reach keeps
@@ -1621,12 +853,7 @@ impl Keeper {
             if path.bytes().any(|b| b <= b' ' || b == 0x7f) {
                 return None;
             }
-            let port = port.parse().ok()?;
-            let port = match &self.host {
-                Host::Here(_) => port,
-                Host::Linked { .. } => self.shared.doors.to(port).ok()?,
-            };
-            Some(format!("http://127.0.0.1:{port}/{path}"))
+            result_at(&self.host, &self.shared.doors, port.parse().ok()?, path)
         };
         let reached = resolve();
         if reached.is_none() {

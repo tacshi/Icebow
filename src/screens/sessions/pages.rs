@@ -3,6 +3,7 @@
 
 use crate::i18n::{Tr, tr, tr_args};
 use icebow_client::Link;
+use icebow_ground::IN_BROWSER;
 use icebow_proto::ProjectId;
 use nsh_core::prelude::*;
 
@@ -30,7 +31,7 @@ use crate::{
     ui::{
         LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list, column_list_with_pull,
         connecting_notice, hint_with_detail, home, home_around_line, just_chat_row, label, listing_with, note, notice,
-        pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack,
+        on_a_computer, pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack,
         stacked_over_picture, suggestion, waiting,
     },
 };
@@ -126,12 +127,17 @@ fn connecting_page(desk: Desk, host: Host, settings_open: Open) -> AnyElement {
         }
     };
     connecting_notice(headline, peers, settled, settled_note, move || {
+        // A page works with the host it came from alone.
+        if IN_BROWSER {
+            return view().into_element();
+        }
         button(Variant::Default, Size::Md, Tr("app.sessions_pages.add_another_computer"))
             .on_press(move || settings_open.set(Some(settings::PAIRED)))
             .nav_focus_scoped(NavZone::Session, 1, 10, true, move || {
                 settings_open.set(Some(settings::PAIRED));
                 true
             })
+            .into_element()
     })
     .into_element()
 }
@@ -230,12 +236,14 @@ fn nothing(
         .into_element(),
         Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),
         Showing::Unpaired => {
-            let about = if scans() {
+            let about = if IN_BROWSER {
+                tr("settings.paired.add_help_page")
+            } else if scans() {
                 tr_args("settings.paired.add_help_scan", &[("device", &crate::i18n::tr_device(this_device()))])
             } else {
                 tr("settings.paired.add_help_code")
             };
-            let local_option = is_desktop().then(|| {
+            let local_option = on_a_computer().then(|| {
                 view()
                     .mt_5()
                     .pt_4()

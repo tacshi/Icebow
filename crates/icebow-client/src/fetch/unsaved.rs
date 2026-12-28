@@ -1,0 +1,14 @@
+//! A page has no folder to save to and cannot wait: the browser fetches and saves what the page gives
+//! it the address of.
+
+use std::path::{Path, PathBuf};
+
+const ITSELF: &str = "A browser saves files itself.";
+
+pub fn save(_from: &str, _name: &str, _folder: &Path) -> Result<PathBuf, String> {
+    Err(ITSELF.to_owned())
+}
+
+pub fn fetch_bytes(_url: &str, _max_bytes: usize) -> Result<Vec<u8>, String> {
+    Err(ITSELF.to_owned())
+}

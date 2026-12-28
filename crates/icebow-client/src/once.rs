@@ -2,19 +2,22 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use web_time::Instant;
 
 use icebow_link::DialError;
 use icebow_proto::{
-    Answer, Bytes, Call, Described, Feature, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree,
-    try_encode_wire,
+    Answer, Call, Described, Feature, Frame, Hello, HostId, HostSettings, Reader, SessionId, agree, try_encode_wire,
 };
 use serde_json::Value;
 
-use crate::client::{Host, VERSIONS, next};
+use crate::{
+    client::{Host, VERSIONS, next},
+    upload::{PART, Put, Upload},
+};
 
-const PART: usize = 256 * 1024;
 const ONCE_HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const ONCE_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -335,8 +338,8 @@ fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String
             return Err(format!("{name} is a folder. A folder is attached only on the computer it is on."));
         }
         let mut from = std::fs::File::open(file).map_err(unread)?;
-        let (mut id, mut at, mut part) = (None::<String>, 0_u64, vec![0_u8; PART]);
-        let mut put = None::<String>;
+        let (mut upload, mut part) = (Upload::of(name.clone()), vec![0_u8; PART]);
+        let mut last = 0;
         loop {
             let mut filled = 0;
             while filled < PART {
@@ -346,21 +349,19 @@ fn attach_uploaded(host: &Host, files: &[PathBuf]) -> Result<Vec<(String, String
                 }
                 filled += n;
             }
-            if filled == 0 && id.is_some() {
+            // Its end came right after a whole part.
+            if filled == 0 && last == PART {
                 break;
             }
-            let call = Call::Attach { id: id.clone(), name: name.clone(), at, data: Bytes(part[..filled].to_vec()) };
-            let answer = asking.ask(call)?;
-            at += filled as u64;
-            id = answer["id"].as_str().map(str::to_owned);
-            put = answer["path"].as_str().map(str::to_owned);
-            if id.is_none() || filled < PART {
+            let answer = asking.ask(upload.part(&part[..filled]))?;
+            upload.took(&answer)?;
+            last = filled;
+            if filled < PART {
                 break;
             }
         }
-        let id = id.ok_or_else(|| "The host did not say the id of the uploaded file.".to_owned())?;
-        let put = put.ok_or_else(|| "The host did not say where it put the file.".to_owned())?;
-        sent.push((id, name, put));
+        let Put { id, path } = upload.done()?;
+        sent.push((id, name, path));
     }
     Ok(sent)
 }

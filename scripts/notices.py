@@ -27,7 +27,10 @@ TARGETS = [
     "aarch64-apple-ios",
     "aarch64-linux-android",
     "x86_64-unknown-linux-musl",
+    "wasm32-unknown-unknown",
 ]
+# What is built for a target, where that is not every program.
+ONLY = {"wasm32-unknown-unknown": {"icebow"}}
 GO_TARGETS = [("darwin", "arm64"), ("windows", "amd64"), ("android", "arm64")]
 ALLOWED = {
     "0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0",
@@ -87,7 +90,7 @@ def crates():
         meta = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target))
         packages = {p["id"]: p for p in meta["packages"]}
         nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-        waiting = list(meta["workspace_members"])
+        waiting = [at for at in meta["workspace_members"] if packages[at]["name"] in ONLY.get(target, {packages[at]["name"]})]
         reached = set()
         while waiting:
             at = waiting.pop()

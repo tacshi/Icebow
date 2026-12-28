@@ -1,6 +1,7 @@
 use icebow_proto::{StepDetail, StepStatus};
 
-use super::*;
+use super::{steps::apply_step, *};
+use crate::link::By;
 
 #[test]
 fn step_updates_with_matching_id_fold_in_place_within_the_same_turn() {

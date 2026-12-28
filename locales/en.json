@@ -10,7 +10,6 @@
       "not_sent": "Not sent",
       "open_the_session_it_is_for_then_try_agai": "Open the session it is for, then try again.",
       "sending": "Sending…",
-      "sending_did_not_finish": "Sending did not finish.",
       "sent_to_chat": "Sent to chat",
       "there_was_nothing_in_it_to_send": "There was nothing in it to send."
     },
@@ -20,7 +19,6 @@
       "connect_cloudflare": "Connect Cloudflare",
       "connect_cloudflare_hint": "Connect your Cloudflare account to publish live links directly, with no CLI needed.",
       "copy_link": "Copy link",
-      "could_not_load_cloudflare_accounts": "Could not load Cloudflare accounts.",
       "could_not_save_canvas_html": "Could not save canvas HTML.",
       "could_not_save_canvas_html_why": "Could not save canvas HTML: %{why}",
       "export_open_cloudflare_drop": "Export & open Cloudflare Drop",
@@ -36,7 +34,6 @@
       "publishes_a_standalone_snapshot_public_t": "Publishes a permanent public snapshot (including canvas state). Stays live until you delete the Worker in Cloudflare.",
       "publishes_to_account_permanent": "Publishes to %{account}. Stays live until you delete the Worker in Cloudflare.",
       "publishing": "Publishing…",
-      "publishing_the_canvas_did_not_complete": "Publishing the canvas did not complete.",
       "saved_file_name_drag_it_onto_cloudflare": "Saved %{file_name} — drag it onto Cloudflare Drop.",
       "saved_file_name_to_folder": "Saved %{file_name} to %{folder}.",
       "saved_name": "Saved %{name}",
@@ -1710,6 +1707,9 @@
       "pane_actions": "Pane actions",
       "reconnect_terminal_stream": "Reconnect terminal stream"
     },
+    "stage": {
+      "a_browser_cannot_preview_what_a_computer": "A browser cannot preview what a computer serves to itself. Use the Icebow app."
+    },
     "status": {
       "asking": "Asking…",
       "connecting": "Connecting…",
@@ -1791,7 +1791,6 @@
       "choose_files_title": "Upload files to terminal",
       "clipboard_is_empty": "Clipboard is empty.",
       "the_file_chooser_could_not_open_why": "The file chooser could not open: %{why}",
-      "the_file_could_not_be_uploaded": "The file could not be uploaded.",
       "upload_button": "Upload",
       "upload_file": "Upload File…",
       "upload_photo": "Upload Photo…"
@@ -3286,9 +3285,6 @@
       "disconnecting": "Disconnecting…",
       "empty": "Nothing yet. Add GitHub, GitLab, Linear, Slack, and more.",
       "error": {
-        "disconnect_account_failed": "Could not disconnect that account. Try again.",
-        "disconnect_service_failed": "Could not disconnect that service. Try again.",
-        "discover_failed": "Could not find sign-in details automatically.",
         "discover_manual": "Could not find sign-in details automatically. Enter them under More options.",
         "enter_client_id": "Enter the client ID to continue.",
         "enter_domain": "Enter the service domain first.",
@@ -3296,19 +3292,12 @@
         "enter_server": "Enter the server address first.",
         "enter_server_open": "Enter the server address first so Icebow knows where to open.",
         "fill_urls": "Use Find details, or fill in both addresses under More options.",
-        "finish_sign_in_failed": "Could not finish sign-in. Try again.",
         "github_code_expired": "The sign-in code expired before GitHub confirmed it. Start again for a fresh code.",
         "github_no_code": "GitHub did not send a sign-in code. Try again.",
-        "github_sign_out_failed": "Could not sign out of GitHub. Try again.",
-        "github_start_failed": "Could not start GitHub sign-in. Try again.",
-        "import_cli_failed": "Could not import the CLI sign-in. Try again.",
         "no_host_online": "No paired computer is currently online.",
         "paste_api_key": "Paste your API key to continue.",
         "paste_callback": "Paste the confirmation link or code from your browser.",
-        "paste_sign_in_key": "Paste your sign-in key to continue.",
-        "save_connection_failed": "Could not save that connection. Try again.",
-        "save_key_failed": "Could not save that key. Try again.",
-        "start_sign_in_failed": "Could not start sign-in. Try again."
+        "paste_sign_in_key": "Paste your sign-in key to continue."
       },
       "for_custom_plugins": "%{subtitle} · For custom plugins",
       "forge": {
@@ -3825,19 +3814,12 @@
     "paired": {
       "add_computer": "Add a computer…",
       "add_help_code": "On the computer, open Icebow’s Settings, then Devices, and choose Add a device. Type the code it shows, or paste its long code if it is on another network.",
+      "add_help_page": "On the computer, open Icebow’s Settings, then Devices, and choose Add a device. Type the code it shows.",
       "add_help_own": "On the other computer, open Icebow’s Settings, then Devices, and choose Add a device. Type the code it shows here, or paste its long code if it is on another network. Each computer then sees the other’s sessions.",
       "add_help_scan": "On the computer, open Icebow’s Settings, then Devices, and choose Add a device. Type the code it shows, or scan it. This %{device} needs to be on the same Wi‑Fi.",
       "any_enabled": "Any enabled",
       "ask_me_first": "Ask me first",
       "away": "Away",
-      "browser": {
-        "about": "Sessions open at an address only this computer can reach. Browsers you let in are listed with your devices.",
-        "group": "In a browser",
-        "open": "Open",
-        "open_about": "Opens in this computer’s browser. The address works once, for five minutes.",
-        "open_title": "Let a browser in",
-        "title": "Use Icebow in a browser"
-      },
       "copied_long_code": "Copied. Paste it into Icebow on the other computer. It works once, for five minutes.",
       "defaults_only": "My defaults only",
       "devices_group": "Phones and other devices",

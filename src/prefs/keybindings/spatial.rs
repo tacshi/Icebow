@@ -9,10 +9,11 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use nsh_core::prelude::*;
+use web_time::Instant;
 
 static NEXT_SPATIAL_ID: AtomicU64 = AtomicU64::new(1);
 

@@ -349,6 +349,8 @@ pub fn pairing(
                     true
                 },
             );
+        // A long code is for a computer elsewhere, and a page works with the one it came from.
+        let paste = (!icebow_ground::IN_BROWSER).then_some(paste);
         return view().w_full().gap_2().child(field).child(pair).child(paste).child(why);
     }
     let (looking, read) = (signal(false), signal(false));

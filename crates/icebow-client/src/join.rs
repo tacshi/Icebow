@@ -1,8 +1,10 @@
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, channel},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use web_time::Instant;
 
 use icebow_proto::{Call, Computer, HostId};
 

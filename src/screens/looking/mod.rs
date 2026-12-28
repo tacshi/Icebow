@@ -1,5 +1,6 @@
 use crate::i18n::l;
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use icebow_ground::off_thread;
 use std::rc::Rc;
 
 use icebow_proto::{Call, Key};
@@ -8,7 +9,7 @@ use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*
 
 use crate::{
     desk::Desk,
-    host::{Host, off_thread},
+    host::Host,
     keybindings::{NavMode, NavZone, focus_scope},
     looking::Looking,
     ui::{

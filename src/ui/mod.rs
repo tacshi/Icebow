@@ -18,8 +18,8 @@ pub(crate) use button::{
     bindable, button, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
     frosted_interactive, glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button,
     picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
-    small_icon_button, small_icon_button_of, small_icon_button_sized, system_menu, tile_row, tool_button,
-    update_button, waiting_foot_icon_button, waiting_icon_button, way_button,
+    small_icon_button, small_icon_button_of, small_icon_button_sized, tile_row, tool_button, update_button,
+    waiting_foot_icon_button, waiting_icon_button, way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
@@ -42,8 +42,8 @@ pub(crate) use layout::{
     frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with, nav_bar_tabs, nav_bar_title,
     notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search, result_frame_with,
     result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list, side_list_with_pull,
-    side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll, stage_scroll_when, toast,
-    waiting,
+    side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll, stage_scroll_when, system_menu,
+    toast, waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
@@ -61,8 +61,8 @@ pub(crate) use motion::{
     swipe_spring, words_rise,
 };
 pub(crate) use room::{
-    BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, small, touch_target,
-    wide_stage,
+    BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, on_a_computer, small,
+    touch_target, wide_stage,
 };
 pub(crate) use session::turn::{
     KeptInputs, Unfolded, brief_text, history,

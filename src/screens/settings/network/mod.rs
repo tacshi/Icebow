@@ -6,6 +6,7 @@ mod rex;
 
 use std::time::Duration;
 
+use icebow_ground::IN_BROWSER;
 use icebow_proto::{
     EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings, ProxyMode, ProxySettings, TailscaleLoginRequest,
     TailscaleStatus,
@@ -26,7 +27,7 @@ use crate::{
     ui::{
         Icon, NavFocusable, STRONG, SegmentedStyle, Size, StatusPillTone, Type, Variant, Way, button,
         card_status_header, glides, group_footnote, group_of, group_of_with_footnote, hint_on, is_safe_http_url, label,
-        note, row_button, row_icon_button, rule, segmented, setting, spaced, toggle, ways,
+        note, on_a_computer, row_button, row_icon_button, rule, segmented, setting, spaced, toggle, ways,
     },
 };
 
@@ -974,7 +975,7 @@ fn client_tailscale_group(desk: Desk) -> impl IntoElement {
     let system_running = signal(false);
     if is_desktop() {
         drop(spawn(async move {
-            if let Some(st) = crate::host::off_thread(|| icebow_link::detect_tailscale(&[])).await {
+            if let Some(st) = icebow_ground::off_thread(|| icebow_link::detect_tailscale(&[])).await {
                 system_running.set(st.running);
             }
         }));
@@ -996,7 +997,7 @@ fn client_tailscale_group(desk: Desk) -> impl IntoElement {
 
 fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
     let has_incoming = own.is_some();
-    let has_outgoing = is_desktop();
+    let has_outgoing = on_a_computer();
     if !has_incoming && !has_outgoing {
         return None;
     }
@@ -1364,14 +1365,20 @@ pub(super) fn proxy_group(desk: Desk) -> impl IntoElement {
     )
 }
 
+/// Whether there is anything to set here: a browser reaches its host by its own ways, which leaves
+/// the Rex servers of the host.
+pub(super) fn has_any(desk: Desk) -> bool {
+    !IN_BROWSER || rex::shown_elsewhere(desk)
+}
+
 pub(super) fn network(desk: Desk, own: Option<Host>, _open: super::Open) -> impl IntoElement {
     let owning = signal(false);
-    let client_ts = own.is_none().then(|| client_tailscale_group(desk));
+    let client_ts = (own.is_none() && !IN_BROWSER).then(|| client_tailscale_group(desk));
     let rex_section = unified_rex_section(desk, own, owning);
     view()
         .child(own.map(|own| reachability_group(own, owning)))
         .child(client_ts)
         .child(rex_section)
         .child(previews_group(desk, own))
-        .child(proxy_group(desk))
+        .child((!IN_BROWSER).then(|| proxy_group(desk)))
 }

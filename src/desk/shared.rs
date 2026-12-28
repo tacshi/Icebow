@@ -2,10 +2,14 @@
 //! preferences, connections and plugins. The newest edit of each wins, wherever it was made, and a
 //! computer that was away catches up as it comes back.
 
+use icebow_ground::{
+    files::{self, Lasts},
+    off_thread,
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::Duration,
 };
 
 use icebow_proto::{
@@ -14,34 +18,23 @@ use icebow_proto::{
     normalize_pinned_spells, valid_pinned_spell,
 };
 use nsh_core::prelude::*;
+use web_time::{Instant, SystemTime};
 
 use super::Desk;
-use crate::host::{Host, off_thread};
+use crate::host::Host;
 
 const SHARED_CONFIG_FILE: &str = "shared_config.json";
 
 pub(super) fn load_shared_config(home: &Path) -> SharedConfig {
-    std::fs::read_to_string(home.join(SHARED_CONFIG_FILE))
+    files::read(&home.join(SHARED_CONFIG_FILE))
         .ok()
-        .and_then(|text| serde_json::from_str::<SharedConfig>(&text).ok())
+        .and_then(|text| serde_json::from_slice::<SharedConfig>(&text).ok())
         .unwrap_or_default()
 }
 
 fn save_shared_config(home: &Path, config: &SharedConfig) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
-
-    let _ = std::fs::create_dir_all(home);
     if let Ok(body) = serde_json::to_string_pretty(config) {
-        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
-        let tmp = home.join(format!("{SHARED_CONFIG_FILE}.tmp.{}.{seq}", std::process::id()));
-        if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
-            if std::fs::rename(&tmp, home.join(SHARED_CONFIG_FILE)).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
+        let _ = files::keep(&home.join(SHARED_CONFIG_FILE), format!("{body}\n").as_bytes(), Lasts::ForGood);
     }
 }
 
@@ -302,24 +295,27 @@ impl Desk {
             let src_asker = src_host.asker();
             let dst_asker = dst_host.asker();
             spawn(async move {
-                let _ = off_thread(move || {
-                    let raw = src_asker.ask(
-                        Call::ExportConnectorSecrets {
-                            forges: batch.forges,
-                            oauth_apps: batch.oauth_apps,
-                            accounts: batch.accounts,
-                            plugins: batch.plugins,
-                        },
-                        Duration::from_secs(15),
-                    )?;
+                let _ = async {
+                    let raw = src_asker
+                        .answer(
+                            Call::ExportConnectorSecrets {
+                                forges: batch.forges,
+                                oauth_apps: batch.oauth_apps,
+                                accounts: batch.accounts,
+                                plugins: batch.plugins,
+                            },
+                            Duration::from_secs(15),
+                        )
+                        .await?;
                     let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
                     let bundle: ConnectorSecretBundle =
                         serde_json::from_value(bundle_val).map_err(|e| format!("bad secret bundle: {e}"))?;
                     if !bundle.is_empty() {
-                        let _ = dst_asker.ask(Call::ImportConnectorSecrets { bundle }, Duration::from_secs(15))?;
+                        let _ =
+                            dst_asker.answer(Call::ImportConnectorSecrets { bundle }, Duration::from_secs(15)).await?;
                     }
                     Ok::<(), String>(())
-                })
+                }
                 .await;
             });
         }
@@ -409,17 +405,19 @@ impl Desk {
                 let pid = plugin_id.clone();
                 let expected_hash = meta.installed_hash.clone();
                 spawn(async move {
-                    let _ = off_thread(move || {
+                    let _ = async {
                         let raw = src_asker
-                            .ask(Call::ExportPluginBundle { plugin: pid, expected_hash }, Duration::from_secs(20))?;
+                            .answer(Call::ExportPluginBundle { plugin: pid, expected_hash }, Duration::from_secs(20))
+                            .await?;
                         let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
                         let bundle: PluginBundle =
                             serde_json::from_value(bundle_val).map_err(|e| format!("bad plugin bundle: {e}"))?;
                         if !bundle.files.is_empty() {
-                            let _ = dst_asker.ask(Call::ImportPluginBundle { bundle }, Duration::from_secs(30))?;
+                            let _ =
+                                dst_asker.answer(Call::ImportPluginBundle { bundle }, Duration::from_secs(30)).await?;
                         }
                         Ok::<(), String>(())
-                    })
+                    }
                     .await;
                 });
             }

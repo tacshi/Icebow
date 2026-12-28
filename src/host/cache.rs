@@ -14,6 +14,7 @@ use std::{
 };
 
 use icebow_client::Step;
+use icebow_ground::IN_BROWSER;
 use icebow_proto::{HostId, Project, SessionId, SessionSummary};
 use serde::{Deserialize, Serialize};
 
@@ -285,7 +286,8 @@ fn select_timelines_owned(
 /// Atomically persists `cache` to `<home>/snapshot_cache.json` unless `guard` has advanced past
 /// `expected_gen` (meaning a newer write or a cache clear has superseded this save).
 pub(super) fn save_if_current(home: &Path, cache: &HostCache, guard: &AtomicU64, expected_gen: u64) {
-    if guard.load(Ordering::Acquire) != expected_gen {
+    // A page comes from its host, so it is never shown without it.
+    if IN_BROWSER || guard.load(Ordering::Acquire) != expected_gen {
         return;
     }
     let Ok(bytes) = serde_json::to_vec(cache) else { return };

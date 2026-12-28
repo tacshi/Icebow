@@ -1,5 +1,6 @@
 //! Icebow's own updates in Settings → About: where they stand, and what to do about them.
 
+use icebow_ground::IN_BROWSER;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -37,28 +38,21 @@ pub(super) fn about_updates() -> Option<impl IntoElement> {
             ))
         },
     );
+    // A browser gets the app from its host each time.
+    let standing = group_of(
+        Tr("updates.title"),
+        view()
+            .child(setting(Tr("updates.icebow"), move || stage_says(&stage.get()), actions, crate::ui::compact()))
+            .child(offered)
+            .child(automatic),
+    );
     if untracked(|| updates.has_news()) {
         updates.news_read();
     }
-    Some(
-        view()
-            .child(group_of(
-                Tr("updates.title"),
-                view()
-                    .child(setting(
-                        Tr("updates.icebow"),
-                        move || stage_says(&stage.get()),
-                        actions,
-                        crate::ui::compact(),
-                    ))
-                    .child(offered)
-                    .child(automatic),
-            ))
-            .child(group_of(
-                move || tr_args("updates.whats_new", &[("version", &version())]),
-                spaced(notes(|| SharedString::from(whats_new()))),
-            )),
-    )
+    Some(view().child((!IN_BROWSER).then_some(standing)).child(group_of(
+        move || tr_args("updates.whats_new", &[("version", &version())]),
+        spaced(notes(|| SharedString::from(whats_new()))),
+    )))
 }
 
 /// The way to finish an update whose old host still runs, while it does.

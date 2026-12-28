@@ -5,6 +5,11 @@
 //! `window.icebow` bridge and live Icebow theme CSS variables.
 
 use crate::i18n::{Tr, plugin_canvas_title, tr, tr_args, tr_args_string};
+use icebow_ground::{
+    IN_BROWSER,
+    files::{self, Lasts},
+    off_thread,
+};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -34,19 +39,20 @@ mod bridge;
 use bridge::bridge_script_full;
 #[cfg(test)]
 use bridge::{bridge_script, bridge_script_with_options, bridge_script_with_print};
+mod framed;
 mod print;
 mod send_feedback;
 mod share;
 
 use crate::{
     desk::Desk,
-    host::{Host, downloads, off_thread},
+    host::{Host, downloads},
     keybindings::{NavZone, focus_scope},
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     timeline::CanvasCard,
     ui::{
         Icon, Ink, LineField, NavFocusable, STRONG, Size, Type, Variant, button, icon, icon_text_button, ink, label,
-        mono, small_icon_button, small_icon_button_of, tool_button,
+        mono, on_a_computer, small_icon_button, small_icon_button_of, tool_button,
     },
 };
 
@@ -105,19 +111,24 @@ pub(crate) fn prepare_html(raw_html: &str) -> String {
 /// scripts run, so HTML patches and manual reloads never revert to mount-time values.
 #[cfg(test)]
 pub(crate) fn prepare_html_with_context(raw_html: &str, state: &Value, theme: &Value) -> String {
-    prepare_html_with_context_and_csp(raw_html, state, theme, None)
+    prepare_html_with_context_and_csp(raw_html, "", state, theme, None)
 }
 
 /// Like [`prepare_html_with_context`], applying validated MCP App CSP domain allowlists when
-/// present (or Icebow's strict offline CSP when `csp` is `None`).
+/// present (or Icebow's strict offline CSP when `csp` is `None`). `first` goes into the `<head>` ahead
+/// of the bootstrap call: the scripts a browser has no web view to run before the page.
 pub(crate) fn prepare_html_with_context_and_csp(
     raw_html: &str,
+    first: &str,
     state: &Value,
     theme: &Value,
     csp: Option<&CanvasCsp>,
 ) -> String {
-    let bootstrap =
-        format!("<script>window.__icebowInit&&window.__icebowInit({},{});</script>", js_json(state), js_json(theme));
+    let bootstrap = format!(
+        "{first}<script>window.__icebowInit&&window.__icebowInit({},{});</script>",
+        js_json(state),
+        js_json(theme)
+    );
     prepare_canvas_html_with_csp(raw_html, &bootstrap, csp)
 }
 
@@ -209,6 +220,9 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
     let display_mode = if is_inline { "inline" } else { "fullscreen" };
 
     let initial_canvas = host.canvas(&scope, &producer, &id);
+    let title = initial_canvas
+        .as_ref()
+        .map_or_else(|| SharedString::from(id.clone()), |canvas| plugin_canvas_title(&producer, &id, &canvas.title));
     let initial_state = initial_canvas.as_ref().map(|c| c.state.clone()).unwrap_or_else(|| json!({}));
     let initial_mcp = initial_canvas.as_ref().and_then(|c| c.mcp_app.clone());
     let initial_theme = current_theme_json();
@@ -240,6 +254,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
     let prep_scope = scope.clone();
     let prep_producer = producer.clone();
     let prep_id = id.clone();
+    let carried = if IN_BROWSER { framed::carried(&initial_shim) } else { String::new() };
     let prepared_html = computed(move || {
         let html = raw_html.get();
         untracked(|| {
@@ -250,7 +265,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
             bootstrapped.with(|cell| {
                 *cell.borrow_mut() = (state.clone(), theme.clone());
             });
-            prepare_html_with_context_and_csp(&html, &state, &theme, csp.as_ref())
+            prepare_html_with_context_and_csp(&html, &carried, &state, &theme, csp.as_ref())
         })
     });
 
@@ -366,8 +381,9 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
     let msg_producer = producer.clone();
     let msg_id = id.clone();
 
-    web_view("")
-        .element_ref(&web_ref)
+    let web = web_view("");
+    let web = if IN_BROWSER { web } else { web.injected_java_script_before_content(initial_shim.clone()) };
+    web.element_ref(&web_ref)
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
@@ -375,8 +391,13 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
         .incognito(true)
         .zoomable(!is_desktop() && !is_inline)
         .allow_navigation::<&str>([])
-        .injected_java_script_before_content(initial_shim)
-        .html(move || prepared_html.get(), None)
+        .html(
+            move || {
+                let html = prepared_html.get();
+                if IN_BROWSER { framed::framed(&title, &html) } else { html }
+            },
+            None,
+        )
         .on_load(move |_: &WebNavigation| {
             error_msg.set(None);
             untracked(|| {

@@ -10,7 +10,6 @@
       "not_sent": "전송 안 됨",
       "open_the_session_it_is_for_then_try_agai": "해당 세션을 연 뒤 다시 시도하세요.",
       "sending": "보내는 중…",
-      "sending_did_not_finish": "전송이 완료되지 않았습니다.",
       "sent_to_chat": "채팅으로 보냄",
       "there_was_nothing_in_it_to_send": "보낼 내용이 없습니다."
     },
@@ -20,7 +19,6 @@
       "connect_cloudflare": "Cloudflare 연결",
       "connect_cloudflare_hint": "Cloudflare 계정을 연결하면 CLI 없이 바로 공개 링크를 게시할 수 있습니다.",
       "copy_link": "링크 복사",
-      "could_not_load_cloudflare_accounts": "Cloudflare 계정을 불러오지 못했습니다.",
       "could_not_save_canvas_html": "Canvas HTML을 저장하지 못했습니다.",
       "could_not_save_canvas_html_why": "Canvas HTML을 저장하지 못했습니다: %{why}",
       "export_open_cloudflare_drop": "내보내고 Cloudflare Drop 열기",
@@ -36,7 +34,6 @@
       "publishes_a_standalone_snapshot_public_t": "Canvas 상태를 포함한 영구 공개 스냅샷을 게시합니다. Cloudflare에서 Worker를 삭제할 때까지 유지됩니다.",
       "publishes_to_account_permanent": "%{account}에 게시합니다. Cloudflare에서 Worker를 삭제할 때까지 유지됩니다.",
       "publishing": "게시 중…",
-      "publishing_the_canvas_did_not_complete": "Canvas 게시가 완료되지 않았습니다.",
       "saved_file_name_drag_it_onto_cloudflare": "%{file_name} 저장됨 — Cloudflare Drop에 끌어다 놓으세요.",
       "saved_file_name_to_folder": "%{file_name}을(를) %{folder}에 저장했습니다.",
       "saved_name": "%{name} 저장됨",
@@ -1710,6 +1707,9 @@
       "pane_actions": "창 작업",
       "reconnect_terminal_stream": "터미널 스트림 다시 연결"
     },
+    "stage": {
+      "a_browser_cannot_preview_what_a_computer": "컴퓨터가 자신에게만 제공하는 내용은 브라우저에서 미리 볼 수 없습니다. Icebow 앱을 사용하세요."
+    },
     "status": {
       "asking": "묻는 중…",
       "connecting": "연결 중…",
@@ -1791,7 +1791,6 @@
       "choose_files_title": "터미널에 파일 업로드",
       "clipboard_is_empty": "클립보드가 비어 있습니다.",
       "the_file_chooser_could_not_open_why": "파일 선택기를 열 수 없습니다: %{why}",
-      "the_file_could_not_be_uploaded": "파일을 업로드할 수 없습니다.",
       "upload_button": "업로드",
       "upload_file": "파일 업로드…",
       "upload_photo": "사진 업로드…"
@@ -3286,9 +3285,6 @@
       "disconnecting": "연결 해제 중…",
       "empty": "아직 연결된 항목이 없습니다. GitHub, GitLab, Linear, Slack 등을 추가해 보세요.",
       "error": {
-        "disconnect_account_failed": "해당 계정의 연결을 해제하지 못했습니다. 다시 시도하세요.",
-        "disconnect_service_failed": "해당 서비스의 연결을 해제하지 못했습니다. 다시 시도하세요.",
-        "discover_failed": "로그인 정보를 자동으로 찾지 못했습니다.",
         "discover_manual": "로그인 정보를 자동으로 찾지 못했습니다. 추가 옵션에서 직접 입력하세요.",
         "enter_client_id": "계속하려면 클라이언트 ID를 입력하세요.",
         "enter_domain": "먼저 서비스 도메인을 입력하세요.",
@@ -3296,19 +3292,12 @@
         "enter_server": "먼저 서버 주소를 입력하세요.",
         "enter_server_open": "Icebow가 열 위치를 알 수 있도록 먼저 서버 주소를 입력하세요.",
         "fill_urls": "정보 자동 찾기를 사용하거나 추가 옵션에서 두 주소를 모두 입력하세요.",
-        "finish_sign_in_failed": "로그인을 완료하지 못했습니다. 다시 시도하세요.",
         "github_code_expired": "GitHub에서 확인되기 전에 로그인 코드가 만료되었습니다. 새 코드를 받으려면 다시 시작하세요.",
         "github_no_code": "GitHub에서 로그인 코드를 보내지 않았습니다. 다시 시도하세요.",
-        "github_sign_out_failed": "GitHub에서 로그아웃하지 못했습니다. 다시 시도하세요.",
-        "github_start_failed": "GitHub 로그인을 시작하지 못했습니다. 다시 시도하세요.",
-        "import_cli_failed": "CLI 로그인 정보를 가져오지 못했습니다. 다시 시도하세요.",
         "no_host_online": "현재 온라인 상태인 페어링된 컴퓨터가 없습니다.",
         "paste_api_key": "계속하려면 API 키를 붙여넣으세요.",
         "paste_callback": "브라우저에서 받은 확인 링크나 코드를 붙여넣으세요.",
-        "paste_sign_in_key": "계속하려면 로그인 키를 붙여넣으세요.",
-        "save_connection_failed": "연결을 저장하지 못했습니다. 다시 시도하세요.",
-        "save_key_failed": "키를 저장하지 못했습니다. 다시 시도하세요.",
-        "start_sign_in_failed": "로그인을 시작하지 못했습니다. 다시 시도하세요."
+        "paste_sign_in_key": "계속하려면 로그인 키를 붙여넣으세요."
       },
       "for_custom_plugins": "%{subtitle} · 사용자 지정 플러그인용",
       "forge": {
@@ -3825,19 +3814,12 @@
     "paired": {
       "add_computer": "컴퓨터 추가…",
       "add_help_code": "컴퓨터에서 Icebow의 설정 › 기기로 이동해 기기 추가를 선택하세요. 표시된 코드를 입력하거나, 다른 네트워크에 있는 경우 긴 코드를 붙여넣으세요.",
+      "add_help_page": "컴퓨터에서 Icebow의 설정 › 기기로 이동해 기기 추가를 선택하세요. 표시된 코드를 입력하세요.",
       "add_help_own": "다른 컴퓨터에서 Icebow의 설정 › 기기로 이동해 기기 추가를 선택하세요. 표시된 코드를 입력하거나 다른 네트워크의 경우 긴 코드를 붙여넣으면 서로의 세션을 볼 수 있습니다.",
       "add_help_scan": "컴퓨터에서 Icebow의 설정 › 기기로 이동해 기기 추가를 선택하세요. 표시된 코드를 입력하거나 스캔하세요. 이 %{device} 기기가 같은 Wi‑Fi에 연결되어 있어야 합니다.",
       "any_enabled": "활성화된 모든 모델",
       "ask_me_first": "먼저 묻기",
       "away": "자리 비움",
-      "browser": {
-        "about": "이 컴퓨터에서만 접근할 수 있는 주소로 세션을 엽니다. 허용한 브라우저는 기기 목록에 표시됩니다.",
-        "group": "브라우저",
-        "open": "열기",
-        "open_about": "이 컴퓨터의 브라우저에서 엽니다. 주소는 5분 동안 한 번만 쓸 수 있습니다.",
-        "open_title": "브라우저 허용",
-        "title": "브라우저에서 Icebow 사용"
-      },
       "copied_long_code": "복사되었습니다. 다른 컴퓨터의 Icebow에 붙여넣으세요. 5분 동안 1회만 사용할 수 있습니다.",
       "defaults_only": "내 기본값만",
       "devices_group": "휴대폰 및 기타 기기",

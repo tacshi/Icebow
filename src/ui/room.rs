@@ -57,6 +57,11 @@ fn bar_room_in(across: f32) -> BarRoom {
     }
 }
 
+/// Whether the app is a program on a desktop computer, whose folders and other programs it can open.
+pub fn on_a_computer() -> bool {
+    is_desktop() && !icebow_ground::IN_BROWSER
+}
+
 pub const WIDE_STAGE_BREAKPOINT: f32 = 1180.0;
 
 pub fn wide_stage() -> bool {

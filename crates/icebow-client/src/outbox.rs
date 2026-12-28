@@ -9,8 +9,10 @@ use std::{
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
     sync::{Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use web_time::Instant;
 
 use icebow_proto::Call;
 
@@ -153,9 +155,13 @@ fn random_prefix() -> String {
     let half = || {
         let mut hasher = RandomState::new().build_hasher();
         hasher.write_u128(
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
+            web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
         );
+        #[cfg(not(target_arch = "wasm32"))]
         hasher.write_u32(std::process::id());
+        // A browser has no processes, and no random hashers either.
+        #[cfg(target_arch = "wasm32")]
+        hasher.write_u64(js_sys::Math::random().to_bits());
         hasher.finish()
     };
     format!("{:016x}{:016x}", half(), half())

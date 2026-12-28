@@ -366,7 +366,6 @@ pub enum Update {
     RewindsFiles(bool),
     ActsOnGit(bool),
     SearchesSessions(bool),
-    OpensInBrowsers(bool),
     /// Where the words of `query` were said in the host's sessions, the latest first.
     SessionMatches {
         query: String,

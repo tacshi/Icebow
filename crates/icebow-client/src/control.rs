@@ -2,8 +2,10 @@
 
 use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use web_time::Instant;
 
 use icebow_proto::{
     Branching, Call, Chosen, HostSettings, OptionKind, Saying, SessionId, SessionState, SessionSummary,

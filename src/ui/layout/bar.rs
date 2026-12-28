@@ -8,9 +8,9 @@ use nsh_core::{
 };
 
 use crate::ui::button::{
-    focus_ring, foot_dock_button, frosted_interactive, hint_on, small_icon_button, system_menu, tool_button,
-    waiting_icon_button,
+    focus_ring, foot_dock_button, frosted_interactive, hint_on, small_icon_button, tool_button, waiting_icon_button,
 };
+use crate::ui::layout::system_menu;
 use crate::ui::{
     icons::{Icon, icon},
     motion,

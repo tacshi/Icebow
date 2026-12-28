@@ -33,12 +33,18 @@ const THERE: Duration = Duration::from_secs(30);
 const GONE: Duration = Duration::from_secs(95);
 const HELD: usize = 256 * 1024;
 
-/// How a browser asks to be let in: with the key of an address, or as one that was before.
+/// How a browser asks to be let in: with the key of an address, with the digits of an invitation, or
+/// as one that was before.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Who {
     New {
         key: String,
+        #[serde(default)]
+        name: String,
+    },
+    Coded {
+        code: String,
         #[serde(default)]
         name: String,
     },
@@ -73,16 +79,23 @@ impl Browser {
         // Before its key is spent, so that it can try again with it.
         let place = inside.clone().try_acquire_owned().ok()?;
         let let_in = match serde_json::from_str(&who) {
-            Ok(Who::New { key, name }) => host.browsers().admit(&key, &name).ok(),
-            Ok(Who::Known { secret }) => host.browsers().known(&secret),
-            Err(_) => None,
+            Ok(Who::New { key, name }) => host.browsers().admit(&key, &name).map_err(|_| None),
+            Ok(Who::Coded { code, name }) => host.browsers().admit_by_code(&code, &name).map_err(Some),
+            Ok(Who::Known { secret }) => host.browsers().known(&secret).ok_or(None),
+            Err(_) => Err(None),
         };
         let answer = match &let_in {
-            Some(LetIn { secret, .. }) => json!({ "in": true, "secret": secret }),
-            None => json!({ "in": false }),
+            Ok(LetIn { device, secret }) => json!({
+                "in": true,
+                "secret": secret,
+                "device": device,
+                "host": icebow_link::own_host(host.home()),
+                "pass": host.browsers().pass(device).ok(),
+            }),
+            Err(left) => json!({ "in": false, "left": left }),
         };
         let told = tokio::time::timeout(WHO, socket.send(Message::text(answer.to_string()))).await;
-        let Some(LetIn { device, .. }) = let_in else {
+        let Ok(LetIn { device, .. }) = let_in else {
             let _ = tokio::time::timeout(WHO, socket.close(None)).await;
             return None;
         };

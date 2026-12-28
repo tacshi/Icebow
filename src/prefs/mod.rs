@@ -11,6 +11,10 @@ use std::{
     sync::OnceLock,
 };
 
+use icebow_ground::{
+    IN_BROWSER,
+    files::{self, Lasts},
+};
 use icebow_proto::{ProxyMode, ProxySettings};
 use nsh_core::prelude::*;
 
@@ -659,7 +663,8 @@ impl Default for Chosen {
 
 impl Chosen {
     fn read(folder: &Path) -> Self {
-        let file = std::fs::read_to_string(folder.join("prefs")).unwrap_or_default();
+        let file = files::read(&folder.join("prefs")).unwrap_or_default();
+        let file = String::from_utf8_lossy(&file);
         let mut chosen = Self::default();
         for (key, value) in file.lines().filter_map(|line| line.split_once('=')) {
             match (key.trim(), value.trim()) {
@@ -788,7 +793,6 @@ impl Chosen {
         fn clean_cell(s: &str) -> String {
             s.chars().filter(|&c| !matches!(c, '\n' | '\r' | '\t')).collect()
         }
-        let _ = std::fs::create_dir_all(folder);
         let mut out = format!("{LOOK}={}\n{ICON}={}\n", named(self.look), self.icon.key());
         if self.language != AppLanguage::System {
             out.push_str(&format!("{LANGUAGE}={}\n", self.language.key()));
@@ -896,25 +900,7 @@ impl Chosen {
             }
             out.push_str(&format!("{SIDECAR_PANE}={parent_home}\t{parent_id}\t{open}\n"));
         }
-        static NEXT_PREFS_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let seq = NEXT_PREFS_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = folder.join(format!("prefs.tmp.{}.{seq}", std::process::id()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        if let Ok(mut file) = opts.open(&tmp) {
-            if std::io::Write::write_all(&mut file, out.as_bytes()).is_ok() {
-                drop(file);
-                let _ = std::fs::rename(&tmp, folder.join("prefs"));
-            } else {
-                drop(file);
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        let _ = files::keep(&folder.join("prefs"), out.as_bytes(), Lasts::ForGood);
     }
 
     fn proxy(&self) -> ProxySettings {
@@ -1207,7 +1193,7 @@ impl Prefs {
     }
 
     pub(crate) fn preview_tunnels(&self) -> bool {
-        self.chosen.with(|chosen| chosen.preview_tunnels)
+        !IN_BROWSER && self.chosen.with(|chosen| chosen.preview_tunnels)
     }
 
     pub(crate) fn set_preview_tunnels(&self, on: bool) {
@@ -1384,7 +1370,9 @@ pub(crate) fn quota_strip_hideable() -> bool {
 }
 
 fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {
-    if cfg!(any(target_os = "ios", target_os = "android")) || std::env::var_os("ICEBOW_REMOTE").is_some() {
+    if cfg!(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))
+        || std::env::var_os("ICEBOW_REMOTE").is_some()
+    {
         return LocalHost::Off;
     }
     match explicit {

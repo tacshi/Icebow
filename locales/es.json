@@ -10,7 +10,6 @@
       "not_sent": "No enviado",
       "open_the_session_it_is_for_then_try_agai": "Abre la sesión correspondiente e inténtalo de nuevo.",
       "sending": "Enviando…",
-      "sending_did_not_finish": "El envío no terminó.",
       "sent_to_chat": "Enviado al chat",
       "there_was_nothing_in_it_to_send": "No había nada que enviar."
     },
@@ -20,7 +19,6 @@
       "connect_cloudflare": "Conectar Cloudflare",
       "connect_cloudflare_hint": "Conecta tu cuenta de Cloudflare para publicar enlaces directamente, sin CLI.",
       "copy_link": "Copiar enlace",
-      "could_not_load_cloudflare_accounts": "No se pudieron cargar las cuentas de Cloudflare.",
       "could_not_save_canvas_html": "No se pudo guardar el HTML de Canvas.",
       "could_not_save_canvas_html_why": "No se pudo guardar el HTML de Canvas: %{why}",
       "export_open_cloudflare_drop": "Exportar y abrir Cloudflare Drop",
@@ -36,7 +34,6 @@
       "publishes_a_standalone_snapshot_public_t": "Publica una instantánea pública permanente (incluido el estado del canvas). Permanece activa hasta que elimines el Worker en Cloudflare.",
       "publishes_to_account_permanent": "Se publica en %{account}. Permanece activo hasta que elimines el Worker en Cloudflare.",
       "publishing": "Publicando…",
-      "publishing_the_canvas_did_not_complete": "La publicación del Canvas no se completó.",
       "saved_file_name_drag_it_onto_cloudflare": "%{file_name} guardado: arrástralo a Cloudflare Drop.",
       "saved_file_name_to_folder": "%{file_name} guardado en %{folder}.",
       "saved_name": "%{name} guardado",
@@ -1710,6 +1707,9 @@
       "pane_actions": "Acciones del panel",
       "reconnect_terminal_stream": "Reconectar el flujo del terminal"
     },
+    "stage": {
+      "a_browser_cannot_preview_what_a_computer": "Un navegador no puede previsualizar lo que un ordenador sirve solo para sí mismo. Usa la app Icebow."
+    },
     "status": {
       "asking": "Preguntando…",
       "connecting": "Conectando…",
@@ -1791,7 +1791,6 @@
       "choose_files_title": "Subir archivos a la terminal",
       "clipboard_is_empty": "El portapapeles está vacío.",
       "the_file_chooser_could_not_open_why": "No se pudo abrir el selector de archivos: %{why}",
-      "the_file_could_not_be_uploaded": "No se pudo subir el archivo.",
       "upload_button": "Subir",
       "upload_file": "Subir archivo…",
       "upload_photo": "Subir foto…"
@@ -3286,9 +3285,6 @@
       "disconnecting": "Desconectando…",
       "empty": "Aún no hay nada. Añade GitHub, GitLab, Linear, Slack y más.",
       "error": {
-        "disconnect_account_failed": "No se pudo desconectar esa cuenta. Inténtalo de nuevo.",
-        "disconnect_service_failed": "No se pudo desconectar ese servicio. Inténtalo de nuevo.",
-        "discover_failed": "No se pudieron encontrar automáticamente los datos de inicio de sesión.",
         "discover_manual": "No se pudieron encontrar automáticamente los datos de inicio de sesión. Introdúcelos en Más opciones.",
         "enter_client_id": "Introduce el ID de cliente para continuar.",
         "enter_domain": "Introduce primero el dominio del servicio.",
@@ -3296,19 +3292,12 @@
         "enter_server": "Introduce primero la dirección del servidor.",
         "enter_server_open": "Introduce primero la dirección del servidor para que Icebow sepa dónde abrir.",
         "fill_urls": "Usa Buscar datos o rellena ambas direcciones en Más opciones.",
-        "finish_sign_in_failed": "No se pudo completar el inicio de sesión. Inténtalo de nuevo.",
         "github_code_expired": "El código de inicio de sesión caducó antes de que GitHub lo confirmara. Empieza de nuevo para obtener otro código.",
         "github_no_code": "GitHub no envió un código de inicio de sesión. Inténtalo de nuevo.",
-        "github_sign_out_failed": "No se pudo cerrar sesión en GitHub. Inténtalo de nuevo.",
-        "github_start_failed": "No se pudo iniciar el acceso con GitHub. Inténtalo de nuevo.",
-        "import_cli_failed": "No se pudo importar el inicio de sesión de la CLI. Inténtalo de nuevo.",
         "no_host_online": "Ningún equipo vinculado está en línea en este momento.",
         "paste_api_key": "Pega tu clave de API para continuar.",
         "paste_callback": "Pega el enlace o código de confirmación de tu navegador.",
-        "paste_sign_in_key": "Pega tu clave de inicio de sesión para continuar.",
-        "save_connection_failed": "No se pudo guardar esa conexión. Inténtalo de nuevo.",
-        "save_key_failed": "No se pudo guardar esa clave. Inténtalo de nuevo.",
-        "start_sign_in_failed": "No se pudo iniciar el acceso. Inténtalo de nuevo."
+        "paste_sign_in_key": "Pega tu clave de inicio de sesión para continuar."
       },
       "for_custom_plugins": "%{subtitle} · Para complementos personalizados",
       "forge": {
@@ -3825,19 +3814,12 @@
     "paired": {
       "add_computer": "Añadir un equipo…",
       "add_help_code": "En el equipo, abre Ajustes › Dispositivos en Icebow y elige Añadir un dispositivo. Escribe el código mostrado o pega el código largo si está en otra red.",
+      "add_help_page": "En el equipo, abre Ajustes › Dispositivos en Icebow y elige Añadir un dispositivo. Escribe el código mostrado.",
       "add_help_own": "En el otro equipo, abre Ajustes › Dispositivos en Icebow y elige Añadir un dispositivo. Escribe aquí el código mostrado o pega el código largo si está en otra red. Así ambos equipos verán sus sesiones.",
       "add_help_scan": "En el equipo, abre Ajustes › Dispositivos en Icebow y elige Añadir un dispositivo. Escribe el código mostrado o escanéalo. Este %{device} debe estar en la misma red Wi‑Fi.",
       "any_enabled": "Cualquiera habilitado",
       "ask_me_first": "Preguntarme primero",
       "away": "Ausente",
-      "browser": {
-        "about": "Las sesiones se abren en una dirección a la que solo llega este ordenador. Los navegadores que dejes entrar aparecen con tus dispositivos.",
-        "group": "En un navegador",
-        "open": "Abrir",
-        "open_about": "Se abre en el navegador de este ordenador. La dirección sirve una vez, durante cinco minutos.",
-        "open_title": "Dejar entrar a un navegador",
-        "title": "Usar Icebow en un navegador"
-      },
       "copied_long_code": "Copiado. Pégalo en Icebow en el otro equipo. Funciona una vez durante cinco minutos.",
       "defaults_only": "Solo mis predeterminados",
       "devices_group": "Teléfonos y otros dispositivos",

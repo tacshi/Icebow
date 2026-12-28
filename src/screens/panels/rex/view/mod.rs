@@ -671,6 +671,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 move |bytes| send(bytes),
                 active_application_cursor,
                 || true,
+                focus_active_terminal,
             )
             .with_actions(keys::TerminalKeyActions {
                 paste: do_paste_active.clone(),

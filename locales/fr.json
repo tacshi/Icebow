@@ -10,7 +10,6 @@
       "not_sent": "Non envoyé",
       "open_the_session_it_is_for_then_try_agai": "Ouvrez la session concernée, puis réessayez.",
       "sending": "Envoi…",
-      "sending_did_not_finish": "L’envoi n’a pas abouti.",
       "sent_to_chat": "Envoyé à la discussion",
       "there_was_nothing_in_it_to_send": "Il n’y avait rien à envoyer."
     },
@@ -20,7 +19,6 @@
       "connect_cloudflare": "Connecter Cloudflare",
       "connect_cloudflare_hint": "Connectez votre compte Cloudflare pour publier des liens directement, sans CLI.",
       "copy_link": "Copier le lien",
-      "could_not_load_cloudflare_accounts": "Impossible de charger les comptes Cloudflare.",
       "could_not_save_canvas_html": "Impossible d’enregistrer le HTML du Canvas.",
       "could_not_save_canvas_html_why": "Impossible d’enregistrer le HTML du Canvas : %{why}",
       "export_open_cloudflare_drop": "Exporter et ouvrir Cloudflare Drop",
@@ -36,7 +34,6 @@
       "publishes_a_standalone_snapshot_public_t": "Publie un instantané public permanent (y compris l’état du canvas). Reste en ligne jusqu’à ce que vous supprimiez le Worker dans Cloudflare.",
       "publishes_to_account_permanent": "Publie sur %{account}. Reste en ligne jusqu’à ce que vous supprimiez le Worker dans Cloudflare.",
       "publishing": "Publication…",
-      "publishing_the_canvas_did_not_complete": "La publication du Canvas n’a pas abouti.",
       "saved_file_name_drag_it_onto_cloudflare": "%{file_name} enregistré — glissez-le sur Cloudflare Drop.",
       "saved_file_name_to_folder": "%{file_name} enregistré dans %{folder}.",
       "saved_name": "%{name} enregistré",
@@ -1710,6 +1707,9 @@
       "pane_actions": "Actions du volet",
       "reconnect_terminal_stream": "Reconnecter le flux du terminal"
     },
+    "stage": {
+      "a_browser_cannot_preview_what_a_computer": "Un navigateur ne peut pas prévisualiser ce qu’un ordinateur ne sert qu’à lui-même. Utilisez l’app Icebow."
+    },
     "status": {
       "asking": "Demande…",
       "connecting": "Connexion…",
@@ -1791,7 +1791,6 @@
       "choose_files_title": "Téléverser des fichiers vers le terminal",
       "clipboard_is_empty": "Le presse-papiers est vide.",
       "the_file_chooser_could_not_open_why": "Impossible d’ouvrir le sélecteur de fichiers : %{why}",
-      "the_file_could_not_be_uploaded": "Le fichier n’a pas pu être envoyé.",
       "upload_button": "Téléverser",
       "upload_file": "Envoyer un fichier…",
       "upload_photo": "Envoyer une photo…"
@@ -3286,9 +3285,6 @@
       "disconnecting": "Déconnexion…",
       "empty": "Rien pour l’instant. Ajoutez GitHub, GitLab, Linear, Slack et plus.",
       "error": {
-        "disconnect_account_failed": "Impossible de déconnecter ce compte. Réessayez.",
-        "disconnect_service_failed": "Impossible de déconnecter ce service. Réessayez.",
-        "discover_failed": "Impossible de trouver automatiquement les détails de connexion.",
         "discover_manual": "Impossible de trouver automatiquement les détails de connexion. Saisissez-les sous Plus d’options.",
         "enter_client_id": "Saisissez l’ID client pour continuer.",
         "enter_domain": "Saisissez d’abord le domaine du service.",
@@ -3296,19 +3292,12 @@
         "enter_server": "Saisissez d’abord l’adresse du serveur.",
         "enter_server_open": "Saisissez d’abord l’adresse du serveur afin qu’Icebow sache où ouvrir la page.",
         "fill_urls": "Utilisez Rechercher les détails, ou renseignez les deux adresses sous Plus d’options.",
-        "finish_sign_in_failed": "Impossible de finaliser la connexion. Réessayez.",
         "github_code_expired": "Le code de connexion a expiré avant que GitHub ne le confirme. Recommencez pour obtenir un nouveau code.",
         "github_no_code": "GitHub n’a pas envoyé de code de connexion. Réessayez.",
-        "github_sign_out_failed": "Impossible de se déconnecter de GitHub. Réessayez.",
-        "github_start_failed": "Impossible de démarrer la connexion à GitHub. Réessayez.",
-        "import_cli_failed": "Impossible d’importer la connexion CLI. Réessayez.",
         "no_host_online": "Aucun ordinateur jumelé n’est en ligne actuellement.",
         "paste_api_key": "Collez votre clé API pour continuer.",
         "paste_callback": "Collez le lien ou le code de confirmation provenant de votre navigateur.",
-        "paste_sign_in_key": "Collez votre clé de connexion pour continuer.",
-        "save_connection_failed": "Impossible d’enregistrer cette connexion. Réessayez.",
-        "save_key_failed": "Impossible d’enregistrer cette clé. Réessayez.",
-        "start_sign_in_failed": "Impossible de démarrer la connexion. Réessayez."
+        "paste_sign_in_key": "Collez votre clé de connexion pour continuer."
       },
       "for_custom_plugins": "%{subtitle} · Pour extensions personnalisées",
       "forge": {
@@ -3825,19 +3814,12 @@
     "paired": {
       "add_computer": "Ajouter un ordinateur…",
       "add_help_code": "Sur l’ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez le code affiché ou collez son code long s’il est sur un autre réseau.",
+      "add_help_page": "Sur l’ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez le code affiché.",
       "add_help_own": "Sur l’autre ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez le code affiché ici ou collez son code long s’il est sur un autre réseau. Chaque ordinateur verra ensuite les sessions de l’autre.",
       "add_help_scan": "Sur l’ordinateur, ouvrez Réglages › Appareils dans Icebow, puis choisissez Ajouter un appareil. Saisissez ou scannez le code affiché. Cet appareil (%{device}) doit être sur le même Wi‑Fi.",
       "any_enabled": "Tout modèle activé",
       "ask_me_first": "Me demander d’abord",
       "away": "Absent",
-      "browser": {
-        "about": "Les sessions s’ouvrent à une adresse que seul cet ordinateur peut joindre. Les navigateurs autorisés figurent parmi vos appareils.",
-        "group": "Dans un navigateur",
-        "open": "Ouvrir",
-        "open_about": "S’ouvre dans le navigateur de cet ordinateur. L’adresse sert une fois, pendant cinq minutes.",
-        "open_title": "Autoriser un navigateur",
-        "title": "Utiliser Icebow dans un navigateur"
-      },
       "copied_long_code": "Copié. Collez-le dans Icebow sur l’autre ordinateur. Valide une seule fois pendant cinq minutes.",
       "defaults_only": "Mes valeurs par défaut uniquement",
       "devices_group": "Téléphones et autres appareils",

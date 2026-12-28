@@ -9,9 +9,10 @@ use super::menu::{card, heading, row, tick, words};
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, system_menu},
+        button::NavFocusable,
         chip::branch_chip,
         icons::{Icon, icon},
+        layout::system_menu,
         motion,
         text::{STRONG, Type, label},
     },

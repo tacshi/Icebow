@@ -3,11 +3,12 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use nsh_base::MenuButtonItem;
-use nsh_core::{Haptic, HapticImpact, prelude::*};
+use nsh_core::{Haptic, HapticImpact, TouchEvent, TouchPhase, platform::Os, prelude::*};
+use web_time::Instant;
 
 use crate::{
     terminal::Shells,
@@ -49,6 +50,7 @@ pub(crate) struct TerminalKeyTarget {
     send: Rc<dyn Fn(&str)>,
     app_cursor: Rc<dyn Fn() -> bool>,
     can_accept: Rc<dyn Fn() -> bool>,
+    refocus: Rc<dyn Fn()>,
     actions: Option<TerminalKeyActions>,
 }
 
@@ -66,6 +68,7 @@ impl TerminalKeyTarget {
         send: impl Fn(&str) + 'static,
         app_cursor: impl Fn() -> bool + 'static,
         can_accept: impl Fn() -> bool + 'static,
+        refocus: impl Fn() + 'static,
     ) -> Self {
         Self {
             id: NEXT_TARGET_ID.fetch_add(1, Ordering::Relaxed),
@@ -73,6 +76,7 @@ impl TerminalKeyTarget {
             send: Rc::new(send),
             app_cursor: Rc::new(app_cursor),
             can_accept: Rc::new(can_accept),
+            refocus: Rc::new(refocus),
             actions: None,
         }
     }
@@ -93,6 +97,8 @@ pub(crate) struct TerminalKeys {
     active: Signal<Option<TerminalKeyTarget>>,
     retained: Signal<Option<TerminalKeyTarget>>,
     bar_focused: Signal<bool>,
+    /// The bar's own menu is open: it has the focus, and the software keyboard may be away.
+    menu_open: Signal<bool>,
     modifiers: Signal<Modifiers>,
 }
 
@@ -102,6 +108,7 @@ impl TerminalKeys {
             active: signal(None),
             retained: signal(None),
             bar_focused: signal(false),
+            menu_open: signal(false),
             modifiers: signal(Modifiers::default()),
         };
         provide_context(hub);
@@ -162,17 +169,17 @@ impl TerminalKeys {
     }
 
     fn current_target(self) -> Option<TerminalKeyTarget> {
-        self.active.get().or_else(|| self.bar_focused.get().then(|| self.retained.get()).flatten())
+        let on_the_bar = || self.bar_focused.get() || self.menu_open.get();
+        self.active.get().or_else(|| on_the_bar().then(|| self.retained.get()).flatten())
     }
 
     fn current_target_untracked(self) -> Option<TerminalKeyTarget> {
-        self.active
-            .get_untracked()
-            .or_else(|| self.bar_focused.get_untracked().then(|| self.retained.get_untracked()).flatten())
+        untracked(|| self.current_target())
     }
 
     /// Renders the single shared accessory bar above the software keyboard whenever a bound
-    /// interactive terminal holds focus and an on-screen software keyboard is visible.
+    /// interactive terminal holds focus and an on-screen software keyboard is visible, and for as
+    /// long as its own menu is open.
     pub(crate) fn shared_bar(self) -> impl IntoElement {
         let bar_ref = element_ref();
         bar_ref.on_focus_in(move || self.bar_focused.set(true));
@@ -214,14 +221,28 @@ impl TerminalKeys {
                 self.current_target().and_then(|t| t.actions).is_some_and(|actions| (actions.uploading)())
             }),
         };
-        let has_actions = move || self.current_target().is_some_and(|t| t.actions.is_some());
+        let has_actions = computed(move || self.current_target().is_some_and(|t| t.actions.is_some()));
         let visible = computed(move || {
-            soft_keyboard_visible() && self.current_target().is_some_and(|target| (target.can_accept)())
+            (soft_keyboard_visible() || self.menu_open.get())
+                && self.current_target().is_some_and(|target| (target.can_accept)())
         });
+        // A browser moves the focus to what a finger presses, and the software keyboard goes with it,
+        // unless that same touch gives the focus to a field. The system's apps leave it alone. The
+        // terminal the bar stayed for, while its menu was open or a key of it had the focus, gets it
+        // back the same way.
+        let touched = move |touch: &TouchEvent| {
+            if touch.phase == TouchPhase::Start
+                && let Some(target) = self.current_target_untracked()
+            {
+                (target.refocus)();
+            }
+        };
         dynamic(move || {
             visible.get().then(|| {
-                let actions = has_actions().then(|| actions.clone());
-                visible_bar_with_target(sink.clone(), self.modifiers, Some(target_label), actions).element_ref(&bar_ref)
+                let actions = has_actions.get().then(|| (actions.clone(), self.menu_open));
+                visible_bar_with_target(sink.clone(), self.modifiers, Some(target_label), actions)
+                    .element_ref(&bar_ref)
+                    .when(os() == Os::Web, |bar| bar.on_touch(touched))
             })
         })
     }
@@ -856,7 +877,10 @@ fn visible_bar(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
     visible_bar_with_target(sink, modifiers, None::<fn() -> SharedString>, None)
 }
 
-fn attach_menu_button(actions: TerminalKeyActions) -> View {
+fn attach_menu_button(actions: TerminalKeyActions, menu_open: Signal<bool>) -> View {
+    cleanup(move || {
+        let _ = menu_open.try_set(false);
+    });
     let can_upload = actions.can_upload.clone();
     let uploading = actions.uploading.clone();
     let paste = actions.paste.clone();
@@ -889,14 +913,14 @@ fn attach_menu_button(actions: TerminalKeyActions) -> View {
         "paste" => (paste)(),
         _ => {}
     };
-    key_attach_menu_button(items, move || (uploading)(), on_select)
+    key_attach_menu_button(items, move || (uploading)(), on_select, move |shown| menu_open.set(shown))
 }
 
 fn visible_bar_with_target<F>(
     sink: KeySink,
     modifiers: Signal<Modifiers>,
     target: Option<F>,
-    actions: Option<TerminalKeyActions>,
+    actions: Option<(TerminalKeyActions, Signal<bool>)>,
 ) -> View
 where
     F: Fn() -> SharedString + Copy + 'static,
@@ -948,7 +972,7 @@ where
         .child(action_key(sink.clone(), modifiers, "~", "app.terminal_keys.tilde", ToolKey::Char('~'), true));
 
     let wheel = direction_wheel(sink, modifiers);
-    let leading = actions.map(attach_menu_button);
+    let leading = actions.map(|(actions, menu_open)| attach_menu_button(actions, menu_open));
 
     key_bar_frame_with_leading(target, leading, keys, wheel, hide_keyboard)
 }
@@ -1258,6 +1282,7 @@ mod tests {
                     move |bytes| left_log.lock().unwrap().push(bytes.to_owned()),
                     || false,
                     || true,
+                    || {},
                 ),
             );
             let right_ref = element_ref();
@@ -1268,6 +1293,7 @@ mod tests {
                     move |bytes| right_log.lock().unwrap().push(bytes.to_owned()),
                     || false,
                     || true,
+                    || {},
                 ),
             );
 
@@ -1355,6 +1381,67 @@ mod tests {
     }
 
     #[test]
+    fn a_browsers_key_bar_outlasts_the_keyboard_its_own_menu_puts_away() -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_core::{
+            geometry::Points,
+            platform::{Idiom, Os},
+        };
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn BrowserKeyBarBench() -> impl IntoElement {
+            let hub = TerminalKeys::provide();
+            let (pasted, refocused) = (signal(0), signal(0));
+            let pane = element_ref();
+            let nothing: Rc<dyn Fn()> = Rc::new(|| {});
+            hub.bind(
+                pane,
+                TerminalKeyTarget::new(
+                    || "shell".into(),
+                    |_| {},
+                    || false,
+                    || true,
+                    move || refocused.update(|n| *n += 1),
+                )
+                .with_actions(TerminalKeyActions {
+                    paste: Rc::new(move || pasted.update(|n| *n += 1)),
+                    upload_photo: nothing.clone(),
+                    upload_files: nothing,
+                    can_upload: Rc::new(|| true),
+                    uploading: Rc::new(|| false),
+                }),
+            );
+            view()
+                .flex_1()
+                .child(text(move || format!("pasted {}, focused {}", pasted.get(), refocused.get() > 0)))
+                .child(view().element_ref(&pane).flex_1().child(nsh_base::terminal().test_id("term").flex_1()))
+                .child(nsh_base::input().test_id("other"))
+                .child(hub.shared_bar())
+        }
+
+        let mut config = EngineConfig::new(Root::of::<BrowserKeyBarBench>());
+        config.environment.os = Os::Web;
+        config.environment.idiom = Idiom::Phone;
+        config.environment.keyboard_height = Points(301.0);
+        config.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:term")?;
+        app.press("id:term")?;
+        app.wait_for("id:terminal-key-bar")?;
+
+        app.press("label:Attach or paste")?;
+        app.wait_for("Photo Library")?;
+        app.set_environment("Hide the keyboard", |env| env.keyboard_height = Points(0.0))?;
+        app.wait_for("Photo Library")?;
+        app.press("Paste")?;
+        app.wait_for("pasted 1, focused true")?;
+        // The menu is gone and so is the keyboard: nothing keeps the bar any longer.
+        app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(5))?;
+        Ok(())
+    }
+
+    #[test]
     fn optional_cmd_key_and_attach_menu_render_in_mobile_toolbar() -> Result<(), Box<dyn std::error::Error>> {
         use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1395,7 +1482,12 @@ mod tests {
                         })
                         .child(text("Toggle Cmd")),
                 )
-                .child(visible_bar_with_target(sink, mods, None::<fn() -> SharedString>, Some(actions)))
+                .child(visible_bar_with_target(
+                    sink,
+                    mods,
+                    None::<fn() -> SharedString>,
+                    Some((actions, signal(false))),
+                ))
         }
 
         let mut config = EngineConfig::new(Root::of::<CmdAndAttachBench>());

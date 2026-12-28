@@ -11,7 +11,8 @@ use iroh::{EndpointId, TransportAddr};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{
-    carrier::{Transport, classify_connection, is_local_ip},
+    Transport,
+    carrier::{classify_connection, is_local_ip},
     tailscale::wire::{TsnetConn, TsnetRecv, TsnetSend},
 };
 

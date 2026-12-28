@@ -216,8 +216,6 @@ impl Host {
             }
             Update::SupportsAutoMerge(yes) => self.supports_auto_merge.set(yes),
             Update::RewindsFiles(yes) => self.rewinds_files.set(yes),
-            Update::OpensInBrowsers(yes) => self.opens_in_browsers.set(yes),
-            Update::WebAddress(address) => self.hear_web_address(address),
             Update::ActsOnGit(yes) => self.git.hear_can(yes),
             Update::SearchesSessions(yes) => self.words.hear_can(yes),
             Update::SessionMatches { query, matches } => self.hear_where_it_was_said(&query, matches),
@@ -290,7 +288,7 @@ impl Host {
             Update::Opened { session, openers, opener } => self.hear_opened(session, openers, opener),
             Update::Devices(devices) => self.hear_devices(devices),
             Update::Invited(offered) => self.offered(offered),
-            Update::Relays(_) => {}
+            Update::Relays(_) | Update::WebAddress(_) => {}
             Update::Pushes(pushes) => self.pushes.set(pushes),
             Update::Settings(settings) => self.hear_settings(*settings),
             Update::Permissions(stand) => self.hear_permissions(stand),
@@ -875,6 +873,10 @@ impl Host {
 
     fn hear_taken(&self, said: Said) {
         if let Some(outgoing) = self.outgoing.with(|all| all.remove(&said)) {
+            device_files::handed_over(outgoing.said.attached.iter().filter_map(|item| match item {
+                DraftAttachment::Local(file) => Some(file.as_path()),
+                DraftAttachment::Remote(_) => None,
+            }));
             if let Some(seq) = outgoing.pending_role {
                 if let Some(parent) = outgoing.line.1 {
                     self.mark_pending_role_taken(parent, seq);

@@ -1,19 +1,20 @@
 //! Settings → Devices / Computers: paired phones and computers, pairing code entry,
 //! SSH host, and remote unlock password storage.
 
+use icebow_ground::{IN_BROWSER, off_thread};
 use icebow_proto::{Call, Device, DeviceId, HostId, THIS_COMPUTER};
 use nsh_core::prelude::*;
 
 use super::workspace::Open;
 use crate::{
     desk::Desk,
-    host::{Host, off_thread},
+    host::Host,
     i18n::{Tr, l, tr, tr_args, tr_string},
     scanner::scans,
     ui::{
         Devices, Icon, NavFocusable, Paired, SecretDrawerCopy, SegmentedStyle, TextDrawerCopy, Type, glides,
-        glyph_tile, group_of, label, listed, note, pairing, row_button, row_toggle_button, rule, secret_edit_drawer,
-        segmented, setting, spaced, text_edit_drawer, tile_row, toggle,
+        glyph_tile, group_of, label, listed, note, on_a_computer, pairing, row_button, row_toggle_button,
+        secret_edit_drawer, segmented, setting, spaced, text_edit_drawer, tile_row,
     },
     unlock,
 };
@@ -61,7 +62,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             }
         };
         let can_unlock = host.elsewhere() && unlock::keeps();
-        let can_ssh = host.elsewhere() && is_desktop();
+        let can_ssh = host.elsewhere() && on_a_computer();
         let can_edit_row = can_unlock || can_ssh;
         let prefs = desk.prefs();
         let ssh_value =
@@ -379,7 +380,8 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             .child(ssh_field)
             .child(unlock_field)
     };
-    let add = add_computer(desk, move || open.set(None));
+    // A page works with the host it came from alone.
+    let add = (!IN_BROWSER).then(|| add_computer(desk, move || open.set(None)));
     view().gap_2().child(view().child(each(seen, |host: &Host| host.place().home().clone(), row))).child(add)
 }
 
@@ -496,30 +498,7 @@ pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement
     };
     view()
         .child(group_of(Tr("settings.paired.phones_and_devices"), spaced(view().mx(px(-6.0)).child(devices.rows()))))
-        .child(when(move || own.can_open_in_browsers(), move || in_browsers(own)))
         .child(group_of(Tr("settings.nav.computers"), spaced(computers(desk, open))))
-}
-
-/// Opens `own` in browsers, and lets one in.
-fn in_browsers(own: Host) -> View {
-    let is_open = move || own.is_open_in_browsers();
-    let switch = setting(
-        Tr("settings.paired.browser.title"),
-        Tr("settings.paired.browser.about"),
-        toggle(Tr("settings.paired.browser.title"), is_open, move |on| own.set_open_in_browsers(on)),
-        false,
-    );
-    let let_one_in = move || {
-        let button = row_button(Tr("settings.paired.browser.open"), false)
-            .on_press(move || own.let_browser_in())
-            .nav_focus_in_trap(2, 25, false, move || {
-                own.let_browser_in();
-                true
-            });
-        let says = (Tr("settings.paired.browser.open_title"), Tr("settings.paired.browser.open_about"));
-        view().child(rule()).child(setting(says.0, says.1, button, false))
-    };
-    group_of(Tr("settings.paired.browser.group"), view().child(switch).child(when(is_open, let_one_in)))
 }
 
 pub(super) fn paired_elsewhere(desk: Desk, open: Open) -> impl IntoElement {

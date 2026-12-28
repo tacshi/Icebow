@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use icebow_proto::{EmbeddedTailscaleState, EmbeddedTailscaleStatus, TailscaleLoginRequest};
@@ -17,6 +17,7 @@ use nsh_core::{
     prelude::*,
     time::unix_ms,
 };
+use web_time::Instant;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ClientTsnet {
@@ -121,6 +122,26 @@ fn should_nudge_tsnet(st: &EmbeddedTailscaleStatus) -> bool {
         )
 }
 
+/// The next value of what `rx` watches, and `rx` to watch on; none once nothing sets it any more.
+#[cfg(not(target_arch = "wasm32"))]
+async fn changed<T: Clone + Send + Sync + 'static>(
+    mut rx: tokio::sync::watch::Receiver<T>,
+) -> Option<(tokio::sync::watch::Receiver<T>, T)> {
+    let waits = move || {
+        icebow_link::block_on_link(rx.changed()).ok()?;
+        let next = rx.borrow_and_update().clone();
+        Some((rx, next))
+    };
+    icebow_ground::off_thread(waits).await.flatten()
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn changed<T: Clone>(mut rx: tokio::sync::watch::Receiver<T>) -> Option<(tokio::sync::watch::Receiver<T>, T)> {
+    rx.changed().await.ok()?;
+    let next = rx.borrow_and_update().clone();
+    Some((rx, next))
+}
+
 impl ClientTsnet {
     pub(crate) fn start(home: PathBuf, local_host_on: bool) -> Self {
         let supervisor = icebow_link::new_tsnet_supervisor(home.clone());
@@ -149,14 +170,7 @@ impl ClientTsnet {
         let mut rx = supervisor.watch_status();
         drop(spawn(async move {
             loop {
-                let changed = crate::host::off_thread(move || {
-                    let mut rx = rx;
-                    let ok = icebow_link::block_on_link(rx.changed()).is_ok();
-                    let next = rx.borrow_and_update().clone();
-                    ok.then_some((rx, next))
-                })
-                .await;
-                let Some((next_rx, next_status)) = changed.flatten() else {
+                let Some((next_rx, next_status)) = changed(rx).await else {
                     break;
                 };
                 rx = next_rx;
@@ -168,14 +182,7 @@ impl ClientTsnet {
         let epoch_sig = this.network_epoch;
         drop(spawn(async move {
             loop {
-                let changed = crate::host::off_thread(move || {
-                    let mut rx = net_rx;
-                    let ok = icebow_link::block_on_link(rx.changed()).is_ok();
-                    let next = *rx.borrow_and_update();
-                    ok.then_some((rx, next))
-                })
-                .await;
-                let Some((next_rx, next_epoch)) = changed.flatten() else {
+                let Some((next_rx, next_epoch)) = changed(net_rx).await else {
                     break;
                 };
                 net_rx = next_rx;
@@ -386,7 +393,7 @@ impl ClientTsnet {
         *self.last_targets.get().lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.op_gen.get().fetch_add(1, Ordering::AcqRel);
         let supervisor = self.supervisor.get();
-        let _ = crate::host::off_thread(move || {
+        let _ = icebow_ground::off_thread(move || {
             icebow_link::block_on_link(supervisor.stop());
         })
         .await;

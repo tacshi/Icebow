@@ -4,6 +4,7 @@ mod host_update;
 mod hosts;
 #[cfg(windows)]
 pub(crate) use hosts::start_host_at_sign_in;
+use icebow_ground::off_thread;
 #[cfg(target_os = "ios")]
 mod ios;
 mod list;
@@ -22,12 +23,13 @@ use crate::i18n::tr;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use icebow_client::Link;
 use icebow_proto::{HostId, Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig};
 use nsh_core::prelude::*;
+use web_time::Instant;
 
 pub(crate) use self::cloud::{CloudRepo, cloud_repo_subtitle};
 pub(crate) use self::composer::{AttachKind, AttachTo, Offered, ProviderOffer, SidecarDraft, artifact_asked};
@@ -51,7 +53,7 @@ use self::{
 };
 use crate::{
     drafts::Drafts,
-    host::{Host, Place, Shared, off_thread},
+    host::{Host, Place, Shared},
     keybindings::Keybindings,
     prefs::{LocalHost, Prefs},
     stage::{Stage, should_park_side},

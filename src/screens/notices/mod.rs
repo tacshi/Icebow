@@ -102,6 +102,7 @@ const BETWEEN: char = '\u{1f}';
 pub(super) fn local_notice_token() -> &'static str {
     static TOKEN: OnceLock<String> = OnceLock::new();
     TOKEN.get_or_init(|| {
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut raw = [0u8; 32];
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
@@ -139,9 +140,8 @@ pub(super) fn local_notice_token() -> &'static str {
             use std::io::Read;
             let ok = std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut raw)).is_ok();
             if !ok {
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos() as u64);
+                let nanos =
+                    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
                 let mut state =
                     nanos ^ (u64::from(std::process::id()).rotate_left(17)) ^ (&raw as *const _ as usize as u64);
                 for chunk in raw.chunks_exact_mut(8) {

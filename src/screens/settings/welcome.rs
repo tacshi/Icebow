@@ -5,14 +5,12 @@
 //! pairs with from here too, but for what only that computer's own screen may allow. Phones and
 //! tablets skip this flow and go straight to Sessions (agents and import remain in Settings).
 
-use std::{
-    collections::HashSet,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashSet;
 
 use icebow_proto::{AGENT_CUSTOM, Call, DeviceId, KeptFolder};
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use super::{
     agents::{agent_rows, guardian_setting, sign_in, signs_in},

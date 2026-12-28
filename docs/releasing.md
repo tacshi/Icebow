@@ -114,3 +114,12 @@ Play must be updated by Google Play: before step 9, that build has to leave out 
 
 The packages that `scripts/install-host.sh` downloads are made by the *Release Icebow's Linux host* workflow, for amd64 and
 arm64: run it by hand to update `host-latest`, or push a tag such as `host-v0.1.0`. The installer needs it run once.
+
+## Icebow in a browser
+
+Every host carries it, so each build of the apps and of the Linux host takes it along. `scripts/build-web.sh` makes it in
+`build/web`: a Mac's release and the Linux packages run that themselves, and a Windows release stops when it is not there
+or was made from other source (run it in Git Bash, or copy the whole `build/web` from another computer at the same
+commit). It needs `nsh`, Rust's `wasm32-unknown-unknown` target,
+and a clang that builds for it with its `llvm-ar`: `brew install llvm@22 brotli` on a Mac, as Apple's comes without one,
+and `apt-get install clang llvm brotli` on Debian or Ubuntu. Without `brotli` the site is packed with gzip alone.

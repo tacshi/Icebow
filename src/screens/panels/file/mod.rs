@@ -5,6 +5,7 @@
 use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
 use std::{path::Path, rc::Rc, time::Duration};
 
+use icebow_ground::IN_BROWSER;
 use icebow_proto::{HandedFile, Quote, ShownFile};
 use nsh_base::{
     Editor, EditorApi, EditorDecoration, EditorPosition, EditorRange, EditorScrollBeyond, EditorStyles, editor,
@@ -23,8 +24,8 @@ use crate::{
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, file_size, icon_of, icon_text_button, ink,
-        is_shell_language, label, mono, note, reading_document, reply_card, small_icon_button, small_icon_button_of,
-        stage_scroll, waiting,
+        is_shell_language, label, mono, note, on_a_computer, reading_document, reply_card, small_icon_button,
+        small_icon_button_of, stage_scroll, waiting,
     },
 };
 
@@ -37,6 +38,13 @@ const CODE_LINE_HEIGHT: f32 = 20.0;
 const COPIED: Duration = Duration::from_millis(1500);
 /// Largest PDF auto-loaded into the inline viewer without an explicit user tap.
 const MAX_AUTO_PDF_PREVIEW: u64 = 25 * 1024 * 1024;
+
+/// Whether what opens files here can open the one at `path`: the programs of this computer, or the
+/// browser, which shows it in another tab.
+fn opens(path: &Path) -> bool {
+    let shown = |name: std::borrow::Cow<'_, str>| is_image_name(&name) || is_pdf_name(&name);
+    if IN_BROWSER { path.file_name().is_some_and(|name| shown(name.to_string_lossy())) } else { is_safe_os_open(path) }
+}
 
 const fn supports_inline_pdf_preview() -> bool {
     cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows"))
@@ -448,7 +456,7 @@ fn binary_file_view(
         host.saved_linked(&open.session, &loaded.path)
     };
     let safe_open =
-        move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| is_safe_os_open(Path::new(&loaded.path)));
+        move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| opens(Path::new(&loaded.path)));
     let can_download = move || {
         open().is_some_and(|(_, open)| open.from.is_some() && open.loaded.is_some_and(|l| !l.download.is_empty()))
     };
@@ -461,7 +469,7 @@ fn binary_file_view(
         if let Some(note_text) = pdf_note() {
             return Some(note_text);
         }
-        if is_desktop() && !safe_open() {
+        if on_a_computer() && !safe_open() {
             return Some(tr("app.panels_file.executable_files_are_not_opened_directly"));
         }
         None
@@ -867,10 +875,10 @@ impl Surface for FileSurface {
             is_desktop() && is_non_text_file(loaded) && (!host.elsewhere() || matches!(saved, Some(Saved::At(_))));
         let can_open_editor = if is_non_text_file(loaded) {
             is_desktop()
-                && is_safe_os_open(Path::new(&loaded.path))
+                && opens(Path::new(&loaded.path))
                 && (!host.elsewhere() || (open.from.is_some() && !loaded.download.is_empty()))
         } else {
-            loaded.can_open || (host.elsewhere() && is_desktop())
+            loaded.can_open || (host.elsewhere() && on_a_computer())
         };
         can_run || can_copy || can_download || can_reveal || can_open_editor || loaded.can_edit
     }
@@ -1028,10 +1036,10 @@ impl Surface for FileSurface {
                     open.loaded.is_some_and(|loaded| {
                         if is_non_text_file(&loaded) {
                             is_desktop()
-                                && is_safe_os_open(Path::new(&loaded.path))
+                                && opens(Path::new(&loaded.path))
                                 && (!host.elsewhere() || (open.from.is_some() && !loaded.download.is_empty()))
                         } else {
-                            loaded.can_open || (host.elsewhere() && is_desktop())
+                            loaded.can_open || (host.elsewhere() && on_a_computer())
                         }
                     })
                 })
@@ -1073,7 +1081,7 @@ impl Surface for FileSurface {
                         return tr("app.panels_file.open_in_editor");
                     };
                     if open.loaded.is_some_and(|loaded| is_non_text_file(&loaded)) {
-                        if !host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))) {
+                        if IN_BROWSER || !host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))) {
                             tr("common.open")
                         } else {
                             tr("app.panels_file.download_and_open")

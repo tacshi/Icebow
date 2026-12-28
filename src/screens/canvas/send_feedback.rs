@@ -4,7 +4,7 @@
 //! where the chat is hidden a strip beneath the Canvas says so. What did not arrive is always shown,
 //! with why, until it is retried or dismissed.
 
-use crate::i18n::{tr, tr_args_string, tr_string};
+use crate::i18n::{tr, tr_args_string};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Call, SessionId};
@@ -15,7 +15,7 @@ use serde_json::Value;
 use super::format_canvas_send_quote;
 use crate::{
     desk::Desk,
-    host::{Host, off_thread},
+    host::Host,
     keybindings::NavZone,
     stage::Presentation,
     ui::{
@@ -81,11 +81,10 @@ impl CanvasSends {
         let asker = self.host.asker();
         let sends = self.clone();
         self.host.spawn_task(async move {
-            let answer = off_thread(move || asker.ask(call, SEND_TIMEOUT)).await;
+            let answer = asker.answer(call, SEND_TIMEOUT).await;
             let outcome = match answer {
-                Some(Ok(_)) => Ok(()),
-                Some(Err(why)) => Err(why),
-                None => Err(tr_string("app.canvas_send_feedback.sending_did_not_finish")),
+                Ok(_) => Ok(()),
+                Err(why) => Err(why),
             };
             pulse(outcome.is_ok());
             if outcome.is_ok() && !is_desktop() {

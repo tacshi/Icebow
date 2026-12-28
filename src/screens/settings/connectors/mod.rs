@@ -13,7 +13,6 @@ use nsh_core::prelude::*;
 use super::workspace::{Open, offline_sync_note};
 use crate::{
     desk::Desk,
-    host::off_thread,
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     ui::{
         Icon, Ink, NavFocusable, ProviderLogo, Size, Type, Variant, button, glyph_tile, group_of, icon,
@@ -524,17 +523,17 @@ impl ConnectorsState {
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
-            let outcome = off_thread(move || {
-                asker.ask(Call::AddConnectorKey { provider, key, label: None }, Duration::from_secs(20))?;
+            let outcome = async {
+                asker.answer(Call::AddConnectorKey { provider, key, label: None }, Duration::from_secs(20)).await?;
                 Ok::<(), String>(())
-            })
+            }
             .await;
             if self.modal_seq.try_get() != Some(seq) {
                 return;
             }
             self.busy.set(false);
             match outcome {
-                Some(Ok(())) => {
+                Ok(()) => {
                     host.look_settings();
                     if close_on_success {
                         self.close_modal();
@@ -543,8 +542,7 @@ impl ConnectorsState {
                         self.show_update_key.set(false);
                     }
                 }
-                Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some(tr_string("settings.connectors.error.save_key_failed"))),
+                Err(why) => self.error.set(Some(why)),
             }
         });
     }
@@ -573,30 +571,34 @@ impl ConnectorsState {
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
-            let outcome = off_thread(move || {
-                let verified = asker.ask(
-                    Call::VerifyForgeConnection { kind, host: host_text.clone(), token: Some(key_text.clone()) },
-                    Duration::from_secs(15),
-                )?;
+            let outcome = async {
+                let verified = asker
+                    .answer(
+                        Call::VerifyForgeConnection { kind, host: host_text.clone(), token: Some(key_text.clone()) },
+                        Duration::from_secs(15),
+                    )
+                    .await?;
                 let account = verified
                     .get("account")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                asker.ask(
-                    Call::SetForgeConnection { kind, host: host_text, token: Some(key_text), account },
-                    Duration::from_secs(15),
-                )?;
+                asker
+                    .answer(
+                        Call::SetForgeConnection { kind, host: host_text, token: Some(key_text), account },
+                        Duration::from_secs(15),
+                    )
+                    .await?;
                 Ok::<(), String>(())
-            })
+            }
             .await;
             if self.modal_seq.try_get() != Some(seq) {
                 return;
             }
             self.busy.set(false);
             match outcome {
-                Some(Ok(())) => {
+                Ok(()) => {
                     host.look_settings();
                     if close_on_success {
                         self.close_modal();
@@ -605,8 +607,7 @@ impl ConnectorsState {
                         self.show_update_key.set(false);
                     }
                 }
-                Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some(tr_string("settings.connectors.error.save_connection_failed"))),
+                Err(why) => self.error.set(Some(why)),
             }
         });
     }
@@ -624,22 +625,21 @@ impl ConnectorsState {
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
-            let outcome = off_thread(move || {
-                asker.ask(Call::ImportForgeCli { kind, host: raw_host }, Duration::from_secs(15))?;
+            let outcome = async {
+                asker.answer(Call::ImportForgeCli { kind, host: raw_host }, Duration::from_secs(15)).await?;
                 Ok::<(), String>(())
-            })
+            }
             .await;
             if self.modal_seq.try_get() != Some(seq) {
                 return;
             }
             self.busy.set(false);
             match outcome {
-                Some(Ok(())) => {
+                Ok(()) => {
                     host.look_settings();
                     self.close_modal();
                 }
-                Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some(tr_string("settings.connectors.error.import_cli_failed"))),
+                Err(why) => self.error.set(Some(why)),
             }
         });
     }
@@ -657,22 +657,21 @@ impl ConnectorsState {
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
-            let outcome = off_thread(move || {
-                asker.ask(Call::RemoveForgeConnection { kind, host: raw_host }, Duration::from_secs(15))?;
+            let outcome = async {
+                asker.answer(Call::RemoveForgeConnection { kind, host: raw_host }, Duration::from_secs(15)).await?;
                 Ok::<(), String>(())
-            })
+            }
             .await;
             if self.modal_seq.try_get() != Some(seq) {
                 return;
             }
             self.busy.set(false);
             match outcome {
-                Some(Ok(())) => {
+                Ok(()) => {
                     host.look_settings();
                     self.close_modal();
                 }
-                Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some(tr_string("settings.connectors.error.disconnect_service_failed"))),
+                Err(why) => self.error.set(Some(why)),
             }
         });
     }
@@ -717,35 +716,39 @@ impl ConnectorsState {
         self.callback_error.set(None);
         let prov_clone = provider.clone();
         spawn(async move {
-            let outcome = off_thread(move || {
+            let outcome = async {
                 if configure_app {
-                    asker.ask(
-                        Call::ConfigureOAuthApp {
-                            provider: prov_clone.clone(),
-                            client_id,
-                            client_secret,
-                            authorize_url,
-                            token_url,
-                        },
-                        Duration::from_secs(15),
-                    )?;
+                    asker
+                        .answer(
+                            Call::ConfigureOAuthApp {
+                                provider: prov_clone.clone(),
+                                client_id,
+                                client_secret,
+                                authorize_url,
+                                token_url,
+                            },
+                            Duration::from_secs(15),
+                        )
+                        .await?;
                 }
-                let raw = asker.ask(
-                    Call::StartConnectorAuth { provider: prov_clone, scopes, mobile_callback },
-                    Duration::from_secs(20),
-                )?;
+                let raw = asker
+                    .answer(
+                        Call::StartConnectorAuth { provider: prov_clone, scopes, mobile_callback },
+                        Duration::from_secs(20),
+                    )
+                    .await?;
                 let auth_val = raw.get("auth").cloned().unwrap_or(raw);
                 serde_json::from_value::<StartedConnectorAuth>(auth_val).map_err(|why| {
                     tr_args_string("app.settings_sessions.unexpected_sign_in_response_why", &[("why", &why)])
                 })
-            })
+            }
             .await;
             if self.modal_seq.try_get() != Some(seq) {
                 return;
             }
             self.busy.set(false);
             match outcome {
-                Some(Ok(started)) => {
+                Ok(started) => {
                     let url = started.authorize_url.clone();
                     if !started.loopback {
                         self.desk.sign_ins().wait_for(&started.state);
@@ -755,8 +758,7 @@ impl ConnectorsState {
                     host.look_settings();
                     drop(open_url(url));
                 }
-                Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some(tr_string("settings.connectors.error.start_sign_in_failed"))),
+                Err(why) => self.error.set(Some(why)),
             }
         });
     }
@@ -792,21 +794,21 @@ impl ConnectorsState {
         self.callback_busy.set(true);
         self.callback_error.set(None);
         spawn(async move {
-            let outcome = off_thread(move || {
+            let outcome = async {
                 asker
-                    .ask(Call::FinishConnectorAuth { state: state_val, code, label: None }, Duration::from_secs(20))?;
+                    .answer(Call::FinishConnectorAuth { state: state_val, code, label: None }, Duration::from_secs(20))
+                    .await?;
                 Ok::<(), String>(())
-            })
+            }
             .await;
             self.callback_busy.set(false);
             match outcome {
-                Some(Ok(())) => {
+                Ok(()) => {
                     self.pending_auth.set(None);
                     self.callback_draft.set(String::new());
                     host.look_settings();
                 }
-                Some(Err(why)) => self.callback_error.set(Some(why)),
-                None => self.callback_error.set(Some(tr_string("settings.connectors.error.finish_sign_in_failed"))),
+                Err(why) => self.callback_error.set(Some(why)),
             }
         });
     }
@@ -824,25 +826,24 @@ impl ConnectorsState {
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
-            let outcome = off_thread(move || {
-                let raw = asker.ask(Call::RemoveConnector { id }, Duration::from_secs(15))?;
+            let outcome = async {
+                let raw = asker.answer(Call::RemoveConnector { id }, Duration::from_secs(15)).await?;
                 let _ = raw
                     .get("connectors")
                     .and_then(|v| serde_json::from_value::<Vec<ConnectorAccountSummary>>(v.clone()).ok());
                 Ok::<(), String>(())
-            })
+            }
             .await;
             if self.modal_seq.try_get() != Some(seq) {
                 return;
             }
             self.busy.set(false);
             match outcome {
-                Some(Ok(())) => {
+                Ok(()) => {
                     host.look_settings();
                     self.close_modal();
                 }
-                Some(Err(why)) => self.error.set(Some(why)),
-                None => self.error.set(Some(tr_string("settings.connectors.error.disconnect_account_failed"))),
+                Err(why) => self.error.set(Some(why)),
             }
         });
     }
@@ -865,31 +866,30 @@ impl ConnectorsState {
         self.discover_busy.set(true);
         self.error.set(None);
         spawn(async move {
-            let outcome = off_thread(move || {
-                let raw = asker.ask(Call::DiscoverOAuth { issuer }, Duration::from_secs(15))?;
+            let outcome = async {
+                let raw = asker.answer(Call::DiscoverOAuth { issuer }, Duration::from_secs(15)).await?;
                 let auth = raw.get("authorize_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
                 let token = raw.get("token_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
                 if auth.is_empty() || token.is_empty() {
                     return Err(tr_string("settings.connectors.error.discover_manual"));
                 }
                 Ok::<(String, String), String>((auth, token))
-            })
+            }
             .await;
             if self.modal_seq.try_get() != Some(seq) {
                 return;
             }
             self.discover_busy.set(false);
             match outcome {
-                Some(Ok((auth, token))) => {
+                Ok((auth, token)) => {
                     self.auth_url_draft.set(auth);
                     self.token_url_draft.set(token);
                     self.show_advanced_urls.set(true);
                 }
-                Some(Err(why)) => {
+                Err(why) => {
                     self.show_advanced_urls.set(true);
                     self.error.set(Some(why));
                 }
-                None => self.error.set(Some(tr_string("settings.connectors.error.discover_failed"))),
             }
         });
     }
@@ -911,13 +911,14 @@ impl ConnectorsState {
         // Under the page's owner: the confirmation view goes away as soon as the status changes.
         self.owner.run(|| {
             spawn(async move {
-                let outcome = off_thread(move || {
-                    let raw = asker.ask(Call::ForgeCliLogout { kind: ForgeKind::GitHub }, Duration::from_secs(30))?;
+                let outcome = async {
+                    let raw =
+                        asker.answer(Call::ForgeCliLogout { kind: ForgeKind::GitHub }, Duration::from_secs(30)).await?;
                     let val = raw.get("clis").cloned().unwrap_or(raw);
                     serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
-                })
+                }
                 .await;
-                if let Some(Ok(list)) = &outcome {
+                if let Ok(list) = &outcome {
                     host.set_forge_clis(list.clone());
                 }
                 if self.modal_seq.try_get() != Some(seq) {
@@ -925,14 +926,11 @@ impl ConnectorsState {
                 }
                 let _ = self.busy.try_set(false);
                 match outcome {
-                    Some(Ok(_)) => {
+                    Ok(_) => {
                         let _ = self.confirming_disconnect.try_set(false);
                     }
-                    Some(Err(why)) => {
+                    Err(why) => {
                         let _ = self.error.try_set(Some(why));
-                    }
-                    None => {
-                        let _ = self.error.try_set(Some(tr_string("settings.connectors.error.github_sign_out_failed")));
                     }
                 }
             })
@@ -958,9 +956,10 @@ impl ConnectorsState {
         // and a task owned by it would be cancelled before it ever saw the sign-in finish.
         self.owner.run(|| {
             spawn(async move {
-                let outcome = off_thread(move || {
-                    let raw =
-                        asker.ask(Call::StartForgeCliLogin { kind: ForgeKind::GitHub }, Duration::from_secs(25))?;
+                let outcome = async {
+                    let raw = asker
+                        .answer(Call::StartForgeCliLogin { kind: ForgeKind::GitHub }, Duration::from_secs(25))
+                        .await?;
                     let code = raw.get("code").and_then(|v| v.as_str()).unwrap_or_default().trim().to_owned();
                     let url = raw
                         .get("url")
@@ -972,21 +971,21 @@ impl ConnectorsState {
                         return Err(tr_string("settings.connectors.error.github_no_code"));
                     }
                     Ok::<(String, String), String>((code, url))
-                })
+                }
                 .await;
                 if self.gh_seq.try_get() != Some(login_seq) {
                     return;
                 }
                 let _ = self.gh_busy.try_set(false);
                 match outcome {
-                    Some(Ok((code, url))) => {
+                    Ok((code, url)) => {
                         drop(set_clipboard_text(code.clone()));
                         drop(open_url(url.clone()));
                         if !self.gh_code.try_set(Some((code, url))) {
                             return;
                         }
                         for _ in 0..360 {
-                            let _ = off_thread(|| std::thread::sleep(Duration::from_millis(2500))).await;
+                            timer(Duration::from_millis(2500)).await;
                             if self.gh_seq.try_get() != Some(login_seq) || self.gh_code.try_get().flatten().is_none() {
                                 return;
                             }
@@ -1006,11 +1005,8 @@ impl ConnectorsState {
                                 self.error.try_set(Some(tr_string("settings.connectors.error.github_code_expired")));
                         }
                     }
-                    Some(Err(why)) => {
+                    Err(why) => {
                         let _ = self.error.try_set(Some(why));
-                    }
-                    None => {
-                        let _ = self.error.try_set(Some(tr_string("settings.connectors.error.github_start_failed")));
                     }
                 }
             })

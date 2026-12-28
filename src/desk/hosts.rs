@@ -2,22 +2,24 @@
 //! opening remote files in local editors.
 
 use crate::i18n::{tr, tr_args_string, tr_string};
+use icebow_ground::{IN_BROWSER, off_thread};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use icebow_client::Link;
 use icebow_proto::{Call, Computer, HostId, SessionId};
 use nsh_core::prelude::*;
+use web_time::Instant;
 
 use super::Desk;
-use crate::host::{Host, Place, device_name, off_thread};
+use crate::host::{Host, Place, device_name};
 
 pub(super) fn keeps(phone: bool) -> PathBuf {
     match data_dir() {
-        Some(own) if phone && std::env::var_os("ICEBOW_HOME").is_none() => own,
+        Some(own) if phone && !IN_BROWSER && std::env::var_os("ICEBOW_HOME").is_none() => own,
         _ => icebow_link::home(),
     }
 }
@@ -687,6 +689,9 @@ impl Desk {
         if !host.elsewhere() || !is_desktop() {
             host.open_file(session, raw_path);
             return;
+        }
+        if IN_BROWSER {
+            return self.stage.open_file_in_stage(host, session, raw_path);
         }
         let (path, parsed_line) = split_remote_target(raw_path);
         let line = line.or(parsed_line);

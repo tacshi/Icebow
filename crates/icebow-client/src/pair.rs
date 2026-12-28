@@ -15,7 +15,7 @@ pub(crate) fn pair(
     icebow_link::pair(given, name, place).map_err(|why| said(&why))
 }
 
-fn said(why: &PairError) -> String {
+pub(crate) fn said(why: &PairError) -> String {
     match why {
         PairError::NoneNearby => {
             "No computer on this network is showing a pairing code. Check that this device is on the same Wi\u{2011}Fi."

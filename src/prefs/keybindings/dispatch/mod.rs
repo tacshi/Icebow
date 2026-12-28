@@ -8,7 +8,6 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
 };
 
 use nsh_core::{
@@ -18,6 +17,7 @@ use nsh_core::{
     time::unix_ms,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
+use web_time::Instant;
 
 use super::{
     binding::Binding,

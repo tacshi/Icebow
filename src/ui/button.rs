@@ -2,7 +2,7 @@ use crate::i18n::{Tr, tr, tr_args};
 use crate::ui::room;
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, MenuButtonElement, MenuButtonItem, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, theme};
 use nsh_core::{
     element::{IntoChild, StyleRefinement},
     prelude::*,
@@ -1589,22 +1589,6 @@ pub(super) fn frosted(pill: View) -> View {
 
 pub(crate) fn frosted_interactive(pill: View) -> View {
     frosted_surface(pill, true)
-}
-
-/// `content` opens the system's own menu of `items` when pressed (phones
-/// and tablets); the chosen item's id goes to `on_select`. The system's
-/// button covers the content and is what screen readers find, as `name`.
-pub fn system_menu<M>(
-    name: impl Fn() -> SharedString + 'static,
-    items: impl Fn() -> Vec<MenuButtonItem> + 'static,
-    on_select: impl Fn(&str) + 'static,
-    content: impl IntoChild<M>,
-) -> MenuButtonElement {
-    nsh_base::menu_button()
-        .items(items)
-        .accessibility_label(move || Some(name()))
-        .on_select(move |id: &SharedString| on_select(id))
-        .child(view().min_w(px(0.0)).flex_shrink(1.0).accessibility_elements_hidden(true).child(content))
 }
 
 #[cfg(test)]

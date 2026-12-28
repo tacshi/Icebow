@@ -173,13 +173,15 @@ fn parts(desk: Desk) -> Vec<Part> {
         system,
         "devices computers phones pair pairing code remove face id unlock password ssh host",
     ));
-    parts.push(part(
-        NETWORK,
-        "settings.nav.network",
-        Icon::Globe,
-        system,
-        "network reachability relay tailscale tailnet tsnet headscale built-in away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom rex terminal",
-    ));
+    if network::has_any(desk) {
+        parts.push(part(
+            NETWORK,
+            "settings.nav.network",
+            Icon::Globe,
+            system,
+            "network reachability relay tailscale tailnet tsnet headscale built-in away localhost previews tunnels proxy http https socks socks5 bypass no proxy system custom rex terminal",
+        ));
+    }
     parts.push(part(
         ABOUT,
         "settings.nav.about",

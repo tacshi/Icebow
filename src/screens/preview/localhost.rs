@@ -8,12 +8,13 @@
 
 use crate::i18n::tr_string;
 use icebow_client::{PortProbe, PortProber};
+use icebow_ground::{IN_BROWSER, off_thread};
 use icebow_proto::SessionId;
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
-    host::{Host, off_thread},
+    host::Host,
     timeline::{Block, Entry},
 };
 
@@ -318,6 +319,11 @@ fn warn_allow_tunnels(host: Host) {
 }
 
 fn open_in_stage_or_browser(desk: Option<Desk>, host: Host, session: Option<SessionId>, url: &str) {
+    // A page has no ports to tunnel to; the address still leads there on the host's own computer.
+    if IN_BROWSER {
+        drop(open_url(url));
+        return;
+    }
     if let Some(desk) = desk {
         match desk.stage().open_preview_in_stage(host, session, url, true, None) {
             Ok(_) => return,

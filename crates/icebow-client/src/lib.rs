@@ -7,6 +7,7 @@ mod once;
 mod outbox;
 mod pair;
 mod sessions;
+mod upload;
 
 pub use client::{Asker, Client, Host, PortProber, SubscribeMode};
 pub use control::{
@@ -22,3 +23,4 @@ pub use once::{
     brief_settings_and_overview, deliver, describe, peer_overview,
 };
 pub use sessions::{Heard, Sessions};
+pub use upload::upload;

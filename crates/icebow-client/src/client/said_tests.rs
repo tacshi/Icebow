@@ -1,6 +1,9 @@
 //! What was said when a connection drops, against a fake host on pipes.
 
-use icebow_proto::{Saying, try_encode_wire};
+use std::{io::Write, time::Instant};
+
+use icebow_link::Line;
+use icebow_proto::{Feature, Hello, Reader, Saying, try_encode_wire};
 
 use super::*;
 

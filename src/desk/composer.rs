@@ -2,9 +2,15 @@
 //! sending messages with `@provider` sidecar routing.
 
 use crate::i18n::{tr, tr_args_string, tr_string};
+use icebow_ground::{
+    IN_BROWSER,
+    files::{self, Lasts},
+    off_thread,
+};
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use icebow_proto::{
@@ -14,11 +20,12 @@ use icebow_proto::{
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
 use nsh_core::prelude::*;
+use web_time::SystemTime;
 
 use super::{Desk, Listed};
 use crate::{
     drafts::{DraftAttachment, LineOf, RemoteAttachment, Reply},
-    host::{Host, Pointed, off_thread},
+    host::{Host, Pointed},
     timeline::naming,
     ui::{Asked, Given},
 };
@@ -76,6 +83,7 @@ pub(super) fn now_nanos() -> u128 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
 }
 
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 pub(super) fn fresh_slot(folder: &Path, stamp: u128, count: &mut usize, name: &str) -> Result<PathBuf, String> {
     let unkept = |why: std::io::Error| {
         tr_args_string("app.desk_composer.name_could_not_be_kept_to_attach_it_why", &[("name", &name), ("why", &why)])
@@ -91,22 +99,20 @@ pub(super) fn fresh_slot(folder: &Path, stamp: u128, count: &mut usize, name: &s
     }
 }
 
+/// Keeps each of `named` in `folder` by its own name, so each is in a folder of its own.
 fn keep_pasted(folder: &Path, named: Vec<(String, Vec<u8>)>) -> Result<Vec<PathBuf>, String> {
-    let stamp = now_nanos();
-    let mut count = 0;
-    let mut kept = Vec::new();
-    for (name, data) in named {
-        let made = fresh_slot(folder, stamp, &mut count, &name)?;
-        let file = made.join(&name);
-        std::fs::write(&file, data).map_err(|why| {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let keep = |(name, data): (String, Vec<u8>)| {
+        let own = format!("{}-{}", now_nanos(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let file = folder.join(own).join(&name);
+        files::keep(&file, &data, Lasts::ForNow).map(|()| file).map_err(|why| {
             tr_args_string(
                 "app.desk_composer.name_could_not_be_kept_to_attach_it_why",
                 &[("name", &name), ("why", &why)],
             )
-        })?;
-        kept.push(file);
-    }
-    Ok(kept)
+        })
+    };
+    named.into_iter().map(keep).collect()
 }
 
 pub(super) fn clear_pasted(folder: &Path) {
@@ -166,12 +172,28 @@ pub(super) fn finish_staged(staged: Vec<(PathBuf, String)>, mut taken: Vec<Strin
     Ok(kept)
 }
 
+/// Has the browser ask for files of `kinds`, and holds those chosen in `folder` under names that are
+/// not `taken`: a page is given what is in them, not where they are.
+async fn choose_held(folder: PathBuf, mut taken: Vec<String>, kinds: &str) -> Result<Vec<PathBuf>, String> {
+    let mut named = Vec::new();
+    for (name, data) in files::choose(kinds).await {
+        let name = numbered(name, &taken);
+        taken.push(name.clone());
+        named.push((name, data));
+    }
+    keep_pasted(&folder, named)
+}
+
 #[cfg(not(target_os = "ios"))]
 async fn choose_gallery(
-    _folder: PathBuf,
-    _taken: Vec<String>,
+    folder: PathBuf,
+    taken: Vec<String>,
     _look: Appearance,
 ) -> Result<Option<Vec<PathBuf>>, String> {
+    if IN_BROWSER {
+        let chosen = choose_held(folder, taken, "image/*,video/*").await?;
+        return Ok((!chosen.is_empty()).then_some(chosen));
+    }
     const TYPES: [&str; 10] = ["jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov", "m4v", "webm"];
     let asks = file_dialog()
         .title(tr_string("app.desk_composer.attach_photos_and_videos"))
@@ -1045,7 +1067,7 @@ impl Desk {
     fn forget_pasted(&self, file: &Path) {
         let folder = self.home.with(|home| home.join(PASTED));
         if let Some(made) = file.parent().filter(|made| made.parent() == Some(folder.as_path())) {
-            let _ = std::fs::remove_dir_all(made);
+            files::forget(made);
         }
     }
 
@@ -1113,8 +1135,25 @@ impl Desk {
         choose_gallery(folder, Vec::new(), look).await
     }
 
+    /// Has the browser ask for files, and gives where they are held.
+    pub(crate) async fn pick_held(&self, taken: Vec<String>) -> Result<Vec<PathBuf>, String> {
+        let folder = self.home.with(|home| home.join(PASTED));
+        choose_held(folder, taken, "").await
+    }
+
     pub(crate) fn choose_attachment(&self, to: AttachTo, kind: AttachKind) {
         match kind {
+            AttachKind::Files if IN_BROWSER => {
+                let desk = *self;
+                let taken = self.names_taken(&to);
+                let chooses = async move {
+                    match desk.pick_held(taken).await {
+                        Ok(files) => desk.attach(&to, files),
+                        Err(why) => desk.current().say(why),
+                    }
+                };
+                self.owner.run(|| drop(spawn(chooses)));
+            }
             AttachKind::Files => self.choose(to, file_dialog().title("Attach files"), FileDialog::open_files),
             AttachKind::Folder => self.choose(to, file_dialog().title("Attach folders"), FileDialog::open_folders),
             AttachKind::Photos => {

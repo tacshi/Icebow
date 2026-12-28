@@ -8,8 +8,11 @@ Packs Icebow's host for Linux (icebowd, with its built-in Tailscale) for scripts
 
   scripts/build-linux-host.sh [--debug] [amd64 | arm64 ...]
 
-Defaults to both. The programs are static (musl), so they run on any distribution. On Linux it builds
-this machine's own with musl-gcc, and with cargo-zigbuild and zig it builds either anywhere:
+Defaults to both. It holds Icebow for browsers too, which scripts/build-web.sh builds first unless it
+is up to date; ICEBOW_WEB_SITE names one built elsewhere instead.
+
+The programs are static (musl), so they run on any distribution. On Linux it builds this machine's own
+with musl-gcc, and with cargo-zigbuild and zig it builds either anywhere:
   brew install zig && cargo install cargo-zigbuild
   rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
@@ -53,6 +56,13 @@ target_dir() {
     python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])'
 }
 
+SITE="${ICEBOW_WEB_SITE:-}"
+if [[ -z "$SITE" ]]; then
+  bash "$ROOT/scripts/build-web.sh"
+  SITE="$OUT/web/$APP_NAME"
+fi
+[[ -f "$SITE/index.html" ]] || die "Icebow for browsers is not in $SITE"
+
 DEST="$OUT/linux-host"
 mkdir -p "$DEST"
 TARGET_DIR="$(target_dir)"
@@ -68,6 +78,7 @@ for arch in "${ARCHES[@]}"; do
   mkdir -p "$pack"
   install -m 0755 "$TARGET_DIR/$triple/$PROFILE/icebowd" "$OUT/tsnet/linux-$arch/icebow-tsnet" "$pack/"
   install -m 0644 "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES.txt" "$pack/"
+  cp -R "$SITE" "$pack/icebow-web"
   # Without these, macOS's own notes on files go along.
   COPYFILE_DISABLE=1 tar --format ustar -C "$WORK/$arch" -czf "$DEST/icebow-host-linux-$arch.tar.gz" icebow-host
   echo "Built $DEST/icebow-host-linux-$arch.tar.gz"

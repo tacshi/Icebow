@@ -16,10 +16,7 @@ use super::{
         CONTEXT_MENU_ID, ContextSnapshot, context_alert_color, context_is_high, context_menu_item, context_sheet,
     },
 };
-use crate::ui::{
-    button::{capsule_plus_button, system_menu},
-    icons::Icon,
-};
+use crate::ui::{button::capsule_plus_button, icons::Icon, layout::system_menu};
 
 const FOLDERS_MENU_ID: &str = "icebow:session_folders";
 

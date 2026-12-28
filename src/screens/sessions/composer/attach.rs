@@ -1,6 +1,7 @@
 //! What goes along with a message being written, in the Line or in a reply in the Stage: the ways to
 //! add it, what is added, and the files of another computer.
 
+use icebow_ground::files;
 use icebow_proto::BrowseSort;
 use nsh_core::prelude::*;
 
@@ -51,12 +52,13 @@ fn along(thing: DraftAttachment) -> Along {
     let (key, name) = (thing.key().into(), thing.name());
     match thing {
         DraftAttachment::Local(file) => {
-            if file.is_dir() {
+            let about = files::about(&file);
+            if about.as_ref().is_some_and(|about| about.folder) {
                 return Along::folder(key, name);
             }
-            let bytes = std::fs::metadata(&file).ok().map(|about| about.len());
+            let bytes = about.as_ref().map(|about| about.bytes);
             let shown = if is_picture(&name) {
-                Shown::Picture(file.to_string_lossy().into_owned().into())
+                Shown::Picture(about.map(|about| about.shown).unwrap_or_default().into())
             } else if is_video(&name) {
                 Shown::Video
             } else {

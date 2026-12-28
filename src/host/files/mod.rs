@@ -7,6 +7,36 @@ pub(super) mod pictures;
 pub(super) mod tree;
 
 impl Host {
+    /// Hands `files` of this device over to the host's computer, and gives where each went there.
+    pub(crate) async fn hand_over(&self, files: Vec<PathBuf>) -> Result<Vec<String>, String> {
+        if IN_BROWSER {
+            let held = files.iter().map(|file| {
+                let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let data = device_files::read(file).map_err(|why| {
+                    tr_args_string(
+                        "app.desk_composer.name_could_not_be_kept_to_attach_it_why",
+                        &[("name", &name), ("why", &why)],
+                    )
+                })?;
+                Ok((name, data))
+            });
+            let held = held.collect::<Result<_, String>>()?;
+            return icebow_client::upload(&self.asker(), held).await;
+        }
+        let address = self.place().host();
+        let handed = off_thread(move || icebow_client::attach(&address, &files)).await;
+        handed.unwrap_or_else(|| Err(tr_string("app.host.that_could_not_be_sent")))
+    }
+
+    /// Has the browser download `name` of what the host serves at `from`; it shows by itself how that
+    /// goes.
+    fn download(&self, from: &str, name: &str) {
+        match icebow_client::file_url(from, name) {
+            Some(address) => device_files::download(&address, name.rsplit('/').next().unwrap_or(name)),
+            None => self.say(tr_args("app.host.name_could_not_be_saved", &[("name", &name)])),
+        }
+    }
+
     pub(crate) fn open_files(&self, session: &SessionId, attached: bool) {
         let open = Files { session: session.clone(), from: None, files: Vec::new(), attached };
         let asks = open.asks();
@@ -60,6 +90,9 @@ impl Host {
         let Some((session, attached, from)) = self.open_files_entry() else {
             return;
         };
+        if IN_BROWSER {
+            return self.download(&from, name);
+        }
         let key = (session, attached, name.to_owned());
         let (host, name) = (*self, name.to_owned());
         let folder = downloads();

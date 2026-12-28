@@ -547,6 +547,11 @@ fn merge_rex_servers(desk: Desk, hosts: &[Host]) -> Vec<MergedRexServer> {
     out
 }
 
+/// Whether a host this device reaches has Rex servers to set up.
+pub(super) fn shown_elsewhere(desk: Desk) -> bool {
+    desk.hosts().into_iter().any(|host| host.has_host() && rex_section_visible(host.settings().as_ref(), false))
+}
+
 pub(super) fn unified_rex_section(desk: Desk, own: Option<Host>, owning: Signal<bool>) -> impl IntoElement {
     effect(move || {
         for host in desk.hosts() {
@@ -558,7 +563,7 @@ pub(super) fn unified_rex_section(desk: Desk, own: Option<Host>, owning: Signal<
 
     let visible = move || match own {
         Some(local) => rex_section_visible(local.settings().as_ref(), owning.get()) || desk.any_rex_shown(),
-        None => desk.hosts().into_iter().any(|h| h.has_host() && rex_section_visible(h.settings().as_ref(), false)),
+        None => shown_elsewhere(desk),
     };
 
     when(visible, move || unified_rex_group(desk, own))

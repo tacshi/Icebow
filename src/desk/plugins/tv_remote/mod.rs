@@ -378,7 +378,7 @@ impl TvRemotePlugin {
         }
     }
 
-    fn should_suppress_keystroke(self, stroke: Keystroke, now: std::time::Instant) -> bool {
+    fn should_suppress_keystroke(self, stroke: Keystroke, now: web_time::Instant) -> bool {
         let candidates = keystroke_to_suppressed_events(stroke);
         if candidates.is_empty() {
             return false;
