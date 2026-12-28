@@ -15,6 +15,8 @@ use std::{
 use nsh_core::prelude::*;
 use web_time::Instant;
 
+use super::layer::KeysOf;
+
 static NEXT_SPATIAL_ID: AtomicU64 = AtomicU64::new(1);
 
 fn next_id() -> u64 {
@@ -398,11 +400,11 @@ pub(crate) struct SpatialNav {
     last_activated: Stored<Option<(NavZone, u64, Instant)>>,
     on_sidebar_list_enter: Stored<Option<SidebarListEnterHandler>>,
     nav_targets: Stored<Vec<NavRegistration>>,
-    overlay_blocks_cards: Signal<bool>,
+    keys_of: Signal<KeysOf>,
 }
 
 impl SpatialNav {
-    pub(crate) fn new(overlay_blocks_cards: Signal<bool>) -> Self {
+    pub(crate) fn new(keys_of: Signal<KeysOf>) -> Self {
         Self {
             mode: signal(NavMode::Session),
             zone: signal(NavZone::Sidebar),
@@ -418,7 +420,7 @@ impl SpatialNav {
             last_activated: stored(None),
             on_sidebar_list_enter: stored(None),
             nav_targets: stored(Vec::new()),
-            overlay_blocks_cards,
+            keys_of,
         }
     }
 
@@ -1290,7 +1292,7 @@ impl SpatialNav {
         let trap = self.active_trapping_scope();
         let zone = trap.as_ref().map_or_else(|| self.zone.get_untracked(), |s| s.zone);
         if trap.is_none() {
-            if self.overlay_blocks_cards.get_untracked() {
+            if self.keys_of.get_untracked().covers_sessions() {
                 return false;
             }
             if zone == NavZone::Sidebar && self.focused_id.get_untracked().is_none() {

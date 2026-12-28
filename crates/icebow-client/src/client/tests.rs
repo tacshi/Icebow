@@ -1,7 +1,7 @@
 use std::{io::Write, os::unix::net::UnixListener, sync::mpsc, time::Instant};
 
 use icebow_link::Line;
-use icebow_proto::{Event, Hello, Item, Reader, try_encode_wire};
+use icebow_proto::{Event, GitHubDetail, GitHubKind, Hello, Item, Reader, try_encode_wire};
 
 use super::{
     patience::{retry_backoff, wall_now_ms},
@@ -1089,6 +1089,33 @@ impl Played {
         drop((self.says, self.asks));
         self.runner.join().unwrap();
     }
+}
+
+#[test]
+fn what_is_done_to_pull_requests_is_answered_for_the_one_it_was_asked_of() {
+    let mut host = Played::begin("forge-acts");
+    let project = ProjectId("p1".into());
+    let item = |number| ForgeItem { project: ProjectId("p1".into()), kind: GitHubKind::PullRequest, number };
+    let mut ask = |number| {
+        assert!(host.client.act_on(item(number), Call::GitHubRevert { project: project.clone(), number }));
+        let Ok(Frame::Req { id, .. }) = next(&mut host.asks, &mut host.reader) else { panic!("it asked nothing") };
+        id
+    };
+    let (first, second, third) = (ask(1), ask(2), ask(3));
+
+    // They are answered in whichever order they are done.
+    host.say(Frame::Res { id: second, answer: Answer::Error("no".into()) });
+    let heard = host.hears();
+    assert!(matches!(&heard, Update::GitHubActed { on, done: Err(why) } if *on == item(2) && why == "no"), "{heard:?}");
+    let pull = GitHubDetail::Pull(Box::default());
+    host.say(Frame::Res { id: first, answer: Answer::Ok(serde_json::json!({ "acted": pull })) });
+    let heard = host.hears();
+    assert!(matches!(&heard, Update::GitHubActed { on, done: Ok(Some(_)) } if *on == item(1)), "{heard:?}");
+    // An older host does not tell how it is now.
+    host.say(Frame::Res { id: third, answer: Answer::Ok(serde_json::json!({ "head_sha": "abc" })) });
+    let heard = host.hears();
+    assert!(matches!(&heard, Update::GitHubActed { on, done: Ok(None) } if *on == item(3)), "{heard:?}");
+    host.end();
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! A menu on the content that opens it: the system's own where the system has one, and the app's
 //! drawing of the same items in a browser, which has none.
 
+use std::rc::Rc;
+
 use nsh_base::{MenuButtonItem, MenuEvent, MenuPresentation, SubmenuElement};
 use nsh_core::{element::IntoChild, platform::Os, prelude::*};
 
@@ -87,7 +89,7 @@ fn drawn(
         .size_full()
         .accessibility_label(move || Some(name.get()))
         .disabled(move || disabled.get() || latest.with(Vec::is_empty));
-    nsh_base::menu()
+    of_the_app(sheet)
         .size_full()
         .on_open_change(move |event: &MenuEvent| {
             if matches!(event, MenuEvent::OpenChange(true, _)) {
@@ -95,6 +97,38 @@ fn drawn(
             }
         })
         .on_close(move || shown(false))
+        .trigger(cover)
+        .child(dynamic(move || latest.with_untracked(|items| level(items, false, choose))))
+}
+
+/// On a computer, a menu of `items` that hangs from `trigger`, where the system's would open at the
+/// pointer. `open` tells whether it is there.
+pub fn anchored_menu(
+    items: Vec<MenuButtonItem>,
+    open: Signal<bool>,
+    on_select: impl Fn(&str) + 'static,
+    trigger: nsh_base::ButtonElement,
+) -> nsh_base::MenuElement {
+    let on_select = stored(Rc::new(on_select));
+    let choose = move |id: &SharedString| {
+        // What it does may take this menu away.
+        let on_select = on_select.get();
+        on_select(id);
+    };
+    of_the_app(|| false)
+        .on_open_change(move |event: &MenuEvent| {
+            if let MenuEvent::OpenChange(on, _) = event {
+                open.set(*on);
+            }
+        })
+        .align(Align::End)
+        .trigger(trigger)
+        .child(dynamic(move || level(&items, false, choose)))
+}
+
+/// A menu as the app draws it, without what opens it and its items.
+fn of_the_app(sheet: impl Fn() -> bool + Copy + 'static) -> nsh_base::MenuElement {
+    nsh_base::menu()
         .presentation(move || if sheet() { MenuPresentation::Sheet } else { MenuPresentation::Popover })
         .offset(px(6.0))
         .margin(px(room::MARGIN))
@@ -107,8 +141,6 @@ fn drawn(
             }
         })
         .backdrop_style(|s| s.bg(|| tokens::ink(Ink::Scrim).opacity(0.3)))
-        .trigger(cover)
-        .child(dynamic(move || latest.with_untracked(|items| level(items, false, choose))))
 }
 
 /// One level of the menu: its items in order, each section titled and set apart by a line.

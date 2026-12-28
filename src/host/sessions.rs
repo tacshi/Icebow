@@ -26,6 +26,17 @@ impl WordsSaid {
     }
 }
 
+/// The signals of `table`, one a session, that `picks` picks by what they tell.
+fn picked<T: 'static>(
+    table: Stored<HashMap<SessionId, Signal<T>>>,
+    picks: impl Fn(&SessionId, &T) -> bool,
+) -> Vec<(SessionId, Signal<T>)> {
+    table.with(|all| {
+        let these = all.iter().filter(|(id, sig)| sig.with_untracked(|told| picks(id, told)));
+        these.map(|(id, sig)| (id.clone(), *sig)).collect()
+    })
+}
+
 impl Host {
     pub(super) fn session_signal(&self, session: &SessionId) -> Signal<Option<SessionSummary>> {
         if let Some(kept) = self.session_by_id.with(|all| all.get(session).copied()) {
@@ -35,6 +46,39 @@ impl Host {
         let made = self.owner.run(|| signal(initial));
         self.session_by_id.with(|all| all.insert(session.clone(), made));
         made
+    }
+
+    /// Drops from the tables kept by session every one `keep` says no to, and empties what they told.
+    ///
+    /// Signals are set only once their table is let go of: whatever follows one may look a session up
+    /// in the same table, which cannot be reached while it is held.
+    pub(super) fn drop_session_signals(&self, keep: impl Fn(&SessionId) -> bool) {
+        let gone = |id: &SessionId| !keep(id);
+        let summaries = picked(self.session_by_id, |id, told| gone(id) && told.is_some());
+        let steps = picked(self.steps, |id, told| gone(id) && told.is_some());
+        let fleeting = picked(self.fleeting, |id, told| gone(id) && *told != Fleeting::default());
+        let revs = picked(self.timeline_rev, |id, _| gone(id));
+        self.session_by_id.with(|all| all.retain(|id, _| keep(id)));
+        self.steps.with(|all| all.retain(|id, _| keep(id)));
+        self.fleeting.with(|all| all.retain(|id, _| keep(id)));
+        self.timeline_rev.with(|all| all.retain(|id, _| keep(id)));
+        batch(|| {
+            summaries.into_iter().for_each(|(_, sig)| sig.set(None));
+            steps.into_iter().for_each(|(_, sig)| sig.set(None));
+            fleeting.into_iter().for_each(|(_, sig)| sig.set(Fleeting::default()));
+            revs.into_iter().for_each(|(_, sig)| sig.update(|rev| *rev = rev.wrapping_add(1)));
+        });
+    }
+
+    /// Forgets what the agents of the sessions `over` picks were saying and doing just now.
+    pub(super) fn hush(&self, over: impl Fn(&SessionId) -> bool) {
+        let hushed = picked(self.fleeting, |id, told| over(id) && *told != Fleeting::default());
+        batch(|| {
+            for (id, sig) in hushed {
+                sig.set(Fleeting::default());
+                self.bump_timeline_rev(&id);
+            }
+        });
     }
 
     pub(super) fn sync_session_signals(&self, sessions: &[SessionSummary]) {

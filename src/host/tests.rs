@@ -365,42 +365,6 @@ fn remote_host_refreshes_computers_even_when_devices_event_keeps_same_ids_after_
     assert!(Host::should_refresh_computers_on_devices(true, &prev, &next));
 }
 
-#[test]
-fn github_cache_clears_loading_on_disconnect_and_reissues_interrupted_requests_on_reconnect() {
-    let list_call = Call::GitHubList {
-        exclude_github: false,
-        project: Some(ProjectId("p1".into())),
-        kind: icebow_proto::GitHubKind::PullRequest,
-        state: "open".into(),
-        query: String::new(),
-    };
-    let detail_call = Call::GitHubDetail {
-        project: ProjectId("p1".into()),
-        kind: icebow_proto::GitHubKind::PullRequest,
-        number: 144,
-    };
-    let mut cache = GitHubCache {
-        list_loading: true,
-        list_request: Some(list_call.clone()),
-        detail_loading: true,
-        detail_request: Some(detail_call.clone()),
-        asked: Some(GitHubAct::Merge),
-        ..GitHubCache::default()
-    };
-
-    cache.reset_on_disconnect();
-    assert!(!cache.list_loading, "list_loading must not stay frozen across disconnect");
-    assert!(!cache.detail_loading, "detail_loading must not stay frozen across disconnect");
-    assert_eq!(cache.asked, None);
-    assert!(cache.list_interrupted && cache.detail_interrupted);
-
-    let (re_list, re_detail) = cache.take_reconnect_calls();
-    assert_eq!(re_list, Some(list_call));
-    assert_eq!(re_detail, Some(detail_call));
-    assert!(cache.list_loading && cache.detail_loading);
-    assert!(!cache.list_interrupted && !cache.detail_interrupted);
-}
-
 fn session_summary(id: &str, state: SessionState, turns: u64, next: Option<&str>) -> SessionSummary {
     SessionSummary {
         id: SessionId(id.to_owned()),
@@ -1345,6 +1309,74 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("text:hydrated-ok")?;
     Ok(())
+}
+
+#[test]
+fn a_session_that_stops_or_goes_is_heard_by_what_looks_it_up_again() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn StoppedSessionHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::new(signal(home.clone()));
+        let host = Host::start_test_with_cache(Place::Elsewhere { home: home.clone(), code: None }, shared);
+
+        let id = SessionId("w1".to_owned());
+        let hear = move |state| host.hear_for_test(Update::Sessions(vec![session_summary("w1", state, 1, None)]));
+        let busy = {
+            let id = id.clone();
+            move |doing: &str| host.fleeting_signal(&id).set(Fleeting { busy: Some(doing.to_owned()), saying: None })
+        };
+        hear(SessionState::Running);
+        busy("Making its worktree");
+
+        // As a page of the session does, this finds its signals anew each time one of them changes. One
+        // that panics is caught here, while in a browser it ends the app, so those cut short are counted.
+        let seen = signal(None);
+        let cut_short = stored(0);
+        effect(move || {
+            cut_short.with(|n| *n += 1);
+            let state = host.session_signal(&id).get().map(|session| session.state);
+            let busy = host.fleeting_signal(&id).get().busy.is_some();
+            let steps = host.steps_signal(&id).get().is_some();
+            seen.set(Some((state, busy, steps)));
+            cut_short.with(|n| *n -= 1);
+        });
+
+        // Heard as from a host, once what is shown is up.
+        let heard = signal(false);
+        host.spawn_task(async move {
+            let last = move || seen.get_untracked();
+            assert_eq!(last(), Some((Some(SessionState::Running), true, false)));
+
+            hear(SessionState::Stopped);
+            assert_eq!(last(), Some((Some(SessionState::Stopped), false, false)));
+
+            hear(SessionState::Running);
+            busy("Working");
+            host.hear_for_test(Update::Sessions(Vec::new()));
+            assert_eq!(last(), Some((None, false, false)));
+
+            hear(SessionState::Running);
+            assert_eq!(last(), Some((Some(SessionState::Running), false, false)), "followed again once it is back");
+
+            host.forget_sessions_and_drafts();
+            assert_eq!(last(), Some((None, false, false)));
+            assert_eq!(cut_short.get(), 0);
+            host.end();
+            let _ = std::fs::remove_dir_all(&home);
+            heard.set(true);
+        });
+        view().child(when(move || heard.get(), || text("stopped-ok")))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<StoppedSessionHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:stopped-ok")
 }
 
 #[test]

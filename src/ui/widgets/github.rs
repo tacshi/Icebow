@@ -4,12 +4,13 @@ use crate::i18n::{Tr, tr, tr_args, tr_string};
 use crate::ui::room;
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, DiffDecoration, DiffLayout, DiffViewEvent, diff_view, input, tab, tabs, theme};
+use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, MenuButtonItem, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use crate::ui::{
     button::{NavFocusable, Size, Variant, button, focus_ring, small_icon_button, small_icon_button_sized},
     icons::{Icon, icon},
+    layout::{anchored_menu, system_menu},
     motion, status,
     text::{STRONG, Type, label, mono, printout},
     tokens::{self, Ink},
@@ -48,51 +49,6 @@ impl GitHubTone {
             GitHubTone::Done => github(0x8250DF, 0xAB7DF8),
         }
     }
-
-    /// Its wash, behind words in its colour.
-    pub(super) fn bg(self) -> AdaptiveColor {
-        match self {
-            GitHubTone::Neutral => theme().muted,
-            tone => tone.fg().opacity(0.14),
-        }
-    }
-
-    /// Its colour under white words, as GitHub's state labels have it.
-    fn solid(self) -> AdaptiveColor {
-        match self {
-            GitHubTone::Neutral => github(0x59636E, 0x656C76),
-            GitHubTone::Success => github(0x1F883D, 0x238636),
-            GitHubTone::Danger => github(0xCF222E, 0xDA3633),
-            GitHubTone::Warning => github(0x9A6700, 0x9E6A03),
-            GitHubTone::Accent => github(0x0969DA, 0x1F6FEB),
-            GitHubTone::Done => github(0x8250DF, 0x8957E5),
-        }
-    }
-}
-
-fn white() -> AdaptiveColor {
-    github(0xFFFFFF, 0xFFFFFF)
-}
-
-/// What a pull request or an issue is, as GitHub labels it at its top: its glyph and state in
-/// white on the state's colour.
-pub fn gh_state(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) -> View {
-    let text: SharedString = text.into();
-    let spoken = text.clone();
-    view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap_1()
-        .px_2p5()
-        .py_1()
-        .rounded_full()
-        .bg(move || tone.solid())
-        .text_color(white)
-        .accessible(true)
-        .label(move || spoken.clone())
-        .child(icon(glyph, 14.0))
-        .child(label(move || text.clone(), Type::Step).font_weight(STRONG))
 }
 
 fn gh_glyph(glyph: Icon, tone: GitHubTone, size: f32) -> View {
@@ -147,41 +103,6 @@ fn gh_status_with(glyph: View, says: impl Into<SharedString>, then: Option<Share
     )
 }
 
-/// Single-line merge confirmation summary sharing the exact leading spine and height of a
-/// single-line [`gh_status`]: merge glyph, dynamic action + target branch, and the pinned head
-/// commit SHA in monospace.
-pub fn gh_merge_summary(says: impl Fn() -> SharedString + Copy + 'static, short_sha: SharedString) -> View {
-    let spoken = {
-        let sha = short_sha.clone();
-        move || tr_args("app.ui_github.what_at_commit_sha_refuses_if_a_newer_co", &[("what", &says()), ("sha", &sha)])
-    };
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .min_h(px(20.0))
-        .accessible(true)
-        .label(spoken)
-        .child(view().flex_shrink_0().text_color(|| GitHubTone::Success.fg()).child(icon(Icon::Merged, 16.0)))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_baseline()
-                .gap_1p5()
-                .child(label(says, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
-                .child(label("\u{b7}", Type::Meta).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG))
-                .child(
-                    mono(move || short_sha.clone(), Type::Meta)
-                        .tabular_nums()
-                        .number_of_lines(1)
-                        .flex_shrink_0()
-                        .text_color(crate::ui::paint::MUTED_FG),
-                ),
-        )
-}
-
 /// Bottom action footer shared by pull request and issue detail views: one full-width hairline
 /// over the reading column so states swap in place without shifting height or nesting cards.
 pub fn gh_detail_foot<M>(content: impl IntoChild<M>) -> View {
@@ -194,27 +115,7 @@ pub fn gh_detail_foot<M>(content: impl IntoChild<M>) -> View {
         .child(view().w_full().max_w(px(GH_READING)).self_center().px_5().py_3().child(content))
 }
 
-/// Compact badge pairing a glyph and readable label (never color-only).
-pub fn gh_badge(glyph: Icon, text: impl Into<SharedString>, tone: GitHubTone) -> View {
-    let text: SharedString = text.into();
-    let spoken = text.clone();
-    view()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_0p5()
-        .rounded(crate::ui::paint::CORNER_SM)
-        .bg(move || tone.bg())
-        .text_color(move || tone.fg())
-        .accessible(true)
-        .label(move || spoken.clone())
-        .child(gh_glyph(glyph, tone, 12.0))
-        .child(label(move || text.clone(), Type::Meta).font_weight(STRONG))
-}
-
-/// Subtle metadata pill (linked session id, Fork, Draft, label).
+/// Subtle metadata pill (Fork, Resolved, label).
 pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
     let text: SharedString = text.into();
     view()
@@ -227,75 +128,360 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
         .child(label(move || text.clone(), Type::Meta))
 }
 
-/// Inline button text for opening a session linked to a pull request or issue.
-pub fn gh_session_link(id: impl Into<SharedString>) -> ButtonElement {
-    let id: SharedString = id.into();
-    let spoken = tr_args("app.ui_github.open_session_id", &[("id", &id)]);
-    let reach = if is_desktop() { 0.0 } else { 12.0 };
+/// A session at work on a pull request or an issue: what it is called and how it stands, opened when
+/// pressed.
+pub fn gh_session_row(
+    title: SharedString,
+    stands: Option<(SharedString, AdaptiveColor)>,
+    works: bool,
+    order: u16,
+    on_open: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let spoken = {
+        let opens = tr_args("app.ui_github.open_session_id", &[("id", &title)]);
+        match &stands {
+            Some((says, _)) => SharedString::from(format!("{opens}, {says}")),
+            None => opens,
+        }
+    };
+    let mark = if works {
+        status::ring_with(|| tokens::ink(Ink::Live), 14.0)
+    } else {
+        view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Chat, 14.0))
+    };
+    let stands = stands.map(|(says, paint)| {
+        label(move || says.clone(), Type::Meta).flex_shrink_0().number_of_lines(1).text_color(move || paint)
+    });
     nsh_base::button()
+        .w_full()
+        .min_h(px(if room::fingers() { room::touch_target() } else { 34.0 }))
         .flex_row()
-        .flex_shrink_0()
         .items_center()
-        .px_0p5()
-        .rounded(crate::ui::paint::CORNER_SM)
-        .hit_slop(EdgeInsets::all(px(reach)))
-        .text_color(|| tokens::ink(Ink::Link))
-        .underline()
-        .text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
-        .text_decoration_thickness(px(1.0))
+        .gap_2()
+        .px_2p5()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.text_decoration_color(|| tokens::ink(Ink::Link)))
-        .active(|s| s.opacity(0.7).text_decoration_color(|| tokens::ink(Ink::Link)))
+        .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+        .active(|s| s.bg(crate::ui::paint::MUTED))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken.clone()))
-        .child(label(move || id.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1))
+        .on_press(on_open)
+        .nav_focus_in_scope(2, order, false, move || {
+            on_open();
+            true
+        })
+        .child(mark)
+        .child(label(move || title.clone(), Type::Step).number_of_lines(1).flex_1().min_w(px(0.0)))
+        .child(stands)
+        .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::ChevronRight, 13.0)))
 }
 
-/// One pressable PR or Issue row in the project GitHub browser, washed while `selected` (shown
-/// beside the list); a `chevron` says it opens a page of its own (no room beside the list).
-#[allow(clippy::too_many_arguments)]
-pub fn gh_item_row(
-    glyph: Icon,
-    tone: GitHubTone,
-    number: u64,
-    title: SharedString,
-    age: SharedString,
-    meta: SharedString,
-    pills: Vec<View>,
-    spoken: SharedString,
-    selected: impl Fn() -> bool + Copy + 'static,
-    chevron: bool,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let num = SharedString::from(format!("#{number}"));
-    let min_h = if room::fingers() { room::touch_target() } else { 40.0 };
-    let when_label = (!age.is_empty()).then(|| {
-        label(move || age.clone(), Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG).flex_shrink_0()
-    });
-    let top = view()
+/// One thing that is so of a pull request or an issue, in a few words, and the tab that tells more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GhFact {
+    pub glyph: Icon,
+    pub tone: GitHubTone,
+    pub says: SharedString,
+    pub tab: Option<&'static str>,
+}
+
+impl GhFact {
+    pub fn new(glyph: Icon, tone: GitHubTone, says: SharedString) -> Self {
+        Self { glyph, tone, says, tab: None }
+    }
+
+    pub fn leads_to(self, tab: &'static str) -> Self {
+        Self { tab: Some(tab), ..self }
+    }
+}
+
+/// How tall a fact is at least.
+const FACT: f32 = 16.0;
+
+/// How a pull request or an issue stands, on one line where it fits, then its `labels`. A fact that
+/// leads to a tab goes there when pressed.
+pub fn gh_facts(facts: Vec<GhFact>, labels: Vec<String>, on_tab: impl Fn(&'static str) + Copy + 'static) -> View {
+    let row = |GhFact { glyph, tone, says, tab }: GhFact| {
+        let quiet = tone == GitHubTone::Neutral;
+        let spoken = says.clone();
+        let line = view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(gh_glyph(glyph, tone, 13.0))
+            .child(label(move || says.clone(), Type::Meta).number_of_lines(1).tabular_nums())
+            .text_color(if quiet { crate::ui::paint::MUTED_FG } else { crate::ui::paint::FOREGROUND });
+        let Some(tab) = tab else { return line.into_element() };
+        // The facts of a line are close to one another, so a finger's room is mostly above and below.
+        let slop = if room::fingers() {
+            let above = px((room::touch_target() - FACT) / 2.0);
+            EdgeInsets { top: above, bottom: above, left: px(6.0), right: px(6.0) }
+        } else {
+            EdgeInsets::all(px(3.0))
+        };
+        nsh_base::button()
+            .min_h(px(FACT))
+            .justify_center()
+            .rounded(crate::ui::paint::CORNER_SM)
+            .hit_slop(slop)
+            .focus_visible(focus_ring)
+            .hover(|s| s.opacity(0.7))
+            .active(|s| s.opacity(0.5))
+            .accessibility_label(move || Some(spoken.clone()))
+            .on_press(move || on_tab(tab))
+            .child(line)
+            .into_element()
+    };
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_x_3()
+        .gap_y_1()
+        .children(facts.into_iter().map(row).collect::<Vec<_>>())
+        .children(labels.into_iter().map(gh_meta_pill).collect::<Vec<_>>())
+}
+
+/// What is not so sure about what is asked, on a wash above it.
+pub fn gh_warning(says: SharedString) -> View {
+    view()
         .flex_row()
         .items_center()
-        .gap_1p5()
-        .min_w(px(0.0))
-        .child(
-            label(move || num.clone(), Type::Step)
-                .tabular_nums()
-                .text_color(crate::ui::paint::MUTED_FG)
-                .flex_shrink_0(),
-        )
-        .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(1).flex_1().min_w(px(0.0)))
-        .child(when_label);
-    let meta_line = (!meta.is_empty()).then(|| {
-        label(move || meta.clone(), Type::Meta)
+        .gap_2()
+        .px_2p5()
+        .py_2()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .bg(|| tokens::ink(Ink::AttentionWash))
+        .text_color(|| tokens::ink(Ink::AttentionText))
+        .child(view().flex_shrink_0().child(icon(Icon::Conflict, 14.0)))
+        .child(label(move || says.clone(), Type::Meta).text_pretty().flex_1().min_w(px(0.0)))
+}
+
+/// What is being done, in place of the buttons that ask for it.
+pub fn gh_under_way(says: SharedString) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_h(px(room::control()))
+        .accessible(true)
+        .child(status::ring_with(|| tokens::ink(Ink::Live), 16.0))
+        .child(label(move || says.clone(), Type::Step).text_color(crate::ui::paint::MUTED_FG))
+}
+
+/// A field for a few lines of words. Escape in it is `on_escape`.
+pub fn gh_words_field(
+    name: fn() -> SharedString,
+    value: impl Fn() -> String + Copy + 'static,
+    on_change: impl Fn(String) + Copy + 'static,
+    on_escape: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    gh_field(value, on_change, on_escape)
+        .multiline(true)
+        .auto_focus(is_desktop())
+        .min_h(px(72.0))
+        .max_h(px(180.0))
+        .py_2p5()
+        .placeholder(move || name().to_string())
+        .label(name)
+}
+
+/// A field for one line under its `name`, which shows `unless` while nothing is typed.
+pub fn gh_line_field(
+    name: fn() -> SharedString,
+    unless: SharedString,
+    value: impl Fn() -> String + Copy + 'static,
+    on_change: impl Fn(String) + Copy + 'static,
+    on_escape: impl Fn() + Copy + 'static,
+) -> View {
+    let field =
+        gh_field(value, on_change, on_escape).h(px(room::control())).placeholder(unless.to_string()).label(name);
+    view().gap_1().child(label(name, Type::Meta).text_color(crate::ui::paint::MUTED_FG)).child(field)
+}
+
+fn gh_field(
+    value: impl Fn() -> String + Copy + 'static,
+    on_change: impl Fn(String) + Copy + 'static,
+    on_escape: impl Fn() + Copy + 'static,
+) -> nsh_core::prelude::Input {
+    input()
+        .w_full()
+        .px_3()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .focus(|s| s.border_color(crate::ui::paint::RING))
+        .value(value)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .on_change(move |text: &str| on_change(text.to_owned()))
+        .on_key_press(move |key: &str| {
+            if key == "Escape" {
+                on_escape();
+            }
+        })
+        .text_size(|| px(if room::fingers() { 16.0 } else { 14.0 }))
+}
+
+/// One thing to do in a [`gh_more_menu`].
+pub struct MoreItem {
+    pub key: &'static str,
+    pub says: SharedString,
+    pub glyph: Icon,
+}
+
+/// The menu of what is less likely to be done, beside the buttons for what is likelier.
+pub fn gh_more_menu(items: Vec<MoreItem>, on_pick: impl Fn(&str) + 'static) -> AnyElement {
+    let side = room::control();
+    let name = || tr("app.github_detail.more");
+    let listed: Vec<_> =
+        items.into_iter().map(|item| MenuButtonItem::new(item.key, item.says).svg(item.glyph.bar_symbol())).collect();
+    if !is_desktop() {
+        let trigger = view()
+            .size(px(side))
+            .items_center()
+            .justify_center()
             .text_color(crate::ui::paint::MUTED_FG)
-            .number_of_lines(1)
-            .w_full()
-            .min_w(px(0.0))
+            .child(icon(Icon::More, 16.0));
+        return system_menu(name, move || listed.clone(), on_pick, trigger).test_id("gh-more").into_element();
+    }
+    let open = signal(false);
+    let trigger = nsh_base::button()
+        .size(px(side))
+        .items_center()
+        .justify_center()
+        .rounded(crate::ui::paint::CORNER_MD)
+        .text_color(crate::ui::paint::MUTED_FG)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .style_when(move || open.get(), |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+        .active(|s| s.bg(|| theme().muted.opacity(0.6)))
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(name()))
+        .test_id("gh-more")
+        .child(icon(Icon::More, 16.0));
+    anchored_menu(listed, open, on_pick, trigger).into_element()
+}
+
+const FOLDED: f32 = 160.0;
+/// What more than that is worth folding away.
+const FOLD_SPARES: f32 = 64.0;
+
+/// `prose`, folded to its first lines while it is long, until `open`. `looks_long` is whether it
+/// seems to be before it is laid out.
+pub fn gh_folding(prose: View, looks_long: bool, open: Signal<bool>) -> View {
+    let long = signal(looks_long);
+    let folded = move || long.get() && !open.get();
+    let fade = when(folded, || {
+        view()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(48.0))
+            .pointer_events(PointerEvents::None)
+            .bg_linear_to_b()
+            .gradient_from(|| tokens::ground().opacity(0.0))
+            .gradient_to(tokens::ground)
     });
-    let pills_row = (!pills.is_empty())
-        .then(|| view().flex_row().flex_wrap().items_center().gap_1().pt_0p5().min_w(px(0.0)).children(pills));
+    let measured = view().flex_shrink_0().child(prose).on_layout(move |bounds: &Bounds<Points>| {
+        let is_long = bounds.size.height.0 > FOLDED + FOLD_SPARES;
+        if bounds.size.height.0 > 0.0 && long.get_untracked() != is_long {
+            long.set(is_long);
+        }
+    });
+    let body =
+        view().relative().overflow_hidden().style_when(folded, |s| s.max_h(px(FOLDED))).child(measured).child(fade);
+    let toggle = when(
+        move || long.get(),
+        move || {
+            gh_section_toggle(
+                move || open.get(),
+                tr("app.github_detail.show_less"),
+                tr("app.github_detail.show_more"),
+                move || open.update(|open| *open = !*open),
+            )
+        },
+    );
+    view().gap_1().child(body).child(toggle)
+}
+
+/// What one row of the GitHub list says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GhRow {
+    pub look: (Icon, GitHubTone),
+    pub title: SharedString,
+    /// Where it is and whose, under its title.
+    pub of: SharedString,
+    pub age: SharedString,
+    /// The one thing said of it beside that, and in which colour.
+    pub flag: Option<(SharedString, AdaptiveColor)>,
+    /// Something is being done to it: a ring turns in place of its glyph.
+    pub doing: bool,
+    pub spoken: SharedString,
+}
+
+/// One pressable pull request or issue of the GitHub list, washed while `selected` (shown beside the
+/// list) and then scrolled into sight; a `chevron` says it opens a page of its own (no room beside).
+pub fn gh_item_row(
+    row: Memo<GhRow>,
+    selected: impl Fn() -> bool + Copy + 'static,
+    chevron: bool,
+    on_press: impl Fn() + Copy + 'static,
+) -> View {
+    let (min_h, pad) = if room::fingers() { (room::touch_target(), 11.0) } else { (40.0, 8.0) };
+    let doing = computed(move || row.with(|row| row.doing));
+    let look = computed(move || row.with(|row| row.look));
+    let glyph = dynamic(move || {
+        if doing.get() {
+            return status::ring_with(|| tokens::ink(Ink::Live), 16.0).into_element();
+        }
+        let (glyph, tone) = look.get();
+        gh_glyph(glyph, tone, 16.0).into_element()
+    });
+    let flag = move || row.with(|row| row.flag.clone());
+    let flag = when(
+        move || row.with(|row| row.flag.is_some()),
+        move || {
+            label(move || flag().map(|(says, _)| says).unwrap_or_default(), Type::Meta)
+                .font_weight(STRONG)
+                .number_of_lines(1)
+                .flex_shrink_0()
+                .text_color(move || flag().map_or_else(|| theme().muted_foreground, |(_, paint)| paint))
+        },
+    );
+    let under = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_w(px(0.0))
+        .text_color(crate::ui::paint::MUTED_FG)
+        .child(
+            label(move || row.with(|row| row.of.clone()), Type::Meta)
+                .tabular_nums()
+                .number_of_lines(1)
+                .flex_1()
+                .min_w(px(0.0)),
+        )
+        .child(flag)
+        .child(
+            label(move || row.with(|row| row.age.clone()), Type::Meta)
+                .tabular_nums()
+                .number_of_lines(1)
+                .flex_shrink_0(),
+        );
+    let title = label(move || row.with(|row| row.title.clone()), Type::Step)
+        .font_weight(STRONG)
+        .number_of_lines(2)
+        .text_pretty()
+        .min_w(px(0.0));
     let chevron = chevron.then(|| {
         view()
             .flex_shrink_0()
@@ -303,10 +489,13 @@ pub fn gh_item_row(
             .text_color(crate::ui::paint::MUTED_FG)
             .child(icon(Icon::ChevronRight, 14.0))
     });
-    let on_press = Rc::new(on_press);
-    let on_press_remote = Rc::clone(&on_press);
-    let initial_selected = untracked(selected);
-    nsh_base::button()
+    let at = element_ref();
+    effect(move || {
+        if selected() {
+            at.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest).animated(false));
+        }
+    });
+    let button = nsh_base::button()
         .w_full()
         .min_w(px(0.0))
         .min_h(px(min_h))
@@ -315,25 +504,88 @@ pub fn gh_item_row(
         .items_start()
         .gap_2p5()
         .px_2p5()
-        .py_2()
+        .py(px(pad))
         .rounded(crate::ui::paint::CORNER_MD)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
         .selected(selected)
-        .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+        // Under the pointer, the row picked still looks picked.
+        .hover(move |s| {
+            s.bg(move || if selected() { crate::ui::paint::SELECTION() } else { theme().muted.opacity(0.6) })
+        })
         .style_when(selected, |s| s.bg(crate::ui::paint::SELECTION))
+        .style_when(move || doing.get(), |s| s.opacity(0.72))
         .active(|s| s.bg(crate::ui::paint::BORDER))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(spoken.clone()))
-        .on_press(move || on_press())
-        .nav_focus_in_trap(1, 0, initial_selected, move || {
-            on_press_remote();
+        .accessibility_label(move || Some(row.with(|row| row.spoken.clone())))
+        .on_press(on_press)
+        .nav_focus_in_trap(1, 0, untracked(selected), move || {
+            on_press();
             true
         })
-        .child(view().flex_shrink_0().pt_0p5().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
-        .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(top).child(meta_line).child(pills_row))
-        .child(chevron)
+        .child(view().flex_shrink_0().pt_0p5().child(glyph))
+        .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(title).child(under))
+        .child(chevron);
+    view().w_full().min_w(px(0.0)).element_ref(&at).child(button)
+}
+
+/// The heading of a group of the GitHub list, in the group's colour, and how many are in it.
+pub fn gh_group_head(name: SharedString, paint: AdaptiveColor, count: impl Fn() -> usize + Copy + 'static) -> View {
+    let spoken = name.clone();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_2p5()
+        .pt_3()
+        .pb_1()
+        .accessible(true)
+        .role(AccessibilityRole::Header)
+        .label(move || SharedString::from(format!("{spoken}, {}", count())))
+        .child(label(move || name.clone(), Type::Meta).font_weight(STRONG).text_color(move || paint))
+        .child(
+            label(move || SharedString::from(count().to_string()), Type::Meta)
+                .tabular_nums()
+                .text_color(crate::ui::paint::MUTED_FG),
+        )
+}
+
+/// The heading of the group at the foot of the GitHub list that stays folded until it is asked for.
+/// A ring turns beside it while what is in it comes.
+pub fn gh_group_toggle(
+    name: impl Fn() -> SharedString + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    comes: impl Fn() -> bool + Copy + 'static,
+    on_toggle: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let min_h = if room::fingers() { room::touch_target() } else { 32.0 };
+    nsh_base::button()
+        .w_full()
+        .mt_2()
+        .min_h(px(min_h))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .px_2p5()
+        .rounded(crate::ui::paint::CORNER_SM)
+        .text_color(crate::ui::paint::MUTED_FG)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
+        .active(|s| s.bg(|| theme().muted.opacity(0.6)))
+        .focus_visible(focus_ring)
+        .expanded(move || Some(open()))
+        .accessibility_label(move || Some(name()))
+        .on_press(on_toggle)
+        .nav_focus_in_trap(1, 1, false, move || {
+            on_toggle();
+            true
+        })
+        .child(dynamic(move || icon(if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0).into_element()))
+        .child(label(name, Type::Meta).font_weight(STRONG))
+        .child(when(comes, || status::ring_with(|| theme().muted_foreground, 12.0)))
 }
 
 /// Returns `true` when `url` is a well-formed `https://` or `http://` external web URL safe to
@@ -355,47 +607,51 @@ pub fn is_safe_http_url(url: &str) -> bool {
     !host.is_empty() && !host.chars().any(char::is_whitespace)
 }
 
-/// The head of a pull request or an issue shown beside the list: its glyph, number and title,
-/// what it is of, and where it is on GitHub.
-pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: SharedString, url: String) -> View {
-    let shows = is_safe_http_url(&url).then(|| {
-        let url_nav = url.clone();
-        small_icon_button(Icon::External, || tr("app.ui_github.open_on_github"))
-            .on_press(move || {
-                if is_safe_http_url(&url) {
-                    drop(open_url(url.clone()));
-                }
-            })
-            .nav_focus_in_scope(0, 90, false, move || {
-                if is_safe_http_url(&url_nav) {
-                    drop(open_url(url_nav.clone()));
-                }
-                true
-            })
+/// The head of a pull request or an issue shown beside the list: where it is and whose, what goes to
+/// its neighbours there and to its page, its title, and how it stands.
+pub fn gh_detail_head(of: SharedString, age: Option<LiveText>, title: SharedString, tools: View, facts: View) -> View {
+    let age = age.map(|age| {
+        label(move || SharedString::from(format!("\u{b7} {}", age())), Type::Meta)
+            .tabular_nums()
+            .flex_shrink_0()
+            .number_of_lines(1)
     });
-    let row = view()
-        .w_full()
-        .max_w(px(GH_READING))
-        .self_center()
+    let line = view()
         .flex_row()
         .items_center()
-        .gap_2p5()
-        .px_5()
-        .pt_3()
-        .pb_2()
-        .child(view().flex_shrink_0().text_color(move || tone.fg()).child(icon(glyph, 16.0)))
+        .gap_1()
+        .min_h(px(room::control()))
+        .text_color(crate::ui::paint::MUTED_FG)
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap_0p5()
-                .child(label(move || title.clone(), Type::Step).font_weight(STRONG).number_of_lines(2).text_pretty())
-                .child((!of.is_empty()).then(|| {
-                    label(move || of.clone(), Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
-                })),
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(label(move || of.clone(), Type::Meta).tabular_nums().number_of_lines(1).flex_shrink(1.0))
+                .child(age),
         )
-        .child(shows);
-    view().flex_shrink_0().child(row)
+        .child(tools);
+    let title = label(move || title.clone(), Type::Head)
+        .font_weight(STRONG)
+        .number_of_lines(3)
+        .text_pretty()
+        .role(AccessibilityRole::Header);
+    let title = if room::fingers() { title.text_size(px(18.0)) } else { title };
+    view().flex_shrink_0().child(
+        view()
+            .w_full()
+            .max_w(px(GH_READING))
+            .self_center()
+            .gap_1p5()
+            .px_5()
+            .pt_2()
+            .pb_2p5()
+            .child(line)
+            .child(title)
+            .child(facts),
+    )
 }
 
 /// One CI check row inside the PR detail view.
@@ -455,12 +711,12 @@ pub fn gh_check_row(
         .child(end)
 }
 
-/// One tab in the pull request detail tab strip.
+/// One tab in the pull request detail tab strip, and how many things are in it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct GhDetailTab {
     pub key: &'static str,
-    pub glyph: Icon,
     pub label: SharedString,
-    pub badge: Option<(SharedString, GitHubTone)>,
+    pub count: usize,
 }
 
 /// Horizontal tab bar sitting directly below [`gh_detail_head`] for switching between pull request
@@ -487,33 +743,28 @@ fn gh_detail_tabs_with_remote(
     on_choose: impl Fn(&'static str) + Copy + 'static,
     remote_row: Option<(crate::keybindings::NavZone, u8)>,
 ) -> View {
-    let min_h = if room::fingers() { room::touch_target() } else { 36.0 };
+    let min_h = if room::fingers() { 36.0 } else { 28.0 };
+    let reach = if room::fingers() { ((room::touch_target() - min_h) / 2.0).max(0.0) } else { 0.0 };
     let make = move |(idx, item): (usize, GhDetailTab)| {
-        let key = item.key;
+        let GhDetailTab { key, label: name, count } = item;
         let on = move || chosen() == key;
-        let spoken = match &item.badge {
-            Some((b, _)) if !b.is_empty() => SharedString::from(format!("{}, {b}", item.label)),
-            _ => item.label.clone(),
-        };
-        let badge = item.badge.map(|(text, tone)| {
-            view()
-                .flex_shrink_0()
-                .px_1p5()
-                .py_0p5()
-                .rounded_full()
-                .bg(move || tone.bg())
-                .text_color(move || tone.fg())
-                .child(label(move || text.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
+        let spoken = if count > 0 { SharedString::from(format!("{name}, {count}")) } else { name.clone() };
+        let count = (count > 0).then(|| {
+            label(SharedString::from(count.to_string()), Type::Meta)
+                .tabular_nums()
+                .text_color(crate::ui::paint::MUTED_FG)
         });
-        let indicator =
-            view().h(px(2.0)).w_full().rounded_full().style_when(on, |s| s.bg(crate::ui::paint::FOREGROUND));
         let tab_btn = tab()
             .flex_shrink_0()
             .selected(on)
             .on_press(move || on_choose(key))
             .min_h(px(min_h))
+            .hit_slop(EdgeInsets { top: px(reach), right: px(0.0), bottom: px(reach), left: px(0.0) })
             .px_2p5()
-            .justify_between()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .rounded(crate::ui::paint::CORNER_MD)
             .text_color(crate::ui::paint::MUTED_FG)
             .transition_colors()
             .duration(motion::INSTANT)
@@ -521,23 +772,10 @@ fn gh_detail_tabs_with_remote(
             .hover(|s| s.text_color(crate::ui::paint::FOREGROUND))
             .active(|s| s.bg(|| theme().muted.opacity(0.6)))
             .focus_visible(focus_ring)
-            .style_when(on, |s| s.text_color(crate::ui::paint::FOREGROUND))
+            .style_when(on, |s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
             .accessibility_label(move || Some(spoken.clone()))
-            .child(view().h(px(2.0)))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .child(icon(item.glyph, 14.0))
-                    .child(
-                        label(item.label.clone(), Type::Step)
-                            .number_of_lines(1)
-                            .style_when(on, |s| s.font_weight(STRONG)),
-                    )
-                    .child(badge),
-            )
-            .child(indicator);
+            .child(label(name, Type::Step).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
+            .child(count);
         match remote_row {
             Some((zone, row)) => tab_btn.nav_focus_scoped(zone, row, idx as u16, false, move || {
                 on_choose(key);
@@ -553,18 +791,17 @@ fn gh_detail_tabs_with_remote(
         .orientation(Some(Axis::Horizontal))
         .accessibility_label(tr("app.ui_github.pull_request_sections"))
         .min_w(relative(1.0))
-        .max_w(px(GH_READING))
-        .self_center()
         .flex_row()
         .items_center()
         .gap_1()
-        .px_5()
+        .px(px(10.0))
+        .pb_2()
         .child(items.into_iter().enumerate().map(make).collect::<Vec<_>>());
     view()
         .flex_shrink_0()
         .border_b_1()
         .border_color(|| theme().border.opacity(0.6))
-        .child(scroll().horizontal().child(strip))
+        .child(view().w_full().max_w(px(GH_READING)).self_center().child(scroll().horizontal().child(strip)))
 }
 
 /// Reactive text closure used to update relative timestamps without rebuilding surrounding cards.
@@ -1065,6 +1302,8 @@ pub fn gh_section_toggle(
         .flex_row()
         .items_center()
         .gap_1p5()
+        // Its words line up with those above and below it, not with its edge.
+        .ml(px(-8.0))
         .px_2()
         .rounded(crate::ui::paint::CORNER_SM)
         .text_color(crate::ui::paint::MUTED_FG)
@@ -1084,8 +1323,9 @@ pub fn gh_section_toggle(
         .child(label(text, Type::Meta).font_weight(STRONG))
 }
 
-/// Styled search input for the GitHub browser.
+/// Styled search input for the GitHub browser. Escape clears it, then leaves it.
 pub fn gh_search_input(
+    at: ElementRef,
     value: impl Fn() -> String + Copy + 'static,
     placeholder: String,
     on_change: impl Fn(String) + 'static,
@@ -1123,6 +1363,7 @@ pub fn gh_search_input(
         .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Search, 14.0)))
         .child(
             input()
+                .element_ref(&at)
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
@@ -1135,6 +1376,15 @@ pub fn gh_search_input(
                 .auto_correct(false)
                 .on_change(move |text: &str| on_change(text.to_owned()))
                 .on_submit(move |_: &str| on_submit())
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        if untracked(value).is_empty() {
+                            at.blur();
+                        } else {
+                            on_clear();
+                        }
+                    }
+                })
                 .text_size(px(if room::fingers() { 16.0 } else { 14.0 })),
         )
         .child(clear)
@@ -1148,28 +1398,32 @@ mod tests {
     use nsh_testing::Headless;
 
     #[component]
-    fn SessionLinksBench() -> impl IntoElement {
+    fn SessionRowBench() -> impl IntoElement {
         let opened = signal(SharedString::default());
         let content = move || {
             view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(label("Session:", Type::Meta).text_color(crate::ui::paint::MUTED_FG))
-                .child(gh_session_link("w39").on_press(move || opened.set("opened:w39".into())))
+                .child(gh_session_row(
+                    "Fix the tide".into(),
+                    Some(("Working".into(), tokens::ink(Ink::Live))),
+                    true,
+                    0,
+                    move || {
+                        opened.set("opened".into());
+                    },
+                ))
                 .child(label(move || opened.get(), Type::Meta).test_id("opened"))
         };
         nsh_core::element::desktop::window().id("main").open(true).content(content)
     }
 
     #[test]
-    fn session_link_announces_open_action_and_invokes_handler() {
-        let mut config = EngineConfig::new(Root::of::<SessionLinksBench>());
+    fn session_row_announces_what_it_opens_and_how_it_stands() {
+        let mut config = EngineConfig::new(Root::of::<SessionRowBench>());
         config.environment.os = Os::MacOs;
         let mut app = Headless::start(config).unwrap();
-        app.wait_for("label:Open session w39").unwrap();
-        app.press("label:Open session w39").unwrap();
-        app.wait_for("text:/^opened:w39$/").unwrap();
+        app.wait_for("label:Open session Fix the tide, Working").unwrap();
+        app.press("label:Open session Fix the tide, Working").unwrap();
+        app.wait_for("text:/^opened$/").unwrap();
     }
 
     #[component]
@@ -1180,18 +1434,8 @@ mod tests {
             view()
                 .child(gh_detail_tabs(
                     vec![
-                        GhDetailTab {
-                            key: "conversation",
-                            glyph: Icon::Comment,
-                            label: "Conversation".into(),
-                            badge: Some(("3".into(), GitHubTone::Neutral)),
-                        },
-                        GhDetailTab {
-                            key: "checks",
-                            glyph: Icon::Check,
-                            label: "Checks".into(),
-                            badge: Some(("1 failed".into(), GitHubTone::Danger)),
-                        },
+                        GhDetailTab { key: "conversation", label: "Conversation".into(), count: 0 },
+                        GhDetailTab { key: "checks", label: "Checks".into(), count: 3 },
                     ],
                     move || tab.get(),
                     move |k| tab.set(k),
@@ -1213,7 +1457,7 @@ mod tests {
         config.environment.os = Os::MacOs;
         let mut app = Headless::start(config).unwrap();
         app.wait_for("text:/^tab:conversation$/").unwrap();
-        app.press("label:Checks, 1 failed").unwrap();
+        app.press("label:Checks, 3").unwrap();
         app.wait_for("text:/^tab:checks$/").unwrap();
         app.press("label:Show 2 resolved threads").unwrap();
         app.wait_for("label:Hide 2 resolved threads").unwrap();
@@ -1336,6 +1580,7 @@ mod tests {
             let query = signal("pr".to_owned());
             view().w_full().p_4().child(
                 gh_search_input(
+                    element_ref(),
                     move || query.get(),
                     "Filter pull requests".into(),
                     move |next| query.set(next),

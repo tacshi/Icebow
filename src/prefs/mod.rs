@@ -29,6 +29,7 @@ const PALETTE: &str = "palette";
 const BACKDROP: &str = "backdrop";
 const PIN: &str = "pin";
 const STAGE_WIDTH: &str = "stage_width";
+const GITHUB_REPO: &str = "github_repo";
 const STAGE_SPLIT: &str = "stage_split";
 const TRAY: &str = "tray";
 const LOCAL_HOST: &str = "local_host";
@@ -595,6 +596,8 @@ struct Chosen {
     backdrop: Option<Backdrop>,
     pinned: Vec<(String, String)>,
     stage_width: Option<f32>,
+    /// The one repository the pull requests and issues were last listed of, else all.
+    github_repo: Option<String>,
     stage_split: Option<f32>,
     tray_icon: bool,
     local_host: Option<bool>,
@@ -635,6 +638,7 @@ impl Default for Chosen {
             backdrop: None,
             pinned: Vec::new(),
             stage_width: None,
+            github_repo: None,
             stage_split: None,
             tray_icon: true,
             local_host: None,
@@ -696,6 +700,7 @@ impl Chosen {
                         chosen.stage_width = Some(width.round());
                     }
                 }
+                (GITHUB_REPO, repo) if !repo.is_empty() => chosen.github_repo = Some(repo.to_owned()),
                 (STAGE_SPLIT, raw) => {
                     if let Ok(ratio) = raw.parse::<f32>()
                         && ratio.is_finite()
@@ -814,6 +819,9 @@ impl Chosen {
         }
         if let Some(width) = self.stage_width {
             out.push_str(&format!("{STAGE_WIDTH}={}\n", width.round() as u32));
+        }
+        if let Some(repo) = &self.github_repo {
+            out.push_str(&format!("{GITHUB_REPO}={}\n", clean_line(repo)));
         }
         if let Some(ratio) = self.stage_split {
             out.push_str(&format!("{STAGE_SPLIT}={ratio:.2}\n"));
@@ -1083,6 +1091,14 @@ impl Prefs {
     pub(crate) fn set_stage_width(&self, width: Option<f32>) {
         let cleaned = width.filter(|w| w.is_finite()).map(|w| w.clamp(280.0, 1600.0).round());
         self.keep(|chosen| chosen.stage_width = cleaned);
+    }
+
+    pub(crate) fn github_repo(&self) -> Option<String> {
+        self.chosen.with(|chosen| chosen.github_repo.clone())
+    }
+
+    pub(crate) fn set_github_repo(&self, repo: Option<String>) {
+        self.keep(|chosen| chosen.github_repo = repo);
     }
 
     pub(crate) fn stage_split(&self) -> Option<f32> {
@@ -1433,6 +1449,7 @@ mod tests {
                     backdrop: None,
                     pinned,
                     stage_width: Some(460.0),
+                    github_repo: Some("github.com/ada/icebow".into()),
                     stage_split: Some(0.62),
                     tray_icon: false,
                     local_host: Some(false),
@@ -1485,6 +1502,7 @@ mod tests {
                 backdrop: None,
                 pinned: Vec::new(),
                 stage_width: None,
+                github_repo: None,
                 stage_split: None,
                 tray_icon: true,
                 local_host: None,

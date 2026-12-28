@@ -124,6 +124,9 @@ pub struct ForgeCapabilities {
     pub delete_remote_branch: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub expected_head_sha_merge: bool,
+    /// The title of the commit a squash or a merge makes can be chosen.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub merge_title: bool,
 }
 
 impl ForgeCapabilities {
@@ -141,6 +144,7 @@ impl ForgeCapabilities {
             revert_pr: true,
             delete_remote_branch: true,
             expected_head_sha_merge: true,
+            merge_title: true,
         }
     }
 
@@ -154,6 +158,7 @@ impl ForgeCapabilities {
             revert_pr: false,
             delete_remote_branch: true,
             expected_head_sha_merge: true,
+            merge_title: true,
         }
     }
 
@@ -167,6 +172,7 @@ impl ForgeCapabilities {
             revert_pr: false,
             delete_remote_branch: true,
             expected_head_sha_merge: true,
+            merge_title: true,
         }
     }
 
@@ -180,6 +186,7 @@ impl ForgeCapabilities {
             revert_pr: false,
             delete_remote_branch: true,
             expected_head_sha_merge: false,
+            merge_title: true,
         }
     }
 }
@@ -542,6 +549,10 @@ pub struct PullDetail {
     pub branch: BranchLeft,
     #[serde(default, skip_serializing_if = "ForgeCapabilities::is_empty")]
     pub capabilities: ForgeCapabilities,
+    /// Opened by whoever is signed in there, whose own review of it most code hosts refuse, and none
+    /// needs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own: bool,
     /// Where the host serves the pictures the texts show that GitHub gives only to who is signed in,
     /// by the address each is written with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -590,36 +601,9 @@ pub struct GitHubList {
     pub reset_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
-}
-
-impl GitHubList {
-    /// Takes in what GitHub told of one of its pull requests or issues since it was listed.
-    pub fn freshen(&mut self, detail: &GitHubDetail) {
-        // A summary without its repository is matched by its number alone.
-        let same = |repo: &str, number: u64, of: &str, at: u64| {
-            number == at && (repo.is_empty() || of.is_empty() || repo == of)
-        };
-        match detail {
-            GitHubDetail::Pull(pull) => {
-                let fresh = &pull.summary;
-                let listed = self.pulls.iter_mut().find(|p| same(&p.repo, p.number, &fresh.repo, fresh.number));
-                if let Some(listed) = listed {
-                    let project = listed.project.take();
-                    *listed = fresh.clone();
-                    listed.project = project;
-                }
-            }
-            GitHubDetail::Issue(issue) => {
-                let fresh = &issue.summary;
-                let listed = self.issues.iter_mut().find(|i| same(&i.repo, i.number, &fresh.repo, fresh.number));
-                if let Some(listed) = listed {
-                    let project = listed.project.take();
-                    *listed = fresh.clone();
-                    listed.project = project;
-                }
-            }
-        }
-    }
+    /// Some repository has more open ones than it lists.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub capped: bool,
 }
 
 /// Response from `github.detail`.
@@ -681,6 +665,9 @@ pub struct AutoMerge {
     pub head_sha: String,
     #[serde(default)]
     pub method: MergeMethod,
+    /// The title of the commit it makes; the code host's own when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 /// Why an [`AutoMerge`] was given up with nothing merged. Only the person sets another.
@@ -775,33 +762,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn a_list_takes_in_what_github_told_of_one_of_its_pull_requests_since() {
-        let listed = |number, repo: &str| PullSummary {
-            number,
-            repo: repo.into(),
-            state: "open".into(),
-            mergeable: Mergeability::Conflicting,
-            checks: CheckRollup::Failed,
-            ..PullSummary::default()
-        };
-        let mut list =
-            GitHubList { pulls: vec![listed(7, "ada/tides"), listed(12, "ada/tides")], ..GitHubList::default() };
-        let merged = PullSummary {
-            state: "merged".into(),
-            mergeable: Mergeability::Mergeable,
-            checks: CheckRollup::Passed,
-            ..listed(12, "ada/tides")
-        };
-        list.freshen(&GitHubDetail::Pull(Box::new(PullDetail { summary: merged.clone(), ..PullDetail::default() })));
-        assert_eq!(list.pulls[1], merged);
-        assert_eq!(list.pulls[0], listed(7, "ada/tides"), "the others are as they were");
-
-        let elsewhere = PullSummary { state: "closed".into(), ..listed(7, "bob/tides") };
-        list.freshen(&GitHubDetail::Pull(Box::new(PullDetail { summary: elsewhere, ..PullDetail::default() })));
-        assert_eq!(list.pulls[0].state, "open", "#7 of another repository is not this one");
-    }
 
     #[test]
     fn github_links_and_offers_round_trip_and_tolerate_future_variants() {

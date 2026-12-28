@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use icebow_client::{Client, Link, Printed, Said, Step, Update};
+use icebow_client::{Client, ForgeItem, Link, Printed, Said, Step, Update};
 use icebow_link::{Given, Invitation};
 use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, BoardPost, Branches, Branching, Brought, BrowseSort,
@@ -35,10 +35,9 @@ use crate::{
 pub(crate) use files::pictures::image_preview_url_with;
 pub(crate) use files::pictures::{MAX_AUTO_IMAGE_PREVIEW, is_image_name, is_image_path};
 pub(crate) use types::{
-    Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
-    Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
-    canonical_remote_key, device_name, downloads, is_safe_os_open, pick_artifact, provide_downloads_override,
-    remote_short_name, this_device,
+    Background, CanvasKey, Files, ForgeReposCacheState, IncomingPreviewCommand, OpenedFile, Pictures, Place,
+    PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank, canonical_remote_key,
+    device_name, downloads, is_safe_os_open, pick_artifact, provide_downloads_override, remote_short_name, this_device,
 };
 use types::{
     PendingCanvas, folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases,
@@ -379,6 +378,8 @@ pub(crate) struct Host {
     managed_errors: Signal<HashMap<ProjectId, SharedString>>,
     teams: Signal<HashMap<SessionId, TeamSnapshot>>,
     github: Signal<GitHubCache>,
+    /// What each act on a pull request or an issue leads to once it is done.
+    after_acts: Stored<HashMap<ForgeItem, AfterAct>>,
     adding: Signal<Option<AddProjectIntent>>,
     listing: Signal<Option<FolderListing>>,
     file_listing: Signal<Option<FileListing>>,
@@ -641,6 +642,7 @@ impl Host {
                 managed_errors: signal(HashMap::new()),
                 teams: signal(HashMap::new()),
                 github: signal(GitHubCache::default()),
+                after_acts: stored(HashMap::new()),
                 adding: signal(None),
                 listing: signal(None),
                 file_listing: signal(None),
@@ -907,12 +909,7 @@ impl Host {
     fn forget_sessions_and_drafts(&self) {
         self.sessions.set(Vec::new());
         self.sync_session_signals(&[]);
-        self.session_by_id.with(|all| {
-            for sig in all.values() {
-                sig.set(None);
-            }
-            all.clear();
-        });
+        self.drop_session_signals(|_| false);
         self.sessions_heard.set(false);
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
@@ -921,28 +918,6 @@ impl Host {
         self.branching.set(None);
         self.branches.set(None);
         self.chooses_branches.set(false);
-        self.steps.with(|all| {
-            for sig in all.values() {
-                if sig.with_untracked(Option::is_some) {
-                    sig.set(None);
-                }
-            }
-            all.clear();
-        });
-        self.fleeting.with(|all| {
-            for sig in all.values() {
-                if sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
-                    sig.set(Fleeting::default());
-                }
-            }
-            all.clear();
-        });
-        self.timeline_rev.with(|all| {
-            for sig in all.values() {
-                sig.update(|rev| *rev = rev.wrapping_add(1));
-            }
-            all.clear();
-        });
         self.sent_along.set(HashMap::new());
         self.pending_first_attachments.set(HashMap::new());
         self.pending_sends.set(HashMap::new());
@@ -1889,6 +1864,8 @@ mod cache;
 mod card_inputs;
 mod files;
 pub(crate) use files::{edits::FileEdit, tree::FileTree};
+mod forge;
+pub(crate) use forge::{AfterAct, ForgeAct, GitHubCache};
 mod hear;
 mod pending;
 mod repositories;

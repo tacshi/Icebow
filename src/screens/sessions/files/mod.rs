@@ -24,8 +24,8 @@ use crate::{
         FilesTab, Presentation, Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec,
     },
     ui::{
-        BarAction, BarButton, GhDetailTab, GitHubTone, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type,
-        action_tooltip, bindable, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button, touch_target,
+        BarAction, BarButton, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type, action_tooltip, bindable,
+        icon, icon_of, ink, label, note, panes, small_icon_button, tool_button, touch_target,
     },
 };
 use changes::ChangesTab;
@@ -187,16 +187,15 @@ impl FilesSurface {
 
     /// The sections the Files surface offers for what the session has: always its folders, and its
     /// changes once it has some (or Changes is currently chosen).
-    fn items(changed: u32, chosen: FilesTab) -> Vec<GhDetailTab> {
-        let badge = |count: u32| (count > 0).then(|| (SharedString::from(count.to_string()), GitHubTone::Neutral));
+    fn items(changed: u32, chosen: FilesTab) -> Vec<Section> {
         let mut items =
-            vec![GhDetailTab { key: FOLDER, glyph: Icon::Folder, label: tr("app.line_along.folder"), badge: None }];
+            vec![Section { key: FOLDER, glyph: Icon::Folder, label: tr("app.line_along.folder"), count: None }];
         if changed > 0 || chosen == FilesTab::Changes {
-            items.push(GhDetailTab {
+            items.push(Section {
                 key: CHANGES,
                 glyph: Icon::Changes,
                 label: tr("app.sessions_files.changes"),
-                badge: badge(changed),
+                count: (changed > 0).then(|| changed.to_string().into()),
             });
         }
         items
@@ -334,20 +333,23 @@ impl FilesSurface {
     }
 }
 
+/// One of the Files surface's sections, and how many files it has to show.
+struct Section {
+    key: &'static str,
+    glyph: Icon,
+    label: SharedString,
+    count: Option<SharedString>,
+}
+
 /// One of the Files surface's tabs inside the single-surface header row.
-fn header_tab(
-    item: GhDetailTab,
-    at: usize,
-    stage: Stage,
-    choose: impl Fn(&'static str) + Copy + 'static,
-) -> AnyElement {
+fn header_tab(item: Section, at: usize, stage: Stage, choose: impl Fn(&'static str) + Copy + 'static) -> AnyElement {
     let key = item.key;
     let on = move || key_of(stage.files_tab()) == key;
-    let spoken = match &item.badge {
-        Some((count, _)) => SharedString::from(format!("{}, {count}", item.label)),
+    let spoken = match &item.count {
+        Some(count) => SharedString::from(format!("{}, {count}", item.label)),
         None => item.label.clone(),
     };
-    let badge = item.badge.map(|(count, _)| {
+    let badge = item.count.map(|count| {
         view()
             .flex_shrink_0()
             .px_1p5()
@@ -387,12 +389,7 @@ fn header_tab(
 }
 
 /// One concentric section segment inside the expanded active `Files` switcher pill.
-fn inline_tab(
-    item: GhDetailTab,
-    at: usize,
-    stage: Stage,
-    choose: impl Fn(&'static str) + Copy + 'static,
-) -> AnyElement {
+fn inline_tab(item: Section, at: usize, stage: Stage, choose: impl Fn(&'static str) + Copy + 'static) -> AnyElement {
     let key = item.key;
     let on = move || key_of(stage.files_tab()) == key;
     let desktop = is_desktop();
@@ -400,11 +397,11 @@ fn inline_tab(
     let icon_sz = if desktop { 12.0 } else { 14.0 };
     let text_ty = if desktop { Type::Meta } else { Type::Step };
     let v_slop = if desktop { 0.0 } else { 7.0 };
-    let spoken = match &item.badge {
-        Some((count, _)) => SharedString::from(format!("{}, {count}", item.label)),
+    let spoken = match &item.count {
+        Some(count) => SharedString::from(format!("{}, {count}", item.label)),
         None => item.label.clone(),
     };
-    let badge = item.badge.map(|(count, _)| {
+    let badge = item.count.map(|count| {
         view()
             .flex_shrink_0()
             .px_1p5()

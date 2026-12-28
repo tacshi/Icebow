@@ -8,6 +8,7 @@
 
 use std::{path::PathBuf, rc::Rc};
 
+use icebow_client::ForgeItem;
 use icebow_ground::IN_BROWSER;
 use icebow_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
@@ -1521,13 +1522,16 @@ impl Stage {
     /// GitHub surface on its own).
     pub(crate) fn clear_opened_github_item(&self) {
         if let Some(item) = self.github_item.get_untracked() {
-            item.host.github().update(|g| {
-                g.detail_loading = false;
-                g.detail_request = None;
-                g.detail_interrupted = false;
-                g.detail_error = None;
-                g.asked = None;
-            });
+            let of = ForgeItem { project: item.project, kind: item.kind, number: item.number };
+            // The GitHub view may show another one of that computer by now.
+            if item.host.github().with_untracked(|g| g.shows(&of)) {
+                item.host.github().update(|g| {
+                    g.detail_loading = false;
+                    g.detail_request = None;
+                    g.detail_interrupted = false;
+                    g.detail_error = None;
+                });
+            }
             self.github_item.set(None);
         }
     }

@@ -149,6 +149,9 @@ pub(crate) enum ActionId {
     NavPaletteSessions,
     NavSettings,
     NavGitHub,
+    GitHubPrev,
+    GitHubNext,
+    GitHubFilter,
     NavRex,
     NavGuide,
     NavCycleMode,
@@ -189,7 +192,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 69] = [
+    pub(crate) const ALL: [Self; 72] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -228,6 +231,9 @@ impl ActionId {
         Self::NavPaletteSessions,
         Self::NavSettings,
         Self::NavGitHub,
+        Self::GitHubPrev,
+        Self::GitHubNext,
+        Self::GitHubFilter,
         Self::NavRex,
         Self::NavGuide,
         Self::NavCycleMode,
@@ -322,6 +328,9 @@ impl ActionId {
             Self::NavPaletteSessions => "nav.palette_sessions",
             Self::NavSettings => "nav.settings",
             Self::NavGitHub => "nav.github",
+            Self::GitHubPrev => "github.prev",
+            Self::GitHubNext => "github.next",
+            Self::GitHubFilter => "github.filter",
             Self::NavRex => "nav.rex",
             Self::NavGuide => "nav.remote_hud",
             Self::NavCycleMode => "remote.cycle_mode",
@@ -401,6 +410,9 @@ impl ActionId {
             Self::NavPaletteSessions => tr("app.keybindings_catalog.quick_switcher"),
             Self::NavSettings => tr("app.keybindings_catalog.open_settings"),
             Self::NavGitHub => tr("app.keybindings_catalog.open_github"),
+            Self::GitHubPrev => tr("app.keybindings_catalog.github_prev"),
+            Self::GitHubNext => tr("app.keybindings_catalog.github_next"),
+            Self::GitHubFilter => tr("app.keybindings_catalog.github_filter"),
             Self::NavRex => tr("app.keybindings_catalog.toggle_rex"),
             Self::NavGuide => tr("app.keybindings_catalog.toggle_remote_guide"),
             Self::NavCycleMode => tr("app.keybindings_catalog.toggle_navigate_mode"),
@@ -475,6 +487,9 @@ impl ActionId {
             Self::NavPaletteSessions => tr("app.keybindings_catalog.open_the_quick_session_switcher"),
             Self::NavSettings => tr("app.keybindings_catalog.open_icebow_settings"),
             Self::NavGitHub => tr("app.keybindings_catalog.browse_pull_requests_and_issues"),
+            Self::GitHubPrev => tr("app.keybindings_catalog.github_prev_about"),
+            Self::GitHubNext => tr("app.keybindings_catalog.github_next_about"),
+            Self::GitHubFilter => tr("app.keybindings_catalog.github_filter_about"),
             Self::NavRex => tr("app.keybindings_catalog.switch_between_icebow_and_rex_tabs_in_th"),
             Self::NavGuide => tr("app.keybindings_catalog.show_or_hide_the_on_screen_button_cheat"),
             Self::NavCycleMode => tr("app.keybindings_catalog.toggle_spatial_navigate_mode_for_browsin"),
@@ -550,6 +565,9 @@ impl ActionId {
             | Self::NavPaletteSessions
             | Self::NavSettings
             | Self::NavGitHub
+            | Self::GitHubPrev
+            | Self::GitHubNext
+            | Self::GitHubFilter
             | Self::NavRex
             | Self::NavGuide
             | Self::NavCycleMode
@@ -643,7 +661,7 @@ impl ActionId {
 
     /// Whether keyboard auto-repeat should re-trigger this action while held.
     pub(crate) fn repeats_on_hold(self) -> bool {
-        matches!(self, Self::FeedScrollUp | Self::FeedScrollDown)
+        matches!(self, Self::FeedScrollUp | Self::FeedScrollDown | Self::GitHubPrev | Self::GitHubNext)
     }
 
     /// Whether a text-editing-safe binding (modifier/F-key) should fire even inside a focused
@@ -727,7 +745,8 @@ impl ActionId {
 
     /// Whether this action's keyboard binding should only be mounted while an active handler can
     /// handle it, allowing chords like `Cmd+W` to fall through to the focused OS window,
-    /// `Cmd+Option+Up/Down` to add carets in a focused file editor, and
+    /// `Cmd+Option+Up/Down` to add carets in a focused file editor, the arrows to scroll wherever
+    /// there is no list of pull requests to step through, and
     /// modified card chords (`Option+Delete`, `Option+Enter`, `Option+Shift+Enter`) to reach text
     /// inputs and terminals when no active card handles them.
     pub(crate) fn conditional_capture(self) -> bool {
@@ -739,6 +758,9 @@ impl ActionId {
                 | Self::TerminalFocusRight
                 | Self::TerminalFocusUp
                 | Self::TerminalFocusDown
+                | Self::GitHubPrev
+                | Self::GitHubNext
+                | Self::GitHubFilter
                 | Self::CardPrimary
                 | Self::CardSecondary
                 | Self::CardReject
@@ -819,6 +841,9 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::NavPaletteSessions => vec![k("mod+k")],
         ActionId::NavSettings => vec![k("mod+,")],
         ActionId::NavGitHub => Vec::new(),
+        ActionId::GitHubPrev => vec![k("k"), k("up")],
+        ActionId::GitHubNext => vec![k("j"), k("down")],
+        ActionId::GitHubFilter => vec![k("/")],
         ActionId::NavRex => Vec::new(),
         ActionId::NavGuide => Vec::new(),
         ActionId::NavCycleMode => Vec::new(),

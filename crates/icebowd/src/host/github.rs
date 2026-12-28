@@ -2,7 +2,7 @@
 //! linking items to sessions, fetching CI logs, and safe `expectedHeadSha`-verified merge/review.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -14,13 +14,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     Choice, ChoiceKind, ForgeKind, ForgeRemote, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList,
-    MergeMethod, ProjectId, Request, ReviewVerdict, SessionId,
+    ProjectId, Request, ReviewVerdict, SessionId,
 };
 use rusqlite::params;
 
 use super::{
     git::{
-        ci_watch::{CiHook, CiWatch},
+        ci_watch::{CiHook, CiWatch, Merge},
         pictures::Pictures,
         pr_links::{place_link, remote_of},
     },
@@ -29,7 +29,7 @@ use super::{
 };
 use crate::{
     files,
-    files::forge::{ForgeCtx, ForgeProvider, ForgeRegistry, same_remote},
+    files::forge::{ForgeCtx, ForgeFuture, ForgeProvider, ForgeRegistry, same_remote},
 };
 
 static APPROVALS: AtomicU64 = AtomicU64::new(1);
@@ -146,6 +146,7 @@ impl GitHub {
                 Ok(part) => {
                     list.pulls.extend(part.pulls);
                     list.issues.extend(part.issues);
+                    list.capped |= part.capped;
                 }
                 Err(e) => {
                     failed.push(wanted[at].name.clone());
@@ -309,17 +310,12 @@ impl GitHub {
         Ok(())
     }
 
-    /// Merges PR `number` in `folder` after verifying `expected_head_sha`, updating linked sessions
+    /// Merges a pull request still at the commit `merge` names, updating linked sessions
     /// and returning every session associated with the PR or its head commit.
-    pub(super) async fn merge_in(
-        &self,
-        folder: &Path,
-        number: u64,
-        expected_head_sha: &str,
-        method: MergeMethod,
-    ) -> Result<(String, Vec<SessionId>)> {
-        let forge = &self.forge;
-        let merged_sha = forge.merge_pr(folder, number, expected_head_sha, method).await?;
+    pub(super) async fn merge_in(&self, merge: &Merge) -> Result<(String, Vec<SessionId>)> {
+        let Merge { folder, number, head_sha, method, title } = merge;
+        let number = *number;
+        let merged_sha = self.forge.merge_pr(folder, number, head_sha, *method, title).await?;
         let remote = self.forge.detect_remote(folder).unwrap_or_default();
         let (mut sessions, events) = self.shared.store().update_github_link_state(
             &remote,
@@ -591,7 +587,9 @@ impl GitHub {
         }
         match approval {
             GitHubApproval::Merge { number, expected_head_sha, method, .. } => {
-                let (merged_sha, mut affected) = self.merge_in(&folder, number, &expected_head_sha, method).await?;
+                let title = String::new();
+                let merge = Merge { folder: folder.clone(), number, head_sha: expected_head_sha, method, title };
+                let (merged_sha, mut affected) = self.merge_in(&merge).await?;
                 if !affected.contains(&target) && self.shared.store().open_pull_links(&target).is_empty() {
                     affected.push(target.clone());
                 }
@@ -631,7 +629,8 @@ async fn list_in(
     let mut list = GitHubList::default();
     match kind {
         GitHubKind::Issue => {
-            list.issues = forge.list_issues(ForgeCtx::of(folder), state, query, LISTED).await?;
+            let ask = |state| forge.list_issues(ForgeCtx::of(folder), state, query, LISTED);
+            (list.issues, list.capped) = open_first(state, ask, |issue| issue.number).await?;
             let linked = shared.store().linked_sessions_map(&remote, GitHubKind::Issue)?;
             for issue in &mut list.issues {
                 issue.linked_sessions = linked.get(&issue.number).cloned().unwrap_or_default();
@@ -639,7 +638,8 @@ async fn list_in(
             }
         }
         _ => {
-            list.pulls = forge.list_pulls(ForgeCtx::of(folder), state, query, LISTED).await?;
+            let ask = |state| forge.list_pulls(ForgeCtx::of(folder), state, query, LISTED);
+            (list.pulls, list.capped) = open_first(state, ask, |pull| pull.number).await?;
             let linked = shared.store().linked_sessions_map(&remote, GitHubKind::PullRequest)?;
             let reviewed = reviewed_shas(shared, &remote)?;
             for pull in &mut list.pulls {
@@ -650,6 +650,25 @@ async fn list_in(
         }
     }
     Ok(list)
+}
+
+/// What `ask` lists in `state`, and whether there may be more open ones than it does. Asked for all,
+/// the open ones are listed on their own as well, as many closed since would leave no room for them.
+async fn open_first<'a, T>(
+    state: &'a str,
+    ask: impl Fn(&'a str) -> ForgeFuture<'a, Result<Vec<T>>>,
+    number: impl Fn(&T) -> u64,
+) -> Result<(Vec<T>, bool)> {
+    if state != "all" {
+        let listed = ask(state).await?;
+        let capped = listed.len() >= LISTED && !matches!(state, "closed" | "merged");
+        return Ok((listed, capped));
+    }
+    let (open, any) = tokio::try_join!(ask("open"), ask("all"))?;
+    let capped = open.len() >= LISTED;
+    let known: HashSet<u64> = open.iter().map(&number).collect();
+    let others = any.into_iter().filter(|item| !known.contains(&number(item)));
+    Ok((open.into_iter().chain(others).collect(), capped))
 }
 
 fn now_ms() -> i64 {
@@ -737,5 +756,21 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    async fn numbers(state: &str, open: std::ops::Range<u64>, any: &'static [u64]) -> (Vec<u64>, bool) {
+        let ask = |state: &str| -> ForgeFuture<'_, Result<Vec<u64>>> {
+            let told = if state == "all" { any.to_vec() } else { open.clone().collect() };
+            Box::pin(async move { Ok(told) })
+        };
+        open_first(state, ask, |n| *n).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_open_one_is_listed_beside_those_closed_since() {
+        assert_eq!(numbers("all", 1..3, &[9, 2, 8]).await, (vec![1, 2, 9, 8], false));
+        assert_eq!(numbers("open", 1..3, &[9]).await, (vec![1, 2], false));
+        assert!(numbers("open", 0..LISTED as u64, &[]).await.1, "there may be more");
+        assert!(numbers("all", 0..LISTED as u64, &[]).await.1);
     }
 }
