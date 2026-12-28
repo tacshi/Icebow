@@ -408,3 +408,30 @@ pub(crate) enum Did {
         retryable: bool,
     },
 }
+
+impl Did {
+    /// Whether the agent is at work as it says this, so that the files may have changed. Much of the
+    /// rest comes once its turn is over, as what it offers to be asked next does: the files may be
+    /// the person's to change by then.
+    pub(crate) fn is_work(&self) -> bool {
+        !matches!(
+            self,
+            Self::Saying(_)
+                | Self::AgentSession(_)
+                | Self::Named(_)
+                | Self::Offers(_)
+                | Self::Switched { .. }
+                | Self::Commands(_)
+                | Self::ContextUsage(_)
+                | Self::Compaction(_)
+                | Self::Allowed(_)
+                | Self::ApprovedPreviewEval
+                | Self::Next(_)
+                | Self::Steers(_)
+                | Self::Point { .. }
+                | Self::Replayed(_)
+                | Self::Forks(_)
+                | Self::Rewound { .. }
+        )
+    }
+}

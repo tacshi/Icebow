@@ -4,7 +4,8 @@
 
 use std::{
     collections::HashSet,
-    io::Write as _,
+    fs::File,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -222,9 +223,36 @@ impl Steps {
 
     fn write_from(&self, folder: &Path, index: &Path, to: &str) -> Result<()> {
         out(git(folder).env("GIT_INDEX_FILE", index).args(["read-tree", to]))?;
-        let paths: Vec<u8> = self.write.iter().flat_map(|path| path.bytes().chain([0])).collect();
-        fed(git(folder).env("GIT_INDEX_FILE", index).args(["checkout-index", "--force", "-z", "--stdin"]), &paths)
+        let (bare, usual): (Vec<&String>, Vec<&String>) =
+            self.write.iter().partition(|path| ends_lines_bare(&folder.join(path)));
+        for (paths, endings) in [(usual, &[][..]), (bare, &BARE_ENDINGS[..])] {
+            if paths.is_empty() {
+                continue;
+            }
+            let paths: Vec<u8> = paths.into_iter().flat_map(|path| path.bytes().chain([0])).collect();
+            let mut git = git(folder);
+            git.env("GIT_INDEX_FILE", index).args(endings);
+            fed(git.args(["checkout-index", "--force", "-z", "--stdin"]), &paths)?;
+        }
+        Ok(())
     }
+}
+
+/// Has git write lines ending in `\n` alone, unless the repository's attributes say otherwise.
+const BARE_ENDINGS: [&str; 4] = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
+
+/// Whether the first line of the file at `at` ends in `\n` alone. A snapshot does not say how lines
+/// ended where git converts them, as it does on Windows unless told not to: written back as git
+/// would, a file an agent wrote with such endings would have every line changed.
+fn ends_lines_bare(at: &Path) -> bool {
+    const FAR_ENOUGH: u64 = 64 * 1024;
+    let mut start = Vec::new();
+    let is_file = at.symlink_metadata().is_ok_and(|there| there.is_file());
+    if !is_file || File::open(at).and_then(|file| file.take(FAR_ENOUGH).read_to_end(&mut start)).is_err() {
+        return false;
+    }
+    let end = start.iter().position(|byte| *byte == b'\n');
+    end.is_some_and(|end| end == 0 || start[end - 1] != b'\r')
 }
 
 /// Removes a file, and the folders it leaves empty.
@@ -293,6 +321,25 @@ mod tests {
         assert_eq!(run(&repo, &["rev-parse", "HEAD"]), head, "commits stay");
         assert_eq!(run(&repo, &["show", &format!("{name}:tides.csv")]), "changed again");
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_file_put_back_keeps_its_line_endings_where_git_converts_them() {
+        let (home, repo) = repository("endings");
+        run(&repo, &["config", "core.autocrlf", "true"]);
+        let scratch = home.join("tmp");
+        write(&repo, "bare.txt", "one\ntwo\n");
+        write(&repo, "windows.txt", "one\r\ntwo\r\n");
+        let before = record(&scratch, &repo, "refs/icebow/turns/w1/1/before").unwrap();
+        write(&repo, "bare.txt", "one\nchanged\n");
+        write(&repo, "windows.txt", "one\r\nchanged\r\n");
+
+        let all = [Repository { folder: repo.clone(), spans: vec![Span { before, after: None }] }];
+        assert_eq!(put_back(&scratch, &all, "refs/icebow/turns/w1/rewound/1").unwrap(), 2);
+        let held = |path: &str| std::fs::read_to_string(repo.join(path)).unwrap();
+        assert_eq!(held("bare.txt"), "one\ntwo\n");
+        assert_eq!(held("windows.txt"), "one\r\ntwo\r\n");
         let _ = std::fs::remove_dir_all(home);
     }
 

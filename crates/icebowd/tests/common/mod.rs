@@ -195,10 +195,21 @@ pub fn host_with(home: &Path, agent: Vec<String>) -> Running {
     .unwrap()
 }
 
+/// A device of `home`'s host, and all it hears. It follows a session it began only once it knows of
+/// it, so on a busy computer it hears that a short turn is over before it hears the answer. How the
+/// sessions stand is therefore told again after each answer: a test that waits for the answer first
+/// would else wait for good for a turn that is over already.
 pub fn device(home: &Path) -> (Client, Receiver<Update>) {
     let (heard, updates) = channel();
+    let mut stand = None;
     let client = Client::connect(icebow_client::Host::Here(home.to_path_buf()), move |update| {
-        let _ = heard.send(update);
+        let again = matches!(update, Update::Message { .. }).then(|| stand.clone()).flatten();
+        if matches!(update, Update::Sessions(_)) {
+            stand = Some(update.clone());
+        }
+        for update in std::iter::once(update).chain(again) {
+            let _ = heard.send(update);
+        }
     });
     (client, updates)
 }
