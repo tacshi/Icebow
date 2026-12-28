@@ -1,5 +1,5 @@
 use crate::i18n::said;
-use crate::i18n::{Tr, tr, tr_args, tr_string};
+use crate::i18n::{Tr, tr, tr_string};
 use crate::ui::room;
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
         button::{NavFocusable, focus_ring, hint_on, hint_with_detail, system_menu},
-        chip::{agent_chip, agent_mark, agent_spoken, unpraised},
+        chip::{agent_chip, agent_mark, agent_spoken},
         icons::{Icon, icon, icon_of},
         motion,
         settings::choices::Pick,
@@ -30,7 +30,6 @@ const WIDTH_SOLO: f32 = 360.0;
 const HEADER_H: f32 = 38.0;
 const MODELS_MIN_H: f32 = 204.0;
 const MODELS_MAX_H: f32 = 236.0;
-/// The effort row keeps this height for a model without one, so the models do not move.
 const EFFORT_MIN_H: f32 = 40.0;
 const INLINE_MAX_CHOICES: usize = 4;
 const INLINE_MAX_CHARS: usize = 36;
@@ -421,8 +420,17 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         let compact = move || room::compact();
         let several = move || takers().len() > 1;
         let has_reasoning = computed(move || reasoning_of(&all()).is_some());
-        let has_model = computed(move || model_of(&all()).is_some());
+
         let can_search = move || total_searchable_models(&takers(), &all()) >= 3 || several();
+
+        let pin_count =
+            computed(move || visible_models(&takers(), &all(), &pinned(), "", &Shelf::Pinned, &agent()).len());
+
+        effect(move || {
+            if shelf.get() == Shelf::Pinned && (!several() || pin_count.get() == 0) {
+                shelf.set(Shelf::Chosen);
+            }
+        });
 
         let entries =
             computed(move || visible_models(&takers(), &all(), &pinned(), &query.get(), &shelf.get(), &agent()));
@@ -755,8 +763,6 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 let message = move || {
                     if !query.with(|q| q.trim().is_empty()) {
                         tr("app.line_agent.no_matching_models")
-                    } else if shelf.get() == Shelf::Pinned {
-                        tr("app.line_agent.star_a_model_to_keep_it_here_across_prov")
                     } else {
                         tr("app.line_agent.this_agent_hasnt_listed_any_models_yet")
                     }
@@ -766,11 +772,6 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                     .justify_center()
                     .px_4()
                     .py_6()
-                    .gap_1p5()
-                    .child(when(
-                        move || shelf.get() == Shelf::Pinned && query.with(|q| q.trim().is_empty()),
-                        || view().text_color(|| theme().muted_foreground.opacity(0.5)).child(icon(Icon::Star, 18.0)),
-                    ))
                     .child(label(message, Type::Meta).text_pretty().text_color(crate::ui::paint::MUTED_FG))
             },
         );
@@ -785,9 +786,6 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 .child(empty_models),
         );
 
-        let pin_count =
-            computed(move || visible_models(&takers(), &all(), &pinned(), "", &Shelf::Pinned, &agent()).len());
-
         let rail = when(several, move || provider_rail(takers, shelf, query, move || pin_count.get(), on_take));
 
         let body = view()
@@ -801,29 +799,17 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
 
         // The effort of the model in use, whichever provider's models are looked at.
         let effort_section = when(
-            move || has_model.get() || has_reasoning.get(),
+            move || has_reasoning.get(),
             move || {
-                let body = dynamic(move || {
-                    if !has_reasoning.get() {
-                        let none = move || {
-                            let named = model();
-                            tr_args("app.line_agent.no_effort", &[("model", &unpraised(&named))])
-                        };
-                        return label(none, Type::Meta).text_color(crate::ui::paint::MUTED_FG).into_element();
+                let opt = move || reasoning_of(&all()).cloned();
+                let header = move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.effort"));
+                let value = move || opt().map(|o| effort_of(&o)).unwrap_or_default();
+                let choose = move |key: &SharedString| {
+                    if let Some(option) = untracked(opt) {
+                        on_choose(&option.key, key);
                     }
-                    untracked(move || {
-                        let opt = move || reasoning_of(&all()).cloned();
-                        let header =
-                            move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.effort"));
-                        let value = move || opt().map(|o| effort_of(&o)).unwrap_or_default();
-                        let choose = move |key: &SharedString| {
-                            if let Some(option) = untracked(opt) {
-                                on_choose(&option.key, key);
-                            }
-                        };
-                        effort_slider_row(header, value, choose, 3).into_element()
-                    })
-                });
+                };
+                let body = effort_slider_row(header, value, choose, 3);
                 view()
                     .min_h(px(EFFORT_MIN_H))
                     .justify_center()

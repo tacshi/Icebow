@@ -77,9 +77,9 @@ fn subtitle_and_reset_phrase_format_cleanly() {
 
     let spent = sample_quota(0, two_hours, Some(1));
     assert_eq!(quota_subtitle_for(&spent, "", now), "0% left \u{00b7} resets in 2h 14m");
-    assert_eq!(reset_phrase(now, two_hours), "Resets in 2h 14m");
-    assert_eq!(reset_phrase(now, 500_000), "Resetting\u{2026}");
-    assert_eq!(reset_phrase(now, 0), "");
+    assert_eq!(reset_phrase(now, two_hours), ("↻ 2h 14m".into(), "Resets in 2h 14m".into()));
+    assert_eq!(reset_phrase(now, 500_000).0, "Resetting\u{2026}");
+    assert_eq!(reset_phrase(now, 0).0, "");
 
     let agy = AgentQuota {
         windows: vec![
@@ -156,7 +156,8 @@ fn worst_tone_and_button_label_summarize_entries() {
     assert_eq!(quota_button_spoken(&[]), "Quota");
     assert_eq!(quota_button_spoken(&[spent, low]), "Agent quota: Codex 0% left, Antigravity 5% left");
     assert_eq!(quota_button_spoken(&[failed]), "Agent quota: Claude Code unavailable");
-    assert_eq!(updated_phrase(&[healthy], now + 120_000.0), "Updated 2 min ago");
+    assert!(updated_phrase(std::slice::from_ref(&healthy), now + 120_000.0).is_empty());
+    assert_eq!(updated_phrase(&[healthy], now + 300_000.0), "Updated 5 min ago");
 }
 
 #[test]
@@ -303,7 +304,7 @@ fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour()
     let strip = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
     assert!(claude_ring.origin.x.0 >= strip.origin.x.0);
     assert!(agy_ring.origin.x.0 + agy_ring.size.width.0 <= strip.origin.x.0 + strip.size.width.0);
-    assert_eq!(app.screen().count("left").unwrap(), 3);
+    assert_eq!(app.screen().count("left").unwrap(), 0);
 
     // Expand and verify Claude 5h (92%), Claude/GPT 5-hour (0%), and weekly limits appear in the expanded breakdown.
     app.press("id:quota-toggle").unwrap();
@@ -644,7 +645,8 @@ fn phone_quota_capsule_button_opens_and_closes_sheet() {
     app.wait_for("5%").unwrap();
     app.wait_for("1 reset ticket").unwrap();
     assert_eq!(app.screen().count("0 reset tickets").unwrap(), 0);
-    app.wait_for("Updated 2 min ago").unwrap();
+    assert_eq!(app.screen().count("Updated 2 min ago").unwrap(), 0);
+    app.wait_for("↻ 58m").unwrap();
     app.press("label:Refresh quota").unwrap();
     app.wait_for("text:refreshes:1").unwrap();
     app.press("label:Back to sessions").unwrap();
@@ -873,7 +875,7 @@ fn phone_quota_sheet_renders_compact_reset_ticket_summary_pill() {
 }
 
 #[test]
-fn strip_stays_visible_with_retry_note_when_supported_provider_fetch_fails() {
+fn strip_stays_visible_with_refresh_when_supported_provider_fetch_fails() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;

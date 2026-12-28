@@ -348,6 +348,7 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.wait_for("label:Speed: Fast").unwrap();
 
     // Pin a Claude model, then look at Codex: nothing changes until one of its models is picked.
+    assert_eq!(app.screen().count("label:Pinned models").unwrap(), 0);
     app.press("label:Pin Claude Sonnet 4.6").unwrap();
     app.wait_for("label:Unpin Claude Sonnet 4.6").unwrap();
     app.press("label:Codex").unwrap();
@@ -358,7 +359,7 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.wait_for("label:Codex, chosen").unwrap();
     app.wait_for("label:GPT-5.4, chosen").unwrap();
     assert_eq!(app.screen().count("id:effort-readout").unwrap(), 0, "Codex has no effort to slide");
-    app.wait_for("text:/^GPT-5\\.4 has no effort setting\\.$/").unwrap();
+    assert_eq!(app.screen().count("text:/has no effort setting/").unwrap(), 0);
 
     // Cross-provider search finds Claude Haiku while on Codex and switches both provider + model in 1 click.
     app.type_text("id:model-search", "haiku").unwrap();
@@ -382,6 +383,9 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.press("label:/^Agent: Codex/").unwrap();
     app.wait_for("id:agent-picker").unwrap();
     app.wait_for("label:Claude Sonnet 4.6, Claude Code").unwrap();
+    app.press("label:Unpin Claude Sonnet 4.6").unwrap();
+    app.wait_for("label:GPT-5.4, chosen").unwrap();
+    assert_eq!(app.screen().count("label:Pinned models").unwrap(), 0);
 }
 
 #[test]

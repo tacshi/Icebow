@@ -51,6 +51,9 @@ impl ContextSnapshot {
 /// Formats cumulative session cost in micro-units cleanly (`$0.06`, `<$0.01`, `0.12 EUR`).
 pub fn format_cost(cost_micro: u64, currency: Option<&str>) -> SharedString {
     let usd = currency.is_none_or(|c| c.eq_ignore_ascii_case("USD"));
+    if cost_micro == 0 {
+        return SharedString::default();
+    }
     let cents = (cost_micro + 5_000) / 10_000;
     if cost_micro > 0 && cents == 0 {
         return if usd { "<$0.01".into() } else { format!("<0.01 {}", currency.unwrap_or_default()).into() };
@@ -193,6 +196,15 @@ fn token_summary(snap: &ContextSnapshot) -> SharedString {
     }
 }
 
+fn with_compactions(text: SharedString, count: usize) -> SharedString {
+    let history = match count {
+        0 => return text,
+        1 => tr_string("app.line_context.compacted_once"),
+        n => tr_args_string("app.line_context.compacted_n_times", &[("n", &n)]),
+    };
+    format!("{text} · {history}").into()
+}
+
 fn trigger_spoken(snap: &ContextSnapshot) -> SharedString {
     match snap.percent() {
         Some(pct) => tr_args_string(
@@ -224,7 +236,10 @@ fn trigger_chip(
     };
     let tip = move || -> SharedString {
         let snap = snapshot();
-        tr_args("app.line_context.context_window_model", &[("model", &token_summary(&snap))])
+        with_compactions(
+            tr_args("app.line_context.context_window_model", &[("model", &token_summary(&snap))]),
+            snap.compactions,
+        )
     };
     let tone = move || tone_ink(pct());
     let show_text = move || !room::compact();
@@ -244,7 +259,10 @@ fn trigger_chip(
         .hover(|s| s.bg(crate::ui::paint::MUTED))
         .active(|s| s.bg(|| theme().border.opacity(0.45)))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(trigger_spoken(&snapshot())))
+        .accessibility_label(move || {
+            let snap = snapshot();
+            Some(with_compactions(trigger_spoken(&snap), snap.compactions))
+        })
         .child(hint_on(tip, Placement::Top))
         .child(context_ring(pct, RING_SIZE))
         .child(when(show_text, move || {
@@ -260,20 +278,10 @@ fn popover_body(
     let pct = move || snapshot().percent();
     let pct_label = move || pct().map(|p| SharedString::from(format!("{p}%"))).unwrap_or_default();
     let tokens_line = move || token_summary(&snapshot());
-    let meta_line = move || {
+    let cost_line = move || {
         let snap = snapshot();
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(cost) = snap.cost_micro {
-            parts.push(format_cost(cost, snap.currency.as_deref()).to_string());
-        }
-        match snap.compactions {
-            0 => {}
-            1 => parts.push(tr_string("app.line_context.compacted_once")),
-            n => parts.push(tr_args_string("app.line_context.compacted_n_times", &[("n", &n)])),
-        }
-        SharedString::from(parts.join(" \u{00b7} "))
+        format_cost(snap.cost_micro.unwrap_or_default(), snap.currency.as_deref())
     };
-    let has_meta = move || !meta_line().is_empty();
     let working = move || snapshot().working;
     let pct_ratio = move || pct().map_or(0.0_f32, |p| (p as f32 / 100.0).clamp(0.0, 1.0));
 
@@ -308,7 +316,10 @@ fn popover_body(
     let stats = view()
         .gap_0p5()
         .child(label(tokens_line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
-        .child(when(has_meta, move || label(meta_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG)));
+        .child(when(
+            move || !cost_line().is_empty(),
+            move || label(cost_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG),
+        ));
 
     let field = input()
         .test_id("compact-focus-input")
@@ -516,6 +527,7 @@ mod tests {
 
     #[test]
     fn formats_costs_and_evaluates_nudge_thresholds() {
+        assert!(format_cost(0, Some("USD")).is_empty());
         assert_eq!(format_cost(60_000, Some("USD")), "$0.06");
         assert_eq!(format_cost(1_245_000, Some("USD")), "$1.25");
         assert_eq!(format_cost(2_500, Some("USD")), "<$0.01");
@@ -596,10 +608,12 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
 
         app.wait_for("id:context-meter").unwrap();
+        app.hover("id:context-meter").unwrap();
+        app.wait_for("text:/Compacted once/").unwrap();
         app.press("id:context-meter").unwrap();
         app.wait_for("text:/Context window/").unwrap();
         app.wait_for("text:/142k \\/ 200k tokens/").unwrap();
-        app.wait_for("text:/\\$0\\.05 · Compacted once/").unwrap();
+        app.wait_for("text:/\\$0\\.05$/").unwrap();
 
         app.type_text("id:compact-focus-input", "keep auth diff").unwrap();
         app.press("id:compact-now").unwrap();

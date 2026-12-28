@@ -127,7 +127,7 @@ pub struct QuotaEntry {
 /// What the strip shows for a quota-supported agent whose reading hasn't arrived or failed to load.
 const UNKNOWN: &str = "\u{2014}";
 /// The expanded strip's note for such an agent.
-const UNKNOWN_NOTE: &str = "app.widgets_quota.couldnt_load_quota_yet_refresh_to_try_ag";
+const UNKNOWN_NOTE: &str = "app.widgets_quota.unavailable";
 
 /// What a compact glance reads: one window, if any, and whether nothing runs.
 #[derive(Clone, Copy)]
@@ -234,15 +234,17 @@ pub fn tickets_label(available: u32) -> String {
     }
 }
 
-/// Countdown phrase for a window's reset time (`Resets in 2h 14m`, `Resetting…`, or empty if unknown).
-pub fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> String {
+/// Compact countdown and its spoken equivalent.
+fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> (String, String) {
     if resets_at_ms == 0 {
-        return String::new();
+        return Default::default();
     }
-    match timeline::resets_in(now_ms, resets_at_ms) {
-        left if left == tr_string("app.time.now") => tr_string("app.widgets_quota.resetting"),
-        left => tr_args_string("app.widgets_quota.resets_in_left", &[("left", &left)]),
+    if resets_at_ms as f64 <= now_ms {
+        let resetting = tr_string("app.widgets_quota.resetting");
+        return (resetting.clone(), resetting);
     }
+    let left = timeline::resets_in(now_ms, resets_at_ms);
+    (format!("↻ {left}"), tr_args_string("app.widgets_quota.resets_in_left", &[("left", &left)]))
 }
 
 /// Reusable 3pt remaining-quota bar.
@@ -282,7 +284,7 @@ pub fn quota_glance_for(quota: &AgentQuota, model: &str) -> View {
 fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
     let is_spent = window.remaining_pct == 0;
     let tone = QuotaTone::of_window(window.remaining_pct, is_spent);
-    let reset = reset_phrase(now_ms, window.resets_at_ms);
+    let (countdown, reset) = reset_phrase(now_ms, window.resets_at_ms);
     let pct_text = format!("{}%", window.remaining_pct);
     let spoken = if reset.is_empty() {
         format!("{}: {pct_text} remaining", window.label)
@@ -301,7 +303,7 @@ fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
                 .text_color(crate::ui::paint::MUTED_FG),
         )
         .child((!reset.is_empty()).then(|| {
-            label(SharedString::from(reset), Type::Micro)
+            label(SharedString::from(countdown), Type::Micro)
                 .flex_shrink_0()
                 .tabular_nums()
                 .number_of_lines(1)
@@ -314,8 +316,7 @@ fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
                 .tabular_nums()
                 .number_of_lines(1)
                 .text_color(move || tone.text_color()),
-        )
-        .child(left_word());
+        );
     view()
         .gap_1()
         .accessible(true)
@@ -656,11 +657,8 @@ fn quota_rows(quota: &AgentQuota, now_ms: f64, detailed: bool, use_ticket: Optio
 /// Full per-agent quota breakdown (reused inside Settings → Agents expanded body) with an optional
 /// action to redeem a reset ticket.
 pub fn quota_details_with(quota: &AgentQuota, now_ms: f64, use_ticket: Option<UseTicketAction>) -> View {
-    let updated = (quota.checked_ms > 0).then(|| {
-        let ago = timeline::ago(now_ms, quota.checked_ms).to_lowercase();
-        label(tr_args("app.widgets_quota.updated_ago", &[("ago", &ago)]), Type::Micro)
-            .text_color(crate::ui::paint::MUTED_FG)
-    });
+    let updated = stale_label(quota.checked_ms, now_ms)
+        .map(|text| label(text, Type::Micro).text_color(crate::ui::paint::MUTED_FG));
     quota_rows(quota, now_ms, true, use_ticket.as_ref()).child(updated)
 }
 
@@ -893,9 +891,8 @@ fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, me
 
 /// Collapsed ring cell for multi-provider (`2+`) quota strips:
 /// - `pair_layout = true` (2 providers): ring beside stacked `5h` and `7d` tabular percentages.
-/// - `pair_layout = false` (3+ providers): ring beside its tightest remaining percentage, followed by
-///   `left` when `says_left` (a full row has no room for it).
-fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
+/// - `pair_layout = false` (3+ providers): ring beside its tightest remaining percentage.
+fn ring_cell(entry: &QuotaEntry, pair_layout: bool) -> View {
     let meter_id = format!("quota-meter-{}", entry.id);
 
     let (outer, inner, primary_text, primary_tone, secondary) = match &entry.quota {
@@ -965,8 +962,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
                             .tabular_nums()
                             .number_of_lines(1)
                             .text_color(move || primary_tone.text_color()),
-                    )
-                    .child(left_word());
+                    );
                 let row_7d = view()
                     .flex_row()
                     .items_baseline()
@@ -979,8 +975,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
                             .tabular_nums()
                             .number_of_lines(1)
                             .text_color(sec_color),
-                    )
-                    .child(left_word());
+                    );
                 view().child(row_5h).child(row_7d)
             }
             None => view().child(
@@ -1002,19 +997,11 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
             .child(meta);
     }
 
-    let says_left = says_left && primary_text.ends_with('%');
-    let pct_label = view()
-        .flex_row()
-        .items_baseline()
-        .gap(px(3.0))
-        .child(
-            label(primary_text, Type::Micro)
-                .font_weight(STRONG)
-                .tabular_nums()
-                .number_of_lines(1)
-                .text_color(move || primary_tone.text_color()),
-        )
-        .child(says_left.then(left_word));
+    let pct_label = label(primary_text, Type::Micro)
+        .font_weight(STRONG)
+        .tabular_nums()
+        .number_of_lines(1)
+        .text_color(move || primary_tone.text_color());
     // Sized from its content, so that a longer reading takes room from its neighbours' slack.
     view().flex_auto().flex_row().items_center().justify_center().gap_1().child(ring).child(pct_label)
 }
@@ -1027,11 +1014,6 @@ fn spoken_name(entry: &QuotaEntry, among: &[QuotaEntry]) -> String {
         }
         _ => entry.name.to_string(),
     }
-}
-
-/// `left` beside a percentage, for it not to read as how much was used.
-fn left_word() -> impl IntoElement {
-    label(Tr("i18n_fixes.left"), Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG)
 }
 
 fn entries_summary(entries: &[QuotaEntry]) -> String {
@@ -1087,14 +1069,17 @@ fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
     tr_args("app.widgets_quota.agent_quota_summary_toggle", &[("summary", &summary), ("toggle", &toggle)])
 }
 
-fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> String {
+fn stale_label(checked_ms: u64, now_ms: f64) -> Option<SharedString> {
+    const FRESH_MS: f64 = 5.0 * 60_000.0;
+    (checked_ms > 0 && now_ms - checked_ms as f64 >= FRESH_MS).then(|| {
+        let ago = timeline::ago(now_ms, checked_ms).to_lowercase();
+        tr_args("app.widgets_quota.updated_ago", &[("ago", &ago)])
+    })
+}
+
+fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> SharedString {
     let latest = entries.iter().filter_map(|e| e.quota.as_ref()).map(|q| q.checked_ms).max().unwrap_or(0);
-    if latest == 0 {
-        String::new()
-    } else {
-        let ago = timeline::ago(now_ms, latest).to_lowercase();
-        tr_args_string("app.widgets_quota.updated_ago", &[("ago", &ago)])
-    }
+    stale_label(latest, now_ms).unwrap_or_default()
 }
 
 fn refresh_button(
@@ -1198,7 +1183,7 @@ pub fn quota_sheet(
     on_refresh: impl Fn() + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
 ) -> AnyElement {
-    let of = move || SharedString::from(updated_phrase(&entries(), now_ms()));
+    let of = move || updated_phrase(&entries(), now_ms());
     crate::keybindings::focus_scope(
         crate::keybindings::NavZone::Session,
         || true,
@@ -1277,7 +1262,6 @@ pub fn quota_strip(
                 let single = list.len() == 1;
                 let pair_layout = list.len() == 2;
                 let packed = pack_strip_rows(list.len());
-                let says_left = packed.iter().all(|row| row.len() < MAX_ROW_SLOTS);
                 untracked(move || {
                     let rows: Vec<View> = packed
                         .into_iter()
@@ -1285,11 +1269,7 @@ pub fn quota_strip(
                             let cells: Vec<View> = indices
                                 .into_iter()
                                 .map(|i| {
-                                    if single {
-                                        glance_cell(&list[i], true)
-                                    } else {
-                                        ring_cell(&list[i], pair_layout, says_left)
-                                    }
+                                    if single { glance_cell(&list[i], true) } else { ring_cell(&list[i], pair_layout) }
                                 })
                                 .collect();
                             view().w_full().flex_row().items_center().gap_1().child(cells)
@@ -1304,10 +1284,7 @@ pub fn quota_strip(
             move || open.get(),
             move || {
                 let sections = quota_sections(entries, now_ms, false);
-                let updated_text = move || {
-                    let phrase = updated_phrase(&entries(), now_ms());
-                    if phrase.is_empty() { tr("app.widgets_quota.quota") } else { SharedString::from(phrase) }
-                };
+                let updated_text = move || updated_phrase(&entries(), now_ms());
                 let refresh = refresh_button(crate::keybindings::NavZone::Sidebar, checking, on_refresh);
                 let foot = view()
                     .flex_row()
