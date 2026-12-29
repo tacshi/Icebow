@@ -7,7 +7,8 @@ Releases are built and signed on your own Mac and PC, so no key is ever on GitHu
 1. **Set the version** and commit it: `scripts/publish.py --set-version 0.2.0` writes it everywhere. Then write its
    `## 0.2.0` section in `CHANGELOG.md` (the notes on GitHub) and `release-notes/` in each language (what the app
    shows under *What's new*). After a change of dependencies, run `scripts/notices.py`.
-2. **Merge to main and push**, and wait for the checks.
+2. **Merge to main and push**, then run every check on that commit and wait for them to pass:
+   `gh workflow run checks.yml --ref main`. A pull request only gets the quick ones.
 3. **On the Mac**: `scripts/publish.py 0.2.0`. It builds, signs and notarizes the Mac app, and the Android beta if its
    key is set, and leaves them on a draft release.
 4. **On the PC**, at the same commit: `python scripts\publish.py 0.2.0`. It builds the Windows app and adds it. The draft
