@@ -2,7 +2,7 @@
   "id": "figma",
   "name": "Figma Designs & Comments",
   "version": "0.1.0",
-  "description": "Inspect Figma files, browse team projects, and read or post design comments using your Figma connector.",
+  "description": "Inspect Figma files, browse team folders, and read or post design comments using your Figma connector.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
@@ -20,7 +20,7 @@
       "id": "figma",
       "provider": "figma",
       "label": "Figma",
-      "scopes": ["file_content:read", "file_comments:read", "file_comments:write", "projects:read"]
+      "scopes": ["file_content:read", "file_comments:read", "file_comments:write", "folders:read"]
     }
   ],
   "tools": [
@@ -70,7 +70,7 @@
     },
     {
       "name": "get_team_projects",
-      "description": "Lists projects belonging to a Figma team.",
+      "description": "Lists the top-level folders (formerly projects) of a Figma team.",
       "read_only": true,
       "auto_allow": true,
       "untrusted_output": true,
@@ -84,14 +84,14 @@
     },
     {
       "name": "get_project_files",
-      "description": "Lists files inside a Figma project.",
+      "description": "Lists files inside a Figma folder (formerly project).",
       "read_only": true,
       "auto_allow": true,
       "untrusted_output": true,
       "input_schema": {
         "type": "object",
         "properties": {
-          "project_id": { "type": "string", "description": "Figma project ID." }
+          "project_id": { "type": "string", "description": "Figma folder (formerly project) ID." }
         },
         "required": ["project_id"]
       }

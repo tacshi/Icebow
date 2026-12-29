@@ -2778,7 +2778,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "저장소 탐색에 사용할 쉼표로 구분된 Azure DevOps 조직 이름(dev.azure.com/<org>). 비워 두면 계정의 조직을 자동으로 검색합니다.",
+          "description": "저장소 탐색에 사용할 쉼표로 구분된 Azure DevOps 조직 이름(dev.azure.com/<org>). 토큰이 접근 가능한 모든 조직에 적용되는 경우에만 비워 두세요.",
           "label": "조직"
         }
       },
@@ -2790,7 +2790,7 @@
       "name": "Discord 채널 및 메시지"
     },
     "figma": {
-      "description": "Figma 커넥터를 사용해 Figma 파일을 확인하고 팀 프로젝트를 탐색하며 디자인 댓글을 읽거나 작성합니다.",
+      "description": "Figma 커넥터를 사용해 Figma 파일을 확인하고 팀 폴더를 탐색하며 디자인 댓글을 읽거나 작성합니다.",
       "name": "Figma 디자인 및 댓글"
     },
     "linear": {
@@ -3537,19 +3537,20 @@
       "gitlab_cli_ready": "이 컴퓨터에 GitLab CLI가 이미 로그인되어 있습니다.",
       "intro": "계정을 한 번만 연결하면 페어링된 모든 컴퓨터에서 동기화가 유지됩니다.",
       "key_hint": {
-        "atlassian": "Create API token을 클릭해 email:token 형식으로 붙여넣으세요(또는 Data Center 개인 액세스 토큰만 그대로 붙여넣으세요). 그런 다음 설정 → 플러그인 → Atlassian에서 Atlassian 사이트 URL을 설정하세요.",
+        "atlassian": "Create API token(범위가 있는 토큰이 아닌 쪽)을 클릭해 email:token 형식으로 붙여넣으세요. Data Center는 개인 액세스 토큰만 붙여넣으세요. 그런 다음 설정 → 플러그인 → Atlassian에서 Atlassian 사이트 URL을 설정하세요.",
+        "azure_devops": "Azure DevOps에서 User settings → Personal access tokens를 열고 New Token을 클릭하세요. 조직을 선택하고 Code(Read & write)를 허용한 뒤 아래에 토큰을 붙여넣으세요. 그런 다음 설정 → 플러그인 → Azure DevOps에 조직 이름을 입력하세요.",
         "cloudflare": "Create Token을 클릭하고 \"Edit Cloudflare Workers\" 템플릿(Account Settings: Read 및 Workers Scripts: Edit)을 선택한 뒤 아래에 붙여 넣으세요. 특정 계정을 지정하려면 account_id:token 형식으로 붙여 넣을 수 있습니다.",
-        "discord": "앱 생성 → Bot → Reset Token으로 이동해 Message Content Intent를 활성화하세요. OAuth2 → URL Generator에서 봇을 서버에 초대한 뒤 아래에 봇 토큰을 붙여넣으세요.",
-        "figma": "Security 탭을 열고 Generate new token을 클릭해 file_content:read, file_comments:read, file_comments:write 권한을 활성화한 뒤 아래에 붙여넣으세요.",
+        "discord": "앱을 만든 뒤 Bot에서 Reset Token을 클릭하고 Message Content Intent를 켜세요. OAuth2 → URL Generator에서 bot을 선택하고 View Channels, Read Message History, Send Messages를 체크한 다음, 생성된 링크를 열어 봇을 서버에 추가하세요. 아래에 봇 토큰을 붙여넣으세요.",
+        "figma": "Security 탭을 열고 Generate new token을 클릭하세요. current_user:read, file_content:read, file_comments:read, file_comments:write, folders:read를 활성화한 뒤 아래에 토큰을 붙여넣으세요.",
         "linear": "Account → Security & Access → Personal API keys를 열고 Icebow라는 이름으로 키를 만든 뒤 아래에 붙여넣으세요.",
-        "notion": "New integration(Internal)을 클릭하고 Internal Integration Secret을 복사하세요. Notion에서 원하는 페이지의 ••• → Connections 메뉴로 공유하세요.",
-        "slack": "앱을 만들거나 열고 OAuth & Permissions로 이동하세요. 봇 범위 channels:read, channels:history, groups:read, chat:write(또는 검색용 사용자 범위 search:read)를 추가하고 Install to Workspace를 클릭한 뒤, xoxb- 또는 xoxp- 토큰을 붙여넣고 봇을 채널에 초대하세요."
+        "notion": "New connection을 클릭하고 API token을 선택해 연결을 만드세요. Configuration에서 Read content와 Insert content가 켜져 있는지 확인하고 API token을 복사하세요. Content access에서 Icebow가 사용할 수 있는 페이지를 선택하세요.",
+        "slack": "앱을 만들거나 열고 OAuth & Permissions로 이동하세요. 봇 범위 channels:read, channels:history, groups:read, groups:history, chat:write(또는 검색용 사용자 범위 search:read)를 추가하고 Install to Workspace를 클릭한 뒤, xoxb- 또는 xoxp- 토큰을 붙여넣고 봇을 채널에 초대하세요."
       },
       "key_label": {
         "cloudflare": "API 토큰",
         "default": "개인 API 키",
         "discord": "봇 토큰",
-        "notion": "내부 통합 시크릿",
+        "notion": "API 토큰",
         "slack": "OAuth 토큰"
       },
       "key_placeholder": {
@@ -3595,11 +3596,15 @@
       "perm": {
         "cloudflare_accounts": "Cloudflare 계정 보기",
         "cloudflare_workers": "Cloudflare Workers 게시 및 업데이트",
-        "confluence_read": "Confluence 페이지 읽기",
+        "confluence_search": "Confluence 페이지 검색",
         "count_many": "권한 %{count}개",
         "count_one": "권한 1개",
         "draft_send_email": "사용자 명의로 이메일 작성 및 발송",
         "edit_calendars": "캘린더 일정 생성, 편집 및 삭제",
+        "figma_comment_write": "Figma 파일에 댓글 작성",
+        "figma_comments": "Figma 파일의 댓글 읽기",
+        "figma_files": "Figma 파일 보기",
+        "figma_folders": "Figma 팀 폴더 탐색",
         "jira_read": "Jira 이슈 보기",
         "jira_write": "Jira 이슈 생성 및 편집",
         "linear_read": "이슈 및 프로젝트 보기",
@@ -3610,14 +3615,19 @@
           "accounts": "계정",
           "calendar": "캘린더",
           "channels": "채널",
+          "comments": "댓글",
           "confluence": "Confluence",
           "edit_calendar": "캘린더 편집",
           "edit_jira": "Jira 편집",
           "email": "이메일",
+          "files": "파일",
+          "folders": "폴더",
           "jira": "Jira",
+          "post_comments": "댓글 작성",
           "private_channels": "비공개 채널",
           "read": "읽기",
           "read_messages": "메시지 읽기",
+          "read_private_channels": "비공개 채널 읽기",
           "search": "검색",
           "send_email": "이메일 발송",
           "send_messages": "메시지 전송",
@@ -3627,6 +3637,7 @@
         "slack_channels": "공개 채널 보기",
         "slack_history": "공개 채널 메시지 읽기",
         "slack_private": "비공개 채널 보기",
+        "slack_private_history": "비공개 채널 메시지 읽기",
         "slack_search": "메시지 검색",
         "slack_write": "메시지 전송",
         "view_calendars": "캘린더 보기"

@@ -2778,7 +2778,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "Comma-separated Azure DevOps organization names (from dev.azure.com/<org>) for repository browsing. Leave blank to auto-discover organizations on your account.",
+          "description": "Comma-separated Azure DevOps organization names (from dev.azure.com/<org>) for repository browsing. Leave blank only if your token covers all accessible organizations.",
           "label": "Organizations"
         }
       },
@@ -2790,7 +2790,7 @@
       "name": "Discord Channels & Messages"
     },
     "figma": {
-      "description": "Inspect Figma files, browse team projects, and read or post design comments using your Figma connector.",
+      "description": "Inspect Figma files, browse team folders, and read or post design comments using your Figma connector.",
       "name": "Figma Designs & Comments"
     },
     "linear": {
@@ -3537,19 +3537,20 @@
       "gitlab_cli_ready": "GitLab CLI is already signed in on this computer.",
       "intro": "Connect your accounts once. They stay in sync on all your paired computers.",
       "key_hint": {
-        "atlassian": "Click Create API token and paste it as email:token (or paste a bare Data Center personal access token). Then set your Atlassian Site URL in Settings → Plugins → Atlassian.",
+        "atlassian": "Click Create API token (not the one with scopes) and paste it as email:token. For Data Center, paste a personal access token on its own. Then set your Atlassian Site URL in Settings → Plugins → Atlassian.",
+        "azure_devops": "In Azure DevOps, open User settings → Personal access tokens and click New Token. Choose your organization, allow Code (Read & write), and paste the token below. Then enter your organization’s name in Settings → Plugins → Azure DevOps.",
         "cloudflare": "Click Create Token, choose the \"Edit Cloudflare Workers\" template (Account Settings: Read and Workers Scripts: Edit), and paste it below. You can also paste account_id:token to pin a specific account.",
-        "discord": "Create an app → Bot → Reset Token and enable Message Content Intent. Invite the bot to your server under OAuth2 → URL Generator, then paste the bot token below.",
-        "figma": "Open the Security tab, click Generate new token, enable file_content:read, file_comments:read, and file_comments:write, then paste it below.",
+        "discord": "Create an app, then under Bot, click Reset Token and turn on Message Content Intent. Under OAuth2 → URL Generator, tick bot, then View Channels, Read Message History, and Send Messages, and open the link to add the bot to your server. Paste the bot token below.",
+        "figma": "Open the Security tab and click Generate new token. Enable current_user:read, file_content:read, file_comments:read, file_comments:write, and folders:read, then paste the token below.",
         "linear": "Open Account → Security & Access → Personal API keys, create a key named Icebow, and paste it below.",
-        "notion": "Click New integration (Internal) and copy the Internal Integration Secret. In Notion, share the pages you want with it via ••• → Connections.",
-        "slack": "Create or open an app → OAuth & Permissions. Add bot scopes channels:read, channels:history, groups:read, and chat:write (or user scope search:read for search), click Install to Workspace, paste the xoxb- or xoxp- token, and invite the bot to channels."
+        "notion": "Click New connection, choose API token, and create it. Under Configuration, make sure Read content and Insert content are on, then copy the API token. Under Content access, choose the pages Icebow can use.",
+        "slack": "Create or open an app → OAuth & Permissions. Add bot scopes channels:read, channels:history, groups:read, groups:history, and chat:write (or user scope search:read for search), click Install to Workspace, paste the xoxb- or xoxp- token, and invite the bot to channels."
       },
       "key_label": {
         "cloudflare": "API token",
         "default": "Personal API key",
         "discord": "Bot token",
-        "notion": "Internal integration secret",
+        "notion": "API token",
         "slack": "OAuth token"
       },
       "key_placeholder": {
@@ -3595,11 +3596,15 @@
       "perm": {
         "cloudflare_accounts": "View your Cloudflare accounts",
         "cloudflare_workers": "Publish and update Cloudflare Workers",
-        "confluence_read": "Read Confluence pages",
+        "confluence_search": "Search Confluence pages",
         "count_many": "%{count} permissions",
         "count_one": "1 permission",
         "draft_send_email": "Draft and send email as you",
         "edit_calendars": "Create, edit, and delete calendar events",
+        "figma_comment_write": "Post comments on Figma files",
+        "figma_comments": "Read comments on Figma files",
+        "figma_files": "View Figma files",
+        "figma_folders": "Browse Figma team folders",
         "jira_read": "View Jira issues",
         "jira_write": "Create and edit Jira issues",
         "linear_read": "View issues and projects",
@@ -3610,14 +3615,19 @@
           "accounts": "Accounts",
           "calendar": "Calendar",
           "channels": "Channels",
+          "comments": "Comments",
           "confluence": "Confluence",
           "edit_calendar": "Edit calendar",
           "edit_jira": "Edit Jira",
           "email": "Email",
+          "files": "Files",
+          "folders": "Folders",
           "jira": "Jira",
+          "post_comments": "Post comments",
           "private_channels": "Private channels",
           "read": "Read",
           "read_messages": "Read messages",
+          "read_private_channels": "Read private channels",
           "search": "Search",
           "send_email": "Send email",
           "send_messages": "Send messages",
@@ -3627,6 +3637,7 @@
         "slack_channels": "View public channels",
         "slack_history": "Read messages in public channels",
         "slack_private": "View private channels",
+        "slack_private_history": "Read messages in private channels",
         "slack_search": "Search messages",
         "slack_write": "Send messages",
         "view_calendars": "View your calendars"

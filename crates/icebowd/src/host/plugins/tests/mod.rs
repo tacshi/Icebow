@@ -1,4 +1,5 @@
 mod built_in;
+mod connected;
 mod forge;
 mod haptics;
 mod jobs;
