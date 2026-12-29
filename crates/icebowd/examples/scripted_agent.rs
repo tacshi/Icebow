@@ -724,8 +724,11 @@ impl Agent {
             return;
         }
         if asked.contains("background") && self.tasks {
+            let script = format!("python3 - <<'E'\n{}E", "print('tide')\n".repeat(80));
             let name = if asked.contains("everything") {
                 "Rebuild host and agent, run unit and project session tests"
+            } else if asked.contains("script") {
+                &script
             } else {
                 "Build the app"
             };
