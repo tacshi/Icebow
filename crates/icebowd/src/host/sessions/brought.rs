@@ -4,7 +4,7 @@
 //! later gets what was said there too, until Icebow takes it up: from then on it is Icebow's.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -29,6 +29,9 @@ const QUIET: Duration = Duration::from_secs(120);
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// When the apps were last looked at for new sessions.
 const LOOKED: &str = "history-looked";
+/// A session that is a copy of one here, by its id in its app: when it was written to as that was
+/// found out.
+const COPY: &str = "history-copy:";
 /// A folder the person chose not to bring sessions from.
 const PASSED: &str = "history-passed:";
 const LOOKING: Duration = Duration::from_secs(3);
@@ -95,6 +98,11 @@ fn now_ms() -> u64 {
 
 fn quiet(past: &Past, now_ms: u64) -> bool {
     now_ms.saturating_sub(past.touched_ms) >= QUIET.as_millis() as u64
+}
+
+/// Whether `past` was found to be a copy, and nothing was written to it since.
+fn still_a_copy(past: &Past, copies: &HashMap<String, u64>) -> bool {
+    copies.get(&past.id).is_some_and(|written| past.touched_ms <= *written)
 }
 
 /// Expands inline Codex directives (`::browser-complete`, `::code-comment`, `::automation-update`,
@@ -190,22 +198,40 @@ impl Sessions {
     fn unbrought(&self, since_ms: u64) -> Result<Vec<Past>> {
         let Some(home) = apps_home() else { return Ok(Vec::new()) };
         let known = self.store().agent_sessions()?;
+        let copies = self.copies()?;
         let now = now_ms();
         let found = history::kept_since(&home, since_ms, self.shared.home());
-        Ok(found.into_iter().filter(|past| !known.contains_key(&past.id) && quiet(past, now)).collect())
+        let new = |past: &Past| !known.contains_key(&past.id) && !still_a_copy(past, &copies) && quiet(past, now);
+        Ok(found.into_iter().filter(new).collect())
     }
 
-    /// Leaves out of `found` what another in it, or a session here, has under an id of its own.
-    fn without_copies(&self, found: Vec<Past>) -> Result<Vec<Past>> {
-        let begun: HashSet<u64> = found.iter().map(|past| past.begun_ms).collect();
-        let here = self.store().said_in_those_begun(&begun)?;
-        Ok(history::without_copies(found, &here))
+    /// The copies found so far, by id, and when each was last written to as it was found.
+    fn copies(&self) -> Result<HashMap<String, u64>> {
+        let kept = Settings::read(&self.shared, |s| s.under(COPY))?;
+        Ok(kept
+            .into_iter()
+            .filter_map(|(key, at)| Some((key.strip_prefix(COPY)?.to_owned(), at.parse().ok()?)))
+            .collect())
+    }
+
+    /// Whether a session here opens with all of `said`, as when an app or the person copied a
+    /// session's file and each copy got an id of its own. When it began only tells which sessions
+    /// to compare: every word and its time must match, as one left out by mistake would be lost.
+    fn is_here(&self, begun_ms: u64, said: &[(u64, Item)]) -> Result<bool> {
+        let store = self.store();
+        for session in store.begun_at(begun_ms)? {
+            let here = store.items_after(&session, None)?;
+            let same = here.iter().zip(said).all(|(here, (at, item))| here.at == *at && here.item == *item);
+            if same && here.len() >= said.len() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(in crate::host) async fn kept(self: &Arc<Self>, since_ms: u64) -> Result<Vec<KeptFolder>> {
         let sessions = self.clone();
-        let found =
-            tokio::task::spawn_blocking(move || sessions.without_copies(sessions.unbrought(since_ms)?)).await??;
+        let found = tokio::task::spawn_blocking(move || sessions.unbrought(since_ms)).await??;
         Ok(folders(&found))
     }
 
@@ -235,7 +261,6 @@ impl Sessions {
             let chosen: HashSet<PathBuf> = chosen.into_iter().map(PathBuf::from).collect();
             let found = sessions.unbrought(since_ms).unwrap_or_default();
             let found: Vec<Past> = found.into_iter().filter(|past| chosen.contains(&past.project())).collect();
-            let found = sessions.without_copies(found).unwrap_or_default();
             for folder in &chosen {
                 sessions.make_project(folder);
             }
@@ -272,12 +297,17 @@ impl Sessions {
         }
     }
 
-    /// Brings one past session in: settled as past work, or done as news.
+    /// Brings one past session in, settled as past work or done as news, unless it is here already
+    /// under another id.
     fn bring(&self, past: &Past, settled: bool) -> Result<()> {
         let said = shape_history(past.app, past.read()?);
         let turns = turns_in(&said);
         if turns == 0 {
             return Ok(());
+        }
+        if self.is_here(past.begun_ms, &said)? {
+            let written = past.touched_ms.to_string();
+            return Settings::write(&self.shared, |s| s.set(&format!("{COPY}{}", past.id), &written));
         }
         let says = opening_line(&said);
         let choice = past.app.agent();
@@ -361,24 +391,20 @@ impl Sessions {
         })?;
         let since = last.saturating_sub((QUIET + LOOK_EVERY).as_millis() as u64);
         let known = self.store().agent_sessions()?;
-        let told = |past: &Past, done: Result<()>| {
-            if let Err(why) = done {
-                eprintln!("icebowd: could not bring in {} from {}: {why:#}", past.id, past.app.name());
-            }
-        };
-        let mut new = Vec::new();
+        let copies = self.copies()?;
         for past in history::kept_since(&home, since, self.shared.home()) {
             if !quiet(&past, now) || passed.contains(&*past.project().to_string_lossy()) {
                 continue;
             }
-            match known.get(&past.id) {
-                None => new.push(past),
-                Some(Some(grown)) if past.touched_ms > grown.touched_ms => told(&past, self.bring_more(&past, grown)),
-                Some(_) => {}
+            let done = match known.get(&past.id) {
+                None if still_a_copy(&past, &copies) => Ok(()),
+                None => self.bring(&past, false),
+                Some(Some(grown)) if past.touched_ms > grown.touched_ms => self.bring_more(&past, grown),
+                Some(_) => Ok(()),
+            };
+            if let Err(why) = done {
+                eprintln!("icebowd: could not bring in {} from {}: {why:#}", past.id, past.app.name());
             }
-        }
-        for past in self.without_copies(new)? {
-            told(&past, self.bring(&past, false));
         }
         Settings::write(&self.shared, |s| s.set(LOOKED, &now.to_string()))
     }

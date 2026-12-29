@@ -1,6 +1,6 @@
 //! Sessions brought in from the agents' own apps, and what is said in them there later.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anyhow::Result;
 use icebow_proto::{Event, Item, Seq, SessionId};
@@ -40,10 +40,11 @@ impl Store {
         query_agent_sessions(&self.db)
     }
 
-    /// When things were said in the sessions that go on in an agent and began at one of `times`,
-    /// by when each began.
-    pub(crate) fn said_in_those_begun(&self, times: &HashSet<u64>) -> Result<HashMap<u64, HashSet<u64>>> {
-        query_said_in_those_begun(&self.db, times)
+    /// The sessions that began at that very millisecond.
+    pub(crate) fn begun_at(&self, ms: u64) -> Result<Vec<SessionId>> {
+        let mut begun = self.db.prepare("SELECT COALESCE(public_id, 'w' || id) FROM sessions WHERE created_ms = ?1")?;
+        let ids = begun.query_map([ms as i64], |row| row.get(0).map(SessionId))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn bring_in(&mut self, brought: &Brought<'_>) -> Result<Event> {
@@ -80,26 +81,6 @@ fn query_agent_sessions(db: &Connection) -> Result<HashMap<String, Option<Grown>
     )?;
     let known = of.query_map([], parse_agent_session_row)?;
     Ok(known.collect::<rusqlite::Result<_>>()?)
-}
-
-fn query_said_in_those_begun(db: &Connection, times: &HashSet<u64>) -> Result<HashMap<u64, HashSet<u64>>> {
-    let mut said: HashMap<u64, HashSet<u64>> = HashMap::new();
-    if times.is_empty() {
-        return Ok(said);
-    }
-    let mut all = db.prepare("SELECT id, created_ms FROM sessions WHERE agent_session IS NOT NULL")?;
-    let all = all.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? as u64)))?;
-    let begun: Vec<(i64, u64)> =
-        all.filter(|row| row.as_ref().map_or(true, |(_, at)| times.contains(at))).collect::<rusqlite::Result<_>>()?;
-    let mut items = db.prepare("SELECT at_ms FROM items WHERE session_id = ?1")?;
-    for (id, at) in begun {
-        let when = items.query_map([id], |row| Ok(row.get::<_, i64>(0)? as u64))?;
-        let of = said.entry(at).or_default();
-        for one in when {
-            of.insert(one?);
-        }
-    }
-    Ok(said)
 }
 
 fn parse_agent_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Option<Grown>)> {

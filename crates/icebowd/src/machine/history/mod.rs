@@ -11,9 +11,8 @@ mod claude;
 mod codex;
 
 use std::{
-    collections::{HashMap, HashSet},
     fs,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -28,8 +27,6 @@ const TITLE: usize = 80;
 const GLANCE: usize = 512 * 1024;
 /// How much is read in all to find the person's first words, for a file that opens with a lot.
 const SEARCH: usize = 8 * 1024 * 1024;
-/// How much of a file's end is read first to find what was said last in it.
-const ENDING: u64 = 64 * 1024;
 
 /// Which app kept a session, and so which of Icebow's agents takes it up again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,44 +82,6 @@ pub(crate) fn kept_since(home: &Path, since_ms: u64, passed: &Path) -> Vec<Past>
     found
 }
 
-/// Leaves the copies out of `found`, which is newest first. One session may be in several files,
-/// each with an id of its own, as when an app or the person copied them. A copy keeps the time of
-/// all that was said, so a session that began at the same millisecond as another, and whose last
-/// words the other has too, says nothing more than it. Of those that say the same, the one written
-/// to last stays; one that went on by itself since stays too.
-///
-/// `here` has when things were said in the sessions Icebow has, by when each began.
-pub(crate) fn without_copies(found: Vec<Past>, here: &HashMap<u64, HashSet<u64>>) -> Vec<Past> {
-    let mut alike: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (n, past) in found.iter().enumerate() {
-        alike.entry(past.begun_ms).or_default().push(n);
-    }
-    let mut copies: HashSet<usize> = HashSet::new();
-    for (begun_ms, group) in alike {
-        let said_here = here.get(&begun_ms);
-        if group.len() == 1 && said_here.is_none() {
-            continue;
-        }
-        let mut ended: Vec<(usize, u64)> =
-            group.into_iter().filter_map(|n| found[n].last_said_ms().map(|last| (n, last))).collect();
-        ended.sort_by_key(|(_, last)| std::cmp::Reverse(*last));
-        // Those that stay, each with when things were said in it once that had to be read.
-        let mut stay: Vec<(usize, u64, Option<HashSet<u64>>)> = Vec::new();
-        for (n, last) in ended {
-            let has_it = said_here.is_some_and(|said| said.contains(&last))
-                || stay.iter_mut().any(|(other, its_last, said)| {
-                    *its_last == last || said.get_or_insert_with(|| found[*other].said_times()).contains(&last)
-                });
-            if has_it {
-                copies.insert(n);
-            } else {
-                stay.push((n, last, None));
-            }
-        }
-    }
-    found.into_iter().enumerate().filter(|(n, _)| !copies.contains(n)).map(|(_, past)| past).collect()
-}
-
 impl Past {
     /// The project it worked on: its folder, or the repository a worktree Claude Code made for it
     /// belongs to.
@@ -143,38 +102,6 @@ impl Past {
             App::Codex => codex::read(&self.file)?,
         };
         Ok(numbered(said))
-    }
-
-    /// When each thing was said in it.
-    fn said_times(&self) -> HashSet<u64> {
-        self.read().unwrap_or_default().into_iter().map(|said| said.at_ms).collect()
-    }
-
-    /// When the last thing was said in it, from the end of its file; none if the file does not tell.
-    fn last_said_ms(&self) -> Option<u64> {
-        let said = match self.app {
-            App::Claude => claude::said,
-            App::Codex => codex::said,
-        };
-        let mut file = fs::File::open(&self.file).ok()?;
-        let long = file.metadata().ok()?.len();
-        let mut much = ENDING;
-        loop {
-            let from = long.saturating_sub(much);
-            file.seek(SeekFrom::Start(from)).ok()?;
-            let mut end = Vec::new();
-            file.by_ref().take(much).read_to_end(&mut end).ok()?;
-            // What comes before the first line break may be the rest of a line that began earlier.
-            let whole = if from == 0 { 0 } else { end.iter().position(|byte| *byte == b'\n').unwrap_or(end.len()) };
-            let last = end[whole..]
-                .rsplit(|byte| *byte == b'\n')
-                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-                .find_map(|line| said(&line));
-            if last.is_some() || from == 0 {
-                return last.map(|said| said.at_ms).filter(|at| *at > 0);
-            }
-            much *= 4;
-        }
     }
 }
 
@@ -323,63 +250,5 @@ mod tests {
             })
             .collect();
         assert_eq!(turns, ["said one", "reply 1", "said two", "reply 2", "reply 2"]);
-    }
-
-    /// A session Claude Code kept as `id`, written to at `touched_ms`, with one thing said at each
-    /// of `seconds`, and `after` bytes of what is not said behind them.
-    fn kept(home: &Path, id: &str, touched_ms: u64, seconds: &[u32], after: usize) -> Past {
-        let mut text = String::new();
-        for (n, second) in seconds.iter().enumerate() {
-            let kind = if n % 2 == 0 { "user" } else { "assistant" };
-            let line = serde_json::json!({ "type": kind, "timestamp": format!("2026-12-01T10:00:{second:02}.250Z"),
-                "message": { "content": format!("Said at {second}") } });
-            text.push_str(&format!("{line}\n"));
-        }
-        text.push_str(&format!("{}\n", serde_json::json!({ "type": "attachment", "body": "x".repeat(after) })));
-        let file = home.join(format!("{id}.jsonl"));
-        fs::write(&file, text).unwrap();
-        let begun_ms = crate::time::parse_rfc3339_ms(&format!("2026-12-01T10:00:{:02}.250Z", seconds[0])).unwrap();
-        Past {
-            app: App::Claude,
-            id: id.into(),
-            folder: "/code/api".into(),
-            title: id.into(),
-            begun_ms,
-            touched_ms,
-            file,
-        }
-    }
-
-    fn left(found: Vec<Past>, here: &HashMap<u64, HashSet<u64>>) -> Vec<String> {
-        without_copies(found, here).into_iter().map(|past| past.id).collect()
-    }
-
-    #[test]
-    fn of_files_that_say_the_same_the_one_written_last_stays() {
-        let home = std::env::temp_dir().join(format!("icebow-copies-{}", getrandom::u64().unwrap()));
-        fs::create_dir_all(&home).unwrap();
-        let found = vec![
-            kept(&home, "copy", 90, &[1, 2, 3, 4], 0),
-            // What follows its last words is longer than the first look at its end.
-            kept(&home, "original", 80, &[1, 2, 3, 4], 3 * ENDING as usize),
-            kept(&home, "earlier-copy", 70, &[1, 2], 0),
-            kept(&home, "went-on-by-itself", 60, &[1, 2, 9], 0),
-            kept(&home, "another", 50, &[7, 8], 0),
-        ];
-        assert_eq!(left(found, &HashMap::new()), ["copy", "went-on-by-itself", "another"]);
-        fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn a_copy_of_a_session_icebow_has_is_left_out_until_it_goes_on() {
-        let home = std::env::temp_dir().join(format!("icebow-copies-here-{}", getrandom::u64().unwrap()));
-        fs::create_dir_all(&home).unwrap();
-        let (copy, went_on) = (kept(&home, "copy", 90, &[1, 2], 0), kept(&home, "went-on", 80, &[1, 2, 9], 0));
-        let mut untimed = kept(&home, "untimed", 70, &[1], 0);
-        fs::write(&untimed.file, "{\"type\":\"user\",\"message\":{\"content\":\"No time\"}}\n").unwrap();
-        untimed.begun_ms = copy.begun_ms;
-        let here = HashMap::from([(copy.begun_ms, copy.said_times())]);
-        assert_eq!(left(vec![copy, went_on, untimed], &here), ["went-on", "untimed"]);
-        fs::remove_dir_all(&home).unwrap();
     }
 }

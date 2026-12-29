@@ -147,6 +147,7 @@ END;
 -- its kind first. What agents did, most of what is kept, stays out (`store::words`).
 CREATE INDEX IF NOT EXISTS said_items ON items (session_id, seq)
     WHERE substr(body, 1, 12) IN ('{\"item\":\"mes', '{\"item\":\"sai', '{\"item\":\"rew');
+CREATE INDEX IF NOT EXISTS sessions_by_beginning ON sessions (created_ms);
 CREATE INDEX IF NOT EXISTS claims_by_session ON claims (session_id);
 CREATE INDEX IF NOT EXISTS turns_by_path ON turns (path);
 CREATE INDEX IF NOT EXISTS session_projects_by_path ON session_projects (path);

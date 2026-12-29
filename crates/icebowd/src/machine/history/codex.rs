@@ -86,7 +86,7 @@ pub(super) fn read(file: &Path) -> Result<Vec<Said>> {
 
 /// What a line says, when it is the person's words or the agent's: as a finished item, or as
 /// the message events older versions of Codex wrote.
-pub(super) fn said(line: &Value) -> Option<Said> {
+fn said(line: &Value) -> Option<Said> {
     if line["type"] != "event_msg" {
         return None;
     }
