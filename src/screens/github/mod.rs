@@ -240,8 +240,9 @@ fn touch_sheet(open: Open, empty: Memo<bool>) -> impl IntoElement {
 /// Tablet side-by-side GitHub view: swipe left across the list pane to collapse it for wider PR
 /// reading, and swipe right from the leading edge of the detail pane to reveal it again.
 fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: Memo<bool>) -> View {
+    const WIDEST_LIST: f32 = 600.0;
     let drag_x = animated_value(0.0);
-    let slide_left = drag_x.node().interpolate(&[-LIST, 0.0], &[-LIST, 0.0]);
+    let slide_left = drag_x.node().interpolate(&[-WIDEST_LIST, 0.0], &[-WIDEST_LIST, 0.0]);
     let book_hinge = move || fold_posture().hinge_width();
     let list_w = move || match fold_posture() {
         FoldPosture::Book { left_width, .. } => left_width,
@@ -278,7 +279,17 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
 
     let hinge_spacer = view()
         .flex_shrink_0()
-        .style_with(move |s| s.w(px(if list_hidden.get() { 0.0 } else { book_hinge() })))
+        .style_with(move |s| {
+            let width = if list_hidden.get() {
+                match fold_posture() {
+                    FoldPosture::Book { left_width, .. } => left_width + book_hinge(),
+                    _ => 0.0,
+                }
+            } else {
+                book_hinge()
+            };
+            s.w(px(width))
+        })
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .test_id("github-book-hinge");

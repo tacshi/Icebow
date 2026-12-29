@@ -171,7 +171,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         paired,
         glyph,
         system,
-        "devices computers phones pair pairing code remove face id touch id unlock password ssh host",
+        "devices computers phones pair pairing code remove face id touch id optic id unlock password ssh host",
     ));
     if network::has_any(desk) {
         parts.push(part(

@@ -491,7 +491,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
 /// vertical split): places the live simulator display strictly in the upper half above `hinge_top`,
 /// a non-interactive hinge spacer of `hinge_height()`, and touch-friendly device controls below
 /// `hinge_bottom`.
-fn tabletop_view(stage: Stage, simulators: Simulators, full: bool) -> impl IntoElement {
+fn tabletop_view(stage: Stage, simulators: Simulators, full: bool, owns_chrome: bool) -> impl IntoElement {
     let root_ref = element_ref();
     let root_top_y = signal(0.0_f32);
     nsh_core::element::watch_measure(
@@ -566,23 +566,44 @@ fn tabletop_view(stage: Stage, simulators: Simulators, full: bool) -> impl IntoE
         .bg(crate::ui::paint::CARD)
         .shadow_sm()
         .child(when(android, move || {
-            tool(Icon::Back, "app.line_file_browser.back").on_press(move || simulators.press(SimulatorButton::Back))
+            tool(Icon::Back, "app.line_file_browser.back")
+                .on_press(move || simulators.press(SimulatorButton::Back))
+                .nav_focus_scoped(NavZone::Stage, 0, 400, false, move || {
+                    simulators.press(SimulatorButton::Back);
+                    true
+                })
         }))
         .child(
             tool(Icon::Home, "app.screens_simulator.home")
                 .test_id("simulator-tabletop-home")
-                .on_press(move || simulators.press(SimulatorButton::Home)),
+                .on_press(move || simulators.press(SimulatorButton::Home))
+                .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
+                    simulators.press(SimulatorButton::Home);
+                    true
+                }),
         )
         .child(when(
             move || full,
             move || {
-                tool(Icon::StageDock, "app.screens_simulator.back_to_a_window").on_press(move || stage.toggle_full())
+                tool(Icon::StageDock, "app.screens_simulator.back_to_a_window")
+                    .on_press(move || stage.toggle_full())
+                    .nav_focus_scoped(NavZone::Stage, 0, 440, false, move || {
+                        stage.toggle_full();
+                        true
+                    })
             },
         ))
-        .child(
-            tool(Icon::Close, "app.screens_simulator.hide_the_simulator")
-                .on_press(move || stage.close_surface(&SurfaceId::simulator())),
-        );
+        .child(when(
+            move || owns_chrome,
+            move || {
+                tool(Icon::Close, "app.screens_simulator.hide_the_simulator")
+                    .on_press(move || stage.close_surface(&SurfaceId::simulator()))
+                    .nav_focus_scoped(NavZone::Stage, 0, 460, false, move || {
+                        stage.close_surface(&SurfaceId::simulator());
+                        true
+                    })
+            },
+        ));
     let lower = view()
         .flex_1()
         .min_h(px(0.0))
@@ -593,14 +614,17 @@ fn tabletop_view(stage: Stage, simulators: Simulators, full: bool) -> impl IntoE
         .py_3()
         .bg(crate::ui::paint::BACKGROUND)
         .test_id("simulator-tabletop-controls")
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Phone, 15.0)))
-                .child(picker(simulators, Type::Step)),
-        )
+        .child(when(
+            move || owns_chrome,
+            move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Phone, 15.0)))
+                    .child(picker(simulators, Type::Step))
+            },
+        ))
         .child(controls_row);
     view()
         .element_ref(&root_ref)
@@ -914,16 +938,17 @@ impl Surface for SimulatorSurface {
             let pres = ctx.presentation.get();
             let host = desk.current();
             let phone = pres == Presentation::Sheet && compact() && !is_desktop();
+            let owns_chrome = pres == Presentation::Full || phone;
             let tabletop = matches!(crate::ui::fold_posture(), crate::ui::FoldPosture::Tabletop { .. })
                 && !matches!(pres, Presentation::SplitTop | Presentation::SplitBottom);
-            (host, pres == Presentation::Full, phone, tabletop)
+            (host, pres == Presentation::Full, phone, owns_chrome, tabletop)
         });
 
         dynamic(move || {
-            let (host, full, phone, tabletop) = mode_key.get();
+            let (host, full, phone, owns_chrome, tabletop) = mode_key.get();
             let simulators = host.simulators();
             if tabletop {
-                untracked(|| tabletop_view(ctx.stage, simulators, full).into_element())
+                untracked(|| tabletop_view(ctx.stage, simulators, full, owns_chrome).into_element())
             } else if full {
                 untracked(|| full_stage_view(ctx.stage, simulators).into_element())
             } else if phone {
@@ -970,7 +995,7 @@ mod tests {
                 host.end();
                 let _ = std::fs::remove_dir_all(&root);
             });
-            view().flex_1().child(tabletop_view(stage, simulators, false))
+            view().flex_1().child(tabletop_view(stage, simulators, false, true))
         }
 
         let mut config = EngineConfig::new(Root::of::<TabletopSimBench>());

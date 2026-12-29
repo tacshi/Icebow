@@ -1518,6 +1518,7 @@ fn phone_back_button_returns_directly_to_list_when_stage_sheet_is_open() -> Resu
             field: crate::ui::LineField::default(),
             terminal_host: signal(None),
             was_focused: stored(false),
+            was_panes: stored(None),
         };
 
         let open_session = {

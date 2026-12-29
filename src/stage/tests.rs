@@ -543,6 +543,14 @@ fn tabletop_posture_aligns_stage_vertical_split_across_horizontal_hinge() {
     let split = stage_split_layout(0.60, 883.0, 68.0, tabletop);
     assert_eq!(split, StageSplitLayout { top_height: 397.0, hinge_height: 21.0, bottom_top: 418.0, resizable: false });
 
+    // Unmeasured host (height = 0) and keyboard-shortened host (< hinge_top) must never panic.
+    assert!(!can_split_stage_in_posture(true, 0.0, 0.0, tabletop));
+    assert!(!can_split_stage_in_posture(true, 300.0, 68.0, tabletop));
+    let unmeasured = stage_split_layout(0.60, 0.0, 0.0, tabletop);
+    assert_eq!(unmeasured, StageSplitLayout { top_height: 0.0, hinge_height: 0.0, bottom_top: 0.0, resizable: true });
+    assert_eq!(tabletop_unsplit_bottom(0.0, 0.0, tabletop), 0.0);
+    assert_eq!(tabletop_unsplit_bottom(883.0, 68.0, tabletop), 486.0);
+
     // Flat single-column does not split; Flat multi-pane splits proportionally and stays resizable.
     assert!(!can_split_stage_in_posture(false, 883.0, 68.0, FoldPosture::Flat));
     assert!(can_split_stage_in_posture(true, 600.0, 68.0, FoldPosture::Flat));

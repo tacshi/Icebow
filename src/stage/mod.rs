@@ -311,6 +311,38 @@ pub(crate) struct StageSplitLayout {
     pub resizable: bool,
 }
 
+/// Clips a [`FoldPosture::Tabletop`] hinge into the local vertical coordinates of a Stage host
+/// (`[0, total_height]`). Returns `Some((local_top, local_bottom))` only when the host has been
+/// measured (`total_height > 0.0`) and both halves around the fold meet [`MIN_SPLIT_PANE_HEIGHT`].
+fn tabletop_hinge_in_host(total_height: f32, host_top_y: f32, posture: FoldPosture) -> Option<(f32, f32)> {
+    if total_height <= 0.0 {
+        return None;
+    }
+    let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture else {
+        return None;
+    };
+    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
+    let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
+    let below = total_height - local_bottom;
+    (local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT).then_some((local_top, local_bottom))
+}
+
+/// Bottom padding for an unsplit docked Stage surface in [`FoldPosture::Tabletop`] so content stays
+/// above the horizontal fold instead of crossing the crease.
+pub(crate) fn tabletop_unsplit_bottom(total_height: f32, host_top_y: f32, posture: FoldPosture) -> f32 {
+    if total_height <= 0.0 {
+        return 0.0;
+    }
+    let FoldPosture::Tabletop { hinge_top, .. } = posture else {
+        return 0.0;
+    };
+    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
+    if local_top < MIN_SPLIT_PANE_HEIGHT {
+        return 0.0;
+    }
+    (total_height - local_top).max(0.0)
+}
+
 /// Whether the Stage host can split vertically in `posture`.
 ///
 /// In [`FoldPosture::Tabletop`], vertical split is allowed even in single-column mode (such as
@@ -322,13 +354,8 @@ pub(crate) fn can_split_stage_in_posture(
     host_top_y: f32,
     posture: FoldPosture,
 ) -> bool {
-    if let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture {
-        let local_top = (hinge_top - host_top_y).max(0.0);
-        let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
-        let below = (total_height - local_bottom).max(0.0);
-        if local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT {
-            return true;
-        }
+    if matches!(posture, FoldPosture::Tabletop { .. }) {
+        return tabletop_hinge_in_host(total_height, host_top_y, posture).is_some();
     }
     panes_active && total_height >= MIN_SPLIT_TOTAL_HEIGHT
 }
@@ -341,20 +368,15 @@ pub(crate) fn stage_split_layout(
     host_top_y: f32,
     posture: FoldPosture,
 ) -> StageSplitLayout {
-    if let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture {
-        let local_top = (hinge_top - host_top_y).max(0.0);
-        let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
-        let below = (total_height - local_bottom).max(0.0);
-        if local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT {
-            let top = local_top.round();
-            let bottom = local_bottom.round();
-            return StageSplitLayout {
-                top_height: top,
-                hinge_height: (bottom - top).max(0.0),
-                bottom_top: bottom,
-                resizable: false,
-            };
-        }
+    if let Some((local_top, local_bottom)) = tabletop_hinge_in_host(total_height, host_top_y, posture) {
+        let top = local_top.round();
+        let bottom = local_bottom.round();
+        return StageSplitLayout {
+            top_height: top,
+            hinge_height: (bottom - top).max(0.0),
+            bottom_top: bottom,
+            resizable: false,
+        };
     }
     let top = (total_height * clamp_split_ratio(desired_ratio, total_height)).round();
     StageSplitLayout { top_height: top, hinge_height: 0.0, bottom_top: top, resizable: true }

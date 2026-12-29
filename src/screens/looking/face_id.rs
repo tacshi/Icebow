@@ -127,7 +127,7 @@ impl FaceId {
             let Some(password) = face.recalled(tr_string("app.screens_looking.unlock_your_computer")).await else {
                 return;
             };
-            if untracked(|| face.host.looking()).is_some() {
+            if untracked(|| face.host.looking().is_some_and(|looking| looking.locked())) {
                 let enter = Call::Press { key: Key::Return, modifiers: Default::default() };
                 face.host.send_screen_input([Call::Type { text: password }, enter]);
             }

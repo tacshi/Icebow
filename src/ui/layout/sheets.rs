@@ -197,8 +197,12 @@ where
         .when(full_screen, |v| v.bg(crate::ui::paint::BACKGROUND))
         .child(inner);
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
-    let rests = computed(move || if full_screen { Vec::new() } else { rests_on(room::short_touch(), &rests) });
-    let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
+    let folded = move || !matches!(room::fold_posture(), room::FoldPosture::Flat);
+    let rests =
+        computed(move || if full_screen || folded() { Vec::new() } else { rests_on(room::short_touch(), &rests) });
+    let presentation = move || {
+        if full_screen || folded() { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet }
+    };
     nsh_base::dialog()
         .presentation(presentation)
         .grabber(move || rests.with(|rests| rests.len() > 1))
@@ -234,8 +238,15 @@ pub fn result_sheet_stack<O>(
     told: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let presentation = move || {
+        if matches!(room::fold_posture(), room::FoldPosture::Flat) {
+            ModalPresentation::PageSheet
+        } else {
+            ModalPresentation::FullScreen
+        }
+    };
     nsh_base::dialog()
-        .presentation(ModalPresentation::PageSheet)
+        .presentation(presentation)
         .test_id("sheet")
         .on_cancel(on_close)
         .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)).child(toast_in_sheet(told)))

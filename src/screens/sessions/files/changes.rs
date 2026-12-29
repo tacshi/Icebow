@@ -985,10 +985,21 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
         .flex_1()
         .min_h(px(0.0));
 
+    let hidden_book_lead = move || {
+        if wide_view() && !sidebar_open.get() {
+            match crate::ui::fold_posture() {
+                crate::ui::FoldPosture::Book { left_width, .. } => left_width + crate::ui::fold_posture().hinge_width(),
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        }
+    };
     let diff_pane = view()
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
+        .style_with(move |s| s.pl(px(hidden_book_lead())))
         .child(file_header)
         .child(cut)
         .child(empty_net)

@@ -480,10 +480,19 @@ impl Bars {
             items.extend(dock::mobile_dock_actions(desk));
             items
         };
-        BarButton::menu("pane-more", Icon::More, "ellipsis", || tr("app.sessions_bars.more"), actions)
+        let name = move || {
+            if looking::any_asking(desk) {
+                tr("app.sessions_bars.computer_tools_a_computer_is_asking")
+            } else {
+                tr("app.sessions_bars.more")
+            }
+        };
+        BarButton::menu("pane-more", Icon::More, "ellipsis", name, actions)
             .waiting(move || looking::any_asking(desk), "ellipsis")
-            .badge(move || looking::any_asking(desk).then_some(SharedString::default()))
-            .open_while(move || looking::active_host(desk).is_some(), "ellipsis")
+            .badge(move || {
+                if looking::any_asking(desk) { Some(SharedString::default()) } else { dock::mobile_dock_badge(desk) }
+            })
+            .open_while(move || looking::active_host(desk).is_some() || dock::mobile_dock_open(desk), "ellipsis")
     }
 
     /// The open session beside the sessions (tablets): its title, the button

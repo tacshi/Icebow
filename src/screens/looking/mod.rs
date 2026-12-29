@@ -904,7 +904,7 @@ fn tabletop_trackpad_surface(
     password_field: ElementRef,
 ) -> impl IntoElement {
     let pad = screen_picture_with_scroll(
-        SharedString::default,
+        || SharedString::from("Trackpad"),
         move || looking().frame_geometry(),
         remote_controls.zoom(),
         || ScreenInputMode::Trackpad,
@@ -935,9 +935,15 @@ fn tabletop_trackpad_surface(
         .overflow_hidden()
         .test_id("looking-tabletop-trackpad")
         .child(pad)
-        .child(view().absolute().inset_0().items_center().justify_center().pointer_events(PointerEvents::None).child(
-            label(move || remote_controls.hint(), Type::Micro).text_color(crate::ui::paint::MUTED_FG).opacity(0.7),
-        ))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .pointer_events(PointerEvents::None)
+                .child(label(move || remote_controls.hint(), Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+        )
 }
 
 /// The picture of the computer's screen filling the window, over everything; on a computer the
@@ -1017,62 +1023,69 @@ fn full_screen(
             .bg(|| nsh_base::theme().background.opacity(0.0));
             let is_tabletop_deck =
                 move || matches!(fold_posture(), FoldPosture::Tabletop { .. }) && keyboard_height().0 == 0.0;
-            // The answer to a dialog goes below the picture, clear of the buttons on it, and what
-            // goes above the keyboard then lifts the picture too. In Tabletop (keyboard down), it
-            // moves into the dedicated deck below the fold.
+            // Keep a single persistent instance of `dialog_answer`, `typed_in`, and
+            // `mobile_keyboard_bar` across Tabletop / keyboard transitions so `password_field` and
+            // `live_field` `ElementRef`s never collide or drop focus/text when the keyboard rises.
             let answering = computed(move || dialog_to_answer(host, looking()).is_some());
             let answer = when(
-                move || answering.get() && !is_tabletop_deck(),
+                move || answering.get(),
                 move || {
-                    view().items_center().px_3().pt_2().pb(move || px(16.0 + keyboard_height().0)).child(
-                        floating_card()
-                            .max_w(relative(1.0))
-                            .px_3()
-                            .py_2()
-                            .test_id("full-screen-answer")
-                            .child(dialog_answer(host, face, looking)),
-                    )
+                    view()
+                        .items_center()
+                        .px_3()
+                        .pt_2()
+                        .pb(move || if is_tabletop_deck() { px(0.0) } else { px(16.0 + keyboard_height().0) })
+                        .child(
+                            floating_card()
+                                .max_w(relative(1.0))
+                                .px_3()
+                                .py_2()
+                                .test_id("full-screen-answer")
+                                .child(dialog_answer(host, face, looking)),
+                        )
                 },
             );
-            let under = view()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(move || px(if answering.get() { 16.0 } else { 16.0 + keyboard_height().0 }))
-                .items_center()
-                .px_3()
-                .pointer_events(PointerEvents::BoxNone)
-                .child(when(
-                    move || !is_tabletop_deck() && (looking().locked() || (is_desktop() && full_controls.get())),
-                    move || {
-                        floating_card().max_w(px(560.0)).w_full().px_3().pt_2p5().pb_1p5().child(typed_in(
-                            host,
-                            face,
-                            looking,
-                            remote_controls,
-                            full_controls,
-                            input_focused,
-                            password_field,
-                        ))
-                    },
-                ))
-                .child(when(
-                    move || {
-                        !is_tabletop_deck()
-                            && !is_desktop()
-                            && !looking().locked()
-                            && (remote_controls.is_mobile_typing() || input_focused.get())
-                    },
-                    move || {
-                        floating_card().w_full().px_2p5().py_1p5().child(mobile_keyboard_bar(
-                            host,
-                            looking,
-                            remote_controls,
-                            input_focused,
-                            live_field,
-                        ))
-                    },
-                ));
+            let under =
+                view()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(move || {
+                        if is_tabletop_deck() || answering.get() { px(16.0) } else { px(16.0 + keyboard_height().0) }
+                    })
+                    .items_center()
+                    .px_3()
+                    .pointer_events(PointerEvents::BoxNone)
+                    .child(when(
+                        move || looking().locked() || (is_desktop() && full_controls.get()),
+                        move || {
+                            floating_card().max_w(px(560.0)).w_full().px_3().pt_2p5().pb_1p5().child(typed_in(
+                                host,
+                                face,
+                                looking,
+                                remote_controls,
+                                full_controls,
+                                input_focused,
+                                password_field,
+                            ))
+                        },
+                    ))
+                    .child(when(
+                        move || {
+                            !is_desktop()
+                                && !looking().locked()
+                                && (remote_controls.is_mobile_typing() || input_focused.get())
+                        },
+                        move || {
+                            floating_card().w_full().px_2p5().py_1p5().child(mobile_keyboard_bar(
+                                host,
+                                looking,
+                                remote_controls,
+                                input_focused,
+                                live_field,
+                            ))
+                        },
+                    ));
             let stage = view()
                 .flex_1()
                 .min_h(px(0.0))
@@ -1089,9 +1102,8 @@ fn full_screen(
                     live_field,
                     Some(std::rc::Rc::new(leave)),
                 ))
-                .child(mobile_guide_overlay(looking, remote_controls))
-                .child(under);
-            let body = view().flex_1().child(stage).child(answer);
+                .child(mobile_guide_overlay(looking, remote_controls));
+            let body = view().flex_1().relative().child(stage).child(answer);
             let deck = view()
                 .flex_1()
                 .min_h(px(0.0))
@@ -1102,7 +1114,8 @@ fn full_screen(
                 .test_id("full-screen-tabletop-deck")
                 .child(when(
                     move || {
-                        !is_desktop()
+                        is_tabletop_deck()
+                            && !is_desktop()
                             && looking().refused().is_none()
                             && looking().size().is_some()
                             && !looking().locked()
@@ -1110,50 +1123,6 @@ fn full_screen(
                             && !input_focused.get()
                     },
                     move || tabletop_trackpad_surface(host, looking, remote_controls, input_focused, password_field),
-                ))
-                .child(when(
-                    move || answering.get(),
-                    move || {
-                        floating_card()
-                            .max_w(relative(1.0))
-                            .px_3()
-                            .py_2()
-                            .self_center()
-                            .test_id("full-screen-answer")
-                            .child(dialog_answer(host, face, looking))
-                    },
-                ))
-                .child(when(
-                    move || looking().locked(),
-                    move || {
-                        floating_card().max_w(px(560.0)).w_full().self_center().px_3().pt_2p5().pb_1p5().child(
-                            typed_in(
-                                host,
-                                face,
-                                looking,
-                                remote_controls,
-                                full_controls,
-                                input_focused,
-                                password_field,
-                            ),
-                        )
-                    },
-                ))
-                .child(when(
-                    move || {
-                        !is_desktop()
-                            && !looking().locked()
-                            && (remote_controls.is_mobile_typing() || input_focused.get())
-                    },
-                    move || {
-                        floating_card().w_full().px_2p5().py_1p5().child(mobile_keyboard_bar(
-                            host,
-                            looking,
-                            remote_controls,
-                            input_focused,
-                            live_field,
-                        ))
-                    },
                 ))
                 .child(mobile_thumb_hud_docked(
                     host,
@@ -1163,6 +1132,7 @@ fn full_screen(
                     live_field,
                     Some(std::rc::Rc::new(leave)),
                 ));
+            let body = view().flex_1().relative().child(body).child(under);
             let show_corner_shrink = move || {
                 is_desktop() || looking().locked() || looking().refused().is_some() || looking().size().is_none()
             };

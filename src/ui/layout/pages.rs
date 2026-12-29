@@ -253,7 +253,6 @@ pub fn notice<M>(
 
 /// A [`notice`] that is a whole page of the frame, down to its bottom. On a tabletop what it says
 /// stands above the fold, and `more`, which is pressed, lies below it.
-#[allow(dead_code)] // The screens adopt it as they take up iPhone Duo.
 pub fn page_notice<M>(
     title: impl IntoReactive<SharedString>,
     words: impl IntoReactive<SharedString>,

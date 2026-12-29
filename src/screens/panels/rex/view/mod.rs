@@ -54,7 +54,7 @@ use crate::{
     },
     ui::{
         FoldPosture, Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
-        fold_posture, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes, spans_fold,
+        fold_posture, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes, spans_fold_when,
         swipe_committed, swipe_spring, terminal_minimap_hud, terminal_minimap_hud_at, terminal_tab_dock,
     },
 };
@@ -104,7 +104,6 @@ pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement 
 }
 
 fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget) -> impl IntoElement {
-    spans_fold();
     let copied = signal(false);
     let uploading = signal(false);
     let shared_keys = keys::TerminalKeys::current();
@@ -950,12 +949,21 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         },
     );
     let tabletop_split = move || match fold_posture() {
-        FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } if keyboard_height().0 == 0.0 => {
+        FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } => {
+            let covered = match keyboard_height().0 {
+                typing if typing > 0.0 => typing,
+                _ => safe_area().bottom.0,
+            };
+            let lower_avail = window().height.0 - covered - hinge_bottom;
+            if lower_avail < 88.0 {
+                return None;
+            }
             let top_h = (hinge_top - root_top_y.get()).max(160.0);
             Some((top_h, (hinge_bottom - hinge_top).max(0.0)))
         }
         _ => None,
     };
+    spans_fold_when(move || tabletop_split().is_some());
 
     let upper = view()
         .flex_1()

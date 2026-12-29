@@ -56,7 +56,7 @@ use crate::{
     host::{Host, Place, Shared},
     keybindings::Keybindings,
     prefs::{LocalHost, Prefs},
-    stage::{Stage, should_park_side},
+    stage::{Stage, should_park_side_in_posture},
 };
 
 /// A non-archived `@provider` sidecar bound to a parent session, along with the host running it.
@@ -1551,7 +1551,7 @@ impl Desk {
                 batch(|| {
                     self.stage.set_parked_side(false);
                     if opening
-                        && crate::stage::should_park_side_in_posture(
+                        && should_park_side_in_posture(
                             crate::ui::across(),
                             crate::ui::panes(),
                             untracked(|| self.stage.is_docked()),
@@ -1590,7 +1590,12 @@ impl Desk {
             Some(typed) => batch(|| {
                 if !self.side.get_untracked() || self.searching.listed.with_untracked(Option::is_none) {
                     self.stage.set_parked_side(false);
-                    if should_park_side(crate::ui::across(), crate::ui::panes(), untracked(|| self.stage.is_docked())) {
+                    if should_park_side_in_posture(
+                        crate::ui::across(),
+                        crate::ui::panes(),
+                        untracked(|| self.stage.is_docked()),
+                        crate::ui::fold_posture(),
+                    ) {
                         self.stage.close();
                     }
                     self.side.set(true);

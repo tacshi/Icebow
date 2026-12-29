@@ -22,12 +22,18 @@ def simctl(*args):
 
 inventory = json.loads(simctl("list", "-j"))
 duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+runtimes_by_id = {
+    r["identifier"]: tuple(map(int, r["version"].split(".")))
+    for r in inventory["runtimes"]
+}
 devices = [
-    d for group in inventory["devices"].values() for d in group
+    (runtimes_by_id.get(runtime_id, (0,)), d)
+    for runtime_id, group in inventory["devices"].items()
+    for d in group
     if d["isAvailable"] and d.get("deviceTypeIdentifier") == duo
 ]
 if devices:
-    print(max(devices, key=lambda d: (d["state"] == "Booted", d["name"] == "iPhone Duo"))["udid"])
+    print(max(devices, key=lambda item: (item[1]["state"] == "Booted", item[1]["name"] == "iPhone Duo", item[0]))[1]["udid"])
 else:
     runtimes = [
         r for r in inventory["runtimes"] if r["isAvailable"]

@@ -1409,16 +1409,20 @@ pub(super) fn sync_team(desk: Desk) {
     let last_auto_team = stored(None::<(std::path::PathBuf, SessionId)>);
     effect(move || {
         let target = active_team_target(desk);
+        let wide = crate::ui::panes();
         untracked(|| match target {
             Some((root_host, root_id)) => {
                 if root_host.team_for(&root_id).is_none() {
                     root_host.team_read(&root_id);
                 }
+                if !wide {
+                    return;
+                }
                 let key = (root_host.place().home().clone(), root_id);
                 let is_new = last_auto_team.with(|slot| slot.as_ref() != Some(&key));
                 if is_new {
                     last_auto_team.replace(Some(key));
-                    if crate::ui::panes() && !stage.is_surface_open(&SurfaceId::team()) {
+                    if !stage.is_surface_open(&SurfaceId::team()) {
                         stage.open(SurfaceId::team());
                     }
                 }

@@ -1244,7 +1244,15 @@ fn build_composer(
     }
     let alive_cleanup = alive.clone();
     cleanup(move || {
+        // Flush any pending editor text into the shared draft while the session is still alive
+        // (NSH runs child cleanups before parent cleanups), and clear transient IME composition
+        // state so folding mid-composition cannot leave the remounted Line stuck composing.
+        let sync_fn = handle.sync_draft.try_with(|slot| slot.clone()).flatten();
+        if let Some(sync_fn) = sync_fn {
+            sync_fn();
+        }
         alive_cleanup.set(false);
+        let _ = handle.composing.try_set(false);
         let _ = handle.mounted.try_set(false);
         let _ = handle.focused.try_set(false);
         let _ = handle.session.try_with(|slot| *slot = None);

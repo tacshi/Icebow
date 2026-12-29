@@ -239,6 +239,23 @@ pub(super) fn mobile_dock_actions(desk: Desk) -> Vec<BarAction> {
     bar_actions_for(desk, host, items)
 }
 
+/// Aggregated badge label across enabled plugin dock items for the current host.
+pub(super) fn mobile_dock_badge(desk: Desk) -> Option<SharedString> {
+    let items = desk.current().settings().map(|s| enabled_dock_items(&s)).unwrap_or_default();
+    aggregate_badge(&items).and_then(|b| b.label()).map(SharedString::from)
+}
+
+/// Whether any enabled plugin dock surface is currently open in the Stage.
+pub(super) fn mobile_dock_open(desk: Desk) -> bool {
+    let stage = desk.stage();
+    desk.current()
+        .settings()
+        .map(|s| enabled_dock_items(&s))
+        .unwrap_or_default()
+        .iter()
+        .any(|it| stage.is_surface_open(&dock_surface_id(it)))
+}
+
 /// Phone & tablet floating capsule / collapsed bar launcher: collapses all enabled plugin dock
 /// items into one `BarButton::menu` matching `Bars::computer`.
 pub(super) fn mobile_dock_button(desk: Desk) -> BarButton {

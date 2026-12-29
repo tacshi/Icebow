@@ -67,6 +67,7 @@ struct Ways {
     field: LineField,
     terminal_host: Signal<Option<Host>>,
     was_focused: Stored<bool>,
+    was_panes: Stored<Option<bool>>,
 }
 
 pub(super) fn pictures_host_of(desk: Desk, preferred: Host) -> Option<Host> {
@@ -637,24 +638,28 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let composing = ways.composing;
     let quota = ways.quota;
     let restore_focus = ways.was_focused.replace(false);
+    let now_panes = panes();
+    let folded_from_panes = ways.was_panes.replace(Some(now_panes)) == Some(true) && !now_panes;
     let (phone, bars) =
-        (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));
+        (!now_panes && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));
     if !phone {
         composing.set(false);
         if untracked(|| beside(desk)) {
             quota.set(false);
         }
     } else {
-        let host = untracked(|| desk.current());
-        let has_draft = untracked(|| {
-            !desk.drafts().draft().with(|t| t.trim().is_empty())
-                || desk.drafts().has_attached()
-                || desk.drafts().quotes().with(|q| !q.is_empty())
-        });
-        if untracked(|| host.has_host() && host.shown_session().is_none() && !ways.rex.is_active())
-            && (has_draft || restore_focus)
-        {
-            composing.set(true);
+        if folded_from_panes {
+            let host = untracked(|| desk.current());
+            let has_draft = untracked(|| {
+                !desk.drafts().draft().with(|t| t.trim().is_empty())
+                    || desk.drafts().has_attached()
+                    || desk.drafts().quotes().with(|q| !q.is_empty())
+            });
+            if untracked(|| host.has_host() && host.shown_session().is_none() && !ways.rex.is_active())
+                && (has_draft || restore_focus)
+            {
+                composing.set(true);
+            }
         }
         effect(move || {
             let host = desk.current();
@@ -1391,6 +1396,7 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         field,
         terminal_host,
         was_focused: stored(false),
+        was_panes: stored(None),
     };
     effect(move || {
         ways.was_focused.replace(field.is_focused());

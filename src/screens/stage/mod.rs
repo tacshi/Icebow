@@ -23,7 +23,7 @@ use crate::{
         GitHubSurfaceProbe, MIN_STAGE_WIDTH, Presentation, Shown, Stage, StageSplitLayout, Surface, SurfaceBadge,
         SurfaceContext, SurfaceId, can_split_stage_in_posture, clamp_split_ratio, clamp_stage_width,
         docked_stage_layout, should_close_github_surface, should_close_session_surface, should_park_side_in_posture,
-        stage_split_layout,
+        stage_split_layout, tabletop_unsplit_bottom,
     },
     ui::{
         BASE, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across, arriving, compact,
@@ -35,6 +35,9 @@ use crate::{
 const HEAD: f32 = 34.0;
 const GRIP: f32 = 6.0;
 const DOUBLE_TAP_MS: f64 = 400.0;
+/// Viewport height below which the mobile Stage sheet grabber tightens visually while keeping a
+/// full 44pt touch target via vertical hit-slop (e.g. iPhone Duo outer cover landscape at 466pt).
+const COMPACT_GRABBER_MAX_HEIGHT: f32 = 500.0;
 
 fn stage_head_height() -> f32 {
     if is_desktop() { HEAD } else { touch_target() }
@@ -1286,12 +1289,23 @@ fn stage_inner(
         },
     );
 
+    let unsplit_tabletop_pb = move || {
+        if !panes_active || split_active() {
+            return 0.0;
+        }
+        // Simulator arranges its own upper/lower Tabletop split.
+        if shown.primary().is_some_and(|id| id == SurfaceId::simulator()) {
+            return 0.0;
+        }
+        tabletop_unsplit_bottom(room.get(), host_top_y.get(), fold_posture())
+    };
     let surface_keys = move || stage.surface_keys();
     let host = view()
         .element_ref(&host_ref)
         .flex_1()
         .min_h(px(0.0))
         .relative()
+        .style_with(move |s| s.pb(px(unsplit_tabletop_pb())))
         .style_when(primary_owns_chrome, |s| s.pointer_events(PointerEvents::BoxNone))
         .on_layout(move |bounds: &Bounds<Points>| {
             if (room.get_untracked() - bounds.size.height.0).abs() > 0.5 {
@@ -1668,10 +1682,11 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         when(
             move || !owns_sheet_chrome(),
             move || {
+                let compact_grabber = move || window().height.0 < COMPACT_GRABBER_MAX_HEIGHT;
                 view()
                     .flex_shrink_0()
-                    .h(move || px(if window().height.0 < 500.0 { 16.0 } else { 24.0 }))
-                    .hit_slop(EdgeInsets { top: px(8.0), right: px(0.0), bottom: px(8.0), left: px(0.0) })
+                    .h(move || px(if compact_grabber() { 16.0 } else { 24.0 }))
+                    .hit_slop(EdgeInsets { top: px(14.0), right: px(0.0), bottom: px(14.0), left: px(0.0) })
                     .items_center()
                     .justify_center()
                     .test_id("stage-sheet-grabber")

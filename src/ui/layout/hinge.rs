@@ -206,9 +206,46 @@ pub fn spans_fold() {
     show_page(Page { view: element_ref(), scrolls: false, spans: true });
 }
 
+/// Like [`spans_fold`], active only while `when` holds (for example, while a view renders its own
+/// horizontal hinge split, falling back to ending above the fold when a software keyboard removes
+/// that split).
+pub fn spans_fold_when(active: impl Fn() -> bool + 'static) {
+    let Some(under) = use_context::<Underneath>() else { return };
+    let page = Page { view: element_ref(), scrolls: false, spans: true };
+    let add = move || {
+        let next = under.kept.try_with(|kept| {
+            if !kept.contains(&page) {
+                kept.push(page);
+            }
+            kept.clone()
+        });
+        if let Some(next) = next {
+            under.pages.try_set(next);
+        }
+    };
+    let remove = move || {
+        let left = under.kept.try_with(|kept| {
+            let before = kept.len();
+            kept.retain(|one| *one != page);
+            (kept.len() != before).then(|| kept.clone())
+        });
+        if let Some(Some(left)) = left {
+            under.pages.try_set(left);
+        }
+    };
+    let pane_active = crate::keybindings::PaneActive::current();
+    effect(move || {
+        if active() && pane_active.is_none_or(|p| p.get()) {
+            add();
+        } else {
+            remove();
+        }
+    });
+    cleanup(remove);
+}
+
 /// The Stage is beside the pane while `open` holds, for a frame that gives it the right page of a
 /// book. Without this the frame goes by [`PaneSwipes::stage_open`].
-#[allow(dead_code)] // The screens adopt it as they take up iPhone Duo.
 pub fn docks_beside(open: impl Fn() -> bool + 'static) {
     if let Some(under) = use_context::<Underneath>() {
         under.beside.set(Some(computed(open)));
