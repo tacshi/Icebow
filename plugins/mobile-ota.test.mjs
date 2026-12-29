@@ -13,6 +13,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'icebow-ota-test-')));
 const [plugin, bin, data, work] = ['plugin', 'bin', 'data', 'work'].map((name) => path.join(tmp, name));
 const runs = path.join(tmp, 'runs.jsonl');
+// The tunnel named "held" connects once this file is there.
+const letConnect = path.join(tmp, 'let-connect');
 
 // As `icebowd` installs it: the SDK beside `server.mjs`.
 fs.cpSync(path.join(here, 'mobile-ota'), plugin, { recursive: true });
@@ -31,7 +33,11 @@ if (config.includes('"broken"')) {
   console.error('tunnel credentials file not found');
   process.exit(1);
 }
-console.error('INF Registered tunnel connection connIndex=0');
+const connect = () => {
+  if (config.includes('"held"') && !fs.existsSync(${JSON.stringify(letConnect)})) return setTimeout(connect, 10);
+  console.error('INF Registered tunnel connection connIndex=0');
+};
+connect();
 setInterval(() => {}, 1000);`,
 );
 process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
@@ -170,13 +176,14 @@ test('a tunnel that did not start is let go of before its shares leave it', asyn
 });
 
 test('a share stopped while its tunnel starts leaves nothing behind, and the other goes on', async () => {
-  useTunnel('icebow-ota');
+  useTunnel('held');
   const staying = ota.servePackage({ file: apk('staying'), provider: 'cloudflare-tunnel' });
   const leaving = ota.servePackage({ file: apk('leaving'), provider: 'cloudflare-tunnel' });
   await until('both are starting', () => ota.shares.size === 2);
   const entry = [...ota.shares.values()].find((share) => share.filePath.endsWith('leaving.apk'));
   assert.equal(entry.status, 'starting');
   ota.stopShare(entry.id);
+  fs.writeFileSync(letConnect, '');
   await assert.rejects(leaving, /was stopped while it was starting/);
   assert.equal(entry.expiryTimer, null);
   assert.equal((await staying).status, 'live');
