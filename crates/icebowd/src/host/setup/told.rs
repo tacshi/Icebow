@@ -110,11 +110,12 @@ const PIECES: [Piece; 9] = [
     theirs(
         "tools",
         "Icebow\u{2019}s tools",
-        "Check `icebow` MCP tools for sessions and team boards (`start_session`, `consult`, `board`), paired \
-         computers, live UI (`canvas_*`, `preview_*`), dev servers, schedules, Rex, and GitHub. Prefer `watch_background` / \
-         `watch_pull_request` over polling or ending idle, and bracket exclusive host resources (screen, simulators) \
-         with `claim` / `release_claim`. `claim` replies and `list_computers` also show this computer's free RAM: \
-         check it before a heavy build or test run, and hold off only when it is short.",
+        "Check `icebow` MCP tools for sessions (`start_session`, `consult`), a team's `board`, paired computers, live \
+         UI (`canvas_*`, `preview_*`), dev servers, schedules, Rex, and GitHub. Don't poll or end idle: \
+         `watch_background` wakes you when a command or CI run ends, `watch_pull_request` when your PR fails CI or \
+         conflicts. `claim` the screen, simulators or shared pushes only during use, then `release_claim`. Before \
+         heavy builds or tests, check free RAM with `list_computers` (`computer: \"here\"`, `running_only: true`); \
+         hold off only if short.",
         Goes::Tools,
     ),
     theirs(
