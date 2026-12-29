@@ -301,16 +301,28 @@ mod tests {
                 models: Vec::new(),
             },
         ];
-        let options = vec![Choosable {
-            key: "model".into(),
-            name: "Model".into(),
-            category: "model".into(),
-            says: "Gemini 4 Neon".into(),
-            own: false,
-            default_value: "neon".into(),
-            choices: vec![pick("neon", "Gemini 4 Neon")],
-            chosen: "neon".into(),
-        }];
+        let options = vec![
+            Choosable {
+                key: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                says: "Gemini 4 Neon".into(),
+                own: false,
+                default_value: "neon".into(),
+                choices: vec![pick("neon", "Gemini 4 Neon")],
+                chosen: "neon".into(),
+            },
+            Choosable {
+                key: "mode".into(),
+                name: "Mode".into(),
+                category: "mode".into(),
+                says: "Auto".into(),
+                own: false,
+                default_value: "auto".into(),
+                choices: vec![pick("auto", "Auto"), pick("plan", "Plan")],
+                chosen: "auto".into(),
+            },
+        ];
         let snap = ContextSnapshot {
             used: 48_000,
             size: 200_000,
@@ -325,7 +337,12 @@ mod tests {
         assert_eq!(items.len(), 4, "expected Attach, Which agent, For this session, and Session actions sections");
         assert_eq!(items[0].label, "Attach");
         assert_eq!(items[1].label, "Which agent");
+        assert_eq!(items[1].items[0].subtitle.as_deref(), Some("Gemini 4 Neon"));
+        assert_eq!(items[1].items[0].icon.as_deref(), Some("checkmark"));
+        assert_eq!(items[1].items[0].items.len(), 1);
         assert_eq!(items[2].label, "For this session");
+        assert_eq!(items[2].items.len(), 1, "Model folds into Antigravity so only non-model settings remain");
+        assert_eq!(items[2].items[0].label, "Mode");
         assert_eq!(items[3].items.len(), 2);
         assert_eq!(items[3].items[0].id, FOLDERS_MENU_ID);
         assert_eq!(items[3].items[0].subtitle.as_deref(), Some("115"));
