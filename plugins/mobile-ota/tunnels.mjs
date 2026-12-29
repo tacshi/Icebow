@@ -277,7 +277,7 @@ export async function probeShareReady(entry) {
 export function attachTunnelProcess(
   entry,
   { command, args, urlRegex, timeoutMs, fallbackUrl, onExitLabel },
-  { shares, appendLog, pushCanvasState, stopShare, startVerification, postVerificationFailureCard },
+  { shares, appendLog, pushCanvasState, stopShare, startVerification, postLostCard },
 ) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -334,11 +334,10 @@ export function attachTunnelProcess(
         appendLog(entry, `${onExitLabel} exited (${code ?? 'signal'})`);
         stopShare(entry.id, 'failed');
         await pushCanvasState();
-        if (settled && wasPending) {
-          await postVerificationFailureCard(
-            entry,
-            `${onExitLabel} exited (${code ?? 'signal'}) before the link became reachable${recent ? `: ${recent}` : ''}.`,
-          );
+        if (settled) {
+          const when = wasPending ? ' before the link became reachable' : '';
+          const why = `${onExitLabel} exited (${code ?? 'signal'})${when}${recent ? `: ${recent}` : ''}.`;
+          await postLostCard(entry, wasPending, why);
         }
       }
       if (!settled) {
@@ -359,6 +358,9 @@ export function providerNote(provider, platform) {
   }
   if (provider === 'tailscale-funnel') {
     return 'Public Tailscale Funnel HTTPS with a single-use random token URL (works over cellular without VPN).';
+  }
+  if (provider === 'cloudflare-tunnel') {
+    return 'Public Cloudflare Tunnel HTTPS at your own hostname with a single-use random token URL (works over cellular without VPN).';
   }
   if (provider === 'cloudflared') {
     return 'Public Cloudflare Quick Tunnel HTTPS with a single-use random token URL (works over cellular without VPN).';

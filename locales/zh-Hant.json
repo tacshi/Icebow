@@ -3016,6 +3016,14 @@
           "description": "相對於專案資料夾的備援 .apk 路徑（留空則自動偵測常見建置輸出資料夾）。",
           "label": "備援 APK 相對路徑（選填）"
         },
+        "cloudflare_hostname": {
+          "description": "指向該通道的主機名稱，例如 ota.example.com，以 `cloudflared tunnel route dns` 設定。每台電腦都有自己的主機名稱。",
+          "label": "Cloudflare 通道主機名稱（選填）"
+        },
+        "cloudflare_tunnel": {
+          "description": "用於安裝連結的自有 Cloudflare 通道，以 `cloudflared tunnel create` 建立。它的位址固定不變，因此連結會比 Quick Tunnel 更快可用。每台電腦都需要自己的通道。",
+          "label": "Cloudflare 通道名稱（選填）"
+        },
         "default_ttl": {
           "description": "新 OTA 安裝連結的預設到期時間。",
           "label": "預設連結有效時間",

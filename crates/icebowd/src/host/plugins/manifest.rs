@@ -709,6 +709,11 @@ impl PluginManifest {
         Ok(manifest)
     }
 
+    /// Whether the setting `key` is each computer's own, and so never synced.
+    pub(super) fn keeps_config_here(&self, key: &str) -> bool {
+        self.config.iter().any(|field| field.key == key && field.per_computer)
+    }
+
     fn validate(&self, plugin_dir: &Path) -> Result<()> {
         if !valid_plugin_id(&self.id) {
             bail!(

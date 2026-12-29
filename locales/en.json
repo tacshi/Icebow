@@ -3016,6 +3016,14 @@
           "description": "Optional fallback .apk path relative to the project folder (leave blank to auto-detect common build output folders).",
           "label": "Fallback APK Relative Path (optional)"
         },
+        "cloudflare_hostname": {
+          "description": "The hostname that leads to that tunnel, such as ota.example.com, set with `cloudflared tunnel route dns`. Each computer has its own.",
+          "label": "Cloudflare Tunnel Hostname (optional)"
+        },
+        "cloudflare_tunnel": {
+          "description": "A Cloudflare tunnel of your own for install links, made with `cloudflared tunnel create`. Its address stays the same, so links are ready sooner than with a Quick Tunnel. Each computer needs a tunnel of its own.",
+          "label": "Cloudflare Tunnel Name (optional)"
+        },
         "default_ttl": {
           "description": "Default expiration window for new OTA install links.",
           "label": "Default Link TTL",

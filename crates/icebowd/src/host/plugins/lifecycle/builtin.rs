@@ -92,6 +92,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             SDK,
             bundled_file!("mobile-ota", "projects.mjs"),
             bundled_file!("mobile-ota", "inspect.mjs"),
+            bundled_file!("mobile-ota", "named-tunnel.mjs"),
             bundled_file!("mobile-ota", "tunnels.mjs"),
             bundled_file!("mobile-ota", "ui/panel.html"),
             bundled_file!("mobile-ota", "skills/release/SKILL.md"),

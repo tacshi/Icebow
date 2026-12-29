@@ -45,6 +45,7 @@ test:
 	$(CARGO) test --workspace
 	node --test services/push/test.mjs
 	node --test services/auth/test.mjs
+	node --test plugins/mobile-ota.test.mjs
 
 pr: check test
 

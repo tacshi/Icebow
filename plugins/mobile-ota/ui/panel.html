@@ -682,6 +682,7 @@
           <option value="auto">Auto</option>
           <option value="tailscale-serve">Tailscale Serve (private)</option>
           <option value="tailscale-funnel">Tailscale Funnel (public)</option>
+          <option value="cloudflare-tunnel" id="optTunnel" disabled>Cloudflare Tunnel (set up in plugin settings)</option>
           <option value="cloudflared">Cloudflare Quick Tunnel (public)</option>
           <option value="lan" id="optLan">Local Wi-Fi (LAN HTTP)</option>
         </select>
@@ -1053,6 +1054,7 @@
     const dotRelease = document.getElementById('dotRelease');
     const providerSelect = document.getElementById('provider');
     const optLan = document.getElementById('optLan');
+    const optTunnel = document.getElementById('optTunnel');
     const primaryActionRow = document.getElementById('primaryActionRow');
     const primaryActionBtn = document.getElementById('primaryActionBtn');
     const forceRebuildBtn = document.getElementById('forceRebuildBtn');
@@ -2230,7 +2232,13 @@
       const prov = s.providers || {};
       const provEl = document.getElementById('providers');
       provEl.innerHTML = '';
-      for (const [name, ok] of [['tailscale', prov.tailscale], ['cloudflared', prov.cloudflared], ['lan', prov.lan]]) {
+      optTunnel.disabled = !prov.cloudflareTunnel;
+      optTunnel.textContent = `Cloudflare Tunnel (${prov.cloudflareTunnel ? 'public' : 'set up in plugin settings'})`;
+      if (!prov.cloudflareTunnel && providerSelect.value === 'cloudflare-tunnel') providerSelect.value = 'auto';
+      const shown = [['tailscale', prov.tailscale], ['cloudflared', prov.cloudflared], ['lan', prov.lan]];
+      // Most have no tunnel of their own, so that it is missing is not worth saying.
+      if (prov.cloudflareTunnel) shown.splice(1, 0, ['cloudflare tunnel', true]);
+      for (const [name, ok] of shown) {
         const span = document.createElement('span');
         span.className = 'pill' + (ok ? ' ready' : '');
         span.textContent = name + (ok ? ' ready' : ' missing');

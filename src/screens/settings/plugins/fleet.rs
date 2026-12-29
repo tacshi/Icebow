@@ -7,10 +7,11 @@ use std::{
 };
 
 use icebow_proto::{
-    BuiltInPlugin, MAX_PINNED_DOCK_ITEMS, PluginSourceInfo, PluginSourceKind, PluginSummary, PluginSyncState,
-    PluginTier, SharedConfig, SyncedPlugin, SyncedPluginSource,
+    BuiltInPlugin, MAX_PINNED_DOCK_ITEMS, PluginConfigField, PluginSourceInfo, PluginSourceKind, PluginSummary,
+    PluginSyncState, PluginTier, SharedConfig, SyncedPlugin, SyncedPluginSource,
 };
 use nsh_core::prelude::*;
+use serde_json::Value;
 use web_time::SystemTime;
 
 use crate::{
@@ -486,6 +487,44 @@ pub(super) fn merge_plugin_snapshots(
     out
 }
 
+/// A plugin's setting as its details list it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ConfigRow {
+    pub(super) field: PluginConfigField,
+    pub(super) value: Value,
+    /// The computer whose own value this is, of a setting that each computer keeps for itself.
+    pub(super) home: Option<PathBuf>,
+    /// That computer's name, where there are several to tell apart.
+    pub(super) computer: Option<String>,
+}
+
+impl ConfigRow {
+    fn of(plugin: &PluginSummary, field: &PluginConfigField) -> Self {
+        let value = plugin.config_values.get(&field.key).cloned().unwrap_or(Value::Null);
+        Self { field: field.clone(), value, home: None, computer: None }
+    }
+
+    pub(super) fn key(&self) -> String {
+        let home = self.home.as_deref().map(Path::display);
+        home.map_or_else(|| self.field.key.clone(), |home| format!("{}@{home}", self.field.key))
+    }
+}
+
+/// The settings all computers share, then those each keeps for itself, computer by computer.
+pub(super) fn config_rows(mp: &MergedPlugin) -> Vec<ConfigRow> {
+    let shared = mp.canonical.config_schema.iter().filter(|field| !field.per_computer);
+    let mut rows: Vec<ConfigRow> = shared.map(|field| ConfigRow::of(&mp.canonical, field)).collect();
+    for host in mp.hosts.iter().filter(|host| host.connected) {
+        let Some(plugin) = &host.summary else { continue };
+        rows.extend(plugin.config_schema.iter().filter(|field| field.per_computer).map(|field| ConfigRow {
+            home: Some(host.home.clone()),
+            computer: (mp.hosts.len() > 1).then(|| host.name.clone()),
+            ..ConfigRow::of(plugin, field)
+        }));
+    }
+    rows
+}
+
 pub(super) fn host_by_home(desk: Desk, home: &Path) -> Option<Host> {
     untracked(|| desk.hosts().into_iter().find(|h| h.place().home().as_path() == home))
 }
@@ -850,6 +889,58 @@ mod tests {
         summary.scorecard.p50_latency_ms = 14;
         entry.summary = Some(summary);
         assert_eq!(host_status_text(&entry, &[]), "Running", "how fast its calls are is not a state");
+    }
+
+    #[test]
+    fn a_setting_each_computer_keeps_is_listed_once_for_each_that_can_change_it() {
+        let field = |key: &str, per_computer| PluginConfigField {
+            key: key.into(),
+            label: key.into(),
+            description: String::new(),
+            kind: Default::default(),
+            default_value: Value::Null,
+            options: Vec::new(),
+            per_computer,
+        };
+        let snapshot = |name: &str, tunnel: &str| {
+            let mut plugin = sample_summary("ota", "OTA", PluginSourceKind::BuiltIn);
+            plugin.config_schema = vec![field("tunnel", true), field("ttl", false)];
+            plugin.config_values = BTreeMap::from([("tunnel".into(), tunnel.into()), ("ttl".into(), "30".into())]);
+            HostSnapshot {
+                home: PathBuf::from("/").join(name),
+                host_id: name.into(),
+                name: name.into(),
+                is_own: false,
+                connected: true,
+                supports_plugins: true,
+                plugins: vec![plugin],
+                sync_states: BTreeMap::new(),
+            }
+        };
+        let mut cfg = SharedConfig::default();
+        let synced = SyncedPlugin {
+            updated_ms: 1,
+            source: Some(SyncedPluginSource::BuiltIn),
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.plugins.insert("ota".into(), synced);
+        let listed = |snapshots: &[HostSnapshot]| -> Vec<(String, Value, Option<String>)> {
+            let merged = merge_plugin_snapshots(&cfg, snapshots, &[], None);
+            config_rows(&merged[0]).into_iter().map(|row| (row.key(), row.value, row.computer)).collect()
+        };
+
+        let (mac, mut pc) = (snapshot("Mac", "mac-ota"), snapshot("PC", "pc-ota"));
+        let ttl = ("ttl".to_owned(), Value::from("30"), None);
+        let on_mac =
+            |computer: Option<&str>| ("tunnel@/Mac".to_owned(), Value::from("mac-ota"), computer.map(str::to_owned));
+        assert_eq!(listed(std::slice::from_ref(&mac)), [ttl.clone(), on_mac(None)]);
+        let on_pc = ("tunnel@/PC".to_owned(), Value::from("pc-ota"), Some("PC".to_owned()));
+        assert_eq!(listed(&[mac.clone(), pc.clone()]), [ttl.clone(), on_mac(Some("Mac")), on_pc]);
+
+        // One that is away cannot be changed, and the other still says which it is.
+        pc.connected = false;
+        assert_eq!(listed(&[mac, pc]), [ttl, on_mac(Some("Mac"))]);
     }
 
     #[test]

@@ -101,6 +101,37 @@ async fn builtin_plugin_config_secrets_and_removal_sync_between_two_hosts() {
 }
 
 #[tokio::test]
+async fn a_per_computer_setting_stays_on_its_computer_both_ways() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-own-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (mac, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let (pc, _) = open_manager(&tmp.join("pc"), Arc::new(FakeBridge::default()));
+
+    mac.install_built_in("mobile-ota").await.unwrap();
+    mac.set_config("mobile-ota", "default_ttl", json!("60")).await.unwrap();
+    let mac_ota = mac.set_config("mobile-ota", "cloudflare_tunnel", json!("mac-ota")).await.unwrap();
+    assert_eq!(mac_ota.config_values["cloudflare_tunnel"], json!("mac-ota"));
+
+    let mut snapshot = mac.synced_snapshot();
+    let sent = &snapshot["mobile-ota"].config;
+    assert!(sent.contains_key("default_ttl"));
+    assert!(!sent.contains_key("cloudflare_tunnel"), "{sent:?}");
+
+    // One that comes in all the same, as from a computer with another version, changes nothing here.
+    let stray = icebow_proto::SyncedConfigValue { updated_ms: u64::MAX / 2, value: json!("mac-ota") };
+    snapshot.get_mut("mobile-ota").unwrap().config.insert("cloudflare_tunnel".into(), stray);
+    assert!(pc.apply_synced(&snapshot).unwrap());
+    pc.reconcile_synced_once().await;
+    let pc_ota = pc.summary_of("mobile-ota").expect("mobile-ota installed on pc");
+    assert_eq!(pc_ota.config_values["default_ttl"], json!("60"));
+    assert_eq!(pc_ota.config_values["cloudflare_tunnel"], json!(""));
+
+    mac.shutdown().await;
+    pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn synced_mcp_rejects_hash_mismatch_and_local_dir_is_never_deleted() {
     let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-mcp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);

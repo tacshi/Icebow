@@ -90,6 +90,8 @@ jobs:
         run: node --test services/push/test.mjs
       - name: Test the sign-in service
         run: node --test services/auth/test.mjs
+      - name: Test the Mobile OTA plugin
+        run: node --test plugins/mobile-ota.test.mjs
       - name: Test the Tailscale helper
         working-directory: tailscale-bridge
         run: go test -race ./...

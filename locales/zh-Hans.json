@@ -3016,6 +3016,14 @@
           "description": "相对于项目文件夹的回退 .apk 路径（留空则自动检测常见构建输出目录）。",
           "label": "默认 APK 相对路径（可选）"
         },
+        "cloudflare_hostname": {
+          "description": "指向该隧道的主机名，例如 ota.example.com，通过 `cloudflared tunnel route dns` 设置。每台电脑都有自己的主机名。",
+          "label": "Cloudflare 隧道主机名（可选）"
+        },
+        "cloudflare_tunnel": {
+          "description": "用于安装链接的自有 Cloudflare 隧道，通过 `cloudflared tunnel create` 创建。它的地址固定不变，因此链接比 Quick Tunnel 更快可用。每台电脑都需要自己的隧道。",
+          "label": "Cloudflare 隧道名称（可选）"
+        },
         "default_ttl": {
           "description": "新建 OTA 安装链接的默认过期时长。",
           "label": "默认链接有效期",

@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use icebow_proto::{
-    Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigField, PluginConfigKind,
-    PluginDockItem, PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier,
-    PluginToolApproval, PluginToolSummary, SyncedPlugin, valid_pinned_spell,
+    Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigKind, PluginDockItem,
+    PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier, PluginToolApproval,
+    PluginToolSummary, SyncedPlugin, valid_pinned_spell,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -28,8 +28,9 @@ use crate::{
 
 use super::badges::{ConnectorReadiness, connector_display_label, connector_status};
 use super::fleet::{
-    HostPluginEntry, MergedPlugin, host_by_home, host_has_error, host_status_text, now_unix_ms, stage_host_for_plugin,
-    synced_pinned_dock, target_host_for_plugin, toggle_pin_key, update_host_for_plugin, write_synced_pinned_dock,
+    ConfigRow, HostPluginEntry, MergedPlugin, config_rows, host_by_home, host_has_error, host_status_text, now_unix_ms,
+    stage_host_for_plugin, synced_pinned_dock, target_host_for_plugin, toggle_pin_key, update_host_for_plugin,
+    write_synced_pinned_dock,
 };
 
 pub(super) fn remove_plugin_button(
@@ -509,31 +510,35 @@ pub(super) fn plugin_details(
 
     let config_fields = {
         let pid_cfg = stored(pid.clone());
-        let schema = move || item.with(|m| m.canonical.config_schema.clone());
+        let rows = move || item.with(config_rows);
         when(
-            move || !schema().is_empty(),
+            move || !rows().is_empty(),
             move || {
-                let one_field = move |field: ReadSignal<PluginConfigField>, _| {
-                    let key = field.with_untracked(|f| f.key.clone());
-                    let kind = field.with_untracked(|f| f.kind);
+                let one_field = move |row: ReadSignal<ConfigRow>, _| {
+                    let key = row.with_untracked(|r| r.field.key.clone());
+                    let kind = row.with_untracked(|r| r.field.kind);
                     let p_id = stored(pid_cfg.get());
                     let key_stored = stored(key.clone());
-                    let lbl_reactive = move || {
-                        let pid = p_id.get();
-                        field.with(|f| plugin_config_label(&pid, &f.key, &f.label))
+                    let row_label = move |r: &ConfigRow| {
+                        let name = plugin_config_label(&p_id.get(), &r.field.key, &r.field.label);
+                        match &r.computer {
+                            Some(computer) => SharedString::from(format!("{name} \u{00b7} {computer}")),
+                            None => name,
+                        }
                     };
+                    let lbl_reactive = move || row.with(row_label);
                     let about_reactive = move || {
                         let pid = p_id.get();
-                        field.with(|f| plugin_config_description(&pid, &f.key, &f.description))
+                        row.with(|r| plugin_config_description(&pid, &r.field.key, &r.field.description))
                     };
-                    let lbl_initial = field.with_untracked(|f| plugin_config_label(&p_id.get(), &f.key, &f.label));
-                    let cur_val = move || {
-                        let k = key_stored.get();
-                        item.with(|m| m.canonical.config_values.get(&k).cloned().unwrap_or(Value::Null))
-                    };
+                    let lbl_initial = row.with_untracked(row_label);
+                    let cur_val = move || row.with(|r| r.value.clone());
                     let send_cfg = move |value: Value| {
-                        let m = item.get_untracked();
-                        if let Some(host) = target_host_for_plugin(desk, &m) {
+                        let host = match row.with_untracked(|r| r.home.clone()) {
+                            Some(home) => host_by_home(desk, &home),
+                            None => target_host_for_plugin(desk, &item.get_untracked()),
+                        };
+                        if let Some(host) = host {
                             host.command(Call::SetPluginConfig { plugin: p_id.get(), key: key_stored.get(), value });
                         }
                     };
@@ -547,7 +552,8 @@ pub(super) fn plugin_details(
                         PluginConfigKind::Select => {
                             let choices = move || {
                                 let pid = p_id.get();
-                                field.with(|f| {
+                                row.with(|r| {
+                                    let f = &r.field;
                                     f.options
                                         .iter()
                                         .map(|o| Pick {
@@ -581,7 +587,7 @@ pub(super) fn plugin_details(
                     let stack_field = matches!(kind, PluginConfigKind::String);
                     setting(lbl_reactive, about_reactive, control, stack_field)
                 };
-                view().gap_2p5().child(each(schema, |f: &PluginConfigField| f.key.clone(), one_field))
+                view().gap_2p5().child(each(rows, ConfigRow::key, one_field))
             },
         )
     };

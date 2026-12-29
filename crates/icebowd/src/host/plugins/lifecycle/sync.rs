@@ -267,7 +267,7 @@ impl PluginManager {
                 if existing.is_empty() { hash_plugin_dir(&slot.dir).unwrap_or_default() } else { existing }
             };
             let mut config = BTreeMap::new();
-            for (k, v) in overrides {
+            for (k, v) in overrides.into_iter().filter(|(k, _)| !slot.manifest.keeps_config_here(k)) {
                 config.insert(k, SyncedConfigValue { updated_ms: 1, value: v });
             }
             let mut secrets = BTreeMap::new();
@@ -924,7 +924,7 @@ impl PluginManager {
             if scv.updated_ms <= have_ts {
                 continue;
             }
-            if !slot.manifest.config.iter().any(|f| f.key == *key) {
+            if !slot.manifest.config.iter().any(|f| f.key == *key && !f.per_computer) {
                 continue;
             }
             if self.set_config_inner(id, key, scv.value.clone(), Some(scv.updated_ms)).await.is_ok() {

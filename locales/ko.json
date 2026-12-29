@@ -3016,6 +3016,14 @@
           "description": "프로젝트 폴더 기준 선택적 대체 .apk 경로(비워 두면 일반 빌드 출력 폴더를 자동 감지).",
           "label": "대체 APK 상대 경로(선택)"
         },
+        "cloudflare_hostname": {
+          "description": "해당 터널로 연결되는 호스트 이름(예: ota.example.com)으로, `cloudflared tunnel route dns`로 설정합니다. 호스트 이름은 컴퓨터마다 다릅니다.",
+          "label": "Cloudflare 터널 호스트 이름(선택)"
+        },
+        "cloudflare_tunnel": {
+          "description": "설치 링크에 사용할 내 Cloudflare 터널로, `cloudflared tunnel create`로 만듭니다. 주소가 바뀌지 않아 Quick Tunnel보다 링크가 빨리 준비됩니다. 컴퓨터마다 별도의 터널이 필요합니다.",
+          "label": "Cloudflare 터널 이름(선택)"
+        },
         "default_ttl": {
           "description": "새 OTA 설치 링크의 기본 만료 기간입니다.",
           "label": "기본 링크 만료 시간",
