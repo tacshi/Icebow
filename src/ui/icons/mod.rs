@@ -104,6 +104,7 @@ pub enum Icon {
     FitScreen,
     Fork,
     Rewind,
+    History,
     Edit,
     Copy,
     Clipboard,
@@ -492,6 +493,9 @@ impl Icon {
                 r#"<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#
             }
             Icon::Rewind => r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#,
+            Icon::History => {
+                r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#
+            }
             Icon::Edit => {
                 r#"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>"#
             }
@@ -882,7 +886,7 @@ mod tests {
 
     #[test]
     fn stage_dock_icons_parse_as_valid_vector_drawings() {
-        for glyph in [Icon::StageExpand, Icon::StageDock, Icon::EyeOff, Icon::Filter] {
+        for glyph in [Icon::StageExpand, Icon::StageDock, Icon::EyeOff, Icon::Filter, Icon::History] {
             let markup = glyph.bar_symbol();
             let drawing = nsh_core::svg::drawing(&markup).expect("valid Stage dock vector drawing");
             assert!(!drawing.ops.is_empty(), "{glyph:?} should draw vector ops");

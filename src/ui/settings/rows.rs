@@ -9,8 +9,10 @@ use nsh_base::{ButtonElement, switch, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{NavFocusable, Size, Variant, button, focus_ring, glyph_tile, icon_text_button_of, mobile_hit_slop},
-    icons::{Icon, icon},
+    button::{
+        NavFocusable, Size, Variant, button, focus_ring, glyph_tile, hint_on, icon_text_button_of, mobile_hit_slop,
+    },
+    icons::{Icon, icon, icon_of},
     motion,
     text::{STRONG, Type, label},
     tokens::{self, Ink, grouped},
@@ -613,6 +615,32 @@ fn card_status_header_inner(
     pad.child(top).child(described(subtitle))
 }
 
+/// Shared geometry, focus ring, disabled treatment, accessible label, and reactive glyph for
+/// square Settings row icon buttons.
+fn base_row_icon_button(
+    side: f32,
+    corner: tokens::RadiusFn,
+    glyph: Stored<Rc<dyn Fn() -> Icon>>,
+    glyph_size: f32,
+    active: BoolFn,
+    spoken: Stored<Rc<dyn Fn() -> SharedString>>,
+) -> ButtonElement {
+    nsh_base::button()
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(corner)
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.5))
+        .selected(move || active.get()())
+        .accessibility_label(move || Some(spoken.get()()))
+        .child(icon_of(move || glyph.get()(), glyph_size))
+}
+
 /// Square icon button matching `Size::Sm` row-button height (`32pt` on touch with 44pt hit-slop,
 /// `30pt` on desktop) for compact Settings card actions (such as `+`, Bell alerts, or Options).
 pub fn row_icon_button(
@@ -628,29 +656,18 @@ fn row_icon_button_inner(
     active: BoolFn,
     spoken: Stored<Rc<dyn Fn() -> SharedString>>,
 ) -> ButtonElement {
-    let active = move || active.get()();
+    let is_active = move || active.get()();
     let side = if is_desktop() { 30.0 } else { 32.0 };
     let scale = motion::press_scale(true);
-    let btn = nsh_base::button()
-        .size(px(side))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(crate::ui::paint::CORNER_MD)
+    let btn = base_row_icon_button(side, crate::ui::paint::CORNER_MD, glyph, 14.0, active, spoken)
         .border_1()
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.5))
-        .selected(active)
-        .style_when(active, |s| {
+        .style_when(is_active, |s| {
             s.bg(|| tokens::ink(Ink::LiveWash))
                 .border_color(|| tokens::ink(Ink::LiveWash))
                 .text_color(crate::ui::paint::FOREGROUND)
         })
         .style_when(
-            move || !active(),
+            move || !is_active(),
             |s| {
                 s.bg(|| if grouped() { theme().card } else { theme().background })
                     .border_color(crate::ui::paint::BORDER)
@@ -658,8 +675,67 @@ fn row_icon_button_inner(
             },
         )
         .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
-        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale))
-        .accessibility_label(move || Some(spoken.get()()))
-        .child(dynamic(move || icon(glyph.get()(), 14.0)));
+        .active(move |s| s.bg(crate::ui::paint::BORDER).scale(scale));
     if is_desktop() { btn } else { btn.hit_slop(mobile_hit_slop(side, room::touch_target())) }
+}
+
+/// Visual tone for a borderless Settings row icon button ([`row_ghost_icon_button`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowIconTone {
+    /// Quiet muted glyph that fills with `muted` on hover and highlights in `live` when active.
+    Neutral,
+    /// Quiet muted glyph at rest on desktop (destructive on hover/press) and destructive at rest
+    /// on touch devices where there is no hover cue before a tap.
+    Danger,
+}
+
+/// Borderless ghost square icon button (`30pt` on desktop, full platform touch target
+/// `44pt`/`48dp` on touch devices so adjacent buttons never overlap) for Settings headers and
+/// list rows, with a desktop hover tooltip and accessible name.
+pub fn row_ghost_icon_button(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    tone: RowIconTone,
+    active: impl Fn() -> bool + Copy + 'static,
+    tip: impl Fn() -> SharedString + Copy + 'static,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> ButtonElement {
+    row_ghost_icon_button_inner(
+        stored(Rc::new(glyph)),
+        tone,
+        stored(Rc::new(active)),
+        stored(Rc::new(tip)),
+        stored(Rc::new(spoken)),
+    )
+}
+
+fn row_ghost_icon_button_inner(
+    glyph: Stored<Rc<dyn Fn() -> Icon>>,
+    tone: RowIconTone,
+    active: BoolFn,
+    tip: Stored<Rc<dyn Fn() -> SharedString>>,
+    spoken: Stored<Rc<dyn Fn() -> SharedString>>,
+) -> ButtonElement {
+    let is_active = move || active.get()();
+    let desktop = is_desktop();
+    let side = if desktop { 30.0 } else { room::touch_target() };
+    let glyph_size = if desktop { 15.0 } else { 16.0 };
+    let scale = motion::press_scale(true);
+    let rest_color = match tone {
+        RowIconTone::Danger if !desktop => crate::ui::paint::DESTRUCTIVE,
+        RowIconTone::Neutral | RowIconTone::Danger => crate::ui::paint::MUTED_FG,
+    };
+    let btn = base_row_icon_button(side, crate::ui::paint::CORNER_SM, glyph, glyph_size, active, spoken)
+        .style_when(is_active, |s| s.bg(crate::ui::paint::LIVE_WASH).text_color(crate::ui::paint::LIVE))
+        .style_when(move || !is_active(), move |s| s.text_color(rest_color));
+    let btn = match tone {
+        RowIconTone::Neutral => btn
+            .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
+            .active(move |s| s.bg(crate::ui::paint::BORDER).text_color(crate::ui::paint::FOREGROUND).scale(scale)),
+        RowIconTone::Danger => btn
+            .hover(|s| s.bg(crate::ui::paint::DANGER_WASH).text_color(crate::ui::paint::DESTRUCTIVE))
+            .active(move |s| {
+                s.bg(|| theme().destructive.opacity(0.22)).text_color(crate::ui::paint::DESTRUCTIVE).scale(scale)
+            }),
+    };
+    if desktop { btn.child(hint_on(move || tip.get()(), Placement::Top)) } else { btn }
 }

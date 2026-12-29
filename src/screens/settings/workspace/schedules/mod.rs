@@ -15,8 +15,8 @@ use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     timeline,
     ui::{
-        Icon, NavFocusable, Pick, Type, compact, glides, glyph_tile, group_of, label, note, row_button,
-        row_toggle_button, rule, spaced, suggestion, tile_row, toggle,
+        Icon, NavFocusable, Pick, RowIconTone, Type, compact, glides, glyph_tile, group_of_with_action, grouped, label,
+        note, row_ghost_icon_button, rule, spaced, suggestion, tile_row, toggle,
     },
 };
 
@@ -280,31 +280,42 @@ fn more_options_summary(schedule: &Schedule) -> String {
     parts.join(" \u{00b7} ")
 }
 
-fn says(host: Host, schedule: &Schedule) -> String {
-    let mut parts = vec![says_when(&schedule.when)];
+fn capitalize_first(text: String) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return text;
+    };
+    let mut out = String::with_capacity(text.len());
+    for ch in first.to_uppercase() {
+        out.push(ch);
+    }
+    out.push_str(chars.as_str());
+    out
+}
+
+fn schedule_timing(now_ms: f64, schedule: &Schedule) -> String {
+    let mut timing = vec![says_when(&schedule.when)];
     if schedule.paused {
-        if matches!(schedule.missed, Some(Missed::PausedAfterFailures)) {
-            parts.push(tr_string("settings.schedules.missed_paused_failures"));
-        } else {
-            parts.push(tr_string("settings.schedules.paused"));
+        if !matches!(schedule.missed, Some(Missed::PausedAfterFailures)) {
+            timing.push(tr_string("settings.schedules.paused"));
         }
     } else if let Some(next) = schedule.next_ms {
-        parts.push(tr_args_string("settings.schedules.next", &[("wait", &timeline::resets_in(host.now_ms(), next))]));
+        timing.push(tr_args_string("settings.schedules.next", &[("wait", &timeline::resets_in(now_ms, next))]));
     }
-    match &schedule.missed {
-        Some(Missed::StillGoing) => parts.push(tr_string("settings.schedules.still_going")),
-        Some(Missed::Late) => parts.push(tr_string("settings.schedules.missed_late")),
-        Some(Missed::SkippedGate) => parts.push(tr_string("settings.schedules.missed_gate")),
-        Some(Missed::OnBattery) => parts.push(tr_string("settings.schedules.missed_battery")),
-        Some(Missed::PausedAfterFailures) if !schedule.paused => {
-            parts.push(tr_string("settings.schedules.missed_paused_failures"));
-        }
-        Some(Missed::Failed { why }) => {
-            parts.push(tr_args_string("settings.schedules.did_not_start", &[("why", why)]));
-        }
-        Some(Missed::PausedAfterFailures) | Some(Missed::Unknown) | None => {}
+    timing.join(" \u{00b7} ")
+}
+
+fn schedule_status(missed: Option<&Missed>) -> Option<String> {
+    match missed {
+        Some(Missed::StillGoing) => Some(tr_string("settings.schedules.still_going")),
+        Some(Missed::Late) => Some(tr_string("settings.schedules.missed_late")),
+        Some(Missed::SkippedGate) => Some(tr_string("settings.schedules.missed_gate")),
+        Some(Missed::OnBattery) => Some(tr_string("settings.schedules.missed_battery")),
+        Some(Missed::PausedAfterFailures) => Some(tr_string("settings.schedules.missed_paused_failures")),
+        Some(Missed::Failed { why }) => Some(tr_args_string("settings.schedules.did_not_start", &[("why", why)])),
+        Some(Missed::Unknown) | None => None,
     }
-    parts.join(" \u{00b7} ")
+    .map(capitalize_first)
 }
 
 fn starter_templates() -> [(&'static str, Schedule); 3] {
@@ -381,20 +392,38 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
     let expanded_history = signal(None::<String>);
     let history_state = signal(history::HistoryState::Loading);
     let row = move |one: ReadSignal<Schedule>, index: ReadSignal<usize>| {
-        // A row's own place among those the arrow keys go through, before the button below them.
+        // A row's own place among those the arrow keys go through, after the header button and
+        // before the starter templates below.
         let order = move |at: u16| 10 + (untracked(|| index.get()).min(200) as u16) * 5 + at;
         let title = move || one.with(|one| SharedString::from(display_title(one)));
-        let under = view()
+        let timing = move || SharedString::from(one.with(|one| schedule_timing(host.now_ms(), one)));
+        let status = move || one.with(|one| schedule_status(one.missed.as_ref()).map(SharedString::from));
+        let has_dots = move || one.with(|one| !one.recent.is_empty());
+        let timing_line = view()
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .child(
-                label(move || SharedString::from(one.with(|one| says(host, one))), Type::Micro)
+                label(timing, Type::Micro)
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
                     .number_of_lines(2)
+                    .text_pretty()
                     .text_color(crate::ui::paint::MUTED_FG),
             )
-            .child(dynamic(move || history::recent_dots(one.with(|one| one.recent.clone()))));
+            .child(when(has_dots, move || dynamic(move || history::recent_dots(one.with(|one| one.recent.clone())))));
+        let status_line = when(
+            move || status().is_some(),
+            move || {
+                label(move || status().unwrap_or_default(), Type::Micro)
+                    .min_w(px(0.0))
+                    .number_of_lines(2)
+                    .text_pretty()
+                    .text_color(crate::ui::paint::MUTED_FG)
+            },
+        );
+        let under = view().min_w(px(0.0)).gap_0p5().child(timing_line).child(status_line);
         let edit = move || written.set(Some(one.get_untracked()));
         let edits = tile_row(glyph_tile(Icon::Calendar), title, under, view())
             .accessibility_label(move || Some(tr_args("settings.schedules.edit", &[("title", &title())])))
@@ -443,45 +472,60 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
             .flex_row()
             .flex_shrink_0()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .child(when(has_history, move || {
-                row_toggle_button(Tr("settings.schedules.history"), is_history_open)
-                    .on_press(toggle_history)
-                    .nav_focus_in_trap(2, order(1), false, move || {
-                        toggle_history();
-                        true
-                    })
+                row_ghost_icon_button(
+                    || Icon::History,
+                    RowIconTone::Neutral,
+                    is_history_open,
+                    || tr("settings.schedules.history"),
+                    move || SharedString::from(format!("{}: {}", tr("settings.schedules.history"), title())),
+                )
+                .on_press(toggle_history)
+                .nav_focus_in_trap(2, order(1), false, move || {
+                    toggle_history();
+                    true
+                })
             }))
             .child(when(
                 move || last().is_some(),
                 move || {
-                    row_button(Tr("settings.schedules.open_last"), false).on_press(open_last).nav_focus_in_trap(
-                        2,
-                        order(2),
-                        false,
-                        move || {
-                            open_last();
-                            true
-                        },
+                    row_ghost_icon_button(
+                        || Icon::External,
+                        RowIconTone::Neutral,
+                        || false,
+                        || tr("settings.schedules.open_last"),
+                        move || SharedString::from(format!("{}: {}", tr("settings.schedules.open_last"), title())),
                     )
+                    .on_press(open_last)
+                    .nav_focus_in_trap(2, order(2), false, move || {
+                        open_last();
+                        true
+                    })
                 },
             ))
             .child(
-                row_button(Tr("settings.schedules.start_now"), false)
-                    .disabled(move || begins.get())
-                    .on_press(begin)
-                    .nav_focus_in_trap(2, order(3), false, move || {
-                        begin();
-                        true
-                    }),
+                row_ghost_icon_button(
+                    || Icon::Run,
+                    RowIconTone::Neutral,
+                    || false,
+                    || tr("settings.schedules.start_now"),
+                    move || SharedString::from(format!("{}: {}", tr("settings.schedules.start_now"), title())),
+                )
+                .disabled(move || begins.get())
+                .on_press(begin)
+                .nav_focus_in_trap(2, order(3), false, move || {
+                    begin();
+                    true
+                }),
             )
-            .child(toggle(
+            .child(view().pl_0p5().child(toggle(
                 title,
                 move || !one.with(|one| one.paused),
                 move |on| {
                     host.command(Call::SaveSchedule { schedule: Schedule { paused: !on, ..one.get_untracked() } })
                 },
-            ));
+            )));
         let across = !compact();
         view()
             .child(when(move || index.get() > 0, rule))
@@ -498,13 +542,32 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
     let begin_new = move || {
         written.set(Some(Schedule::default()));
     };
-    let starters = move || {
-        let mut chips = view().flex_row().flex_wrap().items_center().gap_2();
-        for (idx, (label_key, preset)) in starter_templates().into_iter().enumerate() {
-            let preset_click = preset.clone();
-            let preset_key = preset;
-            chips =
-                chips.child(
+    let add_action = when(
+        move || kept.with(Option::is_some),
+        move || {
+            row_ghost_icon_button(
+                || Icon::Plus,
+                RowIconTone::Neutral,
+                || false,
+                || tr("settings.schedules.new"),
+                || tr("settings.schedules.new"),
+            )
+            .test_id("schedule-new")
+            .on_press(begin_new)
+            .nav_focus_in_trap(2, 5, false, move || {
+                begin_new();
+                true
+            })
+        },
+    );
+    let starters = when(
+        move || kept.with(Option::is_some),
+        move || {
+            let mut chips = view().flex_row().flex_wrap().items_center().gap_2();
+            for (idx, (label_key, preset)) in starter_templates().into_iter().enumerate() {
+                let preset_click = preset.clone();
+                let preset_key = preset;
+                chips = chips.child(
                     suggestion(Tr(label_key))
                         .on_press(move || written.set(Some(preset_click.clone())))
                         .nav_focus_in_trap(2, 1001 + idx as u16, false, move || {
@@ -512,32 +575,18 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
                             true
                         }),
                 );
-        }
-        view()
-            .pt_1()
-            .pb_2()
-            .gap_2()
-            .child(
-                label(Tr("settings.schedules.templates_heading"), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
-            )
-            .child(chips)
-    };
-    let add = when(
-        move || kept.with(Option::is_some),
-        move || {
+            }
             view()
+                .test_id("schedule-templates")
+                .gap_2()
+                .when(grouped(), |v| v.px_4().mt_4())
+                .when(!grouped(), |v| v.px_1().mb_4())
                 .child(
-                    view().flex_row().py_2().child(
-                        row_button(Tr("settings.schedules.new"), false)
-                            .test_id("schedule-new")
-                            .on_press(begin_new)
-                            .nav_focus_in_trap(2, 1000, false, move || {
-                                begin_new();
-                                true
-                            }),
-                    ),
+                    label(Tr("settings.schedules.templates_heading"), Type::Micro)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(crate::ui::paint::MUTED_FG),
                 )
-                .child(starters())
+                .child(chips)
         },
     );
     let empty = when(
@@ -552,8 +601,16 @@ fn list(desk: Desk, host: Host, open: Open, written: Signal<Option<Schedule>>) -
             })
         },
     );
-    let content = view().child(empty).child(each(all, |one: &Schedule| one.id.clone(), row)).child(add);
-    view().child(group_of(Tr("settings.schedules.title"), spaced(content))).child(note(Tr("settings.schedules.about")))
+    let content = view().test_id("schedules-list").child(empty).child(each(all, |one: &Schedule| one.id.clone(), row));
+    let about = view()
+        .test_id("schedule-about")
+        .when(grouped(), |v| v.px_4().mt_3())
+        .when(!grouped(), |v| v.px_1())
+        .child(note(Tr("settings.schedules.about")));
+    view()
+        .child(group_of_with_action(Tr("settings.schedules.title"), add_action, spaced(content)))
+        .child(starters)
+        .child(about)
 }
 
 #[cfg(test)]
@@ -637,5 +694,26 @@ mod tests {
             assert!(!template.text.is_empty());
             assert!(template.id.is_empty());
         }
+
+        assert_eq!(capitalize_first("skipped last time".into()), "Skipped last time");
+        assert_eq!(capitalize_first("上次已跳过".into()), "上次已跳过");
+        assert_eq!(capitalize_first(String::new()), "");
+
+        let daily_at_9 = When::Clock { days: Vec::new(), hour: Some(9), minute: 0, every_hours: None, between: None };
+        let manual_paused = Schedule { when: daily_at_9.clone(), paused: true, ..Schedule::default() };
+        assert!(schedule_timing(0.0, &manual_paused).contains("paused"));
+        assert_eq!(schedule_status(manual_paused.missed.as_ref()), None);
+
+        let auto_paused = Schedule {
+            when: daily_at_9,
+            paused: true,
+            missed: Some(Missed::PausedAfterFailures),
+            ..Schedule::default()
+        };
+        assert!(
+            !schedule_timing(0.0, &auto_paused).contains("paused"),
+            "auto-paused schedules must not repeat 'paused' on the timing line"
+        );
+        assert_eq!(schedule_status(auto_paused.missed.as_ref()).as_deref(), Some("Auto-paused after 3 failures"));
     }
 }

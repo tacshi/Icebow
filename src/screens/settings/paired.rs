@@ -12,9 +12,9 @@ use crate::{
     i18n::{Tr, l, tr, tr_args, tr_string},
     scanner::scans,
     ui::{
-        Devices, Icon, NavFocusable, Paired, SecretDrawerCopy, TextDrawerCopy, Type, glides, glyph_tile, group_of,
-        label, listed, note, on_a_computer, pairing, row_button, row_toggle_button, secret_edit_drawer, spaced,
-        text_edit_drawer, tile_row,
+        Devices, Icon, NavFocusable, Paired, RowIconTone, SecretDrawerCopy, TextDrawerCopy, Type, glides, glyph_tile,
+        group_of, label, listed, note, on_a_computer, pairing, row_button, row_ghost_icon_button, secret_edit_drawer,
+        spaced, text_edit_drawer, tile_row,
     },
     unlock,
 };
@@ -113,13 +113,18 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     move || desk.forget(&host),
                 );
             };
-            let remove = row_button(Tr("common.remove"), true)
-                .accessibility_label(move || Some(tr_args("app.settings_paired.remove_name", &[("name", &name())])))
-                .on_press(remove_computer)
-                .nav_focus_in_trap(2, 10, false, move || {
-                    remove_computer();
-                    true
-                });
+            let remove = row_ghost_icon_button(
+                || Icon::Trash,
+                RowIconTone::Danger,
+                || false,
+                || tr("common.remove"),
+                move || tr_args("app.settings_paired.remove_name", &[("name", &name())]),
+            )
+            .on_press(remove_computer)
+            .nav_focus_in_trap(2, 10, false, move || {
+                remove_computer();
+                true
+            });
             if can_edit_row {
                 let edit = when(
                     move || host.has_host(),
@@ -132,23 +137,25 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                                 dismiss_keyboard();
                             }
                         };
-                        row_toggle_button(
-                            move || if editing_row.get() { tr("common.done") } else { tr("common.edit") },
+                        row_ghost_icon_button(
+                            move || if editing_row.get() { Icon::Check } else { Icon::Edit },
+                            RowIconTone::Neutral,
                             move || editing_row.get(),
+                            move || if editing_row.get() { tr("common.done") } else { tr("common.edit") },
+                            move || {
+                                let what = tr(if can_unlock {
+                                    unlock::biometry_kind().unlock_password_title_key()
+                                } else {
+                                    "app.settings_paired.ssh_host"
+                                });
+                                let key = if editing_row.get() {
+                                    "app.settings_paired.done_editing_what_for_name"
+                                } else {
+                                    "app.settings_paired.edit_what_for_name"
+                                };
+                                tr_args(key, &[("what", &what), ("name", &name())])
+                            },
                         )
-                        .accessibility_label(move || {
-                            let what = tr(if can_unlock {
-                                unlock::biometry_kind().unlock_password_title_key()
-                            } else {
-                                "app.settings_paired.ssh_host"
-                            });
-                            let key = if editing_row.get() {
-                                "app.settings_paired.done_editing_what_for_name"
-                            } else {
-                                "app.settings_paired.edit_what_for_name"
-                            };
-                            Some(tr_args(key, &[("what", &what), ("name", &name())]))
-                        })
                         .on_press(toggle)
                         .nav_focus_in_trap(2, 9, false, move || {
                             toggle();

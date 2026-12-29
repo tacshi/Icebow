@@ -12,8 +12,8 @@ use crate::{
     i18n::{Tr, tr, tr_args},
     timeline,
     ui::{
-        Icon, NavFocusable, Size, Type, Variant, button, confirm_destructive, glyph_tile, group_of_with_action, label,
-        note, row_button, rule, spaced, tile_row,
+        Icon, NavFocusable, RowIconTone, Size, Type, Variant, button, confirm_destructive, glyph_tile,
+        group_of_with_action, label, note, row_ghost_icon_button, rule, spaced, tile_row,
     },
 };
 
@@ -153,15 +153,18 @@ pub(in crate::screens::settings) fn archived(desk: Desk, open: Open) -> impl Int
                 desk.open_on(&host, &id.get());
                 true
             });
-        let restore = row_button(Tr("settings.sessions.bring_back"), false)
-            .accessibility_label(move || {
-                Some(tr_args("app.settings_sessions.bring_back_title", &[("title", &title())]))
-            })
-            .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }))
-            .nav_focus_in_trap(2, 11, false, move || {
-                host.command(Call::Archive { session: id.get(), archived: false });
-                true
-            });
+        let restore = row_ghost_icon_button(
+            || Icon::Rewind,
+            RowIconTone::Neutral,
+            || false,
+            || tr("settings.sessions.bring_back"),
+            move || tr_args("app.settings_sessions.bring_back_title", &[("title", &title())]),
+        )
+        .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }))
+        .nav_focus_in_trap(2, 11, false, move || {
+            host.command(Call::Archive { session: id.get(), archived: false });
+            true
+        });
         view()
             .child(when(move || index.get() > 0, rule))
             .child(view().flex_row().items_center().gap_2().py_1().child(open_row).child(restore))
