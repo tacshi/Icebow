@@ -256,7 +256,7 @@ impl Watch {
             | Did::Next(_)
             | Did::Allowed(_)
             | Did::ApprovedPreviewEval
-            | Did::ContextUsage(_) => {
+            | Did::Used(_) => {
                 self.heard = now;
                 self.heard_ms = ms;
                 return;

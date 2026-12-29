@@ -544,17 +544,18 @@ impl Wire {
         method: &str,
         params: Value,
         limit: Duration,
-        told: impl FnMut(&Value),
+        mut told: impl FnMut(&Value),
     ) -> Result<Value> {
         let asked = self.request(method, params).await?;
-        match tokio::time::timeout(limit, self.answer_to(asked, told)).await {
+        match tokio::time::timeout(limit, self.answer_to(asked, |params| told(&params["update"]))).await {
             Ok(result) => result,
             Err(_) => Err(self.took_too_long(method)),
         }
     }
 
-    /// Calls `method`, which tells a session over again before it answers. The agent may take as long
-    /// as that needs, so long as it is never quiet for `quiet`.
+    /// Calls `method`, which tells the session of `params` over again before it answers, and those of its
+    /// subagents, which are not said to `told`. The agent may take as long as that needs, so long as it
+    /// is never quiet for `quiet`.
     pub(super) async fn call_replaying(
         &mut self,
         method: &str,
@@ -562,10 +563,13 @@ impl Wire {
         quiet: Duration,
         mut told: impl FnMut(&Value),
     ) -> Result<Value> {
+        let session = params["sessionId"].as_str().map(str::to_owned);
         let asked = self.request(method, params).await?;
         let heard = tokio::sync::Notify::new();
-        let answer = self.answer_to(asked, |update| {
-            told(update);
+        let answer = self.answer_to(asked, |params| {
+            if params["sessionId"].as_str().is_none_or(|of| session.as_deref().is_none_or(|session| session == of)) {
+                told(&params["update"]);
+            }
             heard.notify_one();
         });
         let went_quiet = async { while tokio::time::timeout(quiet, heard.notified()).await.is_ok() {} };
@@ -577,14 +581,15 @@ impl Wire {
         answered.unwrap_or_else(|| Err(self.took_too_long(method)))
     }
 
-    /// Hears the agent until it answers the request `asked`, saying each update of a session to `told`.
+    /// Hears the agent until it answers the request `asked`, saying to `told` each update of a session and
+    /// which it is of.
     async fn answer_to(&mut self, asked: u64, mut told: impl FnMut(&Value)) -> Result<Value> {
         loop {
             match self.read().await? {
                 Heard::Answer { id, result } if id == asked => return result.map_err(anyhow::Error::new),
                 Heard::Answer { id, result } => self.strays.push_back((id, result)),
                 Heard::Asked { id, method, .. } => self.refuse(id, &method).await?,
-                Heard::Told { method, params } if method == "session/update" => told(&params["update"]),
+                Heard::Told { method, params } if method == "session/update" => told(&params),
                 Heard::Told { .. } => {}
             }
         }

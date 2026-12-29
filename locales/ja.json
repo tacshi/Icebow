@@ -734,6 +734,7 @@
       "dismiss_context_suggestion": "コンテキストの提案を閉じる",
       "focus_instructions_for_compaction": "圧縮時に重視する指示",
       "keep_focus_on_optional": "重視する内容…（任意）",
+      "n_tokens_in_all": "合計 %{n} トークン",
       "wait_for_the_current_turn_to_finish_befo": "現在のターンが終わってから圧縮してください。"
     },
     "line_file_browser": {

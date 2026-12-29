@@ -217,10 +217,16 @@ impl Sessions {
         Ok(turn)
     }
 
-    pub(super) fn handle_context_usage(&self, session: &SessionId, usage: ContextUsage) -> Result<()> {
-        if let Some(event) = self.store().keep_context_usage(session, Some(&usage))? {
+    pub(super) fn handle_usage(&self, session: &SessionId, report: &agent::UsageReport) -> Result<()> {
+        let event = {
+            let mut store = self.store();
+            let kept = store.summary(session)?.and_then(|summary| summary.context_usage);
+            store.keep_context_usage(session, report.over(kept).as_ref())?
+        };
+        if let Some(event) = event {
             self.tell(Change::Shell(event));
         }
+        let Some(used) = report.used else { return Ok(()) };
         let (backfilled, warning) = {
             let mut live = self.live();
             match live.get_mut(session) {
@@ -229,7 +235,7 @@ impl Sessions {
                     if let Some(comp) = live.compaction.as_mut()
                         && comp.awaiting_after_tokens
                     {
-                        comp.after_tokens = Some(usage.used);
+                        comp.after_tokens = Some(used);
                         comp.awaiting_after_tokens = false;
                         let item = comp.item();
                         let warn = live.compaction_guard.record_completed(

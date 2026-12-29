@@ -6,7 +6,7 @@ use icebow_proto::{CompactMode, CompactionStatus, CompactionTrigger};
 use serde_json::{Value, json};
 
 use super::{Doing, PromptWait, Runner, Said, Speaking, now_ms, wire::Refused};
-use crate::agent::{CompactionEvent, Did, shape};
+use crate::agent::{CompactionEvent, Did, UsageReport, shape};
 
 const COMPACT: &str = "session/compact";
 
@@ -146,8 +146,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             (CompactKind::NativeRpc, Ok(val)) => {
-                if let Some(usage) = shape::prompt_usage(&val, now_ms()) {
-                    (self.did)(turn, Did::ContextUsage(usage));
+                if let Some(usage) = UsageReport::answered(&val, now_ms()) {
+                    (self.did)(turn, Did::Used(usage));
                 }
                 if !saw_native_update {
                     let summary = shape::extract_compaction_summary(&val["summary"]);
@@ -166,8 +166,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             (CompactKind::NativeSlash, Ok(ended)) => {
-                if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
-                    (self.did)(turn, Did::ContextUsage(usage));
+                if let Some(usage) = UsageReport::answered(&ended, now_ms()) {
+                    (self.did)(turn, Did::Used(usage));
                 }
                 if !saw_native_update {
                     (self.did)(
@@ -185,8 +185,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Ok(())
             }
             (CompactKind::FreshHandoff, Ok(ended)) => {
-                if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
-                    (self.did)(turn, Did::ContextUsage(usage));
+                if let Some(usage) = UsageReport::answered(&ended, now_ms()) {
+                    (self.did)(turn, Did::Used(usage));
                 }
                 let summary = message.trim().to_owned();
                 if summary.is_empty() {

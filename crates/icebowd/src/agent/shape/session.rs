@@ -1,9 +1,9 @@
 //! Parsing ACP session-level payloads: slash commands, config options (and legacy modes/models),
-//! session titles, replay cursors, prompt suggestions, compaction summaries, and context usage.
+//! session titles, replay cursors, prompt suggestions, and compaction summaries.
 
 use std::collections::HashMap;
 
-use icebow_proto::{AgentCommand, AgentOption, ContextUsage, OptionChoice, Point};
+use icebow_proto::{AgentCommand, AgentOption, OptionChoice, Point};
 use serde_json::Value;
 
 pub(super) const LONGEST_NAME: usize = 80;
@@ -190,7 +190,8 @@ pub(in crate::agent) fn point(update: &Value) -> Option<Point> {
     (point.fork || point.rewind).then_some(point)
 }
 
-fn before_said(update: &Value) -> Option<&str> {
+/// The message of the person that the `cursor_update` `update` is right before, if it says so.
+pub(in crate::agent) fn before_said(update: &Value) -> Option<&str> {
     let anchor = &update["anchor"];
     (anchor["type"] == "user_message" && anchor["position"] == "before").then(|| anchor["messageId"].as_str())?
 }
@@ -264,36 +265,4 @@ pub(in crate::agent) fn extract_compaction_summary(value: &Value) -> String {
         }
     }
     parts.join("\n\n")
-}
-
-fn parse_usage_object(obj: &Value, updated_ms: u64) -> Option<ContextUsage> {
-    let used = obj["used"].as_u64().or_else(|| obj["usedTokens"].as_u64())?;
-    let size = obj["size"].as_u64().or_else(|| obj["contextWindow"].as_u64()).unwrap_or(0);
-    let (cost_micro, currency) = if let Some(cost) = obj["cost"].as_object() {
-        let micro = cost
-            .get("amount")
-            .and_then(Value::as_f64)
-            .filter(|amount| amount.is_finite() && *amount >= 0.0)
-            .map(|amount| (amount * 1_000_000.0).round() as u64);
-        let cur =
-            cost.get("currency").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
-        (micro, cur)
-    } else {
-        (None, None)
-    };
-    Some(ContextUsage { used, size, cost_micro, currency, updated_ms })
-}
-
-/// Extracts real-time context window utilization from an ACP `usage_update` session notification.
-pub(in crate::agent) fn context_usage(update: &Value, updated_ms: u64) -> Option<ContextUsage> {
-    if update["sessionUpdate"] != "usage_update" {
-        return None;
-    }
-    parse_usage_object(update, updated_ms)
-}
-
-/// Extracts context window utilization from a `session/prompt` or `session/compact` result when it
-/// carries explicit context `used` (and optional `size`) fields.
-pub(in crate::agent) fn prompt_usage(ended: &Value, updated_ms: u64) -> Option<ContextUsage> {
-    parse_usage_object(&ended["usage"], updated_ms)
 }

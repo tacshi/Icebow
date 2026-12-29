@@ -1021,6 +1021,7 @@ fn phone_capsule_matches_tools_dock_height_with_external_plus_and_compact_action
                     size: 200_000,
                     cost_micro: None,
                     currency: None,
+                    tokens: None,
                     compactions: 0,
                     working: true,
                 })

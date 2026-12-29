@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::transcript::TranscriptEvent;
+use super::transcript::{TranscriptEvent, progress};
 use crate::agent::{Did, Out, Words, out, shape};
 
 pub(super) const SAYING: Duration = Duration::from_millis(100);
@@ -126,6 +126,11 @@ impl Speaking {
         match event {
             TranscriptEvent::Spawned { agent_id, role } => {
                 if let Some(shown) = self.seen.bind_subagent_id(&agent_id, role.as_deref()) {
+                    did(turn, did_of(shown));
+                }
+            }
+            TranscriptEvent::Doing { agent_id, doing } => {
+                for shown in self.seen.shown(&progress(&agent_id, &doing)) {
                     did(turn, did_of(shown));
                 }
             }

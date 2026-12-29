@@ -734,6 +734,7 @@
       "dismiss_context_suggestion": "忽略上下文建议",
       "focus_instructions_for_compaction": "压缩时的关注指示",
       "keep_focus_on_optional": "重点保留…（可选）",
+      "n_tokens_in_all": "共 %{n} 个 token",
       "wait_for_the_current_turn_to_finish_befo": "请等当前轮次结束后再压缩。"
     },
     "line_file_browser": {

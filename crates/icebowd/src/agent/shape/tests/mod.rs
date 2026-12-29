@@ -2,8 +2,8 @@ mod own;
 mod providers;
 
 use icebow_proto::{
-    AgentOption, ChoiceKind, CompactionStatus, CompactionTrigger, ContextUsage, OptionChoice, Request, StepFile,
-    StepStatus, Todo, TodoState,
+    AgentOption, ChoiceKind, CompactionStatus, CompactionTrigger, OptionChoice, Request, StepFile, StepStatus, Todo,
+    TodoState,
 };
 use serde_json::json;
 
@@ -862,36 +862,6 @@ fn summing_up_a_long_agent_session_emits_structured_compaction_updates() {
             error: None,
         })]
     );
-}
-
-#[test]
-fn context_usage_parses_acp_usage_update_and_cost() {
-    let update = json!({
-        "sessionUpdate": "usage_update",
-        "used": 142_500,
-        "size": 200_000,
-        "cost": { "amount": 0.0425, "currency": "USD" }
-    });
-    assert_eq!(
-        context_usage(&update, 999),
-        Some(ContextUsage {
-            used: 142_500,
-            size: 200_000,
-            cost_micro: Some(42_500),
-            currency: Some("USD".into()),
-            updated_ms: 999,
-        })
-    );
-    assert_eq!(context_usage(&json!({ "sessionUpdate": "plan", "entries": [] }), 999), None);
-    let ended = json!({ "stopReason": "end_turn", "usage": { "used": 31_000, "size": 200_000 } });
-    assert_eq!(
-        prompt_usage(&ended, 1000),
-        Some(ContextUsage { used: 31_000, size: 200_000, cost_micro: None, currency: None, updated_ms: 1000 })
-    );
-    // Per-turn token counters without context window size/used are ignored so we don't confuse
-    // cumulative turn tokens with active context occupancy.
-    let turn_only = json!({ "stopReason": "end_turn", "usage": { "inputTokens": 500, "outputTokens": 120 } });
-    assert_eq!(prompt_usage(&turn_only, 1000), None);
 }
 
 #[test]

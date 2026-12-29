@@ -177,7 +177,7 @@ impl Sessions {
                                 | Did::Allowed(_)
                                 | Did::ApprovedPreviewEval
                                 | Did::Rewound { .. }
-                                | Did::ContextUsage(_)
+                                | Did::Used(_)
                                 | Did::Steers(_)
                         );
                         let current =
@@ -206,7 +206,7 @@ impl Sessions {
                                 | Did::Next(_)
                                 | Did::Allowed(_)
                                 | Did::ApprovedPreviewEval
-                                | Did::ContextUsage(_)
+                                | Did::Used(_)
                         );
                         if warning_shown && !metadata_only {
                             self.keep_stall_warning(session, None);
@@ -297,7 +297,7 @@ impl Sessions {
                 | Did::Allowed(_)
                 | Did::ApprovedPreviewEval
                 | Did::Rewound { .. }
-                | Did::ContextUsage(_)
+                | Did::Used(_)
                 | Did::Steers(_)
         );
         if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
@@ -350,7 +350,7 @@ impl Sessions {
             Did::Commands(commands) => {
                 self.speaking(session).map_or(Ok(()), |agent| self.setup.keep_commands(&agent, &commands))
             }
-            Did::ContextUsage(usage) => self.handle_context_usage(session, usage),
+            Did::Used(report) => self.handle_usage(session, &report),
             Did::Compaction(event) => self.handle_compaction(session, event),
             Did::CompactionDone { handoff } => self.handle_compaction_done(session, handoff),
             Did::Finished(message) => {
