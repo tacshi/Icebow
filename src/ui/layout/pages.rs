@@ -251,6 +251,45 @@ pub fn notice<M>(
     middle(view().w_full().max_w(px(NOTICE)).child(words))
 }
 
+/// A [`notice`] that is a whole page of the frame, down to its bottom. On a tabletop what it says
+/// stands above the fold, and `more`, which is pressed, lies below it.
+#[allow(dead_code)] // The screens adopt it as they take up iPhone Duo.
+pub fn page_notice<M>(
+    title: impl IntoReactive<SharedString>,
+    words: impl IntoReactive<SharedString>,
+    more: impl IntoChild<M>,
+) -> View {
+    let deck = deck();
+    let page_height = signal(0.0_f32);
+    let above = view().w_full().justify_center().child(said(title, words)).style_with(move |s| match deck() {
+        Some((under, _)) => s.min_h(px((page_height.get() - under).max(0.0))).py_4(),
+        None => s,
+    });
+    let fold = view()
+        .flex_shrink_0()
+        .style_with(move |s| s.h(px(deck().map_or(0.0, |(_, hinge)| hinge))))
+        .pointer_events(PointerEvents::None);
+    let below = view().mt_2().w_full().items_center().style_when(move || deck().is_some(), |s| s.mt_0().pt_4());
+    let content = view()
+        .w_full()
+        .max_w(px(NOTICE))
+        .style_when(move || deck().is_some(), |s| s.flex_1())
+        .child(above)
+        .child(fold)
+        .child(below.child(more));
+    middle_with(content, true).on_layout(move |bounds: &Bounds<Points>| page_height.set(bounds.size.height.0))
+}
+
+/// How far the page reaches below the top of a tabletop's fold, and how much of that is the fold,
+/// while what stays at the bottom lies below it.
+fn deck() -> impl Fn() -> Option<(f32, f32)> + Copy {
+    let shelf = hinge::shelf();
+    move || match shelf() {
+        Shelf::Deck { under, hinge } => Some((under, hinge)),
+        Shelf::Open | Shelf::Above { .. } => None,
+    }
+}
+
 /// Calm full-page loading view while reaching paired computer(s) on cold launch.
 /// Shows a centered spinner and headline immediately, lists each computer when multiple are
 /// paired, and gently reveals a recovery hint + action once the offline grace period elapses.
@@ -365,10 +404,17 @@ fn said(title: impl IntoReactive<SharedString>, words: impl IntoReactive<SharedS
 }
 
 fn middle(content: View) -> View {
+    middle_with(content, false)
+}
+
+/// `content` in the middle of its page. `spans` as [`hinge::Page::spans`]: over a tabletop's fold
+/// it has the whole page, to lay itself around the fold.
+fn middle_with(content: View, spans: bool) -> View {
     let arrives = motion().entering(motion::line_arrives());
-    let room = room_below();
+    let room = hinge::covered_below();
+    let deck = deck();
     let scrolled = element_ref();
-    runs_underneath(scrolled);
+    hinge::show_page(hinge::Page { view: scrolled, scrolls: true, spans });
     let middle = view()
         .min_h(relative(1.0))
         .items_center()
@@ -376,6 +422,7 @@ fn middle(content: View) -> View {
         .px(px(room::INSET))
         .pt_8()
         .style_with(move |s| s.pb(px(32.0 + room())))
+        .style_when(move || spans && deck().is_some(), move |s| s.pt(px(0.0)).pb(px(room())))
         .child(content.bind_motion(&arrives));
     view().flex_1().child(scrolling().element_ref(&scrolled).fading_edge_length(touch_bottom_fade).child(middle))
 }
@@ -393,10 +440,13 @@ const HOME_KEYBOARD_COLLAPSE: f32 = 120.0;
 
 /// A home page holding the Line in its middle, as a computer's or tablet's pane does: `title`
 /// above it and `under` below it. The Line rises there from the bottom while the page shows, and
-/// goes back down after (or while a docked software keyboard is up).
+/// goes back down after (or while a docked software keyboard is up). On a tabletop `title` stands
+/// above the fold, and the Line and `under` below it.
 pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl IntoChild<M>) -> View {
     let room = use_context::<Underneath>();
-    let held = room_below();
+    let held = hinge::foot_height();
+    let deck = deck();
+    hinge::spans_fold();
     let below_height = signal(0.0_f32);
     let keyboard_collapses = || keyboard_height().0 >= HOME_KEYBOARD_COLLAPSE;
     if let Some(room) = room {
@@ -418,7 +468,22 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
         .px(px(room::INSET))
         .pb_6()
         .child(heading(title).text_center());
+    let fold = view().flex_shrink_0().style_with(move |s| s.h(px(deck().map_or(0.0, |(_, hinge)| hinge))));
     let line = view().flex_shrink_0().style_with(move |s| s.h(px(held())));
+    let under = view().w_full().max_w(px(HOME)).child(under);
+    // Below the fold there may be less room than `under` takes, and nowhere to push the Line: it
+    // scrolls there.
+    let under = if is_desktop() {
+        under.into_element()
+    } else {
+        scroll()
+            .w_full()
+            .flex_shrink_0()
+            .scrollable(move || deck().is_some())
+            .style_when(move || deck().is_some(), |s| s.flex_shrink(1.0).min_h(px(0.0)))
+            .child(view().items_center().child(under))
+            .into_element()
+    };
     let below = view()
         .flex_1()
         .flex_grow(3.0)
@@ -426,6 +491,10 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
         .items_center()
         .px(px(room::INSET))
         .pb_8()
+        .style_with(move |s| match deck() {
+            Some((reach, hinge)) => s.flex_none().basis(px((reach - hinge - held()).max(0.0))).pb_2(),
+            None => s,
+        })
         .style_when(keyboard_collapses, |s| s.hidden())
         .on_layout(move |bounds: &Bounds<Points>| {
             let height = bounds.size.height.0;
@@ -433,8 +502,8 @@ pub fn home_around_line<M>(title: impl IntoReactive<SharedString>, under: impl I
                 below_height.set(height);
             }
         })
-        .child(view().w_full().max_w(px(HOME)).child(under));
-    view().flex_1().bind_motion(&arrives).child(above).child(line).child(below)
+        .child(under);
+    view().flex_1().bind_motion(&arrives).child(above).child(fold).child(line).child(below)
 }
 
 /// A list under its `name`, showing only some of what there is: its head offers the rest, `more`
@@ -524,15 +593,28 @@ pub fn toast(content: impl IntoReactive<SharedString>) -> View {
         )
 }
 
-/// What is `told`, while something is, as a [`toast`] near the lower edge of what lies over the pages.
+/// What is `told`, while something is, as a [`toast`] near the lower edge of what lies over the
+/// pages: on the right page of a book.
 pub fn toast_over(told: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
+    toast_from(told, || hinge::columns_in(room::fold_posture(), false, false).lead)
+}
+
+/// As [`toast_over`], in a sheet, which the system places.
+pub(super) fn toast_in_sheet(told: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
+    toast_from(told, || 0.0)
+}
+
+fn toast_from(
+    told: impl Fn() -> Option<SharedString> + Copy + 'static,
+    left: impl Fn() -> f32 + Copy + 'static,
+) -> impl IntoElement {
     let below = room_below();
     when(
         move || told().is_some(),
         move || {
             view()
                 .absolute()
-                .left_0()
+                .left(move || px(left()))
                 .right_0()
                 .bottom(move || px(below().max(safe_area().bottom.0) + 16.0))
                 .pb_keyboard()

@@ -110,7 +110,7 @@ fn mobile_fullscreen_viewer_overlays_bar_without_pushing_image_down_and_supports
 fn mobile_stage_insets_clear_status_bar_top_bar_and_safe_areas() {
     let portrait_safe =
         nsh_core::EdgeInsets { top: Points(59.0), right: Points(0.0), bottom: Points(34.0), left: Points(0.0) };
-    let (portrait_size, portrait_insets) = mobile_stage((393.0, 852.0), portrait_safe);
+    let (portrait_size, portrait_insets) = mobile_stage((393.0, 852.0), portrait_safe, room::FoldPosture::Flat);
     assert_eq!(portrait_insets.top.0, 119.0);
     assert_eq!(portrait_insets.bottom.0, 34.0);
     assert_eq!(portrait_insets.left.0, 0.0);
@@ -119,13 +119,13 @@ fn mobile_stage_insets_clear_status_bar_top_bar_and_safe_areas() {
 
     let landscape_safe =
         nsh_core::EdgeInsets { top: Points(0.0), right: Points(62.0), bottom: Points(21.0), left: Points(62.0) };
-    let (landscape_size, landscape_insets) = mobile_stage((844.0, 390.0), landscape_safe);
+    let (landscape_size, landscape_insets) = mobile_stage((844.0, 390.0), landscape_safe, room::FoldPosture::Flat);
     assert_eq!(landscape_insets.top.0, 60.0);
     assert_eq!(landscape_insets.bottom.0, 21.0);
     assert_eq!(landscape_size, (720.0, 309.0));
 
     // Zero viewport before first layout stays non-negative.
-    let (empty_size, _) = mobile_stage((0.0, 0.0), portrait_safe);
+    let (empty_size, _) = mobile_stage((0.0, 0.0), portrait_safe, room::FoldPosture::Flat);
     assert_eq!(empty_size, (0.0, 0.0));
 }
 
@@ -1871,3 +1871,5 @@ fn a_remote_scrolls_a_stage_page_that_was_never_scrolled_before() -> Result<(), 
     assert!((row_top(&app)? - at_end - 240.0).abs() <= 1.0, "Up answers at once after Down ran past the end");
     Ok(())
 }
+
+mod duo;

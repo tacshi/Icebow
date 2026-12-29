@@ -62,10 +62,15 @@ pub(crate) use motion::{
     press_scale, refresh_spin, remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves,
     swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
+// What the screens lay themselves around a folding display (iPhone Duo) with.
+#[allow(unused_imports)]
+pub(crate) use layout::{docks_beside, filling_with_deck, page_notice, spans_fold};
 pub(crate) use room::{
     BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, on_a_computer, small,
     touch_target, wide_stage,
 };
+#[allow(unused_imports)]
+pub(crate) use room::{FoldPosture, fold_posture, occlusion_insets, regular_touch, regular_width, short_touch};
 pub(crate) use session::turn::{
     KeptInputs, Unfolded, brief_text, history,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},

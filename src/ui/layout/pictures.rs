@@ -1,7 +1,7 @@
 use crate::i18n::l;
 use crate::i18n::tr;
 use crate::i18n::{Tr, tr_args};
-use crate::ui::room;
+use crate::ui::room::{self, FoldPosture};
 use nsh_core::time::unix_ms;
 
 use super::*;
@@ -34,10 +34,13 @@ fn is_svg(src: &str) -> bool {
     src.starts_with("data:image/svg+xml")
 }
 
+/// How large the buttons over the dark canvas are drawn: a finger reaches a little beyond.
+const SCRIM_BUTTON: f32 = 40.0;
+
 /// A circular translucent icon button over the dark full-screen picture canvas.
 fn scrim_icon_button(glyph: impl Fn() -> Icon + 'static, name: impl Fn() -> SharedString + 'static) -> ButtonElement {
     nsh_base::button()
-        .size(px(40.0))
+        .size(px(SCRIM_BUTTON))
         .items_center()
         .justify_center()
         .rounded_full()
@@ -47,6 +50,10 @@ fn scrim_icon_button(glyph: impl Fn() -> Icon + 'static, name: impl Fn() -> Shar
         .duration(motion::INSTANT)
         .ease_out()
         .active(|s| s.bg(|| tokens::ink(Ink::ScrimForeground).opacity(0.24)))
+        .hit_slop({
+            let reach = px(((room::touch_target() - SCRIM_BUTTON) / 2.0).max(0.0));
+            EdgeInsets { top: reach, right: reach, bottom: reach, left: reach }
+        })
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(icon_of(glyph, 18.0))
@@ -61,14 +68,34 @@ const MOBILE_BAR_GAP: f32 = 8.0;
 
 /// Resting stage size and vertical scroll content insets for a mobile full-screen picture page:
 /// clears the status bar, floating top bar, home indicator, and horizontal safe-area cutouts while
-/// letting the enclosing zoom scroll view expand edge-to-edge when zoomed.
-pub(super) fn mobile_stage(room: (f32, f32), safe: nsh_core::EdgeInsets) -> ((f32, f32), nsh_core::EdgeInsets) {
+/// letting the enclosing zoom scroll view expand edge-to-edge when zoomed. Partly folded, the
+/// picture rests on the right page of a book, and above the fold of a tabletop.
+pub(super) fn mobile_stage(
+    room: (f32, f32),
+    safe: nsh_core::EdgeInsets,
+    posture: FoldPosture,
+) -> ((f32, f32), nsh_core::EdgeInsets) {
     let top = safe.top.0 + MOBILE_BAR_HEIGHT + MOBILE_BAR_GAP;
-    let bottom = safe.bottom.0.max(MOBILE_BAR_GAP);
+    let bottom = match posture {
+        FoldPosture::Tabletop { hinge_top, .. } => (room.1 - hinge_top).max(0.0),
+        _ => safe.bottom.0.max(MOBILE_BAR_GAP),
+    };
+    if let FoldPosture::Book { hinge_right, right_width, .. } = posture {
+        let insets =
+            nsh_core::EdgeInsets { top: px(top), right: safe.right, bottom: px(bottom), left: px(hinge_right) };
+        return ((right_width, (room.1 - top - bottom).max(0.0)), insets);
+    }
     let side = safe.left.0.max(safe.right.0);
     let insets = nsh_core::EdgeInsets { top: px(top), right: px(0.0), bottom: px(bottom), left: px(0.0) };
     let size = ((room.0 - side * 2.0).max(0.0), (room.1 - top - bottom).max(0.0));
     (size, insets)
+}
+
+/// The [`mobile_stage`] of a viewer of `room` now, clear of what covers the window.
+fn mobile_stage_now(room: (f32, f32)) -> ((f32, f32), nsh_core::EdgeInsets) {
+    let (mut safe, covered) = (safe_area(), room::occlusion_insets());
+    safe.top += covered.top;
+    mobile_stage(room, safe, room::fold_posture())
 }
 
 /// Whether releasing a downward drag on the full-screen picture viewer (`distance` points down at
@@ -159,8 +186,8 @@ fn mobile_zoom_page(
             });
         }
     };
-    let stage = move || mobile_stage(room.get(), safe_area()).0;
-    let stage_insets = move || mobile_stage(room.get(), safe_area()).1;
+    let stage = move || mobile_stage_now(room.get()).0;
+    let stage_insets = move || mobile_stage_now(room.get()).1;
     let content = framed.style_with(move |s| {
         if src_is_svg() {
             let (w, h) = svg_card_size(stage(), natural.get());
@@ -269,7 +296,13 @@ fn picture_chevrons(
         move || {
             view()
                 .absolute()
-                .inset_0()
+                .top_0()
+                .left_0()
+                .right_0()
+                .style_with(|s| match room::fold_posture() {
+                    FoldPosture::Tabletop { hinge_top, .. } => s.bottom(px(window().height.0 - hinge_top)),
+                    _ => s.bottom(px(0.0)),
+                })
                 .transition_opacity()
                 .duration(motion::INSTANT)
                 .ease_out()
@@ -310,6 +343,11 @@ fn mobile_picture_bar(
     let title_col = view()
         .flex_1()
         .min_w(px(0.0))
+        .style_with(|s| match room::fold_posture() {
+            // The name ends before the fold, with its button and their gaps before it.
+            FoldPosture::Book { left_width, .. } => s.max_w(px(left_width - SCRIM_BUTTON - 20.0)),
+            _ => s,
+        })
         .gap_0p5()
         .pointer_events(PointerEvents::None)
         .child(
@@ -346,8 +384,14 @@ fn mobile_picture_bar(
         .style_when(move || !chrome.get(), |s| s.opacity(0.0))
         .pointer_events(move || if chrome.get() { PointerEvents::BoxNone } else { PointerEvents::None })
         .test_id("picture-bar")
+        .child(view().h(|| px(room::occlusion_insets().top.0)))
         .child(
             view()
+                .style_with(|s| {
+                    let covered = room::occlusion_insets();
+                    s.ml(covered.left).mr(covered.right)
+                })
+                .justify_between()
                 .h(px(MOBILE_BAR_HEIGHT))
                 .px_3()
                 .flex_row()

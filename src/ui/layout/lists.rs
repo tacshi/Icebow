@@ -3,8 +3,6 @@ use crate::i18n::Tr;
 use crate::i18n::tr;
 use crate::ui::room;
 
-pub(super) const INBOX: f32 = 320.0;
-
 /// Distance (in points) a mobile session list must be pulled past its top to open the Command Palette.
 pub(crate) const PULL_COMMAND_THRESHOLD: f32 = 56.0;
 
@@ -133,7 +131,7 @@ where
     P: Fn() + 'static,
 {
     let measure = || view().w_full().max_w(px(room::COLUMN));
-    let room = room_below();
+    let room = hinge::covered_below();
     let head = view().items_center().px(px(room::INSET)).child(measure().child(head));
     let list = ends().items_center().px(px(room::INSET)).style_with(move |s| s.pb(px(20.0 + room())));
     let scrolled = element_ref();

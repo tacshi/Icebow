@@ -197,14 +197,24 @@ where
         .when(full_screen, |v| v.bg(crate::ui::paint::BACKGROUND))
         .child(inner);
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
+    let rests = computed(move || if full_screen { Vec::new() } else { rests_on(room::short_touch(), &rests) });
     let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
     nsh_base::dialog()
         .presentation(presentation)
-        .grabber(!full_screen && rests.len() > 1)
-        .detents(if full_screen { Vec::new() } else { rests })
+        .grabber(move || rests.with(|rests| rests.len() > 1))
+        .detents(move || rests.get())
         .test_id("sheet")
         .on_cancel(on_back)
         .child(stack(page, None::<View>))
+}
+
+/// The heights of `rests` a sheet has on a screen that is `short` or not: half of a short one is a
+/// bar and a line or two, so a sheet there opens at its full height.
+pub(super) fn rests_on(short: bool, rests: &[SheetDetent]) -> Vec<SheetDetent> {
+    match rests {
+        [_, .., tallest] if short => vec![*tallest],
+        all => all.to_vec(),
+    }
 }
 
 /// Safe-area and keyboard insets for one page inside a mobile/tablet result sheet.
@@ -228,7 +238,7 @@ pub fn result_sheet_stack<O>(
         .presentation(ModalPresentation::PageSheet)
         .test_id("sheet")
         .on_cancel(on_close)
-        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)).child(toast_over(told)))
+        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)).child(toast_in_sheet(told)))
 }
 
 const DIALOG: f32 = 520.0;
