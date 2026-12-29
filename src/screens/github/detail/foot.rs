@@ -285,9 +285,9 @@ fn steps_view(row: Vec<Step>, more: Vec<Step>, go: impl Fn(Step) -> bool + Copy 
 }
 
 impl Step {
-    /// What it is called, with an ellipsis when it asks something before it is done.
+    /// What it is called.
     fn says(self) -> SharedString {
-        let says = tr(match self {
+        tr(match self {
             Self::OpenSession => "app.github_detail.open_session",
             Self::Work => "app.github_detail.work_on_issue",
             Self::Brainstorm => "app.github_detail.brainstorm_plan",
@@ -304,11 +304,7 @@ impl Step {
             Self::Review => "app.github_detail.review_with_agent",
             Self::DeleteBranch => "app.github_detail.delete_branch",
             Self::Revert => "app.github_detail.revert",
-        });
-        if self.merges() || matches!(self, Self::RequestChanges | Self::Review) {
-            return format!("{says}\u{2026}").into();
-        }
-        says
+        })
     }
 
     /// What it is known by in the menu of those less likely.

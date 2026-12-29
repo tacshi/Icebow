@@ -187,6 +187,8 @@ struct CardRegistration {
     /// Whether it is in the Stage. The remote's Stage mode acts on those cards alone.
     in_stage: bool,
     in_overlay: bool,
+    /// Innermost trapping [`FocusScope`] enclosing this card when it registered, if any.
+    trap_scope_id: Option<u64>,
     handlers: CardHandlers,
 }
 
@@ -1099,10 +1101,21 @@ impl Keybindings {
     ) -> u64 {
         let id = next_id();
         let mounted_at_ms = unix_ms();
-        let in_stage = super::spatial::current_focus_scope().is_some_and(|scope| scope.zone == NavZone::Stage);
+        let current_scope = super::spatial::current_focus_scope();
+        let in_stage = current_scope.as_ref().is_some_and(|scope| scope.zone == NavZone::Stage);
+        let trap_scope_id = current_scope.filter(|scope| scope.trap).map(|scope| scope.id);
         let in_overlay = OverlayKeys::here();
         self.cards.with(|cards| {
-            cards.push(CardRegistration { id, priority, mounted_at_ms, visible, in_stage, in_overlay, handlers });
+            cards.push(CardRegistration {
+                id,
+                priority,
+                mounted_at_ms,
+                visible,
+                in_stage,
+                in_overlay,
+                trap_scope_id,
+                handlers,
+            });
         });
         self.cards_version.update(|v| *v = v.wrapping_add(1));
 
@@ -1138,7 +1151,7 @@ impl Keybindings {
             return None;
         }
         let selected = self.selected_card.get();
-        let reach = CardReach::of(keys_of, self.nav.mode());
+        let reach = CardReach::of(keys_of, self.nav.mode(), self.nav.active_trapping_scope_id());
         self.cards.with(|cards| resolve_active_card_id(cards, selected, reach, true))
     }
 
@@ -1155,7 +1168,11 @@ impl Keybindings {
     }
 
     fn card_reach_untracked(self) -> CardReach {
-        CardReach::of(self.keys_of.get_untracked(), self.nav.mode_untracked())
+        CardReach::of(
+            self.keys_of.get_untracked(),
+            self.nav.mode_untracked(),
+            self.nav.active_trapping_scope_id_untracked(),
+        )
     }
 
     fn step_selected_card(self, dir: isize) -> bool {
@@ -1497,15 +1514,20 @@ struct CardReach {
     /// The Stage's cards alone, unless an overlay lies over it: the remote's Stage mode acts on those,
     /// and the Stage may lie over the session's.
     stage_only: bool,
+    /// Topmost active trapping focus scope (such as an open dropdown popover or modal); cards
+    /// registered outside that scope wait until it closes.
+    active_trap: Option<u64>,
 }
 
 impl CardReach {
-    fn of(keys_of: KeysOf, mode: NavMode) -> Self {
-        Self { keys_of, stage_only: mode == NavMode::Stage || keys_of == KeysOf::Stage }
+    fn of(keys_of: KeysOf, mode: NavMode, active_trap: Option<u64>) -> Self {
+        Self { keys_of, stage_only: mode == NavMode::Stage || keys_of == KeysOf::Stage, active_trap }
     }
 
     fn covers(self, card: &CardRegistration) -> bool {
-        self.keys_of.reaches(card.in_overlay) && (card.in_stage || card.in_overlay || !self.stage_only)
+        self.keys_of.reaches(card.in_overlay)
+            && (card.in_stage || card.in_overlay || !self.stage_only)
+            && self.active_trap.is_none_or(|trap_id| card.trap_scope_id == Some(trap_id))
     }
 }
 

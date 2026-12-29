@@ -758,18 +758,18 @@ fn a_draft_offers_no_merge_until_it_is_ready_and_puts_the_question_away_as_one_a
     app.wait_for("text:Draft").unwrap();
     app.wait_for("text:No conflicts with main").unwrap();
     app.wait_for("text:Work on PR").unwrap();
-    assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
+    assert_eq!(app.screen().count("text:Merge PR").unwrap(), 0);
 
     app.press("id:mark-ready").unwrap();
-    app.wait_for("text:Merge PR\u{2026}").unwrap();
-    app.press("text:Merge PR\u{2026}").unwrap();
+    app.wait_for("text:Merge PR").unwrap();
+    app.press("text:Merge PR").unwrap();
     app.wait_for("text:Squash into main").unwrap();
     app.wait_for("text:Confirm merge").unwrap();
 
     app.press("id:mark-draft").unwrap();
     app.wait_for_gone("text:Confirm merge", std::time::Duration::from_secs(2)).unwrap();
     app.wait_for("text:Work on PR").unwrap();
-    assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
+    assert_eq!(app.screen().count("text:Merge PR").unwrap(), 0);
 }
 
 #[test]
@@ -856,18 +856,18 @@ fn a_merge_being_confirmed_offers_to_wait_for_checks_that_only_now_show_up() {
     app.wait_for("text:Checks").unwrap();
     app.press("text:Checks").unwrap();
     app.wait_for("text:No checks reported for this pull request.").unwrap();
-    app.press("text:Merge PR\u{2026}").unwrap();
+    app.press("text:Merge PR").unwrap();
     app.wait_for("text:Confirm merge").unwrap();
 
     // Learning that nothing conflicts, and which session it is linked to, leaves the question open.
     app.press("id:none").unwrap();
     app.wait_for("text:Confirm merge").unwrap();
-    assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
+    assert_eq!(app.screen().count("text:Merge PR").unwrap(), 0);
 
     // The checks show up under the open question, which now offers to wait for them.
     app.pause_clock().unwrap();
     app.press("id:running").unwrap();
-    app.wait_for("text:Merge when checks pass").unwrap();
+    app.wait_for("id:gh-foot-panel >> text:Auto-merge").unwrap();
     app.wait_for("text:Merge now").unwrap();
     assert_eq!(app.screen().count("text:Confirm merge").unwrap(), 0);
     assert!(app.press("text:Merge now").is_err(), "it came to be where another button was pressed");
@@ -879,8 +879,8 @@ fn a_merge_being_confirmed_offers_to_wait_for_checks_that_only_now_show_up() {
     app.press("text:Cancel").unwrap();
     app.press("id:to-come").unwrap();
     app.wait_for("text:Waiting for checks to start\u{2026}").unwrap();
-    app.press("text:Auto-merge\u{2026}").unwrap();
-    app.wait_for("text:Merge when checks pass").unwrap();
+    app.press("text:Auto-merge").unwrap();
+    app.wait_for("id:gh-foot-panel >> text:Auto-merge").unwrap();
     assert_eq!(app.screen().count("text:Merge now").unwrap(), 0, "it is asked for by itself, under More");
 }
 
@@ -1077,7 +1077,7 @@ fn number_keys_do_the_steps_of_a_pull_request_until_one_of_them_asks_something()
     let gone = std::time::Duration::from_secs(2);
 
     app.wait_for("text:Waiting for a review").unwrap();
-    for step in ["Approve", "Request changes\u{2026}", "Agent review\u{2026}"] {
+    for step in ["Approve", "Request changes", "Agent review"] {
         app.wait_for(&format!("text:{step}")).unwrap();
     }
 
@@ -1170,15 +1170,15 @@ fn a_docked_pull_request_leaves_the_number_keys_to_a_session_that_asks_something
     let mut app = Headless::start(config).unwrap();
     let asks = "text:Start a session to make these changes";
 
-    app.wait_for("text:Request changes\u{2026}").unwrap();
+    app.wait_for("text:Request changes").unwrap();
     app.press_key("2").unwrap();
     app.wait_for("text:answered:1").unwrap();
     assert_eq!(app.screen().count(asks).unwrap(), 0);
 
-    app.press("text:Request changes\u{2026}").unwrap();
+    app.press("text:Request changes").unwrap();
     app.wait_for(asks).unwrap();
     app.press("text:Cancel").unwrap();
-    app.wait_for("text:Request changes\u{2026}").unwrap();
+    app.wait_for("text:Request changes").unwrap();
 
     app.press("text:Lie over").unwrap();
     app.press_key("2").unwrap();
@@ -1561,4 +1561,295 @@ fn github_list_order_stays_steady_after_freshening_and_refreshing() {
     let y156 = y_of(&app, "label:Pull request #156: Bump untie, Merged");
     let y155 = y_of(&app, "label:Pull request #155: Bump golangci, Merged");
     assert!(y156 < y155, "fresh list should place #156 above #155, got y=({y156}, {y155})");
+}
+
+#[test]
+fn merge_method_dropdown_keeps_actions_on_one_line_and_switches_method() {
+    use crate::keybindings::{BadgeMode, Keybindings, KeybindingsConfig};
+    use icebow_client::Update;
+    use icebow_proto::{ForgeCapabilities, MergeMethod};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn MergeDropdownHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-merge-dropdown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let kb = Keybindings::in_memory(KeybindingsConfig {
+            arrival_guard_ms: 0,
+            badge_mode: BadgeMode::Always,
+            ..KeybindingsConfig::default()
+        });
+        provide_context(kb);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        host.hear_for_test(Update::SupportsAutoMerge(true));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            id: SessionId("s1".into()),
+            ..super::pulls_tests::session()
+        }]));
+        let pull = PullDetail {
+            summary: PullSummary {
+                number: 785,
+                title: "Shorten auto-merge PR labels".into(),
+                state: "open".into(),
+                repo: "tacshi/Icebow".into(),
+                head_branch: "short".into(),
+                base_branch: "main".into(),
+                head_sha: "d4eeb8c1234567".into(),
+                mergeable: Mergeability::Mergeable,
+                linked_sessions: vec![SessionId("s1".into())],
+                ..PullSummary::default()
+            },
+            checks: vec![CheckItem { name: "CI".into(), status: "in_progress".into(), ..Default::default() }],
+            allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+            capabilities: ForgeCapabilities::github(),
+            ..PullDetail::default()
+        };
+        let detail = computed(move || Some(GitHubDetail::Pull(Box::new(pull.clone()))));
+        let loading = computed(|| false);
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view().flex_1().child(kb.keyboard_host()).child(item_detail_view(
+                host,
+                DetailMode::Browser(open),
+                ProjectId("p1".into()),
+                GitHubKind::PullRequest,
+                785,
+                detail,
+                loading,
+            ))
+        })
+    }
+
+    let bounds = |app: &Headless, sel: &str| {
+        app.screen().layout(sel).unwrap().unwrap_or_else(|| panic!("{sel} is laid out nowhere")).bounds
+    };
+
+    for (name, os, width) in [
+        ("desktop", Os::MacOs, 720.0),
+        ("stage", Os::MacOs, 460.0),
+        ("tablet", Os::Ios, 500.0),
+        ("phone", Os::Ios, 390.0),
+        ("compact-phone", Os::Ios, 375.0),
+    ] {
+        let mut config = EngineConfig::new(Root::of::<MergeDropdownHarness>());
+        config.environment.os = os;
+        config.viewport = ViewportSize::new(Points(width), Points(680.0));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:Auto-merge").unwrap();
+        app.press("text:Auto-merge").unwrap();
+        app.wait_for("id:gh-foot-panel >> text:Auto-merge").unwrap();
+        app.wait_for("label:Merge method: Squash").unwrap();
+
+        let submit = bounds(&app, "id:gh-foot-panel >> text:Auto-merge");
+        let cancel = bounds(&app, "text:Cancel");
+        let method = bounds(&app, "label:Merge method: Squash");
+        let mid = |b: nsh_core::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
+        assert!(
+            (mid(submit) - mid(cancel)).abs() < 2.0 && (mid(submit) - mid(method)).abs() < 2.0,
+            "{name} ({width}pt): merge actions wrapped instead of sitting on one line: submit={submit:?}, cancel={cancel:?}, method={method:?}"
+        );
+        assert!(
+            method.origin.x.0 > cancel.origin.x.0,
+            "{name}: method dropdown should sit after Cancel: cancel={cancel:?}, method={method:?}"
+        );
+
+        if name == "desktop" {
+            let before = bounds(&app, "id:gh-detail-foot").size.height.0;
+            app.type_text("label:Commit title", " (custom)").unwrap();
+
+            app.press("id:gh-detail-foot >> label:Merge method: Squash").unwrap();
+            app.wait_for("label:Merge method: Merge").unwrap();
+            app.press("label:Merge method: Merge").unwrap();
+            app.wait_for("text:Merge into main").unwrap();
+            app.wait_for_gone("label:Merge method: Rebase", std::time::Duration::from_secs(2)).unwrap();
+            app.wait_for("id:gh-detail-foot >> label:Merge method: Merge").unwrap();
+            assert_eq!(bounds(&app, "id:gh-detail-foot").size.height.0, before);
+
+            // Rebase disables Commit title in place without changing footer height.
+            app.press("id:gh-detail-foot >> label:Merge method: Merge").unwrap();
+            app.wait_for("label:Merge method: Rebase").unwrap();
+            app.press("label:Merge method: Rebase").unwrap();
+            app.wait_for("text:Rebase onto main").unwrap();
+            app.wait_for_gone("label:Merge method: Merge", std::time::Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                bounds(&app, "id:gh-detail-foot").size.height.0,
+                before,
+                "switching to Rebase must not jump footer height"
+            );
+            assert!(
+                app.screen().accessibility_state("label:Commit title").unwrap().disabled,
+                "Commit title must be disabled while Rebase is chosen"
+            );
+
+            // Switching back to Squash re-enables Commit title and restores the edited title.
+            app.press("id:gh-detail-foot >> label:Merge method: Rebase").unwrap();
+            app.wait_for("label:Merge method: Squash").unwrap();
+            app.press("label:Merge method: Squash").unwrap();
+            app.wait_for("text:Squash into main").unwrap();
+            app.wait_for("text:/\\(custom\\)/").unwrap();
+            assert_eq!(bounds(&app, "id:gh-detail-foot").size.height.0, before);
+            assert!(!app.screen().accessibility_state("label:Commit title").unwrap().disabled);
+        }
+    }
+}
+
+#[test]
+fn open_dropdown_in_github_foot_panel_blocks_panel_shortcuts() {
+    use crate::keybindings::{BadgeMode, Keybindings, KeybindingsConfig, NavZone, focus_scope};
+    use icebow_client::Update;
+    use icebow_proto::{AgentOffer, AgentOption, ForgeCapabilities, HostSettings, MergeMethod, OptionChoice};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn OpenDropdownKeysHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-dropdown-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let kb = Keybindings::in_memory(KeybindingsConfig {
+            arrival_guard_ms: 0,
+            badge_mode: BadgeMode::Always,
+            ..KeybindingsConfig::default()
+        });
+        provide_context(kb);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        host.hear_for_test(Update::SupportsAutoMerge(true));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            id: SessionId("s1".into()),
+            ..super::pulls_tests::session()
+        }]));
+        let agent = |name: &str| AgentOffer {
+            id: name.to_lowercase(),
+            name: name.into(),
+            found: true,
+            options: vec![AgentOption {
+                id: format!("{name}-model"),
+                category: "model".into(),
+                choices: vec![OptionChoice { value: "m1".into(), name: "Model 1".into(), ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            agents: vec![agent("First"), agent("Second")],
+            ..Default::default()
+        })));
+        let pull = PullDetail {
+            summary: PullSummary {
+                number: 785,
+                title: "Shorten auto-merge PR labels".into(),
+                state: "open".into(),
+                repo: "tacshi/Icebow".into(),
+                head_branch: "short".into(),
+                base_branch: "main".into(),
+                head_sha: "d4eeb8c1234567".into(),
+                mergeable: Mergeability::Mergeable,
+                linked_sessions: vec![SessionId("s1".into())],
+                ..PullSummary::default()
+            },
+            checks: vec![CheckItem { name: "CI".into(), status: "in_progress".into(), ..Default::default() }],
+            allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+            capabilities: ForgeCapabilities::github(),
+            ..PullDetail::default()
+        };
+        let detail = computed(move || Some(GitHubDetail::Pull(Box::new(pull.clone()))));
+        let loading = computed(|| false);
+        // Wrap in an outer trapping scope just like the desktop GitHub browser overlay.
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view().flex_1().child(kb.keyboard_host()).child(focus_scope(
+                NavZone::Session,
+                || true,
+                true,
+                None,
+                move || {
+                    item_detail_view(
+                        host,
+                        DetailMode::Browser(open),
+                        ProjectId("p1".into()),
+                        GitHubKind::PullRequest,
+                        785,
+                        detail,
+                        loading,
+                    )
+                },
+            ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<OpenDropdownKeysHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(720.0), Points(680.0));
+    let mut app = Headless::start(config).unwrap();
+    let gone = std::time::Duration::from_secs(2);
+
+    // Merge panel (not editing): opening the merge-method dropdown suppresses alt+enter, y,
+    // alt+backspace, and n behind it and hides the panel's shortcut badges while open.
+    app.wait_for("text:Auto-merge").unwrap();
+    app.press("text:Auto-merge").unwrap();
+    app.wait_for("id:gh-foot-panel >> text:Auto-merge").unwrap();
+    app.wait_for("text:\u{2325}\u{21a9}").unwrap();
+
+    app.press("id:gh-detail-foot >> label:Merge method: Squash").unwrap();
+    app.wait_for("label:Merge method: Rebase").unwrap();
+    app.wait_for_gone("text:\u{2325}\u{21a9}", gone).unwrap();
+
+    app.press_key("alt+enter").unwrap();
+    app.press_key("y").unwrap();
+    app.press_key("alt+backspace").unwrap();
+    app.press_key("n").unwrap();
+    assert_eq!(app.screen().count("id:gh-foot-panel >> text:Auto-merge").unwrap(), 1);
+    assert_eq!(app.screen().count("label:Merge method: Rebase").unwrap(), 1);
+
+    // Escape closes only the dropdown and restores the panel's shortcuts.
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("label:Merge method: Rebase", gone).unwrap();
+    app.wait_for("id:gh-foot-panel >> text:Auto-merge").unwrap();
+    app.wait_for("text:\u{2325}\u{21a9}").unwrap();
+    app.press_key("n").unwrap();
+    app.wait_for_gone("id:gh-foot-panel", gone).unwrap();
+    app.wait_for("text:Auto-merge").unwrap();
+
+    // Merge panel (edited commit title): alt+enter / alt+backspace stay blocked behind the open
+    // dropdown and closing the dropdown keeps the edited commit title intact.
+    app.press("text:Auto-merge").unwrap();
+    app.wait_for("id:gh-foot-panel >> text:Auto-merge").unwrap();
+    app.type_text("label:Commit title", " (edited)").unwrap();
+    app.press("id:gh-detail-foot >> label:Merge method: Squash").unwrap();
+    app.wait_for("label:Merge method: Rebase").unwrap();
+
+    app.press_key("alt+enter").unwrap();
+    app.press_key("alt+backspace").unwrap();
+    assert_eq!(app.screen().count("id:gh-foot-panel >> text:Auto-merge").unwrap(), 1);
+    assert_eq!(app.screen().count("label:Merge method: Rebase").unwrap(), 1);
+
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("label:Merge method: Rebase", gone).unwrap();
+    app.wait_for("text:/\\(edited\\)/").unwrap();
+    app.press_key("alt+backspace").unwrap();
+    app.wait_for_gone("id:gh-foot-panel", gone).unwrap();
+    app.wait_for("text:Auto-merge").unwrap();
+
+    // Agent review picker: opening Provider dropdown likewise suppresses panel shortcuts behind it.
+    app.press("text:Agent review").unwrap();
+    app.wait_for("text:Start review").unwrap();
+    app.press("id:gh-detail-foot >> label:Provider: Provider").unwrap();
+    app.wait_for("label:Provider: First").unwrap();
+
+    app.press_key("n").unwrap();
+    app.press_key("alt+backspace").unwrap();
+    assert_eq!(app.screen().count("text:Start review").unwrap(), 1);
+    assert_eq!(app.screen().count("label:Provider: First").unwrap(), 1);
+
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("label:Provider: First", gone).unwrap();
+    app.wait_for("text:Start review").unwrap();
+    app.press_key("n").unwrap();
+    app.wait_for_gone("id:gh-foot-panel", gone).unwrap();
+    app.wait_for("text:Agent review").unwrap();
 }

@@ -290,17 +290,27 @@ pub fn gh_words_field(
         .label(name)
 }
 
-/// A field for one line under its `name`, which shows `unless` while nothing is typed.
+/// A field for one line under its `name`, which shows `unless` while nothing is typed. When
+/// `disabled` holds, the field stays in place at the same height so toggling it never shifts the
+/// surrounding footer.
 pub fn gh_line_field(
     name: fn() -> SharedString,
-    unless: SharedString,
+    unless: impl Fn() -> SharedString + Copy + 'static,
     value: impl Fn() -> String + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
     on_change: impl Fn(String) + Copy + 'static,
     on_escape: impl Fn() + Copy + 'static,
 ) -> View {
-    let field =
-        gh_field(value, on_change, on_escape).h(px(room::control())).placeholder(unless.to_string()).label(name);
-    view().gap_1().child(label(name, Type::Meta).text_color(crate::ui::paint::MUTED_FG)).child(field)
+    let field = gh_field(value, on_change, on_escape)
+        .h(px(room::control()))
+        .placeholder(move || unless().to_string())
+        .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.5))
+        .label(name);
+    view()
+        .gap_1()
+        .child(label(name, Type::Meta).text_color(crate::ui::paint::MUTED_FG).style_when(disabled, |s| s.opacity(0.5)))
+        .child(field)
 }
 
 fn gh_field(
