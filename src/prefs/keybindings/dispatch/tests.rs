@@ -617,3 +617,109 @@ fn an_overlay_on_top_answers_its_own_shortcuts_and_none_of_the_sessions_beneath(
     config.viewport = Size::new(Points(600.0), Points(400.0));
     drop(Headless::start(config).unwrap());
 }
+
+#[test]
+fn trapping_focus_scope_suspends_cards_behind_it_until_closed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    static OUTER_HITS: AtomicUsize = AtomicUsize::new(0);
+    static PANEL_HITS: AtomicUsize = AtomicUsize::new(0);
+    OUTER_HITS.store(0, Ordering::SeqCst);
+    PANEL_HITS.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn TrapScopeCardHarness() -> impl IntoElement {
+        let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+        provide_context(kb);
+        let browser_open = signal(false);
+        let menu_open = signal(false);
+        let outer_id = kb.register_card(
+            CardPriority::PlanSurface,
+            CardHandlers {
+                primary: Some(Rc::new(|| {
+                    OUTER_HITS.fetch_add(1, Ordering::SeqCst);
+                    true
+                })),
+                ..CardHandlers::default()
+            },
+        );
+        let panel_id = signal(None::<u64>);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .child(kb.keyboard_host())
+                .child(text(move || {
+                    format!(
+                        "outer_active:{}:panel_active:{}",
+                        kb.is_active_card(outer_id),
+                        panel_id.get().is_some_and(|id| kb.is_active_card(id))
+                    )
+                }))
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-browser")
+                        .on_press(move || browser_open.update(|v| *v = !*v))
+                        .child(text("Browser")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-menu")
+                        .on_press(move || menu_open.update(|v| *v = !*v))
+                        .child(text("Menu")),
+                )
+                .child(focus_scope(
+                    NavZone::Session,
+                    move || browser_open.get(),
+                    true,
+                    None,
+                    move || {
+                        let id = kb.register_card(
+                            CardPriority::PlanSurface,
+                            CardHandlers {
+                                primary: Some(Rc::new(|| {
+                                    PANEL_HITS.fetch_add(1, Ordering::SeqCst);
+                                    true
+                                })),
+                                ..CardHandlers::default()
+                            },
+                        );
+                        panel_id.set(Some(id));
+                        view().child(focus_scope(NavZone::Session, move || menu_open.get(), true, None, view))
+                    },
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TrapScopeCardHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(600.0), Points(400.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // No trap open: the outer card is active.
+    app.wait_for("text:outer_active:false:panel_active:true").unwrap();
+    app.press_key("y").unwrap();
+    assert_eq!((OUTER_HITS.load(Ordering::SeqCst), PANEL_HITS.load(Ordering::SeqCst)), (0, 1));
+
+    // Opening the enclosing browser trap keeps its own card active while suspending outer cards.
+    app.press("id:toggle-browser").unwrap();
+    app.wait_for("text:outer_active:false:panel_active:true").unwrap();
+    app.press_key("y").unwrap();
+    assert_eq!((OUTER_HITS.load(Ordering::SeqCst), PANEL_HITS.load(Ordering::SeqCst)), (0, 2));
+
+    // Opening a deeper menu trap suspends the panel card behind it.
+    app.press("id:toggle-menu").unwrap();
+    app.wait_for("text:outer_active:false:panel_active:false").unwrap();
+    app.press_key("y").unwrap();
+    app.press_key("alt+enter").unwrap();
+    assert_eq!((OUTER_HITS.load(Ordering::SeqCst), PANEL_HITS.load(Ordering::SeqCst)), (0, 2));
+
+    // Closing the menu trap immediately restores the panel card.
+    app.press("id:toggle-menu").unwrap();
+    app.wait_for("text:outer_active:false:panel_active:true").unwrap();
+    app.press_key("y").unwrap();
+    assert_eq!((OUTER_HITS.load(Ordering::SeqCst), PANEL_HITS.load(Ordering::SeqCst)), (0, 3));
+}

@@ -15,7 +15,7 @@ use super::{
 use crate::{
     host::ForgeAct,
     i18n::tr,
-    ui::{NavFocusable, SegmentedStyle, Size, Variant, button, gh_line_field, gh_warning, segmented},
+    ui::{NavFocusable, Pick, PickStyle, Size, Variant, button, gh_line_field, gh_warning, pick},
 };
 
 /// How long it cannot be merged now for once the buttons moved under the pointer.
@@ -61,6 +61,9 @@ pub(super) fn merge_panel(
     let title = signal(default.to_string());
     let method = signal(pull.allowed_merge_methods.first().copied().unwrap_or(MergeMethod::Squash));
     let can_title = pull.capabilities.merge_title;
+    let has_titled_method = can_title
+        && (pull.allowed_merge_methods.is_empty()
+            || pull.allowed_merge_methods.iter().any(|m| *m != MergeMethod::Rebase));
     let titled = move || can_title && method.get() != MergeMethod::Rebase;
 
     // Checks that show up only now are still offered to be waited for. Once offered, waiting stays so.
@@ -84,11 +87,8 @@ pub(super) fn merge_panel(
         });
     }
 
-    let methods: Vec<_> = METHODS
-        .into_iter()
-        .filter(|(_, method, _)| pull.allowed_merge_methods.contains(method))
-        .map(|(key, _, says)| (key, None, tr(says)))
-        .collect();
+    let methods: Vec<_> =
+        METHODS.into_iter().filter(|(_, method, _)| pull.allowed_merge_methods.contains(method)).collect();
     let base = stored(pull.summary.base_branch.clone());
     let ask = stored((pull.summary.head_sha, default));
     let titled_as = move || match title.get_untracked().trim() {
@@ -148,28 +148,54 @@ pub(super) fn merge_panel(
         };
         when(move || !waits.get(), move || gh_warning(tr(says)))
     });
-    let title_field = when(titled, move || {
+    let title_field = has_titled_method.then(|| {
+        let disabled = move || !titled();
         gh_line_field(
             || tr("app.github_detail.commit_title"),
-            ask.with(|(_, default)| default.clone()),
-            move || title.get(),
-            move |text| title.set(text),
+            move || {
+                if disabled() {
+                    tr("app.github_detail.rebase_keeps_commit_titles")
+                } else {
+                    ask.with(|(_, default)| default.clone())
+                }
+            },
+            move || if disabled() { String::new() } else { title.get() },
+            disabled,
+            move |text| {
+                if !untracked(disabled) {
+                    title.set(text);
+                }
+            },
             close,
         )
     });
     let method_picks = (methods.len() > 1).then(|| {
+        let methods = stored(methods);
         let key_of = |method| METHODS.iter().find(|(_, m, _)| *m == method).map_or("squash", |(key, ..)| *key);
-        let choose = move |key: &'static str| {
-            if let Some((_, chosen, _)) = METHODS.iter().find(|(k, ..)| *k == key) {
+        let all = move || {
+            methods.with(|all| {
+                all.iter()
+                    .map(|(key, _, says)| Pick { key: (*key).into(), name: tr(says), about: SharedString::default() })
+                    .collect()
+            })
+        };
+        let choose = move |key: &SharedString| {
+            if let Some((_, chosen, _)) = METHODS.iter().find(|(k, ..)| *k == key.as_str()) {
                 method.set(*chosen);
             }
         };
-        let name = "app.github_detail.merge_method";
-        segmented(name, SegmentedStyle::Compact, methods, move || key_of(method.get()), choose)
+        pick(
+            PickStyle::Compact,
+            || tr("app.github_detail.merge_method"),
+            all,
+            move || SharedString::from(key_of(method.get())),
+            || false,
+            choose,
+        )
     });
     let says = move || {
         tr(match doubt {
-            _ if waits.get() => "app.github_detail.merge_when_checks_pass",
+            _ if waits.get() => "app.github_detail.auto_merge",
             None => "app.github_detail.confirm_merge",
             Some(Doubt::ChecksRunning | Doubt::ChecksToCome) => "app.github_detail.merge_now",
             Some(_) => "app.github_detail.merge_anyway",

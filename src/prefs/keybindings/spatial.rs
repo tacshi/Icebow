@@ -392,6 +392,7 @@ pub(crate) struct SpatialNav {
     focus_auto: Signal<bool>,
     focus_items: Stored<Vec<FocusEntry>>,
     focus_scopes: Stored<Vec<FocusScope>>,
+    trap_version: Signal<u64>,
     focus_version: Signal<u64>,
     last_user_focus: Stored<Option<(NavZone, u64)>>,
     last_focused_by_zone: Stored<HashMap<NavZone, u64>>,
@@ -412,6 +413,7 @@ impl SpatialNav {
             focus_auto: signal(true),
             focus_items: stored(Vec::new()),
             focus_scopes: stored(Vec::new()),
+            trap_version: signal(0),
             focus_version: signal(0),
             last_user_focus: stored(None),
             last_focused_by_zone: stored(HashMap::new()),
@@ -621,10 +623,27 @@ impl SpatialNav {
         self.focus_scopes.try_with(|scopes| scopes.iter().any(|s| s.id == scope_id && s.trap)).unwrap_or(false)
     }
 
+    fn bump_trap_version(self) {
+        if let Some(next) = untracked(|| self.trap_version.try_get()).map(|v| v.wrapping_add(1)) {
+            let _ = self.trap_version.try_set(next);
+        }
+    }
+
     fn active_trapping_scope(self) -> Option<FocusScope> {
         self.focus_scopes
             .try_with(|scopes| scopes.iter().rev().find(|s| s.trap && untracked(|| (s.enabled)())).cloned())
             .flatten()
+    }
+
+    /// Topmost active trapping focus scope (e.g. an open dropdown popover or modal), tracked
+    /// reactively so card shortcut badges and conditional key handlers update as it opens/closes.
+    pub(crate) fn active_trapping_scope_id(self) -> Option<u64> {
+        let _ = self.trap_version.get();
+        self.active_trapping_scope_id_untracked()
+    }
+
+    pub(crate) fn active_trapping_scope_id_untracked(self) -> Option<u64> {
+        self.active_trapping_scope().map(|scope| scope.id)
     }
 
     fn enter_trap_scope(self, scope_id: u64, zone: NavZone) {
@@ -666,12 +685,16 @@ impl SpatialNav {
         if is_trap {
             let initially_active = untracked(&*enabled);
             if initially_active {
+                self.bump_trap_version();
                 untracked(|| self.enter_trap_scope(scope_id, zone));
             }
             let was_active = std::cell::Cell::new(initially_active);
             effect(move || {
                 let now = enabled();
                 let prev = was_active.replace(now);
+                if now != prev {
+                    self.bump_trap_version();
+                }
                 if now && !prev {
                     untracked(|| self.enter_trap_scope(scope_id, zone));
                 } else if !now && prev {
@@ -682,6 +705,7 @@ impl SpatialNav {
         cleanup(move || {
             let _ = self.focus_scopes.try_with(|scopes| scopes.retain(|s| s.id != scope_id));
             if is_trap {
+                self.bump_trap_version();
                 self.restore_after_trap_scope(scope_id);
             }
         });
