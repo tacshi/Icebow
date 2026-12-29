@@ -733,6 +733,7 @@
       "dismiss_context_suggestion": "Ignorer la suggestion de contexte",
       "focus_instructions_for_compaction": "Consignes à privilégier lors du compactage",
       "keep_focus_on_optional": "Garder l’accent sur… (facultatif)",
+      "n_tokens_in_all": "%{n} jetons au total",
       "wait_for_the_current_turn_to_finish_befo": "Attendez la fin du tour en cours avant de compacter."
     },
     "line_file_browser": {
@@ -2332,7 +2333,13 @@
     "click_full_disk_access": "Cliquez sur **Full Disk Access**",
     "click_ok_for_each_warning_then_turn_on_f": "Cliquez sur **OK** pour chaque avertissement, puis sur **Turn On Full Disk Access**",
     "click_override_system_protections": "Cliquez sur **Override System Protections**",
+    "compacted": "Compacté",
+    "compacted_before_to_after": "Compacté · %{before} → %{after}",
+    "compacted_count_tokens": "Compacté · %{count} jetons",
     "compacting_context": "Compactage du contexte…",
+    "compaction_cancelled": "Compactage annulé",
+    "compaction_failed": "Échec du compactage",
+    "compaction_failed_reason": "Échec du compactage : %{reason}",
     "compaction_freed_less_than_15_of_context": "Le compactage a libéré moins de 15 % du contexte. Essayez « Compacter et réinitialiser » (passation à neuf) pour repartir proprement.",
     "connected_forges": "Forges connectées",
     "connecting_to_computer": "Connexion à %{computer}…",

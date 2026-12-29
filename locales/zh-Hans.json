@@ -733,6 +733,7 @@
       "dismiss_context_suggestion": "忽略上下文建议",
       "focus_instructions_for_compaction": "压缩时的关注指示",
       "keep_focus_on_optional": "重点保留…（可选）",
+      "n_tokens_in_all": "共 %{n} 个 token",
       "wait_for_the_current_turn_to_finish_befo": "请等当前轮次结束后再压缩。"
     },
     "line_file_browser": {
@@ -2332,7 +2333,13 @@
     "click_full_disk_access": "点击 **Full Disk Access**",
     "click_ok_for_each_warning_then_turn_on_f": "对每条警告点击 **OK**，然后点击 **Turn On Full Disk Access**",
     "click_override_system_protections": "点击 **Override System Protections**",
+    "compacted": "已压缩",
+    "compacted_before_to_after": "已压缩 · %{before} → %{after}",
+    "compacted_count_tokens": "已压缩 · %{count} 个 token",
     "compacting_context": "正在压缩上下文…",
+    "compaction_cancelled": "压缩已取消",
+    "compaction_failed": "压缩失败",
+    "compaction_failed_reason": "压缩失败：%{reason}",
     "compaction_freed_less_than_15_of_context": "压缩释放的上下文不足 15%。可尝试“压缩并重置”（全新交接）以获得干净的上下文窗口。",
     "connected_forges": "已连接的代码平台",
     "connecting_to_computer": "正在连接 %{computer}…",

@@ -46,6 +46,7 @@ fn a_session_brought_in_gets_what_its_app_says_later_until_icebow_takes_it_up() 
     assert_eq!(summary.says, "A race.");
     let grown = store.agent_sessions().unwrap()["abc"].clone().expect("its app may go on with it");
     assert_eq!((grown.said, grown.touched_ms), (2, 20));
+    assert_eq!((store.begun_at(10).unwrap(), store.begun_at(11).unwrap()), (vec![session.clone()], Vec::new()));
     let more = [said("Fix it"), reply("Fixed.")];
     let (put, _) = store.bring_more(&session, &more, (1, "Fixed."), 30).unwrap().expect("Icebow has not taken it up");
     assert_eq!(put.iter().map(|timed| timed.seq.0).collect::<Vec<_>>(), [3, 4]);

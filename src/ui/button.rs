@@ -766,7 +766,12 @@ pub fn hint_on(name: impl IntoReactive<SharedString>, on: Placement) -> impl Int
 }
 
 fn hint_on_inner(name: Reactive<SharedString>, on: Placement) -> nsh_base::TooltipElement {
-    let says = view()
+    let says = hint_bubble().child(label(name, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::POPOVER_FG));
+    nsh_base::tooltip().placement(on).offset(px(6.0)).child(says)
+}
+
+fn hint_bubble() -> View {
+    view()
         .px_2()
         .py_1()
         .rounded(crate::ui::paint::CORNER_SM)
@@ -774,8 +779,31 @@ fn hint_on_inner(name: Reactive<SharedString>, on: Placement) -> nsh_base::Toolt
         .border_color(crate::ui::paint::BORDER)
         .bg(crate::ui::paint::POPOVER)
         .shadow_lg()
-        .child(label(name, Type::Meta).number_of_lines(1).text_color(crate::ui::paint::POPOVER_FG));
-    nsh_base::tooltip().placement(on).offset(px(6.0)).child(says)
+}
+
+const COMMAND_HINT: f32 = 480.0;
+const COMMAND_LINE: f32 = 16.0;
+
+/// How many lines of a command its hint has room for above or below its row, wherever in a window
+/// this tall the row is.
+fn command_lines(window: f32) -> u32 {
+    let beside_the_row = window / 2.0 - 48.0;
+    (beside_the_row / COMMAND_LINE).max(3.0) as u32
+}
+
+/// Hover tooltip with the whole of a command that its row cuts to one line, its line breaks kept.
+/// Only one too long for the room beside the row ends in an ellipsis.
+pub fn command_hint(
+    command: impl Fn() -> SharedString + Copy + 'static,
+    test_id: &'static str,
+) -> nsh_base::TooltipElement {
+    let says = hint_bubble().max_w(|| px(room::floating(COMMAND_HINT))).test_id(test_id).child(
+        mono(command, Type::Micro)
+            .line_height(px(COMMAND_LINE))
+            .number_of_lines(|| command_lines(window().height.0))
+            .text_color(crate::ui::paint::POPOVER_FG),
+    );
+    nsh_base::tooltip().placement(Placement::Top).offset(px(6.0)).disabled(move || command().is_empty()).child(says)
 }
 
 /// Hover tooltip styled like [`hint_on`] that wraps long labels instead of truncating them, with
@@ -799,16 +827,9 @@ fn hint_with_detail_inner(
     let name = move || name.get()();
     let detail = move || detail.get()();
     let has_detail = move || !detail().is_empty();
-    let says = view()
+    let says = hint_bubble()
         .max_w(px(340.0))
-        .px_2()
-        .py_1()
         .style_when(has_detail, |s| s.gap_0p5())
-        .rounded(crate::ui::paint::CORNER_SM)
-        .border_1()
-        .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::POPOVER)
-        .shadow_lg()
         .when_some(test_id, |v, id| v.test_id(id))
         .child(
             label(name, Type::Meta)

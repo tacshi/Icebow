@@ -1,7 +1,7 @@
 //! Helper functions for formatting ACP tool-call titles, file paths, diffs, ANSI-stripped
 //! capped output, and provider/MCP tool names.
 
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 use icebow_proto::StepFile;
 use imara_diff::{Algorithm, Diff, InternedInput};
@@ -466,7 +466,14 @@ pub(super) fn file_verb(name: &str, kind: &str, append: bool, writes: bool, patc
     }
 }
 
-/// First file or directory path carried by a tool call's `rawInput`, `locations`, or `patchText`.
+/// The files that the diffs a call shows are of.
+fn diff_paths(call: &Value) -> impl Iterator<Item = &str> {
+    let parts = call["content"].as_array().into_iter().flatten();
+    parts.filter(|part| part["type"] == "diff").filter_map(|part| part["path"].as_str())
+}
+
+/// First file or directory path carried by a tool call's `rawInput`, `locations`, `patchText`, or
+/// diffs.
 pub(super) fn call_path(call: &Value) -> Option<String> {
     const KEYS: &[&str] = &[
         "file_path",
@@ -492,7 +499,7 @@ pub(super) fn call_path(call: &Value) -> Option<String> {
     if let Some(patch) = call["rawInput"]["patchText"].as_str() {
         return patch_text_files(patch).into_iter().next();
     }
-    None
+    diff_paths(call).next().map(str::to_owned)
 }
 
 pub(super) fn call_file_count(call: &Value) -> usize {
@@ -515,7 +522,7 @@ pub(super) fn call_file_count(call: &Value) -> usize {
     if let Some(files) = call["rawOutput"]["metadata"]["files"].as_array() {
         return files.len();
     }
-    0
+    diff_paths(call).collect::<HashSet<_>>().len()
 }
 
 /// Whether `call`'s `rawInput` carries diff/patch targets (`Target`, `Edits`, `old_string`,

@@ -2,14 +2,16 @@
 //! and wiring permissions, compaction, and next-prompt predictions over the stdio JSON-RPC wire.
 
 mod compact;
-mod grok;
+mod journal;
 #[cfg(unix)]
 mod leftovers;
 mod options;
 mod permissions;
 mod process;
+mod retelling;
 mod session;
 mod speaking;
+mod subagents;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -32,8 +34,10 @@ use self::{
     compact::CompactKind,
     options::{ExecutorModelError, detect_executor_model_error, switched},
     permissions::{Pending, ToolCalls},
+    retelling::{Retelling, Told},
     session::{apply_mode_update, open, reconnect},
     speaking::{Speaking, did_of},
+    subagents::Subagents,
     untold::Untold,
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
 };
@@ -46,20 +50,22 @@ use super::{
     always::Allowed,
     dialect::Steering,
     ran::Ran,
-    shape,
+    shape::{self, CallTokens, UsageReport},
     tasks::{Noticed, Tasks},
 };
 
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
-const AGY_TRANSCRIPT_POLL: Duration = Duration::from_millis(500);
+const NEWS_POLL: Duration = Duration::from_millis(500);
 const IMPLICIT_TURN_SETTLE_AFTER_PROSE: Duration = Duration::from_secs(10);
 const IMPLICIT_TURN_SETTLE_QUIET: Duration = Duration::from_secs(60);
 
 const PICTURE: u64 = 4 * 1024 * 1024;
 const STEER: &str = "_session/steering";
-const REWIND: &str = "_session/rewind";
+/// How a session goes back in ACP v2, and before it in v1.
+const REWIND: &str = "session/rewind";
+const REWIND_V1: &str = "_session/rewind";
 const AGAIN: Duration = Duration::from_millis(500);
 const MAX_READ_ONLY_CONTINUATIONS: u8 = 2;
 
@@ -72,6 +78,12 @@ fn refused(reason: &str) -> String {
         "" => "It could not go back.".to_owned(),
         other => format!("It could not go back: {other}."),
     }
+}
+
+/// Why an ACP v2 agent did not go back, which it says in words alone.
+fn not_rewound(why: &anyhow::Error) -> String {
+    let said = format!("{why:#}");
+    if said.contains("compaction") { refused("beforeCompaction") } else { said }
 }
 
 /// One of the agent's own options being set in its session, whose answer is awaited.
@@ -285,6 +297,8 @@ struct Session {
     /// Whether this agent supports both `additionalDirectories` and `session/load` or
     /// `session/resume`, so Icebow can auto-reconnect after a turn when additional folders change.
     can_reconnect_for_folders: bool,
+    retelling: Retelling,
+    tokens: CallTokens,
 }
 
 enum Next {
@@ -366,6 +380,8 @@ struct Runner<F> {
     /// Running async subagents carried across turn boundaries so later polls, kills, or
     /// `async_task_*` updates resolve their original timeline steps in place.
     running_subagents: shape::RunningSubagents,
+    /// Those that work in sessions of their own.
+    subagents: Subagents,
     /// Incremental watcher for Antigravity's `transcript.jsonl`, active only while Antigravity has
     /// running non-swarm async subagents whose completions are not emitted over ACP.
     agy_transcript: Option<transcript::AgyTranscript>,
@@ -460,10 +476,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 Doing::OnItsOwn { implicit: true, implicit_settle_at, .. } => *implicit_settle_at,
                 _ => None,
             };
-            let watching_agy_subagents = self.agy_transcript.is_some() && self.has_running_non_swarm_subagent();
-            if watching_agy_subagents {
+            let may_have_news = self.agy_transcript.is_some() && self.has_running_non_swarm_subagent()
+                || self.session.as_ref().is_some_and(|session| session.retelling.keeps_news());
+            if may_have_news {
                 if self.subagent_poll_at.is_none() {
-                    self.subagent_poll_at = Some(tokio::time::Instant::now() + AGY_TRANSCRIPT_POLL);
+                    self.subagent_poll_at = Some(tokio::time::Instant::now() + NEWS_POLL);
                 }
             } else {
                 self.subagent_poll_at = None;
@@ -513,7 +530,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 () = tokio::time::sleep_until(subagent_poll_at.unwrap_or_else(tokio::time::Instant::now)), if subagent_poll_at.is_some() => {
                     self.subagent_poll_at = None;
-                    self.poll_agy_transcript();
+                    self.catch_up();
                 }
             }
         }
@@ -525,6 +542,36 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 speaking.has_running_non_swarm_subagent()
             }
             Doing::Idle | Doing::Compacting { .. } => self.running_subagents.has_running_non_swarm(),
+        }
+    }
+
+    /// Hears what the agent keeps of its subagents and does not tell.
+    fn catch_up(&mut self) {
+        self.poll_agy_transcript();
+        let news = self.session.as_mut().map(|session| session.retelling.news());
+        self.follow(news.unwrap_or_default());
+    }
+
+    /// Hears the end of a turn the agent was asked for as that of the subagents it waited for.
+    fn turn_over(&mut self) {
+        self.poll_agy_transcript();
+        let over = self.session.as_mut().map(|session| session.retelling.turn_over());
+        self.follow(over.unwrap_or_default());
+        self.report_tokens();
+    }
+
+    fn report_tokens(&mut self) {
+        if let Some(report) = self.session.as_mut().and_then(|session| session.tokens.report()) {
+            (self.did)(self.last, Did::Used(report));
+        }
+    }
+
+    /// Hears what is told of subagents alone.
+    fn follow(&mut self, news: Vec<Told>) {
+        for Told { of, update } in news {
+            for told in self.subagents.hear(of.as_deref(), &update, now_ms()) {
+                self.show_subagent(&told);
+            }
         }
     }
 
@@ -548,6 +595,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     match event {
                         transcript::TranscriptEvent::Spawned { agent_id, role } => {
                             if let Some(shown) = self.running_subagents.bind_subagent_id(&agent_id, role.as_deref()) {
+                                (self.did)(self.last, did_of(shown));
+                            }
+                        }
+                        transcript::TranscriptEvent::Doing { agent_id, doing } => {
+                            for shown in self.running_subagents.update(&transcript::progress(&agent_id, &doing)) {
                                 (self.did)(self.last, did_of(shown));
                             }
                         }
@@ -576,6 +628,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn finish_stop(&mut self, timed_out: bool) {
+        self.turn_over();
         self.stopping = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
@@ -652,6 +705,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.needs_folder_reconnect = false;
         self.tool_calls.clear();
         self.running_subagents.clear();
+        self.subagents = Subagents::default();
         self.agy_transcript = None;
         self.subagent_poll_at = None;
         for option in &mut self.options {
@@ -697,8 +751,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.commands = opened.commands.clone();
             (self.did)(turn, Did::Commands(opened.commands));
         }
-        if let Some(usage) = opened.usage {
-            (self.did)(turn, Did::ContextUsage(usage));
+        if afresh {
+            (self.did)(turn, Did::Used(UsageReport::anew()));
+        }
+        let tokens = CallTokens::after(&opened.usage);
+        for usage in opened.usage {
+            (self.did)(turn, Did::Used(usage));
         }
         if let Some(name) = opened.name {
             (self.did)(turn, Did::Named(name));
@@ -709,10 +767,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             .wire
             .dialect()
             .is_antigravity
-            .then(|| transcript::AgyTranscript::for_session(&self.command, &opened.id))
+            .then(|| transcript::AgyTranscript::for_session(&self.command, &opened.id, &opened.cwd))
             .flatten();
         self.subagent_poll_at = None;
         self.session = Some(Session {
+            tokens,
+            retelling: Retelling::new(opened.wire.dialect(), &self.start, &opened.id, &opened.cwd),
             wire: opened.wire,
             id: opened.id,
             cwd: opened.cwd,
@@ -754,6 +814,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.session = None;
         self.choosing = None;
+        self.subagents = Subagents::default();
         self.agy_transcript = None;
         self.subagent_poll_at = None;
         for option in &mut self.options {
@@ -790,8 +851,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let session = self.session.as_mut().ok_or_else(|| refused(""))?;
         let asked = json!({ "sessionId": session.id, "cursorId": cursor });
+        if session.wire.dialect().is_v2() {
+            // It would stop what runs in the background, where an agent before v2 refuses.
+            if self.tasks.busy() {
+                return Err(refused("backgroundWork"));
+            }
+            return session.wire.call(REWIND, asked, HELLO).await.map(drop).map_err(|why| not_rewound(&why));
+        }
         for tries in 1..=3 {
-            let said = session.wire.call(REWIND, asked.clone(), HELLO).await.map_err(|why| format!("{why:#}"))?;
+            let said = session.wire.call(REWIND_V1, asked.clone(), HELLO).await.map_err(|why| format!("{why:#}"))?;
             if said["rewound"] == true {
                 return Ok(());
             }
@@ -845,7 +913,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn go_on(&mut self) -> Result<()> {
-        let Doing::Prompted { turn, wait: wait @ PromptWait::Draining, speaking } = &mut self.doing else {
+        let Doing::Prompted { turn, wait: wait @ PromptWait::Draining, .. } = &mut self.doing else {
             return Ok(());
         };
         if let Some(mut said) = self.follow.pop_front() {
@@ -862,11 +930,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         if self.steering.is_empty() {
             let turn = *turn;
-            if let Some(watch) = self.agy_transcript.as_mut() {
-                for event in watch.poll() {
-                    speaking.apply_transcript_event(turn, event, &self.did);
-                }
-            }
+            self.turn_over();
+            let Doing::Prompted { speaking, .. } = &mut self.doing else { return Ok(()) };
             if !self.tasks.has_live_subagent() {
                 speaking.finish_non_swarm_subagents(turn, &self.did);
             }
@@ -890,20 +955,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn heard(&mut self, heard: Heard) -> Result<()> {
         match heard {
             Heard::Told { method, params } if method == "session/update" => {
-                if self.tells_of_subagents() && self.is_other_session(&params) {
-                    let id = params["sessionId"].as_str().unwrap_or_default();
-                    let folder = self.session.as_ref().map(|session| session.cwd.as_path());
-                    return match grok::subagent_progress(id, &params["update"], folder) {
-                        Some(progress) => self.updated(None, &progress).await,
-                        None => Ok(()),
-                    };
-                }
-                self.updated(params["sessionId"].as_str(), &params["update"]).await
-            }
-            Heard::Told { method, params } if method == grok::NOTIFIES && !self.is_other_session(&params) => {
-                match grok::subagent_update(&params["update"]) {
-                    Some(update) => self.updated(None, &update).await,
-                    None => Ok(()),
+                let of = self.subagent_of(&params).map(str::to_owned);
+                let update = &params["update"];
+                let instead = self.session.as_mut().and_then(|open| open.retelling.hear(of.as_deref(), update));
+                match instead {
+                    Some(instead) => self.hear_all(instead).await,
+                    None => self.updated(of.as_deref(), update).await,
                 }
             }
             Heard::Told { method, params } if method == "$/cancel_request" => {
@@ -933,32 +990,51 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Heard::Asked { id, method, .. } => wire(&mut self.session)?.refuse(id, &method).await,
             Heard::Answer { id, result } => self.answered(id, result).await,
-            Heard::Told { .. } => Ok(()),
-        }
-    }
-
-    /// Whether the agent says itself when its subagents start and end, so that what their sessions
-    /// do is no more than their progress.
-    fn tells_of_subagents(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.wire.dialect().tells_of_subagents)
-    }
-
-    fn is_other_session(&self, params: &Value) -> bool {
-        let Some(id) = params["sessionId"].as_str() else { return false };
-        self.session.as_ref().is_some_and(|session| session.id != id)
-    }
-
-    async fn updated(&mut self, session_id: Option<&str>, update: &Value) -> Result<()> {
-        let main = self.session.as_ref().map(|session| session.id.as_str());
-        match session_id {
-            Some(id) if main.is_some_and(|main| main != id) => {
-                let listed = self.tasks.hear_child_session(id, update, now_ms());
-                self.noticed(listed, false);
-                return Ok(());
+            Heard::Told { method, params } => {
+                let of = self.subagent_of(&params).map(str::to_owned);
+                let told = self.session.as_mut().map(|open| open.retelling.beside(&method, of.as_deref(), &params));
+                self.hear_all(told.unwrap_or_default()).await
             }
-            _ => {}
         }
-        self.tool_calls.record(update);
+    }
+
+    async fn hear_all(&mut self, told: Vec<Told>) -> Result<()> {
+        for Told { of, update } in told {
+            self.updated(of.as_deref(), &update).await?;
+        }
+        Ok(())
+    }
+
+    /// The session `params` are of, when that is a subagent's and not the agent's own.
+    fn subagent_of<'a>(&self, params: &'a Value) -> Option<&'a str> {
+        let id = params["sessionId"].as_str()?;
+        self.session.as_ref().filter(|session| session.id != id).map(|_| id)
+    }
+
+    /// The session in which the agent asks about a call of the subagent `of`: before ACP v2 it asks
+    /// about all of them in its own.
+    pub(super) fn asks_in<'a>(&self, of: Option<&'a str>) -> Option<&'a str> {
+        of.filter(|_| self.is_v2())
+    }
+
+    fn is_v2(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.wire.dialect().is_v2())
+    }
+
+    /// Hears `update` in the session of `subagent`, or in the agent's own.
+    async fn updated(&mut self, subagent: Option<&str>, update: &Value) -> Result<()> {
+        for told in self.subagents.hear(subagent, update, now_ms()) {
+            self.show_subagent(&told);
+        }
+        self.tool_calls.record(self.asks_in(subagent), update);
+        if let Some(session) = self.session.as_mut() {
+            session.tokens.hear(subagent.is_some(), update);
+        }
+        if let Some(subagent) = subagent {
+            let listed = self.tasks.hear_subagent_session(subagent, update, now_ms());
+            self.noticed(listed, false);
+            return Ok(());
+        }
         let can_wake = matches!(self.doing, Doing::Idle);
         if let Some(shown) = self.ran.hear(update) {
             (self.did)(self.last, Did::Ran(shown));
@@ -1024,13 +1100,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.commands = cmds.clone();
             (self.did)(self.last, Did::Commands(cmds));
         }
-        if let Some(usage) = shape::context_usage(update, now_ms()) {
-            (self.did)(self.last, Did::ContextUsage(usage));
+        if let Some(usage) = UsageReport::updated(update, now_ms()) {
+            (self.did)(self.last, Did::Used(usage));
         }
         if let Some(name) = shape::session_name(update) {
             (self.did)(self.last, Did::Named(name));
         }
         if let Some(point) = shape::point(update)
+            // An ACP v2 agent also gives one after all it said, to fork from, and says which is which.
+            && (!self.is_v2() || shape::before_said(update).is_some())
             && matches!(self.doing, Doing::Prompted { .. })
             && self.steering.is_empty()
             && let Some(of) = self.answering.take()
@@ -1066,8 +1144,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Doing::Idle => {
-                let is_v2 = self.session.as_ref().is_some_and(|session| session.wire.dialect().is_v2());
-                if !is_v2 && !self.is_stopping() && self.last > 0 && is_autonomous_turn_activity(update) {
+                if !self.is_v2() && !self.is_stopping() && self.last > 0 && is_autonomous_turn_activity(update) {
                     self.wake_on_its_own(String::new(), true);
                     if let Doing::OnItsOwn { turn, speaking, .. } = &mut self.doing {
                         speaking.heard(*turn, update, &self.did);
@@ -1086,6 +1163,23 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         }
         Ok(())
+    }
+
+    /// Shows what a subagent that works in a session of its own does, on its card and among the tasks.
+    fn show_subagent(&mut self, told: &Value) {
+        match &mut self.doing {
+            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking, .. } => {
+                speaking.heard(*turn, told, &self.did);
+            }
+            Doing::Idle | Doing::Compacting { .. } => {
+                for shown in self.running_subagents.hear_subagent(told) {
+                    (self.did)(self.last, did_of(shown));
+                }
+            }
+        }
+        // Only then, since a task the person stopped begins a turn, and nothing is told of an earlier one.
+        let listed = self.tasks.hear(told, now_ms());
+        self.noticed(listed, false);
     }
 
     fn wake_on_its_own(&mut self, why: String, implicit: bool) {
@@ -1114,14 +1208,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn finish_on_its_own(&mut self) {
+        self.catch_up();
+        self.report_tokens();
         let Doing::OnItsOwn { turn, mut speaking, .. } = std::mem::replace(&mut self.doing, Doing::Idle) else {
             return;
         };
-        if let Some(watch) = self.agy_transcript.as_mut() {
-            for event in watch.poll() {
-                speaking.apply_transcript_event(turn, event, &self.did);
-            }
-        }
         if !self.tasks.has_live_subagent() {
             speaking.finish_non_swarm_subagents(turn, &self.did);
         }
@@ -1261,8 +1352,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
-        if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
-            (self.did)(*turn, Did::ContextUsage(usage));
+        if let Some(usage) = UsageReport::answered(&ended, now_ms()) {
+            (self.did)(*turn, Did::Used(usage));
         }
         *wait = PromptWait::Draining;
         if self.follow.is_empty()
@@ -1604,12 +1695,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Ask::Reply { request, answers } => {
                 self.reply(&request, |pending| pending.form.as_ref().and_then(|form| form.filled(&answers))).await
             }
-            Ask::StopTask(task) => {
-                let Some(session) = self.session.as_mut() else { return Ok(()) };
-                let (method, params) = self.tasks.stop(&session.id, &task);
-                session.wire.request(method, params).await.map(drop)
-            }
+            Ask::StopTask(task) => self.stop_task(&task).await,
         }
+    }
+
+    async fn stop_task(&mut self, task: &str) -> Result<()> {
+        let Some(session) = self.session.as_mut() else { return Ok(()) };
+        if let Some(subagent) = self.subagents.session_of(task) {
+            return session.wire.notify("session/cancel", json!({ "sessionId": subagent })).await;
+        }
+        let (method, params) = self.tasks.stop(&session.id, task);
+        session.wire.request(method, params).await.map(drop)
     }
 
     async fn steer_on_its_own(&mut self, mut said: Said) -> Result<()> {
@@ -1638,11 +1734,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(said.turn, Did::Stopped);
         }
         let working = self.working();
-        let Some(session) = self.session.as_mut() else { return Ok(()) };
         for task in self.tasks.stoppable() {
-            let (method, params) = self.tasks.stop(&session.id, &task);
-            session.wire.request(method, params).await?;
+            self.stop_task(&task).await?;
         }
+        let Some(session) = self.session.as_mut() else { return Ok(()) };
         for pending in std::mem::take(&mut self.pending) {
             let called_off = pending.called_off();
             session.wire.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": called_off })).await?;
@@ -1683,6 +1778,7 @@ pub(super) async fn run(
         choosing: None,
         tasks: Tasks::default(),
         running_subagents: shape::RunningSubagents::default(),
+        subagents: Subagents::default(),
         agy_transcript: None,
         subagent_poll_at: None,
         ran: Ran::default(),

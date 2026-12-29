@@ -9,6 +9,10 @@ use std::{
 
 use serde_json::{Value, json};
 
+/// What a client asks for the sessions of subagents with, and what an agent that tells of them beside
+/// ACP offers, as OpenCode does.
+pub(super) const CHILD_SESSION_UPDATES: &str = "opencode/child-session-updates";
+
 /// How an agent hears what the person says while its turn runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Steering {
@@ -20,6 +24,38 @@ pub(super) enum Steering {
     /// Through a prompt of its own (Antigravity, or ACP v2 agents without `_session/steering`
     /// such as Claude Code): sending `session/prompt` while a turn runs steers the active turn.
     Prompt,
+}
+
+/// How an agent tells of its subagents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SubagentFeed {
+    /// As ACP v2 does, or by the calls that start them alone.
+    #[default]
+    Acp,
+    /// When each starts and ends, beside ACP.
+    GrokBuild,
+    /// What each does in a session of its own, beside ACP.
+    OpenCode,
+    /// In the agent's own session, marked with the call that started each.
+    QwenCode,
+    /// Not at all: only its logs do.
+    KimiCode,
+}
+
+impl SubagentFeed {
+    fn of(agent: &Value) -> Self {
+        if agent["_meta"]["grokShell"] == true {
+            return Self::GrokBuild;
+        }
+        if agent["agentCapabilities"]["_meta"][CHILD_SESSION_UPDATES] == true {
+            return Self::OpenCode;
+        }
+        match agent["agentInfo"]["name"].as_str() {
+            Some("qwen-code") => Self::QwenCode,
+            Some("Kimi Code CLI") => Self::KimiCode,
+            _ => Self::Acp,
+        }
+    }
 }
 
 /// Negotiated protocol dialect for one connected ACP agent process.
@@ -39,8 +75,7 @@ pub(crate) struct Dialect {
     /// Whether the agent takes appended system prompt words as `_meta.rules`, as Grok Build does in
     /// place of ACP `systemPrompt`.
     pub(super) append_meta_rules: bool,
-    /// Whether the agent tells when its subagents start and end beside ACP, as Grok Build does.
-    pub(super) tells_of_subagents: bool,
+    pub(super) subagent_feed: SubagentFeed,
     /// Whether the agent advertised native `session/compact` RPC support in `agentCapabilities`
     /// (ACP v1) or `capabilities` (ACP v2).
     pub(super) native_compact_rpc: bool,
@@ -105,6 +140,33 @@ fn is_antigravity_command(command: &[String]) -> bool {
         .is_some_and(|stem| stem.eq_ignore_ascii_case("agy"))
 }
 
+/// Where macOS looks for `git`, `clang` and the like, ahead of what `xcode-select` was set to.
+const DEVELOPER_DIR: &str = "DEVELOPER_DIR";
+
+/// The developer tools `xcode-select` picks on this Mac; none without any, or when Icebow's own
+/// environment names some, which its agents get as it is.
+#[cfg(target_os = "macos")]
+fn developer_dir() -> Option<OsString> {
+    if std::env::var_os(DEVELOPER_DIR).is_some() {
+        return None;
+    }
+    let asked = std::process::Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|asked| asked.status.success())?;
+    let at = String::from_utf8(asked.stdout).ok()?;
+    let at = at.trim_end();
+    Path::new(at).is_dir().then(|| at.into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn developer_dir() -> Option<OsString> {
+    None
+}
+
 fn ensure_codex_update_plan(config: &mut Value) {
     if let Some(obj) = config.as_object_mut() {
         let tools = obj.entry("tools").or_insert_with(|| json!({}));
@@ -143,7 +205,7 @@ impl Dialect {
             } else {
                 Steering::Waits
             };
-        let is_grok = agent["_meta"]["grokShell"] == true;
+        let subagent_feed = SubagentFeed::of(agent);
         let native_compact_rpc = caps["session"]["compaction"].is_object()
             || caps["sessionCapabilities"]["compaction"].is_object()
             || caps["session"]["compact"].is_object()
@@ -158,8 +220,8 @@ impl Dialect {
             is_antigravity,
             powershell_on_windows: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
-            append_meta_rules: is_grok,
-            tells_of_subagents: is_grok,
+            append_meta_rules: subagent_feed == SubagentFeed::GrokBuild,
+            subagent_feed,
             native_compact_rpc,
             confirm_model_on_open: is_antigravity,
         }
@@ -203,12 +265,20 @@ impl Dialect {
 
     /// Merges vendor defaults from [`Self::spawn_env`] with caller-provided `extra` env vars.
     ///
+    /// Antigravity is also told where the developer tools are: its sandbox keeps `git` and the
+    /// other tools macOS finds through `xcode-select` from reading the link that says so.
+    ///
     /// Caller keys take precedence over defaults, except Codex's `CODEX_CONFIG` JSON object is
     /// merged so custom user settings never silently drop `tools.update_plan.enabled` unless the
     /// user explicitly configured `tools.update_plan`.
     pub(super) fn merge_spawn_env(command: &[String], extra: &[(&str, OsString)]) -> Vec<(String, OsString)> {
         let mut merged: BTreeMap<String, OsString> =
             Self::spawn_env(command).into_iter().map(|(k, v)| (k.to_owned(), OsString::from(v))).collect();
+        if is_antigravity_command(command)
+            && let Some(tools) = developer_dir()
+        {
+            merged.insert(DEVELOPER_DIR.to_owned(), tools);
+        }
         let codex = is_codex_command(command);
         for (k, v) in extra {
             if codex
@@ -337,6 +407,14 @@ mod tests {
         assert!(d_agy.powershell_on_windows);
         assert!(d_agy.append_meta_antigravity_prompt);
         assert!(d_agy.confirm_model_on_open);
+
+        let opencode = json!({ "agentCapabilities": { "_meta": { "opencode/child-session-updates": true } } });
+        assert_eq!(Dialect::from_initialize(&opencode).subagent_feed, SubagentFeed::OpenCode);
+        assert_eq!(d_agy.subagent_feed, SubagentFeed::Acp);
+        let named = |name: &str| Dialect::from_initialize(&json!({ "agentInfo": { "name": name } })).subagent_feed;
+        assert_eq!(named("qwen-code"), SubagentFeed::QwenCode);
+        assert_eq!(named("Kimi Code CLI"), SubagentFeed::KimiCode);
+        assert_eq!(named("gemini-cli"), SubagentFeed::Acp);
 
         let grok = Dialect::from_initialize(&json!({ "_meta": { "grokShell": true } }));
         let mut place_grok = json!({ "cwd": "/tmp" });
@@ -492,6 +570,18 @@ mod tests {
         let d_v1 = Dialect::from_initialize(&v1);
         assert!(!d_v1.is_v2());
         assert_eq!(d_v1.steering, Steering::Waits);
+
+        // Only Antigravity's sandbox hides what `xcode-select` was set to, and a profile's own choice wins.
+        let agy = ["agy".to_owned(), "acp".to_owned()];
+        let tools = |command: &[String], extra: &[(&str, OsString)]| {
+            Dialect::merge_spawn_env(command, extra)
+                .into_iter()
+                .find(|(name, _)| name == DEVELOPER_DIR)
+                .map(|(_, at)| at)
+        };
+        assert_eq!(tools(&agy, &[]), developer_dir());
+        assert_eq!(tools(&agy, &[(DEVELOPER_DIR, "/mine".into())]), Some("/mine".into()));
+        assert_eq!(tools(&["codex-acp".to_owned()], &[]), None);
 
         // Custom profile CODEX_CONFIG without compaction thresholds must preserve `tools.update_plan.enabled`.
         let cmd = vec!["codex-acp".to_owned()];

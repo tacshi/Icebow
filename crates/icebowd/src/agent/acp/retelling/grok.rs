@@ -1,15 +1,41 @@
 //! What Grok Build tells of its subagents beside ACP, said as the `async_task_*` updates other
 //! agents tell of theirs with. A subagent's id is also the id of the session it works in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::told::Told;
+
 /// How Grok Build tells of a session what ACP has no words for.
-pub(super) const NOTIFIES: &str = "_x.ai/session_notification";
+const NOTIFIES: &str = "_x.ai/session_notification";
+
+pub(super) struct Subagents {
+    /// Where the session works, which paths are told from.
+    folder: PathBuf,
+}
+
+impl Subagents {
+    pub(super) fn new(folder: &Path) -> Self {
+        Self { folder: folder.to_owned() }
+    }
+
+    /// What there is to hear in place of `update`, told in the session of the subagent `of`: no more than
+    /// its progress, since Grok Build says itself when one starts and ends.
+    pub(super) fn hear(&self, of: &str, update: &Value) -> Option<Vec<Told>> {
+        let progress = subagent_progress(of, update, &self.folder);
+        Some(progress.map(|progress| Told::new(None, progress)).into_iter().collect())
+    }
+
+    /// What there is to hear when `method` tells `params` in the agent's own session.
+    pub(super) fn beside(&self, method: &str, params: &Value) -> Vec<Told> {
+        let told = subagent_update(&params["update"]).filter(|_| method == NOTIFIES);
+        told.map(|update| Told::new(None, update)).into_iter().collect()
+    }
+}
 
 /// What `update`, a notification of the session that started a subagent, says of that subagent.
-pub(super) fn subagent_update(update: &Value) -> Option<Value> {
+fn subagent_update(update: &Value) -> Option<Value> {
     let id = update["subagent_id"].as_str()?;
     match update["sessionUpdate"].as_str()? {
         "subagent_spawned" => Some(json!({
@@ -38,16 +64,14 @@ pub(super) fn subagent_update(update: &Value) -> Option<Value> {
 
 /// What the subagent working in the session `id` does now, as `update` of that session tells it,
 /// with paths as they are from `folder`.
-pub(super) fn subagent_progress(id: &str, update: &Value, folder: Option<&Path>) -> Option<Value> {
+fn subagent_progress(id: &str, update: &Value, folder: &Path) -> Option<Value> {
     let title = update["title"].as_str().map(str::trim).filter(|title| !title.is_empty())?;
     // A call is announced by its tool's name, and titled once Grok Build has read its input.
     if !update["toolCallId"].is_string() || update["_meta"]["x.ai/tool"]["name"] == title {
         return None;
     }
-    let mut doing = title.replace('`', "");
-    if let Some(folder) = folder {
-        doing = doing.replace(&format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR), "");
-    }
+    let folder = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
+    let doing = title.replace('`', "").replace(&folder, "");
     Some(json!({ "sessionUpdate": "async_task_progress", "asyncTaskId": id, "description": doing }))
 }
 
@@ -73,9 +97,8 @@ mod tests {
             let tool = json!({ "x.ai/tool": { "name": "read_file" } });
             json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "title": title, "_meta": tool })
         };
-        let doing = |update: &Value| {
-            subagent_progress("a", update, Some(&folder)).map(|progress| progress["description"].clone())
-        };
+        let doing =
+            |update: &Value| subagent_progress("a", update, &folder).map(|progress| progress["description"].clone());
         let path = folder.join("moon.rs");
         assert_eq!(doing(&call(&format!("Read `{}`", path.display()))), Some(json!("Read moon.rs")));
         assert_eq!(doing(&call("read_file")), None);

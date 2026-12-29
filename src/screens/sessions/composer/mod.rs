@@ -130,6 +130,7 @@ fn context_snapshot(desk: Desk) -> Option<ContextSnapshot> {
         size: usage.size,
         cost_micro: usage.cost_micro,
         currency: usage.currency.map(SharedString::from),
+        tokens: usage.tokens,
         compactions: host.compactions_of(&session.id),
         working,
     })
@@ -146,6 +147,7 @@ fn context_meter(desk: Desk) -> impl IntoElement {
                     size: 0,
                     cost_micro: None,
                     currency: None,
+                    tokens: None,
                     compactions: 0,
                     working: false,
                 })

@@ -9,14 +9,14 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use icebow_proto::{AgentCommand, AgentOption, ContextUsage, Point, SignIn};
+use icebow_proto::{AgentCommand, AgentOption, Point, SignIn};
 use serde_json::{Value, json};
 
 use super::{
     now_ms,
     wire::{HELLO, Heard, OPEN, Refused, Wire, refusal, unable},
 };
-use crate::agent::{Browser, Start, out::Out, shape, tool};
+use crate::agent::{Browser, Start, UsageReport, dialect::CHILD_SESSION_UPDATES, out::Out, shape, tool};
 
 /// What Icebow once asked after a turn, to offer what the person may say next. Sessions from then
 /// still hold it, and it is none of the person's own.
@@ -140,7 +140,7 @@ struct EarlyUpdates {
     commands: Vec<AgentCommand>,
     mode: Option<String>,
     name: Option<String>,
-    usage: Option<ContextUsage>,
+    usage: Vec<UsageReport>,
 }
 
 impl EarlyUpdates {
@@ -161,9 +161,7 @@ impl EarlyUpdates {
         if let Some(name) = shape::session_name(update) {
             self.name = Some(name);
         }
-        if let Some(usage) = shape::context_usage(update, now_ms()) {
-            self.usage = Some(usage);
-        }
+        self.usage.extend(UsageReport::updated(update, now_ms()));
     }
 }
 
@@ -184,7 +182,7 @@ pub(super) struct Opened {
     pub(super) options: Vec<AgentOption>,
     pub(super) commands: Vec<AgentCommand>,
     pub(super) name: Option<String>,
-    pub(super) usage: Option<ContextUsage>,
+    pub(super) usage: Vec<UsageReport>,
     pub(super) legacy_modes: bool,
     pub(super) legacy_models: bool,
     pub(super) over: Option<String>,
@@ -207,19 +205,25 @@ fn session_capabilities(agent: &Value) -> &Value {
     &agent["agentCapabilities"]["session"]
 }
 
-fn hello() -> Value {
-    let info = json!({ "name": "icebow", "title": "Icebow", "version": env!("CARGO_PKG_VERSION") });
-    let meta = json!({
+/// What Icebow takes from an agent beside ACP.
+fn beside_acp() -> Value {
+    json!({
         "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
         "terminal_output": true,
-        "terminal_output_delta": true
-    });
+        "terminal_output_delta": true,
+        (CHILD_SESSION_UPDATES): true
+    })
+}
+
+fn hello() -> Value {
+    let info = json!({ "name": "icebow", "title": "Icebow", "version": env!("CARGO_PKG_VERSION") });
+    let meta = beside_acp();
     json!({
         "protocolVersion": 2,
         "capabilities": {
             "elicitation": { "form": {}, "url": {} },
             "auth": { "terminal": {} },
-            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {}, "rewind": {}, "tokenUsage": {} },
             "_meta": meta
         },
         "info": info,
@@ -229,7 +233,7 @@ fn hello() -> Value {
             "plan": {},
             "elicitation": { "form": {}, "url": {} },
             "auth": { "terminal": true },
-            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {}, "tokenUsage": {} },
             "_meta": meta
         },
         "clientInfo": info
@@ -245,12 +249,8 @@ fn hello_v1() -> Value {
             "plan": {},
             "elicitation": { "form": {}, "url": {} },
             "auth": { "terminal": true },
-            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
-            "_meta": {
-                "jetbrains": { "air": { "version": 1, "capabilities": ["asyncTasks", "sessionRewind"] } },
-                "terminal_output": true,
-                "terminal_output_delta": true
-            }
+            "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {}, "tokenUsage": {} },
+            "_meta": beside_acp()
         },
         "clientInfo": { "name": "icebow", "title": "Icebow", "version": env!("CARGO_PKG_VERSION") }
     })
@@ -376,12 +376,18 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
         place["additionalDirectories"] = json!(more);
     }
     let forks = !can["fork"].is_null();
-    let can_resume = !can["load"].is_null() || !can["resume"].is_null();
+    // Every ACP v2 agent resumes its sessions, so none says that it can.
+    let can_resume = wire.dialect().is_v2() || !can["load"].is_null() || !can["resume"].is_null();
     let can_reconnect_for_folders = additional_directories && can_resume;
     let mut over = None;
     if let Some(session) = &start.agent_session {
         let mut again = place.clone();
         again["sessionId"] = json!(session);
+        // An ACP v2 agent tells a session over again only when asked to, which says where it can be forked
+        // and go back to.
+        if wire.dialect().is_v2() && (forks || !can["rewind"].is_null()) {
+            again["replayFrom"] = json!({ "type": "start" });
+        }
         let [primary, alternate] = resume_methods(wire.dialect().is_v2(), forks, can);
         let mut resumed = None;
         let mut replay = shape::Replay::default();

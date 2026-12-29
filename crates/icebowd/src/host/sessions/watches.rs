@@ -666,8 +666,13 @@ impl Sessions {
         }
 
         let id = format!("watch-{}", NEXT_WATCH_ID.fetch_add(1, Ordering::Relaxed));
-        let name =
-            if !req.name.trim().is_empty() { req.name.trim().to_owned() } else { command.chars().take(64).collect() };
+        // Without a name, the task is listed by its whole command, and the agent told how it begins.
+        let given = req.name.trim();
+        let (listed_as, name) = if given.is_empty() {
+            (command.clone(), command.chars().take(64).collect())
+        } else {
+            (given.to_owned(), given.to_owned())
+        };
         let log_path = watch_log_path(self.shared.home(), session, &id);
         let mut log_file = std::fs::File::create(&log_path).context("Could not create watch log file.")?;
         let mut written = 0usize;
@@ -702,7 +707,7 @@ impl Sessions {
         let (cancel_tx, mut cancel_rx) = oneshot::channel();
         let task = Task {
             id: id.clone(),
-            name: name.clone(),
+            name: listed_as,
             kind: "shell".to_owned(),
             state: TaskState::Running,
             says: "Running".to_owned(),

@@ -494,7 +494,10 @@ pub struct ContextUsage {
     /// ISO currency code for `cost_micro` (e.g. `"USD"`), when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    /// Timestamp in epoch milliseconds when this reading was recorded.
+    /// Tokens the session went through so far, its subagents' among them, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// Timestamp in epoch milliseconds when `used` was reported.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated_ms: u64,
 }
@@ -1017,6 +1020,7 @@ mod tests {
             size: 200_000,
             cost_micro: Some(12_500),
             currency: Some("USD".into()),
+            tokens: Some(1_240_000),
             updated_ms: 42,
         };
         assert_eq!(usage.percent(), Some(84));

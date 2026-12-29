@@ -15,11 +15,11 @@ mod widgets;
 
 pub(crate) use button::{
     NavFocusable, Size, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph, bindable,
-    button, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile, frosted_interactive,
-    glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button, picked_tile_row,
-    picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button, sized_refresh_button,
-    small_icon_button, small_icon_button_of, small_icon_button_sized, small_refresh_button, tile_row, tool_button,
-    update_button, waiting_foot_icon_button, waiting_icon_button, way_button,
+    button, command_hint, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
+    frosted_interactive, glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button,
+    picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
+    sized_refresh_button, small_icon_button, small_icon_button_of, small_icon_button_sized, small_refresh_button,
+    tile_row, tool_button, update_button, waiting_foot_icon_button, waiting_icon_button, way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};

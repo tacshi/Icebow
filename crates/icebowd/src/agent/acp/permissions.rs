@@ -21,37 +21,60 @@ use crate::agent::{
 
 const MAX_TRACKED_TOOL_CALLS: usize = 256;
 
-/// Remembers recent in-flight `tool_call` / `tool_call_update` payloads by `toolCallId` so that a
+/// Remembers recent in-flight `tool_call` / `tool_call_update` payloads by `toolCallId`, which is a
+/// call's own only in the session it is made in (a subagent's, or none for the agent's), so that a
 /// subsequent `session/request_permission` whose `toolCall` omits `name`, `rawInput`, `args`, or
 /// `_meta` still has full context for auto-allow, Guardian, and request formatting.
 #[derive(Default)]
 pub(super) struct ToolCalls {
-    by_id: HashMap<String, Value>,
-    order: VecDeque<String>,
+    by_id: HashMap<CallId, Value>,
+    order: VecDeque<CallId>,
+}
+
+/// The session a call is made in, and its id there.
+type CallId = (Option<String>, String);
+
+fn call_id(session: Option<&str>, id: &str) -> CallId {
+    (session.map(str::to_owned), id.to_owned())
+}
+
+/// The tool call an ACP v2 agent asks about, which may be no more than a command to run.
+fn subject_call(params: &Value) -> Option<Value> {
+    let subject = &params["subject"];
+    match subject["type"].as_str()? {
+        "tool_call" => Some(subject["toolCall"].clone()).filter(Value::is_object),
+        "command" => Some(json!({
+            "toolCallId": subject["toolCallId"],
+            "title": subject["command"],
+            "kind": "execute",
+            "rawInput": { "command": subject["command"], "cwd": subject["cwd"] },
+        })),
+        _ => None,
+    }
 }
 
 impl ToolCalls {
-    pub(super) fn record(&mut self, update: &Value) {
+    pub(super) fn record(&mut self, session: Option<&str>, update: &Value) {
         if !matches!(update["sessionUpdate"].as_str(), Some("tool_call" | "tool_call_update")) {
             return;
         }
-        let Some(id) = update["toolCallId"].as_str() else { return };
+        let Some(id) = update["toolCallId"].as_str().map(|id| call_id(session, id)) else { return };
         if matches!(update["status"].as_str(), Some("completed" | "failed")) {
-            self.by_id.remove(id);
+            self.by_id.remove(&id);
             if self.order.len() > MAX_TRACKED_TOOL_CALLS * 2 {
                 self.order.retain(|known| self.by_id.contains_key(known));
             }
             return;
         }
-        if !self.by_id.contains_key(id) {
-            self.by_id.insert(id.to_owned(), json!({}));
-            self.order.push_back(id.to_owned());
+        if !self.by_id.contains_key(&id) {
+            self.by_id.insert(id.clone(), json!({}));
+            self.order.push_back(id.clone());
             while self.by_id.len() > MAX_TRACKED_TOOL_CALLS {
                 let Some(oldest) = self.order.pop_front() else { break };
                 self.by_id.remove(&oldest);
             }
         }
-        let Some(entry) = self.by_id.get_mut(id).and_then(Value::as_object_mut) else { return };
+        let Some(entry) = self.by_id.get_mut(&id).and_then(Value::as_object_mut) else { return };
         for key in ["name", "kind", "title"] {
             if let Some(val) = update[key].as_str().filter(|val| !val.is_empty()) {
                 entry.insert(key.to_owned(), Value::String(val.to_owned()));
@@ -72,18 +95,14 @@ impl ToolCalls {
         }
     }
 
-    fn enrich<'a>(&self, params: &'a Value) -> Cow<'a, Value> {
-        let mut owned = None;
-        if !params["toolCall"].is_object()
-            && params["subject"]["type"] == "tool_call"
-            && params["subject"]["toolCall"].is_object()
-        {
+    fn enrich<'a>(&self, session: Option<&str>, params: &'a Value) -> Cow<'a, Value> {
+        let owned = subject_call(params).filter(|_| !params["toolCall"].is_object()).map(|call| {
             let mut normalized = params.clone();
-            normalized["toolCall"] = params["subject"]["toolCall"].clone();
-            owned = Some(normalized);
-        }
+            normalized["toolCall"] = call;
+            normalized
+        });
         let current = owned.as_ref().unwrap_or(params);
-        let Some(cached) = current["toolCall"]["toolCallId"].as_str().and_then(|id| self.by_id.get(id)) else {
+        let Some(cached) = current["toolCall"]["toolCallId"].as_str().and_then(|id| self.get(session, id)) else {
             return match owned {
                 Some(normalized) => Cow::Owned(normalized),
                 None => Cow::Borrowed(params),
@@ -122,8 +141,8 @@ impl ToolCalls {
         Cow::Owned(enriched)
     }
 
-    pub(super) fn get(&self, id: &str) -> Option<&Value> {
-        self.by_id.get(id)
+    pub(super) fn get(&self, session: Option<&str>, id: &str) -> Option<&Value> {
+        self.by_id.get(&call_id(session, id))
     }
 
     pub(super) fn clear(&mut self) {
@@ -233,12 +252,9 @@ impl Pending {
 
 impl<F: Fn(u64, Did)> Runner<F> {
     /// Puts what the agent asks to the person, in a turn or after it: something it still works on
-    /// on its own, such as an agent of its own in the background, may ask after the turn ends.
+    /// on its own, such as an agent of its own in the background, may ask after the turn ends. One
+    /// that works in a session of its own asks from there.
     pub(super) async fn permission(&mut self, id: Value, params: &Value) -> Result<()> {
-        if self.is_other_session(params) {
-            let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
-            return wire(&mut self.session)?.send(cancelled).await;
-        }
         if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) {
             let outcome = match shape::reject_once(params) {
                 Some(no) => json!({ "outcome": "selected", "optionId": no }),
@@ -247,7 +263,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(reply).await;
         }
-        let enriched = self.tool_calls.enrich(params);
+        let asks_in = self.asks_in(self.subagent_of(params));
+        let enriched = self.tool_calls.enrich(asks_in, params);
         let params = enriched.as_ref();
         let shell = self.session.as_ref().map_or(always::Shell::Posix, |session| session.wire.dialect().shell());
         let mut roots = self.start.folders.clone();
@@ -380,6 +397,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.asked_for += 1;
         let mut request = shape::request(params, self.asked_for);
+        // Calls of two sessions may go by the same id, which the answer goes by too.
+        if self.pending.iter().any(|pending| pending.request == request.id) {
+            request.id = format!("{}:r{}", request.id, self.asked_for);
+        }
         if shared_workspace_busy {
             request.details.push(RequestDetail {
                 label: "Shared workspace".to_owned(),
@@ -419,9 +440,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     /// Puts the questions the agent asks as a form to the person; a form Icebow cannot show is
     /// declined, as if the person had skipped it.
     pub(super) async fn elicited(&mut self, id: Value, params: &Value, line: &str) -> Result<()> {
-        if self.is_other_session(params)
-            || matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. })
-        {
+        if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
             return wire(&mut self.session)?.send(declined).await;
         }
@@ -431,7 +450,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return wire(&mut self.session)?.send(declined).await;
         };
         if let Some(call_id) = params["toolCallId"].as_str()
-            && let Some(cached) = self.tool_calls.get(call_id)
+            && let Some(cached) = self.tool_calls.get(self.asks_in(self.subagent_of(params)), call_id)
         {
             if request.what.is_none()
                 && let Some(title) = shape::call_title(cached, None)
@@ -560,32 +579,38 @@ mod tests {
     #[test]
     fn permission_request_inherits_tool_call_context_for_lazy_icebow_mcp_auto_allow() {
         let mut tracked = ToolCalls::default();
-        tracked.record(&json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_claim_1",
-            "name": "call_mcp_tool",
-            "kind": "other",
-            "title": "MCP Tool claim",
-            "status": "pending",
-            "rawInput": {
-                "ServerName": "icebow",
-                "ToolName": "claim",
-                "Arguments": { "what": "the screen", "why": "capture" }
-            }
-        }));
-        tracked.record(&json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "call_other_1",
-            "name": "call_mcp_tool",
-            "kind": "other",
-            "title": "MCP Tool claim",
-            "status": "pending",
-            "rawInput": {
-                "ServerName": "github",
-                "ToolName": "claim",
-                "Arguments": {}
-            }
-        }));
+        tracked.record(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_claim_1",
+                "name": "call_mcp_tool",
+                "kind": "other",
+                "title": "MCP Tool claim",
+                "status": "pending",
+                "rawInput": {
+                    "ServerName": "icebow",
+                    "ToolName": "claim",
+                    "Arguments": { "what": "the screen", "why": "capture" }
+                }
+            }),
+        );
+        tracked.record(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_other_1",
+                "name": "call_mcp_tool",
+                "kind": "other",
+                "title": "MCP Tool claim",
+                "status": "pending",
+                "rawInput": {
+                    "ServerName": "github",
+                    "ToolName": "claim",
+                    "Arguments": {}
+                }
+            }),
+        );
 
         let allowed = Allowed::new(Vec::new());
         let options = json!([
@@ -603,7 +628,7 @@ mod tests {
             None,
             "raw minimal payload lacks server proof"
         );
-        let enriched = tracked.enrich(&icebow_perm);
+        let enriched = tracked.enrich(None, &icebow_perm);
         assert_eq!(unasked(&enriched, &allowed, false, false, always::Shell::Posix, &[]), Some(&json!("allow")));
 
         // Another MCP server's `claim` tool still prompts.
@@ -611,34 +636,40 @@ mod tests {
             "toolCall": { "toolCallId": "call_other_1", "title": "MCP Tool claim", "kind": "other" },
             "options": options
         });
-        let enriched_other = tracked.enrich(&other_perm);
+        let enriched_other = tracked.enrich(None, &other_perm);
         assert_eq!(unasked(&enriched_other, &allowed, false, false, always::Shell::Posix, &[]), None);
 
         // Completing a tool call prunes it from the tracker.
-        tracked.record(&json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call_claim_1",
-            "status": "completed"
-        }));
-        let after_done = tracked.enrich(&icebow_perm);
+        tracked.record(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_claim_1",
+                "status": "completed"
+            }),
+        );
+        let after_done = tracked.enrich(None, &icebow_perm);
         assert_eq!(unasked(&after_done, &allowed, false, false, always::Shell::Posix, &[]), None);
 
         // ACP v2 permission request with `subject: { type: "tool_call", toolCall: ... }` normalizes into `toolCall`.
-        tracked.record(&json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call_v2_1",
-            "name": "mcp__icebow__claim",
-            "kind": "other",
-            "title": "claim",
-            "status": "pending",
-            "rawInput": { "what": "the screen" }
-        }));
+        tracked.record(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_v2_1",
+                "name": "mcp__icebow__claim",
+                "kind": "other",
+                "title": "claim",
+                "status": "pending",
+                "rawInput": { "what": "the screen" }
+            }),
+        );
         let v2_perm = json!({
             "sessionId": "s1",
             "subject": { "type": "tool_call", "toolCall": { "toolCallId": "call_v2_1" } },
             "options": options
         });
-        let enriched_v2 = tracked.enrich(&v2_perm);
+        let enriched_v2 = tracked.enrich(None, &v2_perm);
         assert_eq!(enriched_v2["toolCall"]["name"], "mcp__icebow__claim");
         assert_eq!(unasked(&enriched_v2, &allowed, false, false, always::Shell::Posix, &[]), Some(&json!("allow")));
     }

@@ -20,9 +20,7 @@ use std::{
     time::Duration,
 };
 
-use icebow_proto::{
-    AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger, ContextUsage, Point, Request,
-};
+use icebow_proto::{AgentCommand, AgentOption, CompactMode, CompactionStatus, CompactionTrigger, Point, Request};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use acp::{Probed, TerminalLogin, is_agent_peer_pid};
@@ -38,7 +36,7 @@ pub(crate) use guardian::{
     is_safe_watch_command,
 };
 pub(crate) use out::Out;
-pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, cap_step_output, opening, split_directives};
+pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, UsageReport, cap_step_output, opening, split_directives};
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 pub(crate) use tool::{
@@ -375,8 +373,8 @@ pub(crate) enum Did {
         value: String,
     },
     Commands(Vec<AgentCommand>),
-    /// Latest context window utilization reported via ACP `usage_update`.
-    ContextUsage(ContextUsage),
+    /// What it reported of its context window, its cost and its tokens.
+    Used(UsageReport),
     /// Structured compaction lifecycle transition (`in_progress`, `completed`, `failed`, `cancelled`).
     Compaction(CompactionEvent),
     /// A `sessions.compact` request finished; when `handoff` is true, the host clears `agent_session`
@@ -436,7 +434,7 @@ impl Did {
                 | Self::Offers(_)
                 | Self::Switched { .. }
                 | Self::Commands(_)
-                | Self::ContextUsage(_)
+                | Self::Used(_)
                 | Self::Compaction(_)
                 | Self::Allowed(_)
                 | Self::ApprovedPreviewEval

@@ -3,11 +3,13 @@
 
 mod calls;
 mod directives;
+mod glimpse;
 mod requests;
 mod session;
 pub(in crate::agent) mod subagent;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,19 +20,21 @@ pub(crate) use self::calls::cap_step_output;
 use self::calls::{Call, EmittedStep};
 pub(super) use self::calls::{call_title, is_mcp_call, mcp_tool_identity};
 pub(crate) use self::directives::{Piece as DirectivePiece, split_complete as split_directives};
-pub(crate) use self::requests::ALLOW_WHILE_PLANNING;
 #[cfg(test)]
 use self::requests::KEEP_PLANNING;
+pub(super) use self::usage::CallTokens;
 pub(super) use self::{
+    glimpse::Glimpse,
     requests::{
         allow_once, approval, asking_mode, auto_edits_mode, planning, reject_once, request, while_planning,
         workspace_mode,
     },
     session::{
-        Replay, commands, context_usage, current_mode_update, extract_compaction_summary, is_mode_option,
-        is_model_option, legacy_option_kinds, options, point, predicted, prompt_usage, session_name,
+        Replay, before_said, commands, current_mode_update, extract_compaction_summary, is_mode_option,
+        is_model_option, legacy_option_kinds, options, point, predicted, session_name,
     },
 };
+pub(crate) use self::{requests::ALLOW_WHILE_PLANNING, usage::UsageReport};
 
 const STEP: usize = 140;
 const SENTENCE: usize = 240;
@@ -59,15 +63,17 @@ pub(super) enum Shown {
 }
 
 /// Async subagent and swarm calls still running across turn boundaries so later polls, kills, or
-/// `async_task_*` notifications update the original timeline step in place.
+/// `async_task_*` notifications update the original timeline step in place. Those that end between
+/// turns are kept until the next, since what they came to may be told after that.
 #[derive(Default)]
 pub(super) struct RunningSubagents {
     calls: HashMap<String, Call>,
 }
 
 impl RunningSubagents {
+    /// Whether none of them still runs.
     pub(super) fn is_empty(&self) -> bool {
-        self.calls.is_empty()
+        !self.calls.values().any(Call::is_running_carried)
     }
 
     pub(super) fn has_running_non_swarm(&self) -> bool {
@@ -82,12 +88,23 @@ impl RunningSubagents {
         if self.calls.is_empty() {
             return Vec::new();
         }
-        let updates: Vec<Shown> = apply_async_task_update_in_calls(&mut self.calls, update)
+        apply_async_task_update_in_calls(&mut self.calls, update)
             .into_iter()
             .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
-            .collect();
-        self.calls.retain(|_, call| call.is_running_carried());
-        updates
+            .collect()
+    }
+
+    /// Hears of a subagent between turns, such as one that another subagent starts. Its card is shown as
+    /// an update even at first: a session at rest takes no new steps, but goes on updating those it has.
+    pub(super) fn hear_subagent(&mut self, update: &Value) -> Vec<Shown> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let Some(id) = update["toolCallId"].as_str() else { return self.update(update) };
+        if kind == "tool_call" {
+            let order = self.calls.len();
+            self.calls.entry(id.to_owned()).or_insert_with(|| Call::new(id.to_owned(), order));
+        }
+        let step = self.calls.get_mut(id).and_then(|call| call.hear(kind, update, false));
+        step.map(|step| Shown::Step { text: step.text, detail: step.detail, update: true }).into_iter().collect()
     }
 
     pub(super) fn bind_subagent_id(&mut self, agent_id: &str, role: Option<&str>) -> Option<Shown> {
@@ -105,12 +122,10 @@ impl RunningSubagents {
         status: StepStatus,
         result: Option<String>,
     ) -> Vec<Shown> {
-        let updates: Vec<Shown> = complete_subagent_in_calls(&mut self.calls, agent_id, role, status, result)
+        complete_subagent_in_calls(&mut self.calls, agent_id, role, status, result)
             .into_iter()
             .map(|step| Shown::Step { text: step.text, detail: step.detail, update: step.update })
-            .collect();
-        self.calls.retain(|_, call| call.is_running_carried());
-        updates
+            .collect()
     }
 
     pub(super) fn finish_all(&mut self) -> Vec<Shown> {
@@ -256,8 +271,12 @@ fn apply_async_task_update_in_calls(calls: &mut HashMap<String, Call>, update: &
     let Some(parsed) = parse_async_task_subagent_update(update) else {
         return Vec::new();
     };
+    // What a subagent was doing may be told after it has ended, which does not set it to work again.
+    let told_late =
+        |call: &Call| kind == "async_task_progress" && call.is_subagent_spawn() && !call.is_running_subagent();
     let mut updates: Vec<EmittedStep> = calls
         .values_mut()
+        .filter(|call| !told_late(call))
         .filter_map(|call| {
             call.update_subagent_live(
                 parsed.id,
@@ -582,6 +601,12 @@ fn plan_entries(update: &Value) -> Option<&[Value]> {
     }
 }
 
+/// Whether an update of a call says what the call is or does, as against only what its command prints:
+/// one that goes on from an earlier turn is no step of this one.
+fn announces(update: &Value) -> bool {
+    ["name", "title", "kind", "status", "content", "rawInput", "rawOutput"].iter().any(|key| !update[*key].is_null())
+}
+
 fn parse_plan_entries(entries: &[Value]) -> Vec<Todo> {
     // ACP's plan says a step is completed or cancelled; Antigravity's steps say done, skipped or failed.
     let item = |entry: &Value| {
@@ -756,6 +781,9 @@ impl Turn {
         }
         let is_new_call =
             kind == "tool_call_update" && update["toolCallId"].as_str().is_some_and(|id| !self.calls.contains_key(id));
+        if is_new_call && !announces(update) {
+            return Vec::new();
+        }
         if kind == "tool_call" || is_new_call {
             self.thought.reset();
         }

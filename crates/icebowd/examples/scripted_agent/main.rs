@@ -1,3 +1,5 @@
+mod subagents;
+
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -50,6 +52,15 @@ struct Agent {
     /// Given `--grok`, it answers every prompt by delegating to two subagents and tells of them as
     /// Grok Build does: it waits for the first, and the second ends after its turn did.
     grok: bool,
+    /// Given `--opencode`, it answers every prompt by delegating to a subagent and tells what that does
+    /// as OpenCode does, if it is asked to: beside ACP, in `opencode/session/child_update`.
+    opencode: bool,
+    /// Given `--qwen`, it answers every prompt by delegating to two subagents and tells of them as Qwen
+    /// Code does, in its own session: it waits for the first, and the second ends after its turn did.
+    qwen: bool,
+    /// Given `--kimi`, it delegates alike and tells only of the calls that start the two, as Kimi Code
+    /// does. What they do is in the logs it keeps where `KIMI_CODE_HOME` says.
+    kimi: bool,
     /// Given `--no-models`, `session/new` omits the `model` option and drops `auto` mode, matching
     /// Antigravity when its remote model catalog cannot be loaded (e.g. network/region failure).
     no_models: bool,
@@ -75,6 +86,8 @@ struct Agent {
     cancelling: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Whether an ACP v2 turn is currently open and awaiting a mid-turn steering prompt.
     v2_running: bool,
+    /// Whether the client takes the tokens of each model call.
+    counts_tokens: bool,
     /// Whether the main session has been opened, and the separate side session id when one is opened.
     opened: bool,
 }
@@ -82,6 +95,9 @@ struct Agent {
 const LOGIN: &str = "--login";
 const ANTIGRAVITY: &str = "--antigravity";
 const GROK: &str = "--grok";
+const OPENCODE: &str = "--opencode";
+const QWEN: &str = "--qwen";
+const KIMI: &str = "--kimi";
 const NO_MODELS: &str = "--no-models";
 const V2: &str = "--v2";
 const STRICT_V1: &str = "--strict-v1";
@@ -130,6 +146,7 @@ fn cut_at(cursor: &str) -> Option<usize> {
     cursor.strip_prefix("before:")?.parse().ok()
 }
 
+const CHILDREN: &str = "opencode/child-session-updates";
 const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
 fn send(message: &Value) {
@@ -355,6 +372,18 @@ impl Agent {
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
         if self.grok {
             self.delegate_as_grok(id);
+            return;
+        }
+        if self.opencode {
+            self.delegate_as_opencode(id);
+            return;
+        }
+        if self.qwen {
+            self.delegate_as_qwen(id);
+            return;
+        }
+        if self.kimi {
+            self.delegate_as_kimi(id);
             return;
         }
         if self.antigravity
@@ -724,8 +753,11 @@ impl Agent {
             return;
         }
         if asked.contains("background") && self.tasks {
+            let script = format!("python3 - <<'E'\n{}E", "print('tide')\n".repeat(80));
             let name = if asked.contains("everything") {
                 "Rebuild host and agent, run unit and project session tests"
+            } else if asked.contains("script") {
+                &script
             } else {
                 "Build the app"
             };
@@ -1156,6 +1188,11 @@ test tides ... ok
             );
             return;
         }
+        let name = match (self.qwen, self.kimi) {
+            (true, _) => "qwen-code",
+            (_, true) => "Kimi Code CLI",
+            _ => "scripted",
+        };
         answer(
             id,
             json!({
@@ -1163,9 +1200,15 @@ test tides ... ok
                 "agentCapabilities": {
                     "promptCapabilities": { "image": true },
                     "sessionCapabilities": { "additionalDirectories": {}, "resume": {}, "fork": {} },
-                    "_meta": if self.antigravity { json!({ "antigravity": { "tier": true } }) } else { json!({}) }
+                    "_meta": if self.antigravity {
+                        json!({ "antigravity": { "tier": true } })
+                    } else if self.opencode {
+                        json!({ CHILDREN: true })
+                    } else {
+                        json!({})
+                    }
                 },
-                "agentInfo": { "name": "scripted", "version": "0" },
+                "agentInfo": { "name": name, "version": "0" },
                 "authMethods": self.logins(),
                 "_meta": if self.antigravity {
                     json!({})
@@ -1176,6 +1219,26 @@ test tides ... ok
                 }
             }),
         );
+    }
+
+    /// Tells what the person said in the session over again, and where it can be cut.
+    fn tell_over(&self) {
+        for (at, said) in remembered(&self.session).iter().enumerate() {
+            let message = format!("m{at}");
+            let content = json!({ "type": "text", "text": said });
+            self.update(json!({ "sessionUpdate": "user_message_chunk", "messageId": message, "content": content }));
+            self.tell_cut(at, &message);
+        }
+    }
+
+    /// Tells that the session can be cut before `message`, which `at` others came before.
+    fn tell_cut(&self, at: usize, message: &str) {
+        if at == 0 || !self.cursors {
+            return;
+        }
+        let can = if self.rewinds { json!({ "fork": {}, "rewind": {} }) } else { json!({ "fork": {} }) };
+        let anchor = json!({ "type": "user_message", "messageId": message, "position": "before" });
+        self.update(json!({ "sessionUpdate": "cursor_update", "cursorId": format!("before:{at}"), "capabilities": can, "anchor": anchor }));
     }
 
     fn prompt_v2(&mut self, id: &Value, params: &Value) {
@@ -1232,7 +1295,16 @@ test tides ... ok
                 "status": "completed"
             }));
         }
+        if asked.contains("Delegate with care") {
+            return self.ask_from_a_subagent();
+        }
+        if asked.contains("Delegate") {
+            return self.delegate_in_v2();
+        }
         let mut past = remembered(&self.session);
+        self.update(json!({ "sessionUpdate": "user_message", "messageId": msg_id,
+            "content": [{ "type": "text", "text": asked }] }));
+        self.tell_cut(past.len(), &msg_id);
         let prior = past.join(", ");
         past.push(asked.clone());
         remember(&self.session, &past);
@@ -1253,70 +1325,12 @@ test tides ... ok
             "messageId": reply_id,
             "content": [{ "type": "text", "text": format!("**V2 reply.** Handled: {asked}. {mode_line}") }]
         }));
+        if self.cursors {
+            let anchor = json!({ "type": "agent_message", "messageId": reply_id, "position": "after" });
+            self.update(json!({ "sessionUpdate": "cursor_update", "cursorId": format!("after:{}", past.len() - 1),
+                "capabilities": { "fork": {} }, "anchor": anchor }));
+        }
         self.update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
-    }
-
-    fn delegate_as_grok(&self, id: &Value) {
-        let tool = |name: &str, kind: &str| json!({ "x.ai/tool": { "name": name, "kind": kind } });
-        let notify = |session: &str, update: Value| {
-            let params = json!({ "sessionId": session, "update": update });
-            send(&json!({ "jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": params }));
-        };
-        let finished = |child: &str, output: &str| {
-            json!({ "sessionUpdate": "subagent_finished", "subagent_id": child, "child_session_id": child,
-                "status": "completed", "output": output })
-        };
-        let start = |call: &str, name: &str, background: bool| {
-            let input = json!({ "description": name, "prompt": "Count its lines.", "background": background });
-            self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": call, "title": "spawn_subagent",
-                "rawInput": input, "_meta": tool("spawn_subagent", "task") }));
-            self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": call, "kind": "other",
-                "title": name, "_meta": tool("spawn_subagent", "task"),
-                "rawInput": { "variant": "Task", "description": name, "prompt": "Count its lines.",
-                    "run_in_background": background } }));
-        };
-        let reads = |child: &str, name: &str, file: &str| {
-            notify(
-                &self.session,
-                json!({ "sessionUpdate": "subagent_spawned", "subagent_id": child, "child_session_id": child,
-                    "subagent_type": "general-purpose", "description": name }),
-            );
-            let (call, path) = (format!("{child}-read"), std::path::Path::new(&self.place).join(file));
-            self.update_for(
-                child,
-                json!({ "sessionUpdate": "tool_call", "toolCallId": call, "title": "read_file",
-                    "rawInput": { "target_file": path }, "_meta": tool("read_file", "read") }),
-            );
-            self.update_for(
-                child,
-                json!({ "sessionUpdate": "tool_call_update", "toolCallId": call, "kind": "read",
-                    "title": format!("Read `{}`", path.display()), "_meta": tool("read_file", "read") }),
-            );
-        };
-
-        start("call-waited", "Count lines in b.txt", false);
-        reads("child-waited", "Count lines in b.txt", "b.txt");
-        notify(&self.session, finished("child-waited", "LINES: 3"));
-        let notes = "LINES: 3\n\n<subagent_meta>id=child-waited, tool_calls=1</subagent_meta>";
-        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call-waited", "status": "completed",
-            "content": [{ "type": "content", "content": { "type": "text", "text": notes } }],
-            "rawOutput": { "type": "SubagentCompleted", "output": "LINES: 3", "subagent_id": "child-waited" } }));
-
-        start("call-left", "Count lines in a.txt", true);
-        let receipt = "Subagent started in background.\nsubagent_id: child-left\ndescription: Count lines in a.txt";
-        self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call-left", "status": "completed",
-            "content": [{ "type": "content", "content": { "type": "text", "text": receipt } }],
-            "rawOutput": { "type": "Text", "text": receipt } }));
-        reads("child-left", "Count lines in a.txt", "a.txt");
-        self.says("Counting the other one.");
-        answer(id, json!({ "stopReason": "end_turn" }));
-
-        let (session, ended) = (self.session.clone(), finished("child-left", "LINES: 2"));
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            let params = json!({ "sessionId": session, "update": ended });
-            send(&json!({ "jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": params }));
-        });
     }
 
     fn background(&mut self, id: &Value, name: &str, keep: bool) {
@@ -1408,6 +1422,7 @@ test tides ... ok
         let (id, params) = (&message["id"], &message["params"]);
         match message["method"].as_str() {
             Some("initialize") => {
+                self.counts_tokens = params["capabilities"]["session"]["tokenUsage"].is_object();
                 if self.slow_open {
                     std::thread::sleep(std::time::Duration::from_millis(700));
                 }
@@ -1427,6 +1442,11 @@ test tides ... ok
                 self.terminals = params["clientCapabilities"]["_meta"]["terminal_output_delta"] == true;
                 self.rewinds = air.as_array().is_some_and(|all| all.iter().any(|said| said == "sessionRewind"));
                 self.cursors = params["clientCapabilities"]["session"]["cursors"].is_object();
+                if self.v2 {
+                    self.rewinds = params["capabilities"]["session"]["rewind"].is_object();
+                    self.cursors = params["capabilities"]["session"]["cursors"].is_object();
+                }
+                self.opencode &= params["clientCapabilities"]["_meta"][CHILDREN] == true;
                 self.terminal_auth = params["clientCapabilities"]["auth"]["terminal"] == true;
                 self.hello(id);
             }
@@ -1543,6 +1563,9 @@ test tides ... ok
                 self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 self.resumed = true;
                 if self.v2 {
+                    if params["replayFrom"]["type"] == "start" {
+                        self.tell_over();
+                    }
                     let commands = [
                         json!({ "name": "compact", "description": "Sum up the session so far", "input": null }),
                         json!({ "name": "review", "description": "Review the changes", "input": { "hint": "what to review" } }),
@@ -1569,19 +1592,7 @@ test tides ... ok
                 self.place(params);
                 self.session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 self.resumed = true;
-                for (at, said) in remembered(&self.session).iter().enumerate() {
-                    let message = format!("m{at}");
-                    let content = json!({ "type": "text", "text": said });
-                    self.update(
-                        json!({ "sessionUpdate": "user_message_chunk", "messageId": message, "content": content }),
-                    );
-                    if at > 0 && self.cursors {
-                        let can =
-                            if self.rewinds { json!({ "fork": {}, "rewind": {} }) } else { json!({ "fork": {} }) };
-                        let anchor = json!({ "type": "user_message", "messageId": message, "position": "before" });
-                        self.update(json!({ "sessionUpdate": "cursor_update", "cursorId": format!("before:{at}"), "capabilities": can, "anchor": anchor }));
-                    }
-                }
+                self.tell_over();
                 answer(id, json!({}));
             }
             Some("session/fork") => {
@@ -1592,7 +1603,21 @@ test tides ... ok
                 remember(&fork, &said[..cut]);
                 answer(id, json!({ "sessionId": fork }));
             }
-            Some("_session/rewind") if params["sessionId"] == self.session.as_str() => {
+            Some("session/rewind") if self.v2 && params["sessionId"] == self.session.as_str() => {
+                let mut said = remembered(&self.session);
+                match params["cursorId"].as_str().and_then(cut_at) {
+                    Some(cut) if self.rewinds && cut > 0 && cut < said.len() => {
+                        said.truncate(cut);
+                        remember(&self.session, &said);
+                        answer(id, json!({}));
+                    }
+                    _ => {
+                        let error = json!({ "code": -32602, "message": "Not a session cursor" });
+                        send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                    }
+                }
+            }
+            Some("_session/rewind") if !self.v2 && params["sessionId"] == self.session.as_str() => {
                 let folder = std::path::Path::new(&self.place);
                 let gate = folder.join("hold-rewind");
                 if gate.is_file() {
@@ -1624,6 +1649,10 @@ test tides ... ok
             Some("_session/async_task/stop") => {
                 answer(id, json!({ "stopped": true }));
                 self.update(json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": params["asyncTaskId"], "state": "stopped" }));
+            }
+            Some("session/cancel") if params["sessionId"] == "child-left" => {
+                let state = json!({ "state": "idle", "stopReason": "cancelled" });
+                self.update(json!({ "sessionUpdate": "subagent_update", "sessionId": "child-left", "state": state }));
             }
             Some("session/cancel") => {
                 if let Some(prompt) = self.waiting.take() {
@@ -1688,6 +1717,7 @@ test tides ... ok
             }
             None if id.as_str().is_some_and(|id| id.starts_with("plan-ask-")) => self.looked_around(&message["result"]),
             None if *id == "ask-form" => self.answered(&message["result"]),
+            None if *id == "ask-child" => self.subagent_heard(&message["result"]["outcome"]),
             None if *id == "ask-later" => {
                 let chose = message["result"]["outcome"]["optionId"].as_str().unwrap_or("nothing");
                 self.later = Some(chose.to_owned());
@@ -1755,6 +1785,9 @@ fn main() {
         terminal_auth: false,
         antigravity: false,
         grok: false,
+        opencode: false,
+        qwen: false,
+        kimi: false,
         no_models: false,
         v2: false,
         strict_v1: false,
@@ -1762,6 +1795,7 @@ fn main() {
         slow_cancel: false,
         cancelling: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         v2_running: false,
+        counts_tokens: false,
         looked: Vec::new(),
         prompted: String::new(),
         opened: false,
@@ -1769,6 +1803,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);
     agent.grok = args.iter().any(|arg| arg == GROK);
+    agent.opencode = args.iter().any(|arg| arg == OPENCODE);
+    agent.qwen = args.iter().any(|arg| arg == QWEN);
+    agent.kimi = args.iter().any(|arg| arg == KIMI);
     agent.no_models = args.iter().any(|arg| arg == NO_MODELS);
     agent.v2 = args.iter().any(|arg| arg == V2);
     agent.strict_v1 = args.iter().any(|arg| arg == STRICT_V1);

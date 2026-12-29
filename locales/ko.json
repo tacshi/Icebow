@@ -733,6 +733,7 @@
       "dismiss_context_suggestion": "컨텍스트 제안 닫기",
       "focus_instructions_for_compaction": "압축 시 중점 지침",
       "keep_focus_on_optional": "중점을 둘 내용… (선택 사항)",
+      "n_tokens_in_all": "총 토큰 %{n}개",
       "wait_for_the_current_turn_to_finish_befo": "현재 턴이 끝난 뒤에 압축하세요."
     },
     "line_file_browser": {
@@ -2332,7 +2333,13 @@
     "click_full_disk_access": "**Full Disk Access** 클릭",
     "click_ok_for_each_warning_then_turn_on_f": "각 경고에서 **OK**를 누른 다음 **Turn On Full Disk Access** 클릭",
     "click_override_system_protections": "**Override System Protections** 클릭",
+    "compacted": "압축됨",
+    "compacted_before_to_after": "압축됨 · %{before} → %{after}",
+    "compacted_count_tokens": "압축됨 · 토큰 %{count}개",
     "compacting_context": "컨텍스트 압축 중…",
+    "compaction_cancelled": "압축 취소됨",
+    "compaction_failed": "압축 실패",
+    "compaction_failed_reason": "압축 실패: %{reason}",
     "compaction_freed_less_than_15_of_context": "압축으로 확보된 컨텍스트가 15% 미만입니다. ‘압축 후 초기화’(새 인계)로 깨끗한 컨텍스트 창을 만들어 보세요.",
     "connected_forges": "연결된 코드 호스트",
     "connecting_to_computer": "%{computer}에 연결 중…",
