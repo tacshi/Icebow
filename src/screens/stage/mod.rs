@@ -247,9 +247,15 @@ fn should_sync_opened_file(
 pub(crate) fn controller(desk: Desk) {
     let stage = desk.stage();
 
-    // Auto-park left Inbox on medium widths (820..1180px) when Stage opens docked, and restore
-    // it when Stage closes or the window widens past WIDE_STAGE_BREAKPOINT.
-    let wants_park = computed(move || should_park_side(across(), panes(), stage.is_docked() && !desk.glancing()));
+    // Auto-park left Inbox on medium widths when Stage opens docked (`< WIDE_STAGE_BREAKPOINT`)
+    // or when Glance cannot fit at least two columns beside the sidebar (`< GLANCE_SIDE_BREAKPOINT`),
+    // and restore it once neither needs the width.
+    let wants_park = computed(move || {
+        let width = across();
+        let split = panes();
+        should_park_side(width, split, stage.is_docked() && !desk.glancing())
+            || crate::ui::should_park_side_for_glance(width, split, desk.glancing())
+    });
     let was_parked = Cell::new(false);
     effect(move || {
         let park = wants_park.get();
@@ -258,6 +264,9 @@ pub(crate) fn controller(desk: Desk) {
             return;
         }
         untracked(|| {
+            if desk.glancing() {
+                crate::ui::glides();
+            }
             if park {
                 if desk.side() {
                     desk.set_side(Some(false));

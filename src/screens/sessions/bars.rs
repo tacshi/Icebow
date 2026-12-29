@@ -434,10 +434,14 @@ impl Bars {
                 tr("app.sessions_bars.show_the_list_of_sessions")
             }
         };
-        let toggle =
-            BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.set_side(None));
+        let toggle = BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || {
+            super::glance::toggle_side(desk);
+        });
         let rex_open = self.rex;
         let title = move || {
+            if desk.glancing() {
+                return BarTitle::plain(super::glance::title(desk));
+            }
             let active_host = rex_open.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
             if !rex_open.is_active()
                 && desk.current().shown_page().is_none()
@@ -456,24 +460,27 @@ impl Bars {
             }
         };
         let hidden = move || !beside(desk);
-        let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
+        let not_glancing = move || !desk.glancing();
+        let hidden_and_not_glancing = move || hidden() && not_glancing();
+        let new = self.new_session().and_shown_when(hidden);
         let open = move || {
             let host = desk.current();
             host.open_session().map(|session| (host, session.id))
         };
-        let results = tray::bar_button(desk, open);
+        let results = tray::bar_button(desk, open).and_shown_when(not_glancing);
         let [simulator, terminal] = self.tools();
         let trail = [
-            self.settings().shown_when(hidden),
-            self.github().shown_when(hidden),
-            self.screens().shown_when(hidden),
-            self.apps().shown_when(hidden),
-            team::bar_button(desk),
-            files::bar_button(desk),
+            self.settings().and_shown_when(hidden_and_not_glancing),
+            self.github().and_shown_when(hidden_and_not_glancing),
+            self.screens().and_shown_when(hidden_and_not_glancing),
+            self.apps().and_shown_when(hidden_and_not_glancing),
+            team::bar_button(desk).and_shown_when(not_glancing),
+            files::bar_button(desk).and_shown_when(not_glancing),
             results,
-            simulator,
-            terminal,
+            simulator.and_shown_when(not_glancing),
+            terminal.and_shown_when(not_glancing),
             new,
+            super::glance::bar_button(desk),
         ];
         PageBar::titled(title).lead(toggle).trail(trail)
     }

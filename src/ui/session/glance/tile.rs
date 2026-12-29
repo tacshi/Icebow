@@ -69,11 +69,11 @@ impl Share {
     fn of(own: SessionState, sidecars: &[GlancedSidecar]) -> Self {
         let busy = matches!(own, SessionState::Running | SessionState::Waiting);
         let (own, beside) = match sidecars {
-            [] => (3, 0),
-            [only] if only.replied() => (2, 0),
-            [first, ..] if first.replied() => (1, 0),
-            [_] if busy => (1, 1),
-            [_] => (0, 2),
+            [] => (5, 0),
+            [only] if only.replied() => (3, 1),
+            [first, ..] if first.replied() => (1, 1),
+            [_] if busy => (2, 2),
+            [_] => (0, 3),
             [_, _, ..] => (0, 1),
         };
         Self { own, beside }
@@ -96,11 +96,11 @@ pub fn glanced(
     let on_box = signal(false);
     let ground = move || if asking() { tokens::ink(Ink::AttentionWash) } else { theme().card };
     let accompanied = computed(move || seen.with(|seen| !seen.sidecars.is_empty()));
-    let title = label(move || face.with(|face| face.title.clone()), Type::Body)
+    let title = label(move || face.with(|face| face.title.clone()), Type::Title)
         .font_weight(STRONG)
-        .line_height(px(19.0))
+        .line_height(px(21.0))
         .flex_shrink_0()
-        .number_of_lines(move || if accompanied.get() { 1_u32 } else { 2 });
+        .number_of_lines(2_u32);
     let on_press: Rc<dyn Fn()> = Rc::new(on_press);
     let on_key = Rc::clone(&on_press);
     spot.register_activate(Rc::clone(&on_press));
@@ -108,9 +108,9 @@ pub fn glanced(
         .w_full()
         .items_stretch()
         .h(move || px(glanced_tall()))
-        .p_3()
-        .gap_2()
-        .style_when(move || accompanied.get(), |s| s.gap_1p5())
+        .p_4()
+        .gap_2p5()
+        .style_when(move || accompanied.get(), |s| s.gap_2())
         .overflow_hidden()
         .rounded(crate::ui::paint::CORNER_LG)
         .border_1()
@@ -120,7 +120,9 @@ pub fn glanced(
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .style_when(move || !asking() && !on_box.get(), |s| s.group_hover(|s| s.bg(crate::ui::paint::MUTED)))
+        .when(is_desktop(), |v| {
+            v.style_when(move || !asking() && !on_box.get(), |s| s.group_hover(|s| s.bg(crate::ui::paint::MUTED)))
+        })
         .style_when(asking, |s| s.bg(crate::ui::paint::ATTENTION_WASH))
         .style_when(move || spot.came_from(), |s| s.border_color(crate::ui::paint::RING))
         .style_when(move || spot.is_focused(), focus_ring)
@@ -142,7 +144,7 @@ pub fn glanced(
                 on_key();
             }
         })
-        .child(top_line(face, Type::Meta, 18.0, ground, false, None, None))
+        .child(top_line(face, Type::Meta, 20.0, ground, false, None, None))
         .child(title)
         .child(own_work(seen, accompanied))
         .child(when(move || !accompanied.get(), move || along(seen)))
@@ -174,30 +176,28 @@ fn own_work(seen: Memo<Glanced>, accompanied: Memo<bool>) -> View {
         .child(logo)
         .child(now(computed(move || seen.with(Glanced::doing))))
         .child(counted);
-    // A title of two lines leaves room for fewer words under it.
+    // A title of two lines leaves room for fewer words under it; the to-do count already sits on
+    // `line` when accompanied, so keep the vertical room for the session's own message instead of
+    // repeating a progress bar here.
     let tall = signal(f32::INFINITY);
-    let fits = computed(move || lines_under_doing(tall.get(), if accompanied.get() { 4.0 } else { 8.0 }));
+    let fits = computed(move || lines_under_doing(tall.get(), if accompanied.get() { 6.0 } else { 8.0 }));
     let words = said(
         move || seen.with(|seen| seen.glimpse.said.clone().unwrap_or_default()),
         move || share.with(|share| share.own).min(fits.get()),
     );
-    // Only beside an agent folded to its line is there room for the bar too.
-    let roomy = move || accompanied.get() && share.with(|share| share.own > 1) && todos().is_some();
-    let bar = when(roomy, move || todo_bar(todos).mt_0p5());
     view()
         .flex_1()
         .min_h(px(0.0))
         .overflow_hidden()
         .gap_2()
-        .style_when(move || accompanied.get(), |s| s.gap_1())
+        .style_when(move || accompanied.get(), |s| s.gap_1p5())
         .on_layout(move |laid: &Bounds<Points>| tall.set(laid.size.height.0))
         .child(line)
         .child(words)
-        .child(bar)
 }
 
-/// The boxes of the agents beside the session: the first open while it works or asks, the next
-/// one folded to its line, which counts those there is no room for.
+/// The boxes of the agents beside the session: the first open while it works, asks or replied, the
+/// next one folded to its line, which counts those there is no room for.
 fn boxes(seen: Memo<Glanced>, spot: Spot, on_box: Signal<bool>, on_sidecar: Rc<dyn Fn(&SharedString)>) -> View {
     let shown = move || seen.with(|seen| seen.sidecars.iter().take(BOXES).cloned().collect::<Vec<_>>());
     let row = move |sidecar: ReadSignal<GlancedSidecar>, at: ReadSignal<usize>| {
@@ -213,7 +213,8 @@ fn boxes(seen: Memo<Glanced>, spot: Spot, on_box: Signal<bool>, on_sidecar: Rc<d
         let key = sidecar.with_untracked(|sidecar| sidecar.key.clone());
         sidecar_box(sidecar, drawn, spot, on_box, move || on_sidecar(&key))
     };
-    view().flex_shrink_0().gap_1().child(each(shown, |sidecar: &GlancedSidecar| sidecar.key.clone(), row))
+    let box_gap = if crate::ui::room::fingers() { 8.0 } else { 6.0 };
+    view().flex_shrink_0().gap(px(box_gap)).child(each(shown, |sidecar: &GlancedSidecar| sidecar.key.clone(), row))
 }
 
 /// Where the session runs, and its agents. With others beside it, the logos are on their lines,
@@ -394,22 +395,40 @@ mod tests {
             let shown = |at: usize, spot: Spot| glanced(move || cases()[at].clone(), spot, || {}, |_| {});
             let none = (SharedString::default(), SharedString::default());
             let tiles = glance(|| true, view(), || (0..cases().len()).collect(), || None, shown, none);
-            view().w(px(288.0)).h(px(9000.0)).child(tiles)
+            view().w(px(360.0)).h(px(16000.0)).child(tiles)
         })
     }
 
     /// What the bottom of a tile, or of a part of one, cuts off with text so many times its size:
     /// the tile's place, by how much, and its words if it has any.
-    fn cut_off(text_size: f32) -> Vec<(usize, f32, String)> {
+    fn cut_off(os: Os, idiom: nsh_core::platform::Idiom, text_size: f32) -> Vec<(usize, f32, String)> {
         let mut config = EngineConfig::new(Root::of::<Tiles>());
-        config.environment.os = Os::MacOs;
+        config.environment.os = os;
+        config.environment.idiom = idiom;
         config.environment.font_scale = text_size;
-        config.viewport = Size::new(Points(288.0), Points(9000.0));
+        config.viewport = Size::new(Points(360.0), Points(16000.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:glance").unwrap();
         app.settle();
         let uncounted = app.screen().texts().iter().filter(|text| **text == "+2").count();
         assert_eq!(uncounted, 4, "each tile with four agents counts the two it has no room for");
+        if os == Os::Ios && idiom == nsh_core::platform::Idiom::Pad {
+            let nodes = app.screen().layout_nodes();
+            let sidecars: Vec<_> = nodes
+                .iter()
+                .filter(|node| node.test_id.as_deref().is_some_and(|id| id.starts_with("glance-sidecar-")))
+                .collect();
+            assert!(!sidecars.is_empty(), "sidecar boxes are laid out on iPad");
+            for sc in sidecars {
+                assert!(
+                    sc.bounds.size.height.0 >= 44.0 - 0.5,
+                    "iPad sidecar box {:?} must meet 44pt touch target, got {}",
+                    sc.test_id,
+                    sc.bounds.size.height.0
+                );
+            }
+        }
+        let base_h = if os == Os::MacOs { 272.0 } else { 288.0 };
         let nodes = app.screen().layout_nodes();
         let node = |id| nodes.iter().find(|node| node.id == id);
         let bottom = |node: &nsh_testing::LayoutNode| node.bounds.origin.y.0 + node.bounds.size.height.0;
@@ -420,7 +439,7 @@ mod tests {
             while let Some(over) = around {
                 if over.clips && bottom(shown) > bottom(over) + 0.5 {
                     let words = shown.text.as_ref().map(|text| text.text.text.to_string()).unwrap_or_default();
-                    let at = (shown.bounds.origin.y.0 / (212.0 * text_size.max(1.0) + 14.0)) as usize;
+                    let at = (shown.bounds.origin.y.0 / (base_h * text_size.max(1.0) + 16.0)) as usize;
                     cut.push((at, bottom(shown) - bottom(over), words.chars().take(24).collect()));
                 }
                 around = node(over.parent).filter(|next| next.id != over.id);
@@ -431,9 +450,51 @@ mod tests {
 
     #[test]
     fn all_a_tile_says_is_in_sight_however_many_agents_share_it() {
-        for text_size in [0.9, 1.0, 1.12, 1.25, 1.5] {
-            let cut = cut_off(text_size);
-            assert!(cut.is_empty(), "with text {text_size} times its size: {cut:?}");
+        use nsh_core::platform::Idiom;
+        for (os, idiom) in [(Os::MacOs, Idiom::Desktop), (Os::Ios, Idiom::Pad)] {
+            for text_size in [0.9, 1.0, 1.12, 1.25, 1.5] {
+                let cut = cut_off(os, idiom, text_size);
+                assert!(cut.is_empty(), "on {os:?}/{idiom:?} with text {text_size}x: {cut:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn running_session_beside_working_sidecar_keeps_own_message_in_sight() {
+        use nsh_core::platform::Idiom;
+
+        const OWN_SAID: &str = "Parent session summary that must remain visible beside the sidecar.";
+        const SIDE_SAID: &str = "Sidecar summary inside its own inset box.";
+
+        #[component]
+        fn AccompaniedTile() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(|| {
+                let shown = |_: usize, spot: Spot| {
+                    let mut item = tile(SessionState::Running, &[SessionState::Running]);
+                    item.glimpse.said = Some(OWN_SAID.into());
+                    item.sidecars[0].glimpse.said = Some(SIDE_SAID.into());
+                    glanced(move || item.clone(), spot, || {}, |_| {})
+                };
+                let none = (SharedString::default(), SharedString::default());
+                let tiles = glance(|| true, view(), || vec![0_usize], || None, shown, none);
+                view().w(px(360.0)).h(px(600.0)).child(tiles)
+            })
+        }
+
+        for (os, idiom) in [(Os::MacOs, Idiom::Desktop), (Os::Ios, Idiom::Pad)] {
+            let mut config = EngineConfig::new(Root::of::<AccompaniedTile>());
+            config.environment.os = os;
+            config.environment.idiom = idiom;
+            config.viewport = Size::new(Points(360.0), Points(600.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:glance").unwrap();
+            app.settle();
+            let texts = app.screen().texts();
+            assert!(
+                texts.contains(&OWN_SAID),
+                "{os:?}/{idiom:?}: parent session's own message disappeared beside a working sidecar; texts={texts:?}"
+            );
+            assert!(texts.contains(&SIDE_SAID), "{os:?}/{idiom:?}: sidecar message missing; texts={texts:?}");
         }
     }
 }

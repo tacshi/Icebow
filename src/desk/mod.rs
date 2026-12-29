@@ -1541,11 +1541,24 @@ impl Desk {
         self.side.get()
     }
 
+    /// Clears any auto-parked state and closes a docked Right Stage or Glance overlay that cannot
+    /// share the window width beside the left sidebar.
+    fn make_room_for_sidebar(&self) {
+        self.stage.set_parked_side(false);
+        let (width, split) = (crate::ui::across(), crate::ui::panes());
+        if should_park_side(width, split, untracked(|| self.stage.is_docked())) {
+            self.stage.close();
+        }
+        if crate::ui::should_park_side_for_glance(width, split, untracked(|| self.glancing())) {
+            self.glancing.set(false);
+        }
+    }
+
     /// Shows (`Some(true)`), parks (`Some(false)`), or toggles (`None`) the left session sidebar.
     ///
-    /// `Some(false)` auto-parks the sidebar when the Right Stage needs the width; `Some(true)`
-    /// restores it only if it had been auto-parked; `None` is an explicit user toggle that clears
-    /// any auto-parked state and closes a docked Right Stage when narrow.
+    /// `Some(false)` auto-parks the sidebar when the Right Stage or Glance needs the width;
+    /// `Some(true)` restores it only if it had been auto-parked; `None` is an explicit user toggle
+    /// that clears any auto-parked state and closes a docked Right Stage or narrow Glance.
     pub(crate) fn set_side(&self, shown: Option<bool>) {
         match shown {
             Some(false) => batch(|| {
@@ -1563,15 +1576,10 @@ impl Desk {
             None => {
                 let opening = !self.side.get_untracked();
                 batch(|| {
-                    self.stage.set_parked_side(false);
-                    if opening
-                        && should_park_side(
-                            crate::ui::across(),
-                            crate::ui::panes(),
-                            untracked(|| self.stage.is_docked()),
-                        )
-                    {
-                        self.stage.close();
+                    if opening {
+                        self.make_room_for_sidebar();
+                    } else {
+                        self.stage.set_parked_side(false);
                     }
                     self.side.set(opening);
                 });
@@ -1597,15 +1605,12 @@ impl Desk {
 
     /// Opens or updates session search (`Some(query)`), or closes it (`None`). When opening
     /// search while the sidebar is hidden or search was inactive, reveals the sidebar (closing a
-    /// docked Right Stage if the window is narrow).
+    /// docked Right Stage or narrow Glance if the window cannot fit both).
     pub(crate) fn set_search(&self, query: Option<String>) {
         match query {
             Some(typed) => batch(|| {
                 if !self.side.get_untracked() || self.searching.listed.with_untracked(Option::is_none) {
-                    self.stage.set_parked_side(false);
-                    if should_park_side(crate::ui::across(), crate::ui::panes(), untracked(|| self.stage.is_docked())) {
-                        self.stage.close();
-                    }
+                    self.make_room_for_sidebar();
                     self.side.set(true);
                 }
                 self.searching.listed.set(Some(typed));

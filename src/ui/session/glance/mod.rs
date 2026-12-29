@@ -22,38 +22,63 @@ use crate::{
 };
 
 /// How tall a tile is with text of the usual size, the same for all so that they line up in rows.
-const GLANCED: f32 = 212.0;
+const GLANCED_DESKTOP: f32 = 272.0;
+/// Taller tile on touch devices so Stage sidecar boxes keep 44pt+ tap targets without crowding.
+const GLANCED_TOUCH: f32 = 288.0;
+
+fn base_tall() -> f32 {
+    if crate::ui::room::fingers() { GLANCED_TOUCH } else { GLANCED_DESKTOP }
+}
 
 /// How tall a tile is: as much taller as the text the person reads is larger, so that it holds as
 /// much.
-fn glanced_tall() -> f32 {
-    (GLANCED * font_scale().max(1.0)).ceil()
+pub(super) fn glanced_tall() -> f32 {
+    (base_tall() * font_scale().max(1.0)).ceil()
 }
 
+const MAX_COLUMNS: usize = 4;
 const PAD: f32 = 20.0;
-const GAP: f32 = 14.0;
-const NARROWEST: f32 = 248.0;
+const GAP: f32 = 16.0;
+const NARROWEST: f32 = 320.0;
+/// Widest the grid grows: just shy of a fifth column so `auto-fill` caps naturally at
+/// [`MAX_COLUMNS`] (4) in the same layout pass without over-stretching tiles on wide monitors.
+const MAX_GRID_WIDTH: f32 = (MAX_COLUMNS + 1) as f32 * NARROWEST + MAX_COLUMNS as f32 * GAP + 2.0 * PAD - 4.0;
+/// Minimum pane width needed to show two Glance tiles side by side.
+const MIN_TWO_COL_PANE: f32 = 2.0 * NARROWEST + GAP + 2.0 * PAD;
+/// Minimum window width where the left sidebar can stay open beside a multi-column Glance grid.
+/// Below this width, opening Glance auto-parks the sidebar so Glance never degrades into a
+/// single-column tile list beside the session list.
+pub const GLANCE_SIDE_BREAKPOINT: f32 = crate::ui::layout::INBOX + MIN_TWO_COL_PANE;
 
-/// How tiles lie in a room so wide: how many to a row, and how wide each is, as the layout's grid
-/// of [`COLUMNS`] lays them.
+/// Whether opening Glance at `window_width` should auto-park the left sidebar so Glance keeps at
+/// least two columns instead of showing a single-column tile list beside the session list.
+pub fn should_park_side_for_glance(window_width: f32, panes_active: bool, glancing: bool) -> bool {
+    panes_active && glancing && window_width < GLANCE_SIDE_BREAKPOINT
+}
+
+/// How tiles lie in a room so wide: how many to a row, how wide each is, and where the centered
+/// max-width grid starts horizontally, matching [`COLUMNS`] + [`MAX_GRID_WIDTH`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Grid {
+    origin_x: f32,
     across: usize,
     width: f32,
 }
 
 impl Grid {
     fn of(room: f32) -> Self {
-        let room = (room - 2.0 * PAD).max(0.0);
-        let across = (((room + GAP) / (NARROWEST + GAP)).floor() as usize).max(1);
-        let width = ((room - GAP * (across - 1) as f32) / across as f32).max(0.0);
-        Self { across, width }
+        let container = room.min(MAX_GRID_WIDTH);
+        let origin_x = ((room - container) * 0.5).max(0.0);
+        let inner = (container - 2.0 * PAD).max(0.0);
+        let across = (((inner + GAP) / (NARROWEST + GAP)).floor() as usize).clamp(1, MAX_COLUMNS);
+        let width = ((inner - GAP * (across - 1) as f32) / across as f32).max(0.0);
+        Self { origin_x, across, width }
     }
 
     /// Where tile `at` lies among tiles so `tall`, `scrolled` up.
     fn frame(self, at: usize, tall: f32, scrolled: f32) -> Frame {
         let (row, column) = (at / self.across, at % self.across);
-        let x = PAD + column as f32 * (self.width + GAP);
+        let x = self.origin_x + PAD + column as f32 * (self.width + GAP);
         let y = PAD + row as f32 * (tall + GAP) - scrolled;
         Frame { x, y, width: self.width, height: tall }
     }
@@ -222,10 +247,10 @@ fn pressed_by(event: &KeyEvent) -> bool {
     !event.repeat && !event.is_composing && !held && matches!(event.key.as_str(), "Enter" | " " | "Space")
 }
 
-/// The columns of the tiles' grid: as many as fit at least [`NARROWEST`] wide, sharing the room
-/// left. Laid out with the pane, they move with it in the same step when the list of sessions comes
-/// or goes, so its glide carries them.
-const COLUMNS: &str = "repeat(auto-fill, minmax(248px, 1fr))";
+/// The columns of the tiles' grid: as many as fit at least [`NARROWEST`] wide, capped at
+/// [`MAX_COLUMNS`] by [`MAX_GRID_WIDTH`], sharing the room left. Laid out with the pane, they move
+/// with it in the same step when the list of sessions comes or goes, so its glide carries them.
+const COLUMNS: &str = "repeat(auto-fill, minmax(320px, 1fr))";
 
 /// Whether a tile at `frame` shows whole in a pane `tall`.
 fn in_sight(frame: Frame, tall: f32) -> bool {
@@ -271,18 +296,28 @@ where
         came_from.set(from);
         reaches.held.set(None);
         shown.set(true);
-        // Only a tile on screen takes the focus, which it is from the next frame.
-        drop(spawn(async move {
-            next_frame().await;
-            if up.get_untracked() && reaches.held.get_untracked().is_none() {
-                reaches.focus(at.unwrap_or(0));
-            }
-        }));
+        // Only a tile on screen takes the focus, which it is from the next frame; skip initial
+        // focus on touch devices so opening Glance by tap does not draw a keyboard focus ring.
+        if is_desktop() {
+            drop(spawn(async move {
+                next_frame().await;
+                if up.get_untracked() && reaches.held.get_untracked().is_none() {
+                    reaches.focus(at.unwrap_or(0));
+                }
+            }));
+        }
         if reduce_motion() {
             under.set(true);
             return;
         }
-        let landing = at.map(|at| Grid::of(pane_frame().width).frame(at, untracked(glanced_tall), 0.0));
+        // When opening Glance auto-parks the sidebar (`< GLANCE_SIDE_BREAKPOINT`), the pane is
+        // about to widen from 1 column to 2+, so hero-shrinking against the pre-park frame would
+        // aim at the wrong spot; fade cleanly instead.
+        let auto_parks = should_park_side_for_glance(crate::ui::across(), crate::ui::panes(), true);
+        let landing = (!auto_parks)
+            .then_some(at)
+            .flatten()
+            .map(|at| Grid::of(pane_frame().width).frame(at, untracked(glanced_tall), 0.0));
         let went = match landing.filter(|frame| in_sight(*frame, pane_frame().height)) {
             Some(frame) => zoom.play(motion::shrinks_into(motion::onto(pane_frame(), frame))),
             None => zoom.play(motion::sinks_away()),
@@ -304,8 +339,12 @@ where
         }
         let all = tiles();
         let at = open().and_then(|key| all.iter().position(|one| *one == key));
+        let auto_parks = should_park_side_for_glance(crate::ui::across(), crate::ui::panes(), true);
         let grid = Grid::of(pane_frame().width);
-        let leaving = at.map(|at| grid.frame(at, untracked(glanced_tall), scrolled.get_untracked()));
+        let leaving = (!auto_parks)
+            .then_some(at)
+            .flatten()
+            .map(|at| grid.frame(at, untracked(glanced_tall), scrolled.get_untracked()));
         let spec = match leaving.filter(|frame| in_sight(*frame, pane_frame().height)) {
             Some(frame) => motion::grows_from(motion::onto(pane_frame(), frame)),
             None => motion::comes_up(),
@@ -344,12 +383,13 @@ where
         .child(pane);
     let row = move |key: ReadSignal<K>, place: ReadSignal<usize>| {
         let (key, at) = (key.get_untracked(), place.get_untracked());
-        let grid = Grid::of(room.get_untracked().0);
+        let auto_parks = should_park_side_for_glance(crate::ui::across(), crate::ui::panes(), true);
+        let grid = Grid::of(if auto_parks { crate::ui::across() } else { room.get_untracked().0 });
         let from = came_from.with_untracked(|from| from.clone());
         let hero = from.as_ref().and_then(|from| tiles().iter().position(|one| one == from));
         let rises = match hero {
             _ if !opened_on.with(|all| all.contains(&key)) => motion::tile_rises(0),
-            Some(hero) if hero == at => motion::tile_lands(),
+            Some(hero) if hero == at && !auto_parks => motion::tile_lands(),
             Some(hero) => motion::tile_rises(grid.apart(at, hero)),
             None => motion::tile_rises(grid.apart(at, 0)),
         };
@@ -397,6 +437,15 @@ where
                 let _ = step_glance(way);
             });
         }
+        // On touch devices initial tile focus is skipped to avoid a stray focus ring on tap;
+        // still allow Return from a hardware keyboard (e.g. after ⇧⌘\) to open the current/first tile.
+        if !is_desktop() {
+            on_key_with("enter", keys, move |_| {
+                if reaches.held.get_untracked().is_none() {
+                    let _ = activate_glance();
+                }
+            });
+        }
         let laid = element_ref();
         // As tiles go, the ones after them glide into their places.
         let had = stored(Vec::new());
@@ -407,9 +456,19 @@ where
             }
         });
         let rows = each(tiles, |key: &K| key.clone(), row);
-        let grid = view().grid().grid_template_columns(COLUMNS).p(px(PAD)).gap(px(GAP)).element_ref(&laid).child(rows);
-        let scroll =
-            scroll().flex_1().on_scroll(move |scroll: &ScrollEvent| scrolled.set(scroll.offset.y.0)).child(grid);
+        let grid = view()
+            .w_full()
+            .max_w(px(MAX_GRID_WIDTH))
+            .grid()
+            .grid_template_columns(COLUMNS)
+            .p(px(PAD))
+            .gap(px(GAP))
+            .element_ref(&laid)
+            .child(rows);
+        let scroll = scroll()
+            .flex_1()
+            .on_scroll(move |scroll: &ScrollEvent| scrolled.set(scroll.offset.y.0))
+            .child(view().w_full().items_center().child(grid));
         let (title, words) = none.clone();
         let empty = when(move || tiles().is_empty(), move || notice(title.clone(), words.clone(), None::<View>));
         view().absolute().inset_0().bind_motion(&sinking).test_id("glance").child(scroll).child(empty)
@@ -480,30 +539,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tiles_fill_rows_as_many_as_fit_at_least_their_narrowest() {
-        assert_eq!(Grid::of(860.0), Grid { across: 3, width: 264.0 });
-        assert_eq!(Grid::of(560.0), Grid { across: 2, width: 253.0 });
-        assert_eq!(Grid::of(300.0).across, 1, "a narrow pane still has one to a row");
-        assert_eq!(Grid::of(2400.0).across, 9);
-        assert_eq!(Grid::of(0.0), Grid { across: 1, width: 0.0 });
+    fn tiles_fill_rows_responsively_up_to_four_columns_and_center_when_wider() {
+        assert_eq!(Grid::of(1600.0), Grid { origin_x: 0.0, across: 4, width: 378.0 });
+        assert_eq!(Grid::of(1408.0), Grid { origin_x: 0.0, across: 4, width: 330.0 });
+        assert_eq!(Grid::of(1100.0), Grid { origin_x: 0.0, across: 3, width: 342.66666 });
+        assert_eq!(Grid::of(780.0), Grid { origin_x: 0.0, across: 2, width: 362.0 });
+        assert_eq!(Grid::of(834.0), Grid { origin_x: 0.0, across: 2, width: 389.0 });
+        assert_eq!(Grid::of(514.0).across, 1, "a narrow pane still has one to a row");
+        assert_eq!(Grid::of(2400.0), Grid { origin_x: 350.0, across: 4, width: 403.0 }, "wide displays cap at 4");
+        assert_eq!(Grid::of(0.0), Grid { origin_x: 0.0, across: 1, width: 0.0 });
         assert!(COLUMNS.contains(&format!("minmax({NARROWEST}px, 1fr)")), "the grid lays them as this reckons");
+        assert!(
+            MAX_GRID_WIDTH - 2.0 * PAD < (MAX_COLUMNS + 1) as f32 * NARROWEST + MAX_COLUMNS as f32 * GAP,
+            "max grid width keeps auto-fill strictly at or below MAX_COLUMNS"
+        );
+    }
+
+    #[test]
+    fn narrow_split_windows_auto_park_sidebar_so_glance_never_degrades_to_one_column_beside_list() {
+        assert!(should_park_side_for_glance(834.0, true, true), "iPad 11 portrait parks sidebar");
+        assert!(should_park_side_for_glance(1015.0, true, true));
+        assert!(!should_park_side_for_glance(1016.0, true, true), "at 1016pt, 2 columns fit beside sidebar");
+        assert!(!should_park_side_for_glance(1024.0, true, true), "iPad 13 portrait fits 2 columns beside sidebar");
+        assert!(!should_park_side_for_glance(1100.0, true, true));
+        assert!(!should_park_side_for_glance(834.0, true, false), "only parks while glancing");
+        assert!(!should_park_side_for_glance(700.0, false, true), "no sidebar to park when !panes()");
     }
 
     #[test]
     fn a_tile_lies_in_its_row_and_column_and_moves_up_as_they_scroll() {
-        let grid = Grid::of(860.0);
-        assert_eq!(grid.frame(0, GLANCED, 0.0), Frame { x: PAD, y: PAD, width: 264.0, height: GLANCED });
-        let fifth = grid.frame(4, GLANCED, 0.0);
-        assert_eq!((fifth.x, fifth.y), (PAD + 264.0 + GAP, PAD + GLANCED + GAP));
-        assert_eq!(grid.frame(4, GLANCED, 100.0).y, fifth.y - 100.0);
-        assert!(in_sight(grid.frame(4, GLANCED, 0.0), 2.0 * (GLANCED + GAP) + PAD));
-        assert!(!in_sight(grid.frame(4, GLANCED, 0.0), GLANCED + PAD), "below the pane's foot");
-        assert!(!in_sight(grid.frame(0, GLANCED, 30.0), 900.0), "scrolled above its top");
+        let grid = Grid::of(1100.0);
+        assert_eq!(
+            grid.frame(0, GLANCED_DESKTOP, 0.0),
+            Frame { x: PAD, y: PAD, width: grid.width, height: GLANCED_DESKTOP }
+        );
+        let fifth = grid.frame(4, GLANCED_DESKTOP, 0.0);
+        assert_eq!((fifth.x, fifth.y), (PAD + grid.width + GAP, PAD + GLANCED_DESKTOP + GAP));
+        assert_eq!(grid.frame(4, GLANCED_DESKTOP, 100.0).y, fifth.y - 100.0);
+        assert!(in_sight(grid.frame(4, GLANCED_DESKTOP, 0.0), 2.0 * (GLANCED_DESKTOP + GAP) + PAD));
+        assert!(!in_sight(grid.frame(4, GLANCED_DESKTOP, 0.0), GLANCED_DESKTOP + PAD), "below the pane's foot");
+        assert!(!in_sight(grid.frame(0, GLANCED_DESKTOP, 30.0), 900.0), "scrolled above its top");
+
+        let wide = Grid::of(2400.0);
+        assert_eq!(wide.frame(0, GLANCED_DESKTOP, 0.0).x, wide.origin_x + PAD);
     }
 
     #[test]
     fn an_arrow_key_moves_along_a_row_or_up_and_down_a_column_and_stays_put_at_an_edge() {
-        let grid = Grid { across: 3, width: 200.0 };
+        let grid = Grid { origin_x: 0.0, across: 3, width: 340.0 };
         assert_eq!(grid.moved(4, Way::Left, 7), 3);
         assert_eq!(grid.moved(3, Way::Left, 7), 3, "the start of a row");
         assert_eq!(grid.moved(4, Way::Right, 7), 5);
@@ -518,7 +601,7 @@ mod tests {
 
     #[test]
     fn tiles_are_as_far_apart_as_their_rows_and_columns() {
-        let grid = Grid { across: 3, width: 200.0 };
+        let grid = Grid { origin_x: 0.0, across: 3, width: 340.0 };
         assert_eq!(grid.apart(2, 2), 0);
         assert_eq!(grid.apart(1, 2), 1);
         assert_eq!(grid.apart(5, 2), 1, "the one under it");

@@ -133,6 +133,16 @@ impl BarButton {
         Self { shown: Some(Rc::new(shown)), ..self }
     }
 
+    /// Narrows visibility with an additional condition without replacing any existing [`shown_when`]
+    /// predicate on this button.
+    pub fn and_shown_when(self, extra: impl Fn() -> bool + 'static) -> Self {
+        let shown: Holds = match self.shown {
+            Some(prev) => Rc::new(move || prev() && extra()),
+            None => Rc::new(extra),
+        };
+        Self { shown: Some(shown), ..self }
+    }
+
     /// While `waits`, Icebow's button wears a dot and iOS's shows `symbol`.
     pub fn waiting(self, waits: impl Fn() -> bool + 'static, symbol: &'static str) -> Self {
         Self { waits: Some((Rc::new(waits), symbol)), ..self }

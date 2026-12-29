@@ -2,8 +2,8 @@
 //! is doing, what its agent said last and how far along it is, until it finishes. The agents beside
 //! a session show on its tile, which stays while any of them works. A tile opens its session, and an
 //! agent on it opens in the Stage beside that; Glance pressed again, Escape or Back goes back to what
-//! the pane showed, which stays under it as it was. A computer's, while the list of sessions has room
-//! beside the pane.
+//! the pane showed, which stays under it as it was. Available on computers and tablets whenever split
+//! panes are shown (`panes()`).
 
 use crate::i18n::{said, tr, tr_string};
 use std::{
@@ -27,8 +27,8 @@ use crate::{
     screens::panels::rex,
     timeline::Glimpse,
     ui::{
-        Face, Glanced, GlancedSidecar, Icon, Ink, LineField, NavFocusable, Spot, action_tooltip, bindable, glance,
-        glanced, glides, ink, sidebar_icon_button,
+        BarButton, Face, Glanced, GlancedSidecar, Icon, Ink, LineField, NavFocusable, Spot, action_tooltip, bindable,
+        glance, glanced, glides, ink, sidebar_icon_button,
     },
 };
 
@@ -94,25 +94,29 @@ fn rex_counts(desk: Desk) -> (usize, usize) {
     (working, needing)
 }
 
-/// The button after the one that shows or hides the list of sessions.
+fn available(desk: Desk) -> bool {
+    if desk.has_sessions() {
+        return true;
+    }
+    let (rex_working, rex_needing) = rex_counts(desk);
+    rex_working + rex_needing > 0
+}
+
+fn toggle_label(desk: Desk) -> SharedString {
+    if desk.glancing() {
+        tr("app.sessions_glance.close_glance")
+    } else {
+        tr("app.sessions_glance.glance_at_the_sessions")
+    }
+}
+
+/// The button after the one that shows or hides the list of sessions on desktop.
 pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    let show = computed(move || {
-        if desk.has_sessions() {
-            return true;
-        }
-        let (rex_working, rex_needing) = rex_counts(desk);
-        rex_working + rex_needing > 0
-    });
+    let show = computed(move || available(desk) || desk.glancing());
     when(
         move || show.get(),
         move || {
-            let base = move || {
-                if desk.glancing() {
-                    tr("app.sessions_glance.close_glance")
-                } else {
-                    tr("app.sessions_glance.glance_at_the_sessions")
-                }
-            };
+            let base = move || toggle_label(desk);
             let name = action_tooltip(base, ActionId::NavGlance);
             let toggle_glance = move || desk.set_glancing(!untracked(|| desk.glancing()));
             let trigger = sidebar_icon_button(Icon::Glance, name, on_sidebar);
@@ -135,6 +139,22 @@ pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static)
             )
         },
     )
+}
+
+/// The Glance toggle in a tablet's system pane bar (SF Symbol `square.grid.2x2`, filling to
+/// `square.grid.2x2.fill` while Glance is open).
+pub(super) fn bar_button(desk: Desk) -> BarButton {
+    BarButton::new(
+        "toggle-glance",
+        Icon::Glance,
+        "square.grid.2x2",
+        move || toggle_label(desk),
+        move || {
+            desk.set_glancing(!untracked(|| desk.glancing()));
+        },
+    )
+    .shown_when(move || available(desk) || desk.glancing())
+    .open_while(move || desk.glancing(), "square.grid.2x2.fill")
 }
 
 /// Shows or hides the list of sessions: while Glance shows, its tiles glide to their new places.
@@ -202,11 +222,12 @@ pub(super) fn over(desk: Desk, field: LineField, rex_open: rex::Open, pane: impl
         drop(opened.get());
         untracked(|| desk.set_glancing(false));
     });
-    // The tiles take the keyboard from the Line, which has it back as Glance closes.
+    // On desktop, the tiles take the keyboard from the Line, which has it back as Glance closes.
+    // On touch devices, leave the software keyboard dismissed when Glance closes.
     let lent = Cell::new(false);
     effect(move || {
         if desk.glancing() {
-            lent.set(untracked(|| field.is_focused()));
+            lent.set(is_desktop() && untracked(|| field.is_focused()));
         } else if lent.replace(false) {
             drop(spawn(async move {
                 next_frame().await;

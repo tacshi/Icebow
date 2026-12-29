@@ -742,7 +742,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         None,
         move || composer::bar(desk, field, ways.gh, composing, composer_blocked, phone, phone.then(|| bars.dock())),
     );
-    if !(is_desktop() && panes()) {
+    if !panes() {
         desk.set_glancing(false);
     }
     let over_result = QuoteCover::new(move || ways.over_result());
@@ -1283,27 +1283,29 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             "pane",
             Some(bars.pane()),
             || {},
-            pane(desk, field, ways.gh, ways.rex, composing, open),
+            glance::over(desk, field, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open)),
         );
         let (side, pane) = (stack(side, None::<View>), stack(pane, None::<View>));
         let top = Top::<View>::System;
-        let line = steps_aside(move || ways.rex.is_active(), line);
+        let line = steps_aside(move || desk.glancing() || ways.rex.is_active(), line);
         let docked_stage = stage::docked(desk, move || beside(desk), field);
         let swipes = PaneSwipes {
             on_hide_side: Some(Rc::new(move || {
                 if untracked(|| beside(desk)) {
-                    desk.set_side(None);
+                    glance::toggle_side(desk);
                 }
             })),
             on_show_side: Some(Rc::new(move || {
                 if !untracked(|| beside(desk)) {
-                    desk.set_side(None);
+                    glance::toggle_side(desk);
                 }
             })),
             on_open_stage: Some(Rc::new(move || {
-                let _ = desk.stage().reopen_last();
+                if !untracked(|| desk.glancing()) {
+                    let _ = desk.stage().reopen_last();
+                }
             })),
-            stage_open: Some(Rc::new(move || desk.stage().is_open())),
+            stage_open: Some(Rc::new(move || desk.stage().is_open() || desk.glancing())),
         };
         frame_with_swipes(top, side, pane, move || beside(desk), docked_stage, stage_full, trouble, line, cover, swipes)
     } else if panes() {
@@ -1482,6 +1484,17 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         let hw_keys = KeyOptions { over_focused: true.into(), ..KeyOptions::default() };
         on_key_with("mod+k", hw_keys, move |_| ways.palette.set(Some(palette::Mode::All)));
         on_key_with("mod+shift+p", hw_keys, move |_| ways.palette.set(Some(palette::Mode::Commands)));
+        on_key_with("mod+shift+\\", hw_keys, move |_| {
+            if panes() && !untracked(|| ways.over()) {
+                desk.set_glancing(!untracked(|| desk.glancing()));
+            }
+        });
+        let esc_keys = KeyOptions { when: When::NotEditing, ..KeyOptions::default() };
+        on_key_with("escape", esc_keys, move |_| {
+            if untracked(|| desk.glancing()) && !untracked(|| ways.over()) {
+                desk.set_glancing(false);
+            }
+        });
         let prev_overlays = std::cell::Cell::new(0_u16);
         effect(move || {
             let now = ways.non_palette_overlays();

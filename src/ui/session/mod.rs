@@ -11,7 +11,7 @@ pub(super) mod turn;
 
 pub use asks::{Answers, ErrandSelection, asking_card, errand_request_body, offer_card, questions_form, request_card};
 pub use error_card::{stall_warning_strip, stopped_strip};
-pub use glance::{Glanced, GlancedSidecar, Spot, glance, glanced, steps_aside};
+pub use glance::{Glanced, GlancedSidecar, Spot, glance, glanced, should_park_side_for_glance, steps_aside};
 pub use parallel_tree::{
     TreeStep, TreeStepStatus, TreeTone, auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron,
     format_elapsed_ms, live_clock_ms, quiet_tree_card, step_rail_list, tree_divider, tree_header_glyph, tree_meta_text,

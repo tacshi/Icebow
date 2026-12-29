@@ -9,7 +9,7 @@ use nsh_core::{MouseEvent, prelude::*};
 
 use super::{
     Spot,
-    doing::{DOING_LINE, Doing, now, said, todo_bar, todos_counted},
+    doing::{DOING_LINE, Doing, now, said_compact, todo_bar, todos_counted},
     pressed_by,
 };
 use crate::{
@@ -114,7 +114,7 @@ pub(super) fn sidecar_box(
         .child(counted)
         .child(more)
         .child(mark);
-    let words = said(
+    let words = said_compact(
         move || sidecar.with(|sidecar| sidecar.glimpse.said.clone().unwrap_or_default()),
         move || drawn.with(|drawn| drawn.said),
     );
@@ -123,12 +123,14 @@ pub(super) fn sidecar_box(
     let handle = sidecar.with_untracked(|sidecar| sidecar.handle.clone());
     let on_press: Rc<dyn Fn()> = Rc::new(on_press);
     let on_key = Rc::clone(&on_press);
+    let touch = crate::ui::room::fingers();
     view()
         .items_stretch()
         .flex_shrink_0()
         .gap_1()
-        .px_2()
-        .py_1()
+        .px_2p5()
+        .when(touch, |v| v.min_h(px(crate::ui::room::touch_target())).justify_center().py_2())
+        .when(!touch, |v| v.py_1p5())
         .rounded(crate::ui::paint::CORNER_SM)
         .border_1()
         .border_color(
@@ -141,9 +143,15 @@ pub(super) fn sidecar_box(
         .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(move |s| {
-            s.bg(move || if asking() { tokens::ink(Ink::AttentionWash) } else { theme().foreground.opacity(0.1) })
-                .border_color(move || if asking() { tokens::ink(Ink::Attention) } else { theme().border.opacity(0.0) })
+        .when(is_desktop(), |v| {
+            v.hover(move |s| {
+                s.bg(move || if asking() { tokens::ink(Ink::AttentionWash) } else { theme().foreground.opacity(0.1) })
+                    .border_color(
+                        move || {
+                            if asking() { tokens::ink(Ink::Attention) } else { theme().border.opacity(0.0) }
+                        },
+                    )
+            })
         })
         .active(|s| {
             s.bg(

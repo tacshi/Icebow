@@ -3,7 +3,7 @@ use crate::i18n::Tr;
 use crate::i18n::tr;
 use crate::ui::room;
 
-pub(super) const INBOX: f32 = 320.0;
+pub(crate) const INBOX: f32 = 320.0;
 
 /// Distance (in points) a mobile session list must be pulled past its top to open the Command Palette.
 pub(crate) const PULL_COMMAND_THRESHOLD: f32 = 56.0;
