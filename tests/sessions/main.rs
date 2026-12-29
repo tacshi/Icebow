@@ -685,16 +685,18 @@ fn on_a_phone_or_a_tablet_back_closes_the_session_and_what_covers_the_screen() -
 }
 
 #[test]
-fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session() -> Result<(), String> {
+fn tapping_back_navigation_returns_to_list_while_stage_sheet_is_open() -> Result<(), String> {
     use std::sync::{Arc, Mutex};
 
     let bench = Bench::new("stage-sheet-back");
     let _host = bench.host(5);
 
-    // 1. Phone (iOS): opening a Stage sheet on a session or composing page sets `prevent_back`
-    //    (`pop_on_back = false`) on the top NavPage so tapping `<` dispatches `BackRequest` and
-    //    collapses the sheet instead of popping the page; Android/system `back()` does the same.
-    let screens: Arc<Mutex<Vec<(nsh_core::NodeId, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    // 1. Phone (iOS): opening a Stage sheet on a session or composing page keeps `pop_on_back`
+    //    enabled (`prevent_back = false`) so tapping `<` closes the sheet and returns directly to
+    //    the list in one tap, while disabling `pop_on_swipe` (`gesture_enabled = false`) so left-
+    //    edge swipes belong to the Stage sheet; Android/system `back()` still collapses the sheet
+    //    first before leaving the session.
+    let screens: Arc<Mutex<Vec<(nsh_core::NodeId, bool, bool)>>> = Arc::new(Mutex::new(Vec::new()));
     let tracked = Arc::clone(&screens);
     let mut phone = bench.touch(PHONE);
     phone.observe(move |_, batch| {
@@ -702,29 +704,37 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
         for item in &batch.items {
             match item {
                 nsh_core::MountItem::ScreenConfig { id, config } => {
-                    if let Some(entry) = list.iter_mut().find(|(node, _)| *node == *id) {
+                    if let Some(entry) = list.iter_mut().find(|(node, ..)| *node == *id) {
                         entry.1 = config.prevent_back;
+                        entry.2 = config.gesture_enabled;
                     } else {
-                        list.push((*id, config.prevent_back));
+                        list.push((*id, config.prevent_back, config.gesture_enabled));
                     }
                 }
                 nsh_core::MountItem::Delete { id } => {
-                    list.retain(|(node, _)| *node != *id);
+                    list.retain(|(node, ..)| *node != *id);
                 }
                 _ => {}
             }
         }
     });
-    let top_screen = || -> (nsh_core::NodeId, bool) {
+    let top_screen = || -> (nsh_core::NodeId, bool, bool) {
         let list = screens.lock().unwrap();
         *list.last().expect("at least one NavPage mounted")
+    };
+    let tap_header_back = |app: &mut Headless, page: nsh_core::NodeId| {
+        // Mirrors iOS `navigationBar:shouldPopItem:` and Android `StackBox.back()` when
+        // `prevent_back == false`: `BackRequest` fires before the native pop, then `Dismiss`.
+        app.engine().control().dispatch_event(page, nsh_core::EventKind::BackRequest, nsh_core::EventPayload::None);
+        app.engine().control().dispatch_event(page, nsh_core::EventKind::Dismiss, nsh_core::EventPayload::None);
     };
 
     phone.wait_for("Nothing here yet")?;
     say(&mut phone, "The first thing")?;
     phone.wait_for(FOLDED)?;
-    let (session_page, prevent_before) = top_screen();
+    let (session_page, prevent_before, swipe_before) = top_screen();
     assert!(!prevent_before, "session page pops normally when no Stage sheet is open");
+    assert!(swipe_before, "session page swipe-back is enabled when no Stage sheet is open");
 
     // Open Terminal in the Stage sheet over the open session.
     phone.press("id:session-more")?;
@@ -732,23 +742,22 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
     phone.press("id:terminal-button")?;
     phone.wait_for("id:terminal")?;
     phone.settle();
-    let (page_id, prevent_open) = top_screen();
+    let (page_id, prevent_open, swipe_open) = top_screen();
     assert_eq!(page_id, session_page, "opening the sheet stays on the session page");
-    assert!(prevent_open, "session page keeps itself (`pop_on_back = false`) while Stage sheet is open");
+    assert!(!prevent_open, "session page keeps `pop_on_back = true` so `<` returns directly to the list");
+    assert!(!swipe_open, "session page disables `pop_on_swipe` while Stage sheet is open");
 
-    // Tap the iOS/Android system navigation `<` back button (direct `BackRequest` on the NavPage).
-    phone.engine().control().dispatch_event(
-        session_page,
-        nsh_core::EventKind::BackRequest,
-        nsh_core::EventPayload::None,
-    );
+    // Tap the iOS/Android system navigation `<` back button: closes the sheet and returns directly
+    // to the list without a second tap.
+    tap_header_back(&mut phone, session_page);
     phone.wait_for_gone("id:terminal", GONE)?;
-    phone.wait_for(FOLDED)?;
-    let (_, prevent_after) = top_screen();
-    assert!(!prevent_after, "collapsing the sheet restores `pop_on_back = true`");
+    phone.wait_for_gone(FOLDED, GONE)?;
+    phone.wait_for("text:/^Done$/")?;
 
-    // Re-open the Stage sheet and verify swipe-back from the left edge collapses it (while middle
-    // drags and short edge drags leave it open).
+    // Re-open the session and Stage sheet, and verify swipe-back from the left edge collapses only
+    // the sheet (while middle drags and short edge drags leave it open).
+    phone.press("The first thing")?;
+    phone.wait_for(FOLDED)?;
     phone.press("id:session-more")?;
     phone.wait_for("id:terminal-button")?;
     phone.press("id:terminal-button")?;
@@ -769,8 +778,9 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
     )?;
     phone.wait_for_gone("id:terminal", GONE)?;
     phone.wait_for(FOLDED)?;
-    let (_, prevent_after_swipe) = top_screen();
-    assert!(!prevent_after_swipe, "swiping back to collapse the sheet restores `pop_on_back = true`");
+    let (_, prevent_after_swipe, swipe_after_swipe) = top_screen();
+    assert!(!prevent_after_swipe, "pop_on_back remains enabled after swiping the sheet away");
+    assert!(swipe_after_swipe, "swiping back to collapse the sheet restores `pop_on_swipe = true`");
 
     // Re-open the Stage sheet and trigger system back (`Ways::takes_back`).
     phone.press("id:session-more")?;
@@ -786,25 +796,19 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
     phone.wait_for_gone(FOLDED, GONE)?;
     phone.wait_for("text:/^Done$/")?;
 
-    // 2. Phone New Session (`Composing`) page: tapping `<` collapses the Stage sheet without leaving.
+    // 2. Phone New Session (`Composing`) page: tapping `<` closes the Stage sheet and returns
+    //    directly to the list.
     compose(&mut phone)?;
     phone.press("id:computer-tools")?;
     phone.wait_for("id:terminal-button")?;
     phone.press("id:terminal-button")?;
     phone.wait_for("id:terminal")?;
     phone.settle();
-    let (composing_page, prevent_composing) = top_screen();
-    assert!(prevent_composing, "composing page keeps itself while Stage sheet is open");
-    phone.engine().control().dispatch_event(
-        composing_page,
-        nsh_core::EventKind::BackRequest,
-        nsh_core::EventPayload::None,
-    );
+    let (composing_page, prevent_composing, swipe_composing) = top_screen();
+    assert!(!prevent_composing, "composing page keeps `pop_on_back = true` while Stage sheet is open");
+    assert!(!swipe_composing, "composing page disables `pop_on_swipe` while Stage sheet is open");
+    tap_header_back(&mut phone, composing_page);
     phone.wait_for_gone("id:terminal", GONE)?;
-    phone.wait_for(LINE)?;
-    let (_, prevent_composing_after) = top_screen();
-    assert!(!prevent_composing_after, "collapsing the sheet on composing restores `pop_on_back = true`");
-    phone.back()?;
     phone.wait_for("text:/^Done$/")?;
     drop(phone);
 

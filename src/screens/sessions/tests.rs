@@ -1446,3 +1446,209 @@ fn the_card_of_a_started_session_opens_it_in_main_on_whichever_computer_it_is() 
         assert_eq!(lost, 0, "its computer is not paired here");
     }
 }
+
+#[test]
+fn phone_back_button_returns_directly_to_list_when_stage_sheet_is_open() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{
+        GitHubKind, ProjectId, SessionId, SessionState, SessionSummary, Simulator, SimulatorId, System,
+    };
+    use nsh_core::{
+        geometry::{Points, Size},
+        platform::{Idiom, Os},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::{History, Ways, inbox::gone, screen};
+    use crate::{
+        desk::Desk,
+        screens::{github, palette, panels::rex, settings},
+        stage::SurfaceId,
+        ui::{OpenLink, for_form, pressable},
+    };
+
+    #[component]
+    fn PhoneSheetBackHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-phone-sheet-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&root);
+
+        let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+        let host = untracked(|| desk.hosts())[0];
+        let session_id = SessionId("w-sheet".into());
+        host.hear_for_test(Update::Host("RockyMac".into()));
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Simulators(vec![Simulator {
+            id: SimulatorId("sim-1".into()),
+            name: "iPhone 16".into(),
+            system: System::Ios,
+        }]));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            title: "Face ID for macOS Touch".into(),
+            projects: vec!["Icebow".into()],
+            state: SessionState::Done,
+            settled: false,
+            turns: 1,
+            agent: "Antigravity".into(),
+            ..gone(&session_id)
+        }]));
+        host.hear_for_test(Update::Steps {
+            session: session_id.clone(),
+            steps: vec![mk_step(By::Person, "Check PR", 1), mk_step(By::Answer, "Opened PR #778.", 2)],
+        });
+
+        let open: settings::Open = signal(None);
+        let opener = settings::Opener::new(open);
+        provide_context(opener);
+        let gh = github::Open::new(desk, opener);
+        let rex_open = rex::Open::new();
+        provide_context(desk.keybindings());
+        provide_context(OpenLink(Rc::new(|_, _, _| false)));
+        let ways = Ways {
+            desk,
+            open,
+            gh,
+            rex: rex_open,
+            history: History::start(desk, rex_open),
+            composing: signal(false),
+            quota: signal(false),
+            palette: signal(None),
+        };
+
+        let open_session = {
+            let sid = session_id.clone();
+            move || desk.open_on(&host, &sid)
+        };
+        let open_pr_sheet = {
+            let sid = session_id.clone();
+            move || {
+                desk.stage().open_github_item_in_stage(
+                    host,
+                    ProjectId("p1".into()),
+                    GitHubKind::PullRequest,
+                    778,
+                    Some((host, sid.clone())),
+                );
+            }
+        };
+        let open_terminal_sheet = move || {
+            desk.stage().open(SurfaceId::terminal());
+        };
+        let open_simulator_sheet = move || {
+            desk.stage().open(SurfaceId::simulator());
+        };
+        let open_palette = move || {
+            ways.palette.set(Some(palette::Mode::All));
+        };
+        let start_composing = move || {
+            host.close_session();
+            ways.composing.set(true);
+        };
+        let status = move || {
+            let session = host.shown_session().map(|s| s.id.0).unwrap_or_else(|| "list".to_owned());
+            let composing = ways.composing.get();
+            let stage_open = desk.stage().is_open();
+            let palette_open = ways.palette.with(Option::is_some);
+            SharedString::from(format!(
+                "STATE:session={session},composing={composing},stage={stage_open},palette={palette_open}"
+            ))
+        };
+
+        let dir_to_clean = root.clone();
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        let controls = view()
+            .absolute()
+            .top_0()
+            .left_0()
+            .child(
+                view()
+                    .flex_row()
+                    .child(pressable().test_id("open-session").size(px(10.0)).on_press(open_session).child(text("")))
+                    .child(pressable().test_id("open-pr-sheet").size(px(10.0)).on_press(open_pr_sheet).child(text("")))
+                    .child(
+                        pressable()
+                            .test_id("open-terminal-sheet")
+                            .size(px(10.0))
+                            .on_press(open_terminal_sheet)
+                            .child(text("")),
+                    )
+                    .child(
+                        pressable()
+                            .test_id("open-simulator-sheet")
+                            .size(px(10.0))
+                            .on_press(open_simulator_sheet)
+                            .child(text("")),
+                    )
+                    .child(pressable().test_id("open-palette").size(px(10.0)).on_press(open_palette).child(text("")))
+                    .child(
+                        pressable().test_id("start-composing").size(px(10.0)).on_press(start_composing).child(text("")),
+                    ),
+            )
+            .child(text(status).test_id("nav-state"));
+
+        // Mount `screen(...)` without the root Android hardware `on_back_press` handler so
+        // `Headless::back` drives the `NavPage` header back button directly (iOS `<` / Android
+        // toolbar arrow).
+        view().relative().flex_1().child(for_form(move || screen(desk, open, ways))).child(controls)
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PhoneSheetBackHarness>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = Size::new(Points(390.0), Points(844.0));
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // 1. Open session + PR sheet: a single header back tap closes the sheet and returns directly to the list.
+    app.wait_for("id:open-session")?;
+    app.press("id:open-session")?;
+    app.wait_for("text:STATE:session=w-sheet,composing=false,stage=false,palette=false")?;
+    app.press("id:open-pr-sheet")?;
+    app.wait_for("text:STATE:session=w-sheet,composing=false,stage=true,palette=false")?;
+
+    app.back()?;
+    app.wait_for("text:STATE:session=list,composing=false,stage=false,palette=false")?;
+
+    // 2. Open session + Terminal sheet (host-scoped, does not auto-close on session switch):
+    //    a single header back tap still closes the sheet and returns directly to the list.
+    app.press("id:open-session")?;
+    app.press("id:open-terminal-sheet")?;
+    app.wait_for("text:STATE:session=w-sheet,composing=false,stage=true,palette=false")?;
+
+    app.back()?;
+    app.wait_for("text:STATE:session=list,composing=false,stage=false,palette=false")?;
+
+    // 3. Open session + Simulator sheet (which sits below the nav bar at `room_above()`):
+    //    a single header back tap also closes the Simulator sheet and returns directly to the list.
+    app.press("id:open-session")?;
+    app.press("id:open-simulator-sheet")?;
+    app.wait_for("text:STATE:session=w-sheet,composing=false,stage=true,palette=false")?;
+
+    app.back()?;
+    app.wait_for("text:STATE:session=list,composing=false,stage=false,palette=false")?;
+
+    // 4. Blocking overlay (Command Palette) still intercepts back without popping the session.
+    app.press("id:open-session")?;
+    app.press("id:open-palette")?;
+    app.wait_for("text:STATE:session=w-sheet,composing=false,stage=false,palette=true")?;
+
+    app.back()?;
+    app.wait_for("text:STATE:session=w-sheet,composing=false,stage=false,palette=false")?;
+    app.back()?;
+    app.wait_for("text:STATE:session=list,composing=false,stage=false,palette=false")?;
+
+    // 5. Composing page with Terminal sheet open also returns directly to the list on a single back tap.
+    app.press("id:start-composing")?;
+    app.press("id:open-terminal-sheet")?;
+    app.wait_for("text:STATE:session=list,composing=true,stage=true,palette=false")?;
+
+    app.back()?;
+    app.wait_for("text:STATE:session=list,composing=false,stage=false,palette=false")?;
+    Ok(())
+}
