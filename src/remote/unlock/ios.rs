@@ -2,6 +2,29 @@ use crate::i18n::{tr_args_string, tr_string};
 
 use std::ffi::{c_char, c_void};
 
+#[cfg(not(test))]
+pub(super) fn biometry_type() -> isize {
+    use objc2::{
+        msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
+
+    #[link(name = "LocalAuthentication", kind = "framework")]
+    unsafe extern "C" {
+        #[link_name = "OBJC_CLASS_$_LAContext"]
+        static LA_CONTEXT: AnyClass;
+    }
+    const BIOMETRICS: isize = 1; // LAPolicyDeviceOwnerAuthenticationWithBiometrics
+    // canEvaluatePolicy populates biometryType even when authentication is unavailable.
+    // It doesn't prompt or check the user's identity.
+    unsafe {
+        let context: Retained<AnyObject> = msg_send![&LA_CONTEXT, new];
+        let _: Bool = msg_send![&context, canEvaluatePolicy: BIOMETRICS, error: std::ptr::null_mut::<*mut AnyObject>()];
+        msg_send![&context, biometryType]
+    }
+}
+
 type Ref = *const c_void;
 
 #[repr(C)]

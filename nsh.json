@@ -44,7 +44,7 @@
         "_icebow._udp"
       ],
       "NSCameraUsageDescription": "Icebow reads the pairing code your host shows.",
-      "NSFaceIDUsageDescription": "Icebow unlocks your computer, and answers when its system asks for your password, with the password you kept here, once Face ID knows it is you.",
+      "NSFaceIDUsageDescription": "Use Face ID to confirm before Icebow uses your saved password to unlock your computer or answer a password prompt.",
       "NSMicrophoneUsageDescription": "Icebow listens while you dictate into the Line.",
       "NSSpeechRecognitionUsageDescription": "Icebow turns your speech into text in the Line."
     }
