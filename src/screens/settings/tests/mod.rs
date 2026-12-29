@@ -1,3 +1,4 @@
+mod polish;
 mod remote_nav;
 mod shortcuts;
 

@@ -7,7 +7,7 @@ use crate::i18n::{Tr, tr, tr_args_string, tr_string};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::rows::{named_row, note, row_button};
+use super::rows::{RowIconTone, named_row, note, row_ghost_icon_button};
 use crate::ui::{
     button::{NavFocusable, Size, Variant, button, glyph_tile, small_icon_button, tile_row},
     icons::{Icon, icon},
@@ -285,14 +285,19 @@ fn build_projects_rows(inner: ProjectsInner) -> View {
         let key = kept.with_untracked(|kept| kept.key.clone());
         let name = move || kept.with(|kept| kept.name.clone());
         let key_nav = key.clone();
-        let remove = row_button(Tr("common.remove"), true)
-            .disabled(move || !here())
-            .accessibility_label(move || Some(tr_args("app.line_session_picker.remove_name", &[("name", &name())])))
-            .on_press(move || on_remove(&key))
-            .nav_focus_in_scope_when(2, 100, false, here, move || {
-                on_remove(&key_nav);
-                true
-            });
+        let remove = row_ghost_icon_button(
+            || Icon::Trash,
+            RowIconTone::Danger,
+            || false,
+            || tr("common.remove"),
+            move || tr_args("app.line_session_picker.remove_name", &[("name", &name())]),
+        )
+        .disabled(move || !here())
+        .on_press(move || on_remove(&key))
+        .nav_focus_in_scope_when(2, 100, false, here, move || {
+            on_remove(&key_nav);
+            true
+        });
         let mark = project_mark(&kept.with_untracked(|kept| kept.name.clone()), TILE);
         named_row(mark, name, path_line(move || kept.with(|kept| kept.path.clone())), remove)
     };
