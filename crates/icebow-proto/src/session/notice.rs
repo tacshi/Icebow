@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AutoMergeStop, ChoiceKind, CiState, GitHubKind, GitHubLink, HostId, PrOffer, Request, SessionId, SessionState,
-    SessionSummary, TaskState,
+    SessionSummary, Task, TaskState,
 };
 
 /// How long a `Done` notice waits when a session has an active or opening pull request, so an
@@ -147,13 +147,18 @@ fn is_daemon_or_monitor(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("monitor") || kind.eq_ignore_ascii_case("daemon")
 }
 
+/// Whether `tasks` contains any finite background job still running or paused (such as background
+/// commands or subagents). Long-lived watches (`monitor`) and `daemon` tasks do not suppress `Done`.
+pub fn has_background_tasks(tasks: &[Task]) -> bool {
+    tasks
+        .iter()
+        .any(|task| matches!(task.state, TaskState::Running | TaskState::Paused) && !is_daemon_or_monitor(&task.kind))
+}
+
 /// Whether `session` still has finite background jobs running (such as background commands or
 /// subagents). Long-lived watches (`monitor`) and `daemon` tasks do not suppress `Done`.
 pub fn has_background_jobs(session: &SessionSummary) -> bool {
-    session
-        .tasks
-        .iter()
-        .any(|task| matches!(task.state, TaskState::Running | TaskState::Paused) && !is_daemon_or_monitor(&task.kind))
+    has_background_tasks(&session.tasks)
 }
 
 /// Whether a held `Done` notice for `session` should be cancelled: the session woke back up,

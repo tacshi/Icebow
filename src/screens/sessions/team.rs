@@ -21,18 +21,20 @@ use crate::{
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         BarAction, BarButton, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type,
-        Variant, auto_collapse_hold, branch_status_mark, button, concise_outcome, crisp_ring, disclosure_chevron,
-        fingers, format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms, panes, pressable,
-        quiet_tree_card, small_icon_button, stage_scroll, step_rail_list, tool_button, touch_target, tree_divider,
-        tree_header_glyph, tree_meta_text, tree_row_divider,
+        Variant, button, crisp_ring, fingers, icon, ink, is_own_worktree_branch, label, panes, pressable,
+        small_icon_button, step_rail_list, tool_button, tree_meta_text,
     },
 };
 
 mod board;
+mod roster;
 mod setup;
+mod status;
 mod tasks;
 mod wide;
 
+use roster::render_team_roster;
+use status::TasksTabActivity;
 use tasks::Tasks;
 use wide::Wide;
 
@@ -237,49 +239,10 @@ fn opened_member(desk: Desk, focused: Signal<Option<FocusedMember>>, ctx: Surfac
     Panel { desk, root_host, focused, presentation: ctx.presentation }.opened()
 }
 
-fn member_counts(members: &[TeamMember]) -> (usize, usize, usize, usize) {
-    let mut working = 0;
-    let mut needs_you = 0;
-    let mut waiting = 0;
-    let mut stopped = 0;
-    for m in members {
-        match m.state {
-            TeamMemberState::Starting | TeamMemberState::Working => working += 1,
-            TeamMemberState::NeedsYou => needs_you += 1,
-            TeamMemberState::Waiting => waiting += 1,
-            TeamMemberState::Stopped | TeamMemberState::Failed | TeamMemberState::Unknown => stopped += 1,
-        }
-    }
-    (working, needs_you, waiting, stopped)
-}
-
-fn team_summary_line(members: &[TeamMember]) -> SharedString {
-    if members.is_empty() {
-        return tr("app.sessions_team.no_members_yet");
-    }
-    let (working, needs_you, waiting, stopped) = member_counts(members);
-    let mut parts = Vec::new();
-    if working > 0 {
-        parts.push(tr_args_string("app.sessions_team.n_working", &[("n", &working)]));
-    }
-    if needs_you > 0 {
-        parts.push(tr_args_string("app.sessions_team.n_needs_you", &[("n", &needs_you)]));
-    }
-    if waiting > 0 && parts.is_empty() {
-        parts.push(tr_args_string("app.sessions_team.n_waiting", &[("n", &waiting)]));
-    }
-    if stopped > 0 && parts.is_empty() {
-        parts.push(tr_args_string("app.sessions_team.n_stopped", &[("n", &stopped)]));
-    }
-    SharedString::from(parts.join(" \u{00b7} "))
-}
-
-/// How the team is doing in a few words: its members, or its tasks while nobody was started.
-fn team_line(team: &TeamSnapshot) -> SharedString {
-    if team.members.is_empty() && !team.tasks.is_empty() {
-        return tasks::done_line(team);
-    }
-    team_summary_line(&team.members)
+/// How the team is doing in a few words: its Lead, its members, and its tasks.
+fn team_line(root_host: Host, team: &TeamSnapshot) -> SharedString {
+    let lead = status::lead_member(root_host, team);
+    status::team_summary_line(team, lead.as_ref())
 }
 
 fn switcher_tab_bar(
@@ -288,8 +251,11 @@ fn switcher_tab_bar(
     focused: Signal<Option<FocusedMember>>,
     auto_opened_tasks: Stored<Option<SessionId>>,
 ) -> AnyElement {
-    let counts = computed(move || {
-        TeamSurface::active_team(desk).map_or((0, 0), |(_, team)| (team.posts.len(), tasks::left_to_do(&team)))
+    let tab_state = computed(move || {
+        TeamSurface::active_team(desk).map_or((0, 0, TasksTabActivity::Quiet), |(host, team)| {
+            let lead = status::lead_member(host, &team);
+            (team.posts.len(), status::left_to_do(&team), status::tasks_tab_activity(&team, lead.as_ref()))
+        })
     });
     let has_tasks =
         computed(move || TeamSurface::active_team(desk).is_some_and(|(host, _)| host.supports_team_tasks()));
@@ -298,9 +264,10 @@ fn switcher_tab_bar(
         let active = move || tab.get() == which;
         let count = move || match which {
             TeamTab::Members => 0,
-            TeamTab::Board => counts.get().0,
-            TeamTab::Tasks => counts.get().1,
+            TeamTab::Board => tab_state.get().0,
+            TeamTab::Tasks => tab_state.get().1,
         };
+        let task_activity = move || if which == TeamTab::Tasks { tab_state.get().2 } else { TasksTabActivity::Quiet };
         pressable()
             .flex_row()
             .items_center()
@@ -344,11 +311,31 @@ fn switcher_tab_bar(
                     .style_when(active, |s| s.font_weight(STRONG)),
             )
             .child(when(
+                move || task_activity() != TasksTabActivity::Quiet,
+                move || {
+                    view()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(move || match task_activity() {
+                            TasksTabActivity::NeedsYou => ink(Ink::Attention),
+                            TasksTabActivity::Running => ink(Ink::Live),
+                            TasksTabActivity::Quiet => theme().muted_foreground,
+                        })
+                        .test_id("team-tab-tasks-live")
+                },
+            ))
+            .child(when(
                 move || count() > 0,
                 move || {
                     label(move || SharedString::from(count().to_string()), Type::Micro)
                         .tabular_nums()
-                        .text_color(crate::ui::paint::MUTED_FG)
+                        .style_when(move || task_activity() != TasksTabActivity::Quiet, |s| s.font_weight(STRONG))
+                        .text_color(move || match task_activity() {
+                            TasksTabActivity::Running => ink(Ink::Live),
+                            TasksTabActivity::NeedsYou => ink(Ink::AttentionText),
+                            TasksTabActivity::Quiet => theme().muted_foreground,
+                        })
                 },
             ))
     };
@@ -367,60 +354,44 @@ fn switcher_tab_bar(
         .into_element()
 }
 
-fn member_status_mark(state: TeamMemberState) -> AnyElement {
+fn member_status_mark_for(member: &TeamMember, team: &TeamSnapshot, is_lead: bool) -> AnyElement {
     let slot = view().w(px(16.0)).h(px(18.0)).items_center().justify_center().flex_shrink_0();
-    match state {
-        TeamMemberState::Starting | TeamMemberState::Working => slot.child(crisp_ring(Ink::Live, 12.0)).into_element(),
-        TeamMemberState::NeedsYou => {
+    match status::member_row_tone(member, team, is_lead) {
+        TreeTone::Running => slot.child(crisp_ring(Ink::Live, 12.0)).into_element(),
+        TreeTone::Attention => {
             slot.child(view().size(px(8.0)).rounded_full().bg(crate::ui::paint::ATTENTION)).into_element()
         }
-        TeamMemberState::Waiting => {
-            slot.child(view().size(px(7.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.45))).into_element()
+        TreeTone::Idle => {
+            slot.child(view().size(px(7.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.5))).into_element()
         }
-        TeamMemberState::Stopped => {
-            slot.text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 13.0)).into_element()
+        TreeTone::QuietDone => {
+            slot.text_color(|| theme().muted_foreground.opacity(0.8)).child(icon(Icon::Check, 13.0)).into_element()
         }
-        TeamMemberState::Failed | TeamMemberState::Unknown => {
+        TreeTone::Done => slot.text_color(crate::ui::paint::SUCCESS).child(icon(Icon::Check, 13.0)).into_element(),
+        TreeTone::Failed => {
             slot.text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 13.0)).into_element()
         }
     }
 }
 
 fn chip(text_val: SharedString) -> View {
+    tinted_chip(text_val, false)
+}
+
+fn tinted_chip(text_val: SharedString, live: bool) -> View {
+    let text = label(text_val, Type::Micro).number_of_lines(1);
+    let text = if live {
+        text.font_weight(STRONG).text_color(crate::ui::paint::LIVE)
+    } else {
+        text.text_color(crate::ui::paint::MUTED_FG)
+    };
     view()
         .flex_shrink_0()
         .px_1p5()
         .py(px(1.5))
         .rounded(crate::ui::paint::CORNER_SM)
-        .bg(crate::ui::paint::MUTED)
-        .child(label(text_val, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG))
-}
-
-fn member_tree_tone(state: TeamMemberState) -> TreeTone {
-    match state {
-        TeamMemberState::Starting | TeamMemberState::Working => TreeTone::Running,
-        TeamMemberState::NeedsYou => TreeTone::Attention,
-        TeamMemberState::Waiting => TreeTone::Idle,
-        TeamMemberState::Stopped => TreeTone::Done,
-        TeamMemberState::Failed | TeamMemberState::Unknown => TreeTone::Failed,
-    }
-}
-
-fn team_header_tone(members: &[TeamMember]) -> TreeTone {
-    let (working, needs_you, _waiting, _stopped) = member_counts(members);
-    let failed =
-        members.iter().filter(|m| matches!(m.state, TeamMemberState::Failed | TeamMemberState::Unknown)).count();
-    if working > 0 {
-        TreeTone::Running
-    } else if needs_you > 0 {
-        TreeTone::Attention
-    } else if failed > 0 {
-        TreeTone::Failed
-    } else if !members.is_empty() {
-        TreeTone::Done
-    } else {
-        TreeTone::Idle
-    }
+        .bg(move || if live { ink(Ink::LiveWash) } else { theme().muted })
+        .child(text)
 }
 
 fn member_tree_steps(member: &TeamMember) -> Vec<TreeStep> {
@@ -453,7 +424,7 @@ fn member_tree_steps(member: &TeamMember) -> Vec<TreeStep> {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| (!member.activity.trim().is_empty()).then_some(member.activity.as_str()));
     if let Some(line) = line
-        && member_is_active(member.state)
+        && status::member_is_display_active(member)
     {
         return vec![TreeStep {
             kind: icebow_proto::StepSubagent::infer_step_kind(line),
@@ -462,37 +433,6 @@ fn member_tree_steps(member: &TeamMember) -> Vec<TreeStep> {
         }];
     }
     Vec::new()
-}
-
-fn member_outcome_line(member: &TeamMember) -> Option<SharedString> {
-    if member_is_active(member.state) {
-        return None;
-    }
-    if !member.activity.trim().is_empty() {
-        return concise_outcome(&member.activity);
-    }
-    None
-}
-
-fn member_elapsed_ms(member: &TeamMember, now_ms: u64) -> Option<u64> {
-    if member.created_ms == 0 {
-        return None;
-    }
-    if member_is_active(member.state) {
-        Some(now_ms.saturating_sub(member.created_ms))
-    } else if member.updated_ms >= member.created_ms {
-        Some(member.updated_ms.saturating_sub(member.created_ms))
-    } else {
-        None
-    }
-}
-
-fn team_elapsed_ms(members: &[TeamMember], now_ms: u64) -> Option<u64> {
-    let earliest = members.iter().filter(|m| m.created_ms > 0).map(|m| m.created_ms).min()?;
-    let any_active = members.iter().any(|m| member_is_active(m.state));
-    let max_updated = members.iter().filter(|m| m.updated_ms >= earliest).map(|m| m.updated_ms).max();
-    let end = if any_active { max_updated.map_or(now_ms, |u| now_ms.max(u)) } else { max_updated? };
-    Some(end.saturating_sub(earliest))
 }
 
 fn member_meta_items(member: &TeamMember) -> Vec<AnyElement> {
@@ -520,374 +460,6 @@ fn member_meta_items(member: &TeamMember) -> Vec<AnyElement> {
         els.push(tree_meta_text(part).into_element());
     }
     els
-}
-
-fn team_member_branch(
-    panel: Panel,
-    gh: github::Open,
-    member: ReadSignal<TeamMember>,
-    at: ReadSignal<usize>,
-    clock: Signal<f64>,
-) -> View {
-    let Panel { desk, root_host, .. } = panel;
-    let touch = fingers();
-    let tone = move || member.with(|m| member_tree_tone(m.state));
-    let is_active = move || member.with(|m| member_is_active(m.state));
-    let (holding_collapse, settled_live) = auto_collapse_hold(is_active);
-    let show_steps = move || is_active() || holding_collapse.get();
-
-    let sid = member.with_untracked(|m| m.session.clone());
-    let row_test_id = format!("team-member-{}", sid.0);
-    let stop_test_id = format!("team-stop-{}", sid.0);
-    let sid_tag = format!("@{}", sid.0);
-
-    let mark = dynamic(move || {
-        let t = tone();
-        let animate = settled_live.get();
-        untracked(move || branch_status_mark(t, animate))
-    });
-
-    let subtitle = dynamic(move || {
-        let m = member.get();
-        if let Some(outcome) = member_outcome_line(&m) {
-            let is_failed = matches!(m.state, TeamMemberState::Failed | TeamMemberState::Unknown);
-            return label(outcome, Type::Meta)
-                .number_of_lines(1)
-                .min_w(px(0.0))
-                .style_with(move |s| {
-                    if is_failed {
-                        s.text_color(crate::ui::paint::DESTRUCTIVE)
-                    } else {
-                        s.text_color(crate::ui::paint::MUTED_FG)
-                    }
-                })
-                .into_element();
-        }
-        let items = member_meta_items(&m);
-        if items.is_empty() {
-            return view().into_element();
-        }
-        view().flex_row().flex_wrap().items_center().gap_1().children(items).into_element()
-    });
-
-    let elapsed_text = move || {
-        let now = if is_active() { clock.get() as u64 } else { 0 };
-        member.with(|m| member_elapsed_ms(m, now).map(format_elapsed_ms))
-    };
-
-    let in_main = computed(move || member.with(|m| panel.member_in_main(m)));
-    let shown_beside = move || in_main.get() == InMain::Beside;
-
-    let main_btn = pressable()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex_row()
-        .items_start()
-        .gap_2()
-        .px_3()
-        .py(px(if touch { 10.0 } else { 8.0 }))
-        .min_h(px(if touch { touch_target() } else { 36.0 }))
-        .transition_colors()
-        .duration(INSTANT)
-        .ease_out()
-        .style_when(shown_beside, |s| s.bg(crate::ui::paint::SELECTION))
-        .selected(shown_beside)
-        .hover(move |s| s.bg(move || if shown_beside() { ink(Ink::Selection) } else { theme().muted.opacity(0.45) }))
-        .active(move |s| s.bg(move || if shown_beside() { ink(Ink::Selection) } else { theme().muted.opacity(0.75) }))
-        .test_id(&row_test_id)
-        .accessibility_label(move || {
-            let m = member.get();
-            let title = member_display_name(&m);
-            let state = member_state_label(m.state);
-            if in_main.get() != InMain::No {
-                Some(SharedString::from(format!("{title}, {state}, {}", tr("app.screens_tray.viewing"))))
-            } else {
-                Some(SharedString::from(tr_args_string(
-                    "app.sessions_team.m_title_state_inspect_session",
-                    &[("m_title", &title), ("state", &state)],
-                )))
-            }
-        })
-        .on_press(move || panel.open(member.with_untracked(FocusedMember::of)))
-        .child(mark)
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            label(move || SharedString::from(member.with(member_display_name)), Type::Step)
-                                .line_height(px(20.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(crate::ui::paint::FOREGROUND)
-                                .min_w(px(0.0))
-                                .flex_shrink(1.0),
-                        )
-                        .child(label(sid_tag, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
-                )
-                .child(subtitle),
-        )
-        .child(
-            view()
-                .min_h(px(20.0))
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .flex_shrink_0()
-                .child(when(
-                    move || elapsed_text().is_some(),
-                    move || {
-                        label(move || elapsed_text().unwrap_or_default(), Type::Micro)
-                            .tabular_nums()
-                            .text_color(crate::ui::paint::MUTED_FG)
-                    },
-                ))
-                .child(when(move || in_main.get() != InMain::No, || chip(tr("app.screens_tray.viewing"))))
-                .child(when(move || !shown_beside(), || disclosure_chevron(|| false))),
-        );
-
-    let stop_btn = when(
-        move || {
-            member
-                .with(|m| member_is_active(m.state) && resolve_member_host(desk, root_host, m.host.as_ref()).is_some())
-        },
-        move || {
-            let (stop_sid, stop_host) = member.with_untracked(|m| (m.session.clone(), m.host.clone()));
-            let stop_label = move || {
-                let title = member.with(member_display_name);
-                SharedString::from(tr_args_string("app.sessions_team.stop_m_title", &[("m_title", &title)]))
-            };
-            view().pr_2().child(small_icon_button(Icon::Stop, stop_label).test_id(&stop_test_id).on_press(move || {
-                if let Some(mh) = untracked(|| resolve_member_host(desk, root_host, stop_host.as_ref())) {
-                    mh.stop(&stop_sid);
-                }
-            }))
-        },
-    );
-
-    let steps_list = when(
-        move || show_steps() && !member.with(|m| member_tree_steps(m).is_empty()),
-        move || {
-            dynamic(move || {
-                let m = member.get();
-                let current_tone = member_tree_tone(m.state);
-                let steps = member_tree_steps(&m);
-                untracked(move || step_rail_list(steps, current_tone))
-            })
-        },
-    );
-
-    let made = {
-        let pulls = computed(move || member.with(|m| github::team_pulls_of(desk, root_host, m)));
-        when(
-            move || pulls.with(|pulls| !pulls.is_empty()),
-            move || {
-                view().flex_row().flex_wrap().gap_1p5().pl(px(36.0)).pr_3().pb_2().child(github::team_pull_chips(
-                    gh,
-                    pulls,
-                    NavZone::Stage,
-                    || true,
-                ))
-            },
-        )
-    };
-
-    view()
-        .child(when(move || at.get() > 0, tree_row_divider))
-        .child(view().flex_row().items_center().child(main_btn).child(stop_btn))
-        .child(steps_list)
-        .child(made)
-}
-
-/// The team's members. Keeps member nodes keyed by session ID so live state transitions,
-/// curved semantic connectors, shimmer effects, and auto-collapse animations play smoothly
-/// without resetting scroll position.
-fn render_team_roster(panel: Panel, gh: github::Open, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> AnyElement {
-    let touch = fingers();
-    let members = computed(move || snap().members);
-    let any_active = move || members.with(|list| list.iter().any(|m| member_is_active(m.state)));
-    provide_context(panel.root_host.clock());
-    let clock = live_clock_ms(any_active);
-
-    let attention_strip = dynamic(move || {
-        let blocked: Vec<TeamMember> = members.with(|list| {
-            list.iter()
-                .filter(|m| m.state == TeamMemberState::NeedsYou && panel.member_in_main(m) != InMain::Beside)
-                .cloned()
-                .collect()
-        });
-        if blocked.is_empty() {
-            return view().into_element();
-        }
-        untracked(move || {
-            let rows: Vec<AnyElement> = blocked
-                .into_iter()
-                .map(|m| {
-                    let target = FocusedMember::of(&m);
-                    let m_title = target.title.clone();
-                    let test_id = format!("team-attention-{}", m.session.0);
-                    let title: SharedString =
-                        tr_args("app.sessions_team.m_title_needs_your_approval", &[("m_title", &m_title)]);
-                    let activity: SharedString = m
-                        .request_title
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| (!m.activity.trim().is_empty()).then_some(m.activity.as_str()))
-                        .map_or_else(
-                            || tr("app.sessions_team.waiting_for_permission"),
-                            |line| SharedString::from(line.to_owned()),
-                        );
-                    pressable()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .min_h(px(if touch { touch_target() } else { 36.0 }))
-                        .rounded(crate::ui::paint::CORNER_SM)
-                        .bg(crate::ui::paint::ATTENTION_WASH)
-                        .border_1()
-                        .border_color(|| ink(Ink::Attention).opacity(0.35))
-                        .transition_colors()
-                        .duration(INSTANT)
-                        .ease_out()
-                        .hover(|s| s.bg(|| ink(Ink::Attention).opacity(0.18)))
-                        .test_id(&test_id)
-                        .accessibility_label({
-                            let spoken = tr_args_string(
-                                "app.sessions_team.inspect_blocked_session_m_title",
-                                &[("m_title", &m_title)],
-                            );
-                            move || Some(SharedString::from(spoken.clone()))
-                        })
-                        .on_press(move || panel.open(target.clone()))
-                        .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(crate::ui::paint::ATTENTION))
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .gap_0p5()
-                                .child(label(title, Type::Step).font_weight(STRONG).number_of_lines(1))
-                                .child(
-                                    label(activity, Type::Micro)
-                                        .number_of_lines(1)
-                                        .text_color(crate::ui::paint::MUTED_FG),
-                                ),
-                        )
-                        .child(
-                            label(Tr("app.sessions_team.inspect"), Type::Micro)
-                                .font_weight(STRONG)
-                                .text_color(crate::ui::paint::ATTENTION_TEXT),
-                        )
-                        .child(icon(Icon::ChevronRight, 13.0))
-                        .into_element()
-                })
-                .collect();
-            view().gap_1p5().children(rows).into_element()
-        })
-    });
-
-    let paused_banner = when(
-        move || snap().wakes_paused,
-        || {
-            view()
-                .p_2p5()
-                .rounded(crate::ui::paint::CORNER_SM)
-                .bg(crate::ui::paint::ATTENTION_WASH)
-                .border_1()
-                .border_color(|| ink(Ink::Attention).opacity(0.35))
-                .child(
-                    label(Tr("app.sessions_team.automatic_board_wakes_paused_at_the_host_2"), Type::Micro)
-                        .text_pretty()
-                        .text_color(crate::ui::paint::ATTENTION_TEXT),
-                )
-        },
-    );
-
-    let heading = move || -> SharedString {
-        let s = snap();
-        if s.title.trim().is_empty() { tr("app.sessions_team.team") } else { s.title.trim().to_owned().into() }
-    };
-    let count = move || members.with(Vec::len);
-    let summary_text = move || members.with(|list| team_summary_line(list));
-    let summary_tone = move || members.with(|list| team_header_tone(list));
-    let cluster_elapsed = move || {
-        let now = if any_active() { clock.get() as u64 } else { 0 };
-        members.with(|list| team_elapsed_ms(list, now).map(format_elapsed_ms))
-    };
-
-    let header = view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .min_h(px(if touch { touch_target() } else { 36.0 }))
-        .child(tree_header_glyph(Icon::People, summary_tone))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    label(heading, Type::Step)
-                        .font_weight(STRONG)
-                        .number_of_lines(1)
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .text_color(crate::ui::paint::FOREGROUND),
-                )
-                .child(
-                    label(summary_text, Type::Micro)
-                        .number_of_lines(1)
-                        .text_color(move || summary_tone().summary_color()),
-                ),
-        )
-        .child(when(
-            move || cluster_elapsed().is_some(),
-            move || {
-                label(move || cluster_elapsed().unwrap_or_default(), Type::Micro)
-                    .tabular_nums()
-                    .flex_shrink_0()
-                    .text_color(crate::ui::paint::MUTED_FG)
-            },
-        ));
-
-    let body = view()
-        .child(header)
-        .child(tree_divider())
-        .child(when(
-            move || count() == 0,
-            || {
-                view().px_3().py_3().child(
-                    label(Tr("app.sessions_team.no_child_sessions_started_yet"), Type::Meta)
-                        .text_pretty()
-                        .text_color(crate::ui::paint::MUTED_FG),
-                )
-            },
-        ))
-        .child(each(
-            move || members.get(),
-            |m: &TeamMember| m.session.clone(),
-            move |m, at| team_member_branch(panel, gh, m, at, clock),
-        ));
-
-    stage_scroll()
-        .test_id("team-roster")
-        .child(
-            view().p_3().gap_3().child(attention_strip).child(paused_banner).child(quiet_tree_card(any_active, body)),
-        )
-        .into_element()
 }
 
 /// How wide the board's posts and its field get.
@@ -965,6 +537,7 @@ impl Entry {
 }
 
 fn render_unpaired_remote_member(
+    team: &TeamSnapshot,
     member: &TeamMember,
     tab: Signal<TeamTab>,
     focused: Signal<Option<FocusedMember>>,
@@ -1011,7 +584,7 @@ fn render_unpaired_remote_member(
                         .flex_wrap()
                         .items_center()
                         .gap_1p5()
-                        .child(member_status_mark(member.state))
+                        .child(member_status_mark_for(member, team, false))
                         .child(label(name, Type::Step).font_weight(STRONG))
                         .child(
                             label(format!("@{}", member.session.0), Type::Micro).text_color(crate::ui::paint::MUTED_FG),
@@ -1021,7 +594,7 @@ fn render_unpaired_remote_member(
                 .child(label(latest, Type::Meta).text_pretty().text_color(crate::ui::paint::FOREGROUND))
                 .children({
                     let steps = member_tree_steps(member);
-                    let tone = member_tree_tone(member.state);
+                    let tone = status::member_row_tone(member, team, false);
                     (!steps.is_empty()).then(|| step_rail_list(steps, tone))
                 })
                 .child(label(note, Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG))
@@ -1041,14 +614,15 @@ fn render_unpaired_remote_member(
 
 /// The team's name and how it is doing, over the panel when it fills the window.
 fn team_title(desk: Desk) -> AnyElement {
-    let team = computed(move || TeamSurface::active_team(desk).map(|(_, snap)| snap));
+    let team = computed(move || TeamSurface::active_team(desk));
     let title = move || {
-        let named = team.with(|team| team.as_ref().map(|snap| snap.title.trim().to_owned()));
+        let named = team.with(|team| team.as_ref().map(|(_, snap)| snap.title.trim().to_owned()));
         SharedString::from(
             named.filter(|title| !title.is_empty()).unwrap_or_else(|| tr_string("app.sessions_team.team")),
         )
     };
-    let summary = move || team.with(|team| team.as_ref().map(team_line).unwrap_or_default());
+    let summary =
+        move || team.with(|team| team.as_ref().map(|(host, snap)| team_line(*host, snap)).unwrap_or_default());
     view()
         .flex_row()
         .flex_1()
@@ -1076,16 +650,17 @@ impl Surface for TeamSurface {
             keep_alive: false,
             available: computed(move || active_team_target(desk).is_some() || desk.team_setup_target().is_some()),
             badge: computed(move || {
-                let (_, snap) = Self::active_team(desk)?;
-                let (working, needs_you, _, _) = member_counts(&snap.members);
-                if needs_you > 0 {
+                let (host, snap) = Self::active_team(desk)?;
+                let lead = status::lead_member(host, &snap);
+                if status::team_any_needs_you(&snap, lead.as_ref()) {
                     Some(SurfaceBadge::Attention)
-                } else if working > 0 {
+                } else if status::team_any_working(&snap, lead.as_ref()) {
                     Some(SurfaceBadge::Live)
                 } else if !snap.members.is_empty() {
                     Some(SurfaceBadge::Count(snap.members.len()))
                 } else {
-                    None
+                    let left = status::left_to_do(&snap);
+                    (left > 0).then_some(SurfaceBadge::Count(left))
                 }
             }),
         }
@@ -1135,12 +710,17 @@ impl Surface for TeamSurface {
                 if let Some(fm) = opened_member(desk, focused, ctx) {
                     let member_title = fm.title.clone();
                     let lookup_sid = fm.session;
-                    let subtitle = computed(move || {
-                        Self::active_team(desk)
-                            .and_then(|(_, s)| s.members.into_iter().find(|m| m.session == lookup_sid))
-                            .map(|m| SharedString::from(member_place(&m)))
-                            .unwrap_or_default()
-                    });
+                    let subtitle =
+                        computed(move || {
+                            Self::active_team(desk)
+                                .and_then(|(host, s)| {
+                                    s.members.iter().find(|m| m.session == lookup_sid).cloned().or_else(|| {
+                                        (s.root == lookup_sid).then(|| status::lead_member(host, &s)).flatten()
+                                    })
+                                })
+                                .map(|m| SharedString::from(member_place(&m)))
+                                .unwrap_or_default()
+                        });
                     return view()
                         .flex_row()
                         .flex_1()
@@ -1268,8 +848,9 @@ impl Surface for TeamSurface {
                         None => Shown::Loading,
                     };
                 };
-                let member =
-                    panel(*root_host).opened().filter(|fm| snap.members.iter().any(|m| m.session == fm.session));
+                let member = panel(*root_host)
+                    .opened()
+                    .filter(|fm| fm.session == snap.root || snap.members.iter().any(|m| m.session == fm.session));
                 match (member, tab.get()) {
                     (Some(fm), _) => match resolve_member_host(desk, *root_host, fm.host.as_ref()) {
                         Some(host) => Shown::Member(host, fm),
@@ -1284,8 +865,8 @@ impl Surface for TeamSurface {
         effect(move || {
             let hide = team.with(|team| {
                 let (Some((root_host, snap)), Some(fm)) = (team, focused.get()) else { return false };
-                !snap.members.iter().any(|m| m.session == fm.session)
-                    || panel(*root_host).in_main(&fm.session, fm.host.as_ref()) != InMain::No
+                let missing = fm.session != snap.root && !snap.members.iter().any(|m| m.session == fm.session);
+                missing || panel(*root_host).in_main(&fm.session, fm.host.as_ref()) != InMain::No
             });
             if hide {
                 focused.set(None);
@@ -1295,6 +876,9 @@ impl Surface for TeamSurface {
         let shown_in_main = computed(move || {
             team.with(|team| {
                 let (root_host, snap) = team.as_ref()?;
+                if panel(*root_host).in_main(&snap.root, None) != InMain::No {
+                    return Some((*root_host, snap.root.clone()));
+                }
                 let member = snap.members.iter().find(|m| panel(*root_host).member_in_main(m) != InMain::No)?;
                 Some((resolve_member_host(desk, *root_host, member.host.as_ref())?, member.session.clone()))
             })
@@ -1329,17 +913,20 @@ impl Surface for TeamSurface {
                     view().flex_1().min_h(px(0.0)).test_id("team-member-feed").child(feed).child(reply).into_element()
                 }
                 Shown::Unpaired(session) => dynamic(move || {
-                    let member = team.with(|team| {
+                    let found = team.with(|team| {
                         let (_, snap) = team.as_ref()?;
-                        snap.members.iter().find(|m| m.session == session).cloned()
+                        let member = snap.members.iter().find(|m| m.session == session)?.clone();
+                        Some((snap.clone(), member))
                     });
-                    match member {
-                        Some(member) => untracked(move || render_unpaired_remote_member(&member, tab, focused)),
+                    match found {
+                        Some((snap, member)) => {
+                            untracked(move || render_unpaired_remote_member(&snap, &member, tab, focused))
+                        }
                         None => view().into_element(),
                     }
                 })
                 .into_element(),
-                Shown::Roster(host, root) => render_team_roster(panel(host), gh, latest(team, root)),
+                Shown::Roster(host, root) => render_team_roster(panel(host), gh, latest(team, root), tab),
                 Shown::Board(host, root) => {
                     board::render_board(host, ctx.stage, latest(team, root), drafts, reveal_post)
                 }
@@ -1443,7 +1030,7 @@ pub(super) fn toolbar_button(desk: Desk) -> impl IntoElement {
             let tip = move || {
                 TeamSurface::active_team(desk).map_or_else(
                     || tr("app.sessions_team.start_a_team_ellipsis"),
-                    |(_, snap)| tr_args("app.sessions_team.team_n", &[("n", &team_line(&snap))]),
+                    |(host, snap)| tr_args("app.sessions_team.team_n", &[("n", &team_line(host, &snap))]),
                 )
             };
             tool_button(Icon::People, tip, move || stage.is_surface_visible(&SurfaceId::team()))
@@ -1467,12 +1054,14 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
     let name = move || {
         TeamSurface::active_team(desk).map_or_else(
             || tr("app.sessions_team.start_a_team_ellipsis"),
-            |(_, snap)| tr_args("app.sessions_team.team_summary", &[("summary", &team_line(&snap))]),
+            |(host, snap)| tr_args("app.sessions_team.team_summary", &[("summary", &team_line(host, &snap))]),
         )
     };
     let needs_you = move || {
-        TeamSurface::active_team(desk)
-            .is_some_and(|(_, snap)| snap.members.iter().any(|m| m.state == TeamMemberState::NeedsYou))
+        TeamSurface::active_team(desk).is_some_and(|(host, snap)| {
+            let lead = status::lead_member(host, &snap);
+            status::team_any_needs_you(&snap, lead.as_ref())
+        })
     };
     BarButton::new("team-button", Icon::People, "person.2", name, move || {
         desk.toggle_team_panel();

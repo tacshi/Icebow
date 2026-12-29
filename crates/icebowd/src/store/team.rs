@@ -1395,6 +1395,29 @@ mod tests {
         assert_eq!(live(&store), 2);
         store.settle(&child, icebow_proto::SessionState::Done, "Done").unwrap();
         assert_eq!(live(&store), 1);
+
+        // A finite background job still running does not consume the team's live-session limit or
+        // turn state in the daemon; the tasks travel in the snapshot for display surfaces.
+        let bg = Task {
+            id: "bg-1".into(),
+            name: "cargo test".into(),
+            kind: "command".into(),
+            state: icebow_proto::TaskState::Running,
+            says: String::new(),
+            since_ms: 0,
+            ended_ms: 0,
+            can_stop: true,
+        };
+        store.keep_tasks(&child, &[bg]).unwrap();
+        assert_eq!(live(&store), 1, "finished turn with background job takes no place in the team's limit");
+        let TeamInfo::Snapshot(Some(snap)) =
+            store.team_query(TeamQuery::Snapshot { session: &root, since_post: None, max_wakes: 24 }).unwrap()
+        else {
+            panic!("expected a team")
+        };
+        let member = snap.members.iter().find(|m| m.session == child).unwrap();
+        assert_eq!(member.state, TeamMemberState::Waiting);
+        assert_eq!(member.tasks.len(), 1);
     }
 
     #[test]

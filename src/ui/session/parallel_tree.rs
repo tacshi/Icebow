@@ -89,6 +89,8 @@ fn edge_sheen_shader() -> Option<Shader> {
 pub enum TreeTone {
     Running,
     Done,
+    /// A finished turn that can still be woken again (muted check mark).
+    QuietDone,
     Attention,
     Failed,
     Idle,
@@ -98,7 +100,7 @@ impl TreeTone {
     pub fn rail_color(self) -> AdaptiveColor {
         match self {
             TreeTone::Running => tokens::ink(Ink::Live).opacity(0.32),
-            TreeTone::Done => theme().border.opacity(0.75),
+            TreeTone::Done | TreeTone::QuietDone => theme().border.opacity(0.75),
             TreeTone::Attention => tokens::ink(Ink::Attention).opacity(0.42),
             TreeTone::Failed => theme().destructive.opacity(0.42),
             TreeTone::Idle => theme().border.opacity(0.65),
@@ -111,7 +113,7 @@ impl TreeTone {
             TreeTone::Done => tokens::ink(Ink::Success),
             TreeTone::Attention => tokens::ink(Ink::AttentionText),
             TreeTone::Failed => theme().destructive,
-            TreeTone::Idle => theme().muted_foreground,
+            TreeTone::QuietDone | TreeTone::Idle => theme().muted_foreground,
         }
     }
 
@@ -120,7 +122,7 @@ impl TreeTone {
             TreeTone::Running => tokens::ink(Ink::Live),
             TreeTone::Attention => tokens::ink(Ink::AttentionText),
             TreeTone::Failed => theme().destructive,
-            TreeTone::Done | TreeTone::Idle => theme().muted_foreground,
+            TreeTone::Done | TreeTone::QuietDone | TreeTone::Idle => theme().muted_foreground,
         }
     }
 }
@@ -346,6 +348,16 @@ pub fn branch_status_mark(tone: TreeTone, animate_settle: bool) -> AnyElement {
             };
             slot.child(mark).into_element()
         }
+        TreeTone::QuietDone => {
+            let mark = view().text_color(|| theme().muted_foreground.opacity(0.8)).child(icon(Icon::Check, 14.0));
+            let mark = if animate_settle {
+                let settle = motion().entering(motion::tree_mark_settles());
+                mark.bind_motion(&settle)
+            } else {
+                mark
+            };
+            slot.child(mark).into_element()
+        }
         TreeTone::Attention => slot
             .child(
                 view()
@@ -367,11 +379,9 @@ pub fn branch_status_mark(tone: TreeTone, animate_settle: bool) -> AnyElement {
             };
             slot.child(mark).into_element()
         }
-        TreeTone::Idle => slot
-            .child(
-                view().size(px(10.0)).rounded_full().border_1().border_color(|| theme().muted_foreground.opacity(0.45)),
-            )
-            .into_element(),
+        TreeTone::Idle => {
+            slot.child(view().size(px(7.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.5))).into_element()
+        }
     }
 }
 
