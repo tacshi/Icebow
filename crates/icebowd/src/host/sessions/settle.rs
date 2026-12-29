@@ -134,6 +134,7 @@ impl Sessions {
             self.tell(Change::Shell(event.clone()));
         }
         if should_clear {
+            self.settle_sidecar_children(session);
             self.clear_worktrees(session);
         }
         if settled.is_some() {
@@ -183,6 +184,7 @@ impl Sessions {
                     self.tell(Change::Shell(event));
                 }
                 if should_clear {
+                    self.settle_sidecar_children(&child);
                     self.clear_worktrees(&child);
                 }
                 queue.push(child);

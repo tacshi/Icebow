@@ -95,7 +95,7 @@ pub(crate) fn team_inbox_summary(team: &SessionTeam) -> Option<(String, bool, bo
     Some((parts.join(" \u{00b7} "), team.needs_you > 0, team.working > 0))
 }
 
-pub(crate) fn own_bucket(session: &SessionSummary) -> Option<InboxBucket> {
+fn own_bucket(session: &SessionSummary) -> Option<InboxBucket> {
     if session.archived || session.role.is_some() {
         return None;
     }
@@ -139,7 +139,7 @@ impl SidecarActivity {
         self.has_waiting() || self.has_working()
     }
 
-    pub(crate) fn promoted_bucket(&self) -> Option<InboxBucket> {
+    fn promoted_bucket(&self) -> Option<InboxBucket> {
         if self.has_waiting() {
             Some(InboxBucket::NeedsYou)
         } else if self.has_working() {
@@ -244,7 +244,7 @@ where
     map
 }
 
-pub(crate) fn child_urgency_rank(session: &SessionSummary, sidecars: Option<&SidecarActivity>) -> u8 {
+fn child_urgency_rank(session: &SessionSummary, sidecars: Option<&SidecarActivity>) -> u8 {
     let own = shown_state(session);
     let effective = sidecars.map_or(own, |s| s.effective_state(own));
     match effective {
@@ -259,6 +259,12 @@ pub(crate) fn child_urgency_rank(session: &SessionSummary, sidecars: Option<&Sid
 pub(crate) struct ThreadSpec<K> {
     pub(crate) root: K,
     pub(crate) bucket: InboxBucket,
+    /// Whether this thread can be settled as a unit: its root and every nested child have finished
+    /// working (including finite background jobs) without active sidecars, no remote team member
+    /// is live or blocked, and at least one visible session in the thread is not yet settled.
+    pub(crate) can_settle: bool,
+    /// Whether the root and every nested child in the thread are already settled.
+    pub(crate) settled: bool,
     /// `(child_key, via_parent_id_when_flattened_from_depth_ge_2)`
     pub(crate) children: Vec<(K, Option<String>)>,
 }
@@ -339,6 +345,23 @@ where
     }
 
     let activity = |i: usize| sidecars.get(&visible[i].0);
+    let standing = |root: usize, kids: &[(usize, Option<String>)]| {
+        let root_session = visible[root].1;
+        let mut can_finish = !root_session.archived
+            && ended(root_session)
+            && (kids.is_empty() || shown_state(root_session) != SessionState::Running)
+            && !activity(root).is_some_and(SidecarActivity::is_active)
+            && !led_team(root_session).is_some_and(|team| team.working > 0 || team.needs_you > 0);
+        let mut settled = root_session.settled;
+        for (kid, _) in kids {
+            let child = visible[*kid].1;
+            can_finish &= ended(child)
+                && shown_state(child) != SessionState::Running
+                && !activity(*kid).is_some_and(SidecarActivity::is_active);
+            settled &= child.settled;
+        }
+        (can_finish && !settled, settled)
+    };
     let begun = |root: usize, kids: &[(usize, Option<String>)]| {
         let sidecar_begun = std::iter::once(root)
             .chain(kids.iter().map(|(kid, _)| *kid))
@@ -356,18 +379,39 @@ where
             && led_team(session).is_none()
         {
             let (child, _, childs) = &visible[only];
+            let (root_settle, root_settled) = standing(i, &[]);
+            let (child_settle, child_settled) = standing(only, &[]);
             // Side by side they hold one place, the newer one's, as a team does.
             let together = if own == childs { begun(i, &kids) } else { begun(i, &[]) };
             let childs_place = if own == childs { together } else { begun(only, &[]) };
-            out.push((together, ThreadSpec { root: key.clone(), bucket: *own, children: Vec::new() }));
-            out.push((childs_place, ThreadSpec { root: child.clone(), bucket: *childs, children: Vec::new() }));
+            out.push((
+                together,
+                ThreadSpec {
+                    root: key.clone(),
+                    bucket: *own,
+                    can_settle: root_settle,
+                    settled: root_settled,
+                    children: Vec::new(),
+                },
+            ));
+            out.push((
+                childs_place,
+                ThreadSpec {
+                    root: child.clone(),
+                    bucket: *childs,
+                    can_settle: child_settle,
+                    settled: child_settled,
+                    children: Vec::new(),
+                },
+            ));
             continue;
         }
         kids.sort_by_key(|(child_idx, _)| child_urgency_rank(visible[*child_idx].1, activity(*child_idx)));
         let bucket = kids.iter().map(|(child_idx, _)| visible[*child_idx].2).fold(*own, InboxBucket::min);
+        let (can_settle, settled) = standing(i, &kids);
         let placed = begun(i, &kids);
         let children = kids.into_iter().map(|(child_idx, via)| (visible[child_idx].0.clone(), via)).collect();
-        out.push((placed, ThreadSpec { root: key.clone(), bucket, children }));
+        out.push((placed, ThreadSpec { root: key.clone(), bucket, can_settle, settled, children }));
     }
     // Stable, so the other buckets keep the order given, and a pair that shares a place stays a pair.
     out.sort_by_key(|(begun, spec)| {
@@ -492,4 +536,78 @@ where
     };
 
     pick_from_ordered(&ordered, current, dir, key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(state: SessionState, settled: bool, pinned: bool, archived: bool) -> SessionSummary {
+        SessionSummary {
+            pinned,
+            context_usage: None,
+            draft: None,
+            recovery: None,
+            stall_warning: None,
+            prepare_failure: None,
+            git_work: None,
+            project_paths: Vec::new(),
+            id: SessionId("w1".into()),
+            title: String::new(),
+            asked: None,
+            projects: Vec::new(),
+            state,
+            says: String::new(),
+            updated_ms: 0,
+            settled,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: String::new(),
+            agents: Vec::new(),
+            since_ms: 0,
+            turns: 1,
+            archived,
+            created_ms: 0,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            team: None,
+        }
+    }
+
+    #[test]
+    fn pinned_sessions_stay_in_pinned_unless_waiting_or_archived() {
+        let pinned_running = summary(SessionState::Running, false, true, false);
+        assert!(in_pinned(&pinned_running));
+        assert!(!in_working(&pinned_running));
+        assert!(at_work(&pinned_running), "Glance still sees pinned running sessions as working");
+
+        let pinned_done = summary(SessionState::Done, false, true, false);
+        assert!(in_pinned(&pinned_done));
+        assert!(!in_done(&pinned_done));
+
+        let pinned_settled = summary(SessionState::Done, true, true, false);
+        assert!(in_pinned(&pinned_settled));
+        assert!(!in_settled(&pinned_settled));
+
+        let pinned_waiting = summary(SessionState::Waiting, false, true, false);
+        assert!(needs_you(&pinned_waiting), "a waiting pinned session promotes to Needs you");
+        assert!(!in_pinned(&pinned_waiting));
+
+        let archived_pinned = summary(SessionState::Done, false, true, true);
+        assert!(!in_pinned(&archived_pinned));
+    }
 }

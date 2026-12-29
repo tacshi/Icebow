@@ -1692,6 +1692,7 @@
       "board_ref": "Tableau %{seq}",
       "board_reply": "Répondre",
       "board_show_full_post": "Afficher tout · %{lines} lignes",
+      "cannot_settle_working": "Impossible de clore une équipe ayant des sessions actives. Arrêtez-les d’abord ou attendez qu’elles se terminent.",
       "close_team_panel": "Fermer le panneau d’équipe",
       "failed": "Échec",
       "host": "Hôte",

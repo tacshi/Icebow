@@ -1092,7 +1092,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             }
             let host = untracked(|| desk.current());
             if let Some(session) = untracked(|| host.open_session()) {
-                host.command(icebow_proto::Call::Settle { session: session.id });
+                inbox::settle_session(desk, host, &session.id);
                 true
             } else {
                 false

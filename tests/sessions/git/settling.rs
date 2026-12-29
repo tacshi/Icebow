@@ -188,3 +188,122 @@ fn a_pinned_session_sits_above_working_and_does_not_fade_when_settled() -> Resul
     assert_eq!(app.screen().count("id:inbox >> text:/^Pinned$/")?, 0);
     Ok(())
 }
+
+#[test]
+fn a_done_team_settles_from_its_menu_and_hover_button_even_when_lead_settled_or_member_has_human_turns()
+-> Result<(), String> {
+    let bench = Bench::new("team-settle");
+    let _host = icebowd::start(icebowd::Config {
+        home: bench.home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![icebowd::KnownAgent {
+            id: "agy".into(),
+            name: "Antigravity".into(),
+            command: vec![built("examples/scripted_agent").to_string_lossy().into_owned()],
+            found: true,
+            listed: None,
+        }],
+        editors: Vec::new(),
+        tool: Some(icebowd::Program::At(built("icebowd"))),
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let allow = icebow_proto::Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true };
+    let allowed = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        icebow_client::ask_once(&bench.home, allow.clone()).is_ok()
+    });
+    assert!(allowed, "host never accepted Unasked");
+
+    let mut app = bench.mac(1400.0);
+    app.wait_for("Nothing here yet")?;
+
+    // Start a real team: lead spawns two children so `led_team` treats it as a team.
+    let alpha_req = serde_json::json!({ "report": false, "request": "Team child alpha" });
+    let beta_req = serde_json::json!({ "report": false, "request": "Team child beta" });
+    let lead_prompt = format!("use icebow.start_session {alpha_req}\nuse icebow.start_session {beta_req}");
+    say(&mut app, &lead_prompt)?;
+
+    // Wait for all three sessions (lead + two children) to finish Done.
+    let host_ref = icebow_client::Host::Here(bench.home.clone());
+    let wait_all =
+        |what: &str, pred: &dyn Fn(&[icebow_proto::SessionSummary]) -> bool| -> Vec<icebow_proto::SessionSummary> {
+            let deadline = std::time::Instant::now() + WAIT;
+            loop {
+                if let Ok(list) = icebow_client::list_sessions(&host_ref, true)
+                    && pred(&list)
+                {
+                    return list;
+                }
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+    let done = wait_all("team sessions done", &|list| {
+        list.len() == 3 && list.iter().all(|s| s.state == icebow_proto::SessionState::Done)
+    });
+    let lead_id = done.iter().find(|s| s.from.is_none()).unwrap().id.clone();
+    let alpha_id = done.iter().find(|s| s.title == "Team child alpha").unwrap().id.clone();
+    let beta_id = done.iter().find(|s| s.title == "Team child beta").unwrap().id.clone();
+    let lead_row = format!("id:session-{}", lead_id.0);
+
+    // Send a human follow-up directly in `alpha` so pure-helper auto-cascade will skip it.
+    let send_human = |session: &icebow_proto::SessionId, text: &str| {
+        icebow_client::ask_once(
+            &bench.home,
+            icebow_proto::Call::Send(icebow_proto::Saying {
+                text: text.into(),
+                session: Some(session.clone()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    };
+    send_human(&alpha_id, "Human follow up in alpha");
+    wait_all("alpha turn 2 done", &|list| {
+        list.iter().any(|s| s.id == alpha_id && s.turns >= 2 && s.state == icebow_proto::SessionState::Done)
+    });
+
+    // 1. Settle ONLY the lead (as a PR merge does): lead and pure-helper beta settle, while
+    //    human-messaged alpha stays unsettled, keeping the team under Done.
+    icebow_client::ask_once(&bench.home, icebow_proto::Call::Settle { session: lead_id.clone() }).unwrap();
+    wait_all("lead and beta settled, alpha open", &|list| {
+        let of = |id: &icebow_proto::SessionId| list.iter().find(|s| &s.id == id).unwrap();
+        of(&lead_id).settled && of(&beta_id).settled && !of(&alpha_id).settled
+    });
+    app.wait_for("id:inbox >> text:/^Done$/")?;
+    assert_eq!(app.screen().count("label:/^Settled: /")?, 0);
+
+    // Right-clicking the team row must offer Settle and settle the remaining unsettled member.
+    app.right_click(&lead_row)?;
+    app.wait_for("text:/^Settle$/")?;
+    app.press("text:/^Settle$/")?;
+    app.wait_for("label:Settled: 1, folded")?;
+    app.wait_for_gone("id:inbox >> text:/^Done$/", GONE)?;
+    let settled_all = wait_all("all team sessions settled via menu", &|list| list.iter().all(|s| s.settled));
+    assert_eq!(settled_all.len(), 3);
+
+    // 2. Wake both lead and alpha with human turns so both are unsettled Done again, then settle
+    //    the whole team in one click via the row's hover Settle button.
+    send_human(&lead_id, "Follow up on lead");
+    send_human(&alpha_id, "Another follow up on alpha");
+    wait_all("lead and alpha unsettled done", &|list| {
+        let of = |id: &icebow_proto::SessionId| list.iter().find(|s| &s.id == id).unwrap();
+        !of(&lead_id).settled
+            && of(&lead_id).turns >= 2
+            && of(&lead_id).state == icebow_proto::SessionState::Done
+            && !of(&alpha_id).settled
+            && of(&alpha_id).turns >= 3
+            && of(&alpha_id).state == icebow_proto::SessionState::Done
+    });
+    app.wait_for("id:inbox >> text:/^Done$/")?;
+    app.hover(&lead_row)?;
+    app.press(SETTLE)?;
+    app.wait_for("label:Settled: 1, folded")?;
+    app.wait_for_gone("id:inbox >> text:/^Done$/", GONE)?;
+    let settled_hover = wait_all("all team sessions settled via hover", &|list| list.iter().all(|s| s.settled));
+    assert_eq!(settled_hover.len(), 3);
+    Ok(())
+}

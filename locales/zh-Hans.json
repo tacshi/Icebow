@@ -1692,6 +1692,7 @@
       "board_ref": "看板 %{seq}",
       "board_reply": "回复",
       "board_show_full_post": "展开全文 · %{lines} 行",
+      "cannot_settle_working": "团队中仍有进行中的会话，无法完结。请先停止它们，或等待其完成。",
       "close_team_panel": "关闭团队面板",
       "failed": "失败",
       "host": "主机",
