@@ -544,24 +544,22 @@ pub(crate) async fn dial_via_sidecar(_root_home: &Path, host: &str, port: u16) -
             bail!("socketpair failed: {}", std::io::Error::last_os_error());
         }
         let (rust_fd, go_fd) = (fds[0], fds[1]);
+        #[cfg(not(target_os = "android"))]
         unsafe {
-            #[cfg(not(target_os = "android"))]
-            {
-                libc::fcntl(rust_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                libc::fcntl(go_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-            #[cfg(target_vendor = "apple")]
-            {
-                let one: libc::c_int = 1;
-                for fd in [rust_fd, go_fd] {
-                    libc::setsockopt(
-                        fd,
-                        libc::SOL_SOCKET,
-                        libc::SO_NOSIGPIPE,
-                        (&one as *const libc::c_int).cast(),
-                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                    );
-                }
+            libc::fcntl(rust_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(go_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        #[cfg(target_vendor = "apple")]
+        unsafe {
+            let one: libc::c_int = 1;
+            for fd in [rust_fd, go_fd] {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_NOSIGPIPE,
+                    (&one as *const libc::c_int).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
             }
         }
 
