@@ -11,11 +11,12 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    button::{NavFocusable, Size, TILE, Variant, button, focus_ring, glyph_tile, hint_on},
+    button::{NavFocusable, Size, Variant, button, focus_ring, glyph_tile, hint_on},
     icons::{Icon, icon, icon_of},
     motion,
     settings::rows::{pill, row_button, toggle},
     text::{STRONG, Type, label, mono},
+    tokens::TILE,
     widgets::quota::{glance_text_for, quota_glance_for},
 };
 

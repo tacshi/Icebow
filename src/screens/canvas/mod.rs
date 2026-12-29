@@ -546,7 +546,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                     if !call_id.is_empty() {
                         let disallowed_third_party = untracked(|| {
                             host.settings()
-                                .is_some_and(|s| !s.plugins.iter().any(|p| p.id == msg_producer && p.built_in))
+                                .is_some_and(|s| !s.plugins.iter().any(|p| p.id == msg_producer && p.is_built_in()))
                         });
                         if disallowed_third_party {
                             let js = format!(

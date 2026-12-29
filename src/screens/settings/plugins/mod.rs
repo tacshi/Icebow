@@ -16,8 +16,8 @@ use crate::{
     i18n::{Tr, plugin_description, plugin_name, tr, tr_args, tr_string},
     stage::SurfaceId,
     ui::{
-        Ink, Mark, NavFocusable, STRONG, Size, Type, Variant, button, group_of, ink, label, mark, note, pressable,
-        rule, spaced, toggle,
+        Emblem, Ink, NavFocusable, STRONG, Size, Type, Variant, button, emblem_of, group_of, ink, label, note,
+        pressable, rule, spaced, toggle,
     },
 };
 
@@ -36,6 +36,14 @@ use fleet::{
     target_host_for_plugin,
 };
 
+const DOT: f32 = 7.0;
+const EMBLEM: f32 = 18.0;
+const LEAD_GAP: f32 = 8.0;
+
+/// Where an installed plugin's words start: past its dot and its emblem. Its name does, and so does
+/// all that is under the name.
+const WORDS_INSET: f32 = DOT + LEAD_GAP + EMBLEM + LEAD_GAP;
+
 pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
     desk.look_all_settings();
     let any_supported = move || {
@@ -51,15 +59,6 @@ pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> i
         .child(offline_sync_note(desk))
         .child(when(move || !any_supported(), move || note(status_note)))
         .child(when(any_supported, move || plugins_body(desk, open, connect)))
-}
-
-/// A plugin's logo or glyph, in line with its name.
-fn row_mark(of: impl Fn() -> Mark + 'static) -> impl IntoElement {
-    let of = computed(of);
-    view()
-        .flex_shrink_0()
-        .text_color(crate::ui::paint::MUTED_FG)
-        .child(dynamic(move || mark(of.get(), 18.0).into_element()))
 }
 
 fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
@@ -139,7 +138,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     PluginTier::Mcp => tr_string("settings.plugins.tier.mcp"),
                     PluginTier::Unknown => tr_string("settings.plugins.tier.unknown"),
                 };
-                let origin = if p.built_in {
+                let origin = if p.is_built_in() {
                     format!("{} \u{00b7} ", tr_string("settings.network.ts.built_in_tag"))
                 } else {
                     String::new()
@@ -188,7 +187,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             .min_w_0()
             .flex_row()
             .items_start()
-            .gap_2()
+            .gap(px(LEAD_GAP))
             .py_2p5()
             .test_id(&format!("settings-plugin-{id}"))
             .on_press(toggle_open)
@@ -198,14 +197,14 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             })
             .child(
                 view()
-                    .w(px(7.0))
-                    .h(px(18.0))
+                    .w(px(DOT))
+                    .h(px(EMBLEM))
                     .items_center()
                     .justify_center()
                     .flex_shrink_0()
-                    .child(view().size(px(7.0)).rounded_full().bg(dot_color)),
+                    .child(view().size(px(DOT)).rounded_full().bg(dot_color)),
             )
-            .child(row_mark(move || item.with(|m| Mark::of_plugin(&m.canonical))))
+            .child(emblem_of(move || item.with(|m| Emblem::of_plugin(&m.canonical)), EMBLEM))
             .child(
                 view()
                     .flex_1()
@@ -337,28 +336,25 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                 .child(enabled_switch),
         );
 
-        let row_body =
-            view().pl(px(15.0)).pb_2p5().gap_1().child(when(has_row_desc, move || note(row_desc))).child(badges).child(
-                narrow.then(move || {
-                    when(
-                        move || {
-                            missing_connector().is_some()
-                                || item.with(|m| {
-                                    m.any_installed && m.canonical.enabled && !m.canonical.canvases.is_empty()
-                                })
-                        },
-                        move || {
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .gap_2()
-                                .pt_1()
-                                .child(make_connect_action())
-                                .child(make_quick_stage())
-                        },
-                    )
-                }),
-            );
+        let row_body = view().pb_2p5().gap_1().child(when(has_row_desc, move || note(row_desc))).child(badges).child(
+            narrow.then(move || {
+                when(
+                    move || {
+                        missing_connector().is_some()
+                            || item.with(|m| m.any_installed && m.canonical.enabled && !m.canonical.canvases.is_empty())
+                    },
+                    move || {
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .pt_1()
+                            .child(make_connect_action())
+                            .child(make_quick_stage())
+                    },
+                )
+            }),
+        );
 
         let trouble = move || {
             item.with(|m| {
@@ -383,7 +379,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         };
         let has_trouble = move || !trouble().is_empty();
         let trouble_banner = when(has_trouble, move || {
-            view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
+            view().pb_2().child(label(trouble, Type::Micro).text_color(crate::ui::paint::DESTRUCTIVE))
         });
 
         let host_banner = move |key: &'static str, tone: fn() -> AdaptiveColor, holds: fn(&PluginSummary) -> bool| {
@@ -391,7 +387,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             when(
                 move || !hosts().is_empty(),
                 move || {
-                    view().pb_2().pl(px(15.0)).child(
+                    view().pb_2().child(
                         label(move || tr_args(key, &[("hosts", &hosts())]), Type::Micro).text_pretty().text_color(tone),
                     )
                 },
@@ -410,11 +406,15 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
 
         view()
             .child(header)
-            .child(row_body)
-            .child(trouble_banner)
-            .child(node_banner)
-            .child(reads_banner)
-            .child(details)
+            .child(
+                view()
+                    .pl(px(WORDS_INSET))
+                    .child(row_body)
+                    .child(trouble_banner)
+                    .child(node_banner)
+                    .child(reads_banner)
+                    .child(details),
+            )
             .child(when(move || !is_last_plugin(), rule))
     };
 
@@ -492,27 +492,27 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                 view()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(LEAD_GAP))
+                    .child(emblem_of(move || item.with(Emblem::of_built_in), EMBLEM))
                     .child(
                         view()
-                            .flex_row()
-                            .items_start()
-                            .gap_2()
-                            .child(row_mark(move || item.with(Mark::of_built_in)))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
                             .child(
                                 view()
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex_row()
                                     .flex_wrap()
                                     .items_baseline()
                                     .gap_2()
                                     .child(label(title, Type::Step).font_weight(STRONG))
                                     .child(label(tier_label, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
-                            ),
-                    )
-                    .child(when(has_desc, move || note(desc)))
-                    .child(badges),
+                            )
+                            .child(when(has_desc, move || note(desc)))
+                            .child(badges),
+                    ),
             )
             .child(view().flex_shrink_0().pt_0p5().child(action));
 

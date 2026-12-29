@@ -1,28 +1,28 @@
 //! What stands for a plugin: a service's logo for Icebow's own plugins, or a glyph.
 
-use icebow_proto::{BuiltInPlugin, PluginSourceKind, PluginSummary};
+use icebow_proto::{BuiltInPlugin, PluginSummary};
 use nsh_core::prelude::*;
 
-use super::{Icon, ProviderLogo, icon, provider_badge};
+use super::{Icon, ProviderLogo, icon, logo_tile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
+pub enum Emblem {
     Glyph(Icon),
     Logo(ProviderLogo),
 }
 
-impl From<Icon> for Mark {
+impl From<Icon> for Emblem {
     fn from(glyph: Icon) -> Self {
         Self::Glyph(glyph)
     }
 }
 
-impl Mark {
-    /// The logo is only for a plugin installed from Icebow's own copy: any other can take the same id
-    /// and would pass for the service's. The source says so on older hosts too, unlike `built_in`.
+impl Emblem {
+    /// The logo is only for Icebow's own copy: any other plugin can take the same id and would pass
+    /// for the service's.
     pub fn of_plugin(plugin: &PluginSummary) -> Self {
         let glyph = Self::Glyph(Icon::of_plugin(plugin.icon));
-        if plugin.source.kind == PluginSourceKind::BuiltIn { Self::logo_or(&plugin.id, glyph) } else { glyph }
+        if plugin.is_built_in() { Self::logo_or(&plugin.id, glyph) } else { glyph }
     }
 
     pub fn of_built_in(plugin: &BuiltInPlugin) -> Self {
@@ -34,12 +34,19 @@ impl Mark {
     }
 }
 
-pub fn mark(mark: Mark, size: f32) -> View {
-    let slot = view().size(px(size)).flex_shrink_0();
-    match mark {
-        Mark::Glyph(glyph) => slot.child(icon(glyph, size)),
-        Mark::Logo(logo) => slot.overflow_hidden().rounded(px(size * 0.25)).child(provider_badge(logo, size)),
-    }
+/// The emblem `of` gives, following its changes, in the muted colour of a row's leading glyph.
+pub fn emblem_of(of: impl Fn() -> Emblem + 'static, size: f32) -> View {
+    emblem_of_inner(Box::new(of), size)
+}
+
+fn emblem_of_inner(of: Box<dyn Fn() -> Emblem>, size: f32) -> View {
+    let of = computed(of);
+    view().size(px(size)).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(dynamic(move || {
+        match of.get() {
+            Emblem::Glyph(glyph) => icon(glyph, size).into_element(),
+            Emblem::Logo(logo) => logo_tile(logo, size).into_element(),
+        }
+    }))
 }
 
 #[cfg(test)]
@@ -58,11 +65,11 @@ mod tests {
 
     #[test]
     fn a_service_logo_is_only_for_icebows_own_plugin() {
-        assert_eq!(Mark::of_plugin(&plugin("linear", "built_in", "board")), Mark::Logo(ProviderLogo::Linear));
+        assert_eq!(Emblem::of_plugin(&plugin("linear", "built_in", "board")), Emblem::Logo(ProviderLogo::Linear));
         for source in ["local_dir", "git_hub", "remote_url", "custom", "mcp", "a_later_kind"] {
             assert_eq!(
-                Mark::of_plugin(&plugin("linear", source, "board")),
-                Mark::Glyph(Icon::Board),
+                Emblem::of_plugin(&plugin("linear", source, "board")),
+                Emblem::Glyph(Icon::Board),
                 "a plugin from {source} that took the id"
             );
         }
@@ -70,9 +77,9 @@ mod tests {
 
     #[test]
     fn a_plugin_without_a_logo_is_its_own_icon() {
-        assert_eq!(Mark::of_plugin(&plugin("mobile-ota", "built_in", "bolt")), Mark::Glyph(Icon::Bolt));
-        assert_eq!(Mark::of_plugin(&plugin("mine", "custom", "chart")), Mark::Glyph(Icon::Chart));
-        assert_eq!(Mark::of_plugin(&plugin("mine", "custom", "a_later_icon")), Mark::Glyph(Icon::Plug));
+        assert_eq!(Emblem::of_plugin(&plugin("mobile-ota", "built_in", "bolt")), Emblem::Glyph(Icon::Bolt));
+        assert_eq!(Emblem::of_plugin(&plugin("mine", "custom", "chart")), Emblem::Glyph(Icon::Chart));
+        assert_eq!(Emblem::of_plugin(&plugin("mine", "custom", "a_later_icon")), Emblem::Glyph(Icon::Plug));
     }
 
     #[test]

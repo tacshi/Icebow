@@ -1,15 +1,17 @@
 mod character;
+mod emblem;
 mod files;
-mod mark;
 mod providers;
 mod tools;
 
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
+pub use self::emblem::{Emblem, emblem_of};
 use self::files::FileIcon;
-pub use self::mark::{Mark, mark};
 pub use self::providers::ProviderLogo;
 pub use self::tools::{ToolIcon, is_shell_command, looks_like_shell_prompt_title};
+use super::tokens::{paint, tile_radius};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -716,8 +718,20 @@ pub fn tool_badge(tool: ToolIcon, size: f32) -> Svg {
     svg(tool.badge_source()).size(px(size)).flex_shrink_0()
 }
 
-pub fn provider_badge(logo: ProviderLogo, size: f32) -> Svg {
-    svg(logo.badge_source()).size(px(size)).flex_shrink_0()
+/// A service's logo on a square tile of `side`. Some logos are clear and some are white, so the
+/// muted surface and the border are part of how each one reads.
+pub fn logo_tile(logo: ProviderLogo, side: f32) -> View {
+    view()
+        .size(px(side))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .rounded(tile_radius(side))
+        .bg(paint::MUTED)
+        .border_1()
+        .border_color(|| theme().border.opacity(0.28))
+        .child(svg(logo.badge_source()).size(px(side)).flex_shrink_0())
 }
 
 /// Icebow's character, in its own colors.
@@ -982,7 +996,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{logo:?} badge raster: {e}"));
             assert_eq!((raster.width, raster.height), (24, 24));
             // Tile-backed logos fill the whole badge; clear logos leave the corner transparent
-            // so `provider_tile`'s muted surface shows through.
+            // so `logo_tile`'s muted surface shows through.
             let has_tile = matches!(
                 logo,
                 ProviderLogo::GitHub

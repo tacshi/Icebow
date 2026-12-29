@@ -706,7 +706,7 @@ pub struct PluginSummary {
     pub icon: PluginIcon,
     #[serde(default)]
     pub tier: PluginTier,
-    /// Installed from Icebow's own copy. Hosts before `icon` set it for any plugin with a bundled one's id.
+    /// For apps that don't read `source`; see [`PluginSummary::is_built_in`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub built_in: bool,
     #[serde(default)]
@@ -772,6 +772,14 @@ pub struct PluginSummary {
     pub local_enabled_override: Option<bool>,
     #[serde(default)]
     pub scorecard: PluginScorecard,
+}
+
+impl PluginSummary {
+    /// Whether it was installed from Icebow's own copy. Goes by the source, as hosts before `icon`
+    /// set `built_in` for any plugin with a bundled one's id.
+    pub fn is_built_in(&self) -> bool {
+        self.source.kind == PluginSourceKind::BuiltIn
+    }
 }
 
 /// An MCP tool registered by an enabled plugin into Icebow's `icebow` MCP server.

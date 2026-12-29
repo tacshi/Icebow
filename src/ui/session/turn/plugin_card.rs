@@ -12,21 +12,21 @@ use crate::{
     timeline::{Going, PluginCardData},
     ui::{
         button::{NavFocusable, Size as ButtonSize, Variant, action_button, bindable},
-        icons::{Icon, Mark, mark},
+        icons::{Emblem, Icon, emblem_of},
         text::{STRONG, Type, label},
     },
 };
 
 use super::card_blocks::{CardForm, tone_dot_color};
 
-type PluginMarkFn = Rc<dyn Fn(&str) -> Option<Mark>>;
+type PluginEmblemFn = Rc<dyn Fn(&str) -> Option<Emblem>>;
 
 /// What stands for each plugin of the computer the cards are from, by its id.
 #[derive(Clone)]
-pub struct PluginMarks(PluginMarkFn);
+pub struct PluginEmblems(PluginEmblemFn);
 
-impl PluginMarks {
-    pub fn new(of: impl Fn(&str) -> Option<Mark> + 'static) -> Self {
+impl PluginEmblems {
+    pub fn new(of: impl Fn(&str) -> Option<Emblem> + 'static) -> Self {
         Self(Rc::new(of))
     }
 }
@@ -61,22 +61,18 @@ pub(super) fn plugin_card(
     let actions = move || shown().actions;
     let has_actions = move || !shown().actions.is_empty();
 
-    let marks = use_context::<PluginMarks>();
-    let lead = computed(move || {
-        let known = marks.as_ref().and_then(|marks| (marks.0)(shown().plugin.as_ref()));
-        known.unwrap_or(Mark::Glyph(Icon::Plugin))
-    });
-    let lead_icon = view()
-        .flex_shrink_0()
-        .text_color(crate::ui::paint::MUTED_FG)
-        .child(dynamic(move || mark(lead.get(), 18.0).into_element()));
+    let emblems = use_context::<PluginEmblems>();
+    let emblem = move || {
+        let known = emblems.as_ref().and_then(|emblems| (emblems.0)(shown().plugin.as_ref()));
+        known.unwrap_or(Emblem::Glyph(Icon::Plugin))
+    };
 
     let header = view()
         .flex_row()
         .items_center()
         .gap_2p5()
         .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(move || tone_dot_color(shown().tone)))
-        .child(lead_icon)
+        .child(emblem_of(emblem, 18.0))
         .child(
             view()
                 .flex_1()

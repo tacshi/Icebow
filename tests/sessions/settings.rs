@@ -632,3 +632,29 @@ fn turning_off_sessions_here_asks_nothing_when_none_runs_and_no_device_is_paired
     assert!(app.screen().dialogs().is_empty());
     Ok(())
 }
+
+#[test]
+fn what_is_under_a_plugins_name_starts_where_the_name_does() -> Result<(), String> {
+    let bench = Bench::new("settings-plugins");
+    let _host = bench.host(5);
+    let start = |app: &Headless, words: &str| -> Result<f32, String> {
+        Ok(app.screen().layout(words)?.ok_or_else(|| format!("{words} is not laid out"))?.bounds.origin.x.0)
+    };
+    for (mut app, settings) in [(bench.mac(PANES), "label:Settings"), (bench.touch(PHONE), "id:open-settings")] {
+        app.wait_for("Nothing here yet")?;
+        app.press(settings)?;
+        app.wait_for("text:/^Plugins$/")?;
+        app.press("text:/^Plugins$/")?;
+        // One that is installed, and one that is there to install.
+        for (row, name, about) in [
+            ("id:settings-plugin-preview-tunnel", "text:/^Preview Tunnel/", "text:/^Opens local dev servers/"),
+            ("id:settings-builtin-plugin-linear", "text:/^Linear Issues/", "text:/^Search @linear/"),
+        ] {
+            app.wait_for(about)?;
+            let (row_at, name_at, about_at) = (start(&app, row)?, start(&app, name)?, start(&app, about)?);
+            assert_eq!(name_at, about_at, "{row}: the description is under the name");
+            assert!(name_at > row_at + 18.0, "{row}: both are past the icon");
+        }
+    }
+    Ok(())
+}

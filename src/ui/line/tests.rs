@@ -207,6 +207,43 @@ fn on_ipad_software_return_adds_a_new_line_and_magic_keyboard_enter_sends() {
 }
 
 #[test]
+fn an_offer_already_listed_takes_its_plugins_logo_when_it_arrives() {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::icons::{Emblem, Icon, ProviderLogo};
+
+    #[component]
+    fn Offers() -> impl IntoElement {
+        let known = signal(false);
+        let offers = move || {
+            let emblem = if known.get() { Emblem::Logo(ProviderLogo::Linear) } else { Icon::Plugin.into() };
+            vec![Offer { key: "linear".into(), emblem, title: "@linear:".into(), under: "Issues".into() }]
+        };
+        let choosing = Choosing { at: || 0, by: |_: isize| {}, field: LineField::default() };
+        view()
+            .child(nsh_base::button().test_id("learn").on_press(move || known.set(true)).child(text("Learn")))
+            .child(offer_list(|| "Point at".into(), offers, choosing, |_: &SharedString| {}))
+    }
+
+    // A logo is the one thing in a row that is 14 square and clips, as its tile rounds its corners.
+    let logo_corner = |app: &Headless| {
+        let nodes = app.screen().layout_nodes();
+        let logo = nodes.iter().find(|n| n.clips && n.bounds.size == Size::new(Points(14.0), Points(14.0)));
+        logo.map(|n| n.corners[0].0)
+    };
+
+    let mut app = Headless::start(EngineConfig::new(Root::of::<Offers>())).unwrap();
+    app.wait_for("text:@linear:").unwrap();
+    assert_eq!(logo_corner(&app), None, "a glyph has no tile");
+
+    app.press("id:learn").unwrap();
+    app.settle();
+    let corner = logo_corner(&app).expect("the row shows the logo");
+    assert!((corner - 7.0 * 14.0 / 30.0).abs() < 0.01, "as round for its size as a tile of 30: {corner}");
+}
+
+#[test]
 fn on_ipad_software_return_picks_the_chosen_mention_instead_of_adding_a_line() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
@@ -225,7 +262,7 @@ fn on_ipad_software_return_picks_the_chosen_mention_instead_of_adding_a_line() {
             if asking() {
                 vec![Offer {
                     key: "codex".into(),
-                    mark: Icon::At.into(),
+                    emblem: Icon::At.into(),
                     title: "@codex".into(),
                     under: "Codex".into(),
                 }]

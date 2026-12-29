@@ -23,8 +23,8 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going, SpawnedCard},
     ui::{
-        Finding, HandBack, Icon, KeptInputs, LineField, Mark, Marks, Mentions, Named, NavFocusable, OpenLink,
-        PluginMarks, QuotaTone, Quoting, Reading, RoleCardStatus, RoleCards, Size, StartedCards, Unfolded, Variant,
+        Emblem, Finding, HandBack, Icon, KeptInputs, LineField, Marks, Mentions, Named, NavFocusable, OpenLink,
+        PluginEmblems, QuotaTone, Quoting, Reading, RoleCardStatus, RoleCards, Size, StartedCards, Unfolded, Variant,
         Waiting, action_button, bindable, button, following, following_in_stage, history, icon_action_button, note,
         offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
     },
@@ -1197,7 +1197,7 @@ fn opened_feed_live(
     provide_context(quoting);
     provide_context(Unfolded::dynamic(move || host.unfolded(&id())));
     provide_context(KeptInputs::new(move || host.card_inputs(&id()), move || host.keep_card_inputs()));
-    provide_context(PluginMarks::new(move |plugin| host.with_plugin(plugin, Mark::of_plugin)));
+    provide_context(PluginEmblems::new(move |plugin| host.with_plugin(plugin, Emblem::of_plugin)));
     provide_context(crate::ui::InlineCanvasRenderer {
         render: Rc::new(move |shown, fallback| {
             crate::screens::canvas::render_timeline_canvas_card(desk, host, id, field, shown, fallback)

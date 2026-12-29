@@ -672,6 +672,7 @@ impl PluginManager {
         mgr.sync_built_ins();
         mgr.discover_installed();
         mgr.migrate_legacy_sync_state();
+        mgr.describe_older_records();
         Ok(mgr)
     }
 
@@ -1214,12 +1215,9 @@ impl PluginManager {
             if record_sync && is_portable {
                 Self::record_local_install_in(
                     &mut st,
-                    &plugin_id,
-                    &prepared.0.manifest.name,
+                    &prepared.0.manifest,
                     &install_source,
                     &installed_hash,
-                    &prepared.0.manifest.platforms,
-                    !prepared.0.manifest.schedules.is_empty(),
                     own_host_id.as_deref(),
                     target_enabled,
                     &dst,
@@ -1387,12 +1385,9 @@ impl PluginManager {
                 if sync::is_sync_owned(&source, st.record(&cur.manifest.id)) {
                     Self::record_local_enabled_in(
                         &mut st,
-                        &cur.manifest.id,
-                        &cur.manifest.name,
+                        &cur.manifest,
                         &source,
                         &cur.dir,
-                        &cur.manifest.platforms,
-                        !cur.manifest.schedules.is_empty(),
                         own_host_id.as_deref(),
                         enabled,
                     );
@@ -1439,12 +1434,9 @@ impl PluginManager {
                 None if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) => {
                     Self::record_local_config_in(
                         &mut st,
-                        &slot.manifest.id,
-                        &slot.manifest.name,
+                        &slot.manifest,
                         &source,
                         &slot.dir,
-                        &slot.manifest.platforms,
-                        !slot.manifest.schedules.is_empty(),
                         own_host_id.as_deref(),
                         slot.enabled,
                         key.trim(),
@@ -1529,12 +1521,9 @@ impl PluginManager {
             if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) {
                 Self::record_local_secret_in(
                     &mut st,
-                    &slot.manifest.id,
-                    &slot.manifest.name,
+                    &slot.manifest,
                     &source,
                     &slot.dir,
-                    &slot.manifest.platforms,
-                    !slot.manifest.schedules.is_empty(),
                     own_host_id.as_deref(),
                     slot.enabled,
                     key,
