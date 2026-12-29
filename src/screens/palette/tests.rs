@@ -1,6 +1,5 @@
-use icebow_proto::PluginIcon;
-
 use super::*;
+use crate::ui::ProviderLogo;
 
 #[test]
 fn matches_query_requires_every_whitespace_token() {
@@ -658,7 +657,7 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         plugin_name: "Google Workspace".into(),
         id: "inbox".into(),
         label: "Gmail".into(),
-        icon: PluginIcon::Mail,
+        emblem: Emblem::Logo(ProviderLogo::Google),
         canvas: "inbox".into(),
     }];
 
@@ -682,6 +681,7 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         &cmds.entries[0].kind,
         EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
     ));
+    assert_eq!(cmds.entries[0].emblem, Emblem::Logo(ProviderLogo::Google));
 
     let searched = build_entries_with_dock(
         Mode::All,

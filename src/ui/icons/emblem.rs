@@ -1,6 +1,6 @@
 //! What stands for a plugin: a service's logo for Icebow's own plugins, or a glyph.
 
-use icebow_proto::{BuiltInPlugin, PluginSummary};
+use icebow_proto::{BuiltInPlugin, PluginDockItem, PluginSummary};
 use nsh_core::prelude::*;
 
 use super::{Icon, ProviderLogo, icon, logo_tile};
@@ -21,7 +21,16 @@ impl Emblem {
     /// The logo is only for Icebow's own copy: any other plugin can take the same id and would pass
     /// for the service's.
     pub fn of_plugin(plugin: &PluginSummary) -> Self {
-        let glyph = Self::Glyph(Icon::of_plugin(plugin.icon));
+        Self::of_part(plugin, Icon::of_plugin(plugin.icon))
+    }
+
+    /// `item` is one of `plugin`'s own, and names its own glyph.
+    pub fn of_dock(plugin: &PluginSummary, item: &PluginDockItem) -> Self {
+        Self::of_part(plugin, Icon::of_plugin(item.icon))
+    }
+
+    fn of_part(plugin: &PluginSummary, glyph: Icon) -> Self {
+        let glyph = Self::Glyph(glyph);
         if plugin.is_built_in() { Self::logo_or(&plugin.id, glyph) } else { glyph }
     }
 
@@ -32,6 +41,21 @@ impl Emblem {
     fn logo_or(id: &str, glyph: Self) -> Self {
         ProviderLogo::for_plugin(id).map_or(glyph, Self::Logo)
     }
+
+    pub fn logo(self) -> Option<ProviderLogo> {
+        match self {
+            Self::Glyph(_) => None,
+            Self::Logo(logo) => Some(logo),
+        }
+    }
+
+    /// A glyph takes the text colour around it; a logo keeps its own.
+    pub fn drawn(self, size: f32) -> AnyElement {
+        match self {
+            Self::Glyph(glyph) => icon(glyph, size).into_element(),
+            Self::Logo(logo) => logo_tile(logo, size).into_element(),
+        }
+    }
 }
 
 /// The emblem `of` gives, following its changes, in the muted colour of a row's leading glyph.
@@ -41,12 +65,11 @@ pub fn emblem_of(of: impl Fn() -> Emblem + 'static, size: f32) -> View {
 
 fn emblem_of_inner(of: Box<dyn Fn() -> Emblem>, size: f32) -> View {
     let of = computed(of);
-    view().size(px(size)).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(dynamic(move || {
-        match of.get() {
-            Emblem::Glyph(glyph) => icon(glyph, size).into_element(),
-            Emblem::Logo(logo) => logo_tile(logo, size).into_element(),
-        }
-    }))
+    view()
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(crate::ui::paint::MUTED_FG)
+        .child(dynamic(move || of.get().drawn(size)))
 }
 
 #[cfg(test)]
@@ -73,6 +96,26 @@ mod tests {
                 "a plugin from {source} that took the id"
             );
         }
+    }
+
+    #[test]
+    fn a_dock_button_wears_the_logo_of_icebows_own_plugin_or_the_glyph_it_names() {
+        let item = |icon: &str| -> PluginDockItem {
+            serde_json::from_value(serde_json::json!({
+                "plugin": "p", "id": "board", "label": "Board", "icon": icon, "canvas": "board",
+            }))
+            .unwrap()
+        };
+        let linear = Emblem::of_dock(&plugin("linear", "built_in", "plug"), &item("board"));
+        assert_eq!(linear, Emblem::Logo(ProviderLogo::Linear));
+        assert_eq!(linear.logo(), Some(ProviderLogo::Linear));
+
+        let copied = Emblem::of_dock(&plugin("linear", "custom", "plug"), &item("board"));
+        assert_eq!(copied, Emblem::Glyph(Icon::Board), "a plugin from elsewhere that took the id");
+        assert_eq!(copied.logo(), None);
+
+        let tunnels = Emblem::of_dock(&plugin("preview-tunnel", "built_in", "plug"), &item("globe"));
+        assert_eq!(tunnels, Emblem::Glyph(Icon::Globe), "its own glyph, not its plugin's");
     }
 
     #[test]

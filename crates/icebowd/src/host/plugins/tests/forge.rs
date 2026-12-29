@@ -25,8 +25,8 @@ fn init_repo(dir: &Path, remote_url: &str) {
     }
 }
 
-type MockRoutes = Arc<Mutex<Vec<(String, String, u16, String)>>>;
-type SeenRequests = Arc<Mutex<Vec<(String, String, String)>>>;
+pub(super) type MockRoutes = Arc<Mutex<Vec<(String, String, u16, String)>>>;
+pub(super) type SeenRequests = Arc<Mutex<Vec<(String, String, String)>>>;
 
 /// A request with all of its body, which may come after its head.
 async fn whole_request(sock: &mut TcpStream) -> String {
@@ -47,7 +47,7 @@ async fn whole_request(sock: &mut TcpStream) -> String {
     }
 }
 
-async fn spawn_mock_bb(routes: MockRoutes, seen: SeenRequests) -> String {
+pub(super) async fn spawn_mock_bb(routes: MockRoutes, seen: SeenRequests) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -783,6 +783,7 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
     });
 
     let routes = Arc::new(Mutex::new(vec![
+        ("GET".into(), "/vssps/_apis/profile/profiles/me?api-version=7.1".into(), 401, String::new()),
         (
             "GET".into(),
             "/acme/_apis/git/repositories?api-version=7.1".into(),
@@ -881,7 +882,8 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
     builtin::stage("azure-devops", &staged).unwrap();
     let manifest_path = staged.join(MANIFEST_FILE);
     let mut manifest_json: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
-    manifest_json["runtime"]["env"] = json!({ "AZURE_DEVOPS_API_URL": mock_base });
+    manifest_json["runtime"]["env"] =
+        json!({ "AZURE_DEVOPS_API_URL": mock_base, "AZURE_DEVOPS_VSSPS_URL": format!("{mock_base}/vssps") });
     std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest_json).unwrap()).unwrap();
 
     let shared = Shared::open(&home).unwrap();
@@ -891,10 +893,14 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
     let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, connectors).unwrap();
     mgr.attach_forges(forges.clone());
     mgr.add_from_dir(&staged).await.unwrap();
-    mgr.set_config("azure-devops", "organizations", json!("acme")).await.unwrap();
 
     let registry = ForgeRegistry::new(forges);
     registry.attach_plugin_bridge(mgr.clone());
+
+    let host_wide = ForgeRemote { kind: ForgeKind::Plugin, host: "dev.azure.com".into(), repo: String::new() };
+    let err = registry.list_repos(ForgeCtx::at(&home, &host_wide), "", 20).await.unwrap_err();
+    assert!(format!("{err:#}").contains("Enter your Azure DevOps organization"), "{err:#}");
+    mgr.set_config("azure-devops", "organizations", json!("acme")).await.unwrap();
 
     assert_eq!(
         registry.detect_remote(&repo_dir),
@@ -905,17 +911,7 @@ async fn bundled_azure_devops_plugin_handles_three_segment_repos_git_diff_and_mu
         })
     );
 
-    let repos = registry
-        .list_repos(
-            ForgeCtx::at(
-                &home,
-                &ForgeRemote { kind: ForgeKind::Plugin, host: "dev.azure.com".into(), repo: String::new() },
-            ),
-            "",
-            20,
-        )
-        .await
-        .unwrap();
+    let repos = registry.list_repos(ForgeCtx::at(&home, &host_wide), "", 20).await.unwrap();
     assert_eq!(repos.len(), 1);
     assert_eq!(repos[0].full_name, "acme/My Project/web-app");
 

@@ -25,7 +25,7 @@ pub(super) fn cloud_repo_entry(row: &CloudRepoPaletteRow) -> Entry {
         title: row.name.clone(),
         subtitle: row.subtitle.clone(),
         shortcut: "",
-        glyph: Icon::Code,
+        emblem: Icon::Code.into(),
         kind: EntryKind::CloudRepo { host_idx: row.host_idx, remote: row.remote.clone() },
     }
 }

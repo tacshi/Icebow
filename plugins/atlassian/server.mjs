@@ -72,7 +72,9 @@ async function resolveBases(auth) {
   const configured = configuredSiteUrl();
   if (!auth.isOAuth) {
     if (!configured) throw new Error(NO_SITE_MSG);
-    return { jira: configured, confluence: configured, web: configured };
+    // Data Center may be served under a path; a cloud site never is, though its pages are (`/wiki`).
+    const site = auth.isBearerPat ? configured : new URL(configured).origin;
+    return { jira: site, confluence: site, web: site };
   }
   if (!cachedResources || cachedResources.token !== auth.token) {
     const list = await atlassianRequest(ATLASSIAN_API_URL, auth.header, 'GET', '/oauth/token/accessible-resources');
@@ -114,7 +116,8 @@ async function resolveBases(auth) {
 
 async function atlassianRequest(base, auth, method, path, body) {
   const baseUrl = new URL(base);
-  const targetUrl = new URL(String(path || ''), base.endsWith('/') ? base : `${base}/`);
+  // Without its leading slash, so that `base` keeps its own path (`/ex/jira/<site id>`, or `/jira`).
+  const targetUrl = new URL(String(path || '').replace(/^\/+/, ''), base.endsWith('/') ? base : `${base}/`);
   if (targetUrl.origin !== baseUrl.origin) {
     throw new Error('Refusing to send Atlassian credentials to a different origin.');
   }
@@ -179,6 +182,8 @@ async function handleTool(tool, args = {}) {
         : ['read:jira-work'];
   const auth = await requireAuth(toolScopes);
   const bases = await resolveBases(auth);
+  // A bare access token is Jira Data Center's, which has only version 2, with plain-text bodies.
+  const jiraApi = auth.isBearerPat ? '/rest/api/2' : '/rest/api/3';
   if (tool === 'search_issues') {
     const rawJql = String(args.jql || '').trim();
     const jql = !rawJql
@@ -191,7 +196,7 @@ async function handleTool(tool, args = {}) {
       bases.jira,
       auth.header,
       'GET',
-      `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=${max}&fields=summary,status,priority,assignee`,
+      `${jiraApi}/${auth.isBearerPat ? 'search' : 'search/jql'}?jql=${encodeURIComponent(jql)}&maxResults=${max}&fields=summary,status,priority,assignee`,
     );
     const issues = Array.isArray(data?.issues) ? data.issues : [];
     if (issues.length === 0) return { text: 'No matching Jira issues found.' };
@@ -209,7 +214,7 @@ async function handleTool(tool, args = {}) {
       bases.jira,
       auth.header,
       'GET',
-      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,status,priority,assignee,description`,
+      `${jiraApi}/issue/${encodeURIComponent(key)}?fields=summary,status,priority,assignee,description`,
     );
     const f = issue?.fields || {};
     const header = [
@@ -230,9 +235,9 @@ async function handleTool(tool, args = {}) {
     const issueType = String(args.issue_type || 'Task').trim() || 'Task';
     const fields = { project: { key: projectKey }, summary, issuetype: { name: issueType } };
     if (args.description && String(args.description).trim()) {
-      fields.description = toAdf(args.description);
+      fields.description = auth.isBearerPat ? String(args.description).trim() : toAdf(args.description);
     }
-    const created = await atlassianRequest(bases.jira, auth.header, 'POST', '/rest/api/3/issue', { fields });
+    const created = await atlassianRequest(bases.jira, auth.header, 'POST', `${jiraApi}/issue`, { fields });
     return { text: `Created Jira issue ${created?.key || created?.id || ''}.` };
   }
   if (tool === 'search_confluence') {

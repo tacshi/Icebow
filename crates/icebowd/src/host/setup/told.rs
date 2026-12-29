@@ -113,9 +113,7 @@ const PIECES: [Piece; 9] = [
         "Check `icebow` MCP tools for sessions (`start_session`, `consult`), a team's `board`, paired computers, live \
          UI (`canvas_*`, `preview_*`), dev servers, schedules, Rex, and GitHub. Don't poll or end idle: \
          `watch_background` wakes you when a command or CI run ends, `watch_pull_request` when your PR fails CI or \
-         conflicts. `claim` the screen, simulators or shared pushes only during use, then `release_claim`. Before \
-         heavy builds or tests, check free RAM with `list_computers` (`computer: \"here\"`, `running_only: true`); \
-         hold off only if short.",
+         conflicts. `claim` the screen, simulators or shared pushes only during use, then `release_claim`.",
         Goes::Tools,
     ),
     theirs(

@@ -493,6 +493,7 @@ pub(crate) struct Host {
     /// sends to an existing session via [`Host::send`] whose `Update::Started` response must not
     /// hijack the main open session.
     quiet_sends: Stored<Vec<SessionId>>,
+    answering: answering::Answering,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
     shown: Signal<Option<Shown>>,
@@ -734,6 +735,7 @@ impl Host {
                 pending_sidecar_messages: signal(HashMap::new()),
                 pending_role_seq: stored(0),
                 quiet_sends: stored(Vec::new()),
+                answering: answering::Answering::new(),
                 starting: signal(None),
                 start_seq: stored(0),
                 started_view: signal(None),
@@ -1912,6 +1914,7 @@ impl Host {
     }
 }
 
+mod answering;
 mod cache;
 mod card_inputs;
 mod files;

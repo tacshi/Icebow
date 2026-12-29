@@ -244,6 +244,7 @@
       "all_total_noun_passed": "%{total} 件の%{noun}がすべて成功",
       "approve": "承認",
       "approved": "承認済み",
+      "auto_merge": "自動マージ",
       "auto_merge_cancelled": "自動マージをキャンセルしました",
       "auto_merge_cancelled_changes_requested": "自動マージをキャンセルしました：変更がリクエストされました",
       "auto_merge_cancelled_checks": "自動マージをキャンセルしました：%{checks} が成功しませんでした",
@@ -253,7 +254,7 @@
       "awaiting_noun_awaiting_approval": "%{awaiting} 件の%{noun}が承認待ち",
       "brainstorm_plan": "ブレスト",
       "cancel_auto_merge": "自動マージをキャンセル",
-      "carry_on": "セッションで続ける",
+      "carry_on": "PR に取り組む",
       "changes_requested": "変更をリクエスト",
       "check": "チェック",
       "checks": "チェック",
@@ -289,7 +290,6 @@
       "merge_now": "今すぐマージ",
       "merge_pr": "PR をマージ",
       "merge_when_checks_pass": "チェック成功後にマージ",
-      "merge_without_approval": "承認なしでマージ",
       "merged_into_base": "%{base} にマージ済み",
       "merges_when_checks_pass": "チェック成功後にマージします",
       "merging": "マージ中…",
@@ -319,7 +319,7 @@
       "review_comments_n": "レビューコメント（%{n}）",
       "review_it_then_choose_merge_pr_again": "確認してから、もう一度「PR をマージ」を選んでください。",
       "review_number_with": "#%{number} をレビューするモデル",
-      "review_with_agent": "エージェントでレビュー",
+      "review_with_agent": "エージェントレビュー",
       "running_of_total_noun_running": "%{noun} %{total} 件中 %{running} 件が実行中",
       "running_still_running": "%{running} 件は実行中",
       "show_less": "折りたたむ",
@@ -2823,7 +2823,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "リポジトリ閲覧用の Azure DevOps 組織名（dev.azure.com/<org>）をカンマ区切りで指定します。空欄の場合はアカウントの組織を自動検出します。",
+          "description": "リポジトリ閲覧用の Azure DevOps 組織名（dev.azure.com/<org>）をカンマ区切りで指定します。空欄にできるのは、トークンがアクセス可能なすべての組織を対象としている場合だけです。",
           "label": "組織"
         }
       },
@@ -2835,7 +2835,7 @@
       "name": "Discord チャンネル & メッセージ"
     },
     "figma": {
-      "description": "Figma コネクタを使って Figma ファイルの確認、チームプロジェクトの閲覧、デザインコメントの読み取り・投稿を行います。",
+      "description": "Figma コネクタを使って Figma ファイルの確認、チームフォルダの閲覧、デザインコメントの読み取り・投稿を行います。",
       "name": "Figma デザイン & コメント"
     },
     "linear": {
@@ -3582,19 +3582,20 @@
       "gitlab_cli_ready": "このコンピュータでは GitLab CLI がすでにサインイン済みです。",
       "intro": "アカウントを一度接続すれば、ペアリング済みのすべてのコンピュータで同期されます。",
       "key_hint": {
-        "atlassian": "「Create API token」をクリックし、email:token の形式で貼り付けてください（Data Center の場合は個人用アクセストークンをそのまま貼り付け）。その後、「設定 → プラグイン → Atlassian」で Atlassian Site URL を設定します。",
+        "atlassian": "「Create API token」（スコープ付きではない方）をクリックし、email:token の形式で貼り付けてください。Data Center の場合は個人用アクセストークンだけを貼り付けます。その後、「設定 → プラグイン → Atlassian」で Atlassian Site URL を設定します。",
+        "azure_devops": "Azure DevOps で User settings → Personal access tokens を開き、「New Token」をクリックします。組織を選んで Code（Read & write）を許可し、トークンを下に貼り付けてください。その後、「設定 → プラグイン → Azure DevOps」で組織名を入力します。",
         "cloudflare": "「トークンを作成」をクリックし、「Edit Cloudflare Workers」テンプレート（Account Settings: Read と Workers Scripts: Edit）を選んで下に貼り付けてください。特定のアカウントを指定するには account_id:token 形式で貼り付けられます。",
-        "discord": "アプリを作成 → Bot → Reset Token を実行し、Message Content Intent を有効にします。OAuth2 → URL Generator からサーバーにボットを招待し、ボットトークンを下に貼り付けてください。",
-        "figma": "Security タブを開いて「Generate new token」をクリックし、file_content:read、file_comments:read、file_comments:write を有効にして下に貼り付けてください。",
+        "discord": "アプリを作成し、Bot で「Reset Token」をクリックして Message Content Intent を有効にします。OAuth2 → URL Generator で bot を選び、View Channels、Read Message History、Send Messages にチェックを入れ、生成されたリンクを開いてボットをサーバーに追加します。ボットトークンを下に貼り付けてください。",
+        "figma": "Security タブを開いて「Generate new token」をクリックします。current_user:read、file_content:read、file_comments:read、file_comments:write、folders:read を有効にし、トークンを下に貼り付けてください。",
         "linear": "Account → Security & Access → Personal API keys を開き、Icebow という名前でキーを作成して下に貼り付けてください。",
-        "notion": "「New integration（Internal）」をクリックし、Internal Integration Secret をコピーします。Notion 側で対象のページの ••• → Connections から連携を共有してください。",
-        "slack": "アプリを作成または開く → OAuth & Permissions でボットスコープ channels:read、channels:history、groups:read、chat:write（検索用にユーザースコープ search:read も可）を追加し、「Install to Workspace」をクリックして xoxb- または xoxp- トークンを貼り付け、ボットをチャンネルに招待してください。"
+        "notion": "「New connection」をクリックし、API token を選んで作成します。Configuration で Read content と Insert content がオンになっていることを確認し、API token をコピーします。Content access で、Icebow が使用できるページを選んでください。",
+        "slack": "アプリを作成または開く → OAuth & Permissions でボットスコープ channels:read、channels:history、groups:read、groups:history、chat:write（検索用にユーザースコープ search:read も可）を追加し、「Install to Workspace」をクリックして xoxb- または xoxp- トークンを貼り付け、ボットをチャンネルに招待してください。"
       },
       "key_label": {
         "cloudflare": "API トークン",
         "default": "個人用 API キー",
         "discord": "ボットトークン",
-        "notion": "内部インテグレーションシークレット",
+        "notion": "API トークン",
         "slack": "OAuth トークン"
       },
       "key_placeholder": {
@@ -3640,11 +3641,15 @@
       "perm": {
         "cloudflare_accounts": "Cloudflare アカウントを表示",
         "cloudflare_workers": "Cloudflare Workers を公開・更新",
-        "confluence_read": "Confluence ページを読み取る",
+        "confluence_search": "Confluence ページを検索する",
         "count_many": "%{count} 件の権限",
         "count_one": "1 件の権限",
         "draft_send_email": "あなたの代理でメールの下書き・送信を行う",
         "edit_calendars": "カレンダーの予定を作成・編集・削除する",
+        "figma_comment_write": "Figma ファイルにコメントを投稿する",
+        "figma_comments": "Figma ファイルのコメントを読む",
+        "figma_files": "Figma ファイルを表示する",
+        "figma_folders": "Figma のチームフォルダを閲覧する",
         "jira_read": "Jira の課題を表示する",
         "jira_write": "Jira の課題を作成・編集する",
         "linear_read": "Issue とプロジェクトを表示する",
@@ -3655,14 +3660,19 @@
           "accounts": "アカウント",
           "calendar": "カレンダー",
           "channels": "チャンネル",
+          "comments": "コメント",
           "confluence": "Confluence",
           "edit_calendar": "カレンダー編集",
           "edit_jira": "Jira 編集",
           "email": "メール",
+          "files": "ファイル",
+          "folders": "フォルダ",
           "jira": "Jira",
+          "post_comments": "コメント投稿",
           "private_channels": "プライベートチャンネル",
           "read": "読み取り",
           "read_messages": "メッセージ読み取り",
+          "read_private_channels": "プライベートチャンネル読み取り",
           "search": "検索",
           "send_email": "メール送信",
           "send_messages": "メッセージ送信",
@@ -3672,6 +3682,7 @@
         "slack_channels": "パブリックチャンネルを表示する",
         "slack_history": "パブリックチャンネルのメッセージを読む",
         "slack_private": "プライベートチャンネルを表示する",
+        "slack_private_history": "プライベートチャンネルのメッセージを読む",
         "slack_search": "メッセージを検索する",
         "slack_write": "メッセージを送信する",
         "view_calendars": "カレンダーを表示する"

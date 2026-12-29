@@ -3,7 +3,6 @@
 //! once" / "Deny" actions for both local and remote push notifications, and end-to-end sealing key
 //! management (`notices.key` inside the app's private files directory).
 
-use crate::i18n::tr_string;
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, Once, OnceLock, PoisonError},
@@ -16,7 +15,7 @@ use nsh::{
         JNIEnv,
         errors::{Error as JniError, Result as JniResult},
         objects::{GlobalRef, JClass, JObject, JString, JValue},
-        sys::jboolean,
+        sys::jint,
     },
     notifications::{ForeignNotification, ForeignNotificationHandler, set_foreign_handler},
 };
@@ -304,23 +303,6 @@ pub(super) fn ask(notice: &Notification, answers: &Answers) -> bool {
     }
 }
 
-fn post_unreached_notice() {
-    let _ = nsh::with_env(|env| {
-        let cls = bridge_class(env)?;
-        let ctx = app_context(env)?;
-        let tag = env.new_string("unanswered")?;
-        let title = env.new_string(tr_string("app.notices_android.your_answer_did_not_get_through"))?;
-        let body = env.new_string(tr_string("app.notices_android.icebow_could_not_reach_your_computer_ope"))?;
-        env.call_static_method(
-            &cls,
-            "postSimpleNotice",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
-            &[JValue::Object(&ctx), JValue::Object(&tag), JValue::Object(&title), JValue::Object(&body)],
-        )?;
-        Ok(())
-    });
-}
-
 fn read_jstring(env: &mut JNIEnv<'_>, value: &JString<'_>) -> String {
     if value.is_null() { String::new() } else { env.get_string(value).map(String::from).unwrap_or_default() }
 }
@@ -361,10 +343,10 @@ pub extern "system" fn Java_dev_icebow_app_notices_NoticeBridge_nativeHandleActi
     deny: JString<'_>,
     choice: JString<'_>,
     verified: JString<'_>,
-) -> jni::sys::jint {
-    const ACTION_UNREACHED: jni::sys::jint = 0;
-    const ACTION_DELIVERED: jni::sys::jint = 1;
-    const ACTION_REJECTED: jni::sys::jint = 2;
+) -> jint {
+    const ACTION_UNREACHED: jint = 0;
+    const ACTION_DELIVERED: jint = 1;
+    const ACTION_REJECTED: jint = 2;
 
     let files_dir = PathBuf::from(read_jstring(&mut env, &files_dir));
     let kind = read_jstring(&mut env, &kind);

@@ -12,8 +12,9 @@ For anything larger than a fix, open an issue first, so that nobody writes somet
 2. Look at how the nearest screen does it before changing what a person sees: use the shared components and
    colours, give every animation a still version, and make it work by keyboard and screen reader.
 3. Put the app's words in every file of `locales/`. Say in the pull request if you need help with a language.
-4. Run what covers your change: `cargo test -p <crate> <name>`, `make check`, and `scripts/notices.py` after a
-   change of dependencies.
+4. Run what covers your change: `cargo test -p <crate> <name>`, `cargo clippy -p <crate>`,
+   `make check-format structure`, and `scripts/notices.py` after a change of dependencies. CI checks the whole
+   workspace; run `make pr` yourself only when a change reaches across most of the code.
 5. Open the pull request against `main`. Say what was wrong or missing, and how you know it works now.
    Screenshots help.
 

@@ -1073,6 +1073,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_logo_keeps_its_shape_in_a_menu_that_tints_it() {
+        for &logo in ProviderLogo::ALL {
+            let raster = nsh_core::svg::rasterize_scaled(logo.menu_symbol().as_bytes(), 2.0)
+                .unwrap_or_else(|e| panic!("{logo:?} menu symbol raster: {e}"));
+            assert_eq!((raster.width, raster.height), (48, 48), "{logo:?} is as large as the glyphs beside it");
+            let alpha = |x: u32, y: u32| raster.pixels[((y * raster.width + x) * 4 + 3) as usize];
+            let edge = (0..48).flat_map(|i| [(i, 0), (i, 47), (0, i), (47, i)]);
+            assert!(edge.into_iter().all(|(x, y)| alpha(x, y) < 40), "{logo:?} is neither cut off nor on a tile");
+            let drawn = raster.pixels.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count();
+            assert!((250..1800).contains(&drawn), "{logo:?} is a shape of its own: {drawn} of 2304 pixels");
+        }
+    }
+
     fn url_decode_svg(data_url: &str) -> String {
         let raw = data_url.strip_prefix("data:image/svg+xml,").expect("svg data url").as_bytes();
         let mut out = Vec::with_capacity(raw.len());

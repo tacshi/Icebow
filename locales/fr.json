@@ -244,6 +244,7 @@
       "all_total_noun_passed": "Les %{total} %{noun} ont réussi",
       "approve": "Approuver",
       "approved": "Approuvée",
+      "auto_merge": "Fusion auto",
       "auto_merge_cancelled": "Fusion automatique annulée",
       "auto_merge_cancelled_changes_requested": "Fusion automatique annulée : modifications demandées",
       "auto_merge_cancelled_checks": "Fusion automatique annulée : échec de %{checks}",
@@ -253,7 +254,7 @@
       "awaiting_noun_awaiting_approval": "%{awaiting} %{noun} en attente d’approbation",
       "brainstorm_plan": "Réfléchir",
       "cancel_auto_merge": "Annuler la fusion automatique",
-      "carry_on": "Continuer dans une session",
+      "carry_on": "Travailler sur la PR",
       "changes_requested": "Modifications demandées",
       "check": "vérification",
       "checks": "Vérifications",
@@ -289,7 +290,6 @@
       "merge_now": "Fusionner maintenant",
       "merge_pr": "Fusionner la PR",
       "merge_when_checks_pass": "Fusionner une fois les vérifications réussies",
-      "merge_without_approval": "Fusionner sans approbation",
       "merged_into_base": "Fusionnée dans %{base}",
       "merges_when_checks_pass": "Fusion une fois les vérifications réussies",
       "merging": "Fusion…",
@@ -319,7 +319,7 @@
       "review_comments_n": "Commentaires de relecture (%{n})",
       "review_it_then_choose_merge_pr_again": "Relisez-la, puis choisissez à nouveau Fusionner la PR.",
       "review_number_with": "Relire #%{number} avec",
-      "review_with_agent": "Relire avec un agent",
+      "review_with_agent": "Relecture agent",
       "running_of_total_noun_running": "%{running} sur %{total} %{noun} en cours",
       "running_still_running": "%{running} encore en cours",
       "show_less": "Afficher moins",
@@ -2823,7 +2823,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "Noms d'organisations Azure DevOps séparés par des virgules (depuis dev.azure.com/<org>) pour parcourir les dépôts. Laissez vide pour détecter automatiquement les organisations de votre compte.",
+          "description": "Noms d'organisations Azure DevOps séparés par des virgules (depuis dev.azure.com/<org>) pour parcourir les dépôts. Laissez vide uniquement si votre jeton couvre toutes les organisations accessibles.",
           "label": "Organisations"
         }
       },
@@ -2835,7 +2835,7 @@
       "name": "Salons et messages Discord"
     },
     "figma": {
-      "description": "Inspectez les fichiers Figma, parcourez les projets d'équipe et lisez ou publiez des commentaires de design avec votre connecteur Figma.",
+      "description": "Inspectez les fichiers Figma, parcourez les dossiers d'équipe et lisez ou publiez des commentaires de design avec votre connecteur Figma.",
       "name": "Maquettes et commentaires Figma"
     },
     "linear": {
@@ -3582,19 +3582,20 @@
       "gitlab_cli_ready": "GitLab CLI est déjà connecté sur cet ordinateur.",
       "intro": "Connectez vos comptes une seule fois. Ils restent synchronisés sur tous vos ordinateurs jumelés.",
       "key_hint": {
-        "atlassian": "Cliquez sur Create API token et collez-le au format email:token (ou collez un jeton d’accès personnel Data Center brut). Définissez ensuite votre Atlassian Site URL dans Réglages → Extensions → Atlassian.",
+        "atlassian": "Cliquez sur Create API token (pas sur l’option avec scopes) et collez-le au format email:token. Pour Data Center, collez uniquement un jeton d’accès personnel. Définissez ensuite votre Atlassian Site URL dans Réglages → Extensions → Atlassian.",
+        "azure_devops": "Dans Azure DevOps, ouvrez User settings → Personal access tokens et cliquez sur New Token. Choisissez votre organisation, autorisez Code (Read & write) et collez le jeton ci-dessous. Saisissez ensuite le nom de votre organisation dans Réglages → Extensions → Azure DevOps.",
         "cloudflare": "Cliquez sur Create Token, choisissez le modèle « Edit Cloudflare Workers » (Account Settings: Read et Workers Scripts: Edit) et collez-le ci-dessous. Vous pouvez aussi coller account_id:token pour cibler un compte précis.",
-        "discord": "Créez une app → Bot → Reset Token et activez Message Content Intent. Invitez le bot sur votre serveur sous OAuth2 → URL Generator, puis collez le jeton du bot ci-dessous.",
-        "figma": "Ouvrez l’onglet Security, cliquez sur Generate new token, activez file_content:read, file_comments:read et file_comments:write, puis collez-le ci-dessous.",
+        "discord": "Créez une app puis, sous Bot, cliquez sur Reset Token et activez Message Content Intent. Sous OAuth2 → URL Generator, cochez bot, puis View Channels, Read Message History et Send Messages, et ouvrez le lien pour ajouter le bot à votre serveur. Collez le jeton du bot ci-dessous.",
+        "figma": "Ouvrez l’onglet Security et cliquez sur Generate new token. Activez current_user:read, file_content:read, file_comments:read, file_comments:write et folders:read, puis collez le jeton ci-dessous.",
         "linear": "Ouvrez Account → Security & Access → Personal API keys, créez une clé nommée Icebow et collez-la ci-dessous.",
-        "notion": "Cliquez sur New integration (Internal) et copiez l’Internal Integration Secret. Dans Notion, partagez les pages souhaitées avec elle via ••• → Connections.",
-        "slack": "Créez ou ouvrez une app → OAuth & Permissions. Ajoutez les portées bot channels:read, channels:history, groups:read et chat:write (ou la portée utilisateur search:read pour la recherche), cliquez sur Install to Workspace, collez le jeton xoxb- ou xoxp- et invitez le bot dans les canaux."
+        "notion": "Cliquez sur New connection, choisissez API token et créez la connexion. Sous Configuration, vérifiez que Read content et Insert content sont activés, puis copiez l’API token. Sous Content access, choisissez les pages qu’Icebow peut utiliser.",
+        "slack": "Créez ou ouvrez une app → OAuth & Permissions. Ajoutez les portées bot channels:read, channels:history, groups:read, groups:history et chat:write (ou la portée utilisateur search:read pour la recherche), cliquez sur Install to Workspace, collez le jeton xoxb- ou xoxp- et invitez le bot dans les canaux."
       },
       "key_label": {
         "cloudflare": "Jeton API",
         "default": "Clé API personnelle",
         "discord": "Jeton de bot",
-        "notion": "Secret d’intégration interne",
+        "notion": "Jeton API",
         "slack": "Jeton OAuth"
       },
       "key_placeholder": {
@@ -3640,11 +3641,15 @@
       "perm": {
         "cloudflare_accounts": "Consulter vos comptes Cloudflare",
         "cloudflare_workers": "Publier et mettre à jour des Cloudflare Workers",
-        "confluence_read": "Lire les pages Confluence",
+        "confluence_search": "Rechercher des pages Confluence",
         "count_many": "%{count} autorisations",
         "count_one": "1 autorisation",
         "draft_send_email": "Rédiger et envoyer des e-mails en votre nom",
         "edit_calendars": "Créer, modifier et supprimer des événements de calendrier",
+        "figma_comment_write": "Publier des commentaires dans les fichiers Figma",
+        "figma_comments": "Lire les commentaires des fichiers Figma",
+        "figma_files": "Voir les fichiers Figma",
+        "figma_folders": "Parcourir les dossiers d’équipe Figma",
         "jira_read": "Voir les tickets Jira",
         "jira_write": "Créer et modifier des tickets Jira",
         "linear_read": "Voir les tickets et projets",
@@ -3655,14 +3660,19 @@
           "accounts": "Comptes",
           "calendar": "Calendrier",
           "channels": "Canaux",
+          "comments": "Commentaires",
           "confluence": "Confluence",
           "edit_calendar": "Modifier le calendrier",
           "edit_jira": "Modifier Jira",
           "email": "E-mail",
+          "files": "Fichiers",
+          "folders": "Dossiers",
           "jira": "Jira",
+          "post_comments": "Publier des commentaires",
           "private_channels": "Canaux privés",
           "read": "Lecture",
           "read_messages": "Lire les messages",
+          "read_private_channels": "Lire les canaux privés",
           "search": "Recherche",
           "send_email": "Envoyer des e-mails",
           "send_messages": "Envoyer des messages",
@@ -3672,6 +3682,7 @@
         "slack_channels": "Voir les canaux publics",
         "slack_history": "Lire les messages des canaux publics",
         "slack_private": "Voir les canaux privés",
+        "slack_private_history": "Lire les messages des canaux privés",
         "slack_search": "Rechercher des messages",
         "slack_write": "Envoyer des messages",
         "view_calendars": "Voir vos calendriers"

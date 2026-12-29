@@ -7,7 +7,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 
 use super::{
     button::{NavFocusable, Size, focus_ring, hint_on, hint_with_detail},
-    icons::{Icon, icon, icon_of},
+    icons::{Icon, character, icon, icon_of},
     motion,
     status::{blinking_terminal, crisp_ring, radar_beacon},
     text::{STRONG, Type, label},
@@ -117,8 +117,10 @@ pub fn where_chip(
         let (folders, branch, on) = (chosen(&names()), spoken_branch(branch()), spoken_on(computer()));
         tr_args("app.ui_chip.where_foldersbranchon", &[("folders", &folders), ("branch", &branch), ("on", &on)])
     };
-    let lead = icon_of(move || if names().is_empty() { Icon::Agent } else { Icon::Folder }, 14.0);
-    menu_chip(Some(lead), place_named(computer, names, branch), spoken).max_w(px(WHERE_MOST))
+    let none = computed(move || names().is_empty());
+    // The character's hands and bench leave it a margin that a glyph does not have.
+    let lead = dynamic(move || if none.get() { character(18.0) } else { icon(Icon::Folder, 14.0) }.into_element());
+    menu_chip(Some(lead.into_element()), place_named(computer, names, branch), spoken).max_w(px(WHERE_MOST))
 }
 
 /// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs without a project.
@@ -186,7 +188,7 @@ pub fn branch_chip(
     says: impl Fn() -> SharedString + Copy + 'static,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
-    menu_chip(Some(icon(Icon::Branch, 14.0)), one_line(says).max_w(px(BRANCH_MOST)), spoken)
+    menu_chip(Some(icon(Icon::Branch, 14.0).into_element()), one_line(says).max_w(px(BRANCH_MOST)), spoken)
 }
 
 /// Visual state of the pull-request chip under the Line, aligned with GitHub's icons and tones.
@@ -463,7 +465,7 @@ pub fn agent_chip(
 ) -> ButtonElement {
     let spoken = agent_spoken(agent, model, effort);
     let mut chip = menu_chip(
-        Some(icon_of(move || Icon::of_agent(&agent()), 14.0)),
+        Some(icon_of(move || Icon::of_agent(&agent()), 14.0).into_element()),
         model_and_effort(agent, model, effort, rank),
         spoken,
     )
@@ -581,7 +583,7 @@ const WHERE_MOST: f32 = 360.0;
 
 /// A chip that opens a menu: its glyph, what it says, and a chevron.
 fn menu_chip<D>(
-    lead: Option<Svg>,
+    lead: Option<AnyElement>,
     body: impl IntoChild<D>,
     spoken: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {

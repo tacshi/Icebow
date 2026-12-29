@@ -757,7 +757,7 @@ fn a_draft_offers_no_merge_until_it_is_ready_and_puts_the_question_away_as_one_a
 
     app.wait_for("text:Draft").unwrap();
     app.wait_for("text:No conflicts with main").unwrap();
-    app.wait_for("text:Carry on in a session").unwrap();
+    app.wait_for("text:Work on PR").unwrap();
     assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
 
     app.press("id:mark-ready").unwrap();
@@ -768,7 +768,7 @@ fn a_draft_offers_no_merge_until_it_is_ready_and_puts_the_question_away_as_one_a
 
     app.press("id:mark-draft").unwrap();
     app.wait_for_gone("text:Confirm merge", std::time::Duration::from_secs(2)).unwrap();
-    app.wait_for("text:Carry on in a session").unwrap();
+    app.wait_for("text:Work on PR").unwrap();
     assert_eq!(app.screen().count("text:Merge PR\u{2026}").unwrap(), 0);
 }
 
@@ -879,7 +879,7 @@ fn a_merge_being_confirmed_offers_to_wait_for_checks_that_only_now_show_up() {
     app.press("text:Cancel").unwrap();
     app.press("id:to-come").unwrap();
     app.wait_for("text:Waiting for checks to start\u{2026}").unwrap();
-    app.press("text:Merge when checks pass\u{2026}").unwrap();
+    app.press("text:Auto-merge\u{2026}").unwrap();
     app.wait_for("text:Merge when checks pass").unwrap();
     assert_eq!(app.screen().count("text:Merge now").unwrap(), 0, "it is asked for by itself, under More");
 }
@@ -1077,7 +1077,7 @@ fn number_keys_do_the_steps_of_a_pull_request_until_one_of_them_asks_something()
     let gone = std::time::Duration::from_secs(2);
 
     app.wait_for("text:Waiting for a review").unwrap();
-    for step in ["Approve", "Request changes\u{2026}", "Review with agent\u{2026}"] {
+    for step in ["Approve", "Request changes\u{2026}", "Agent review\u{2026}"] {
         app.wait_for(&format!("text:{step}")).unwrap();
     }
 

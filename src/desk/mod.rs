@@ -860,6 +860,20 @@ impl Desk {
         self.replies.with(|replies| *replies.entry(key).or_insert_with(made))
     }
 
+    /// Moves what was written in the Stage to session `(host, id)` into its own Line, for when it is
+    /// open in Main and no longer in the Stage. It waits while the Line changes an earlier message.
+    pub(crate) fn move_reply_to_line(&self, host: Host, id: &SessionId) {
+        let reply = self.reply_to(host, id);
+        let words = reply.draft().get();
+        if (words.is_empty() && !reply.has_attached()) || self.drafts.editing().get().is_some() {
+            return;
+        }
+        untracked(|| {
+            let line = (host.place().home().clone(), Some(id.clone()));
+            batch(|| self.drafts.put_back(&line, reply.take(words)));
+        });
+    }
+
     /// Debounced cross-device sync for unsent existing-session composer drafts.
     fn watch_drafts(self) {
         const DRAFT_SYNC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);

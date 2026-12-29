@@ -39,7 +39,7 @@ fn entry(row: &ScreenPaletteRow) -> Entry {
             tr_string("app.screens_palette.another_computers_screen")
         },
         shortcut: "",
-        glyph: Icon::Screen,
+        emblem: Icon::Screen.into(),
         kind: EntryKind::Screen { host_idx: row.host_idx, asking: row.asking },
     }
 }

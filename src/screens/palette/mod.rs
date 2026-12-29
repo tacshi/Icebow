@@ -13,9 +13,9 @@ use crate::{
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
-        Corner, Heard, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip, bindable,
-        corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes, palette_opens,
-        path_line, project_mark, segmented, small_icon_button,
+        Corner, Emblem, Heard, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip,
+        bindable, corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes,
+        palette_opens, path_line, project_mark, segmented, small_icon_button,
     },
 };
 
@@ -217,7 +217,7 @@ struct Entry {
     title: String,
     subtitle: String,
     shortcut: &'static str,
-    glyph: Icon,
+    emblem: Emblem,
     kind: EntryKind,
 }
 
@@ -368,7 +368,7 @@ fn project_entry(project: &MatchedProject<'_>) -> Entry {
         title: project.name.to_owned(),
         subtitle,
         shortcut: "",
-        glyph: Icon::Folder,
+        emblem: Icon::Folder.into(),
         kind: EntryKind::Project {
             host_idx: project.host_idx,
             id: project.id.clone(),
@@ -388,7 +388,7 @@ fn session_entry(row: &SessionRow) -> Entry {
         title: if row.title.is_empty() { row.id.0.clone() } else { row.title.clone() },
         subtitle,
         shortcut: "",
-        glyph: Icon::Chat,
+        emblem: Icon::Chat.into(),
         kind: EntryKind::Session {
             host_idx: row.host_idx,
             id: row.id.clone(),
@@ -414,7 +414,7 @@ fn rex_entry(item: &RexPaletteRow) -> Entry {
         title,
         subtitle,
         shortcut: "",
-        glyph: Icon::Rex,
+        emblem: Icon::Rex.into(),
         kind: EntryKind::RexPane { host_idx: item.host_idx, target: item.row.target.clone(), blocked, working },
     }
 }
@@ -516,7 +516,7 @@ fn sidecar_entry(item: &SidecarPaletteRow) -> Entry {
         title: tr_args_string("app.screens_palette.open_name", &[("name", &item.handle)]),
         subtitle: tr_args_string("app.screens_palette.sidecar_name", &[("name", &item.subtitle)]),
         shortcut: "",
-        glyph: if item.agent.is_empty() { Icon::At } else { Icon::of_agent(&item.agent) },
+        emblem: if item.agent.is_empty() { Icon::At } else { Icon::of_agent(&item.agent) }.into(),
         kind: EntryKind::Sidecar {
             host_idx: item.host_idx,
             id: item.id.clone(),
@@ -762,7 +762,7 @@ fn build_entries_with_cloud(
             title: tr_args_string("app.screens_palette.start_session_trimmed", &[("trimmed", &trimmed)]),
             subtitle: tr_string("app.screens_palette.send_to_the_line_on_the_current_computer"),
             shortcut: "\u{21a9}",
-            glyph: Icon::Compose,
+            emblem: Icon::Compose.into(),
             kind: EntryKind::CreateSession(trimmed.to_owned()),
         });
     }
@@ -1152,7 +1152,7 @@ fn render_row(
             .items_center()
             .justify_center()
             .text_color(crate::ui::paint::MUTED_FG)
-            .child(icon(entry.glyph, if mobile { 15.0 } else { 14.0 }))
+            .child(entry.emblem.drawn(if mobile { 15.0 } else { 14.0 }))
             .into_element(),
     };
     let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
