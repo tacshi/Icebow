@@ -597,6 +597,8 @@ pub(crate) struct CompactionCard {
     pub after_tokens: Option<u64>,
     pub summary: SharedString,
     pub error: Option<SharedString>,
+    /// When it began, while its turn is live and it is still under way.
+    pub going_since_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1377,6 +1379,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                     after_tokens: info.after_tokens,
                     summary: info.summary.clone().into(),
                     error: info.error.clone().map(Into::into),
+                    going_since_ms: None,
                 },
                 None => CompactionCard { label: step.text.clone().into(), ..CompactionCard::default() },
             };
@@ -1406,15 +1409,28 @@ fn finish_building(built: &mut Building, now: Now) {
         }
         let from_ms = if built.from_ms > 0 { built.from_ms.max(now.since_ms) } else { now.since_ms };
         let entries = std::mem::take(&mut built.work);
-        built.blocks.push(Block::Work(Work {
-            entries,
-            from_ms,
-            to_ms: 0,
-            stands: Stands::Live,
-            busy: now.busy.map(Into::into),
-            keep_open: true,
-            subagents_live: true,
-        }));
+        let mut busy = now.busy;
+        // The divider of a compaction under way says so and for how long, so the work after it
+        // shows only once it has something else to show.
+        let compacting = match built.blocks.last_mut() {
+            Some(Block::Compacted(card)) if card.status == CompactionStatus::InProgress => {
+                card.going_since_ms = (from_ms > 0).then_some(from_ms);
+                busy.take_if(|busy| *busy == card.label.as_str());
+                true
+            }
+            _ => false,
+        };
+        if !compacting || !entries.is_empty() {
+            built.blocks.push(Block::Work(Work {
+                entries,
+                from_ms,
+                to_ms: 0,
+                stands: Stands::Live,
+                busy: busy.map(Into::into),
+                keep_open: true,
+                subagents_live: true,
+            }));
+        }
     } else {
         let stands = if stopped { Stands::Stopped } else { Stands::Done };
         let at = built.last_ms;
