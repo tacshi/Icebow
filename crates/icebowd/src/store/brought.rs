@@ -103,8 +103,8 @@ fn insert_brought_session(tx: &Transaction<'_>, brought: &Brought<'_>) -> Result
     let public_id = alloc_public_id(tx)?;
     tx.execute(
         "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, items, agent_session, settled, settled_turns,
-                               turns, agent, agents, since_ms, agent_choice, created_ms)
-         VALUES (?12, ?1, ?1, 'done', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?3, ?10, ?11)",
+                               turns, agent, agents, since_ms, agent_choice, created_ms, title_settled)
+         VALUES (?12, ?1, ?1, 'done', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?3, ?10, ?11, 1)",
         params![
             brought.title,
             brought.says,

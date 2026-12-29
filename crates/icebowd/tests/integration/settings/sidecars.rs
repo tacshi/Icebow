@@ -1273,3 +1273,60 @@ fn human_sidecar_consult_clears_parent_draft_across_devices_while_wait_and_error
     });
     assert_eq!(cleared_again.iter().find(|s| s.id == parent).unwrap().draft.as_ref().unwrap().rev, 4);
 }
+
+#[test]
+fn sidecar_review_quoted_into_main_or_after_provider_switch_keeps_session_title() {
+    let home = home("sidecar-review-keeps-title");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    assert!(client.send("Design team creation Canvas, call it Team creation Canvas design", &[], None, None));
+    let parent = until(&updates, |u| match u {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    let done = sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+    assert_eq!(done.iter().find(|s| s.id == parent).unwrap().title, "Team creation Canvas design");
+
+    // Consulting @second for a review that emits `session_info_update` must rename neither main nor sidecar.
+    assert!(client.does(Call::Consult(ConsultSidecar {
+        session: Some(parent.clone()),
+        agent: "second".into(),
+        text: "Review this change, call it Review team creation Canvas design".into(),
+        ..ConsultSidecar::default()
+    })));
+    let child = until(&updates, |u| match u {
+        Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
+        _ => None,
+    });
+    let after_review = sessions_once(&home, |list| {
+        list.iter().any(|s| s.id == child && s.turns >= 1 && s.state == SessionState::Done)
+    });
+    assert_eq!(after_review.iter().find(|s| s.id == parent).unwrap().title, "Team creation Canvas design");
+    assert_eq!(after_review.iter().find(|s| s.id == child).unwrap().title, "Second (@second)");
+
+    // Switching the main session's provider and sending the quoted review back must still keep the title.
+    assert!(client.does(Call::SwitchAgent {
+        session: parent.clone(),
+        agent: "Second".into(),
+        resume: false,
+        interrupt: false,
+        chosen: Vec::new(),
+    }));
+    sessions_when(&updates, |list| {
+        list.iter().any(|s| s.id == parent && s.agent == "Second" && s.state == SessionState::Done)
+    });
+    assert!(client.does(Call::Send(Saying {
+        session: Some(parent.clone()),
+        about: vec![Quote::sidecar(
+            "second",
+            "The change isn't ready to commit, call it Review team creation Canvas design"
+        )],
+        ..Saying::default()
+    })));
+    let after_followup = sessions_when(&updates, |list| {
+        list.iter().any(|s| s.id == parent && s.turns >= 2 && s.state == SessionState::Done)
+    });
+    assert_eq!(after_followup.iter().find(|s| s.id == parent).unwrap().title, "Team creation Canvas design");
+}

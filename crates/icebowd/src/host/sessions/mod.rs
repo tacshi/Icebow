@@ -1180,12 +1180,16 @@ impl Sessions {
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
         // It keeps the words asked, and is called by them as a title reads them.
-        let titled = match explicit_title.map(str::trim).filter(|t| !t.is_empty()) {
+        let explicit = explicit_title.map(str::trim).filter(|t| !t.is_empty());
+        let titled = match explicit {
             Some(custom) => attached::titled(custom),
             None if text.is_empty() => fallback.to_owned(),
             None => attached::titled(text),
         };
         let named = if titled == text { None } else { store.name(&id, &titled)? };
+        if explicit.is_some() {
+            store.settle_title(&id)?;
+        }
         drop(store);
         self.tell(Change::Shell(named.unwrap_or(started)));
         Ok(id)

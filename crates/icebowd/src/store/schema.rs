@@ -51,7 +51,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- JSON-encoded PrepareFailure when fetching a managed repository or creating its worktree failed.
     prepare_failure TEXT,
     -- JSON-encoded GitWork describing unshipped local git state observed when a turn ended.
-    git_work TEXT
+    git_work TEXT,
+    -- Whether the session's title is already settled (from an accepted agent title, an explicit
+    -- title, a follow-up message, or a bound sidecar) so later agent updates do not replace it.
+    title_settled INTEGER NOT NULL DEFAULT 0
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
