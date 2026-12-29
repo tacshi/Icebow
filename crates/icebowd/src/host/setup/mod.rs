@@ -1510,6 +1510,7 @@ impl Setup {
             } else {
                 self.unset_setting(key)?;
             }
+            self.tell(Change::Settings);
             return Ok(());
         }
         if screen == Screen::Elsewhere {

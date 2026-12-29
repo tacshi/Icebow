@@ -11,7 +11,7 @@ use icebow_proto::{
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
-use super::workspace::{Open, called, offline_sync_note};
+use super::workspace::{Open, called, known_hosts, offline_sync_note};
 use crate::{
     desk::{Desk, shared::bump_ms},
     host::Host,
@@ -170,10 +170,6 @@ fn agent_says(agent: &AgentOffer) -> String {
 pub(super) fn agent(desk: Desk, open: Open) -> impl IntoElement {
     desk.look_all_settings();
     agents_body(desk, open)
-}
-
-fn known_hosts(desk: Desk) -> Vec<Host> {
-    desk.hosts().into_iter().filter(|h| h.has_host() || !h.elsewhere()).collect()
 }
 
 fn effective_default_agent(prefs: &SyncedAgentPrefs, primary: Option<&HostSettings>) -> String {

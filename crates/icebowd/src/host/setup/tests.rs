@@ -629,3 +629,40 @@ fn team_access_persists_annotates_providers_line_and_syncs_lww() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn agent_disabled_toggles_offer_and_broadcasts_settings_change() {
+    let home = std::env::temp_dir().join(format!("icebow-setup-agent-disabled-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let shared = Shared::open(&home).unwrap();
+    let mut updates = shared.listen();
+    let known = vec![agent::KnownAgent {
+        id: "qwen".into(),
+        name: "Qwen Code".into(),
+        command: vec![program, "--acp".into()],
+        found: true,
+        listed: None,
+    }];
+    let setup = Setup::new(
+        shared.clone(),
+        ForgeConnectors::open(&home).unwrap(),
+        HostConnectors::open(&home).unwrap(),
+        Pairing::new(shared),
+        None,
+        Agents::open(&home, known),
+        Arc::new(Terminals::default()),
+    );
+
+    setup.set("agent-disabled:qwen", "true", Screen::Elsewhere).unwrap();
+    assert!(setup.settings().agents.iter().find(|a| a.id == "qwen").unwrap().disabled);
+    assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+    setup.set("agent-disabled:qwen", "false", Screen::Elsewhere).unwrap();
+    assert!(!setup.settings().agents.iter().find(|a| a.id == "qwen").unwrap().disabled);
+    assert!(matches!(updates.try_recv(), Ok(Change::Settings)));
+
+    drop(setup);
+    let _ = std::fs::remove_dir_all(&home);
+}
