@@ -1342,11 +1342,23 @@ impl Surface for TeamSurface {
             })
         });
         // Filling the window only adds the list and heading around what is shown, which stays as it is.
+        let book_hinge = when(
+            move || wide.get(),
+            || {
+                view()
+                    .flex_shrink_0()
+                    .style_with(|s| s.w(px(crate::ui::fold_posture().hinge_width())))
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+                    .test_id("team-book-hinge")
+            },
+        );
         view()
             .flex_1()
             .min_h(px(0.0))
             .flex_row()
             .child(when(move || wide.get(), move || beside.side(ctx.stage)))
+            .child(book_hinge)
             .child(
                 view().flex_1().min_w(px(0.0)).child(when(move || wide.get(), move || beside.heading())).child(chosen),
             )

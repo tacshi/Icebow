@@ -16,7 +16,10 @@ use crate::{
     keybindings::NavZone,
     screens::{github, stage::dragged},
     stage::Stage,
-    ui::{INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, fingers, icon, ink, label, pressable},
+    ui::{
+        FoldPosture, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, fingers, fold_posture,
+        icon, ink, label, pressable,
+    },
 };
 
 pub(super) const SIDE: f32 = 300.0;
@@ -166,27 +169,36 @@ impl Wide {
             computed(move || self.team.with(|team| team.as_ref().is_some_and(|(host, _)| host.supports_team_tasks())));
         let tasks = when(move || has_tasks.get(), move || self.tasks_row());
         let began = signal(SIDE);
-        let grip = dragged(
-            view()
-                .absolute()
-                .right_0()
-                .top_0()
-                .bottom_0()
-                .w(px(GRIP))
-                .cursor(Cursor::ColResize)
-                .test_id("team-side-resize"),
-            stage,
-            move || began.set(self.width.get_untracked()),
-            move |moved| self.width.set((began.get_untracked() + moved.x.0).clamp(SIDE_LEAST, SIDE_MOST)),
-            || {},
-            move || self.width.set(SIDE),
+        let is_book = move || matches!(fold_posture(), FoldPosture::Book { .. });
+        let side_w = move || match fold_posture() {
+            FoldPosture::Book { left_width, .. } => left_width,
+            _ => self.width.get(),
+        };
+        let grip = when(
+            move || !is_book(),
+            move || {
+                dragged(
+                    view()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(GRIP))
+                        .cursor(Cursor::ColResize)
+                        .test_id("team-side-resize"),
+                    stage,
+                    move || began.set(self.width.get_untracked()),
+                    move |moved| self.width.set((began.get_untracked() + moved.x.0).clamp(SIDE_LEAST, SIDE_MOST)),
+                    || {},
+                    move || self.width.set(SIDE),
+                )
+            },
         );
         view()
             .relative()
             .flex_shrink_0()
-            .style_with(move |s| s.w(px(self.width.get())))
-            .border_r(px(1.0))
-            .border_color(crate::ui::paint::BORDER)
+            .style_with(move |s| s.w(px(side_w())))
+            .style_when(move || !is_book(), |s| s.border_r(px(1.0)).border_color(crate::ui::paint::BORDER))
             .test_id("team-side")
             .child(
                 scroll()

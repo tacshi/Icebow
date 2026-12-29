@@ -591,11 +591,18 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 view().gap_0p5().children(rows).into_element()
             });
 
-            view()
-                .w(px(SIDEBAR_W))
+            let book_hinge = move || crate::ui::fold_posture().hinge_width();
+            let side_w = move || match crate::ui::fold_posture() {
+                crate::ui::FoldPosture::Book { left_width, .. } => left_width,
+                _ => SIDEBAR_W,
+            };
+            let pane = view()
+                .style_with(move |s| s.w(px(side_w())))
                 .flex_shrink_0()
-                .border_r_1()
-                .border_color(|| theme().border.opacity(0.6))
+                .style_when(
+                    move || book_hinge() == 0.0,
+                    |s| s.border_r_1().border_color(|| theme().border.opacity(0.6)),
+                )
                 .bg(crate::ui::ground)
                 .pt_2p5()
                 .gap_2()
@@ -607,7 +614,14 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                         .child(label(stats_line, Type::Meta).px_1().text_color(crate::ui::paint::MUTED_FG))
                         .child(all_row),
                 )
-                .child(scroll().flex_1().min_h(px(0.0)).child(view().px_2p5().pb_2p5().child(list)))
+                .child(scroll().flex_1().min_h(px(0.0)).child(view().px_2p5().pb_2p5().child(list)));
+            let spacer = view()
+                .flex_shrink_0()
+                .style_with(move |s| s.w(px(book_hinge())))
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .test_id("changes-book-hinge");
+            view().flex_row().flex_shrink_0().min_h(px(0.0)).child(pane).child(spacer)
         },
     );
 

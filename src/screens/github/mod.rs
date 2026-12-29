@@ -14,9 +14,9 @@ use crate::{
     i18n::{Tr, tr},
     keybindings::{ActionId, NavZone, OverlayKeys, current_keybindings, focus_scope},
     ui::{
-        BarButton, Icon, NavFocusable, PageBar, SwipeRule, Type, focus_ring, for_form, glides, icon, label, panes,
-        pressable, refresh_spin, result_frame_with, result_sheet_stack, sheet_page_body, small_refresh_button, stacked,
-        swipe_committed, swipe_spring,
+        BarButton, FoldPosture, Icon, NavFocusable, PageBar, SwipeRule, Type, focus_ring, fold_posture, for_form,
+        glides, icon, label, panes, pressable, refresh_spin, result_frame_with, result_sheet_stack, sheet_page_body,
+        small_refresh_button, stacked, swipe_committed, swipe_spring,
     },
 };
 
@@ -242,13 +242,17 @@ fn touch_sheet(open: Open, empty: Memo<bool>) -> impl IntoElement {
 fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: Memo<bool>) -> View {
     let drag_x = animated_value(0.0);
     let slide_left = drag_x.node().interpolate(&[-LIST, 0.0], &[-LIST, 0.0]);
+    let book_hinge = move || fold_posture().hinge_width();
+    let list_w = move || match fold_posture() {
+        FoldPosture::Book { left_width, .. } => left_width,
+        _ => LIST,
+    };
     let list = view()
-        .w(px(LIST))
+        .style_with(move |s| s.w(px(list_w())))
         .flex_shrink_0()
         .min_h(px(0.0))
         .overflow_hidden()
-        .border_r_1()
-        .border_color(crate::ui::paint::BORDER)
+        .style_when(move || book_hinge() == 0.0, |s| s.border_r_1().border_color(crate::ui::paint::BORDER))
         .test_id("github-list-pane")
         .style_when(move || list_hidden.get(), |s| s.hidden())
         .bind_translate_x(&slide_left)
@@ -259,7 +263,8 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
         .pan_enabled(move || !list_hidden.get() && has_picked.get())
         .on_pan_end(move |event: &PanEvent| {
             let dx = event.value_x.unwrap_or(event.translation.x.0);
-            if swipe_committed(event.cancelled, -dx, -event.velocity_x, LIST, SwipeRule::HORIZONTAL_PANE) {
+            let span = untracked(list_w);
+            if swipe_committed(event.cancelled, -dx, -event.velocity_x, span, SwipeRule::HORIZONTAL_PANE) {
                 drag_x.set(0.0);
                 glides();
                 list_hidden.set(true);
@@ -270,6 +275,13 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
             }
         })
         .child(list_pane(open, false));
+
+    let hinge_spacer = view()
+        .flex_shrink_0()
+        .style_with(move |s| s.w(px(if list_hidden.get() { 0.0 } else { book_hinge() })))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .test_id("github-book-hinge");
 
     let reveal_edge = when(
         move || list_hidden.get(),
@@ -289,7 +301,13 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
                 )
                 .on_pan_end(move |event: &PanEvent| {
                     let dx = event.translation.x.0;
-                    if swipe_committed(event.cancelled, dx, event.velocity_x, LIST, SwipeRule::HORIZONTAL_PANE) {
+                    if swipe_committed(
+                        event.cancelled,
+                        dx,
+                        event.velocity_x,
+                        untracked(list_w),
+                        SwipeRule::HORIZONTAL_PANE,
+                    ) {
                         glides();
                         list_hidden.set(false);
                     }
@@ -306,7 +324,7 @@ fn side_by_side_touch(open: Open, list_hidden: LinkedSignal<bool>, has_picked: M
         .child(detail_pane(open))
         .child(reveal_edge);
 
-    view().flex_1().min_h(px(0.0)).flex_row().child(list).child(detail)
+    view().flex_1().min_h(px(0.0)).flex_row().child(list).child(hinge_spacer).child(detail)
 }
 
 /// The list, and beside it the one picked from it.

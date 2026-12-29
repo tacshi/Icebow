@@ -30,9 +30,9 @@ use crate::{
     timeline,
     ui::{
         LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list, column_list_with_pull,
-        connecting_notice, hint_with_detail, home, home_around_line, just_chat_row, label, listing_with, note, notice,
-        on_a_computer, pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack,
-        stacked_over_picture, suggestion, waiting,
+        connecting_notice, hint_with_detail, home, home_around_line, just_chat_row, label, listing_with, note,
+        on_a_computer, page_notice, pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule,
+        search_field, stack, stacked_over_picture, suggestion, waiting,
     },
 };
 
@@ -217,14 +217,14 @@ fn nothing(
                             true
                         },
                     );
-                notice(tr("app.sessions_pages.icebows_host_did_not_start"), why, again).into_element()
+                page_notice(tr("app.sessions_pages.icebows_host_did_not_start"), why, again).into_element()
             }),
             None => untracked(|| {
                 view().flex_1().child(waiting(tr("app.sessions_pages.starting_icebows_host"))).into_element()
             }),
         })
         .into_element(),
-        Showing::Lost => notice(
+        Showing::Lost => page_notice(
             tr("app.sessions_pages.the_host_cannot_be_reached"),
             move || match host.link() {
                 Link::Lost(why) => SharedString::from(why),
@@ -277,7 +277,7 @@ fn nothing(
                             }),
                     )
             });
-            notice(
+            page_notice(
                 tr("app.sessions_pages.pair_with_your_computer"),
                 about,
                 view()
