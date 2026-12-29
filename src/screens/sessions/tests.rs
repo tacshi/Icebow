@@ -1515,6 +1515,9 @@ fn phone_back_button_returns_directly_to_list_when_stage_sheet_is_open() -> Resu
             composing: signal(false),
             quota: signal(false),
             palette: signal(None),
+            field: crate::ui::LineField::default(),
+            terminal_host: signal(None),
+            was_focused: stored(false),
         };
 
         let open_session = {
@@ -1650,5 +1653,138 @@ fn phone_back_button_returns_directly_to_list_when_stage_sheet_is_open() -> Resu
 
     app.back()?;
     app.wait_for("text:STATE:session=list,composing=false,stage=false,palette=false")?;
+    Ok(())
+}
+
+#[test]
+fn iphone_duo_fold_and_unfold_preserves_stage_generation_draft_and_narrow_pane_overflow() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{AgentOffer, HostSettings, SessionId, SessionSummary};
+    use nsh_core::{
+        geometry::{Points, Size},
+        platform::{Idiom, Os, ReservedRegions, SizeClass},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::inbox::gone;
+    use crate::{desk::Desk, stage::SurfaceId, ui::pressable};
+
+    #[component]
+    fn DuoFoldHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-duo-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&root);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+        let host = untracked(|| desk.hosts())[0];
+        host.hear_for_test(Update::Host("RockyMac".into()));
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            name: "RockyMac".into(),
+            agents: vec![AgentOffer { id: "claude".into(), name: "Claude".into(), found: true, ..Default::default() }],
+            ..HostSettings::default()
+        })));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            title: "Fold continuity".into(),
+            ..gone(&SessionId("w-duo".into()))
+        }]));
+
+        let stage = desk.stage();
+        let status = move || {
+            let generation = stage.surface_generation(&SurfaceId::terminal()).unwrap_or(0);
+            let draft = desk.drafts().draft().get();
+            format!(
+                "DUO:gen={generation},panes={},across={:.0},docked={},open={},side={},parked={},draft={draft}",
+                crate::ui::panes(),
+                crate::ui::across(),
+                stage.is_docked(),
+                stage.is_open(),
+                desk.side(),
+                stage.parked_side(),
+            )
+        };
+
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&root);
+        });
+
+        view().flex_1().child(super::sessions(desk)).child(
+            view()
+                .absolute()
+                .bottom_0()
+                .right_0()
+                .flex_row()
+                .gap_1()
+                .child(text(status))
+                .child(
+                    pressable()
+                        .test_id("duo-open-term")
+                        .size(px(10.0))
+                        .on_press(move || stage.open(SurfaceId::terminal())),
+                )
+                .child(pressable().test_id("duo-close-stage").size(px(10.0)).on_press(move || stage.close()))
+                .child(
+                    pressable()
+                        .test_id("duo-set-draft")
+                        .size(px(10.0))
+                        .on_press(move || desk.drafts().draft().set("keep me across fold".into())),
+                ),
+        )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<DuoFoldHarness>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.environment.horizontal_size_class = Some(SizeClass::Compact);
+    cfg.environment.vertical_size_class = Some(SizeClass::Regular);
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(466.0), Points(678.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // Start on Outer Cover (466×678): open Terminal & enter a new-session draft.
+    app.wait_for("id:duo-open-term")?;
+    app.press("id:duo-open-term")?;
+    app.press("id:duo-set-draft")?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=false,across=466,docked=true,open=true,side=true,parked=false,draft=keep me across fold",
+    )?;
+
+    // Unfold to Inner Landscape (951×669): panes() flips false -> true.
+    // Stage surface generation MUST stay 1 (not re-registered!), sidebar auto-parks (side=false),
+    // draft stays intact, and Bars::pane() collapses utilities into `pane-more`.
+    app.set_environment("unfold inner landscape", |env| {
+        env.window = Size::new(Points(951.0), Points(669.0));
+        env.horizontal_size_class = Some(SizeClass::Regular);
+        env.vertical_size_class = Some(SizeClass::Regular);
+        env.reserved_regions = ReservedRegions::NONE;
+    })?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=true,across=951,docked=true,open=true,side=false,parked=true,draft=keep me across fold",
+    )?;
+    app.wait_for("id:pane-more")?;
+
+    // Fold back to Outer Cover (466×678) mid-draft, close Stage while folded, then unfold again:
+    // surface generation stays 1, draft stays intact, and parked sidebar restores to side=true!
+    app.set_environment("fold outer portrait", |env| {
+        env.window = Size::new(Points(466.0), Points(678.0));
+        env.horizontal_size_class = Some(SizeClass::Compact);
+        env.vertical_size_class = Some(SizeClass::Regular);
+    })?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=false,across=466,docked=true,open=true,side=true,parked=false,draft=keep me across fold",
+    )?;
+    app.press("id:duo-close-stage")?;
+    app.wait_for("text:DUO:gen=1,panes=false,across=466,docked=false,open=false,side=true,parked=false,draft=keep me across fold")?;
+
+    app.set_environment("unfold again", |env| {
+        env.window = Size::new(Points(951.0), Points(669.0));
+        env.horizontal_size_class = Some(SizeClass::Regular);
+        env.vertical_size_class = Some(SizeClass::Regular);
+    })?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=true,across=951,docked=false,open=false,side=true,parked=false,draft=keep me across fold",
+    )?;
     Ok(())
 }

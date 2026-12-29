@@ -515,3 +515,37 @@ fn stage_distinguishes_sidecar_suspend_from_user_close_and_keeps_other_surfaces(
     drop(app);
     result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
 }
+
+#[test]
+fn book_posture_always_parks_sidebar_and_aligns_docked_stage_to_right_half() {
+    let book = FoldPosture::Book { hinge_left: 465.0, hinge_right: 486.0, left_width: 465.0, right_width: 465.0 };
+
+    // Even if a wide Book foldable exceeds WIDE_STAGE_BREAKPOINT, Book always parks the sidebar.
+    assert!(should_park_side_in_posture(1300.0, true, true, book));
+    assert!(!should_park_side_in_posture(1300.0, true, true, FoldPosture::Flat));
+    assert!(should_park_side_in_posture(951.0, true, true, FoldPosture::Flat));
+
+    // Docked Stage in Book with sidebar hidden fills exact right_width and hides resize grip.
+    let layout = docked_stage_layout(460.0, 951.0, false, MIN_STAGE_WIDTH, book);
+    assert_eq!(layout, DockedStageLayout { width: 465.0, resizable: false });
+
+    // Flat posture preserves clamped width and resizability.
+    let flat = docked_stage_layout(460.0, 951.0, false, MIN_STAGE_WIDTH, FoldPosture::Flat);
+    assert_eq!(flat, DockedStageLayout { width: 460.0, resizable: true });
+}
+
+#[test]
+fn tabletop_posture_aligns_stage_vertical_split_across_horizontal_hinge() {
+    // iPhone Duo Inner Portrait (669 × 951) Tabletop: single-column (!panes) still allows split!
+    let tabletop =
+        FoldPosture::Tabletop { hinge_top: 465.0, hinge_bottom: 486.0, top_height: 465.0, bottom_height: 465.0 };
+    assert!(can_split_stage_in_posture(false, 883.0, 68.0, tabletop));
+    let split = stage_split_layout(0.60, 883.0, 68.0, tabletop);
+    assert_eq!(split, StageSplitLayout { top_height: 397.0, hinge_height: 21.0, bottom_top: 418.0, resizable: false });
+
+    // Flat single-column does not split; Flat multi-pane splits proportionally and stays resizable.
+    assert!(!can_split_stage_in_posture(false, 883.0, 68.0, FoldPosture::Flat));
+    assert!(can_split_stage_in_posture(true, 600.0, 68.0, FoldPosture::Flat));
+    let flat = stage_split_layout(0.60, 600.0, 68.0, FoldPosture::Flat);
+    assert_eq!(flat, StageSplitLayout { top_height: 360.0, hinge_height: 0.0, bottom_top: 360.0, resizable: true });
+}

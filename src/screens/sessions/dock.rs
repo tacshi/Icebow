@@ -232,6 +232,13 @@ pub(super) fn corner_foot_dock(desk: Desk) -> impl IntoElement {
     )
 }
 
+/// All enabled plugin dock actions for the current host, used inside overflow menus.
+pub(super) fn mobile_dock_actions(desk: Desk) -> Vec<BarAction> {
+    let host = desk.current();
+    let items = host.settings().map(|s| enabled_dock_items(&s)).unwrap_or_default();
+    bar_actions_for(desk, host, items)
+}
+
 /// Phone & tablet floating capsule / collapsed bar launcher: collapses all enabled plugin dock
 /// items into one `BarButton::menu` matching `Bars::computer`.
 pub(super) fn mobile_dock_button(desk: Desk) -> BarButton {

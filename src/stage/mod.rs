@@ -17,7 +17,7 @@ use crate::{
     host::Host,
     i18n::tr_string,
     prefs::Prefs,
-    ui::{Icon, LineField},
+    ui::{FoldPosture, Icon, LineField},
 };
 
 /// Minimum width of any docked Right Stage surface.
@@ -256,10 +256,108 @@ pub(crate) fn clamp_stage_width(desired: f32, window_width: f32, side_visible: b
     desired.clamp(min_w, max_w)
 }
 
+/// Width and resizability of the docked Right Stage in the current viewport posture.
+///
+/// In [`FoldPosture::Book`] with the sidebar hidden, `frame_inner` already owns the vertical hinge
+/// gutter between the conversation and the Stage; the Stage slot simply fills `right_width` and
+/// hides its resize grip so the seam stays aligned with the fold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DockedStageLayout {
+    pub width: f32,
+    pub resizable: bool,
+}
+
+/// Computes the docked Right Stage width and whether its resize handle should be interactive.
+pub(crate) fn docked_stage_layout(
+    desired: f32,
+    window_width: f32,
+    side_visible: bool,
+    min_surface: f32,
+    posture: FoldPosture,
+) -> DockedStageLayout {
+    if let FoldPosture::Book { right_width, .. } = posture
+        && !side_visible
+    {
+        return DockedStageLayout { width: right_width, resizable: false };
+    }
+    DockedStageLayout { width: clamp_stage_width(desired, window_width, side_visible, min_surface), resizable: true }
+}
+
 /// Whether opening a docked Stage at `window_width` should auto-park the left Inbox sidebar so
 /// Chat + Stage stay at two comfortable columns instead of three cramped ones.
+#[allow(dead_code)]
 pub(crate) fn should_park_side(window_width: f32, panes_active: bool, stage_docked: bool) -> bool {
     panes_active && stage_docked && window_width < WIDE_STAGE_BREAKPOINT
+}
+
+/// Posture-aware variant of [`should_park_side`]: in [`FoldPosture::Book`], opening a docked Stage
+/// always parks the sidebar because the frame lays out two pages across the fold, never three.
+pub(crate) fn should_park_side_in_posture(
+    window_width: f32,
+    panes_active: bool,
+    stage_docked: bool,
+    posture: FoldPosture,
+) -> bool {
+    (panes_active && stage_docked && matches!(posture, FoldPosture::Book { .. }))
+        || should_park_side(window_width, panes_active, stage_docked)
+}
+
+/// Vertical split geometry inside the Right Stage host.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StageSplitLayout {
+    pub top_height: f32,
+    pub hinge_height: f32,
+    pub bottom_top: f32,
+    pub resizable: bool,
+}
+
+/// Whether the Stage host can split vertically in `posture`.
+///
+/// In [`FoldPosture::Tabletop`], vertical split is allowed even in single-column mode (such as
+/// iPhone Duo inner portrait `669×951`) whenever both halves around the horizontal fold meet
+/// [`MIN_SPLIT_PANE_HEIGHT`].
+pub(crate) fn can_split_stage_in_posture(
+    panes_active: bool,
+    total_height: f32,
+    host_top_y: f32,
+    posture: FoldPosture,
+) -> bool {
+    if let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture {
+        let local_top = (hinge_top - host_top_y).max(0.0);
+        let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
+        let below = (total_height - local_bottom).max(0.0);
+        if local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT {
+            return true;
+        }
+    }
+    panes_active && total_height >= MIN_SPLIT_TOTAL_HEIGHT
+}
+
+/// Computes top pane height, hinge spacer height, bottom pane Y offset, and resizability for a
+/// vertically split Stage.
+pub(crate) fn stage_split_layout(
+    desired_ratio: f32,
+    total_height: f32,
+    host_top_y: f32,
+    posture: FoldPosture,
+) -> StageSplitLayout {
+    if let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture {
+        let local_top = (hinge_top - host_top_y).max(0.0);
+        let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
+        let below = (total_height - local_bottom).max(0.0);
+        if local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT {
+            let top = local_top.round();
+            let bottom = local_bottom.round();
+            return StageSplitLayout {
+                top_height: top,
+                hinge_height: (bottom - top).max(0.0),
+                bottom_top: bottom,
+                resizable: false,
+            };
+        }
+    }
+    let top = (total_height * clamp_split_ratio(desired_ratio, total_height)).round();
+    StageSplitLayout { top_height: top, hinge_height: 0.0, bottom_top: top, resizable: true }
 }
 
 /// Clamps the top pane fraction inside a vertically split Stage so both panes stay at least
@@ -400,6 +498,14 @@ impl StageState {
     /// The presentation of `id` given current viewport state.
     fn presentation_of(&self, id: &SurfaceId, panes_active: bool, split_allowed: bool) -> Presentation {
         if !panes_active {
+            if split_allowed && self.split_bottom.is_some() {
+                if self.split_bottom.as_ref() == Some(id) {
+                    return Presentation::SplitBottom;
+                }
+                if self.primary.as_ref() == Some(id) {
+                    return Presentation::SplitTop;
+                }
+            }
             return Presentation::Sheet;
         }
         if self.mode == StageMode::Full {

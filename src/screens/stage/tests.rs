@@ -1162,3 +1162,73 @@ fn tablet_narrow_stage_keeps_active_pr_tab_readable_beside_terminal() -> Result<
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[test]
+fn book_pose_docked_stage_fills_right_page_and_tabletop_splits_around_hinge() -> Result<(), String> {
+    use nsh_core::platform::{Idiom, ReservedRegion, ReservedRegionKind, ReservedRegions};
+
+    let dir = std::env::temp_dir().join(format!("icebow-stage-duo-pose-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    #[component]
+    fn DuoStageBench() -> impl IntoElement {
+        let dir = std::env::temp_dir().join(format!("icebow-stage-duo-pose-{}", std::process::id()));
+        let prefs = Prefs::start(dir);
+        let glancing = signal(false);
+        let stage = Stage::new(prefs, glancing);
+        stage.register(SubBarSurface);
+        stage.register(SecondTestSurface);
+        stage.open(SurfaceId::github());
+        stage.toggle_split_below(SurfaceId::terminal());
+        let field = LineField::default();
+
+        let beside = view().flex_1().min_w(px(0.0)).test_id("beside").child(label("Session", Type::Body));
+        view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked_with(
+            stage,
+            move || glancing.get(),
+            || false,
+            field,
+        ))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<DuoStageBench>());
+    config.environment.os = Os::Ios;
+    config.environment.idiom = Idiom::Phone;
+    config.environment.horizontal_size_class = Some(SizeClass::Regular);
+    config.environment.vertical_size_class = Some(SizeClass::Regular);
+    config.viewport = Size::new(Points(951.0), Points(669.0));
+    config.environment.reserved_regions = ReservedRegions::new([ReservedRegion::new(
+        ReservedRegionKind::Division,
+        Bounds::new(Point::new(Points(465.0), Points(0.0)), Size::new(Points(21.0), Points(669.0))),
+    )]);
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:stage-slot")?;
+
+    let slot = app.screen().layout("id:stage-slot")?.ok_or("missing stage-slot")?.bounds;
+    assert!(
+        (slot.size.width.0 - 465.0).abs() <= 1.0,
+        "Book pose Stage slot must match right_width (465pt), got {slot:?}"
+    );
+    assert!(app.screen().layout("id:stage-resize")?.is_none(), "Book pose Stage must not show desktop resize grip");
+
+    // Switch to Tabletop pose on 951×669 (horizontal hinge at y=324..345) and check hinge spacer.
+    app.set_environment("tabletop", |env| {
+        env.reserved_regions = ReservedRegions::new([ReservedRegion::new(
+            ReservedRegionKind::Division,
+            Bounds::new(Point::new(Points(0.0), Points(324.0)), Size::new(Points(951.0), Points(21.0))),
+        )]);
+    })?;
+    app.wait_for("id:stage-tabletop-hinge")?;
+    let hinge = app.screen().layout("id:stage-tabletop-hinge")?.ok_or("missing stage-tabletop-hinge")?.bounds;
+    assert!(
+        (hinge.size.height.0 - 21.0).abs() <= 1.0,
+        "Tabletop vertical split hinge spacer must match hinge height (21pt), got {hinge:?}"
+    );
+    assert!(
+        app.screen().layout("id:stage-split-resize")?.is_none(),
+        "Tabletop vertical split must disable the split resize grip"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
