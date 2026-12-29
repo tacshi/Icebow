@@ -35,6 +35,10 @@ pub(super) fn called(host: Host) -> SharedString {
     }
 }
 
+pub(super) fn known_hosts(desk: Desk) -> Vec<Host> {
+    desk.hosts().into_iter().filter(|h| h.has_host() || !h.elsewhere()).collect()
+}
+
 /// A part about each computer's host: a pick among the computers with one, when there are
 /// several, over what `part` shows of the one picked.
 pub(super) fn per_computer(

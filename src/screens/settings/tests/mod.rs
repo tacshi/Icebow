@@ -5,7 +5,7 @@ mod shortcuts;
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentModelChoice, AgentOffer, AgentSource, AgentTeamAccess, EmbeddedTailscaleState,
     EmbeddedTailscaleStatus, HostSettings, Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus,
-    TailscalePeer, TailscaleStatus,
+    SyncedText, TailscalePeer, TailscaleStatus,
 };
 use nsh_core::{platform::Os, prelude::*};
 
@@ -24,12 +24,16 @@ use super::{
     },
     paired::computer_state,
     permissions::allowances_of,
-    teams::{model_choice, provider_access_row},
+    teams::{TeamProvider, fleet_providers_of, model_choice, provider_access_row},
 };
 use crate::ui::{grouped_here, row_button, setting, setting_with_status};
 
 fn offered(name: &str, found: bool) -> AgentOffer {
     AgentOffer { id: format!("{}-acp", name.to_lowercase()), name: name.to_owned(), found, ..AgentOffer::default() }
+}
+
+fn agent_offer(id: &str, name: &str, found: bool, disabled: bool) -> AgentOffer {
+    AgentOffer { id: id.to_owned(), name: name.to_owned(), found, disabled, ..AgentOffer::default() }
 }
 
 fn rows(settings: &HostSettings, changes: bool) -> Vec<(String, String, bool, String)> {
@@ -414,20 +418,13 @@ fn read_log_tail_returns_last_lines_and_handles_missing_files() {
 
 #[test]
 fn failover_order_helpers_resolve_reorder_and_toggle_agents() {
-    let make = |id: &str, name: &str, found: bool, disabled: bool| AgentOffer {
-        id: id.into(),
-        name: name.into(),
-        found,
-        disabled,
-        ..AgentOffer::default()
-    };
     let settings = HostSettings {
         agents: vec![
-            make("claude", "Claude Code", true, false),
-            make("codex", "Codex", true, false),
-            make("agy", "Antigravity", true, false),
-            make("off", "Off", true, true),
-            make("missing", "Missing", false, false),
+            agent_offer("claude", "Claude Code", true, false),
+            agent_offer("codex", "Codex", true, false),
+            agent_offer("agy", "Antigravity", true, false),
+            agent_offer("off", "Off", true, true),
+            agent_offer("missing", "Missing", false, false),
         ],
         ..HostSettings::default()
     };
@@ -1197,5 +1194,158 @@ fn provider_team_access_switches_between_allowed_ask_and_manual_only() {
     app.wait_for("text:/Asks you before starting or consulting/").unwrap();
     app.press("text:Manual only").unwrap();
     app.wait_for("text:kept: manual_only").unwrap();
+    app.wait_for("text:/Refuses agent start and consult calls/").unwrap();
+}
+
+#[test]
+fn fleet_providers_lists_only_enabled_reported_providers() {
+    let mac_closed_qwen = HostSettings {
+        agents: vec![
+            agent_offer("agy", "Antigravity", true, false),
+            agent_offer("grok", "Grok Build", true, false),
+            agent_offer("codex-acp", "Codex", false, false),
+            agent_offer("qwen", "Qwen Code", true, true),
+        ],
+        ..HostSettings::default()
+    };
+    let pc_without_qwen = HostSettings {
+        agents: vec![
+            agent_offer("agy", "Antigravity", true, false),
+            agent_offer("codex-acp", "Codex", false, false),
+            agent_offer("qwen", "Qwen Code", false, false),
+        ],
+        ..HostSettings::default()
+    };
+
+    // Single host with Qwen closed and Codex uninstalled: only enabled providers appear.
+    assert_eq!(
+        fleet_providers_of(&[Some(mac_closed_qwen.clone())]),
+        vec![
+            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "grok".into(), name: "Grok Build".into() },
+        ]
+    );
+
+    // Two reporting hosts: Qwen closed on Mac and absent on PC, Codex uninstalled on both.
+    assert_eq!(
+        fleet_providers_of(&[Some(mac_closed_qwen.clone()), Some(pc_without_qwen)]),
+        vec![
+            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "grok".into(), name: "Grok Build".into() },
+        ]
+    );
+
+    // Two reporting hosts where Qwen is closed on Mac but still enabled on PC: Qwen stays listed.
+    let pc_with_qwen = HostSettings {
+        agents: vec![agent_offer("agy", "Antigravity", true, false), agent_offer("qwen", "Qwen Code", true, false)],
+        ..HostSettings::default()
+    };
+    assert_eq!(
+        fleet_providers_of(&[Some(mac_closed_qwen.clone()), Some(pc_with_qwen)]),
+        vec![
+            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "grok".into(), name: "Grok Build".into() },
+            TeamProvider { id: "qwen".into(), name: "Qwen Code".into() },
+        ]
+    );
+
+    // Offline peer (`None`): only providers enabled on a reporting host appear.
+    assert_eq!(
+        fleet_providers_of(&[Some(mac_closed_qwen), None]),
+        vec![
+            TeamProvider { id: "agy".into(), name: "Antigravity".into() },
+            TeamProvider { id: "grok".into(), name: "Grok Build".into() },
+        ]
+    );
+
+    // Every host offline (`None`): nothing is listed until a host reports settings.
+    assert_eq!(fleet_providers_of(&[None]), Vec::new());
+}
+
+#[test]
+fn teams_settings_hides_disabled_provider_with_manual_only_access_and_restores_when_reenabled() {
+    use icebow_client::{Link, Update};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn TeamsDisabledBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-settings-teams-disabled-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+            let desk = Desk::test_with_homes(&[mac_home, pc_home]);
+            let hosts = untracked(|| desk.hosts());
+            let mac = hosts[0];
+            let pc = hosts[1];
+
+            // Mac is connected with Qwen closed and Codex absent; PC is offline (no settings yet).
+            // Saved non-default team_access rules for Qwen and Codex must not surface either one.
+            mac.hear_for_test(Update::Link(Link::Connected));
+            pc.hear_for_test(Update::Host("ROCKYPC".into()));
+            mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "RockyMac".into(),
+                agents: vec![
+                    agent_offer("agy", "Antigravity", true, false),
+                    agent_offer("grok", "Grok Build", true, false),
+                    agent_offer("codex-acp", "Codex", false, false),
+                    agent_offer("qwen", "Qwen Code", true, true),
+                ],
+                ..HostSettings::default()
+            })));
+            desk.update_agent_prefs(|p| {
+                p.team_access.insert("qwen".into(), SyncedText { updated_ms: 500, text: "manual_only".into() });
+                p.team_access.insert("codex-acp".into(), SyncedText { updated_ms: 500, text: "ask".into() });
+            });
+
+            let dir_to_clean = root;
+            cleanup(move || {
+                mac.end();
+                pc.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            view()
+                .flex_1()
+                .p_4()
+                .gap_3()
+                .child(
+                    nsh_base::button()
+                        .test_id("reenable-qwen")
+                        .on_press(move || {
+                            mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                                name: "RockyMac".into(),
+                                agents: vec![
+                                    agent_offer("agy", "Antigravity", true, false),
+                                    agent_offer("grok", "Grok Build", true, false),
+                                    agent_offer("codex-acp", "Codex", false, false),
+                                    agent_offer("qwen", "Qwen Code", true, false),
+                                ],
+                                ..HostSettings::default()
+                            })));
+                        })
+                        .child(text("Re-enable Qwen")),
+                )
+                .child(super::teams::teams(desk))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TeamsDisabledBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size { width: px(900.0), height: px(760.0) };
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:Antigravity").unwrap();
+    app.wait_for("text:Grok Build").unwrap();
+    app.wait_for_gone("text:Qwen Code", std::time::Duration::from_secs(2)).unwrap();
+    app.wait_for_gone("text:Codex", std::time::Duration::from_secs(2)).unwrap();
+
+    app.press("id:reenable-qwen").unwrap();
+    app.wait_for("text:Qwen Code").unwrap();
     app.wait_for("text:/Refuses agent start and consult calls/").unwrap();
 }

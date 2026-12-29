@@ -4,7 +4,7 @@
 use icebow_proto::{AgentModelChoice, AgentTeamAccess, HostSettings, SyncedAgentPrefs, SyncedText};
 use nsh_core::prelude::*;
 
-use super::workspace::{called, offline_sync_note};
+use super::workspace::{called, known_hosts, offline_sync_note};
 use crate::{
     desk::{Desk, shared::bump_ms},
     host::Host,
@@ -26,46 +26,27 @@ pub(super) fn effective_team_access(
     primary.map(|s| s.provider_team_access(id)).unwrap_or_default()
 }
 
-fn known_hosts(desk: Desk) -> Vec<Host> {
-    desk.hosts().into_iter().filter(|h| h.has_host()).collect()
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TeamProvider {
+    pub(super) id: String,
+    pub(super) name: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct TeamProvider {
-    id: String,
-    name: String,
-}
-
-fn fleet_providers(desk: Desk, hosts: &[Host], prefs: &SyncedAgentPrefs) -> Vec<TeamProvider> {
+pub(super) fn fleet_providers_of(host_settings: &[Option<HostSettings>]) -> Vec<TeamProvider> {
     let mut out: Vec<TeamProvider> = Vec::new();
-    for &h in hosts {
-        if let Some(s) = h.settings() {
-            for agent in &s.agents {
-                if agent.found && !agent.disabled && !out.iter().any(|p| p.id == agent.id) {
-                    out.push(TeamProvider { id: agent.id.clone(), name: agent.name.clone() });
-                }
+    for s in host_settings.iter().flatten() {
+        for agent in &s.agents {
+            if agent.found && !agent.disabled && !out.iter().any(|p| p.id == agent.id) {
+                out.push(TeamProvider { id: agent.id.clone(), name: agent.name.clone() });
             }
         }
     }
-    for (id, entry) in &prefs.team_access {
-        if entry.updated_ms == 0 || out.iter().any(|p| p.id == *id) {
-            continue;
-        }
-        let access = AgentTeamAccess::parse(&entry.text).unwrap_or_default();
-        if access.is_default() {
-            continue;
-        }
-        let name = desk
-            .hosts()
-            .into_iter()
-            .filter_map(|h| h.settings())
-            .flat_map(|s| s.agents)
-            .find(|a| a.id == *id)
-            .map(|a| a.name)
-            .unwrap_or_else(|| id.clone());
-        out.push(TeamProvider { id: id.clone(), name });
-    }
     out
+}
+
+fn fleet_providers(hosts: &[Host]) -> Vec<TeamProvider> {
+    let snapshots: Vec<Option<HostSettings>> = hosts.iter().map(|h| h.settings()).collect();
+    fleet_providers_of(&snapshots)
 }
 
 /// Picks which models agents may start sessions with unasked, and says what the one chosen means.
@@ -142,7 +123,7 @@ fn providers_section(desk: Desk) -> impl IntoElement {
     let hosts = move || known_hosts(desk);
     let primary_settings =
         move || desk.primary_connected_host().or_else(|| hosts().first().copied()).and_then(|h| h.settings());
-    let providers = computed(move || fleet_providers(desk, &hosts(), &desk.shared_config().agents));
+    let providers = computed(move || fleet_providers(&hosts()));
     let rows = dynamic(move || {
         let list = providers.get();
         if list.is_empty() {
