@@ -161,7 +161,7 @@ impl BarButton {
     }
 
     /// The SF Symbol it shows now.
-    pub(super) fn symbol(&self) -> &'static str {
+    fn symbol(&self) -> &'static str {
         match (&self.waits, &self.open) {
             (Some((waits, symbol)), _) if waits() => symbol,
             (_, Some((open, symbol))) if open() => symbol,

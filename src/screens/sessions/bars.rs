@@ -509,8 +509,8 @@ impl Bars {
             .open_while(move || looking::active_host(desk).is_some() || dock::mobile_dock_open(desk), "ellipsis")
     }
 
-    /// The open session beside the sessions (tablets): its title, the button
-    /// that shows or hides the sessions, and while they are hidden what
+    /// The open session beside the sessions (tablets): its title, the sidebar
+    /// and Glance buttons at its start, and while the sessions are hidden what
     /// their bar holds.
     pub(super) fn pane(self) -> PageBar {
         let desk = self.desk;
@@ -560,6 +560,7 @@ impl Bars {
         };
         let results = tray::bar_button(desk, open).and_shown_when(not_glancing);
         let [simulator, terminal] = self.tools();
+        let lead = [toggle, super::glance::bar_button(desk)];
         let trail = [
             self.pane_more().and_shown_when(compact_utilities),
             self.settings().and_shown_when(inline_utilities),
@@ -572,9 +573,8 @@ impl Bars {
             simulator.and_shown_when(not_glancing),
             terminal.and_shown_when(not_glancing),
             new,
-            super::glance::bar_button(desk),
         ];
-        PageBar::titled(title).lead(toggle).trail(trail)
+        PageBar::titled(title).lead(lead).trail(trail)
     }
 
     /// The tools that open the simulator and the terminal of the computer spoken to (tablets).
