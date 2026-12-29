@@ -1131,6 +1131,22 @@ mod tests {
         land.environment.reduce_motion = true;
         let mut app = Headless::start(land).map_err(|e| e.to_string())?;
         app.wait_for("id:toggle-glance")?;
+        let side_btn = app.screen().layout("id:toggle-sessions")?.ok_or("missing toggle-sessions")?.bounds;
+        let glance_btn = app.screen().layout("id:toggle-glance")?.ok_or("missing toggle-glance")?.bounds;
+        let term_btn = app.screen().layout("id:terminal-button")?.ok_or("missing terminal-button")?.bounds;
+        assert!(
+            (side_btn.origin.y.0 - glance_btn.origin.y.0).abs() < 1.0,
+            "Glance shares the header row with the sidebar toggle: side={side_btn:?} glance={glance_btn:?}"
+        );
+        assert!(
+            side_btn.origin.x.0 < glance_btn.origin.x.0
+                && glance_btn.origin.x.0 - (side_btn.origin.x.0 + side_btn.size.width.0) < 12.0,
+            "Glance sits immediately beside the sidebar toggle: side={side_btn:?} glance={glance_btn:?}"
+        );
+        assert!(
+            glance_btn.origin.x.0 + glance_btn.size.width.0 < term_btn.origin.x.0,
+            "Glance sits on the leading side, left of trailing tools: glance={glance_btn:?} terminal={term_btn:?}"
+        );
         assert!(app.screen().layout("id:stage-edge")?.is_some(), "Stage swipe edge exists before Glance opens");
         app.press("id:toggle-glance")?;
         app.wait_for("id:glance >> text:/^Pad Three$/")?;

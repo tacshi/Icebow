@@ -16,9 +16,9 @@ const BAR_LEAD_RESERVE: f32 = 76.0;
 const BAR_TRAIL_EMPTY_RESERVE: f32 = 20.0;
 /// Base outer margin and gap on the trailing side when one or more bar buttons are shown.
 const BAR_TRAIL_BASE_RESERVE: f32 = 36.0;
-/// Per-button width inside the trailing bar button pill/group (matches iOS Liquid Glass pills and
-/// Android 48pt action buttons).
-const BAR_TRAIL_BUTTON_WIDTH: f32 = 54.0;
+/// Per-button width inside a bar button pill/group (matches iOS Liquid Glass pills and Android
+/// 48pt action buttons).
+const BAR_BUTTON_WIDTH: f32 = 54.0;
 /// Minimum title width budget so an unusually narrow viewport never collapses the title completely.
 const BAR_TITLE_MIN_WIDTH: f32 = 80.0;
 
@@ -32,23 +32,24 @@ pub(super) fn bar_width_for_budget(measured: f32, in_panes: bool, across: f32) -
 
 /// Maximum width for a `PageBar` custom title view so long session titles truncate cleanly between
 /// the leading and trailing navigation bar buttons instead of bleeding behind them.
-pub(super) fn bar_title_max_width(bar_width: f32, trail_count: usize) -> f32 {
+pub(super) fn bar_title_max_width(bar_width: f32, lead_count: usize, trail_count: usize) -> f32 {
+    let lead = BAR_LEAD_RESERVE + BAR_BUTTON_WIDTH * (lead_count.saturating_sub(1) as f32);
     let trail = if trail_count == 0 {
         BAR_TRAIL_EMPTY_RESERVE
     } else {
-        BAR_TRAIL_BASE_RESERVE + BAR_TRAIL_BUTTON_WIDTH * (trail_count as f32)
+        BAR_TRAIL_BASE_RESERVE + BAR_BUTTON_WIDTH * (trail_count as f32)
     };
-    (bar_width - BAR_LEAD_RESERVE - trail).max(BAR_TITLE_MIN_WIDTH)
+    (bar_width - lead - trail).max(BAR_TITLE_MIN_WIDTH)
 }
 
-/// The bar the system draws over a page of a stack on a phone: its title, a
-/// button at its start and buttons at its end. It steps aside while the
+/// The bar the system draws over a page of a stack on a phone: its title,
+/// buttons at its start and buttons at its end. It steps aside while the
 /// keyboard leaves it no room.
 pub struct PageBar {
     title: Box<dyn Fn() -> SharedString>,
     title_view: Option<PageTitle>,
     title_align: HeaderTitleAlign,
-    lead: Option<BarButton>,
+    lead: Vec<BarButton>,
     trail: Vec<BarButton>,
     animation: Option<ScreenAnimation>,
 }
@@ -59,7 +60,7 @@ impl PageBar {
             title: Box::new(title),
             title_view: None,
             title_align: HeaderTitleAlign::Left,
-            lead: None,
+            lead: Vec::new(),
             trail: Vec::new(),
             animation: None,
         }
@@ -75,7 +76,7 @@ impl PageBar {
             title: Box::new(move || title.with(BarTitle::full)),
             title_view: Some(PageTitle::WithSubtitle(title, subtitle)),
             title_align: HeaderTitleAlign::Left,
-            lead: None,
+            lead: Vec::new(),
             trail: Vec::new(),
             animation: None,
         }
@@ -87,7 +88,7 @@ impl PageBar {
             title: Box::new(move || title.with(BarTitle::full)),
             title_view: Some(PageTitle::Plain(title)),
             title_align: HeaderTitleAlign::Left,
-            lead: None,
+            lead: Vec::new(),
             trail: Vec::new(),
             animation: None,
         }
@@ -97,8 +98,9 @@ impl PageBar {
         Self { title_view: Some(PageTitle::Custom(view.into_element())), title_align: HeaderTitleAlign::Center, ..self }
     }
 
-    pub fn lead(self, button: BarButton) -> Self {
-        Self { lead: Some(button), ..self }
+    /// The buttons at the bar's start, in the order they read.
+    pub fn lead(self, buttons: impl IntoIterator<Item = BarButton>) -> Self {
+        Self { lead: buttons.into_iter().collect(), ..self }
     }
 
     /// The buttons at the bar's end, in the order they read.
@@ -114,12 +116,14 @@ impl PageBar {
     fn over(self, page: NavPage, page_width: Signal<f32>) -> NavPage {
         let Self { title, title_view, title_align, lead, trail, animation } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
+        let lead_for_budget = lead.clone();
         let trail_for_budget = trail.clone();
         let budget = computed(move || {
             let measured = page_width.get();
             let bar_width = bar_width_for_budget(measured, room::panes(), room::across());
+            let visible_lead = lead_for_budget.iter().filter(|button| button.visible()).count();
             let visible_trail = trail_for_budget.iter().filter(|button| button.visible()).count();
-            bar_title_max_width(bar_width, visible_trail)
+            bar_title_max_width(bar_width, visible_lead, visible_trail)
         });
         // The bar is Icebow's own background: under it, the system's would
         // show its own white, not the page's. Its title takes Icebow's ink:
@@ -168,12 +172,14 @@ impl PageBar {
             Some(PageTitle::Custom(view)) => page.header_title(view),
             None => page,
         };
-        let page = match lead {
-            Some(button) => {
-                let symbol = button.clone();
-                page.header_left_symbol(move || SharedString::from(symbol.symbol())).header_left(button.drawn())
-            }
-            None => page,
+        let page = if lead.is_empty() {
+            page
+        } else {
+            let items = lead.clone();
+            let items = move || items.iter().filter_map(BarButton::item).collect::<Vec<_>>();
+            let row = view().flex_row().items_center().gap_0p5();
+            let drawn = lead.into_iter().fold(row, |row, button| row.child(button.drawn()));
+            page.header_left_items(items).header_left(drawn)
         };
         if trail.is_empty() {
             return page;

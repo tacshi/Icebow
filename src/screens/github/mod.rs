@@ -207,7 +207,7 @@ fn touch_sheet(open: Open, empty: Memo<bool>) -> impl IntoElement {
                 }
                 untracked(|| side_by_side_touch(open, list_hidden, has_picked)).into_element()
             });
-            let bar = PageBar::new(browser_title).lead(toggle).trail(make_trail());
+            let bar = PageBar::new(browser_title).lead([toggle]).trail(make_trail());
             let root = stacked("github-split", Some(bar), close_all, sheet_page_body(body));
             return result_sheet_stack(root, None::<View>, told, close_all).into_element();
         }

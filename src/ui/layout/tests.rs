@@ -1467,7 +1467,7 @@ fn page_bar_long_title_and_subtitle_fit_between_nav_buttons_and_react_to_trail_a
     app.wait_for("id:session-bar-title-line")?;
     app.wait_for("id:session-bar-subtitle")?;
 
-    let expected_two = pages::bar_title_max_width(393.0, 2);
+    let expected_two = pages::bar_title_max_width(393.0, 0, 2);
     let title_box = app.screen().layout("id:session-bar-title")?.ok_or("missing session-bar-title")?.bounds.size;
     let title_line =
         app.screen().layout("id:session-bar-title-line")?.ok_or("missing session-bar-title-line")?.bounds.size;
@@ -1496,7 +1496,7 @@ fn page_bar_long_title_and_subtitle_fit_between_nav_buttons_and_react_to_trail_a
     // Showing a 3rd trailing button shrinks the title budget reactively so it never hits the pill.
     app.press("id:toggle-third")?;
     app.settle();
-    let expected_three = pages::bar_title_max_width(393.0, 3);
+    let expected_three = pages::bar_title_max_width(393.0, 0, 3);
     assert!(expected_three < expected_two);
     let title_three = app.screen().layout("id:session-bar-title")?.ok_or("missing session-bar-title")?.bounds.size;
     assert!(
@@ -1552,7 +1552,7 @@ fn page_bar_plain_titled_clamps_long_title() -> Result<(), String> {
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("id:page-bar-title")?;
 
-    let expected = pages::bar_title_max_width(393.0, 1);
+    let expected = pages::bar_title_max_width(393.0, 0, 1);
     let title = app.screen().layout("id:page-bar-title")?.ok_or("missing page-bar-title")?.bounds.size;
     assert!(
         title.width.0 <= expected + 0.5,
@@ -1690,6 +1690,88 @@ fn page_bar_with_title_view_centers_header_on_android_and_plain_stays_start_alig
         HeaderTitleAlign::Left,
         "plain Material top app bar titles stay start-aligned on Android"
     );
+}
+
+#[test]
+fn page_bar_lead_emits_left_items_in_reading_order_and_accounts_for_extra_buttons() -> Result<(), String> {
+    use nsh_core::{
+        ApproxTextEngine, Core, MountItem,
+        element::{Environment, Root},
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    use crate::ui::{BarButton, Icon};
+
+    #[component]
+    fn LeadItemsBarBench() -> impl IntoElement {
+        let sidebar = BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", || "Sidebar".into(), || {});
+        let glance = BarButton::new("toggle-glance", Icon::Glance, "square.grid.2x2", || "Glance".into(), || {});
+        let files = BarButton::new("files", Icon::Folder, "folder", || "Files".into(), || {});
+        let terminal = BarButton::new("terminal", Icon::Terminal, "terminal", || "Terminal".into(), || {});
+        let page = stacked(
+            "pane",
+            Some(PageBar::titled(|| BarTitle::plain("Icebow")).lead([sidebar, glance]).trail([files, terminal])),
+            || {},
+            view().flex_1(),
+        );
+        let size = window();
+        view().w(px(size.width.0)).h(px(size.height.0)).child(stack(page, None::<View>))
+    }
+
+    // 1. iOS `ScreenConfig.left_items` keeps reading order (`[sidebar, glance]`), while
+    //    `right_items` reverses (`[terminal, files]`) to match UIKit's right-to-left array order.
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(874.0), Points(834.0)));
+    core.set_environment(Environment { os: Os::Ios, idiom: Idiom::Pad, ..Default::default() });
+    core.mount_root(&Root::of::<LeadItemsBarBench>());
+    let batch = core.commit().expect("commit layout");
+    let config = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScreenConfig { config, .. } => Some(config),
+            _ => None,
+        })
+        .expect("screen config emitted");
+    let left_keys: Vec<_> = config.left_items.iter().filter_map(|item| item.key.as_deref()).collect();
+    let right_keys: Vec<_> = config.right_items.iter().filter_map(|item| item.key.as_deref()).collect();
+    assert_eq!(left_keys, ["toggle-sessions", "toggle-glance"], "leading items stay left-to-right for UIKit");
+    assert_eq!(right_keys, ["terminal", "files"], "trailing items reverse for UIKit's right-to-left array");
+
+    // 2. Drawn header row lays Glance immediately to the right of Sidebar, and the title budget
+    //    reserves extra width for the second leading button.
+    assert!(
+        pages::bar_title_max_width(874.0, 2, 2) < pages::bar_title_max_width(874.0, 1, 2),
+        "a second leading button reduces the title budget"
+    );
+    assert_eq!(
+        pages::bar_title_max_width(874.0, 0, 2),
+        pages::bar_title_max_width(874.0, 1, 2),
+        "0 and 1 leading button keep the existing back/sidebar reserve"
+    );
+
+    let mut cfg = EngineConfig::new(Root::of::<LeadItemsBarBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Pad;
+    cfg.viewport = Size::new(Points(874.0), Points(834.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:toggle-sessions")?;
+    app.wait_for("id:toggle-glance")?;
+    let side_b = app.screen().layout("id:toggle-sessions")?.ok_or("missing toggle-sessions")?.bounds;
+    let glance_b = app.screen().layout("id:toggle-glance")?.ok_or("missing toggle-glance")?.bounds;
+    let files_b = app.screen().layout("id:files")?.ok_or("missing files")?.bounds;
+    assert!((side_b.origin.y.0 - glance_b.origin.y.0).abs() < 1.0, "Sidebar and Glance share the header row");
+    assert!(
+        side_b.origin.x.0 < glance_b.origin.x.0
+            && glance_b.origin.x.0 - (side_b.origin.x.0 + side_b.size.width.0) < 12.0,
+        "Glance sits immediately to the right of Sidebar: side={side_b:?} glance={glance_b:?}"
+    );
+    assert!(
+        glance_b.origin.x.0 + glance_b.size.width.0 < files_b.origin.x.0,
+        "Glance stays on the leading side, left of trailing controls: glance={glance_b:?} files={files_b:?}"
+    );
+    Ok(())
 }
 
 #[test]

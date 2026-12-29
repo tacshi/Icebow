@@ -416,10 +416,10 @@ fn a_picture_rests_on_one_side_of_a_fold() {
 #[test]
 fn a_bar_leaves_its_title_room_on_the_outer_display() {
     // Back, and three buttons at its end.
-    assert_eq!(pages::bar_title_max_width(466.0, 3), 192.0);
-    assert_eq!(pages::bar_title_max_width(678.0, 3), 404.0);
+    assert_eq!(pages::bar_title_max_width(466.0, 0, 3), 192.0);
+    assert_eq!(pages::bar_title_max_width(678.0, 0, 3), 404.0);
     // Half of the inner one, as a book's page.
-    assert_eq!(pages::bar_title_max_width(465.0, 3), 191.0);
+    assert_eq!(pages::bar_title_max_width(465.0, 0, 3), 191.0);
     // Outer cover display with an 84pt vertical status bar (`across = 382pt`):
     // inside `frame` (`px_safe_area`), `measured` is already 382pt and must not subtract 84pt again;
     // inside a full-screen modal (`measured = 466pt`), it still clamps to 382pt.
