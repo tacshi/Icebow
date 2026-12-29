@@ -12,10 +12,10 @@ use nsh_core::prelude::*;
 use super::{
     agent::{Choosable, Picked, Taker, agent_items, picked},
     along::{Adding, add_items, added},
+    composer::{TeamMemberPick, TeamProviderChoice, decode_teammate_add, teammate_add_menu_items},
     context::{
         CONTEXT_MENU_ID, ContextSnapshot, context_alert_color, context_is_high, context_menu_item, context_sheet,
     },
-    team::{TeamMemberPick, TeamProviderChoice, decode_teammate_add, teammate_add_menu_items},
 };
 use crate::ui::{
     button::capsule_plus_button,
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn phone_menu_includes_team_toggle_and_add_teammate_submenu_when_enabled() {
-        use super::super::team::TeamProviderHost;
+        use super::super::composer::TeamProviderHost;
         let providers = vec![TeamProviderChoice {
             agent_id: "claude-agent-acp".into(),
             agent_name: "Claude Code".into(),

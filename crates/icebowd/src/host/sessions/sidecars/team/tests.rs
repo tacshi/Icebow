@@ -969,7 +969,9 @@ fn apply_team_start_marks_planned_seeds_focus_tasks_and_rejects_child_member() {
     assert!(host.sessions.apply_team_start(&member, &icebow_proto::TeamStart::default(), true, true).is_err());
 
     // Auto mode generates clean planning instructions.
-    let auto_prompt = super::format_team_start_prompt(&[], true);
+    let (auto_prompt, auto_moment) =
+        host.sessions.apply_team_start(&lead, &icebow_proto::TeamStart::default(), true, false).unwrap();
+    assert_eq!(auto_moment, "Started team (Auto)");
     assert!(auto_prompt.contains("continue as the team lead"), "{auto_prompt}");
     assert!(auto_prompt.contains("start_session"), "{auto_prompt}");
     let _ = std::fs::remove_dir_all(&home);

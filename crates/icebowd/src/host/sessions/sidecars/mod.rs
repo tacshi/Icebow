@@ -4,4 +4,4 @@ mod local;
 mod remote;
 mod team;
 
-pub(super) use team::{Wakes, team_start_moment};
+pub(super) use team::Wakes;

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
 
-use super::menu::{card, heading, row, tick};
+use super::super::menu::{card, heading, row, tick};
 use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     keybindings::{NavZone, focus_scope},
@@ -1527,7 +1527,7 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
 
     let arrives = motion().entering(line_arrives());
 
-    if super::afloat() {
+    if super::super::afloat() {
         let editing_focus = signal(None::<u64>);
         let header = view()
             .flex_row()
@@ -1784,7 +1784,7 @@ fn build_team_draft_bar(bar: TeamDraftBarInner) -> AnyElement {
             .rounded(crate::ui::paint::CORNER_LG)
             .child(header)
             .child(body);
-        return super::afloat_surface(pill).into_element();
+        return super::super::afloat_surface(pill).into_element();
     }
 
     let header = view()

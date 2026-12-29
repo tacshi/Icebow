@@ -629,9 +629,16 @@ impl Sessions {
         let replied = said.session.is_some() && about.iter().any(|quote| !quote.reply.is_empty());
         let has_sidecar_quote = about.iter().any(|quote| quote.quoted_sidecar().is_some());
         let has_files = said.files.iter().chain(&said.host_files).any(|file| !file.trim().is_empty());
-        let promoting_team = said.session.is_some() && said.team.is_some();
         let text = said.text.trim();
-        if text.is_empty() && !replied && !has_sidecar_quote && !has_files && !promoting_team {
+        if let (Some(session), Some(team_start)) = (&said.session, &said.team)
+            && text.is_empty()
+            && !replied
+            && !has_sidecar_quote
+            && !has_files
+        {
+            return self.start_team(session, team_start, screen);
+        }
+        if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
         let hops = said.from.as_ref().map_or(0, |asker| asker.hops + 1);
@@ -643,9 +650,6 @@ impl Sessions {
         }
         if said.session.is_some() && (!said.folders.is_empty() || !said.repos.is_empty()) {
             bail!("A session goes on in the folders it began in: other folders need a new session.")
-        }
-        if let (Some(session), Some(_)) = (&said.session, &said.team) {
-            self.validate_team_start(session)?;
         }
         let (choice, route_note) = match (&said.session, &said.agent) {
             (Some(_), Some(_)) => bail!("A session keeps the agent it began with: another agent needs a new session."),
@@ -734,11 +738,7 @@ impl Sessions {
             (Some(session), _) => {
                 let sent = kept.clone();
                 let (about, from) = (about.clone(), asker.clone());
-                let shown_text = match (text.is_empty(), &said.team) {
-                    (true, Some(team_start)) => sidecars::team_start_moment(team_start),
-                    _ => text.to_owned(),
-                };
-                let said = Item::Said { delivery: None, text: shown_text, about, from, files: sent };
+                let said = Item::Said { delivery: None, text: text.to_owned(), about, from, files: sent };
                 match steering {
                     Some(_) => {
                         if !self.steered(session, said, hops, steer_held_id)? {
@@ -962,11 +962,7 @@ impl Sessions {
             // The live agent closed before the steer reached it; start a fresh turn instead of
             // overwriting the finished turn's before-snapshot.
             let sent = kept.clone();
-            let shown_text = match (text.is_empty(), &said.team) {
-                (true, Some(team_start)) => sidecars::team_start_moment(team_start),
-                _ => text.to_owned(),
-            };
-            let item = Item::Said { delivery: None, text: shown_text, about, from: asker, files: sent };
+            let item = Item::Said { delivery: None, text: text.to_owned(), about, from: asker, files: sent };
             let of = self.again(&session, item, hops, None, is_user_turn)?;
             let turn = self.store().turn(&session);
             let turn = turn.inspect_err(|why| {
@@ -1022,13 +1018,7 @@ impl Sessions {
                         .chain(&said.host_files)
                         .filter_map(|file| Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()))
                         .collect();
-                    if !names.is_empty() {
-                        attached::listed(&names)
-                    } else if let Some(ref team_start) = said.team {
-                        sidecars::team_start_moment(team_start)
-                    } else {
-                        String::new()
-                    }
+                    if !names.is_empty() { attached::listed(&names) } else { String::new() }
                 }
             }
             text => text.to_owned(),
@@ -1036,140 +1026,6 @@ impl Sessions {
         let Some((held, event)) = self.store().hold(session, &shown, sent)? else { return Ok(None) };
         self.tell(Change::Shell(event));
         Ok(Some(held))
-    }
-
-    fn team_step_item(moment: &str) -> Item {
-        let detail = icebow_proto::StepDetail {
-            kind: Some(icebow_proto::StepKind::Plan),
-            ..icebow_proto::StepDetail::default()
-        };
-        Item::Step { text: moment.to_owned(), moment: true, detail: Some(detail) }
-    }
-
-    fn hold_team_prompt(
-        &self,
-        session: &SessionId,
-        moment: &str,
-        prompt: &str,
-        screen: Screen,
-    ) -> Result<Option<String>> {
-        let sent = json!({
-            "own": screen == Screen::Own,
-            "origin_plugin": Value::Null,
-            "automated": false,
-            "team_prompt": prompt,
-            "team_moment": moment,
-        });
-        let Some((held, event)) = self.store().hold(session, moment, sent)? else { return Ok(None) };
-        self.tell(Change::Shell(event));
-        Ok(Some(held))
-    }
-
-    /// Promotes an existing solo session into a team lead: marks it planned, seeds explicit focus
-    /// tasks onto the board, emits `Frame::Team`, and delivers or queues lead instructions without
-    /// ever dismissing an open approval, permission, plan, or question card.
-    pub(in crate::host) fn start_team(
-        self: &Arc<Self>,
-        session: &SessionId,
-        team: &icebow_proto::TeamStart,
-        screen: Screen,
-    ) -> Result<Sent> {
-        let summary =
-            self.store().summary(session)?.ok_or_else(|| anyhow::anyhow!("That session is no longer on this host."))?;
-        if summary.archived {
-            bail!("Bring this session back before starting a team in it.");
-        }
-        if summary.role.is_some() {
-            bail!("Sidecar sessions cannot lead a team.");
-        }
-        self.validate_team_start(session)?;
-        self.forget_recovery(session);
-        self.reset_team_wakes_on_user_message(session);
-
-        let (team_words, moment) = self.apply_team_start(session, team, true, false)?;
-        let waiting = self.asking.dismiss_shown(session).is_some() || summary.state == SessionState::Waiting;
-        if waiting {
-            if let Some(held) = self.hold_team_prompt(session, &moment, &team_words, screen)? {
-                return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
-            }
-        } else if self.steering(session).is_none()
-            && let Some(held) = self.hold_team_prompt(session, &moment, &team_words, screen)?
-        {
-            return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
-        }
-        self.run_team_prompt(session, &team_words, &moment, QueueMode::Live)
-    }
-
-    fn run_team_prompt(
-        self: &Arc<Self>,
-        session: &SessionId,
-        prompt: &str,
-        moment: &str,
-        queue: QueueMode<'_, '_>,
-    ) -> Result<Sent> {
-        let is_release = matches!(queue, QueueMode::Release(_));
-        let steering = (!is_release).then(|| self.steering(session)).flatten();
-        if let QueueMode::Steer(held) = queue
-            && steering.is_none()
-        {
-            return Ok(Sent { session: session.clone(), turn: None, held: Some(held.to_owned()) });
-        }
-        let (release_claim, steer_held_id) = match queue {
-            QueueMode::Live => (None, None),
-            QueueMode::Release(claim) => (Some(claim), None),
-            QueueMode::Steer(held) => (None, Some(held)),
-        };
-        let fail_back = |why: anyhow::Error| -> anyhow::Error {
-            if steering.is_none() && !is_release {
-                let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
-            }
-            why
-        };
-        let telling = self.tell_followup(session, None, prompt).map_err(fail_back)?;
-        let asked = telling.asked.clone();
-        if let Some(turn) = steering {
-            if !self.steered(session, Self::team_step_item(moment), 0, steer_held_id)? {
-                return Ok(Sent { session: session.clone(), turn: None, held: steer_held_id.map(str::to_owned) });
-            }
-            let steered = {
-                let mut live_map = self.live();
-                if let Some(live) = live_map.get_mut(session) {
-                    let now = Instant::now();
-                    let now_ms = recover::now_ms();
-                    live.quiet.snooze_until = None;
-                    live.quiet.pending_check_in = None;
-                    live.quiet.pending_steer = Some((now, now_ms));
-                    live.last_progress = now;
-                    if live.asks.send(Ask::Steer { turn, text: asked.clone(), files: Vec::new() }).is_ok() {
-                        true
-                    } else {
-                        live.quiet.pending_steer = None;
-                        false
-                    }
-                } else {
-                    false
-                }
-            };
-            if steered {
-                self.commit_telling(&telling);
-                return Ok(Sent { session: session.clone(), turn: Some(turn), held: None });
-            }
-            // The live agent closed before the steer reached it; open a fresh turn instead.
-            let of = self.again(session, Self::team_step_item(moment), 0, None, true)?;
-            let turn = self.store().turn(session).inspect_err(|why| {
-                let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
-            })?;
-            self.ask(session, &asked, Vec::new(), Some(of), None).inspect_err(|why| {
-                let _ = self.asking.end(session, SessionState::Stopped, &why.to_string());
-            })?;
-            self.commit_telling(&telling);
-            return Ok(Sent { session: session.clone(), turn: Some(turn), held: None });
-        }
-        let of = self.again(session, Self::team_step_item(moment), 0, release_claim, true)?;
-        let turn = self.store().turn(session).map_err(fail_back)?;
-        self.ask(session, &asked, Vec::new(), Some(of), None).map_err(fail_back)?;
-        self.commit_telling(&telling);
-        Ok(Sent { session: session.clone(), turn: Some(turn), held: None })
     }
 
     pub(super) fn withdraw(&self, session: &SessionId, held: &str) -> Result<()> {
@@ -1187,9 +1043,8 @@ impl Sessions {
         let mut claim = QueueClaim { id: queued, begun: None };
         let mut send = || {
             let sent = &entry["sent"];
-            if let Some(prompt) = sent["team_prompt"].as_str() {
-                let moment = sent["team_moment"].as_str().unwrap_or("Started team (Auto)");
-                return self.run_team_prompt(session, prompt, moment, QueueMode::Release(&mut claim));
+            if let Some(res) = self.try_run_held_team_prompt(session, sent, QueueMode::Release(&mut claim)) {
+                return res;
             }
             let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
             let origin = TurnOrigin::from_held(sent);
@@ -1227,31 +1082,18 @@ impl Sessions {
             if sent["origin_plugin"].as_str().is_some() {
                 break;
             }
-            if let Some(prompt) = sent["team_prompt"].as_str() {
-                let moment = sent["team_moment"].as_str().unwrap_or("Started team (Auto)");
-                match self.run_team_prompt(session, prompt, moment, QueueMode::Steer(queued)) {
-                    Ok(sent) if sent.held.is_none() => continue,
-                    Ok(_) => break,
-                    Err(why) => {
-                        if let Some((rewound, event)) =
-                            self.store().held_error(session, &entry, None, &why.to_string())?
-                        {
-                            if let Some(timed) = rewound {
-                                self.tell(Change::Item { session: session.clone(), timed });
-                            }
-                            self.tell(Change::Shell(event));
-                        }
-                        return Err(why);
-                    }
+            let res = if let Some(res) = self.try_run_held_team_prompt(session, sent, QueueMode::Steer(queued)) {
+                res
+            } else {
+                let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
+                let Ok(Call::Send(said)) = serde_json::from_value::<Call>(sent["call"].clone()) else { break };
+                if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
+                    break;
                 }
-            }
-            let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
-            let Ok(Call::Send(said)) = serde_json::from_value::<Call>(sent["call"].clone()) else { break };
-            if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
-                break;
-            }
-            let origin = TurnOrigin::from_held(sent);
-            match self.send_inner(&said, screen, QueueMode::Steer(queued), origin) {
+                let origin = TurnOrigin::from_held(sent);
+                self.send_inner(&said, screen, QueueMode::Steer(queued), origin)
+            };
+            match res {
                 Ok(sent) if sent.held.is_none() => {}
                 Ok(_) => break,
                 Err(why) => {

@@ -8,6 +8,7 @@
 //! updates run asynchronously off `Shared::listen()` so `tell()` never re-locks `Store`.
 
 mod board;
+mod start;
 mod tasks;
 
 pub(in crate::host::sessions) use board::Wakes;
@@ -22,8 +23,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     Asker, Call, DeviceId, Event, HostId, Item, SessionId, SessionState, SessionSummary, THIS_COMPUTER, Task,
-    TeamMemberState, TeamSnapshot, TeamStart, TeamStartMember, TeamTaskEdit, TurnReport,
-    session_error::parse_stopped_error,
+    TeamMemberState, TeamSnapshot, TurnReport, session_error::parse_stopped_error,
 };
 use serde_json::{Value, json};
 
@@ -1043,188 +1043,6 @@ impl Sessions {
     pub(in crate::host) fn team_snapshot_for(&self, session: &SessionId) -> Result<Option<TeamSnapshot>> {
         self.query_team_snapshot(session, None)
     }
-
-    /// Checks that `session` is eligible to lead or start a team (not already a child member).
-    pub(in crate::host::sessions) fn validate_team_start(&self, session: &SessionId) -> Result<()> {
-        if let Some(member) = self.query_team_membership(session)?
-            && (!member.is_root || member.root_host.is_some())
-        {
-            bail!("This session is already a member of another team.");
-        }
-        Ok(())
-    }
-
-    /// Initializes or promotes `session` as an explicit team lead, seeds any teammates' explicit
-    /// focuses as initial `Todo` tasks on the team board, emits the updated `Frame::Team`, and
-    /// returns `(lead_instructions, localized_moment_text)`.
-    pub(in crate::host::sessions) fn apply_team_start(
-        &self,
-        session: &SessionId,
-        start: &TeamStart,
-        promoting: bool,
-        record_moment: bool,
-    ) -> Result<(String, String)> {
-        self.validate_team_start(session)?;
-        if let TeamMut::Ensured(Some(ev)) = self.store().team_mutate(TeamOp::MarkPlanned(session))? {
-            self.shared.tell(Change::Shell(ev));
-        }
-
-        let mut seeded: Vec<(Option<u32>, &TeamStartMember)> = Vec::with_capacity(start.members.len());
-        for member in &start.members {
-            let focus = member.focus.trim();
-            let task_id = if !focus.is_empty() {
-                let (title, overflow) = split_focus_for_task(focus);
-                let details = seeded_task_details(member, overflow);
-                let edit = TeamTaskEdit { title: Some(title), details, ..TeamTaskEdit::default() };
-                let edited = self.edit_task(session, None, &edit)?;
-                Some(edited.task.id)
-            } else {
-                None
-            };
-            seeded.push((task_id, member));
-        }
-
-        let _ = self.show_team(session);
-        let moment = team_start_moment(start);
-        if record_moment {
-            self.moment(session, &moment);
-        }
-
-        Ok((format_team_start_prompt(&seeded, promoting), moment))
-    }
-}
-
-/// Host timeline sentence for starting or promoting a team, matched by `host.*` in the app's
-/// locale catalogs (`host.started_team_auto` / `host.started_team_members`).
-pub(in crate::host::sessions) fn team_start_moment(start: &TeamStart) -> String {
-    let names: Vec<&str> = start
-        .members
-        .iter()
-        .filter_map(|m| {
-            let n = m.agent_name.trim();
-            if !n.is_empty() {
-                Some(n)
-            } else {
-                let a = m.agent.trim();
-                (!a.is_empty()).then_some(a)
-            }
-        })
-        .collect();
-    if names.is_empty() {
-        "Started team (Auto)".to_owned()
-    } else {
-        format!("Started team \u{00b7} {}", names.join(", "))
-    }
-}
-
-fn clamp_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-/// Splits a teammate focus string into a valid task title (`<= MAX_TASK_TITLE_CHARS`) and optional
-/// full-text overflow for `details`, so long focuses never fail session creation.
-fn split_focus_for_task(focus: &str) -> (String, Option<String>) {
-    let max_chars = icebow_proto::MAX_TASK_TITLE_CHARS;
-    if focus.chars().count() <= max_chars {
-        return (focus.to_owned(), None);
-    }
-    let prefix: String = focus.chars().take(max_chars.saturating_sub(1)).collect();
-    let trimmed = match prefix.rfind(char::is_whitespace) {
-        Some(pos) if prefix[pos..].chars().count() <= 40 && pos > 0 => prefix[..pos].trim_end(),
-        _ => prefix.trim_end(),
-    };
-    let title = format!("{trimmed}\u{2026}");
-    let overflow = clamp_utf8_bytes(focus, icebow_proto::MAX_TASK_DETAILS_BYTES).to_owned();
-    (title, Some(overflow))
-}
-
-/// Builds language-neutral task details (proper-noun agent/model/effort/computer metadata plus any
-/// truncated focus overflow), avoiding hard-coded English field labels.
-fn seeded_task_details(member: &TeamStartMember, overflow_focus: Option<String>) -> Option<String> {
-    let mut meta: Vec<&str> = Vec::new();
-    let label = if !member.agent_name.trim().is_empty() { member.agent_name.trim() } else { member.agent.trim() };
-    if !label.is_empty() {
-        meta.push(label);
-    }
-    if let Some(model) = member.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-        meta.push(model);
-    }
-    if let Some(effort) = member.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-        meta.push(effort);
-    }
-    if let Some(computer) = member.computer.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        meta.push(computer);
-    }
-    let meta_line = meta.join(" \u{00b7} ");
-    let combined = match (overflow_focus, meta_line.is_empty()) {
-        (Some(full), false) => format!("{full}\n\n{meta_line}"),
-        (Some(full), true) => full,
-        (None, false) => meta_line,
-        (None, true) => return None,
-    };
-    Some(clamp_utf8_bytes(&combined, icebow_proto::MAX_TASK_DETAILS_BYTES).to_owned())
-}
-
-/// Formats concise, structured instructions appended to the lead agent's turn prompt when the user
-/// starts a session in Team mode or promotes a solo session into a team.
-pub(in crate::host::sessions) fn format_team_start_prompt(
-    seeded: &[(Option<u32>, &TeamStartMember)],
-    promoting: bool,
-) -> String {
-    let intro = if promoting {
-        "Team mode enabled on this session: continue as the team lead using the context already gathered here."
-    } else {
-        "Team mode: you are the team lead for this request."
-    };
-    if seeded.is_empty() {
-        return format!(
-            "{intro} Inspect what is needed, break work into tasks on the shared team `board` (`action: \"task\"`), \
-             and start teammate sessions with `start_session` (passing `task` and using `worktree: \"new\"` whenever \
-             teammates edit files in parallel). Coordinate findings on the `board` and synthesize the final result."
-        );
-    }
-    let mut lines = vec![format!("{intro} Coordinate the requested teammates using `board` and `start_session`:")];
-    for (idx, (task_id, m)) in seeded.iter().enumerate() {
-        let mut parts = Vec::new();
-        let agent = if !m.agent.trim().is_empty() { m.agent.trim() } else { m.agent_name.trim() };
-        if !agent.is_empty() {
-            if !m.agent_name.trim().is_empty() && m.agent_name.trim() != agent {
-                parts.push(format!("agent `{}` ({})", agent, m.agent_name.trim()));
-            } else {
-                parts.push(format!("agent `{agent}`"));
-            }
-        }
-        if let Some(model) = m.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(format!("model `{model}`"));
-        }
-        if let Some(effort) = m.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(format!("effort `{effort}`"));
-        }
-        if let Some(computer) = m.computer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(format!("computer `{computer}`"));
-        }
-        parts.push(format!("worktree `{}`", if m.worktree { "new" } else { "share" }));
-        let focus = m.focus.trim();
-        let task_note = match (task_id, focus.is_empty()) {
-            (Some(id), _) => format!(" — board task #{id}: {focus} (pass `task: {id}` to `start_session`)"),
-            (None, false) => format!(" — focus: {focus}"),
-            (None, true) => " — decide its task on the board first, then hand it over with `start_session`".to_owned(),
-        };
-        lines.push(format!("{}. {}{}", idx + 1, parts.join(", "), task_note));
-    }
-    lines.push(
-        "Use `board` (`action: \"task\"`) for any additional subtasks or dependencies, hand tasks to teammates with \
-         `start_session`, and report progress clearly."
-            .to_owned(),
-    );
-    lines.join("\n")
 }
 
 #[cfg(test)]

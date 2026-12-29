@@ -11,14 +11,15 @@ mod picker;
 mod session_picker;
 mod sidecar;
 mod spell;
-mod team;
 
 pub use agent::{AgentMenu, Choosable, Taker, agent_tag};
 pub use along::{Adding, Along, Shown, add_menu, along_row, file_size, this_device_label, went_along};
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::{
     Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, ReplyNames,
-    SessionOffer, offer_list, offer_list_pinnable, reply_field,
+    SessionOffer, TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, offer_list,
+    offer_list_pinnable, promote_team_button, reply_field, team_member_rows, team_pick_chip, team_toggle_chip,
+    teammate_picker_button,
 };
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
@@ -31,10 +32,6 @@ pub use picker::{
 };
 pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};
-pub use team::{
-    TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, promote_team_button, team_member_rows,
-    team_pick_chip, team_toggle_chip, teammate_picker_button,
-};
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use crate::ui::room;

@@ -299,18 +299,20 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
         let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, stored(None)))).child(dynamic(move || {
-                let current = snap.get();
-                if let Some(fm) = focused.get()
-                    && let Some(m) = current.members.iter().find(|m| m.session == fm.session)
-                {
-                    return render_unpaired_remote_member(m, tab, focused);
-                }
-                match tab.get() {
-                    TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get()),
-                    TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
-                }
-            }))
+            view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused, stored(None)))).child(
+                dynamic(move || {
+                    let current = snap.get();
+                    if let Some(fm) = focused.get()
+                        && let Some(m) = current.members.iter().find(|m| m.session == fm.session)
+                    {
+                        return render_unpaired_remote_member(m, tab, focused);
+                    }
+                    match tab.get() {
+                        TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get()),
+                        TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
+                    }
+                }),
+            )
         })
     }
 

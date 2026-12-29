@@ -1,3 +1,5 @@
+mod team;
+
 use super::files::tree::{Browse, Browser};
 use super::pending::{record_pending_send, rollback_pending_send};
 use super::*;
@@ -527,23 +529,6 @@ impl Host {
     /// Whether where the next session's work goes is to be chosen: one is to start, in a repository.
     pub(crate) fn can_branch(&self) -> bool {
         self.open.get().is_none() && !self.chosen_repositories().is_empty()
-    }
-
-    /// Whether `session` runs in a git repository so teammates can isolate edits in new worktrees.
-    pub(crate) fn session_can_branch(&self, session: &SessionSummary) -> bool {
-        if session.worktree_branch.as_deref().is_some_and(|b| !b.trim().is_empty()) {
-            return true;
-        }
-        let ids = self.session_project_ids(session);
-        if ids.is_empty() {
-            return false;
-        }
-        self.projects.with(|all| all.iter().any(|p| p.repository && ids.contains(&p.id)))
-    }
-
-    /// Whether the currently open session runs in a git repository.
-    pub(crate) fn open_session_can_branch(&self) -> bool {
-        self.open_session().is_some_and(|session| self.session_can_branch(&session))
     }
 
     /// Whether this host takes a chosen branch, or only the tick of a worktree, as older ones do.
@@ -1218,17 +1203,7 @@ impl Host {
         let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
-        let team_draft = if starts && self.supports_board.get_untracked() {
-            let current = self.team_draft.get_untracked();
-            if current.enabled {
-                self.team_draft.set(TeamDraft::default());
-                Some(current)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let team_draft = self.take_new_session_team_draft(starts);
         let (taken, optimistic_follow_up, pending_follow_up_message) =
             self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
         let outgoing = Outgoing {
@@ -1265,24 +1240,7 @@ impl Host {
             Vec::new()
         };
         let agent = if starts { self.agent.get_untracked() } else { None };
-        let team = team_draft.as_ref().map(TeamDraft::to_team_start);
-        let wire_team = if starts {
-            match team {
-                Some(t) if self.supports_team_start.get_untracked() => Some(t),
-                Some(t) => {
-                    let note = fallback_team_prompt(&t, false);
-                    if text.trim().is_empty() {
-                        text = note;
-                    } else {
-                        text = format!("{}\n\n{note}", text.trim_end());
-                    }
-                    None
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
+        let wire_team = self.wire_or_fallback_team(starts, team_draft.as_ref(), &mut text);
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
@@ -1342,33 +1300,6 @@ impl Host {
                 Err(why) => host.put_back(outgoing, why),
             }
         });
-    }
-
-    /// Promotes an existing solo session into a team lead using its current conversation context.
-    /// Against hosts supporting `Feature::TeamStart`, uses `Call::StartTeam` so pending approvals
-    /// are never dismissed and the team board opens immediately.
-    pub(crate) fn promote_to_team(&self, session: &SessionId, team: icebow_proto::TeamStart) -> bool {
-        if !untracked(|| self.connected()) {
-            self.say(tr("common.host_did_not_hear"));
-            return false;
-        }
-        let state = untracked(|| self.session(session).map(|s| s.state));
-        let call = if self.supports_team_start.get_untracked() {
-            Call::StartTeam { session: session.clone(), team }
-        } else {
-            Call::Send(Saying {
-                session: Some(session.clone()),
-                text: fallback_team_prompt(&team, true),
-                ..Saying::default()
-            })
-        };
-        let asked = self.ask(call);
-        if !asked {
-            self.say(tr("common.host_did_not_hear"));
-        } else if state == Some(SessionState::Waiting) {
-            self.say(tr("app.sessions_team.team_ready_waiting_for_approval"));
-        }
-        asked
     }
 
     fn files_elsewhere(&self, from: &SharedString) -> String {
@@ -2020,44 +1951,6 @@ pub(super) fn filter_valid_preferred(preferred: Vec<Chosen>, options: &[AgentOpt
             })
         })
         .collect()
-}
-
-/// Compact fallback instructions used when talking to an older host that supports `board` but does
-/// not yet advertise `Feature::TeamStart`.
-fn fallback_team_prompt(team: &icebow_proto::TeamStart, promoting: bool) -> String {
-    let lead = if promoting {
-        "Continue from this session as a team lead using the team board (`board`) and `start_session`."
-    } else {
-        "Work as a team lead using the team board (`board`) and `start_session`."
-    };
-    if team.members.is_empty() {
-        return format!("{lead} Plan tasks on the board and spin up teammates as needed.");
-    }
-    let parts: Vec<String> = team
-        .members
-        .iter()
-        .map(|m| {
-            let who = if !m.agent_name.trim().is_empty() { m.agent_name.trim() } else { m.agent.trim() };
-            let mut desc = who.to_owned();
-            if let Some(model) = m.model.as_deref().filter(|s| !s.trim().is_empty()) {
-                desc.push_str(&format!(" ({model})"));
-            }
-            if let Some(effort) = m.effort.as_deref().filter(|s| !s.trim().is_empty()) {
-                desc.push_str(&format!(" [{effort}]"));
-            }
-            if let Some(comp) = m.computer.as_deref().filter(|s| !s.trim().is_empty()) {
-                desc.push_str(&format!(" on {comp}"));
-            }
-            if m.worktree {
-                desc.push_str(" [new worktree]");
-            }
-            if !m.focus.trim().is_empty() {
-                desc.push_str(&format!(": {}", m.focus.trim()));
-            }
-            desc
-        })
-        .collect();
-    format!("{lead} Coordinate these teammates: {}.", parts.join("; "))
 }
 
 #[cfg(test)]
