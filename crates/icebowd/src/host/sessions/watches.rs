@@ -50,6 +50,25 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
+/// `command`, to be run by this computer's shell.
+fn in_shell(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        let mut c = Command::new("cmd");
+        // `cmd` reads its line as written, so quotes must not be escaped. `/S` strips the outer pair alone.
+        c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{command}\"")).creation_flags(0x0800_0000);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("sh");
+        c.args(["-c", command]);
+        #[cfg(unix)]
+        c.process_group(0);
+        c
+    }
+}
+
 fn watch_log_path(home: &Path, session: &SessionId, id: &str) -> PathBuf {
     let safe_session: String =
         session.0.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect();
@@ -678,28 +697,7 @@ impl Sessions {
         let mut written = 0usize;
         append_bounded_log(&mut log_file, &mut written, &format!("$ {command}"));
 
-        let mut cmd = {
-            #[cfg(windows)]
-            {
-                let mut c = Command::new("cmd");
-                c.args(["/D", "/S", "/C", &command]);
-                c.creation_flags(0x0800_0000);
-                c
-            }
-            #[cfg(unix)]
-            {
-                let mut c = Command::new("sh");
-                c.args(["-c", &command]);
-                c.process_group(0);
-                c
-            }
-            #[cfg(not(any(windows, unix)))]
-            {
-                let mut c = Command::new("sh");
-                c.args(["-c", &command]);
-                c
-            }
-        };
+        let mut cmd = in_shell(&command);
         cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().with_context(|| format!("Could not start `{command}`."))?;
         let tree = crate::machine::terminals::Tree::of(child.id());
@@ -1118,6 +1116,13 @@ mod tests {
         assert!(wake.contains("Background watch finished: Release v2026.12.1 (success)."));
         assert!(wake.contains("All 2 jobs finished cleanly."));
         assert!(wake.contains("Next step you noted: Upload iOS build to App Store"));
+    }
+
+    #[tokio::test]
+    async fn a_watched_command_keeps_its_quotes() {
+        let line = if cfg!(windows) { r#"echo "two words""# } else { r#"echo '"two words"'"# };
+        let output = in_shell(line).output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""two words""#);
     }
 
     #[test]
