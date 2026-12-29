@@ -116,6 +116,15 @@ impl Prompt {
     }
 }
 
+/// A system dialog that waits for the password of the computer's own person, as the one `sudo`
+/// brings up on a Mac for Touch ID does. `Call::GivePassword` and `Call::CancelPrompt` answer it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordAsk {
+    pub window: u64,
+    /// What it says it is for, in the computer's own language.
+    pub says: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseButton {

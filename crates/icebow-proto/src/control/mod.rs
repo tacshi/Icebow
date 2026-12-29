@@ -27,7 +27,8 @@ use serde_json::Value;
 
 use crate::{
     device::{
-        Area, HostActivity, Key, KeyModifiers, MouseButton, PointerPhase, Simulator, SimulatorId, Touch, WebDoor,
+        Area, HostActivity, Key, KeyModifiers, MouseButton, PasswordAsk, PointerPhase, Simulator, SimulatorId, Touch,
+        WebDoor,
     },
     errand::{JobId, JobShell, JobSync},
     git::{Branching, ForgeKind, ForgeQuery, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
@@ -98,6 +99,10 @@ pub enum Frame {
         asking: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         at_computer: bool,
+        /// The dialog that waits for the password, told as soon as it is seen: `asking` waits to
+        /// be sure that the dialog stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<PasswordAsk>,
     },
     Activity(HostActivity),
     Output {
@@ -1439,6 +1444,12 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "KeyModifiers::is_empty")]
         modifiers: KeyModifiers,
     },
+    /// Gives the password to the system dialog a `PasswordAsk` told of, and to nothing else.
+    #[serde(rename = "screen.give_password")]
+    GivePassword { window: u64, password: String },
+    /// Cancels the system dialog a `PasswordAsk` told of.
+    #[serde(rename = "screen.cancel_prompt")]
+    CancelPrompt { window: u64 },
     #[serde(rename = "screen.clipboard_get")]
     ClipboardGet {},
     #[serde(rename = "screen.clipboard_set")]

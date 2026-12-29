@@ -46,6 +46,7 @@ pub(crate) enum Change {
     Saying { session: SessionId, text: String },
     Busy { session: SessionId, text: Option<String> },
     Asking(screen::Asking),
+    PasswordAsk,
     Activity,
     Simulators,
     Canvas(Box<Canvas>),

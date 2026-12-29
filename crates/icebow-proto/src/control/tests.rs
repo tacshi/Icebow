@@ -434,13 +434,36 @@ fn asking_frame_defaults_at_computer_and_omits_when_false() {
     let legacy = json!({ "frame": "asking", "asking": true });
     assert_eq!(
         serde_json::from_value::<Frame>(legacy.clone()).unwrap(),
-        Frame::Asking { asking: true, at_computer: false }
+        Frame::Asking { asking: true, at_computer: false, password: None }
     );
-    assert_eq!(wire(&Frame::Asking { asking: true, at_computer: false }), legacy);
-    let at_computer = Frame::Asking { asking: true, at_computer: true };
+    assert_eq!(wire(&Frame::Asking { asking: true, at_computer: false, password: None }), legacy);
+    let at_computer = Frame::Asking { asking: true, at_computer: true, password: None };
     let encoded = wire(&at_computer);
     assert_eq!(encoded, json!({ "frame": "asking", "asking": true, "at_computer": true }));
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), at_computer);
+}
+
+#[test]
+fn a_dialog_that_wants_the_password_is_told_of_and_answered_by_its_window() {
+    let told = Frame::Asking {
+        asking: false,
+        at_computer: false,
+        password: Some(PasswordAsk { window: 4715, says: "sudo is trying to execute a command.".into() }),
+    };
+    let encoded = wire(&told);
+    assert_eq!(encoded["password"], json!({ "window": 4715, "says": "sudo is trying to execute a command." }));
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), told);
+
+    for (call, method) in [
+        (Call::GivePassword { window: 4715, password: "s3cret".into() }, "screen.give_password"),
+        (Call::CancelPrompt { window: 4715 }, "screen.cancel_prompt"),
+    ] {
+        let asked = Frame::Req { id: 9, call };
+        let encoded = wire(&asked);
+        assert_eq!(encoded["method"], method);
+        assert_eq!(encoded["params"]["window"], 4715);
+        assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), asked);
+    }
 }
 
 #[test]

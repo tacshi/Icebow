@@ -1118,20 +1118,24 @@
       "window": "Window "
     },
     "rex_prompt": {
+      "answer_it_on_its_screen": "View its screen to answer",
       "authentication_d": "Authentication · %{d}",
-      "authentication_needed": "Authentication needed",
       "confirm_action": "Confirm action",
+      "label_by_key": "%{label} (%{key})",
+      "name_asks_for_its_password": "%{name} is asking for its password",
+      "name_wants_touch_id_or_password": "%{name} is waiting for Touch ID or its password",
       "needs_reply_d": "Needs reply · %{d}",
+      "no": "No",
       "option_n_label": "Option %{n}: %{label}",
-      "send_n": "Send n",
+      "password_needed": "Password needed",
       "send_n_and_press_enter": "Send n and press Enter",
-      "send_no": "Send no",
       "send_no_and_press_enter": "Send no and press Enter",
-      "send_y": "Send y",
       "send_y_and_press_enter": "Send y and press Enter",
-      "send_yes": "Send yes",
       "send_yes_and_press_enter": "Send yes and press Enter",
-      "waiting_for_reply": "Waiting for reply"
+      "type_it_in_the_terminal": "Type it in the terminal. Nothing shows as you type.",
+      "waiting_for_a_key": "Waiting for a key",
+      "waiting_for_reply": "Waiting for reply",
+      "yes": "Yes"
     },
     "rex_query": {
       "blocked_k": "Blocked · %{k}"
@@ -1242,7 +1246,6 @@
       "asking_for_a_picture_of_name": "Asking for a picture of %{name}…",
       "click_drag_right_click_scroll_pinch_to_z": "Click, drag, right-click, scroll, pinch to zoom, or press shortcuts directly",
       "computer_password": "Computer password",
-      "forget_password": "Forget password",
       "full_screen": "Full screen",
       "its_password": "Its password",
       "name_is_locked": "%{name} is locked",
@@ -2036,8 +2039,6 @@
       "write": "Write"
     },
     "view_chrome": {
-      "cancel_c": "Cancel (^C)",
-      "cancel_with_control_c": "Cancel with Control C",
       "choices": "Choices",
       "close_this_pane": "Close this pane",
       "close_this_tab": "Close this tab",
@@ -2047,17 +2048,18 @@
       "live": "Live",
       "panes": "Panes",
       "reply": "Reply…",
-      "reply_to_pane": "Reply to pane…",
-      "reply_to_pane_2": "Reply to pane",
       "restore_split": "Restore split",
-      "send": "Send ",
       "send_2": "Send",
-      "send_control_c": "Send Control C",
       "send_escape": "Send Escape",
       "session_tabs": "Session tabs",
       "split_down": "Split down",
       "split_right": "Split right",
+      "stop": "Stop",
+      "stop_with_control_c": "Stop with Control C",
+      "type_a_reply": "Type a reply…",
       "type_in_terminal": "Type in terminal",
+      "view_screen": "View screen",
+      "your_reply": "Your reply",
       "zoom_pane": "Zoom pane"
     },
     "widgets_agents": {
@@ -2169,6 +2171,14 @@
       "stop_tunnel": "Stop tunnel",
       "stop_tunnel_on_port_port_to_host": "Stop tunnel on port %{port} to %{host}",
       "tunnels": "Tunnels"
+    },
+    "face_id": {
+      "back": "Back",
+      "checking": "Checking…",
+      "enter_password": "Enter password",
+      "give_name_its_password": "Give %{name} its password",
+      "give_password": "Allow",
+      "use_face_id": "Use Face ID"
     }
   },
   "common": {

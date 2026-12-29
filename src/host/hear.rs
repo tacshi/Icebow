@@ -298,9 +298,10 @@ impl Host {
             Update::PictureUnchanged { clipboard_seq } => self.hear_picture_unchanged(clipboard_seq),
             Update::PictureRefused(why) => self.hear_picture_refused(why),
             Update::RemoteClipboard(content) => self.hear_remote_clipboard(content),
-            Update::Asking { asking, at_computer } => {
+            Update::Asking { asking, at_computer, password } => {
                 self.asking.set(asking);
                 self.asking_at_computer.set(asking && at_computer);
+                self.password_ask.set(password);
             }
             Update::Activity(activity) => self.activity.set(activity),
             Update::Terminals(shells) => {
@@ -493,6 +494,7 @@ impl Host {
         // Whatever the computer's system was asking may be answered before the link is back.
         self.asking.set(false);
         self.asking_at_computer.set(false);
+        self.password_ask.set(None);
         self.git.let_go();
         self.activity.set(HostActivity::default());
         self.hush(|_| true);

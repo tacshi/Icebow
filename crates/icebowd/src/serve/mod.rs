@@ -107,6 +107,10 @@ fn screen_input(call: &Call) -> Option<ScreenInput> {
         Call::Press { key, modifiers } => Some(ScreenInput::Press { key: *key, modifiers: *modifiers }),
         Call::Hotkey { key, modifiers } => Some(ScreenInput::Hotkey { key: key.clone(), modifiers: *modifiers }),
         Call::ClipboardSet { text, paste } => Some(ScreenInput::ClipboardSet { text: text.clone(), paste: *paste }),
+        Call::GivePassword { window, password } => {
+            Some(ScreenInput::GivePassword { window: *window, password: password.clone() })
+        }
+        Call::CancelPrompt { window } => Some(ScreenInput::CancelPrompt { window: *window }),
         _ => None,
     }
 }
@@ -1003,8 +1007,7 @@ impl Connection {
             Present(&host, device)
         });
         if device.is_some() {
-            let asking = host.asking();
-            self.send(&Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer() }).await?;
+            self.send(&host.asking_frame()).await?;
         }
         self.send(&Frame::Activity(host.activity())).await?;
         self.send(&Frame::Simulators { simulators: host.simulators() }).await?;
@@ -1126,10 +1129,20 @@ impl Connection {
                                         _ => {}
                                     }
                                     self.host.note_screen(self.device.as_ref());
+                                    let answers = matches!(
+                                        input,
+                                        ScreenInput::GivePassword { .. } | ScreenInput::CancelPrompt { .. }
+                                    );
+                                    let host = self.host.clone();
                                     let done = screen::enqueue_input(input);
                                     let handle = in_flight.spawn(async move {
                                         let outcome = match done.await {
-                                            Ok(Ok(())) => Ok((Value::Null, None)),
+                                            Ok(Ok(())) => {
+                                                if answers {
+                                                    host.note_prompt_answered();
+                                                }
+                                                Ok((Value::Null, None))
+                                            }
                                             Ok(Err(why)) => Err(why),
                                             Err(_) => Err(anyhow::anyhow!("Screen input worker stopped.")),
                                         };
@@ -1231,6 +1244,8 @@ impl Connection {
                 | Call::Type { .. }
                 | Call::Press { .. }
                 | Call::Hotkey { .. }
+                | Call::GivePassword { .. }
+                | Call::CancelPrompt { .. }
                 | Call::ClipboardGet {}
                 | Call::ClipboardSet { .. }
                 | Call::OpenWeb {}
@@ -1747,9 +1762,9 @@ impl Connection {
                     self.send(&Frame::Busy { session, text }).await?;
                 }
             }
-            Change::Asking(asking) => {
+            Change::Asking(_) | Change::PasswordAsk => {
                 if self.device.is_some() {
-                    self.send(&Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer() }).await?;
+                    self.send(&self.host.asking_frame()).await?;
                 }
             }
             Change::Activity => {
@@ -1865,8 +1880,7 @@ impl Connection {
             self.send(&Frame::Event(snapshot)).await?;
         }
         if self.device.is_some() {
-            let asking = self.host.asking();
-            self.send(&Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer() }).await?;
+            self.send(&self.host.asking_frame()).await?;
         }
         self.send(&Frame::Activity(self.host.activity())).await?;
         for (session, heard) in self.watching.snapshot() {

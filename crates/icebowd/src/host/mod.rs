@@ -20,7 +20,7 @@ mod shared;
 use std::{
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU8, Ordering},
     },
     time::Duration,
@@ -28,11 +28,11 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    AutoMerge, Call, ConsultSidecar, DeviceId, Event, HostActivity, HostId, HostSettings, Saying, Seq, SessionId,
-    Simulator,
+    AutoMerge, Call, ConsultSidecar, DeviceId, Event, Frame, HostActivity, HostId, HostSettings, PasswordAsk, Saying,
+    Seq, SessionId, Simulator,
 };
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
 #[cfg(test)]
 pub(in crate::host) use self::bridge::open_plugins;
@@ -96,6 +96,9 @@ pub(crate) struct Host {
     pushes: Arc<Pushes>,
     preview: Arc<PreviewHub>,
     asking: AtomicU8,
+    password_ask: Mutex<Option<PasswordAsk>>,
+    /// Has the system's prompts looked for at once.
+    prompt_soon: Arc<Notify>,
 }
 
 fn own_screen(screen: Screen, what: &str) -> Result<()> {
@@ -250,6 +253,8 @@ impl Host {
         let browsers = Browsers::new(shared.clone(), pairing.clone());
         let pushes = Pushes::new(shared.clone(), devices::push_service());
         rex.attach_pushes(&pushes);
+        let prompt_soon = Arc::new(Notify::new());
+        rex.attach_prompt_soon(prompt_soon.clone());
         let asking = AtomicU8::new(screen::Asking::No.as_u8());
         let schedules = Arc::new(Schedules::new(shared.clone(), sessions.clone()));
         let schedules_weak = Arc::downgrade(&schedules);
@@ -280,6 +285,8 @@ impl Host {
             pushes,
             preview,
             asking,
+            password_ask: Mutex::default(),
+            prompt_soon,
         }))
     }
 
@@ -416,6 +423,7 @@ impl Host {
         let pace_host = Arc::downgrade(self);
         let host = Arc::downgrade(self);
         screen::watch(
+            self.prompt_soon.clone(),
             move || {
                 let host = pace_host.upgrade()?;
                 let active_remote = host.pairing.linked_ref().is_some_and(|l| l.active_connections() > 0);
@@ -432,14 +440,32 @@ impl Host {
                     None
                 }
             },
-            move |asking| {
+            move |asking, password| {
                 let Some(host) = host.upgrade() else { return false };
-                if host.asking.swap(asking.as_u8(), Ordering::AcqRel) != asking.as_u8() {
-                    host.shared.tell(Change::Asking(asking));
-                }
+                host.note_prompt(asking, password);
                 true
             },
         );
+    }
+
+    fn note_prompt(&self, asking: screen::Asking, password: Option<PasswordAsk>) {
+        let before = {
+            let mut ask = self.password_ask.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut *ask, password.clone())
+        };
+        if before != password {
+            self.shared.tell(Change::PasswordAsk);
+        }
+        if self.asking.swap(asking.as_u8(), Ordering::AcqRel) != asking.as_u8() {
+            self.shared.tell(Change::Asking(asking));
+        }
+    }
+
+    /// A device answered the system's dialog, which is gone. What the system asks next, if anything,
+    /// is looked for at once.
+    pub(crate) fn note_prompt_answered(&self) {
+        self.note_prompt(screen::Asking::No, None);
+        self.prompt_soon.notify_one();
     }
 
     /// Returns true if `pid` belongs to an active plugin subprocess or its process group.
@@ -1715,8 +1741,11 @@ impl Host {
         Settings::host_name(&self.shared)
     }
 
-    pub(crate) fn asking(&self) -> screen::Asking {
-        screen::Asking::from_u8(self.asking.load(Ordering::Acquire))
+    /// What this computer's system asks now, as its devices are told.
+    pub(crate) fn asking_frame(&self) -> Frame {
+        let asking = screen::Asking::from_u8(self.asking.load(Ordering::Acquire));
+        let password = self.password_ask.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Frame::Asking { asking: asking.is_asking(), at_computer: asking.at_computer(), password }
     }
 
     pub(crate) fn simulators(&self) -> Vec<Simulator> {

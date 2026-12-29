@@ -1,9 +1,8 @@
 use crate::i18n::l;
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
-use icebow_ground::off_thread;
 use std::rc::Rc;
 
-use icebow_proto::{Call, Key};
+use icebow_proto::{Call, Key, PasswordAsk};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover};
 use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
 
@@ -22,12 +21,15 @@ use crate::{
 
 mod controls;
 mod dialog;
+mod face_id;
 
 use controls::{
     ROW_HEIGHT, RemoteControls, clipboard_control, clipboard_status_pill, controls_guide_button, handle_screen_action,
     mobile_guide_overlay, mobile_keyboard_bar, mobile_thumb_hud, plain_press, quick_keys_strip, shortcuts_control,
     zoom_reset_pill,
 };
+use face_id::FaceId;
+pub(super) use face_id::{PasswordAnswer, face_id, password_answer};
 
 /// Connected remote computers whose screen can be viewed right now.
 pub(crate) fn screen_hosts(desk: Desk) -> Vec<Host> {
@@ -413,12 +415,13 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
     let password_field = element_ref();
     let live_field = element_ref();
     let sees = move || looking().refused().is_none();
+    let takes_keys =
+        move || looking().size().is_some() && !looking().locked() && !input_focused.get() && !face.typing_password();
 
     // Suspend Icebow's global keyboard shortcuts while the remote screen canvas captures hardware
     // keys so chords like Cmd/Ctrl+K, N, T, F, P, and Escape go straight to the remote computer.
     if let Some(kb) = crate::keybindings::current_keybindings() {
-        let capturing =
-            computed(move || sees() && looking().size().is_some() && !looking().locked() && !input_focused.get());
+        let capturing = computed(move || sees() && takes_keys());
         effect(move || kb.set_remote_screen_capturing(capturing.get()));
         cleanup(move || kb.set_remote_screen_capturing(false));
     }
@@ -510,6 +513,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 ))
                 .child(when(sees, move || {
                     small_icon_button(Icon::Expand, || tr("app.screens_looking.full_screen"))
+                        .test_id("screen-full")
                         .on_press(move || full.set(true))
                         .nav_focus_in_trap(0, 60, false, move || {
                             full.set(true);
@@ -531,7 +535,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                         }
                         handle_screen_action(host, looking, remote_controls, action, password_field);
                     },
-                    move || !full.get() && looking().size().is_some() && !looking().locked() && !input_focused.get(),
+                    move || !full.get() && takes_keys(),
                 )
             });
             let stage = view()
@@ -545,15 +549,24 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field, None))
                 .child(mobile_guide_overlay(looking, remote_controls))
                 .child(screen_status(host, looking));
-            let face_bar = when(
-                move || {
-                    unlock::keeps()
-                        && sees()
-                        && looking().size().is_some()
-                        && !looking().locked()
-                        && !controls_open.get()
-                        && !full.get()
-                },
+            let offers_to_keep = computed(move || {
+                unlock::keeps()
+                    && !face.kept.get()
+                    && host.password_ask().is_none()
+                    && sees()
+                    && looking().size().is_some()
+                    && !looking().locked()
+                    && !controls_open.get()
+                    && !full.get()
+            });
+            // A line that is out of sight takes no password, so keys go to the computer again.
+            effect(move || {
+                if !offers_to_keep.get() {
+                    face.setup.set(false);
+                }
+            });
+            let save_bar = when(
+                move || offers_to_keep.get(),
                 move || {
                     let setup = when(
                         move || face.setup.get(),
@@ -578,46 +591,18 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                             )
                         },
                     );
-                    let action = when(
+                    let offer = when(
                         move || !face.setup.get(),
                         move || {
-                            view()
-                                .flex_row()
-                                .justify_center()
-                                .child(when(
-                                    move || face.kept.get(),
-                                    move || {
-                                        button(Variant::Default, Size::Sm, Tr("app.screens_looking.forget_password"))
-                                            .on_press(move || face.forget())
-                                            .nav_focus_in_trap(2, 40, false, move || {
-                                                face.forget();
-                                                true
-                                            })
-                                    },
-                                ))
-                                .child(when(
-                                    move || !face.kept.get(),
-                                    move || {
-                                        button(
-                                            Variant::Default,
-                                            Size::Sm,
-                                            Tr("app.screens_looking.save_password_for_face_id"),
-                                        )
-                                        .on_press(move || face.setup.set(true))
-                                        .nav_focus_in_trap(
-                                            2,
-                                            40,
-                                            false,
-                                            move || {
-                                                face.setup.set(true);
-                                                true
-                                            },
-                                        )
-                                    },
-                                ))
+                            button(Variant::Default, Size::Sm, Tr("app.screens_looking.save_password_for_face_id"))
+                                .on_press(move || face.setup.set(true))
+                                .nav_focus_in_trap(2, 40, false, move || {
+                                    face.setup.set(true);
+                                    true
+                                })
                         },
                     );
-                    view().items_center().gap_2().child(setup).child(action)
+                    view().items_center().gap_2().child(setup).child(offer)
                 },
             );
             let body = view()
@@ -626,7 +611,8 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .px_2p5()
                 .py_2()
                 .child(stage)
-                .child(face_bar)
+                .child(save_bar)
+                .child(when(move || !full.get(), move || dialog_answer(host, face, looking)))
                 .child(when(
                     move || !full.get(),
                     move || mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field),
@@ -644,6 +630,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                             host,
                             face,
                             looking,
+                            takes_keys,
                             remote_controls,
                             input_focused,
                             full,
@@ -664,6 +651,33 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
             )
         },
     )
+}
+
+/// The dialog on the computer's screen that takes its password from here.
+fn dialog_to_answer(host: Host, looking: Looking) -> Option<PasswordAsk> {
+    host.password_ask().filter(|_| !looking.locked() && looking.refused().is_none())
+}
+
+/// Gives the computer's password to the dialog that waits for it, under the picture of its screen.
+fn dialog_answer(host: Host, face: FaceId, looking: impl Fn() -> Looking + Copy + 'static) -> impl IntoElement {
+    let ask = computed(move || dialog_to_answer(host, looking()));
+    dynamic(move || {
+        let ask = ask.get()?;
+        Some(untracked(|| {
+            let answer = password_answer(face.answers(&ask, Rc::new(|| {})), Size::Md);
+            view().items_center().max_w(relative(1.0)).child(answer)
+        }))
+    })
+}
+
+/// A card that keeps what stands on it readable over the picture in full screen, and around it.
+fn floating_card() -> View {
+    view()
+        .rounded(crate::ui::paint::CORNER_LG)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .shadow_lg()
 }
 
 /// What is typed on the computer, under the picture of its screen: its password while it is
@@ -826,6 +840,7 @@ fn full_screen(
     host: Host,
     face: FaceId,
     looking: impl Fn() -> Looking + Copy + 'static,
+    takes_keys: impl Fn() -> bool + Copy + 'static,
     remote_controls: RemoteControls,
     input_focused: Signal<bool>,
     full: Signal<bool>,
@@ -889,40 +904,45 @@ fn full_screen(
                     }
                     handle_screen_action(host, looking, remote_controls, action, password_field);
                 },
-                move || looking().size().is_some() && !looking().locked() && !input_focused.get(),
+                takes_keys,
             )
             .bg(|| nsh_base::theme().background.opacity(0.0));
+            // The answer to a dialog goes below the picture, clear of the buttons on it, and what
+            // goes above the keyboard then lifts the picture too.
+            let answering = computed(move || dialog_to_answer(host, looking()).is_some());
+            let answer = when(
+                move || answering.get(),
+                move || {
+                    view().items_center().px_3().pt_2().pb(move || px(16.0 + keyboard_height().0)).child(
+                        floating_card()
+                            .max_w(relative(1.0))
+                            .px_3()
+                            .py_2()
+                            .test_id("full-screen-answer")
+                            .child(dialog_answer(host, face, looking)),
+                    )
+                },
+            );
             let under = view()
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(move || px(16.0 + keyboard_height().0))
+                .bottom(move || px(if answering.get() { 16.0 } else { 16.0 + keyboard_height().0 }))
                 .items_center()
                 .px_3()
                 .pointer_events(PointerEvents::BoxNone)
                 .child(when(
                     move || looking().locked() || (is_desktop() && full_controls.get()),
                     move || {
-                        view()
-                            .max_w(px(560.0))
-                            .w_full()
-                            .px_3()
-                            .pt_2p5()
-                            .pb_1p5()
-                            .rounded(crate::ui::paint::CORNER_LG)
-                            .border_1()
-                            .border_color(crate::ui::paint::BORDER)
-                            .bg(crate::ui::paint::CARD)
-                            .shadow_lg()
-                            .child(typed_in(
-                                host,
-                                face,
-                                looking,
-                                remote_controls,
-                                full_controls,
-                                input_focused,
-                                password_field,
-                            ))
+                        floating_card().max_w(px(560.0)).w_full().px_3().pt_2p5().pb_1p5().child(typed_in(
+                            host,
+                            face,
+                            looking,
+                            remote_controls,
+                            full_controls,
+                            input_focused,
+                            password_field,
+                        ))
                     },
                 ))
                 .child(when(
@@ -932,21 +952,20 @@ fn full_screen(
                             && (remote_controls.is_mobile_typing() || input_focused.get())
                     },
                     move || {
-                        view()
-                            .w_full()
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded(crate::ui::paint::CORNER_LG)
-                            .border_1()
-                            .border_color(crate::ui::paint::BORDER)
-                            .bg(crate::ui::paint::CARD)
-                            .shadow_lg()
-                            .child(mobile_keyboard_bar(host, looking, remote_controls, input_focused, live_field))
+                        floating_card().w_full().px_2p5().py_1p5().child(mobile_keyboard_bar(
+                            host,
+                            looking,
+                            remote_controls,
+                            input_focused,
+                            live_field,
+                        ))
                     },
                 ));
-            let body = view()
+            let stage = view()
                 .flex_1()
+                .min_h(px(0.0))
                 .relative()
+                .test_id("full-screen-picture")
                 .child(picture)
                 .child(zoom_reset_pill(host, remote_controls))
                 .child(clipboard_status_pill(host))
@@ -960,6 +979,7 @@ fn full_screen(
                 ))
                 .child(mobile_guide_overlay(looking, remote_controls))
                 .child(under);
+            let body = view().flex_1().child(stage).child(answer);
             let show_corner_shrink = move || {
                 is_desktop() || looking().locked() || looking().refused().is_some() || looking().size().is_none()
             };
@@ -1027,84 +1047,6 @@ fn full_screen(
     )
 }
 
-#[derive(Clone, Copy)]
-struct FaceId {
-    host: Host,
-    kept: Signal<bool>,
-    remember: Signal<bool>,
-    sent: Stored<Option<String>>,
-    setup: Signal<bool>,
-}
-
-fn face_id(host: Host) -> FaceId {
-    let kept = signal(false);
-    if unlock::keeps()
-        && let Some(computer) = host.host_id().map(|id| id.0)
-    {
-        spawn(async move {
-            if off_thread(move || unlock::kept(&computer)).await == Some(true) {
-                let _ = kept.try_set(true);
-            }
-        });
-    }
-    FaceId { host, kept, remember: signal(true), sent: stored(None), setup: signal(false) }
-}
-
-impl FaceId {
-    fn typed(&self, text: &str, locked: bool) {
-        let keeps = unlock::keeps() && !self.kept.get_untracked() && self.remember.get_untracked() && locked;
-        self.sent.replace(keeps.then(|| text.to_owned()));
-    }
-
-    fn unlocked(&self) {
-        if let Some(password) = self.sent.replace(None) {
-            self.save(password);
-        }
-    }
-
-    fn save(&self, password: String) {
-        let Some(computer) = self.host.host_id().map(|id| id.0) else { return };
-        self.setup.set(false);
-        let face = *self;
-        spawn(async move {
-            match off_thread(move || unlock::keep(&computer, &password)).await {
-                Some(Ok(())) => {
-                    let _ = face.kept.try_set(true);
-                }
-                Some(Err(why)) => face.host.say(why),
-                None => {}
-            }
-        });
-    }
-
-    fn unlock(&self) {
-        let Some(computer) = self.host.host_id().map(|id| id.0) else { return };
-        let face = *self;
-        spawn(async move {
-            match off_thread(move || unlock::recall(&computer, &tr_string("app.screens_looking.unlock_your_computer")))
-                .await
-            {
-                Some(Ok(Some(password))) => {
-                    if face.host.looking().is_some() {
-                        face.host.send_screen_input([Call::Type { text: password }, plain_press(Key::Return)]);
-                    }
-                }
-                Some(Err(why)) => face.host.say(why),
-                Some(Ok(None)) | None => {}
-            }
-        });
-    }
-
-    fn forget(&self) {
-        self.kept.set(false);
-        if let Some(computer) = self.host.host_id().map(|id| id.0) {
-            spawn(async move {
-                let _ = off_thread(move || unlock::forget(&computer)).await;
-            });
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1143,5 +1085,107 @@ mod tests {
             screen.layout("id:screen-mobile-guide-overlay").ok().flatten().is_none()
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_dialog_seen_on_the_screen_is_answered_clear_of_the_picture_and_no_key_goes_with_the_password()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use icebow_client::Update;
+        use icebow_proto::{Area, Bytes, Display, Picture};
+        use nsh_core::platform::{Idiom, Os};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::prefs::keybindings::{ActionId, Keybindings, KeybindingsConfig};
+
+        /// Shortcuts that reached Icebow, which it leaves to the computer while its keys go there.
+        static KEPT_HERE: AtomicUsize = AtomicUsize::new(0);
+        static ASKED: AtomicBool = AtomicBool::new(false);
+
+        #[component]
+        fn ViewerBench() -> impl IntoElement {
+            let root = std::env::temp_dir().join(format!("icebow-viewer-dialog-{}", std::process::id()));
+            let homes = ["here", "studio"].map(|name| root.join(name));
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let kb = Keybindings::in_memory(KeybindingsConfig::default());
+            provide_context(kb);
+            kb.register_action(ActionId::TerminalNewTab, || {
+                KEPT_HERE.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            let desk = Desk::test_with_homes(&homes);
+            let host = untracked(|| desk.hosts())[1];
+            host.look_at_screen();
+            host.hear_for_test(Update::Picture(Box::new(Picture {
+                displays: vec![Display { width: 1512.0, height: 982.0, main: true }],
+                view: Area { x: 0.0, y: 0.0, width: 1512.0, height: 982.0 },
+                jpeg: Bytes(vec![0xff, 0xd8]),
+                width: 1512,
+                height: 982,
+                ..Picture::default()
+            })));
+            cleanup(move || {
+                for host in untracked(|| desk.hosts()) {
+                    host.end();
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            // The viewer covers the window, so the computer is heard from beside it.
+            spawn(async move {
+                let mut asked = false;
+                loop {
+                    timer(std::time::Duration::from_millis(10)).await;
+                    if ASKED.load(Ordering::SeqCst) != asked {
+                        asked = !asked;
+                        let password = asked.then(|| PasswordAsk { window: 7, says: "sudo asks".into() });
+                        host.hear_for_test(Update::Asking { asking: asked, at_computer: false, password });
+                    }
+                }
+            });
+            crate::app_window()
+                .id("viewer")
+                .open(true)
+                .content(move || view().flex_1().child(kb.keyboard_host()).child(screen(desk)))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<ViewerBench>());
+        config.environment.os = Os::Ios;
+        config.environment.idiom = Idiom::Pad;
+        config.viewport = nsh_core::Size::new(Points(1180.0), Points(820.0));
+        let mut app = Headless::start(config)?;
+        let kept_here = |app: &mut Headless| -> Result<usize, String> {
+            let before = KEPT_HERE.load(Ordering::SeqCst);
+            app.press_key("cmd+t")?;
+            Ok(KEPT_HERE.load(Ordering::SeqCst) - before)
+        };
+        app.wait_for("id:screen-full")?;
+        assert_eq!(kept_here(&mut app)?, 0, "keys go to the computer whose screen is shown");
+
+        ASKED.store(true, Ordering::SeqCst);
+        app.wait_for("id:password-answer")?;
+        app.press("id:password-answer")?;
+        app.wait_for("id:password-line")?;
+        assert_eq!(kept_here(&mut app)?, 1, "no key may go to the computer while its password is typed here");
+        ASKED.store(false, Ordering::SeqCst);
+        app.wait_until("the line goes with its dialog", std::time::Duration::from_secs(2), |screen| {
+            screen.layout("id:password-line").ok().flatten().is_none()
+        })?;
+        assert_eq!(kept_here(&mut app)?, 0, "keys go to the computer again");
+
+        ASKED.store(true, Ordering::SeqCst);
+        app.press("id:screen-full")?;
+        app.wait_for("id:full-screen-answer")?;
+        let place = |app: &Headless, id: &str| -> Result<(f32, f32), String> {
+            let found = app.screen().layout(&format!("id:{id}"))?.ok_or_else(|| format!("no {id}"))?.bounds;
+            Ok((found.origin.y.0, found.origin.y.0 + found.size.height.0))
+        };
+        let ((_, picture), (top, bottom)) = (place(&app, "full-screen-picture")?, place(&app, "full-screen-answer")?);
+        assert!(picture > 400.0 && picture <= top, "the answer covers the picture and its buttons: {picture} > {top}");
+        assert!(bottom <= 820.0, "the answer leaves the screen: {bottom}");
+        Ok(())
     }
 }

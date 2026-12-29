@@ -33,7 +33,7 @@ pub enum Size {
 }
 
 impl Size {
-    pub(super) fn height(self) -> f32 {
+    pub(crate) fn height(self) -> f32 {
         if !is_desktop() {
             return match self {
                 Size::Xs => 28.0,

@@ -11,16 +11,17 @@ use std::{
     rc::Rc,
 };
 
-use icebow_proto::{RexAddMode, RexLayoutNode, RexSplitDirection, RexSplitSide, clean_rex_pwd};
+use icebow_proto::{Call, PasswordAsk, RexAddMode, RexLayoutNode, RexSplitDirection, RexSplitSide, clean_rex_pwd};
 use nsh_base::{TerminalApi, TerminalEvent, theme};
 use nsh_core::{platform::Lifecycle, prelude::*};
 
 pub(in crate::screens) use self::chrome::top_bar_panes;
 #[cfg(not(test))]
-use self::chrome::{AttentionCallbacks, blocked_attention_banner};
+use self::chrome::{AttentionCallbacks, DialogCallbacks, blocked_attention_banner};
 #[cfg(test)]
 pub(super) use self::chrome::{
-    AttentionCallbacks, blocked_attention_banner, context_strip_view, mobile_pane_menu_items, top_bar_panes_strip,
+    AttentionCallbacks, DialogCallbacks, blocked_attention_banner, context_strip_view, mobile_pane_menu_items,
+    top_bar_panes_strip,
 };
 use self::chrome::{detail_context_strip, should_show_context_strip};
 use super::{
@@ -28,7 +29,7 @@ use super::{
     create::new_pane_view,
     default_float_bounds, fallback_after_pane_close, fallback_after_window_close,
     helpers::{empty_state_with_action, pane_shows_continue_button},
-    prompt::{BlockedBannerState, BlockedPromptStabilizer, PromptAction, encode_prompt_action},
+    prompt::{BlockedBannerState, BlockedMode, BlockedPromptStabilizer, PromptAction, encode_prompt_action},
     split::{
         SPLIT_GUTTER, StageDragLock, bind_terminal_autofocus as bind_autofocus, pane_head_height, rex_split_stage,
     },
@@ -44,9 +45,12 @@ pub(super) use crate::screens::terminal::terminal_url_at;
 use crate::{
     desk::Desk,
     host::{Host, RexSizeMismatch},
-    screens::terminal::{
-        keys,
-        upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
+    screens::{
+        looking::{face_id, look_at},
+        terminal::{
+            keys,
+            upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
+        },
     },
     ui::{
         Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type, label,
@@ -54,6 +58,13 @@ use crate::{
         terminal_minimap_hud, terminal_minimap_hud_at, terminal_tab_dock,
     },
 };
+
+/// The host waits up to three seconds for a dialog it cancels to close.
+const DIALOG_CLOSES_WITHIN: std::time::Duration = std::time::Duration::from_secs(8);
+/// `sudo` asks in the terminal this soon after its dialog is cancelled.
+const SUDO_ASKS_AGAIN_WITHIN: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the pane may take after that to say that its program stopped.
+const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone, PartialEq)]
 enum MainViewKey {
@@ -411,10 +422,12 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 .is_some_and(|st| st.trim().eq_ignore_ascii_case("blocked"))
         })
     });
-    let dismissed_sig = signal(Option::<String>::None);
+    // The prompts put away or answered since the program last ran freely, by `sig`.
+    let dismissed = signal(Vec::<String>::new());
+    let dismiss = move |sig: &str| dismissed.update(|sigs| sigs.push(sig.to_owned()));
     effect(move || {
-        if !is_blocked.get() && dismissed_sig.with_untracked(Option::is_some) {
-            dismissed_sig.set(None);
+        if !is_blocked.get() && dismissed.with_untracked(|sigs| !sigs.is_empty()) {
+            dismissed.set(Vec::new());
         }
     });
 
@@ -439,9 +452,34 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         })
     });
 
+    // A program that waits for its computer's password may wait for a dialog on that computer's
+    // screen, which nothing sent to the pane answers.
+    let on_host_computer = can_upload_active.clone();
+    let banner_state = computed(move || {
+        let state = blocked_state.get()?;
+        if state.mode != BlockedMode::Auth || !host.elsewhere() || !on_host_computer() {
+            return Some(state);
+        }
+        let ask = host.password_ask();
+        let on_its_screen = || host.asking() && !host.asking_at_computer() && host.shows_screen();
+        if ask.is_none() && !on_its_screen() {
+            return Some(state);
+        }
+        Some(state.with_dialog(&host.computer_name(), ask))
+    });
+    let face = face_id(host);
+    // The pane whose dialog was cancelled and whose program has yet to stop. It may ask in the
+    // terminal in between, which is nothing to answer.
+    let stopping = signal(None::<(String, String, String)>);
+    effect(move || {
+        if !is_blocked.get() {
+            stopping.set(None);
+        }
+    });
+
     let quiet_current_blocked: Rc<dyn Fn()> = Rc::new(move || {
-        if let Some(BlockedBannerState { sig, .. }) = blocked_state.get_untracked() {
-            dismissed_sig.set(Some(sig));
+        if let Some(BlockedBannerState { sig, .. }) = banner_state.get_untracked() {
+            dismiss(&sig);
         }
     });
 
@@ -580,74 +618,116 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let blocked_reply = send_reply_active;
     let blocked_alive = alive.clone();
     let attention_strip = dynamic(move || {
-        let BlockedBannerState { sig, caption, mode } = blocked_state.get()?;
-        if dismissed_sig.with(|d| d.as_deref() == Some(sig.as_str())) {
+        let state = banner_state.get()?;
+        if dismissed.with(|sigs| sigs.contains(&state.sig)) {
             return None;
         }
-        let sig_raw = sig.clone();
-        let sig_reply = sig.clone();
-        let sig_choice = sig.clone();
-        let sig_dismiss = sig;
-        let write_raw = blocked_write.clone();
-        let write_choice = blocked_write.clone();
-        let send_text = blocked_reply.clone();
-        let alive_choice = blocked_alive.clone();
-        let choice_target_key = active_target.with_untracked(|t| t.key());
-        let callbacks = AttentionCallbacks {
-            on_write_raw: Rc::new(move |bytes: &str| {
-                write_raw(bytes);
-                dismissed_sig.set(Some(sig_raw.clone()));
+        let wants_password = matches!(state.mode, BlockedMode::Auth | BlockedMode::Dialog(_));
+        if wants_password && stopping.with(|pane| pane.as_ref() == Some(&active_target.with(|t| t.key()))) {
+            return None;
+        }
+        let sig = Rc::<str>::from(state.sig.as_str());
+        // Puts this banner away once its prompt is answered, and goes back to typing.
+        let answered = {
+            let sig = sig.clone();
+            move || {
+                dismiss(&sig);
                 if is_desktop() {
                     focus_active_terminal();
                 }
-            }),
-            on_send_reply: Rc::new(move |text: String| {
-                if !untracked(|| host.connected()) {
-                    host.say(tr_string("i18n_fixes.offline_keep_draft"));
-                    return false;
-                }
-                send_text(text);
-                dismissed_sig.set(Some(sig_reply.clone()));
-                if is_desktop() {
-                    focus_active_terminal();
-                }
-                true
-            }),
-            on_select_choice: Rc::new(move |action: &PromptAction| {
-                let app_cursor = active_application_cursor();
-                let steps = encode_prompt_action(action, app_cursor);
-                if let Some(first) = steps.first() {
-                    write_choice(first);
-                }
-                for (offset, step) in steps.into_iter().skip(1).enumerate() {
-                    let delay_ms = ((offset + 1) as u64) * 35;
-                    let write_later = write_choice.clone();
-                    let alive_later = alive_choice.clone();
-                    let expected_key = choice_target_key.clone();
-                    set_timeout(std::time::Duration::from_millis(delay_ms), move || {
-                        let still_same_pane = alive_later.get()
-                            && untracked(|| {
-                                is_blocked.get()
-                                    && open.picked().is_some_and(|(h, t)| h == host && t.key() == expected_key)
-                            });
-                        if still_same_pane {
-                            write_later(&step);
-                        }
-                    });
-                }
-                dismissed_sig.set(Some(sig_choice.clone()));
-                if is_desktop() {
-                    focus_active_terminal();
-                }
-            }),
-            on_focus_terminal: Rc::new(move || {
-                focus_active_terminal();
-            }),
-            on_dismiss: Rc::new(move || {
-                dismissed_sig.set(Some(sig_dismiss.clone()));
-            }),
+            }
         };
-        Some(untracked(move || blocked_attention_banner(caption, mode, callbacks)))
+        let write = blocked_write.clone();
+        // Writes to the pane after `wait`, unless it has stopped asking or another one is shown.
+        let write_later: Rc<dyn Fn(std::time::Duration, String)> = {
+            let (write, alive) = (write.clone(), blocked_alive.clone());
+            let expected_key = active_target.with_untracked(|t| t.key());
+            Rc::new(move |wait, bytes| {
+                let (write, alive, expected_key) = (write.clone(), alive.clone(), expected_key.clone());
+                set_timeout(wait, move || {
+                    let still_same_pane = alive.get()
+                        && untracked(|| {
+                            is_blocked.get() && open.picked().is_some_and(|(h, t)| h == host && t.key() == expected_key)
+                        });
+                    if still_same_pane {
+                        write(&bytes);
+                    }
+                });
+            })
+        };
+        let callbacks = AttentionCallbacks {
+            on_write_raw: Rc::new({
+                let (write, answered) = (write.clone(), answered.clone());
+                move |bytes: &str| {
+                    write(bytes);
+                    answered();
+                }
+            }),
+            on_send_reply: Rc::new({
+                let (send_text, answered) = (blocked_reply.clone(), answered.clone());
+                move |text: String| {
+                    if !untracked(|| host.connected()) {
+                        host.say(tr_string("i18n_fixes.offline_keep_draft"));
+                        return false;
+                    }
+                    send_text(text);
+                    answered();
+                    true
+                }
+            }),
+            on_select_choice: Rc::new({
+                let (write_later, answered) = (write_later.clone(), answered.clone());
+                move |action: &PromptAction| {
+                    let steps = encode_prompt_action(action, active_application_cursor());
+                    if let Some(first) = steps.first() {
+                        write(first);
+                    }
+                    for (at, step) in steps.into_iter().enumerate().skip(1) {
+                        write_later(std::time::Duration::from_millis(at as u64 * 35), step);
+                    }
+                    answered();
+                }
+            }),
+            on_focus_terminal: Rc::new(focus_active_terminal),
+            on_dismiss: Rc::new(move || dismiss(&sig)),
+            dialog: DialogCallbacks {
+                on_view_screen: Rc::new(move || look_at(desk, host)),
+                password_for: Rc::new({
+                    let answered = answered.clone();
+                    move |ask: &PasswordAsk| {
+                        let answered = answered.clone();
+                        // The program asks nothing more in the terminal once its dialog is answered,
+                        // so the prompt behind the dialog goes with it.
+                        let given = Rc::new(move || {
+                            if let Some(behind) = blocked_state.get_untracked() {
+                                dismiss(&behind.sig);
+                            }
+                            answered();
+                        });
+                        untracked(|| face.answers(ask, given))
+                    }
+                }),
+                on_cancel: Rc::new(move |ask: &PasswordAsk| {
+                    let window = ask.window;
+                    let (write_later, answered) = (write_later.clone(), answered.clone());
+                    stopping.set(Some(active_target.with_untracked(|t| t.key())));
+                    host.spawn_task(async move {
+                        match host.asker().answer(Call::CancelPrompt { window }, DIALOG_CLOSES_WITHIN).await {
+                            // `sudo` hears nothing while its dialog is up. Without it, it asks in the
+                            // terminal, where Control C stops it.
+                            Ok(_) => {
+                                write_later(SUDO_ASKS_AGAIN_WITHIN, "\u{0003}".to_owned());
+                                answered();
+                                timer(STOPS_WITHIN).await;
+                            }
+                            Err(why) => host.say(why),
+                        }
+                        let _ = stopping.try_set(None);
+                    });
+                }),
+            },
+        };
+        Some(untracked(move || blocked_attention_banner(state, callbacks)))
     });
 
     let surface_ref = element_ref();
