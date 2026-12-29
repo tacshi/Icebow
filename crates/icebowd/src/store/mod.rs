@@ -40,7 +40,10 @@ pub(crate) use team::{
 };
 
 use schema::SCHEMA;
-pub(crate) use words::{PastFound, PastRead, PastSaid, PastSession, Reach, past_found, past_read, said_in};
+pub(crate) use words::{
+    PastChange, PastChanges, PastFailure, PastFound, PastRead, PastSaid, PastSession, Reach, past_changed, past_failed,
+    past_found, past_read, said_in,
+};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Repository {
     pub branch: Option<String>,

@@ -20,12 +20,12 @@ pub struct SessionMatch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "look", rename_all = "snake_case")]
 pub enum PastLook {
-    /// Where words were said, in the asking session's own projects unless another is named.
+    /// The sessions something is found in, of the asking session's own projects unless another is named.
     Find {
-        query: String,
+        seek: PastSeek,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
-        /// Only what was said from this day on, as `YYYY-MM-DD`.
+        /// Only what was from this day on, as `YYYY-MM-DD`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<String>,
     },
@@ -35,4 +35,16 @@ pub enum PastLook {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<u64>,
     },
+}
+
+/// What earlier sessions are looked through for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PastSeek {
+    /// Words said in one message.
+    Said(String),
+    /// Words in a step that failed; none for any failure.
+    Failed(String),
+    /// A file that was changed, by its path in the repository or in full.
+    Changed(String),
 }

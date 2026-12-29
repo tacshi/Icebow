@@ -16,7 +16,7 @@ mod wire;
 pub use control::checks;
 pub use control::{
     Answer, Brought, Call, Checkout, ConsultSidecar, Delivery, Frame, GitAct, Item, LooseFile, MAX_SUBAGENT_STEPS,
-    Mention, MissedMirror, PastLook, Point, PushKind, Quote, STEP_PROMPT_INLINE_CHARS, Saying, ScheduleAct,
+    Mention, MissedMirror, PastLook, PastSeek, Point, PushKind, Quote, STEP_PROMPT_INLINE_CHARS, Saying, ScheduleAct,
     ScheduleWords, SessionMatch, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer,
     StepStatus, StepSubagent, StepTool, SubagentStep, Todo, TodoState,
 };

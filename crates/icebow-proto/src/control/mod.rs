@@ -18,7 +18,7 @@ pub use items::{
 };
 use items::{default_canvas_producer, is_false};
 pub use schedule_act::{ScheduleAct, ScheduleWords};
-pub use search::{PastLook, SessionMatch};
+pub use search::{PastLook, PastSeek, SessionMatch};
 
 use std::collections::BTreeMap;
 

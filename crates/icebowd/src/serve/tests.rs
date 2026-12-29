@@ -231,7 +231,8 @@ async fn a_paired_device_does_not_look_back_at_past_sessions_as_an_agent_here_do
     std::fs::create_dir_all(&home).unwrap();
     let terminals = Arc::new(Terminals::default());
     let host = Host::open(&home, Duration::ZERO, None, Vec::new(), Vec::new(), None, terminals.clone()).unwrap();
-    let look = icebow_proto::PastLook::Find { query: "tide".into(), project: None, since: None };
+    let look =
+        icebow_proto::PastLook::Find { seek: icebow_proto::PastSeek::Said("tide".into()), project: None, since: None };
     let call = Call::PastSessions { session: SessionId("w1".into()), look };
     assert!(Connection::call_spawns(&call));
     let device = Some(DeviceId("phone".into()));

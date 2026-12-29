@@ -10,6 +10,8 @@
 //! the item's trusted-application ACL, and plugin sandboxes additionally block `/usr/bin/security`
 //! and Keychain/Secret-Service IPC.
 
+pub(crate) mod hiding;
+
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},

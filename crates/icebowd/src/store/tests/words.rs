@@ -84,7 +84,9 @@ fn an_agent_looks_back_within_its_project_and_is_told_of_the_others() {
         project: project.map(str::to_owned),
         ..Reach::default()
     };
-    let ids = |found: &PastFound| found.sessions.iter().map(|(of, _)| of.id.clone()).collect::<Vec<_>>();
+    let ids = |found: &PastFound<icebow_proto::SessionMatch>| {
+        found.sessions.iter().map(|(of, _)| of.id.clone()).collect::<Vec<_>>()
+    };
     let here = past_found(&database, "tide", &reach(None)).unwrap();
     assert_eq!(
         ids(&here),
@@ -130,6 +132,104 @@ fn an_agent_looks_back_within_its_project_and_is_told_of_the_others() {
     }
     let many = past_found(&database, "moon", &reach(None)).unwrap();
     assert_eq!((many.sessions.len(), many.more), (10, 2));
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn an_agent_finds_who_changed_a_file_and_what_failed_before() {
+    let (folder, mut store) = fresh("past-steps");
+    let database = folder.join("state.sqlite");
+    let mut session = |title: &str, name: &str, path: &str| {
+        let id = begun(&mut store, title).id;
+        let row = store.row(&id).unwrap();
+        store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
+        let place = "INSERT INTO session_projects (session_id, position, name, path) VALUES (?1, 0, ?2, ?3)";
+        store.db.execute(place, params![row, name, path]).unwrap();
+        id
+    };
+    let asking = session("Ask", "web", "/code/web");
+    let edited = session("Heights", "web", "/code/web");
+    let scripted = session("By a script", "web", "/code/web");
+    let undone = session("Taken back", "web", "/code/web");
+    let other = session("Harbour", "harbour", "/code/harbour");
+    let mut step = |of: &SessionId, id: &str, detail: icebow_proto::StepDetail| {
+        let detail = Some(icebow_proto::StepDetail { id: id.into(), ..detail });
+        store.append_any(of, &Item::Step { text: "Did it".into(), moment: false, detail }).unwrap().unwrap().0.seq.0
+    };
+    let edit = |path: &str, status| icebow_proto::StepDetail {
+        status,
+        kind: Some(icebow_proto::StepKind::Edit),
+        file: Some(icebow_proto::StepFile { path: path.into(), lines: None }),
+        ..Default::default()
+    };
+    let ran = |command: &str, output: &str, status| icebow_proto::StepDetail {
+        status,
+        kind: Some(icebow_proto::StepKind::Command),
+        command: Some(command.into()),
+        output: Some(output.into()),
+        exit_code: Some(1),
+        ..Default::default()
+    };
+    use icebow_proto::StepStatus::{Done, Failed, Running};
+    step(&asking, "a", edit("/code/web/src/tide.rs", Done));
+    step(&edited, "a", edit("/gone/worktrees/w9/web/src/tide.rs", Running));
+    step(&edited, "a", edit("/gone/worktrees/w9/web/src/tide.rs", Done));
+    let last = step(&edited, "b", edit("src/tide.rs", Done));
+    step(&edited, "c", edit("src/tide.rs", Failed));
+    step(&edited, "d", edit("src/moon/tide.rs", Done));
+    step(&scripted, "a", ran("sed -i s/a/b/ src/tide.rs", "", Done));
+    let from = step(&undone, "a", edit("src/tide.rs", Done));
+    step(&other, "a", edit("/code/harbour/src/tide.rs", Done));
+    step(&edited, "e", ran("make TOKEN=hunter22", "ld: Symbol tide not found", Failed));
+    let failed = step(&edited, "f", ran("make TOKEN=hunter22", "ld: symbol tide not found", Failed));
+    step(&edited, "g", ran("make", "symbol tide", Done));
+    store.append_any(&undone, &Item::Rewound { to: from }).unwrap();
+
+    let reach = Reach { asking: asking.0.clone(), ..Reach::default() };
+    for file in ["src/tide.rs", "./src/tide.rs", "/code/web/src/tide.rs"] {
+        let changes = past_changed(&database, file, &reach).unwrap();
+        let [(of, change)] = &changes.found.sessions[..] else { panic!("{file}: {:?}", changes.found) };
+        let path = "src/tide.rs".to_owned();
+        assert_eq!((&of.id, change), (&edited.0, &PastChange { path, times: 2, seq: last }), "each edit once");
+        assert_eq!(changes.found.elsewhere, [("harbour".to_owned(), 1)]);
+        assert_eq!(changes.naming.iter().map(|one| &one.id).collect::<Vec<_>>(), [&scripted.0]);
+    }
+    let ending = past_changed(&database, "moon/tide.rs", &reach).unwrap().found.sessions;
+    assert_eq!(ending[0].1.path, "src/moon/tide.rs", "by the end of its path, where it is no whole one");
+    let nowhere = past_changed(&database, "/elsewhere/tide.rs", &reach).unwrap_err();
+    assert!(nowhere.to_string().contains("path in the repository"));
+
+    for words in ["SYMBOL ld:", ""] {
+        let found = past_failed(&database, words, &reach).unwrap().sessions;
+        let [(of, failure)] = &found[..] else { panic!("{found:?}") };
+        assert_eq!((&of.id, failure.seq, failure.exit_code), (&edited.0, failed, Some(1)));
+        assert_eq!(
+            (failure.what.as_str(), failure.excerpt.as_str()),
+            ("make TOKEN=[redacted]", "ld: symbol tide not found")
+        );
+    }
+    assert!(past_failed(&database, "hunter22", &reach).unwrap().sessions.is_empty(), "a secret is not found either");
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_secret_said_is_hidden_from_an_agent_and_not_from_the_person() {
+    let (folder, mut store) = fresh("past-secret");
+    let database = folder.join("state.sqlite");
+    let session = begun(&mut store, "Deploy it").id;
+    let text = "Deploy with API_TOKEN=hunter22 tonight".to_owned();
+    store.append_any(&session, &Item::Message { text, turn: 1 }).unwrap();
+    let row = store.row(&session).unwrap();
+    store.db.execute("DELETE FROM session_projects WHERE session_id = ?1", [row]).unwrap();
+    assert!(said_in(&database, "tonight").unwrap()[0].excerpt.contains("hunter22"));
+    let reach = Reach::default();
+    let found = past_found(&database, "tonight", &reach).unwrap().sessions;
+    assert_eq!(found[0].1.excerpt, "Deploy with API_TOKEN=[redacted] tonight");
+    assert!(past_found(&database, "hunter22", &reach).unwrap().sessions.is_empty());
+    let read = past_read(&database, &session, None).unwrap();
+    assert_eq!(read.said.last().unwrap().text, "Deploy with API_TOKEN=[redacted] tonight");
     drop(store);
     let _ = std::fs::remove_dir_all(&folder);
 }

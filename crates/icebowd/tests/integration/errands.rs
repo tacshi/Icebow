@@ -1408,6 +1408,15 @@ fn an_agent_looks_back_at_an_earlier_session_without_asking() {
     assert!(own.send(&format!("use icebow.past_sessions {read}"), &[], None, None));
     let read = last_message(&home, &done("\"at\""));
     assert!(read.contains("at 0, the person:\n> Measure the tide in metres"), "{read}");
+
+    for (given, none) in [
+        (r#"{"failed":"tide"}"#, "No other session in this project has a failed step on record"),
+        (r#"{"file":"src/tide.rs"}"#, "No other session in this project has an edit of `src/tide.rs` on record."),
+    ] {
+        assert!(own.send(&format!("use icebow.past_sessions {given}"), &[], None, None));
+        let told = last_message(&home, &done(&given[2..8]));
+        assert!(told.contains(none), "{told}");
+    }
 }
 
 #[test]
