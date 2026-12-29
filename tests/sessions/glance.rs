@@ -104,6 +104,162 @@ fn a_session_that_finishes_while_glanced_at_takes_its_tile_away() -> Result<(), 
     Ok(())
 }
 
+/// The box of the agent beside a session, on the session's tile.
+const BESIDE: &str = "id:glance >> id:glance-sidecar-antigravity";
+const STAGE: &str = "id:stage-session-body";
+
+/// A session that finished, with the agent asked beside it still at work, and its Stage closed.
+fn asked_beside(bench: &Bench) -> Result<Headless, String> {
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    app.type_text(LINE, "/btw go slow")?;
+    app.press("label:Send")?;
+    app.wait_for("id:stage-session-body >> text:/go slow/")?;
+    app.press("id:sidecar-shortcut-chip")?;
+    app.wait_for_gone(STAGE, GONE)?;
+    Ok(app)
+}
+
+#[test]
+fn an_agent_at_work_beside_a_session_shows_on_its_tile_and_opens_in_its_stage() -> Result<(), String> {
+    let bench = Bench::new("glance-beside");
+    let _host = bench.host_to_ask_beside();
+    let mut app = asked_beside(&bench)?;
+    app.press(GLANCE)?;
+    app.wait_for(&tile("Look around"))?;
+    app.wait_for("id:glance >> text:/^Done$/")?;
+    app.wait_for(&format!("{BESIDE} >> text:/^Run sleep 600$/"))?;
+    app.wait_for("text:/^1 working$/")?;
+    assert_eq!(app.screen().count("id:glance >> label:/^Icebow|^Chat/")?, 1, "it has no tile of its own");
+
+    // The session itself opens as it was left, with nothing beside it.
+    app.press(&tile("Look around"))?;
+    app.wait_for_gone(TILES, GONE)?;
+    assert_eq!(app.screen().count(STAGE)?, 0);
+
+    // The agent opens beside its session, which the pane showed already.
+    app.press(GLANCE)?;
+    app.press(BESIDE)?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.wait_for(&format!("{STAGE} >> text:/go slow/"))?;
+    app.wait_for("text:/^Looked\\./")?;
+
+    // And from another session, with its own.
+    app.press("id:sidecar-shortcut-chip")?;
+    app.wait_for_gone(STAGE, GONE)?;
+    app.press("label:New session")?;
+    app.wait_for_gone("text:/^Looked\\./", GONE)?;
+    app.press(GLANCE)?;
+    app.press(BESIDE)?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.wait_for(&format!("{STAGE} >> text:/go slow/"))?;
+    app.wait_for("text:/^Looked\\./")?;
+    Ok(())
+}
+
+#[test]
+fn what_an_agent_beside_a_session_asks_is_on_its_box_and_only_the_box_waits() -> Result<(), String> {
+    let bench = Bench::new("glance-beside-asks");
+    let _host = bench.host_to_ask_beside();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Look around")?;
+    app.wait_for("text:/^Looked\\./")?;
+    app.type_text(LINE, "/btw allow the icon tests")?;
+    app.press("label:Send")?;
+    app.wait_for("text:/^npm install lru-cache$/")?;
+    app.press("id:sidecar-shortcut-chip")?;
+    app.wait_for_gone(STAGE, GONE)?;
+    app.press(GLANCE)?;
+    app.wait_for(&format!("{BESIDE} >> text:/^npm install lru-cache$/"))?;
+    app.wait_for("id:glance >> text:/^Done$/")?;
+    app.wait_for("id:glance >> text:/^@antigravity needs you$/")?;
+    app.wait_for("text:/^1 needs you$/")?;
+    Ok(())
+}
+
+#[test]
+fn tab_reaches_the_agent_beside_a_session_and_return_opens_it_in_the_stage() -> Result<(), String> {
+    let bench = Bench::new("glance-beside-keys");
+    let _host = bench.host_to_ask_beside();
+    let mut app = asked_beside(&bench)?;
+    app.press_key("mod+shift+\\")?;
+    app.wait_for(BESIDE)?;
+    app.press_key("right")?;
+    app.press_key("tab")?;
+    app.press_key("enter")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.wait_for(&format!("{STAGE} >> text:/go slow/"))?;
+    Ok(())
+}
+
+#[test]
+fn as_glance_opens_the_keyboard_is_on_the_tile_that_shows_it() -> Result<(), String> {
+    let bench = Bench::new("glance-opens-keys");
+    let _host = bench.host_to_ask_beside();
+    let mut app = asked_beside(&bench)?;
+    app.press_key("mod+shift+\\")?;
+    app.wait_for(BESIDE)?;
+    app.press_key("tab")?;
+    app.press_key("enter")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.wait_for(&format!("{STAGE} >> text:/go slow/"))?;
+    Ok(())
+}
+
+#[test]
+fn the_tile_the_keyboard_is_on_keeps_it_as_one_before_it_goes() -> Result<(), String> {
+    let bench = Bench::new("glance-keeps-keys");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    for asked in ["Go slow one", "Go slow two", "Go slow three", "Go slow four"] {
+        app.press("label:New session")?;
+        say(&mut app, asked)?;
+        app.wait_for(&format!("id:inbox >> text:/^{asked}$/"))?;
+    }
+    app.press("label:New session")?;
+    app.press_key("mod+shift+\\")?;
+    app.wait_for(&tile("Go slow one"))?;
+    // Two to a row, the newest first: from four to three, which then takes the place of four.
+    app.press_key("right")?;
+    let stop = icebow_proto::Call::Stop { session: bench.session_id_by_title("Go slow four") };
+    icebow_client::ask_once(&bench.home, stop)?;
+    app.wait_for_gone(&tile("Go slow four"), Duration::from_secs(10))?;
+    // Under three is one now, and beside it two.
+    app.press_key("down")?;
+    app.press_key("enter")?;
+    app.wait_for_gone(TILES, GONE)?;
+    // Its words in the list, in the bar and in the pane.
+    app.wait_until("the oldest session to open", GONE, |screen| {
+        screen.texts().iter().filter(|text| **text == "Go slow one").count() > 1
+    })?;
+    Ok(())
+}
+
+#[test]
+fn the_line_has_the_keyboard_back_as_glance_closes() -> Result<(), String> {
+    let bench = Bench::new("glance-line-keys");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    say(&mut app, "Go slow")?;
+    app.wait_for(WORKING)?;
+    app.type_text(LINE, "ab")?;
+    app.press_key("mod+shift+\\")?;
+    app.wait_for(TILES)?;
+    app.settle();
+    app.press_key("c")?;
+    app.press_key("escape")?;
+    app.wait_for_gone(TILES, GONE)?;
+    app.settle();
+    app.press_key("d")?;
+    app.wait_for("text:/^abd$/")?;
+    Ok(())
+}
+
 /// The views whose frames move with a layout animation from now on.
 fn glides(app: &mut Headless) -> Arc<Mutex<Vec<u32>>> {
     let glided = Arc::new(Mutex::new(Vec::new()));

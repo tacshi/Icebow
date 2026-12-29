@@ -6,8 +6,11 @@ use std::{cell::Cell, hash::Hash, rc::Rc};
 
 use nsh_core::{element::IntoChild, keymap::When, prelude::*};
 
+mod doing;
+mod sidecar;
 mod tile;
 
+pub use sidecar::GlancedSidecar;
 pub use tile::{Glanced, glanced};
 
 use crate::{
@@ -18,8 +21,14 @@ use crate::{
     },
 };
 
-/// How tall a tile is, the same for all so that they line up in rows.
-pub(super) const GLANCED: f32 = 212.0;
+/// How tall a tile is with text of the usual size, the same for all so that they line up in rows.
+const GLANCED: f32 = 212.0;
+
+/// How tall a tile is: as much taller as the text the person reads is larger, so that it holds as
+/// much.
+fn glanced_tall() -> f32 {
+    (GLANCED * font_scale().max(1.0)).ceil()
+}
 
 const PAD: f32 = 20.0;
 const GAP: f32 = 14.0;
@@ -41,12 +50,12 @@ impl Grid {
         Self { across, width }
     }
 
-    /// Where tile `at` lies, with the tiles `scrolled` up.
-    fn frame(self, at: usize, scrolled: f32) -> Frame {
+    /// Where tile `at` lies among tiles so `tall`, `scrolled` up.
+    fn frame(self, at: usize, tall: f32, scrolled: f32) -> Frame {
         let (row, column) = (at / self.across, at % self.across);
         let x = PAD + column as f32 * (self.width + GAP);
-        let y = PAD + row as f32 * (GLANCED + GAP) - scrolled;
-        Frame { x, y, width: self.width, height: GLANCED }
+        let y = PAD + row as f32 * (tall + GAP) - scrolled;
+        Frame { x, y, width: self.width, height: tall }
     }
 
     /// How many places apart tiles `at` and `from` are, along rows and down columns.
@@ -79,6 +88,14 @@ enum Way {
     Down,
 }
 
+/// What holds the keyboard's focus: a tile, wherever it moves to as others go, or a control within
+/// it, whose own keys and ring it has then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Held {
+    tile: ElementRef,
+    within: bool,
+}
+
 type ReachEntry = (ReadSignal<usize>, ElementRef, Option<Rc<dyn Fn()>>);
 
 /// The tiles the arrow keys move the keyboard's focus among, by their places, and the one that
@@ -86,22 +103,35 @@ type ReachEntry = (ReadSignal<usize>, ElementRef, Option<Rc<dyn Fn()>>);
 #[derive(Clone, Copy)]
 struct Reaches {
     all: Stored<Vec<ReachEntry>>,
-    focused: Signal<Option<usize>>,
+    held: Signal<Option<Held>>,
 }
 
 impl Reaches {
+    /// The place of the tile that holds the focus, itself or by a control within it.
+    fn held_at(self) -> Option<usize> {
+        let held = self.held.get_untracked()?;
+        self.all.with(|all| all.iter().find(|(_, reach, _)| *reach == held.tile).map(|(at, _, _)| at.get_untracked()))
+    }
+
+    /// Gives the focus to the tile `at` a place.
+    fn focus(self, at: usize) -> Option<ElementRef> {
+        let reach = self
+            .all
+            .with(|all| all.iter().find(|(place, _, _)| place.get_untracked() == at).map(|(_, reach, _)| *reach));
+        if let Some(tile) = reach {
+            self.held.set(Some(Held { tile, within: false }));
+            tile.focus();
+        }
+        reach
+    }
+
     /// Takes the focus `way` from the tile holding it, else to tile `from`, of `count` in `grid`.
     fn step(self, way: Way, grid: Grid, count: usize, from: usize) -> bool {
         if count == 0 {
             return false;
         }
-        let last = count - 1;
-        let to = self.focused.get_untracked().map_or(from.min(last), |at| grid.moved(at.min(last), way, count));
-        self.focused.set(Some(to));
-        let found =
-            self.all.with(|all| all.iter().find(|(at, _, _)| at.get_untracked() == to).map(|(_, reach, _)| *reach));
-        if let Some(reach) = found {
-            reach.focus();
+        let to = self.held_at().map_or(from.min(count - 1), |at| grid.moved(at, way, count));
+        if let Some(reach) = self.focus(to) {
             reach.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
         }
         true
@@ -111,7 +141,10 @@ impl Reaches {
         if count == 0 {
             return false;
         }
-        let target = self.focused.get_untracked().unwrap_or(from).min(count - 1);
+        if self.held.get_untracked().is_some_and(|held| held.within) {
+            return false;
+        }
+        let target = self.held_at().unwrap_or(from).min(count - 1);
         let cb = self
             .all
             .with(|all| all.iter().find(|(at, _, _)| at.get_untracked() == target).and_then(|(_, _, cb)| cb.clone()));
@@ -130,8 +163,7 @@ impl Reaches {
 pub struct Spot {
     came_from: Memo<bool>,
     reach: ElementRef,
-    at: ReadSignal<usize>,
-    focused: Signal<Option<usize>>,
+    held: Signal<Option<Held>>,
     all: Stored<Vec<ReachEntry>>,
 }
 
@@ -141,7 +173,7 @@ impl Spot {
     }
 
     pub(super) fn is_focused(self) -> bool {
-        self.focused.get() == Some(self.at.get())
+        self.held.get() == Some(Held { tile: self.reach, within: false })
     }
 
     pub(super) fn reach(self) -> ElementRef {
@@ -157,14 +189,37 @@ impl Spot {
     }
 
     pub(super) fn took_focus(self) {
-        self.focused.set(Some(self.at.get_untracked()));
+        self.take(false);
     }
 
     pub(super) fn lost_focus(self) {
-        if self.focused.get_untracked() == Some(self.at.get_untracked()) {
-            self.focused.set(None);
+        self.lose(false);
+    }
+
+    /// A control within the tile took the focus: the arrow keys go on from the tile.
+    pub(super) fn took_focus_within(self) {
+        self.take(true);
+    }
+
+    pub(super) fn lost_focus_within(self) {
+        self.lose(true);
+    }
+
+    fn take(self, within: bool) {
+        self.held.set(Some(Held { tile: self.reach, within }));
+    }
+
+    fn lose(self, within: bool) {
+        if self.held.get_untracked() == Some(Held { tile: self.reach, within }) {
+            self.held.set(None);
         }
     }
+}
+
+/// Whether `event` presses the tile, or the control within one, that has the focus.
+fn pressed_by(event: &KeyEvent) -> bool {
+    let held = event.modifiers.ctrl || event.modifiers.alt || event.modifiers.cmd;
+    !event.repeat && !event.is_composing && !held && matches!(event.key.as_str(), "Enter" | " " | "Space")
 }
 
 /// The columns of the tiles' grid: as many as fit at least [`NARROWEST`] wide, sharing the room
@@ -200,7 +255,7 @@ where
     let came_from = signal(None::<K>);
     // The tiles Glance opened on: one that comes after rises at once.
     let opened_on = stored(Vec::new());
-    let reaches = Reaches { all: stored(Vec::new()), focused: signal(None) };
+    let reaches = Reaches { all: stored(Vec::new()), held: signal(None) };
     let pane_frame = move || {
         let (width, height) = room.get_untracked();
         Frame { x: 0.0, y: 0.0, width, height }
@@ -214,13 +269,20 @@ where
         scrolled.set(0.0);
         opened_on.replace(all.clone());
         came_from.set(from);
-        reaches.focused.set(at.or_else(|| (!all.is_empty()).then_some(0)));
+        reaches.held.set(None);
         shown.set(true);
+        // Only a tile on screen takes the focus, which it is from the next frame.
+        drop(spawn(async move {
+            next_frame().await;
+            if up.get_untracked() && reaches.held.get_untracked().is_none() {
+                reaches.focus(at.unwrap_or(0));
+            }
+        }));
         if reduce_motion() {
             under.set(true);
             return;
         }
-        let landing = at.map(|at| Grid::of(pane_frame().width).frame(at, 0.0));
+        let landing = at.map(|at| Grid::of(pane_frame().width).frame(at, untracked(glanced_tall), 0.0));
         let went = match landing.filter(|frame| in_sight(*frame, pane_frame().height)) {
             Some(frame) => zoom.play(motion::shrinks_into(motion::onto(pane_frame(), frame))),
             None => zoom.play(motion::sinks_away()),
@@ -243,7 +305,7 @@ where
         let all = tiles();
         let at = open().and_then(|key| all.iter().position(|one| *one == key));
         let grid = Grid::of(pane_frame().width);
-        let leaving = at.map(|at| grid.frame(at, scrolled.get_untracked()));
+        let leaving = at.map(|at| grid.frame(at, untracked(glanced_tall), scrolled.get_untracked()));
         let spec = match leaving.filter(|frame| in_sight(*frame, pane_frame().height)) {
             Some(frame) => motion::grows_from(motion::onto(pane_frame(), frame)),
             None => motion::comes_up(),
@@ -299,8 +361,8 @@ where
         cleanup(move || {
             let _ = reaches.all.try_with(|all| all.retain(|(_, one, _)| *one != reach));
         });
-        let spot = Spot { came_from: marked, reach, at: place, focused: reaches.focused, all: reaches.all };
-        view().h(px(GLANCED)).bind_motion(&rises).child(tile(key, spot))
+        let spot = Spot { came_from: marked, reach, held: reaches.held, all: reaches.all };
+        view().h(move || px(glanced_tall())).bind_motion(&rises).child(tile(key, spot))
     };
     let step_glance = move |way: Way| {
         let all = tiles();
@@ -430,13 +492,13 @@ mod tests {
     #[test]
     fn a_tile_lies_in_its_row_and_column_and_moves_up_as_they_scroll() {
         let grid = Grid::of(860.0);
-        assert_eq!(grid.frame(0, 0.0), Frame { x: PAD, y: PAD, width: 264.0, height: GLANCED });
-        let fifth = grid.frame(4, 0.0);
+        assert_eq!(grid.frame(0, GLANCED, 0.0), Frame { x: PAD, y: PAD, width: 264.0, height: GLANCED });
+        let fifth = grid.frame(4, GLANCED, 0.0);
         assert_eq!((fifth.x, fifth.y), (PAD + 264.0 + GAP, PAD + GLANCED + GAP));
-        assert_eq!(grid.frame(4, 100.0).y, fifth.y - 100.0);
-        assert!(in_sight(grid.frame(4, 0.0), 2.0 * (GLANCED + GAP) + PAD));
-        assert!(!in_sight(grid.frame(4, 0.0), GLANCED + PAD), "below the pane's foot");
-        assert!(!in_sight(grid.frame(0, 30.0), 900.0), "scrolled above its top");
+        assert_eq!(grid.frame(4, GLANCED, 100.0).y, fifth.y - 100.0);
+        assert!(in_sight(grid.frame(4, GLANCED, 0.0), 2.0 * (GLANCED + GAP) + PAD));
+        assert!(!in_sight(grid.frame(4, GLANCED, 0.0), GLANCED + PAD), "below the pane's foot");
+        assert!(!in_sight(grid.frame(0, GLANCED, 30.0), 900.0), "scrolled above its top");
     }
 
     #[test]

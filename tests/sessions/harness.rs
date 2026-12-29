@@ -230,6 +230,27 @@ impl Bench {
         .unwrap()
     }
 
+    /// A host whose one agent can also be asked beside a session.
+    pub(crate) fn host_to_ask_beside(&self) -> Running {
+        icebowd::start(Config {
+            home: self.home.clone(),
+            pace: Duration::ZERO,
+            agent: None,
+            agents: vec![icebowd::KnownAgent {
+                id: "agy".into(),
+                name: "Antigravity".into(),
+                command: vec![built("examples/scripted_agent").to_string_lossy().into_owned()],
+                found: true,
+                listed: None,
+            }],
+            editors: Vec::new(),
+            tool: None,
+            link: false,
+            relays: Some(icebow_link::Relays::Off),
+        })
+        .unwrap()
+    }
+
     pub(crate) fn app(&self, width: f32) -> Headless {
         Headless::start(EngineConfig {
             viewport: Size::new(Points(width), Points(800.0)),

@@ -379,31 +379,10 @@ fn the_arrow_keys_choose_among_the_agents_commands_and_return_takes_the_chosen_o
     Ok(())
 }
 
-/// A host whose one agent can also be asked beside a session.
-fn host_to_ask_beside(bench: &Bench) -> icebowd::Running {
-    icebowd::start(Config {
-        home: bench.home.clone(),
-        pace: Duration::ZERO,
-        agent: None,
-        agents: vec![icebowd::KnownAgent {
-            id: "agy".into(),
-            name: "Antigravity".into(),
-            command: vec![built("examples/scripted_agent").to_string_lossy().into_owned()],
-            found: true,
-            listed: None,
-        }],
-        editors: Vec::new(),
-        tool: None,
-        link: false,
-        relays: Some(icebow_link::Relays::Off),
-    })
-    .unwrap()
-}
-
 #[test]
 fn a_question_on_the_side_opens_the_stage_while_the_session_works_on() -> Result<(), String> {
     let bench = Bench::new("btw");
-    let _host = host_to_ask_beside(&bench);
+    let _host = bench.host_to_ask_beside();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Tidy up slowly")?;
@@ -436,7 +415,7 @@ fn a_question_on_the_side_opens_the_stage_while_the_session_works_on() -> Result
 #[test]
 fn another_question_on_the_side_goes_on_in_the_same_sidecar() -> Result<(), String> {
     let bench = Bench::new("btw-again");
-    let _host = host_to_ask_beside(&bench);
+    let _host = bench.host_to_ask_beside();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Look around")?;
