@@ -1160,3 +1160,21 @@ fn load_now_warns_when_this_computer_is_short_of_ram() {
     assert!(!told.contains("short of resources"), "{told}");
     assert_eq!(super::format::load_now(&machine, None), None);
 }
+
+#[test]
+fn consult_schema_advertises_auto_return_report_option_and_wire_default() {
+    let consult_schema = tools().as_array().unwrap().iter().find(|t| t["name"] == CONSULT).unwrap().clone();
+    assert_eq!(consult_schema["inputSchema"]["properties"]["report"]["type"], "boolean");
+    assert!(consult_schema["description"].as_str().unwrap_or_default().contains("automatically"), "{consult_schema}");
+
+    let default_req = icebow_proto::ConsultSidecar::default();
+    assert!(!default_req.report);
+    let default_wire = serde_json::to_value(&default_req).unwrap();
+    assert!(default_wire.get("report").is_none(), "false default should stay omitted on wire: {default_wire}");
+
+    let agent_req = icebow_proto::ConsultSidecar { report: true, ..icebow_proto::ConsultSidecar::default() };
+    let agent_wire = serde_json::to_value(&agent_req).unwrap();
+    assert_eq!(agent_wire["report"], true);
+    let decoded: icebow_proto::ConsultSidecar = serde_json::from_value(agent_wire).unwrap();
+    assert!(decoded.report);
+}

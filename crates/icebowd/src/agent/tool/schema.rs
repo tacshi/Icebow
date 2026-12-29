@@ -518,20 +518,17 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": CONSULT,
-            "description": "Asks another provider or model, or a fresh copy of your own, for a second opinion in a \
-                            side panel sidecar. Each provider keeps one thread until `reset`. list_agents lists who \
-                            is available.",
+            "description": "Asks another provider or model in a sidecar (one thread until `reset`). Waits up to \
+                            `seconds` (0 = background); if still running, brings the reply back automatically unless \
+                            `report` is false.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "agent": { "type": "string", "description": "Provider handle, ID or name, e.g. \"codex\"." },
-                    "computer": {
-                        "type": "string",
-                        "description": "Paired computer the provider is on (read-only there); omit for this one."
-                    },
+                    "agent": { "type": "string", "description": "Provider handle, ID, or name (list_agents)." },
+                    "computer": { "type": "string", "description": "Paired computer (read-only); omit for here." },
                     "request": { "type": "string", "description": "Full question or task." },
-                    "model": { "type": "string", "description": "From list_agents; omit for the default." },
-                    "effort": { "type": "string", "description": "From list_agents; omit for the default." },
+                    "model": { "type": "string", "description": "From list_agents." },
+                    "effort": { "type": "string", "description": "From list_agents." },
                     "access": {
                         "type": "string",
                         "enum": ["read_only", "workspace"],
@@ -540,9 +537,10 @@ pub(super) fn tools() -> Value {
                     "context_mode": {
                         "type": "string",
                         "enum": ["auto", "diff_and_goal", "repo_only", "recent_summary"],
-                        "description": "What of this session it is given (default \"auto\")."
+                        "description": "Session context (default \"auto\")."
                     },
-                    "reset": { "type": "boolean", "description": "Start its thread afresh (default false)." },
+                    "reset": { "type": "boolean", "description": "Start a new thread (default false)." },
+                    "report": { "type": "boolean", "description": "Auto-return late replies (default true)." },
                     "seconds": seconds
                 },
                 "required": ["agent", "request"]

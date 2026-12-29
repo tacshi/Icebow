@@ -269,6 +269,11 @@ pub struct ConsultSidecar {
     /// asking computer before forwarding it to a paired peer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approved_by_person: bool,
+    /// When true, automatically brings this sidecar turn's reply back to the parent session if it
+    /// finishes after `consult` returns (default true for MCP `consult`, false for manual `@provider`
+    /// side chats).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report: bool,
 }
 
 /// A repository of the parent's a cross-host sidecar has no current copy of, and why.

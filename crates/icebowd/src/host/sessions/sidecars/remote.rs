@@ -7,15 +7,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use icebow_proto::{Call, ConsultSidecar, HostId, Item, MissedMirror, SessionId, SidecarContextMode, SidecarMirror};
+use icebow_proto::{
+    Call, ConsultSidecar, HostId, Item, MissedMirror, SessionId, SessionState, SidecarContextMode, SidecarMirror,
+};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{
     super::Sessions,
-    local::{
-        BoundSidecar, MAX_CONSULT_WAIT_SECS, MAX_SIDECAR_INJECT_CHARS, SidecarBinding, repo_branch_base, truncate_chars,
-    },
+    MAX_SIDECAR_INJECT_CHARS,
+    local::{BoundSidecar, MAX_CONSULT_WAIT_SECS, SidecarBinding, repo_branch_base},
+    truncate_chars,
 };
 use crate::{
     files,
@@ -105,9 +107,9 @@ impl Sessions {
             tx.execute(
                 "INSERT INTO session_roles (
                      parent_session_id, role, child_session_id, parent_seen_seq, context_mode,
-                     last_diff_hash, remote_host, remote_child_id, remote_computer
+                     last_diff_hash, remote_host, remote_child_id, remote_computer, report_turn
                  )
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, 0)
                  ON CONFLICT (parent_session_id, role) DO UPDATE SET
                      child_session_id = 0,
                      parent_seen_seq = excluded.parent_seen_seq,
@@ -115,7 +117,8 @@ impl Sessions {
                      last_diff_hash = excluded.last_diff_hash,
                      remote_host = excluded.remote_host,
                      remote_child_id = excluded.remote_child_id,
-                     remote_computer = excluded.remote_computer",
+                     remote_computer = excluded.remote_computer,
+                     report_turn = 0",
                 params![
                     p,
                     key,
@@ -514,11 +517,7 @@ impl Sessions {
         if matches!(auth, super::local::ConsultAuth::AgentApproved)
             && let Some(wait_secs) = effective.wait_seconds
         {
-            let elapsed = started.elapsed().as_secs();
-            if elapsed >= wait_secs {
-                bail!("Consult time budget ({wait_secs}s) expired while waiting for approval.");
-            }
-            effective.wait_seconds = Some(wait_secs - elapsed);
+            effective.wait_seconds = Some(wait_secs.saturating_sub(started.elapsed().as_secs()));
         }
         let value = if let Some((peer_id, peer_computer)) = target_peer {
             self.consult_remote_sidecar(&effective, &peer_id, &peer_computer, screen).await?
@@ -668,6 +667,7 @@ impl Sessions {
             remote_missed: missed,
             from_agent: req.from_agent,
             approved_by_person: req.approved_by_person,
+            report: false,
         };
 
         let timeout = req.wait_seconds.map_or(REMOTE_DISPATCH_TIMEOUT, |wait| {
@@ -781,6 +781,33 @@ impl Sessions {
         }
         invoked["host"] = json!(peer_id.0);
         invoked["computer"] = json!(peer_computer);
+
+        let state_str = invoked["state"].as_str().unwrap_or("");
+        let recovering = invoked["recovering"].as_bool().unwrap_or(false);
+        let report_turn =
+            invoked["sidecar_invoked"]["turn"].as_u64().or_else(|| invoked["turns"].as_u64()).unwrap_or(1);
+        let stale_done = state_str == "done" && invoked["turns"].as_u64().is_some_and(|t| t < report_turn);
+        let still_pending = matches!(state_str, "running" | "waiting")
+            || (state_str == "stopped" && recovering)
+            || stale_done
+            || state_str.is_empty();
+        if req.report && still_pending {
+            let wait_state = if state_str == "waiting" { SessionState::Waiting } else { SessionState::Running };
+            self.arm_remote_sidecar_return(super::returns::RemoteReturnWatch {
+                parent,
+                role: agent_id,
+                handle: handle.clone(),
+                peer_id: peer_id.clone(),
+                peer_computer: peer_computer.to_owned(),
+                child: child_id,
+                report_turn,
+            });
+            invoked["auto_return"] = json!(true);
+            invoked["note"] = json!(Self::auto_return_note(&handle, wait_state));
+        } else {
+            self.cancel_remote_sidecar_watch(&parent, &agent_id);
+            let _ = Self::set_sidecar_report_turn(&self.shared, &parent, &agent_id, 0);
+        }
         Ok(invoked)
     }
 
@@ -871,7 +898,16 @@ impl Sessions {
             }));
         };
         match bound {
-            BoundSidecar::Local { key, child } => self.read_local_sidecar_child(&key, &child, include_history),
+            BoundSidecar::Local { key, child } => {
+                let val = self.read_local_sidecar_child(&key, &child, include_history)?;
+                if val["found"].as_bool() == Some(true)
+                    && val["state"].as_str() == Some("done")
+                    && let Some(turns) = val["turns"].as_u64()
+                {
+                    self.disarm_sidecar_return_if_read(parent, &key, Some(&child), turns);
+                }
+                Ok(val)
+            }
             BoundSidecar::Remote { key, host, computer, child, .. } => {
                 let home = self.shared.home().to_path_buf();
                 let computer_label = if computer.is_empty() { Self::peer_display_name(&home, &host) } else { computer };
@@ -880,11 +916,22 @@ impl Sessions {
                     &home,
                     &host,
                     own_name,
-                    Call::ReadSidecar { session: parent.clone(), agent: key, include_history, child: Some(child) },
+                    Call::ReadSidecar {
+                        session: parent.clone(),
+                        agent: key.clone(),
+                        include_history,
+                        child: Some(child),
+                    },
                     REMOTE_READ_TIMEOUT,
                 )
                 .await
                 .with_context(|| format!("Could not reach {computer_label} to read @{query}."))?;
+                if val["found"].as_bool() == Some(true)
+                    && val["state"].as_str() == Some("done")
+                    && let Some(turns) = val["turns"].as_u64()
+                {
+                    self.disarm_sidecar_return_if_read(parent, &key, None, turns);
+                }
                 val["host"] = json!(host.0);
                 val["computer"] = json!(computer_label);
                 Ok(val)

@@ -940,6 +940,7 @@ impl Sessions {
                 self.shared.tell(Change::Team(Box::new(snap)));
             }
         }
+        self.reconcile_pending_sidecar_returns();
     }
 
     /// Spawns the background Team state listener subscribed to `Shared::listen()` so `tell()` never
@@ -962,6 +963,11 @@ impl Sessions {
                     Ok(Change::Shell(Event::Session { session, .. })) => {
                         let Some(this) = weak.upgrade() else { break };
                         this.wake_if_owed(&session);
+                        if session.role.is_some() {
+                            this.on_sidecar_session_changed(&session);
+                        } else {
+                            this.on_parent_session_changed(&session);
+                        }
                         if session.team.as_ref().is_some_and(|t| !t.is_root)
                             || session.from.as_ref().is_some_and(|a| a.team_host.is_some())
                         {

@@ -1,4 +1,5 @@
 use crate::common;
+mod sidecar_returns;
 mod sidecars;
 
 use std::time::Duration;
