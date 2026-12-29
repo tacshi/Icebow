@@ -1,7 +1,7 @@
 {
   "id": "discord",
   "name": "Discord Channels & Messages",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "List Discord servers and channels, read and post messages, and reply instantly to @mentions and DMs over Discord Gateway.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",

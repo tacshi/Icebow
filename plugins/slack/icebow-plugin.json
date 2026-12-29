@@ -1,7 +1,7 @@
 {
   "id": "slack",
   "name": "Slack Channels & Messages",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "List Slack channels, read and search messages, post updates, and reply instantly to @mentions and DMs via Socket Mode.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
