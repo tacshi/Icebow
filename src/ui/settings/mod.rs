@@ -13,7 +13,7 @@ use self::rows::{card, note};
 use super::{
     button::{NavFocusable, focus_ring, glyph_tile, icon_button},
     icons::{Icon, icon},
-    layout::quiet_search,
+    layout::{quiet_search, tab_strip},
     motion,
     text::{Type, label, mono},
     tokens::{self, Corner, Ink},
@@ -292,7 +292,8 @@ pub fn settings_frame<B>(
         .child(room)
 }
 
-/// One part of Settings to show, among the others: its glyph `marked` beside the part shown.
+/// One part of Settings to show, among the others: `marked` with its glyph beside the part shown,
+/// or by its name alone in the strip across the top.
 fn part_tab(
     part: Part,
     marked: bool,
@@ -324,7 +325,13 @@ fn part_tab(
             true
         })
         .child(marked.then(|| icon(part.glyph, 16.0)))
-        .child(label(move || part.display_name(), Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(
+            label(move || part.display_name(), Type::Body)
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
 }
 
 /// The parts of Settings beside the part shown, under their headings, and the search at their top
@@ -460,6 +467,7 @@ fn across(
     shown: impl Fn() -> &'static str + Copy + 'static,
     on_show: impl Fn(&'static str) + Copy + 'static,
 ) -> Scroll {
+    let strip = tab_strip();
     let names = tabs()
         .orientation(Some(Axis::Horizontal))
         .accessibility_label(tr("app.ui_settings.sections_of_settings"))
@@ -467,9 +475,13 @@ fn across(
         .gap_0p5()
         .px(px(room::INSET - 6.0))
         .py_1p5()
-        .child(parts.into_iter().map(|part| part_tab(part, false, shown, on_show)).collect::<Vec<_>>());
+        .children(parts.into_iter().map(|part| {
+            let key = part.key;
+            strip.tab(move || shown() == key).child(part_tab(part, false, shown, on_show))
+        }));
     scroll()
         .horizontal()
+        .on_layout(strip.on_layout())
         .fading_edge_length(|| nsh_core::FadingEdge::both(px(16.0)))
         .flex_shrink_0()
         .border_b(px(1.0))

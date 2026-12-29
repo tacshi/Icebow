@@ -943,6 +943,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap_1p5()
+                                .max_w(relative(1.0))
                                 .h(px(if crate::ui::fingers() { 38.0 } else { 30.0 }))
                                 .px_2p5()
                                 .rounded(crate::ui::paint::CORNER_MD)
@@ -964,11 +965,14 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
                                     peer_host.rex_add_host(Some(peer_label_nav.clone()), target_host_nav.clone(), None);
                                     true
                                 })
-                                .child(view().size(px(6.0)).rounded_full().bg(move || {
+                                .child(view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || {
                                     if online { ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
                                 }))
                                 .child(
                                     label(move || chip_text.clone(), Type::Micro)
+                                        .number_of_lines(1)
+                                        .flex_shrink(1.0)
+                                        .min_w(px(0.0))
                                         .font_weight(if online { STRONG } else { FontWeight::NORMAL })
                                         .text_color(
                                             move || {
@@ -1482,7 +1486,7 @@ fn unified_rex_group(desk: Desk, own: Option<Host>) -> impl IntoElement {
             move || merged_rows.with(|rows| rows.iter().any(|m| m.primary.status.enabled)),
             || group_footnote(Tr("settings.network.rex.alerts_footnote")),
         ))
-        .child(view().px_1().child(offline_sync_note(desk)));
+        .child(offline_sync_note(desk));
     group_of_with_footnote(
         || SharedString::from("Rex"),
         view().child(header_row).child(add_editor).child(host_list),

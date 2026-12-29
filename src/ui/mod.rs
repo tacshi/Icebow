@@ -42,9 +42,9 @@ pub(crate) use layout::{
     bar_row, capsule, capsule_button, column_list, column_list_with_pull, connecting_notice, dialog_frame, find_field,
     fold, following, following_in_stage, foot_aside_signal, foot_menu_button, for_form, frame, frame_with_sub,
     frame_with_swipes, group, home, home_around_line, leave_room_underneath, list_ends, listing_with, nav_bar_tabs,
-    nav_bar_title, notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search,
-    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
-    side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll,
+    nav_bar_title, notice, overlay_presence, panes, pictures, provide_keyboard_accessory, provide_window_status,
+    quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body,
+    side_list, side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll,
     stage_scroll_when, system_menu, toast, toast_over, waiting,
 };
 pub(crate) use line::{
@@ -65,10 +65,12 @@ pub(crate) use motion::{
     swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
 // What the screens lay themselves around a folding display (iPhone Duo) with.
-pub(crate) use layout::{book_split_in, docks_beside, filling_with_deck, fold_gutter, page_notice, spans_fold_when};
+pub(crate) use layout::{
+    book_split_in, docks_beside, filling_with_deck, fold_gutter, page_notice, spans_fold_when, tab_strip,
+};
 pub(crate) use room::{
-    BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, on_a_computer, small,
-    touch_target, wide_stage,
+    BarRoom, COLUMN, GIVES_WAY, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating,
+    on_a_computer, small, touch_target, wide_stage,
 };
 #[allow(unused_imports)]
 pub(crate) use room::{FoldPosture, fold_posture, occlusion_insets, regular_touch, regular_width, short_touch};
@@ -104,9 +106,9 @@ pub(crate) use settings::{
     projects::{FolderBrowser, Kept, Listing, Projects},
     rows::{
         Allowance, RowIconTone, StatusPillTone, allowances, card_status_header, group_footnote, group_of,
-        group_of_with_action, group_of_with_footnote, listed, note, preview_box, row_button, row_ghost_icon_button,
-        row_icon_button, rule, rule_inset, setting, setting_with_status, soft_toggle_button, spaced, status_note,
-        toggle,
+        group_of_with_action, group_of_with_footnote, listed, note, off_card, preview_box, row_button,
+        row_ghost_icon_button, row_icon_button, rule, rule_inset, setting, setting_with_status, soft_toggle_button,
+        spaced, status_note, toggle,
     },
     settings_frame, settings_list,
 };
@@ -127,7 +129,7 @@ pub(crate) use widgets::github::{
     gh_item_row, gh_line_field, gh_meta_pill, gh_more_menu, gh_review_thread_card, gh_search_input, gh_section_toggle,
     gh_session_row, gh_status, gh_status_when, gh_under_way, gh_warning, gh_words_field, is_safe_http_url,
 };
-pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
+pub(crate) use widgets::glow::{HostGlowInput, activity_row, resolve_glow};
 pub(crate) use widgets::key_bar::{
     WheelDirection, key_attach_menu_button, key_bar_divider, key_bar_frame_with_leading, key_button, key_circle_button,
     key_direction_wheel, key_icon_button, key_icon_toggle_button, key_toggle_button,

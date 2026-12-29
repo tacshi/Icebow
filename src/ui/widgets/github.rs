@@ -120,6 +120,7 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
     let text: SharedString = text.into();
     view()
         .flex_shrink_0()
+        .max_w(relative(1.0))
         .px_1p5()
         .py_0p5()
         .rounded(crate::ui::paint::CORNER_SM)
@@ -270,7 +271,12 @@ pub fn gh_under_way(says: SharedString) -> View {
         .min_h(px(room::control()))
         .accessible(true)
         .child(status::ring_with(|| tokens::ink(Ink::Live), 16.0))
-        .child(label(move || says.clone(), Type::Step).text_color(crate::ui::paint::MUTED_FG))
+        .child(
+            label(move || says.clone(), Type::Step)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(crate::ui::paint::MUTED_FG),
+        )
 }
 
 /// A field for a few lines of words. Escape in it is `on_escape`.

@@ -665,3 +665,133 @@ fn agent_split_caps_height_keeps_detail_at_top_and_handles_empty_state() -> Resu
     app.wait_for("text:added:2")?;
     Ok(())
 }
+
+#[test]
+fn segments_with_too_little_room_wrap_within_their_track() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::choices::{segment_tab, segment_track};
+
+    #[component]
+    fn NarrowTrack() -> impl IntoElement {
+        let tabs = ["To do", "In progress", "In review", "Done"]
+            .map(|name| segment_tab(|| false, 28.0).test_id(name).child(label(name, Type::Micro).number_of_lines(1)));
+        let track = segment_track("Task status", 28.0).test_id("track").children(tabs);
+        view().w(px(200.0)).flex_row().flex_wrap().child(track)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<NarrowTrack>());
+    config.environment.os = Os::Ios;
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(400.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:track")?;
+    let track = app.screen().layout("id:track")?.ok_or("no track")?.bounds;
+    assert!(track.size.width.0 <= 200.0, "the track stays in its room: {track:?}");
+    let top = |name: &str| -> Result<f32, String> {
+        Ok(app.screen().layout(&format!("id:{name}"))?.ok_or("no tab")?.bounds.origin.y.0)
+    };
+    assert!(top("Done")? > top("To do")?, "the last goes on a line under the first");
+    // Each is pressed over 44pt, half of what it lacks above it and half below.
+    assert!(top("Done")? - top("To do")? >= 44.0, "and is pressed clear of it");
+    for name in ["To do", "In progress", "In review", "Done"] {
+        let tab = app.screen().layout(&format!("id:{name}"))?.ok_or("no tab")?.bounds;
+        let (right, bottom) = (tab.origin.x.0 + tab.size.width.0, tab.origin.y.0 + tab.size.height.0);
+        assert!(right <= track.origin.x.0 + track.size.width.0, "{name} is within it: {tab:?} in {track:?}");
+        assert!(bottom <= track.origin.y.0 + track.size.height.0, "and under its foot: {tab:?} in {track:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn swatches_start_where_their_heading_does_at_every_text_size() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::choices::swatches;
+
+    const MARK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M0 0h8v8z"/></svg>"##;
+
+    #[component]
+    fn Colors() -> impl IntoElement {
+        let icons =
+            ["Icebow", "Graphite", "Lavender", "Mint"].map(|name| (name, SharedString::from(name), MARK.to_owned()));
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let grid = swatches("Colors", icons.to_vec(), || "Icebow", |_| {});
+            view().w(px(300.0)).child(card(view().child(label("Heading", Type::Body)).child(grid)))
+        })
+    }
+
+    for text_size in [1.0, 1.25, 1.35, 2.0] {
+        let mut config = EngineConfig::new(Root::of::<Colors>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.font_scale = text_size;
+        config.viewport = nsh_core::Size::new(Points(300.0), Points(900.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:Heading")?;
+        let left = |what: &str| -> Result<f32, String> {
+            Ok(app.screen().layout(what)?.ok_or_else(|| format!("no {what}"))?.bounds.origin.x.0)
+        };
+        let heading = left("text:Heading")?;
+        // All of a swatch, whose focus ring is drawn outside it, is as far from the card's edge.
+        let swatch = left("role:button[Icebow, chosen]").or_else(|_| left("role:button[/Icebow/]"))?;
+        assert!((swatch - heading).abs() < 0.5, "{text_size}: swatch at {swatch}, heading at {heading}");
+        for name in ["Icebow", "Graphite", "Lavender", "Mint"] {
+            let words = left(&format!("text:{name}"))?;
+            assert!(words >= heading - 0.5, "{text_size}: {name} at {words}, heading at {heading}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_tab_of_the_settings_page_shown_stays_in_view_as_a_window_opens_and_narrows() -> Result<(), String> {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::keybindings::{Keybindings, KeybindingsConfig, NavZone, focus_scope};
+
+    const NAMES: [&str; 8] =
+        ["General", "Appearance", "Shortcuts", "Agents", "Instructions", "Permissions", "Projects", "About"];
+
+    #[component]
+    fn Opened() -> impl IntoElement {
+        let parts =
+            || NAMES.map(|name| Part { key: name, name, glyph: Icon::Settings, under: None, holds: "" }).to_vec();
+        let host = || HostStatus { name: "Mac".into(), detail: "Running".into(), online: true };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            provide_context(Keybindings::in_memory(KeybindingsConfig::default()));
+            // As the app shows it, its tabs reached by the arrow keys too.
+            focus_scope(
+                NavZone::Session,
+                || true,
+                true,
+                None,
+                move || {
+                    let (card, backdrop, page) = (motion(), motion(), text("The page"));
+                    settings_frame(parts(), || "About", |_| {}, || {}, host, || {}, &card, &backdrop, || true, page)
+                },
+            )
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<Opened>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.viewport = nsh_core::Size::new(Points(1200.0), Points(700.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("role:tab[About]")?;
+    for width in [1200.0, 700.0, 500.0, 320.0] {
+        app.set_viewport(nsh_core::Size::new(Points(width), Points(700.0)))?;
+        app.wait_for("role:tab[About]")?;
+        let tab = app.screen().layout("role:tab[About]")?.ok_or("no tab")?.bounds;
+        let (left, right) = (tab.origin.x.0, tab.origin.x.0 + tab.size.width.0);
+        assert!(left >= 0.0 && right <= width, "in view {width} wide: {left}..{right}");
+    }
+    let glides = app.screen().commands().iter().rev().find_map(|(_, command)| match command {
+        nsh_core::Command::ScrollTo { animated, .. } => Some(*animated),
+        _ => None,
+    });
+    assert_eq!(glides, Some(false), "it is there at once, not sliding under the eye");
+    Ok(())
+}

@@ -43,12 +43,13 @@
       gap: 5px;
       font-size: 11px;
       padding: 3px 8px;
-      border-radius: 999px;
+      /* Round at one line, and still a box where a sentence takes several. */
+      border-radius: 11px;
       background: var(--icebow-muted);
       color: var(--icebow-muted-fg);
       border: 1px solid var(--icebow-border);
-      white-space: nowrap;
-      flex-shrink: 0;
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
     .pill.ready {
       color: var(--icebow-fg);
@@ -230,11 +231,15 @@
       flex-shrink: 0;
       min-width: 0;
     }
+    /* Takes a row of its own before it cuts its name: what a project still needs, and who can open
+       the link, are at the end of it. */
     .select-wrap.grow {
-      flex: 1 1 180px;
+      flex: 1 1 auto;
+      max-width: 100%;
     }
     .select-wrap.grow select {
       width: 100%;
+      text-overflow: ellipsis;
     }
     .select-wrap select {
       padding-right: 28px;
@@ -393,11 +398,15 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-wrap: wrap;
       padding: 8px 10px;
       border-radius: 8px;
       background: var(--icebow-bg);
       border: 1px solid var(--icebow-border);
       min-width: 0;
+    }
+    .recent-row > .share-info {
+      flex-basis: 160px;
     }
     .config-box {
       display: flex;
@@ -668,12 +677,12 @@
         <button type="button" id="modeRelease" aria-pressed="false">Release<span id="dotRelease" class="cfg-dot" hidden></span></button>
       </div>
 
-      <div class="select-wrap">
+      <div class="select-wrap grow">
         <select id="provider" aria-label="Transport provider">
           <option value="auto">Auto</option>
           <option value="tailscale-serve">Tailscale Serve (private)</option>
           <option value="tailscale-funnel">Tailscale Funnel (public)</option>
-          <option value="cloudflared">Cloudflare Quick Tunnel</option>
+          <option value="cloudflared">Cloudflare Quick Tunnel (public)</option>
           <option value="lan" id="optLan">Local Wi-Fi (LAN HTTP)</option>
         </select>
         <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -2233,7 +2242,7 @@
       if (projects.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
-        opt.textContent = 'No workspace projects detected';
+        opt.textContent = 'No projects found';
         projectSelect.appendChild(opt);
         selectedProjectPath = '';
       } else {

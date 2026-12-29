@@ -261,6 +261,12 @@ pub fn prose_line() -> f32 {
 
 pub const MARGIN: f32 = 8.0;
 
+/// The `flex_shrink` of what gives way before the text beside it, such as a path after a file's
+/// name. A row takes what it is short of from each part by its shrink times its own width, so at a
+/// ratio of 2 a long path still costs a three-letter name a letter; at this one the name stays
+/// whole until the path is gone.
+pub const GIVES_WAY: f32 = 1000.0;
+
 /// How far what is in a page or a dialog keeps from its edges.
 pub const INSET: f32 = 16.0;
 

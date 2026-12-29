@@ -144,7 +144,7 @@ pub fn todos_card(items: impl Fn() -> Vec<Todo> + Copy + 'static, live: bool, do
             scroll()
                 .max_h(px(MOST))
                 .label(crate::i18n::Tr("sessions.turn.todos.title"))
-                .child(view().px_3().pt_0p5().pb_3().gap_2().child(rows))
+                .child(view().px_3().py_2().gap_2().child(rows))
         },
     );
     view()

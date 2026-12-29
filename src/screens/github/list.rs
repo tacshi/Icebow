@@ -19,8 +19,8 @@ use crate::{
     keybindings::{ActionId, current_keybindings},
     timeline,
     ui::{
-        GH_READING, GhRow, Icon, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, Variant, button, gh_group_head,
-        gh_group_toggle, gh_item_row, gh_search_input, list_ends, note, pick as pick_one, segmented,
+        GH_READING, GIVES_WAY, GhRow, Icon, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, Variant, button,
+        gh_group_head, gh_group_toggle, gh_item_row, gh_search_input, list_ends, note, pick as pick_one, segmented,
     },
 };
 
@@ -345,6 +345,9 @@ fn not_connected(open: Open) -> AnyElement {
     )
 }
 
+/// The least the project picker gives way to beside the kinds: enough of a name to tell it by.
+const PROJECT_LEAST: f32 = 96.0;
+
 /// Which project is listed and whether pull requests or issues. When `fill` is true (stacked
 /// above the filter row in the list header), the kind segmented control stays on the same row and
 /// expands to the trailing edge, letting long
@@ -369,7 +372,12 @@ pub(super) fn heads(open: Open, fill: bool) -> View {
         .gap_2()
         .min_w(px(0.0))
         .child(project_pick(open))
-        .child(view().flex_shrink_0().when(fill, |v| v.flex_grow(1.0)).child(tabs))
+        .child(
+            view()
+                .when(!fill, |v| v.flex_shrink_0())
+                .when(fill, |v| v.flex_grow(1.0).flex_shrink(1.0).min_w(px(0.0)))
+                .child(tabs),
+        )
 }
 
 /// Which repository is listed, all of them first; none while there is only one. One that several
@@ -404,7 +412,7 @@ fn project_pick(open: Open) -> impl IntoElement {
     when(
         move || many.get(),
         move || {
-            view().min_w(px(0.0)).flex_shrink(1.0).child(pick_one(
+            view().min_w(px(PROJECT_LEAST)).flex_shrink(GIVES_WAY).child(pick_one(
                 PickStyle::Standard,
                 || tr("app.files_changes.project"),
                 move || projects.get(),

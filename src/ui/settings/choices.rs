@@ -34,16 +34,25 @@ pub fn touch_hit_slop(height: f32) -> EdgeInsets {
     EdgeInsets { top: px(reach_y), right: px(4.0), bottom: px(reach_y), left: px(4.0) }
 }
 
+/// How far apart lines of wrapped controls are, which are pressed as far beyond their edges as
+/// `slop` says: no line takes the presses meant for the next.
+fn lines_apart(slop: EdgeInsets, least: f32) -> Points {
+    px((slop.top.0 + slop.bottom.0).max(least))
+}
+
 /// Shared horizontal segmented track built on `nsh_base::tabs()`, using Icebow's `Segment` token,
-/// hairline border, and `2pt` inner padding so nested `segment_tab` items read concentrically.
-pub fn segment_track(name: &'static str) -> TabsElement {
+/// hairline border, and `2pt` inner padding so nested `segment_tab` items, each `tab_height` high,
+/// read concentrically.
+pub fn segment_track(name: &'static str, tab_height: f32) -> TabsElement {
     tabs()
         .orientation(Some(Axis::Horizontal))
         .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .flex_row()
         .flex_wrap()
+        .max_w(relative(1.0))
         .items_center()
-        .gap(px(2.0))
+        .gap_x(px(2.0))
+        .gap_y(lines_apart(touch_hit_slop(tab_height), 2.0))
         .p(px(2.0))
         .rounded(px(8.0))
         .bg(crate::ui::paint::SEGMENT)
@@ -250,11 +259,15 @@ fn segmented_text_bar(
         .orientation(Some(Axis::Horizontal))
         .accessibility_label(move || Some(name.get()))
         .flex_row()
+        // Out of room, the segments take another line and keep their names whole. A header's row
+        // has one line, where names give way instead.
+        .when(!fill && !compact, |t| t.flex_wrap())
         .max_w(relative(1.0))
         .when(tab_hit_slop.is_none(), |t| t.overflow_hidden())
         .when(!fill, |t| t.self_start())
         .when(fill, |t| t.self_stretch())
-        .gap_0p5()
+        .gap_x_0p5()
+        .gap_y(tab_hit_slop.map_or(px(2.0), |slop| lines_apart(slop, 2.0)))
         .p(px(pad))
         .rounded(crate::ui::paint::CORNER_MD)
         .bg(|| tokens::ink(Ink::Segment))
@@ -384,6 +397,13 @@ const SWATCH: f32 = 52.0;
 const ICON_CORNER: f32 = 0.2237;
 const RING_GAP: f32 = 3.0;
 const RING: f32 = 2.0;
+const RINGED: f32 = SWATCH + 2.0 * (RING_GAP + RING);
+
+/// One width for every swatch, whatever its name, so wrapped rows stay in columns: three fit beside
+/// each other on the narrowest phone, and a longest word fits at every text size.
+fn swatch_column() -> f32 {
+    72.0 * font_scale().max(1.0)
+}
 
 pub fn swatches<S: IntoReactive<SharedString> + 'static>(
     name: &'static str,
@@ -430,7 +450,10 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
             })
         };
         nsh_base::button()
-            .items_center()
+            .style_with(|s| s.w(px(swatch_column())))
+            // From the start of its column, which is where the heading above starts. A name is in
+            // the middle under its picture until it is wider, and then goes on past it.
+            .items_start()
             .gap_1()
             .rounded(crate::ui::paint::CORNER_LG)
             .focus_visible(focus_ring)
@@ -443,6 +466,9 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
             .child(ring)
             .child(
                 label(says, Type::Step)
+                    .min_w(px(RINGED))
+                    .max_w(relative(1.0))
+                    .text_center()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(crate::ui::paint::MUTED_FG)
                     .style_when(move || on.get(), |s| s.text_color(crate::ui::paint::FOREGROUND)),
@@ -453,7 +479,8 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
         .label(move || crate::i18n::tr_or_literal(name))
         .flex_row()
         .flex_wrap()
-        .gap_3()
+        .gap_x_2()
+        .gap_y_3()
         .child(icons.into_iter().map(swatch).collect::<Vec<_>>())
 }
 

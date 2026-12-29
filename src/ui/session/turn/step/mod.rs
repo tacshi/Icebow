@@ -321,6 +321,7 @@ pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'st
                 .flex_row()
                 .items_center()
                 .flex_shrink_0()
+                .max_w(relative(0.4))
                 .gap_1()
                 .px_1p5()
                 .py_0p5()
@@ -330,7 +331,9 @@ pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'st
                 .border_color(|| theme().border.opacity(0.75))
                 .text_color(crate::ui::paint::MUTED_FG)
                 .child(icon_of(|| Icon::Computer, 11.5))
-                .child(label(host, Type::Micro).font_weight(STRONG).number_of_lines(1_u32))
+                .child(
+                    label(host, Type::Micro).font_weight(STRONG).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)),
+                )
         },
     )
 }

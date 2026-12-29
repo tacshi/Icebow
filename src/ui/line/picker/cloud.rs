@@ -215,7 +215,7 @@ pub(super) fn cloud_entry_row(
                     move || has_chosen() && folder_query.with(|q| q.trim().is_empty()),
                     || view().size(px(6.0)).flex_shrink_0().rounded_full().bg(crate::ui::paint::LIVE),
                 ))
-                .child(muted(subtitle_text, Type::Micro).number_of_lines(1))
+                .child(muted(subtitle_text, Type::Micro).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
         },
     );
     let trailing = when(interactive, || {

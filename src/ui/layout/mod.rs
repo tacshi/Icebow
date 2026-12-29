@@ -64,6 +64,8 @@ struct Underneath {
     /// Number of mounted bottom `Line` composers (`> 0` while composing or in a session, `0` when
     /// only the floating glass dock is shown on the phone session list).
     composer_count: Signal<usize>,
+    /// Height of the [`WindowStatus`] at the foot of the pages.
+    status: Signal<f32>,
     /// Height of the [`KeyboardAccessory`] under the frame.
     accessory: Signal<f32>,
     /// Whether the Stage is beside the pane, where it says so ([`docks_beside`]).
@@ -87,6 +89,22 @@ where
     V: IntoElement + 'static,
 {
     provide_context(KeyboardAccessory { render: std::rc::Rc::new(move || render().into_element()) });
+}
+
+/// A row at the foot of the window, below the pages and the composer.
+#[derive(Clone)]
+struct WindowStatus {
+    render: std::rc::Rc<dyn Fn() -> AnyElement>,
+}
+
+/// Shows `render` in a row of its own at the foot of the window, where it lies over nothing that is
+/// pressed. It is part of the page: what covers the page covers it too, and it gives its room to
+/// what is typed while the software keyboard is up.
+pub fn provide_window_status<V>(render: impl Fn() -> V + 'static)
+where
+    V: IntoElement + 'static,
+{
+    provide_context(WindowStatus { render: std::rc::Rc::new(move || render().into_element()) });
 }
 
 impl Underneath {
@@ -121,6 +139,7 @@ pub fn leave_room_underneath() {
         aside: signal(false),
         scope_height: signal(0.0),
         composer_count: signal(0),
+        status: signal(0.0),
         accessory: signal(0.0),
         beside: signal(None),
     });
@@ -646,17 +665,21 @@ fn group_with_action<A, M>(
     let step = section_label_type();
     let head_h = room::section_header_height();
     let ink = move || if count() == 0 { Tone::Neutral.ink() } else { tone.ink() };
-    let head_left =
-        view().flex_row().items_center().gap_1p5().child(label(name, step).font_weight(STRONG).text_color(ink)).child(
-            when(
-                move || count() > 0,
-                move || {
-                    label(move || SharedString::from(count().to_string()), step)
-                        .tabular_nums()
-                        .text_color(crate::ui::paint::MUTED_FG)
-                },
-            ),
-        );
+    let head_left = view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .flex_shrink(1.0)
+        .min_w_0()
+        .child(label(name, step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)).text_color(ink))
+        .child(when(
+            move || count() > 0,
+            move || {
+                label(move || SharedString::from(count().to_string()), step)
+                    .tabular_nums()
+                    .text_color(crate::ui::paint::MUTED_FG)
+            },
+        ));
     let head = view()
         .flex_row()
         .min_h(px(head_h))
@@ -700,6 +723,8 @@ fn fold_with_action<A, M>(
 ) -> View {
     let step = section_label_type();
     let toggle = nsh_base::button()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .flex_row()
         .items_center()
         .gap_1p5()
@@ -717,7 +742,13 @@ fn fold_with_action<A, M>(
         })
         .on_press(on_toggle)
         .child(icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0))
-        .child(label(move || crate::i18n::tr_or_literal(name), step).font_weight(STRONG))
+        .child(
+            label(move || crate::i18n::tr_or_literal(name), step)
+                .font_weight(STRONG)
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
         .child(when(
             move || count() > 0,
             move || label(move || SharedString::from(count().to_string()), step).tabular_nums(),
@@ -787,6 +818,55 @@ impl BarTitle {
     }
 }
 
+/// A strip of tabs that scrolls sideways and keeps the chosen tab in view.
+#[derive(Clone, Copy)]
+pub struct TabStrip {
+    /// How wide its scroll view was laid out: nothing before that.
+    room: Signal<f32>,
+}
+
+pub fn tab_strip() -> TabStrip {
+    TabStrip { room: signal(0.0) }
+}
+
+impl TabStrip {
+    /// The layout listener of its scroll view.
+    pub fn on_layout(self) -> impl Fn(&Bounds<Points>) + Copy + 'static {
+        move |bounds| {
+            let room = bounds.size.width.0;
+            if self.room.get_untracked() != room {
+                self.room.set(room);
+            }
+        }
+    }
+
+    /// The box one of its tabs goes in, brought into view while the tab is `chosen`: at once as the
+    /// strip shows or its room changes, and by gliding there when it is chosen later. The box is
+    /// the strip's own, since an element answers to one reference and a tab the arrow keys reach
+    /// has given that away.
+    pub fn tab(self, chosen: impl Fn() -> bool + Copy + 'static) -> View {
+        let place = element_ref();
+        let laid_out = signal(false);
+        let settled_in = std::cell::Cell::new(0.0);
+        effect(move || {
+            let (room, chosen) = (self.room.get(), chosen());
+            if !laid_out.get() || room <= 0.0 {
+                return;
+            }
+            if chosen {
+                let glides = settled_in.get() == room && !reduce_motion();
+                place.reveal(RevealOptions::default().horizontal(ScrollAlignment::Nearest).animated(glides));
+            }
+            settled_in.set(room);
+        });
+        view().flex_row().flex_shrink_0().element_ref(&place).on_layout(move |_: &Bounds<Points>| {
+            if !laid_out.get_untracked() {
+                laid_out.set(true);
+            }
+        })
+    }
+}
+
 /// How wide a bar title's project tile is, beside words of the step `step`.
 fn bar_tile(step: Type) -> f32 {
     if step == Type::Title { 22.0 } else { 18.0 }
@@ -844,7 +924,7 @@ fn bar_label(title: Memo<BarTitle>, step: Type, quiet: impl Fn() -> bool + 'stat
         }
         project.get().map(|project| untracked(|| status::project_mark(&project, bar_tile(step)).into_element()))
     });
-    view().flex_row().items_center().gap_2().min_w_0().child(mark).child(words)
+    view().flex_row().items_center().gap_2().flex_shrink(1.0).min_w_0().child(mark).child(words)
 }
 
 /// How the top bar's content moves aside when macOS full-screen traffic lights come and go.
@@ -1189,27 +1269,28 @@ fn wrap_top_bar<B: IntoChild<T>, T, C>(
     top: Top<B>,
     sub: Option<AnyElement>,
     body: View,
+    status: Option<View>,
     cover: impl IntoChild<C>,
 ) -> View {
     let sub_wrap = sub.map(|el| view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(el));
     match top {
         Top::Own(bar) => {
             let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
-            let stacked_body = view().flex_1().min_h(px(0.0)).child(sub_wrap).child(body);
+            let stacked_body = view().flex_1().min_h(px(0.0)).child(sub_wrap).child(body).child(status);
             let body = view().flex_1().min_h(px(0.0)).relative().child(stacked_body).child(cover);
             view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
         }
         Top::Split { pane, .. } => {
             let bar = title_bar().h(px(BAR)).border_b(px(1.0)).border_color(crate::ui::paint::BORDER).child(pane);
             let bar = view().flex_shrink_0().style_when(squeezed(), |s| s.hidden()).child(bar);
-            let stacked_body = view().flex_1().min_h(px(0.0)).child(sub_wrap).child(body);
+            let stacked_body = view().flex_1().min_h(px(0.0)).child(sub_wrap).child(body).child(status);
             let body = view().flex_1().min_h(px(0.0)).relative().child(stacked_body).child(cover);
             view().flex_1().min_h(px(0.0)).pt_safe_area().child(bar).child(body)
         }
         Top::System => {
             let under = view().flex_1().min_h(px(0.0)).relative().pointer_events(PointerEvents::BoxNone).child(cover);
             let lid = view().absolute().inset_0().pt_safe_area().pointer_events(PointerEvents::BoxNone).child(under);
-            view().flex_1().min_h(px(0.0)).relative().child(body).child(lid)
+            view().flex_1().min_h(px(0.0)).relative().child(body).child(status).child(lid)
         }
     }
 }
@@ -1225,6 +1306,7 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
     stage: impl IntoChild<S>,
     stage_full: impl Fn() -> bool + Copy + 'static,
     below: View,
+    status: Option<View>,
     cover: impl IntoChild<C>,
     swipes: PaneSwipes,
 ) -> View {
@@ -1389,7 +1471,15 @@ fn split_frame<B: IntoChild<T>, T, I, P, S, C>(
         .style_with(move |s| s.top(px(if squeezed_bar() { 0.0 } else { BAR })))
         .pointer_events(PointerEvents::BoxNone)
         .child(cover);
-    view().flex_1().min_h(px(0.0)).pt_safe_area().relative().child(pinned_lead).child(split).child(cover_layer)
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .pt_safe_area()
+        .relative()
+        .child(pinned_lead)
+        .child(split)
+        .child(status)
+        .child(cover_layer)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1406,6 +1496,15 @@ pub fn frame_with_swipes<B: IntoChild<T>, T, I, P, S, O, F, C>(
     swipes: PaneSwipes,
 ) -> View {
     frame_inner(top, None, inbox, pane, side, stage, stage_full, over, foot, cover, swipes)
+}
+
+/// `content` at its own height, which `height` is told.
+fn measured(height: Option<Signal<f32>>, content: impl IntoElement) -> View {
+    view().flex_shrink_0().child(content).on_layout(move |bounds: &Bounds<Points>| {
+        if let Some(height) = height {
+            height.set(bounds.size.height.0);
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1493,9 +1592,14 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .child(mobile_blur)
         .child(over)
         .child(foot);
+    let typing = || keyboard_height().0 > 0.0;
+    let status = use_context::<WindowStatus>().map(|status| {
+        let row = view().style_when(typing, |s| s.hidden()).child((status.render)());
+        measured(room.map(|room| room.status), row)
+    });
     let all = match top {
         Top::Split { lead, pane: pane_row } if room::panes() => {
-            split_frame(lead, pane_row, sub, inbox, pane, side, stage, stage_full, below, cover, swipes)
+            split_frame(lead, pane_row, sub, inbox, pane, side, stage, stage_full, below, status, cover, swipes)
         }
         top => {
             let body = if room::panes() {
@@ -1562,24 +1666,17 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
                 view().flex_1().min_h(px(0.0)).relative().child(page).child(below)
             };
             let body = body.element_ref(&around_fold);
-            wrap_top_bar(top, sub, body, cover)
+            wrap_top_bar(top, sub, body, status, cover)
         }
     };
-    let shown = || keyboard_height().0 > 0.0;
-    let accessory = use_context::<KeyboardAccessory>().map(|a| {
-        view().flex_shrink_0().child((a.render)()).on_layout(move |bounds: &Bounds<Points>| {
-            if let Some(room) = room {
-                room.accessory.set(bounds.size.height.0);
-            }
-        })
-    });
+    let accessory = use_context::<KeyboardAccessory>().map(|a| measured(room.map(|room| room.accessory), (a.render)()));
     tokens::pictured(view().flex_1().pb_keyboard()).text_color(crate::ui::paint::FOREGROUND).child(
         view()
             .flex_1()
             .min_h(px(0.0))
             .px_safe_area()
             .pb_safe_area()
-            .style_when(shown, |s| s.pb(px(0.0)))
+            .style_when(typing, |s| s.pb(px(0.0)))
             .child(all)
             .child(accessory),
     )

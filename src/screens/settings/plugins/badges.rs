@@ -135,6 +135,7 @@ pub(super) fn connector_badge(label: &str) -> impl IntoElement {
 
 fn status_pill(text_str: String, bg: fn() -> AdaptiveColor, fg: fn() -> AdaptiveColor) -> View {
     view()
+        .max_w(relative(1.0))
         .px_2()
         .py_0p5()
         .rounded(crate::ui::paint::CORNER_SM)
@@ -144,7 +145,8 @@ fn status_pill(text_str: String, bg: fn() -> AdaptiveColor, fg: fn() -> Adaptive
 
 pub(super) fn capability_badge(text_str: String, tone: Option<BadgeTone>) -> View {
     let shared = SharedString::from(text_str);
-    let base = view().px_2().py_0p5().rounded(crate::ui::paint::CORNER_SM);
+    // Names of connectors and computers can be longer than a phone's row: the badge wraps within it.
+    let base = view().max_w(relative(1.0)).px_2().py_0p5().rounded(crate::ui::paint::CORNER_SM);
     match tone {
         Some(t) => base
             .bg(move || t.bg())

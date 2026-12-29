@@ -543,7 +543,7 @@ impl Board {
             .gap_2()
             .px_0p5()
             .child(
-                segment_track("app.sessions_team.board")
+                segment_track("app.sessions_team.board", tab_h)
                     .child(filter_tab(
                         BoardFilter::All,
                         "app.sessions_team.board_filter_all",

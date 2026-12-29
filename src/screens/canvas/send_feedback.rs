@@ -302,9 +302,15 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
                                         .flex_row()
                                         .items_center()
                                         .gap_1p5()
-                                        .child(label(title, Type::Meta).font_weight(STRONG).text_color(move || {
-                                            if is_failed() { theme().destructive } else { theme().foreground }
-                                        }))
+                                        .child(
+                                            label(title, Type::Meta)
+                                                .font_weight(STRONG)
+                                                .flex_shrink(1.0)
+                                                .min_w(px(0.0))
+                                                .text_color(move || {
+                                                    if is_failed() { theme().destructive } else { theme().foreground }
+                                                }),
+                                        )
                                         .child(when(has_count, move || {
                                             view()
                                                 .flex_shrink_0()

@@ -300,7 +300,13 @@ fn restore_templates(
                     on_restore(&id.get());
                     true
                 })
-                .child(label(name, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+                .child(
+                    label(name, Type::Step)
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
         };
         let restore_all = when(
             move || removed().len() > 1,

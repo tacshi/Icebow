@@ -179,7 +179,8 @@ pub fn agent_list<B: IntoElement + 'static>(
                 )
             },
         );
-        let shown = when(move || opened.get(), move || view().pl(px(TILE + 24.0)).pr_3().pb_3().child(body(key.get())));
+        let shown =
+            when(move || opened.get(), move || view().pl(px(TILE + 24.0)).pr_3().pt_1().pb_3().child(body(key.get())));
         let row_head = view()
             .flex_row()
             .items_center()

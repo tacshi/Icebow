@@ -916,7 +916,7 @@ impl Tasks {
                     })
                     .collect();
 
-            let segmented = segment_track("app.sessions_team.task_status_group").children(segments);
+            let segmented = segment_track("app.sessions_team.task_status_group", seg_h).children(segments);
 
             let remove_h = if touch { 30.0 } else { 24.0 };
             let remove_slop = touch_hit_slop(remove_h);

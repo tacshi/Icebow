@@ -99,7 +99,7 @@ impl Underneath {
             typing if typing > 0.0 => typing,
             _ => safe_area().bottom.0,
         };
-        let bottom = window().height.0 - covered - self.accessory.get();
+        let bottom = window().height.0 - covered - self.accessory.get() - self.status.get();
         shelf_in(room::fold_posture(), bottom, self.room.get().max(room::touch_target()))
     }
 

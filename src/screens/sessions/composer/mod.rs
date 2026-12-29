@@ -1147,6 +1147,8 @@ pub(super) fn bar(
                             .flex_row()
                             .items_center()
                             .gap_1p5()
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
                             .child(
                                 view()
                                     .text_color(
@@ -1159,6 +1161,8 @@ pub(super) fn bar(
                             .child(
                                 label(status_text, Type::Meta)
                                     .font_weight(FontWeight::MEDIUM)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
                                     .text_color(crate::ui::paint::FOREGROUND),
                             ),
                     )

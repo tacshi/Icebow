@@ -141,7 +141,9 @@ pub(super) fn panel(desk: Desk, host: Host, open: Open, state: Signal<HistorySta
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || outcome_color(outcome)),
                     )
-                    .child(label(meta, Type::Micro).text_color(crate::ui::paint::MUTED_FG));
+                    .child(
+                        label(meta, Type::Micro).flex_shrink(1.0).min_w(px(0.0)).text_color(crate::ui::paint::MUTED_FG),
+                    );
                 let mut left = view().flex_1().min_w(px(0.0)).gap_0p5().child(head);
                 if !body_text.is_empty() {
                     left = left.child(

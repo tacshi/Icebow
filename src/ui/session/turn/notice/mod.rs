@@ -716,7 +716,14 @@ pub(super) fn automated_card_with(
                         .text_color(crate::ui::paint::MUTED_FG)
                         .child(icon_of(move || notice().icon, 13.0)),
                 )
-                .child(label(shown_source, Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::FOREGROUND))
+                .child(
+                    label(shown_source, Type::Meta)
+                        .font_weight(STRONG)
+                        .number_of_lines(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .text_color(crate::ui::paint::FOREGROUND),
+                )
                 .child(when(
                     move || subject().is_some(),
                     move || {
@@ -724,12 +731,18 @@ pub(super) fn automated_card_with(
                             .flex_row()
                             .items_center()
                             .gap_1p5()
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .max_w(relative(1.0))
                             .child(
                                 label(|| SharedString::from("\u{00b7}"), Type::Meta)
                                     .text_color(crate::ui::paint::MUTED_FG),
                             )
                             .child(
                                 label(move || subject().unwrap_or_default(), Type::Meta)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
                                     .tabular_nums()
                                     .text_color(crate::ui::paint::MUTED_FG),
                             )

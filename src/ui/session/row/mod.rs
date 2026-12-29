@@ -1093,6 +1093,55 @@ mod tests {
     }
 
     #[test]
+    fn a_rows_marks_keep_clear_of_its_ids_however_many_it_has() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn MarkedRow() -> impl IntoElement {
+            let face = || Face {
+                state: SessionState::Running,
+                folders: vec!["coastal-weather-station".into()],
+                id: "w-1nnb9h".into(),
+                worktree_branch: None,
+                from: Some(Origin { id: "w-0qne96".into(), spoken: "from w-0qne96".into() }),
+                title: "Survey the harbour".into(),
+                computer: "This Mac".into(),
+                remote: false,
+                agents: vec!["Claude Code".into()],
+                when: "12m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: true,
+                pinned: true,
+                beside: true,
+                quiet: false,
+                sidecar: Some(SidecarRowBadge { handle: "claude".into(), state: SidecarRowState::Working, count: 1 }),
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().w(px(300.0)).p_2().child(SessionRow(face).listed("row", || false, || {}, || {}))
+            })
+        }
+
+        for text_size in [1.0, 1.25] {
+            let mut config = EngineConfig::new(Root::of::<MarkedRow>());
+            config.environment.os = Os::MacOs;
+            config.environment.font_scale = text_size;
+            config.viewport = Size::new(Points(300.0), Points(400.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:session-row-sidecar-badge").unwrap();
+            let at = |what: &str| app.screen().layout(what).unwrap().unwrap().bounds;
+            let end = |what: &str| at(what).origin.x.0 + at(what).size.width.0;
+            // The pin, 11pt wide and a gap of 6 before the badge, is the first of the marks.
+            let marks = at("id:session-row-sidecar-badge").origin.x.0 - 17.0;
+            assert!(marks >= end("id:row-copy-id"), "{text_size}: {marks} against {}", end("id:row-copy-id"));
+            assert!(end("text:12m") <= end("id:row"), "{text_size}: the time is on the row");
+        }
+    }
+
+    #[test]
     fn session_row_distinguishes_own_worktree_from_custom_branch() {
         assert!(is_own_worktree_branch("w1187", "w1187"));
         assert!(!is_own_worktree_branch("w1187", "wt/w1187"));
@@ -1755,5 +1804,62 @@ mod tests {
             0,
             "mobile rows must not render hover-only inline copy button"
         );
+    }
+
+    #[test]
+    fn a_long_status_leaves_a_rows_project_and_id_whole_beside_it() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn NarrowRow() -> impl IntoElement {
+            let face = || Face {
+                state: SessionState::Waiting,
+                folders: vec!["Chat".into()],
+                id: "w-ap1kga".into(),
+                worktree_branch: Some("fix-the-tide-times-for-every-harbour".into()),
+                from: None,
+                title: "Look around".into(),
+                computer: "This Mac".into(),
+                remote: false,
+                agents: vec!["Claude Code".into()],
+                when: "@antigravity needs you to answer".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+                quiet: false,
+                sidecar: None,
+            };
+            nsh_core::element::desktop::window()
+                .id("main")
+                .open(true)
+                .content(move || view().w(px(240.0)).child(SessionRow(face).listed("row", || false, || {}, || {})))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<NarrowRow>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(400.0), Points(200.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:row")?;
+        let at = |app: &Headless, what: &str| {
+            let bounds = app.screen().layout(what)?.ok_or_else(|| format!("{what} is not laid out"))?.bounds;
+            Ok::<_, String>((bounds.origin.x.0, bounds.origin.x.0 + bounds.size.width.0))
+        };
+        let row = at(&app, "id:row")?;
+        let project = at(&app, "text:Chat")?;
+        let id = at(&app, "text:w-ap1kga")?;
+        let status = at(&app, "text:/needs you/")?;
+        assert!(project.1 - project.0 >= 28.0, "the project's name stays readable: {project:?}");
+        assert!(project.1 <= id.0 && id.1 <= status.0, "nothing overlaps: {project:?} {id:?} {status:?}");
+        assert!(status.1 <= row.1 - 10.0, "the status ends within the row's padding: {status:?} in {row:?}");
+        let computer = at(&app, "text:This Mac")?;
+        let branch = at(&app, "text:/^fix-the-tide/")?;
+        assert!(computer.1 <= branch.0 && branch.1 <= row.1 - 10.0, "the branch follows: {computer:?} {branch:?}");
+        assert!(branch.1 - branch.0 > computer.1 - computer.0, "and has the room that is left");
+        Ok(())
     }
 }

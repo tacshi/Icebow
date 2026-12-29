@@ -2,12 +2,11 @@ use crate::i18n::{tr_args_string, tr_string};
 use std::path::PathBuf;
 
 use icebow_proto::{HostActivity, SessionId};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    layout::BAR,
-    motion,
+    button::{focus_ring, mobile_hit_slop},
+    motion, room,
     status::{live_globe, live_screen},
     text::{Type, label},
     tokens::{self, Ink},
@@ -22,13 +21,6 @@ pub(crate) enum GlowKind {
 }
 
 impl GlowKind {
-    fn ink(self) -> Ink {
-        match self {
-            GlowKind::Computer => Ink::Attention,
-            GlowKind::Browser => Ink::Live,
-        }
-    }
-
     fn text_ink(self) -> Ink {
         match self {
             GlowKind::Computer => Ink::AttentionText,
@@ -94,123 +86,78 @@ pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<
     None
 }
 
-pub(crate) fn border_glow(
+/// What an agent is using now, said in a row at the foot of the window: pressed, it opens the
+/// session that uses it.
+pub(crate) fn activity_row(
     active: impl Fn() -> Option<ActiveGlow> + Copy + 'static,
     on_open: impl Fn(PathBuf, SessionId) + Copy + 'static,
 ) -> impl IntoElement {
     let current = computed(active);
-    let frame_motion = motion();
-    let shown = signal(false);
-    effect(move || {
-        let is_on = current.with(Option::is_some);
-        if is_on && !shown.get_untracked() {
-            shown.set(true);
-            if !reduce_motion() {
-                let _ = frame_motion.play(motion::line_arrives());
-            }
-        } else if !is_on && shown.get_untracked() {
-            shown.set(false);
-        }
-    });
-
     when(
         move || current.with(Option::is_some),
         move || {
+            let arrives = motion().entering(motion::line_arrives());
             let kind = computed(move || current.with(|g| g.as_ref().map_or(GlowKind::Browser, |g| g.kind)));
-            let clickable = computed(move || current.with(|g| g.as_ref().and_then(|g| g.target.clone()).is_some()));
-            let pill = dynamic(move || {
+            let clickable = computed(move || current.with(|g| g.as_ref().is_some_and(|g| g.target.is_some())));
+            let said = move || {
+                let mark = dynamic(move || {
+                    let active_kind = kind.get();
+                    untracked(|| match active_kind {
+                        GlowKind::Computer => live_screen(Ink::AttentionText, 14.0).into_element(),
+                        GlowKind::Browser => live_globe(Ink::Live, 13.0).into_element(),
+                    })
+                });
+                let words = label(
+                    move || current.with(|g| g.as_ref().map_or_else(SharedString::default, |g| g.text.clone())),
+                    Type::Meta,
+                )
+                .number_of_lines(1)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .text_color(move || tokens::ink(kind.get().text_ink()));
+                view().flex_row().items_center().gap_1p5().flex_shrink(1.0).min_w(px(0.0)).child(mark).child(words)
+            };
+            let height = if room::fingers() { 32.0 } else { 28.0 };
+            let row = dynamic(move || {
                 let is_clickable = clickable.get();
                 untracked(|| {
-                    let live_mark = dynamic(move || {
-                        let active_kind = kind.get();
-                        untracked(|| match active_kind {
-                            GlowKind::Computer => live_screen(Ink::AttentionText, 14.0).into_element(),
-                            GlowKind::Browser => live_globe(Ink::Live, 13.0).into_element(),
-                        })
-                    });
-                    let text_el = label(
-                        move || current.with(|g| g.as_ref().map_or_else(SharedString::default, |g| g.text.clone())),
-                        Type::Meta,
-                    )
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .text_color(move || tokens::ink(kind.get().text_ink()))
-                    .number_of_lines(1);
-
-                    if is_clickable {
-                        nsh_base::button()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .max_w(relative(1.0))
-                            .overflow_hidden()
-                            .px_2p5()
-                            .py_1()
-                            .rounded_full()
-                            .bg(crate::ui::paint::POPOVER)
-                            .border_1()
-                            .border_color(move || tokens::ink(kind.get().ink()))
-                            .shadow_md()
-                            .pointer_events(PointerEvents::Auto)
-                            .hover(|s| s.bg(|| theme().accent))
-                            .active(|s| s.scale(motion::press_scale(false)))
-                            .focus_visible(crate::ui::button::focus_ring)
-                            .transition_all()
-                            .duration(motion::INSTANT)
-                            .ease_out()
-                            .on_press(move || {
-                                if let Some((home, id)) =
-                                    current.with_untracked(|g| g.as_ref().and_then(|g| g.target.clone()))
-                                {
-                                    on_open(home, id);
-                                }
-                            })
-                            .child(live_mark)
-                            .child(text_el)
-                            .into_element()
-                    } else {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .max_w(relative(1.0))
-                            .overflow_hidden()
-                            .px_2p5()
-                            .py_1()
-                            .rounded_full()
-                            .bg(crate::ui::paint::POPOVER)
-                            .border_1()
-                            .border_color(move || tokens::ink(kind.get().ink()))
-                            .shadow_md()
-                            .child(live_mark)
-                            .child(text_el)
-                            .into_element()
+                    if !is_clickable {
+                        return said().px_2p5().into_element();
                     }
+                    nsh_base::button()
+                        .flex_row()
+                        .items_center()
+                        .max_w(relative(1.0))
+                        .min_h(px(height - 4.0))
+                        .px_2p5()
+                        .rounded(crate::ui::paint::CORNER_SM)
+                        .hit_slop(mobile_hit_slop(height, room::touch_target()))
+                        .hover(|s| s.bg(crate::ui::paint::MUTED))
+                        .active(|s| s.bg(crate::ui::paint::BORDER))
+                        .focus_visible(focus_ring)
+                        .transition_all()
+                        .duration(motion::INSTANT)
+                        .ease_out()
+                        .on_press(move || {
+                            if let Some((home, id)) = current.with_untracked(|g| g.as_ref()?.target.clone()) {
+                                on_open(home, id);
+                            }
+                        })
+                        .child(said())
+                        .into_element()
                 })
             });
-
-            let above = crate::ui::room_above();
-            let fallback_bar = if os() == nsh_core::platform::Os::Android { 56.0 } else { 48.0 };
-            let pill_top = move || {
-                if is_desktop() {
-                    px(BAR + 6.0)
-                } else {
-                    let bar_h = above();
-                    px((if bar_h > 0.0 { bar_h } else { fallback_bar }) + 6.0)
-                }
-            };
-            view().bind_motion(&frame_motion).absolute().inset_0().pointer_events(PointerEvents::BoxNone).child(
-                view()
-                    .absolute()
-                    .style_with(move |s| s.top(pill_top()))
-                    .left_0()
-                    .right_0()
-                    .px_3()
-                    .pt_safe_area()
-                    .items_center()
-                    .pointer_events(PointerEvents::BoxNone)
-                    .child(pill),
-            )
+            view()
+                .bind_motion(&arrives)
+                .test_id("activity-row")
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .min_h(px(height))
+                .px_3()
+                .border_t(px(1.0))
+                .border_color(crate::ui::paint::BORDER)
+                .child(row)
         },
     )
 }
@@ -287,5 +234,86 @@ mod tests {
         let glow = resolve_glow(&multi, false).unwrap();
         assert_eq!(glow.kind, GlowKind::Browser);
         assert_eq!(glow.text, "Using browser \u{b7} 2 sessions");
+    }
+
+    #[test]
+    fn what_an_agent_uses_is_said_under_all_that_is_pressed_and_gives_way_to_the_keyboard() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        use crate::ui::{BAR, Top, frame, leave_room_underneath, provide_window_status};
+
+        #[component]
+        fn UsedBench() -> impl IntoElement {
+            leave_room_underneath();
+            let opened = signal(SharedString::from("none"));
+            provide_window_status(move || {
+                let using = || {
+                    let browser =
+                        HostActivity { browser_sessions: vec![SessionId("w4".into())], ..HostActivity::default() };
+                    let host = HostGlowInput {
+                        home: PathBuf::new(),
+                        computer_name: "Mac".into(),
+                        elsewhere: false,
+                        activity: browser,
+                    };
+                    resolve_glow(&[host], false)
+                };
+                activity_row(using, move |_, id| opened.set(id.0.into()))
+            });
+            let shell = move || {
+                let page = view().flex_1().child(label(move || format!("opened:{}", opened.get()), Type::Body));
+                let foot = view().h(px(72.0)).test_id("composer");
+                let cover = when(
+                    move || opened.with(|id| id.as_str() == "w4"),
+                    || view().absolute().inset_0().test_id("cover").bg(crate::ui::paint::CARD),
+                );
+                let top = if is_desktop() { Top::Own(view().h(px(BAR))) } else { Top::System };
+                frame(top, page, None::<View>, || true, None::<View>, || false, None::<View>, foot, cover)
+            };
+            if is_desktop() {
+                nsh_core::element::desktop::window().id("main").open(true).content(shell).into_element()
+            } else {
+                shell().into_element()
+            }
+        }
+
+        let start = |os: Os, width: f32, typing: f32| {
+            let mut config = EngineConfig::new(Root::of::<UsedBench>());
+            config.environment.os = os;
+            config.environment.keyboard_height = Points(typing);
+            if os == Os::Ios {
+                config.environment.safe_area.bottom = Points(34.0);
+            }
+            config.viewport = Size::new(Points(width), Points(800.0));
+            Headless::start(config).map_err(|e| e.to_string())
+        };
+        for (os, width, foot) in [(Os::MacOs, 1200.0, 800.0), (Os::MacOs, 320.0, 800.0), (Os::Ios, 390.0, 766.0)] {
+            let mut app = start(os, width, 0.0)?;
+            app.wait_for("text:Using browser \u{b7} w4")?;
+            let at = |id: &str| -> Result<(f32, f32), String> {
+                let b = app.screen().layout(id)?.ok_or_else(|| format!("no {id}"))?.bounds;
+                Ok((b.origin.y.0, b.origin.y.0 + b.size.height.0))
+            };
+            let (row, composer) = (at("id:activity-row")?, at("id:composer")?);
+            assert!(composer.1 <= row.0, "{width}: the composer is above it: {composer:?} {row:?}");
+            assert!((row.1 - foot).abs() < 0.5, "{width}: it is at the foot, clear of the home bar: {row:?}");
+            app.press("text:Using browser \u{b7} w4")?;
+            app.wait_for("text:opened:w4")?;
+            // What opens over the page, as Settings does, lies over the row with the rest of it.
+            app.wait_for("id:cover")?;
+            let at = |id: &str| -> Result<f32, String> {
+                let b = app.screen().layout(id)?.ok_or_else(|| format!("no {id}"))?.bounds;
+                Ok(b.origin.y.0 + b.size.height.0)
+            };
+            let (row, cover) = (at("id:activity-row")?, at("id:cover")?);
+            assert!(cover >= row, "{width}: a cover reaches the foot of the window: {cover} {row}");
+            assert!(app.press("text:Using browser \u{b7} w4").is_err(), "{width}: and takes the presses there");
+        }
+        let mut typing = start(Os::Ios, 390.0, 300.0)?;
+        typing.wait_for("id:composer")?;
+        assert_eq!(typing.screen().count("text:Using browser \u{b7} w4")?, 0, "what is typed has its room");
+        Ok(())
     }
 }

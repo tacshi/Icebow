@@ -12,7 +12,7 @@ use crate::{
     i18n::{Tr, tr, tr_args, tr_string},
     ui::{
         Icon, NavFocusable, Pick, PickStyle, draft_differs, glides, group_of, grouped, habits, kept_words_with, note,
-        pick, preview_box, setting, soft_toggle_button, spaced, workings,
+        off_card, pick, preview_box, setting, soft_toggle_button, spaced, workings,
     },
 };
 
@@ -69,8 +69,8 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
             .child(group_of(Tr("settings.instructions.how_icebow_works"), workings(kind(false))))
     };
     view()
-        .child(view().mb_6().gap_2().child(note(says)).child(offline_sync_note(desk)))
-        .child(when(move || !heard(), move || note(unheard)))
+        .child(view().mb_6().gap_2().child(off_card(note(says))).child(offline_sync_note(desk)))
+        .child(when(move || !heard(), move || off_card(note(unheard))))
         .child(when(heard, all))
 }
 

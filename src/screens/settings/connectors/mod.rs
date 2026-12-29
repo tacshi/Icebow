@@ -16,7 +16,7 @@ use crate::{
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     ui::{
         Icon, Ink, NavFocusable, ProviderLogo, Size, Type, Variant, button, glyph_tile, group_of, icon,
-        icon_text_button, ink, label, note, provider_tile, rule_inset, settings_input, spaced, tile_row,
+        icon_text_button, ink, label, note, off_card, provider_tile, rule_inset, settings_input, spaced, tile_row,
     },
 };
 
@@ -1072,7 +1072,7 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
 
     let main_content = move || {
         let intro =
-            view().mb_4().gap_1().px_1().child(note(Tr("settings.connectors.intro"))).child(offline_sync_note(desk));
+            view().mb_4().gap_1().child(off_card(note(Tr("settings.connectors.intro")))).child(offline_sync_note(desk));
 
         view()
             .child(intro)

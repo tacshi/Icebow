@@ -300,7 +300,12 @@ pub(in crate::screens::settings) fn own_relay_panel(
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(label(Tr("settings.network.own_relay.your_domain"), Type::Micro).font_weight(STRONG))
+                            .child(
+                                label(Tr("settings.network.own_relay.your_domain"), Type::Micro)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
+                                    .font_weight(STRONG),
+                            )
                             .child(method_picker),
                     )
                     .child(view().flex_row().items_center().child(domain_input))

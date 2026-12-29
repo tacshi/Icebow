@@ -1756,7 +1756,7 @@ fn found_row(
             label(move || said.get().unwrap_or_default(), Type::Meta)
                 .number_of_lines(2)
                 .text_color(crate::ui::paint::MUTED_FG)
-                .px_3()
+                .px_2p5()
                 .pb_2()
         };
         view().child(listed(row, index)).child(when(move || said.with(Option::is_some), message)).into_element()

@@ -1107,6 +1107,7 @@ pub(super) fn mobile_thumb_hud(
                             .flex_row()
                             .items_center()
                             .gap_1()
+                            .max_w(relative(1.0))
                             .px_2p5()
                             .py_0p5()
                             .rounded_full()
@@ -1122,7 +1123,9 @@ pub(super) fn mobile_thumb_hud(
                             .child(
                                 label(move || controls.hint(), Type::Micro)
                                     .text_color(crate::ui::paint::MUTED_FG)
-                                    .number_of_lines(1),
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0)),
                             )
                             .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::About, 12.0))),
                     )
@@ -1309,6 +1312,7 @@ pub(super) fn clipboard_status_pill(host: Host) -> impl IntoElement {
                 .top_2p5()
                 .left_0()
                 .right_0()
+                .px_3()
                 .items_center()
                 .pointer_events(PointerEvents::None)
                 .test_id("screen-clipboard-status")
@@ -1317,9 +1321,11 @@ pub(super) fn clipboard_status_pill(host: Host) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1p5()
+                        .max_w(relative(1.0))
                         .px_2p5()
                         .py_1()
-                        .rounded_full()
+                        // Round at one line, and still a box where the message takes several.
+                        .rounded(crate::ui::paint::CORNER_LG)
                         .border_1()
                         .border_color(crate::ui::paint::BORDER)
                         .bg(crate::ui::paint::CARD)
@@ -1328,7 +1334,12 @@ pub(super) fn clipboard_status_pill(host: Host) -> impl IntoElement {
                         .duration(INSTANT)
                         .ease_out()
                         .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::Clipboard, 12.0)))
-                        .child(label(text, Type::Micro).text_color(crate::ui::paint::FOREGROUND)),
+                        .child(
+                            label(text, Type::Micro)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(crate::ui::paint::FOREGROUND),
+                        ),
                 )
         },
     )
