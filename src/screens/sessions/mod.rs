@@ -149,10 +149,16 @@ impl Ways {
         flags.into_iter().enumerate().fold(0_u16, |mask, (bit, on)| mask | (u16::from(on) << bit))
     }
 
+    /// Whether an overlay covers the navigation bar and must be dismissed by the bar's back button
+    /// instead of popping the current page directly back to the list.
+    pub(super) fn bar_back_blocked(&self) -> bool {
+        self.desk.plugins().has_open_overlay() || self.desk.pending_rex_pair().is_some() || self.covered()
+    }
+
     /// Whether any back-dismissable overlay currently sits above the session view.
     pub(super) fn has_back_overlay(&self, include_any_stage: bool) -> bool {
         let stage_up = if include_any_stage { self.desk.stage().is_open() } else { self.stage_sheet() };
-        self.desk.plugins().has_open_overlay() || self.desk.pending_rex_pair().is_some() || self.covered() || stage_up
+        self.bar_back_blocked() || stage_up
     }
 
     /// Dismisses the single topmost overlay in reverse mount z-order.

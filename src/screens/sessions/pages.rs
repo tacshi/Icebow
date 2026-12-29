@@ -36,11 +36,26 @@ use crate::{
     },
 };
 
-fn back_to_list(host: Host) {
+fn close_sheet_for_list(desk: Desk) {
+    if !panes() && untracked(|| desk.stage().is_open()) {
+        desk.stage().close();
+    }
+}
+
+fn back_to_list(desk: Desk, host: Host) {
     if !is_desktop() {
         dismiss_keyboard();
     }
+    close_sheet_for_list(desk);
     host.close_session();
+}
+
+fn leave_rex_to_list(desk: Desk, rex_open: rex::Open) {
+    if !is_desktop() {
+        dismiss_keyboard();
+    }
+    close_sheet_for_list(desk);
+    rex_open.close();
 }
 
 fn session_hero_key(host: Host, shown: &ShownPage) -> Option<std::sync::Arc<str>> {
@@ -60,10 +75,11 @@ fn session_hero_key(host: Host, shown: &ShownPage) -> Option<std::sync::Arc<str>
     Some(std::sync::Arc::from(format!("session-hero:{row_key}")))
 }
 
-fn stop_composing(composing: Signal<bool>) {
+fn stop_composing(desk: Desk, composing: Signal<bool>) {
     if !is_desktop() {
         dismiss_keyboard();
     }
+    close_sheet_for_list(desk);
     composing.set(false);
 }
 
@@ -363,6 +379,7 @@ pub(super) fn column(
         }
     });
     let has_overlay = move || ways.has_back_overlay(true);
+    let bar_back_blocked = move || ways.bar_back_blocked();
     let dismiss_overlay = move || {
         let _ = ways.dismiss_top_overlay(true);
     };
@@ -386,8 +403,9 @@ pub(super) fn column(
                         if !panes() && os() != nsh_core::platform::Os::Ios { hero_key.clone() } else { None }
                     })
                     .child(opened(desk, host, id, field, gh));
-                let page = stacked_over_picture(key, bar, move || back_to_list(host), body)
-                    .pop_on_back(move || !is_desktop() && !has_overlay())
+                let page = stacked_over_picture(key, bar, move || back_to_list(desk, host), body)
+                    .pop_on_back(move || !is_desktop() && !bar_back_blocked())
+                    .pop_on_swipe(move || !is_desktop() && !has_overlay())
                     .on_back_press(dismiss_overlay);
                 Some(if use_shared && bars.is_none() { page.animation(ScreenAnimation::Shared) } else { page })
             }
@@ -397,15 +415,10 @@ pub(super) fn column(
                     stacked_over_picture(
                         key,
                         bar,
-                        move || {
-                            if !is_desktop() {
-                                dismiss_keyboard();
-                            }
-                            rex_open.close();
-                        },
+                        move || leave_rex_to_list(desk, rex_open),
                         rex::main_view(desk, rex_open),
                     )
-                    .pop_on_back(move || !is_desktop() && !has_overlay())
+                    .pop_on_back(move || !is_desktop() && !bar_back_blocked())
                     .pop_on_swipe(move || !is_desktop() && !has_overlay() && !rex_open.has_prev_pane())
                     .on_back_press(dismiss_overlay),
                 )
@@ -413,9 +426,15 @@ pub(super) fn column(
             Some(Page::Composing) => {
                 let bar = bars.map(Bars::composing);
                 Some(
-                    stacked_over_picture("new-session", bar, move || stop_composing(composing), start(desk, field))
-                        .pop_on_back(move || !is_desktop() && !has_overlay())
-                        .on_back_press(dismiss_overlay),
+                    stacked_over_picture(
+                        "new-session",
+                        bar,
+                        move || stop_composing(desk, composing),
+                        start(desk, field),
+                    )
+                    .pop_on_back(move || !is_desktop() && !bar_back_blocked())
+                    .pop_on_swipe(move || !is_desktop() && !has_overlay())
+                    .on_back_press(dismiss_overlay),
                 )
             }
             None => None,
