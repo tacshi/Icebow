@@ -3,8 +3,8 @@
 //! - Server header with host icon (`Computer` / `Cloud` / `Rex`), name, and trailing menu/actions.
 //! - Collapsible session header with inline circular `+` (add tab) and collapse chevron.
 //! - Inset-grouped pill card container (`Corner::Pill` on touch, `Corner::Large` on desktop) with
-//!   aligned inset hairline dividers, `"No tabs"` empty capsule, dark `>_` terminal / agent icon
-//!   squircle, single-line inline primary + path metadata, OSC 7501 status, and touch swipe actions.
+//!   aligned inset hairline dividers, `"No tabs"` empty capsule, Rex's green `>_` terminal tile or
+//!   an agent's icon, single-line inline primary + path metadata, OSC 7501 status, and touch swipe actions.
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use crate::ui::room;
@@ -17,7 +17,7 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
         button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button_sized},
-        icons::{Icon, ToolIcon, icon, icon_of, tool_badge},
+        icons::{Icon, ToolIcon, icon, icon_of, terminal_badge, tool_badge},
         layout::system_menu,
         motion,
         text::{STRONG, Type, label},
@@ -61,8 +61,8 @@ impl RexTabTone {
     }
 }
 
-/// One rounded-square icon tile in a Rex sidebar tab row's stacked deck: either the classic dark
-/// `>_` terminal badge or a recognized running tool / coding agent app tile (e.g. Homebrew, Claude).
+/// One icon tile in a Rex sidebar tab row's stacked deck: either Rex's own green-on-dark `>_` tile
+/// for a plain shell or a recognized running tool / coding agent app tile (e.g. Homebrew, Claude).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RexIconBadge {
     Terminal,
@@ -617,20 +617,22 @@ pub fn rex_pill_divider() -> View {
 }
 
 const MAX_STACKED_BADGES: usize = 3;
+/// How wide a shell tile's light rim is, and the hairline around it.
+const RIM: f32 = 0.5;
 
-fn render_badge_tile(badge: RexIconBadge, side: f32, radius: f32) -> View {
+/// One tile of the deck, `side` wide: a tool's is square, a plain shell's shorter, as in Rex. A
+/// shell's tile `behind` another goes without its rim, which would be all that peeks out of it.
+fn render_badge_tile(badge: RexIconBadge, side: f32, radius: f32, behind: bool) -> View {
     match badge {
+        RexIconBadge::Terminal if behind => view().flex_shrink_0().child(terminal_badge(side)),
         RexIconBadge::Terminal => view()
-            .size(px(side))
             .flex_shrink_0()
-            .items_center()
-            .justify_center()
+            .p(px(RIM))
             .rounded(px(radius))
-            .border_1()
-            .border_color(|| theme().border.opacity(0.45))
-            .bg(|| tokens::ink(Ink::Term))
-            .text_color(|| tokens::ink(Ink::TermForeground))
-            .child(icon(Icon::Terminal, (side * 0.58).round())),
+            .border(px(RIM))
+            .border_color(|| theme().foreground.opacity(0.18))
+            .bg(crate::ui::paint::CARD)
+            .child(terminal_badge(side - 4.0 * RIM)),
         RexIconBadge::Tool(tool) => view()
             .size(px(side))
             .flex_shrink_0()
@@ -664,7 +666,9 @@ fn rex_tab_icon_stack(
 
         if count == 1 {
             let (side, radius) = if touch { (32.0, 9.0) } else { (22.0, 6.0) };
-            return render_badge_tile(front, side, radius).test_id(&format!("{key_owned}-badge-0")).into_element();
+            return render_badge_tile(front, side, radius, false)
+                .test_id(&format!("{key_owned}-badge-0"))
+                .into_element();
         }
 
         let ring_wrap = move |inner: View, pad: f32, radius: f32, top: Option<f32>, bottom: Option<f32>, left: f32| {
@@ -694,13 +698,14 @@ fn rex_tab_icon_stack(
             } else {
                 (18.0, 5.0, 0.5, 4.0, 21.0, 5.5, 1.5, 1.0)
             };
-            let back_tile = render_badge_tile(back, back_side, back_r)
+            let back_tile = render_badge_tile(back, back_side, back_r, true)
                 .test_id(&format!("{key_owned}-badge-1"))
                 .absolute()
                 .top(px(back_top))
                 .left(px(back_left))
                 .opacity(0.92);
-            let front_tile = render_badge_tile(front, front_side, front_r).test_id(&format!("{key_owned}-badge-0"));
+            let front_tile =
+                render_badge_tile(front, front_side, front_r, false).test_id(&format!("{key_owned}-badge-0"));
             let front_wrapped = ring_wrap(front_tile, ring_pad, front_r, None, Some(0.0), front_left);
             return view().relative().size(px(slot)).child(back_tile).child(front_wrapped).into_element();
         }
@@ -713,15 +718,16 @@ fn rex_tab_icon_stack(
         } else {
             (14.0, 4.0, 6.0, 18.0, 5.0, 1.0, 2.0, 3.0, 20.0, 5.5, 1.5, 1.5)
         };
-        let back_tile = render_badge_tile(back, b2_side, b2_r)
+        let back_tile = render_badge_tile(back, b2_side, b2_r, true)
             .test_id(&format!("{key_owned}-badge-2"))
             .absolute()
             .top(px(0.0))
             .left(px(b2_left))
             .opacity(0.72);
-        let mid_tile = render_badge_tile(mid, b1_side, b1_r).test_id(&format!("{key_owned}-badge-1")).opacity(0.92);
+        let mid_tile =
+            render_badge_tile(mid, b1_side, b1_r, true).test_id(&format!("{key_owned}-badge-1")).opacity(0.92);
         let mid_wrapped = ring_wrap(mid_tile, b1_pad, b1_r, Some(b1_top), None, b1_left);
-        let front_tile = render_badge_tile(front, f_side, f_r).test_id(&format!("{key_owned}-badge-0"));
+        let front_tile = render_badge_tile(front, f_side, f_r, false).test_id(&format!("{key_owned}-badge-0"));
         let front_wrapped = ring_wrap(front_tile, f_pad, f_r, None, Some(0.0), f_left);
         view().relative().size(px(slot)).child(back_tile).child(mid_wrapped).child(front_wrapped).into_element()
     }))
@@ -739,7 +745,7 @@ fn row_surface_bg(selected: bool, touch: bool) -> AdaptiveColor {
 
 /// One pill-card tab row representing a Rex window/tab inside a [`rex_pill_card`].
 ///
-/// Layout: leading dark `>_` / agent icon tile | single-line **primary** + muted inline path/detail
+/// Layout: leading `>_` / agent icon tile | single-line **primary** + muted inline path/detail
 /// | optional split-pane count | accessible status indicator (dot + label when non-idle) |
 /// trailing disclosure chevron on touch (or hover-revealed Acknowledge on desktop).
 #[allow(clippy::too_many_arguments)]
