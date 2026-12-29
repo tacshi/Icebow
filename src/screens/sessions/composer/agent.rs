@@ -192,6 +192,7 @@ pub(super) fn take_agent_with_model(desk: Desk, key: &SharedString, option: &Sha
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct ActiveComposerAgent {
     pub(super) id: Option<String>,
     pub(super) name: SharedString,
@@ -361,9 +362,10 @@ pub(super) fn agent(desk: Desk) -> impl IntoElement {
     let take = move |key: &SharedString| {
         take_agent(desk, key);
     };
-    let all = move || agent_options(desk);
+    let active = computed(move || active_composer_agent(desk));
+    let all = move || active.with(|active| choosable_options(&active.options, &active.preferred));
     let title = move || agent_menu_title(desk);
-    let named = move || active_composer_agent(desk).name;
+    let named = move || active.with(|active| active.name.clone());
     let agent = move || match named() {
         name if name.is_empty() => tr("app.sessions_composer.agent"),
         name => name,

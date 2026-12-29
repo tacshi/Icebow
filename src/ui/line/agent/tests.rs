@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 
 fn pick(key: &str, name: &str) -> Pick {
@@ -762,4 +764,82 @@ fn hover_tooltips_reveal_full_model_names_on_chip_and_rows() {
     app.hover(row_sel).unwrap();
     app.wait_for("id:model-row-tooltip >> text:/^Google \\/ Deep Research Max Preview \\(Apr-2026\\)$/").unwrap();
     app.wait_for("id:model-row-tooltip >> text:/^Long-horizon web and code research$/").unwrap();
+}
+
+/// How many times [`ManyModelsBench`] was asked for its agents, and for its settings.
+static ASKED: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+
+#[component]
+fn ManyModelsBench() -> impl IntoElement {
+    let model = signal(SharedString::from("m0"));
+    let mode = signal(SharedString::from("auto"));
+    let models = stored((0..300).map(|n| pick(&format!("m{n}"), &format!("Model {n}"))).collect::<Vec<_>>());
+    let takers = move || {
+        ASKED[0].fetch_add(1, Ordering::Relaxed);
+        // What is left of an agent's quota is of the model in use.
+        let open = Taker { quota_note: model.get(), ..taker("opencode", "OpenCode", true, models.get()) };
+        vec![open, taker("codex-acp", "Codex", false, vec![pick("gpt-5.4", "GPT-5.4")])]
+    };
+    let options = move || {
+        ASKED[1].fetch_add(1, Ordering::Relaxed);
+        let modes = vec![pick("ask", "Ask"), pick("plan", "Plan"), pick("auto", "Auto")];
+        vec![
+            option("model", "Model", "model", models.get(), &model.get()),
+            option("mode", "Mode", "mode", modes, &mode.get()),
+        ]
+    };
+    let content = move || {
+        view().flex_1().items_start().justify_end().p_6().child(
+            AgentMenu {
+                takers,
+                on_take: |_: &SharedString| {},
+                title: || SharedString::from("For this session"),
+                options,
+                on_open: || {},
+                on_choose: move |option: &SharedString, value: &SharedString| match option.as_str() {
+                    "model" => model.set(value.clone()),
+                    _ => mode.set(value.clone()),
+                },
+                on_pick_model: |_: &SharedString, _: &SharedString, _: &SharedString| {},
+                pinned: Vec::new,
+                on_pin: |_: &SharedString, _: &SharedString| {},
+            }
+            .build(|| SharedString::from("OpenCode")),
+        )
+    };
+    nsh_core::element::desktop::window().id("main").open(true).content(content)
+}
+
+#[test]
+fn a_long_list_shows_whole_and_a_pick_asks_for_agents_and_settings_once() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    let mut config = EngineConfig::new(Root::of::<ManyModelsBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size { width: px(900.0), height: px(640.0) };
+    let mut app = Headless::start(config).unwrap();
+    let asked = || ASKED.each_ref().map(|times| times.load(Ordering::Relaxed));
+
+    app.wait_for("label:/^Agent: OpenCode/").unwrap();
+    assert_eq!(asked(), [0, 1], "a closed menu needs the settings its chip shows, not the agents");
+    app.press("label:/^Agent: OpenCode/").unwrap();
+    app.wait_for("label:Model 0, chosen").unwrap();
+    app.wait_for("label:Model 299").unwrap();
+    assert_eq!(asked(), [1, 1]);
+
+    app.press("label:Model 2").unwrap();
+    app.wait_for("label:Model 2, chosen").unwrap();
+    app.wait_for("label:Model 299").unwrap();
+    assert_eq!(asked(), [2, 2]);
+
+    app.press("label:Plan").unwrap();
+    app.wait_for("label:Mode: Plan").unwrap();
+    assert_eq!(asked(), [2, 3]);
+
+    app.type_text("id:model-search", "model 29").unwrap();
+    app.wait_for_gone("label:Model 2, chosen", std::time::Duration::from_secs(2)).unwrap();
+    app.wait_for("label:Model 299, OpenCode").unwrap();
+    assert_eq!(asked(), [2, 3], "searching asks for nothing again");
 }
