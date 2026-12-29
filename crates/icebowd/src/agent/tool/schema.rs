@@ -130,16 +130,16 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": CLAIM,
-            "description": "Claims something only one session can use at a time (screen, simulator, a branch push) \
-                            right before you use it, never while building or preparing. Waits if held, or names the \
-                            holder after `seconds`. Ends with your turn; call release_claim as soon as you are done. \
-                            Also tells this computer's free RAM and CPU load.",
+            "description": "Claims something only one session can use at a time (the screen, one specific simulator, \
+                            a branch push) right before you use it, never while building or preparing. Waits if held, \
+                            or names the holder after `seconds`. Ends with your turn; call release_claim as soon as \
+                            you are done. Also tells this computer's free RAM and CPU load.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "what": {
                         "type": "string",
-                        "description": "Plain name, e.g. \"iOS simulator\", \"the screen\", \"pushing main in Icebow\"."
+                        "description": "Plain name, e.g. \"simulator <UDID>\", \"the screen\", \"pushing main in Icebow\"."
                     },
                     "why": {
                         "type": "string",
