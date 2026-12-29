@@ -7,7 +7,7 @@ use crate::{
     desk::Desk,
     ui::{AgentMenu, Choosable, Pick, Taker, quota_subtitle_for},
 };
-use icebow_proto::{OptionKind, SessionState, active_option_name};
+use icebow_proto::{Chosen, OptionKind, active_option_name};
 use nsh_core::prelude::*;
 
 pub(super) fn model_picks(options: &[icebow_proto::AgentOption]) -> (SharedString, Vec<Pick>) {
@@ -44,11 +44,12 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
         let model = active_model_name(&agent.options, if chosen { &preferred } else { &[] });
         agent.quota.as_ref().map(|q| quota_subtitle_for(q, &model, now)).unwrap_or_default()
     };
-    // A session that is not working can go on with another agent, told what came before.
+    // A session can go on with another agent, told what came before, which stops a turn it is in.
     if let Some(open) = host.open_session() {
-        if matches!(open.state, SessionState::Running | SessionState::Waiting) {
+        if !host.can_switch_agent() {
             return Vec::new();
         }
+        let interrupts = host.switching_interrupts();
         let taker = |agent: icebow_proto::AgentOffer| {
             let chosen = agent.name == open.agent;
             let quota_note = note_for(&agent, chosen).into();
@@ -57,6 +58,7 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
                 key: agent.id.into(),
                 name: agent.name.into(),
                 chosen,
+                interrupts: interrupts && !chosen,
                 host: None,
                 quota: agent.quota,
                 quota_note,
@@ -113,6 +115,7 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
                     key: agent.id.into(),
                     name: agent.name.into(),
                     chosen,
+                    interrupts: false,
                     host,
                     quota: agent.quota,
                     quota_note,
@@ -130,6 +133,7 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
             key: agent.id.into(),
             name: agent.name.into(),
             chosen,
+            interrupts: false,
             host: None,
             quota: agent.quota,
             quota_note,
@@ -143,7 +147,7 @@ pub(super) fn agent_takers(desk: Desk) -> Vec<Taker> {
 pub(super) fn take_agent(desk: Desk, key: &SharedString) -> bool {
     let mut host = desk.current();
     if host.open_session().is_some() {
-        host.switch_agent(key);
+        host.switch_agent(key, None);
         return true;
     }
     let auto_routing = untracked(|| desk.is_auto_routing());
@@ -176,6 +180,16 @@ pub(super) fn take_agent(desk: Desk, key: &SharedString) -> bool {
     let usual = agents.into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
     host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
     true
+}
+
+/// Takes the agent `key` set to the `model` of its option `option`.
+pub(super) fn take_agent_with_model(desk: Desk, key: &SharedString, option: &SharedString, model: &SharedString) {
+    let host = desk.current();
+    if untracked(|| host.open_session()).is_some() {
+        host.switch_agent(key, Some(Chosen { id: option.to_string(), value: model.to_string() }));
+    } else if take_agent(desk, key) {
+        desk.current().prefer(option, model);
+    }
 }
 
 pub(super) struct ActiveComposerAgent {
@@ -354,11 +368,6 @@ pub(super) fn agent(desk: Desk) -> impl IntoElement {
         name if name.is_empty() => tr("app.sessions_composer.agent"),
         name => name,
     };
-    let pick_model = move |agent_key: &SharedString, option_key: &SharedString, model_key: &SharedString| {
-        if take_agent(desk, agent_key) {
-            host().prefer(option_key, model_key);
-        }
-    };
     let shows = move || !named().is_empty() || takers().len() > 1 || !all().is_empty();
     when(shows, move || {
         AgentMenu {
@@ -368,7 +377,9 @@ pub(super) fn agent(desk: Desk) -> impl IntoElement {
             options: all,
             on_open: move || host().look_settings(),
             on_choose: move |option: &SharedString, value: &SharedString| choose_agent_option(desk, option, value),
-            on_pick_model: pick_model,
+            on_pick_model: move |agent: &SharedString, option: &SharedString, model: &SharedString| {
+                take_agent_with_model(desk, agent, option, model);
+            },
             pinned: move || prefs.pinned(),
             on_pin: move |agent_key: &SharedString, model_key: &SharedString| prefs.toggle_pin(agent_key, model_key),
         }
@@ -378,9 +389,59 @@ pub(super) fn agent(desk: Desk) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{AgentOption, Chosen, OptionChoice};
+    use icebow_client::{Link, Update};
+    use icebow_proto::{AgentOffer, AgentOption, Chosen, HostSettings, OptionChoice, SessionId, SessionState};
+    use nsh_core::prelude::*;
 
-    use super::choosable_options;
+    use super::{agent_takers, choosable_options};
+    use crate::{desk::Desk, screens::sessions::inbox::gone};
+
+    /// Says which agents a session can go on with: while it rests, while it works, and while it works
+    /// on a host that switches in the middle of a turn. One that stops the turn is marked.
+    #[component]
+    fn SwitchHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-switch-older-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let offer = |id: &str, name: &str| AgentOffer {
+            id: id.into(),
+            name: name.into(),
+            found: true,
+            ..AgentOffer::default()
+        };
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            agents: vec![offer("ink-acp", "Ink"), offer("quill-acp", "Quill")],
+            ..HostSettings::default()
+        })));
+        let id = SessionId("w-older1".into());
+        let is = |state| {
+            let session = icebow_proto::SessionSummary { state, agent: "Quill".into(), ..gone(&id) };
+            host.hear_for_test(Update::Sessions(vec![session]));
+        };
+        let offered = || {
+            let name = |taker: crate::ui::Taker| format!("{}{}", taker.name, if taker.interrupts { "!" } else { "" });
+            untracked(|| agent_takers(desk)).into_iter().map(name).collect::<Vec<_>>().join(" ")
+        };
+        is(SessionState::Done);
+        host.open(&id);
+        let rests = offered();
+        is(SessionState::Running);
+        let older = offered();
+        host.hear_for_test(Update::SwitchesMidTurn(true));
+        let newer = offered();
+        let _ = std::fs::remove_dir_all(&home);
+        view().child(text(format!("[{rests}] [{older}] [{newer}]")))
+    }
+
+    #[test]
+    fn a_host_too_old_to_switch_in_the_middle_of_a_turn_offers_other_agents_between_turns_only() {
+        use nsh_engine::{EngineConfig, Root};
+        let mut app =
+            nsh_testing::Headless::start(EngineConfig::new(Root::of::<SwitchHarness>())).expect("the app starts");
+        app.wait_for("text:[Ink Quill] [] [Ink! Quill]").unwrap();
+    }
 
     #[test]
     fn choosable_options_ignores_foreign_model_override_from_another_provider() {

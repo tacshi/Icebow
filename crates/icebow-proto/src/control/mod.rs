@@ -331,15 +331,22 @@ pub enum Call {
     SyncConfig { config: crate::SharedConfig },
     #[serde(rename = "sessions.option")]
     Prefer { session: SessionId, option: String, value: String },
-    /// Goes on with another of the host's agents in a session that is not working: it is told
-    /// what came before. When `resume` is true, immediately starts a turn on the new agent to
-    /// continue where the previous agent stopped.
+    /// Goes on with another of the host's agents in a session: it is told what came before. When
+    /// `resume` is true, immediately starts a turn on the new agent to continue where the previous
+    /// agent stopped.
     #[serde(rename = "sessions.agent")]
     SwitchAgent {
         session: SessionId,
         agent: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         resume: bool,
+        /// Stops the turn the session is in, if any, for the new agent to go on with at once.
+        /// Without it, and on older hosts, a session that is working keeps its agent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
+        /// What the new agent is set to before it begins, such as its model.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chosen: Vec<Chosen>,
     },
     #[serde(rename = "sessions.withdraw")]
     Withdraw { session: SessionId, held: String },

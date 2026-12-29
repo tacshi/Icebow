@@ -1131,6 +1131,8 @@ fn opened_feed_live(
                                 session: sid.clone(),
                                 agent: agent_id.clone(),
                                 resume: true,
+                                interrupt: false,
+                                chosen: Vec::new(),
                             });
                             true
                         });

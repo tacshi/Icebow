@@ -22,6 +22,7 @@ fn taker(key: &str, name: &str, chosen: bool, models: Vec<Pick>) -> Taker {
         key: key.to_owned().into(),
         name: name.to_owned().into(),
         chosen,
+        interrupts: false,
         host: None,
         quota: None,
         quota_note: SharedString::default(),
@@ -105,6 +106,52 @@ fn the_system_menu_offers_the_agents_then_each_setting_as_one_choice_and_says_wh
 }
 
 #[test]
+fn the_system_menu_takes_another_agent_with_one_of_its_models() {
+    let takers = [
+        taker("claude", "Claude", true, vec![pick("opus", "Opus")]),
+        Taker { quota_note: "94% left".into(), ..taker("codex", "Codex", false, vec![pick("o3", "o3")]) },
+        taker("quill", "Quill", false, Vec::new()),
+    ];
+    let items = agent_items(&takers, "", &[]);
+    let [claude, codex, quill] = items[0].items.as_slice() else { panic!("three agents: {items:?}") };
+    assert!(claude.items.is_empty(), "the models of the one it has are among its settings");
+    assert_eq!(claude.checked, Some(true));
+    assert_eq!((codex.label.as_str(), codex.subtitle.as_deref()), ("Codex", Some("94% left")));
+    let [o3] = codex.items.as_slice() else { panic!("one model: {codex:?}") };
+    assert_eq!(o3.label, "o3");
+    let model = Picked::Model { agent: "codex".into(), option: "model".into(), model: "o3".into() };
+    assert_eq!(picked(&o3.id), Some(model));
+    assert_eq!(picked(&quill.id), Some(Picked::Agent("quill".into())), "one with no models listed is taken as it is");
+}
+
+#[test]
+fn the_system_menu_says_when_another_agent_stops_the_turn() {
+    let mut takers = ["Claude", "Codex"].map(|name| taker(&name.to_lowercase(), name, name == "Codex", Vec::new()));
+    assert_eq!(agent_items(&takers, "", &[])[0].label, tr("app.line_agent.which_agent").as_str());
+    takers[0].interrupts = true;
+    assert_eq!(agent_items(&takers, "", &[])[0].label, tr(INTERRUPTS).as_str());
+}
+
+#[test]
+fn the_picker_warns_of_stopping_the_turn_only_where_another_agent_can_be_taken() {
+    let claude = taker("claude", "Claude", true, vec![pick("opus", "Opus")]);
+    let mut codex = taker("codex", "Codex", false, vec![pick("o3", "o3")]);
+    codex.interrupts = true;
+    let options = [option("model", "Model", "model", vec![pick("opus", "Opus")], "opus")];
+    let warns = |codex: &Taker, query: &str, shelf: Shelf| {
+        let takers = [claude.clone(), codex.clone()];
+        may_interrupt(&takers, &visible_models(&takers, &options, &[], query, &shelf, "Claude"))
+    };
+    assert!(!warns(&codex, "", Shelf::Chosen), "another model of the same agent does not stop the turn");
+    assert!(warns(&codex, "", Shelf::Agent("codex".into())));
+    assert!(warns(&codex, "o3", Shelf::Chosen));
+    codex.models.clear();
+    assert!(warns(&codex, "", Shelf::Chosen), "an agent with no models listed is taken as it is pressed");
+    codex.interrupts = false;
+    assert!(!warns(&codex, "", Shelf::Chosen));
+}
+
+#[test]
 fn one_agent_is_not_offered_and_an_agent_with_no_settings_offers_none() {
     let only = [taker("claude", "Claude", true, Vec::new())];
     assert!(agent_items(&only, "For this session", &[]).is_empty());
@@ -140,6 +187,7 @@ fn PickerBench() -> impl IntoElement {
                     key: "claude-agent-acp".into(),
                     name: "Claude Code".into(),
                     chosen: active.as_str() == "claude-agent-acp",
+                    interrupts: false,
                     host: None,
                     quota: None,
                     quota_note: "94% left".into(),
@@ -150,6 +198,7 @@ fn PickerBench() -> impl IntoElement {
                     key: "codex-acp".into(),
                     name: "Codex".into(),
                     chosen: active.as_str() == "codex-acp",
+                    interrupts: false,
                     host: None,
                     quota: None,
                     quota_note: SharedString::default(),
@@ -428,6 +477,7 @@ fn left_rail_shows_remote_host_sits_beside_models_and_keeps_effort_row_slim() {
                         key: "agy".into(),
                         name: "Antigravity".into(),
                         chosen: true,
+                        interrupts: false,
                         host: None,
                         quota: None,
                         quota_note: "99% left".into(),
@@ -438,6 +488,7 @@ fn left_rail_shows_remote_host_sits_beside_models_and_keeps_effort_row_slim() {
                         key: "claude".into(),
                         name: "Claude Code".into(),
                         chosen: false,
+                        interrupts: false,
                         host: Some("ROCKYPC".into()),
                         quota: None,
                         quota_note: "ROCKYPC \u{00b7} 94% left".into(),

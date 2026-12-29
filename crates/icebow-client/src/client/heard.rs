@@ -30,6 +30,7 @@ impl Keeper {
         emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
         emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
         emit(&self.hear, Update::RewindsFiles(theirs.has(Feature::RewindFiles)));
+        emit(&self.hear, Update::SwitchesMidTurn(theirs.has(Feature::SwitchMidTurn)));
         emit(&self.hear, Update::SearchesSessions(theirs.has(Feature::SearchSessions)));
         emit(&self.hear, Update::ActsOnGit(theirs.has(Feature::GitActs)));
         emit(&self.hear, Update::ClockAhead(theirs.clock_ahead_ms(asked_ms, heard_ms)));

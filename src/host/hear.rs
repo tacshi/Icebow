@@ -217,6 +217,7 @@ impl Host {
             }
             Update::SupportsAutoMerge(yes) => self.supports_auto_merge.set(yes),
             Update::RewindsFiles(yes) => self.rewinds_files.set(yes),
+            Update::SwitchesMidTurn(yes) => self.switches_mid_turn.set(yes),
             Update::ActsOnGit(yes) => self.git.hear_can(yes),
             Update::SearchesSessions(yes) => self.words.hear_can(yes),
             Update::SessionMatches { query, matches } => self.hear_where_it_was_said(&query, matches),

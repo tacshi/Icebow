@@ -52,6 +52,9 @@ pub enum Feature {
     GitActs,
     /// Teams have tasks (`board.task`, `TeamSnapshot.tasks`).
     TeamTasks,
+    /// A session can go on with another agent in the middle of a turn (`sessions.agent` with
+    /// `interrupt`).
+    SwitchMidTurn,
 }
 
 impl Feature {
@@ -73,6 +76,7 @@ impl Feature {
             Feature::SearchSessions => "search_sessions",
             Feature::GitActs => "git_acts",
             Feature::TeamTasks => "team_tasks",
+            Feature::SwitchMidTurn => "switch_mid_turn",
         }
     }
 }

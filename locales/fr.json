@@ -655,6 +655,7 @@
       "full_screen": "Plein écran"
     },
     "line_agent": {
+      "another_agent_stops_this_turn": "Un autre agent arrête ce tour et reprend à partir de là",
       "clear_search": "Effacer la recherche",
       "effort": "Effort",
       "models": "Modèles",
@@ -2568,6 +2569,7 @@
     "stopped_pr_watch": "Suivi de PR arrêté",
     "stopped_task": "Tâche arrêtée",
     "stopped_task_id": "Tâche arrêtée : %{id}",
+    "stopped_to_go_on_with_name": "Arrêté pour continuer avec %{name}.",
     "stopped_while_preparing_the_repository": "Arrêté pendant la préparation du dépôt.",
     "stopping_dev_server": "Arrêt du serveur de dev…",
     "subagent_role": "Sous-agent · %{role}",
@@ -2599,6 +2601,7 @@
     "use_touch_id_or_your_password_if_macos_a": "Utilisez **Touch ID** ou votre mot de passe si macOS le demande",
     "use_your_apps": "Utiliser vos apps",
     "waiting_for_another_session": "En attente d’une autre session…",
+    "waiting_for_the_previous_agent_to_stop": "En attente de l’arrêt de l’agent précédent…",
     "waiting_for_what_held_by_title": "En attente de %{what}, détenu par « %{title} »",
     "went_on_with_name_told_what_came_before": "Relais passé à %{name}, informé de ce qui précède",
     "work_in_documents_desktop_and_downloads": "Travailler dans Documents, Bureau et Téléchargements sans que macOS interrompe pour demander.",

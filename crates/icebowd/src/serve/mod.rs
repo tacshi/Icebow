@@ -977,7 +977,8 @@ impl Connection {
             .with(Feature::RewindFiles, true)
             .with(Feature::SearchSessions, true)
             .with(Feature::GitActs, true)
-            .with(Feature::TeamTasks, true);
+            .with(Feature::TeamTasks, true)
+            .with(Feature::SwitchMidTurn, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await

@@ -655,6 +655,7 @@
       "full_screen": "全螢幕"
     },
     "line_agent": {
+      "another_agent_stops_this_turn": "選擇其他代理會停止目前回合，並從中斷處繼續",
       "clear_search": "清除搜尋",
       "effort": "推理強度",
       "models": "模型",
@@ -2568,6 +2569,7 @@
     "stopped_pr_watch": "已停止 PR 監看",
     "stopped_task": "已停止任務",
     "stopped_task_id": "已停止任務：%{id}",
+    "stopped_to_go_on_with_name": "已停止，改由 %{name} 繼續。",
     "stopped_while_preparing_the_repository": "在準備儲存庫時已停止。",
     "stopping_dev_server": "正在停止開發伺服器…",
     "subagent_role": "子代理 · %{role}",
@@ -2599,6 +2601,7 @@
     "use_touch_id_or_your_password_if_macos_a": "如 macOS 要求，請使用 **Touch ID** 或密碼",
     "use_your_apps": "使用你的 App",
     "waiting_for_another_session": "正在等待另一個工作階段…",
+    "waiting_for_the_previous_agent_to_stop": "正在等待上一個代理停止…",
     "waiting_for_what_held_by_title": "正在等待 %{what}，目前由「%{title}」佔用",
     "went_on_with_name_told_what_came_before": "已交由 %{name} 接手，並告知先前內容",
     "work_in_documents_desktop_and_downloads": "在「文件」「桌面」和「下載項目」中工作，macOS 不會中途詢問。",

@@ -46,6 +46,9 @@ pub(crate) use tool::{
     format_elapsed, load_now, sync_plugin_tool_policies,
 };
 
+/// How long an agent told to stop has to end its turn by itself.
+pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(10);
+
 /// Whether `asked` begins with a `/` command, which an agent runs only when nothing comes before it.
 /// A path (`/usr/bin`) is not one.
 pub(crate) fn is_command(asked: &str) -> bool {

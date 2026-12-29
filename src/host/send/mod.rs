@@ -4,6 +4,11 @@ use super::*;
 use crate::i18n::{plugin_command_description, plugin_name, tr, tr_args_string, tr_string};
 use crate::timeline::HostClock;
 
+/// Whether the session is in a turn, also one that waits on the person's answer.
+fn works(session: &SessionSummary) -> bool {
+    matches!(session.state, SessionState::Running | SessionState::Waiting)
+}
+
 /// Orders `projects` by when each was last used: the latest `updated_ms` across `sessions` working
 /// in that project, falling back to `project.added_ms` so a newly added folder counts as just used.
 /// Ties preserve their incoming order.
@@ -1081,7 +1086,7 @@ impl Host {
     /// it works already.
     fn expect_follow_up(&self, session: &SessionId) -> bool {
         let known = self.sessions.with_untracked(|sessions| sessions.iter().find(|s| s.id == *session).cloned());
-        let Some(summary) = known.filter(|s| !matches!(s.state, SessionState::Running | SessionState::Waiting)) else {
+        let Some(summary) = known.filter(|s| !works(s)) else {
             return false;
         };
         let mut expected = false;
@@ -1489,16 +1494,39 @@ impl Host {
         }
     }
 
-    /// Goes on with the agent `id` in the open session, which is told what came before.
-    pub(crate) fn switch_agent(&self, id: &str) {
+    /// Goes on with the agent `id` in the open session, which is told what came before, set to
+    /// `model` when one was picked with it. A turn the session is in stops for it to go on with.
+    pub(crate) fn switch_agent(&self, id: &str, model: Option<Chosen>) {
         let Some(session) = self.open.get_untracked() else { return };
-        if self
-            .open_session()
-            .is_some_and(|open| self.agents().iter().any(|agent| agent.id == id && agent.name == open.agent))
-        {
-            return;
+        let open = untracked(|| self.open_session());
+        let agents = untracked(|| self.agents());
+        let has_it =
+            open.as_ref().is_some_and(|open| agents.iter().any(|agent| agent.id == id && agent.name == open.agent));
+        if !has_it {
+            let interrupt = open.is_some_and(|open| works(&open));
+            // The new agent begins at once, so its model goes with the switch, not after it.
+            let chosen = model.iter().filter(|_| interrupt).cloned().collect();
+            self.command(Call::SwitchAgent { session, agent: id.to_owned(), resume: false, interrupt, chosen });
+            if interrupt {
+                return;
+            }
         }
-        self.command(Call::SwitchAgent { session, agent: id.to_owned(), resume: false });
+        if let Some(model) = model {
+            self.prefer(&model.id, &model.value);
+        }
+    }
+
+    /// Whether the open session can go on with another agent now. An older host switches it only
+    /// between turns.
+    pub(crate) fn can_switch_agent(&self) -> bool {
+        self.switches_mid_turn.get() || !self.open_session().is_some_and(|open| works(&open))
+    }
+
+    /// Whether taking another agent now would stop a turn of the open session for it to go on with. A
+    /// plan that waits for the person's word is kept for them to answer to the new agent instead.
+    pub(crate) fn switching_interrupts(&self) -> bool {
+        let plan_waits = |open: &SessionSummary| open.request.as_ref().is_some_and(|asked| asked.plan.is_some());
+        self.open_session().is_some_and(|open| works(&open) && !plan_waits(&open))
     }
 
     pub(super) fn new_session_options_of(&self, settings: &HostSettings) -> Vec<AgentOption> {

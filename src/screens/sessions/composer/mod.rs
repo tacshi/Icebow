@@ -44,6 +44,7 @@ mod reply;
 
 use self::agent::{
     active_model_name, agent, agent_menu_title, agent_options, agent_takers, choose_agent_option, take_agent,
+    take_agent_with_model,
 };
 use attach::{add, attached_row, remote_files, ways_to_add};
 use places::*;
@@ -421,6 +422,9 @@ fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
         takers: move || agent_takers(desk),
         on_take: move |key: &SharedString| {
             take_agent(desk, key);
+        },
+        on_pick_model: move |agent: &SharedString, option: &SharedString, model: &SharedString| {
+            take_agent_with_model(desk, agent, option, model);
         },
         title: move || agent_menu_title(desk),
         options: move || agent_options(desk),

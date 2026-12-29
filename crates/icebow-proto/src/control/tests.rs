@@ -19,6 +19,28 @@ fn a_request_reads_as_the_protocol_document_shows_it() {
 }
 
 #[test]
+fn switching_the_agent_stops_a_turn_only_when_it_says_so() {
+    let session = SessionId("w1".into());
+    let rests = Call::SwitchAgent {
+        session: session.clone(),
+        agent: "codex-acp".into(),
+        resume: false,
+        interrupt: false,
+        chosen: Vec::new(),
+    };
+    let json = json!({ "method": "sessions.agent", "params": { "session": "w1", "agent": "codex-acp" } });
+    assert_eq!(serde_json::to_value(&rests).unwrap(), json, "as hosts that know no interrupting read it");
+    assert_eq!(serde_json::from_value::<Call>(json).unwrap(), rests);
+
+    let chosen = vec![Chosen { id: "model".into(), value: "o3".into() }];
+    let stops = Call::SwitchAgent { session, agent: "codex-acp".into(), resume: false, interrupt: true, chosen };
+    let params = json!({
+        "session": "w1", "agent": "codex-acp", "interrupt": true, "chosen": [{ "id": "model", "value": "o3" }]
+    });
+    assert_eq!(serde_json::to_value(&stops).unwrap(), json!({ "method": "sessions.agent", "params": params }));
+}
+
+#[test]
 fn where_a_new_sessions_work_goes_is_carried_in_branching() {
     let from_main = Saying {
         text: "Fix the test".into(),
