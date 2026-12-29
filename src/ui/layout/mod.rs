@@ -24,12 +24,18 @@ use super::{
 };
 use crate::keybindings::NavZone;
 
+/// How high what stays at the bottom last was, for the frame that takes over as a display folds or
+/// a window crosses a breakpoint: its pages keep that room until it has measured its own.
+#[derive(Clone, Copy)]
+struct LastRoom(Stored<f32>);
+
 pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
     let form = computed(|| (room::panes(), room::fingers()));
     let built = std::cell::Cell::new(false);
+    provide_context(LastRoom(stored(0.0)));
     dynamic(move || {
         let _form = form.get();
-        if built.replace(true) && !reduce_motion() {
+        if built.replace(true) && !untracked(reduce_motion) {
             let arrives = LayoutTransition::new(LayoutCurve::EaseOut, motion::INSTANT);
             animate_layout(LayoutAnimation { create: Some(arrives), update: None, delete: None });
         }
@@ -42,12 +48,12 @@ pub fn panes() -> bool {
 }
 
 /// What stays at the bottom over the pages (the Line): its height, and the
-/// scroll views running under it, the newest on top.
+/// pages it lies over, the newest on top.
 #[derive(Clone, Copy)]
 struct Underneath {
     room: Signal<f32>,
-    scrolls: Signal<Vec<ElementRef>>,
-    kept: Stored<Vec<ElementRef>>,
+    pages: Signal<Vec<hinge::Page>>,
+    kept: Stored<Vec<hinge::Page>>,
     /// How far above the bottom a home page holds the Line, in its middle: 0 at the bottom.
     lift: Signal<f32>,
     /// True while the bottom composer has stepped aside (e.g. Glance or Rex is active), so the
@@ -58,6 +64,10 @@ struct Underneath {
     /// Number of mounted bottom `Line` composers (`> 0` while composing or in a session, `0` when
     /// only the floating glass dock is shown on the phone session list).
     composer_count: Signal<usize>,
+    /// Height of the [`KeyboardAccessory`] under the frame.
+    accessory: Signal<f32>,
+    /// Whether the Stage is beside the pane, where it says so ([`docks_beside`]).
+    beside: Signal<Option<Memo<bool>>>,
 }
 
 /// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
@@ -102,14 +112,17 @@ impl Overhead {
 /// Keeps what stays at the bottom over the pages (the Line) and what the system's bar takes at
 /// their top, for what floats over them.
 pub fn leave_room_underneath() {
+    let last = use_context::<LastRoom>().map_or(0.0, |LastRoom(last)| last.with(|last| *last));
     provide_context(Underneath {
-        room: signal(0.0),
-        scrolls: signal(Vec::new()),
+        room: signal(last),
+        pages: signal(Vec::new()),
         kept: stored(Vec::new()),
         lift: signal(0.0),
         aside: signal(false),
         scope_height: signal(0.0),
         composer_count: signal(0),
+        accessory: signal(0.0),
+        beside: signal(None),
     });
     provide_context(Overhead(signal(0.0)));
 }
@@ -140,11 +153,6 @@ pub(crate) fn register_line_composer() {
     });
 }
 
-pub fn room_below() -> impl Fn() -> f32 + Copy {
-    let room = use_context::<Underneath>();
-    move || room.map_or(0.0, |room| if room.aside.get() { 0.0 } else { room.room.get() })
-}
-
 /// How far the system's bar reaches into what covers the pages, whose top is the safe area's: a
 /// panel hanging from the bar starts below it. Nothing on a computer, whose own bar is above them.
 pub fn room_above() -> impl Fn() -> f32 + Copy {
@@ -155,53 +163,35 @@ pub fn room_above() -> impl Fn() -> f32 + Copy {
 /// `scroll` runs under what stays at the bottom while it is shown: that
 /// shapes its edge, so what scrolls under it fades out (iOS).
 fn runs_underneath(scroll: ElementRef) {
-    let Some(under) = use_context::<Underneath>() else { return };
-    let add = move || {
-        let next = under.kept.try_with(|kept| {
-            if !kept.contains(&scroll) {
-                kept.push(scroll);
-            }
-            kept.clone()
-        });
-        if let Some(next) = next {
-            under.scrolls.try_set(next);
-        }
-    };
-    let remove = move || {
-        let left = under.kept.try_with(|kept| {
-            let before = kept.len();
-            kept.retain(|one| *one != scroll);
-            (kept.len() != before).then(|| kept.clone())
-        });
-        if let Some(Some(left)) = left {
-            under.scrolls.try_set(left);
-        }
-    };
-    if let Some(active) = crate::keybindings::PaneActive::current() {
-        effect(move || {
-            if active.get() {
-                add();
-            } else {
-                remove();
-            }
-        });
-    } else {
-        add();
-    }
-    cleanup(remove);
+    hinge::show_page(hinge::Page { view: scroll, scrolls: true, spans: false });
 }
+
+/// The least of a page left to read over the keyboard on a short screen, beside its bar and what
+/// stays underneath: about two lines and a half.
+const SHORT_PAGE: f32 = 64.0;
 
 /// The keyboard leaves no room for the bar above what stays underneath.
 fn squeezed() -> impl Fn() -> bool + Copy {
-    let room = room_below();
+    let foot = hinge::foot_height();
+    let shelf = hinge::shelf();
     move || {
         let typing = keyboard_height().0;
-        typing > 0.0 && window().height.0 - safe_area().top.0 - typing < BAR + room()
+        if typing <= 0.0 {
+            return false;
+        }
+        let below = match shelf() {
+            // The bar and the keyboard are on either side of the fold.
+            Shelf::Deck { .. } => return false,
+            Shelf::Above { under } => typing + under,
+            Shelf::Open => typing,
+        };
+        let page = if room::short_touch() { SHORT_PAGE } else { 0.0 };
+        window().height.0 - safe_area().top.0 - below < BAR + foot() + page
     }
 }
 
 pub fn kept_in_view<M>(content: impl IntoChild<M>) -> View {
-    let room = room_below();
+    let room = hinge::covered_below();
     let reach = element_ref();
     let laid_out = signal(false);
     effect(move || {
@@ -1069,6 +1059,9 @@ fn desktop_scope_blur(
     })
 }
 
+/// The widest the sidebar gets, as the left page of a book: how far it follows a finger.
+const WIDEST_SIDE: f32 = 640.0;
+
 fn swipeable_sidebar(
     list: View,
     side: impl Fn() -> bool + Copy + 'static,
@@ -1079,7 +1072,7 @@ fn swipeable_sidebar(
         return list;
     };
     let drag_x = animated_value(0.0);
-    let slide_left = drag_x.node().interpolate(&[-INBOX, 0.0], &[-INBOX, 0.0]);
+    let slide_left = drag_x.node().interpolate(&[-WIDEST_SIDE, 0.0], &[-WIDEST_SIDE, 0.0]);
     list.test_id("sidebar-pane")
         .bind_translate_x(&slide_left)
         .pan_values(Some(&drag_x), None)
@@ -1112,7 +1105,7 @@ fn sidebar_reveal_edge(
     on_show_side: Option<std::rc::Rc<dyn Fn()>>,
 ) -> Option<AnyElement> {
     let above = room_above();
-    let below = room_below();
+    let below = hinge::covered_below();
     (!is_desktop()).then_some(on_show_side).flatten().map(|on_show_side| {
         when(
             move || !side() && !stage_full(),
@@ -1155,7 +1148,7 @@ fn stage_reveal_edge(
     stage_open: Option<std::rc::Rc<dyn Fn() -> bool>>,
 ) -> Option<AnyElement> {
     let above = room_above();
-    let below = room_below();
+    let below = hinge::covered_below();
     (!is_desktop()).then(|| on_open_stage.zip(stage_open)).flatten().map(|(on_open_stage, is_stage_open)| {
         when(
             move || !is_stage_open() && !stage_full(),
@@ -1437,8 +1430,10 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     .h(px(0.0));
     let foot_aside = move || room.is_some_and(|room| room.aside.get());
     let edge = move || {
-        if foot_aside() { None } else { room.and_then(|room| room.scrolls.with(|scrolls| scrolls.last().copied())) }
+        let room = room.filter(|room| !foot_aside() && !matches!(room.shelf(), Shelf::Deck { .. }))?;
+        room.pages.with(|pages| pages.iter().rev().find(|page| page.scrolls).map(|page| page.view))
     };
+    let last_room = use_context::<LastRoom>();
     let phone_foot = !is_desktop() && !room::panes();
     let foot = overlay_column(foot)
         .pt(px(if phone_foot { 4.0 } else { 8.0 }))
@@ -1448,6 +1443,9 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .on_layout(move |bounds: &Bounds<Points>| {
             if let Some(room) = room {
                 room.room.set(bounds.size.height.0);
+            }
+            if let Some(LastRoom(last)) = last_room {
+                last.replace(bounds.size.height.0);
             }
         });
     let scope_height = move || room.map_or(0.0, |room| room.scope_height.get());
@@ -1467,11 +1465,28 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
             }
         });
     }
+    let stage_beside = {
+        let open = swipes.stage_open.clone();
+        move || match room.and_then(|room| room.beside.get()) {
+            Some(open) => open.get(),
+            None => open.as_ref().is_some_and(|open| open()),
+        }
+    };
+    let columns = computed(move || match room::panes() {
+        true => hinge::columns_in(room::fold_posture(), side(), stage_beside()),
+        false => hinge::columns_in(room::FoldPosture::Flat, false, false),
+    });
+    let page_ends = move || room.map_or(0.0, Underneath::page_ends);
+    let side_ends = {
+        let shelf = hinge::shelf();
+        move || shelf().under()
+    };
+    let around_fold = element_ref();
+    hinge::follows_fold(around_fold);
     let below = view()
         .absolute()
-        .left_0()
         .right_0()
-        .style_with(move |s| s.bottom(px(room.map_or(0.0, |room| room.lift.get()))))
+        .style_with(move |s| s.left(px(columns.get().lead)).bottom(px(room.map_or(0.0, Underneath::held_at))))
         .pointer_events(PointerEvents::BoxNone)
         .element_ref(&lifted)
         .child(scope_blur)
@@ -1489,13 +1504,14 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
                         .absolute()
                         .right_0()
                         .top(move || px(safe_area().top.0))
-                        .bottom_0()
+                        .bottom(move || px(side_ends()))
                         .w(px(1.0))
+                        .style_when(move || columns.get().after_side > 0.0, |s| s.hidden())
                         .bg(crate::ui::paint::BORDER)
                         .pointer_events(PointerEvents::None)
                 });
                 let list = view()
-                    .w(px(INBOX))
+                    .style_with(move |s| s.w(px(columns.get().side)).pb(px(side_ends())))
                     .flex_shrink_0()
                     .when(is_desktop(), |v| v.border_r(px(1.0)).border_color(crate::ui::paint::BORDER))
                     .when(!is_desktop(), |v| v.relative())
@@ -1505,29 +1521,58 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
                 let list = swipeable_sidebar(list, side, stage_full, swipes.on_hide_side);
                 let sidebar_edge = sidebar_reveal_edge(side, stage_full, swipes.on_show_side);
                 let stage_edge = stage_reveal_edge(stage_full, swipes.on_open_stage, swipes.stage_open);
+                let page = view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .style_with(move |s| s.pl(px(columns.get().lead)).pb(px(page_ends())))
+                    .child(pane);
                 let beside = view()
                     .flex_1()
                     .min_w(px(0.0))
                     .relative()
+                    .style_with(move |s| match columns.get().pane {
+                        Some(width) => s.flex_none().basis(px(width)),
+                        None => s,
+                    })
                     .style_when(stage_full, |s| s.hidden())
-                    .child(view().flex_1().min_h(px(0.0)).child(pane))
+                    .child(page)
                     .child(below)
                     .child(sidebar_edge)
                     .child(stage_edge);
-                view().flex_1().min_h(px(0.0)).flex_row().child(list).child(beside).child(stage)
-            } else {
+                let after_side =
+                    hinge::gutter("fold-after-side", move || if stage_full() { 0.0 } else { columns.get().after_side });
+                let before_stage =
+                    hinge::gutter(
+                        "fold-before-stage",
+                        move || {
+                            if stage_full() { 0.0 } else { columns.get().before_stage }
+                        },
+                    );
                 view()
                     .flex_1()
                     .min_h(px(0.0))
-                    .relative()
-                    .child(view().flex_1().min_h(px(0.0)).child(inbox))
-                    .child(below)
+                    .flex_row()
+                    .child(list)
+                    .child(after_side)
+                    .child(beside)
+                    .child(before_stage)
+                    .child(stage)
+            } else {
+                let page = view().flex_1().min_h(px(0.0)).style_with(move |s| s.pb(px(page_ends()))).child(inbox);
+                view().flex_1().min_h(px(0.0)).relative().child(page).child(below)
             };
+            let body = body.element_ref(&around_fold);
             wrap_top_bar(top, sub, body, cover)
         }
     };
     let shown = || keyboard_height().0 > 0.0;
-    let accessory = use_context::<KeyboardAccessory>().map(|a| (a.render)());
+    let accessory = use_context::<KeyboardAccessory>().map(|a| {
+        view().flex_shrink_0().child((a.render)()).on_layout(move |bounds: &Bounds<Points>| {
+            if let Some(room) = room {
+                room.accessory.set(bounds.size.height.0);
+            }
+        })
+    });
     tokens::pictured(view().flex_1().pb_keyboard()).text_color(crate::ui::paint::FOREGROUND).child(
         view()
             .flex_1()
@@ -1543,7 +1588,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
 /// A list that fills the page, named `name` for screen readers.
 #[allow(dead_code)]
 pub fn feed<M>(name: &'static str, content: impl IntoChild<M>) -> impl IntoElement {
-    let room = room_below();
+    let room = hinge::covered_below();
     scrolling()
         .test_id("feed")
         .label(name)
@@ -1553,29 +1598,62 @@ pub fn feed<M>(name: &'static str, content: impl IntoChild<M>) -> impl IntoEleme
 
 /// `body` filling the whole window, or the whole screen of a phone or a tablet, over everything,
 /// on a dark ground, with `corner`'s buttons over its top right. Escape puts it away, as
-/// `on_back` does.
+/// `on_back` does. On a tabletop it stands above the fold.
+#[allow(dead_code)]
 pub fn filling<C, B>(
     name: &'static str,
     corner: impl IntoChild<C>,
     body: impl IntoChild<B>,
     on_back: impl Fn() + Copy + 'static,
 ) -> AnyElement {
+    filling_with_deck(name, corner, body, None::<View>, on_back)
+}
+
+/// As [`filling`], with `deck` below the fold of a tabletop: what is pressed to work what `body`
+/// shows. It is out of sight in any other posture, and under the keyboard.
+pub fn filling_with_deck<C, B, D>(
+    name: &'static str,
+    corner: impl IntoChild<C>,
+    body: impl IntoChild<B>,
+    deck: impl IntoChild<D>,
+    on_back: impl Fn() + Copy + 'static,
+) -> AnyElement {
     let ground = overlay().inset_0().focusable(false).bg(|| tokens::ink(Ink::Scrim));
     let corner = view()
         .absolute()
-        .top(move || px(8.0 + safe_area().top.0))
-        .right(move || px(8.0 + safe_area().right.0))
+        .top(move || px(8.0 + safe_area().top.0 + room::occlusion_insets().top.0))
+        .right(move || px(8.0 + safe_area().right.0 + room::occlusion_insets().right.0))
         .flex_row()
         .items_center()
         .gap_2()
         .test_id("filling-corner")
         .child(corner);
+    let below_fold = || match room::fold_posture() {
+        room::FoldPosture::Tabletop { bottom_height, .. } => Some(bottom_height),
+        _ => None,
+    };
+    // What the body keeps clear of the keyboard is its own.
+    let under = move || {
+        let hinge = room::fold_posture().hinge_height();
+        below_fold().map_or(0.0, |deck| (deck + hinge - keyboard_height().0).max(0.0))
+    };
+    let deck = view()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(move || px(safe_area().bottom.0))
+        .px_safe_area()
+        .style_with(move |s| s.h(px(below_fold().unwrap_or(0.0))))
+        .style_when(move || below_fold().is_none() || keyboard_height().0 > 0.0, |s| s.hidden())
+        .test_id("filling-deck")
+        .child(deck);
     let front = overlay()
         .inset_0()
         .pt_safe_area()
         .px_safe_area()
         .pb_safe_area()
-        .child(view().flex_1().min_h(px(0.0)).child(body))
+        .child(view().flex_1().min_h(px(0.0)).style_with(move |s| s.pb(px(under()))).child(body))
+        .child(deck)
         .child(corner);
     nsh_base::dialog()
         .label(crate::i18n::tr_or_literal(name))
@@ -1639,7 +1717,7 @@ fn following_with<M>(
             reading.to_end();
         }
     });
-    let room = room_below();
+    let room = hinge::covered_below();
     let below = move || if under_line { room() } else { 0.0 };
     let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below())));
     if under_line {
@@ -1718,6 +1796,7 @@ fn to_the_end(flowing: bool) -> View {
 
 mod bar;
 mod follow;
+mod hinge;
 mod lists;
 mod menu;
 mod pages;
@@ -1726,6 +1805,9 @@ mod reading;
 mod sheets;
 mod stage_scroll;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
+pub(crate) use hinge::INBOX;
+use hinge::Shelf;
+pub use hinge::{book_split_in, docks_beside, fold_gutter, room_below, spans_fold_when};
 pub use lists::*;
 pub use menu::{anchored_menu, system_menu};
 pub use pages::*;

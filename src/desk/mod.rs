@@ -51,12 +51,13 @@ use self::{
     plugins::DesktopPlugins,
     shared::load_shared_config,
 };
+pub(crate) use crate::host::TeamDraftMember;
 use crate::{
     drafts::Drafts,
     host::{Host, Place, Shared},
     keybindings::Keybindings,
     prefs::{LocalHost, Prefs},
-    stage::{Stage, should_park_side},
+    stage::{Stage, should_park_side_in_posture},
 };
 
 /// A non-archived `@provider` sidecar bound to a parent session, along with the host running it.
@@ -193,6 +194,8 @@ pub(crate) struct Desk {
     stage: Stage,
     sign_ins: sign_in::SignIns,
     sidecar_drafts: Signal<HashMap<(PathBuf, Option<SessionId>), SidecarDraft>>,
+    team_next_uid: Stored<u64>,
+    team_setup_for: Signal<Option<(PathBuf, SessionId)>>,
     sidecar_panes: Signal<HashMap<order::SessionKey, sidecars::SessionSidecarPane>>,
     sidecar_tracker: Stored<sidecars::SidecarActivityTracker>,
     sidecar_unread_version: Signal<u64>,
@@ -269,6 +272,8 @@ impl Desk {
             stage,
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
+            team_next_uid: stored(1),
+            team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
@@ -338,6 +343,8 @@ impl Desk {
             stage,
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
+            team_next_uid: stored(1),
+            team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
@@ -407,6 +414,8 @@ impl Desk {
             stage,
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
+            team_next_uid: stored(1),
+            team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
@@ -1546,7 +1555,7 @@ impl Desk {
     fn make_room_for_sidebar(&self) {
         self.stage.set_parked_side(false);
         let (width, split) = (crate::ui::across(), crate::ui::panes());
-        if should_park_side(width, split, untracked(|| self.stage.is_docked())) {
+        if should_park_side_in_posture(width, split, untracked(|| self.stage.is_docked()), crate::ui::fold_posture()) {
             self.stage.close();
         }
         if crate::ui::should_park_side_for_glance(width, split, untracked(|| self.glancing())) {

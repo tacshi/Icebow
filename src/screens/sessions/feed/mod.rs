@@ -23,10 +23,11 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going, SpawnedCard},
     ui::{
-        Emblem, Finding, HandBack, Icon, KeptInputs, LineField, Marks, Mentions, Named, NavFocusable, OpenLink,
-        PluginEmblems, QuotaTone, Quoting, Reading, RoleCardStatus, RoleCards, Size, StartedCards, Unfolded, Variant,
-        Waiting, action_button, bindable, button, following, following_in_stage, history, icon_action_button, note,
-        offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
+        BOARD_BUILTIN_HANDLES, Emblem, Finding, HandBack, Icon, KeptInputs, LineField, Marks, Mentions, Named,
+        NavFocusable, OpenLink, PluginEmblems, QuotaTone, Quoting, Reading, RoleCardStatus, RoleCards, Size,
+        StartedCards, TeamBoardCards, Unfolded, Variant, Waiting, action_button, bindable, button, following,
+        following_in_stage, history, icon_action_button, known_board_handles, note, offer_card, panes, row,
+        said_by_person, stall_warning_strip, stopped_strip, unfolded, waiting, waiting_list,
     },
 };
 
@@ -1245,6 +1246,62 @@ fn opened_feed_live(
             desk.stage().reveal_main_composer();
         }),
     });
+    let team_root_host = move || {
+        let meta = of().team?;
+        let root_host = meta.root_host.as_ref().and_then(|id| desk.host_by_id(id)).unwrap_or(host);
+        Some((root_host, meta.root))
+    };
+    provide_context(TeamBoardCards {
+        board_beside: Rc::new(move |seq| {
+            if in_stage {
+                return false;
+            }
+            let Some((root_host, root)) = team_root_host() else { return false };
+            if !desk.stage().is_team_board_beside(&root) {
+                return false;
+            }
+            // Older posts aged past the Board's 100-post window fall back to a full standalone card.
+            seq.is_some_and(|seq| {
+                root_host.team_for(&root).is_some_and(|snap| snap.posts.iter().any(|post| post.seq == seq))
+            })
+        }),
+        open_post: Rc::new(move |seq| {
+            if let Some((_, root)) = untracked(team_root_host) {
+                desk.stage().open_team_board_post(root, seq);
+            }
+        }),
+        hovered_post: Rc::new(move || {
+            let (_, root) = team_root_host()?;
+            desk.stage().hovered_team_post(&root)
+        }),
+        set_hovered_post: Rc::new(move |seq| {
+            let target = seq.and_then(|seq| untracked(team_root_host).map(|(_, root)| (root, seq)));
+            desk.stage().set_hovered_team_post(target);
+        }),
+        flashed_post: Rc::new(move || {
+            let (_, root) = team_root_host()?;
+            desk.stage().flashed_team_post(&root)
+        }),
+        self_handles: Rc::new(move || {
+            let session = of();
+            let mut handles = vec![session.id.0];
+            if session.team.as_ref().is_some_and(|team| team.is_root) {
+                handles.push("root".to_owned());
+            }
+            handles
+        }),
+        known_handles: Rc::new(move || match team_root_host() {
+            Some((root_host, root)) => match root_host.team_for(&root) {
+                Some(snap) => known_board_handles(&snap),
+                None => BOARD_BUILTIN_HANDLES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .chain(std::iter::once(root.0.to_ascii_lowercase()))
+                    .collect(),
+            },
+            None => BOARD_BUILTIN_HANDLES.iter().map(|s| (*s).to_owned()).collect(),
+        }),
+    });
     provide_context(RoleCards {
         status: Rc::new(move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>| {
             let on = match remote_host {
@@ -1430,7 +1487,7 @@ fn queued(
 ) -> impl IntoElement {
     let held = move || {
         let session = host.session(&id()).map(|session| session.held).unwrap_or_default();
-        session.into_iter().map(|held| Waiting { key: held.id.into(), text: held.text.into() }).collect::<Vec<_>>()
+        session.into_iter().map(|held| Waiting { key: held.id.into(), text: said(&held.text) }).collect::<Vec<_>>()
     };
     when(
         move || !held().is_empty(),

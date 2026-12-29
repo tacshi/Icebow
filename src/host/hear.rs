@@ -196,6 +196,14 @@ impl Host {
         self.hear(update);
     }
 
+    #[cfg(test)]
+    pub(crate) fn fail_latest_send_for_test(&self, why: &str) -> bool {
+        let said = self.outgoing.with(|all| all.keys().next().copied());
+        let Some(said) = said else { return false };
+        self.hear(Update::Unsent { said, why: why.to_owned() });
+        true
+    }
+
     pub(super) fn hear(&self, update: Update) {
         match update {
             Update::Link(link) => self.hear_link(link),
@@ -210,6 +218,7 @@ impl Host {
             Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
             Update::SupportsBoard(yes) => self.supports_board.set(yes),
             Update::SupportsTeamTasks(yes) => self.supports_team_tasks.set(yes),
+            Update::SupportsTeamStart(yes) => self.supports_team_start.set(yes),
             Update::SupportsManagedRepos(yes) => self.supports_managed_repos.set(yes),
             Update::ClockAhead(ms) => {
                 self.clock_ahead_ms.set(ms as f64);

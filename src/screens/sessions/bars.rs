@@ -22,8 +22,8 @@ use crate::{
     i18n::{l, tr, tr_args},
     stage::SurfaceId,
     ui::{
-        BarAction, BarButton, BarTitle, Icon, LineField, PageBar, capsule, capsule_button, nav_bar_title,
-        place_subtitle, quota_button_spoken,
+        BarAction, BarButton, BarTitle, FoldPosture, Icon, LineField, PageBar, WIDE_STAGE_BREAKPOINT, across, capsule,
+        capsule_button, fold_posture, nav_bar_title, place_subtitle, quota_button_spoken,
     },
 };
 
@@ -52,6 +52,17 @@ fn screen_symbol(host: Host) -> &'static str {
     } else {
         "monochrome:display"
     }
+}
+
+/// Whether `Bars::pane()` should collapse hidden-sidebar utilities (`[settings, github, screens,
+/// apps]`) into a single overflow `More` menu so narrow split/Book navigation bars never crowd.
+pub(super) fn should_collapse_pane_utilities(
+    side_hidden: bool,
+    stage_docked: bool,
+    posture: FoldPosture,
+    across_width: f32,
+) -> bool {
+    side_hidden && (stage_docked || matches!(posture, FoldPosture::Book { .. }) || across_width < WIDE_STAGE_BREAKPOINT)
 }
 
 impl Bars {
@@ -208,6 +219,7 @@ impl Bars {
                     press: Rc::new(move || new_session(desk, field, composing, rex)),
                 });
             }
+            items.extend(team::bar_action(desk));
             items.extend(files::bar_action(desk));
             items.extend(self.computer_actions());
             items
@@ -422,6 +434,81 @@ impl Bars {
             .child(self.primary_fab())
     }
 
+    /// Overflow menu for narrow `panes()` navigation bars when the sidebar is hidden (such as
+    /// unfolded iPhone Duo with a docked Stage or Book pose), grouping Settings, GitHub, Screens,
+    /// and Plugin Apps into one compact `More` button.
+    fn pane_more(self) -> BarButton {
+        let Self { desk, open, gh, .. } = self;
+        let actions = move || {
+            let mut items = Vec::new();
+            items.push(BarAction {
+                key: "open-settings".into(),
+                icon: Icon::Settings,
+                logo: None,
+                symbol: "gearshape",
+                name: tr("settings.title"),
+                checked: false,
+                press: Rc::new(move || open.set(Some(settings::first(desk)))),
+            });
+            if desk.github_shown() {
+                items.push(BarAction {
+                    key: "open-github".into(),
+                    icon: Icon::PullRequest,
+                    logo: None,
+                    symbol: &PULL_REQUEST,
+                    name: "GitHub".into(),
+                    checked: false,
+                    press: Rc::new(move || gh.open_default()),
+                });
+            }
+            let screens = looking::screen_hosts(desk);
+            if screens.len() == 1 {
+                let target = screens[0];
+                let name = if target.asking() {
+                    tr("app.sessions_bars.screen_its_system_is_asking")
+                } else {
+                    tr("app.sessions_bars.screen")
+                };
+                items.push(BarAction {
+                    key: "look-at-screen".into(),
+                    icon: Icon::Screen,
+                    logo: None,
+                    symbol: screen_symbol(target),
+                    name,
+                    checked: false,
+                    press: Rc::new(move || looking::look_at(desk, target)),
+                });
+            } else {
+                for target in screens {
+                    items.push(BarAction {
+                        key: format!("look-at-screen:{}", target.key()).into(),
+                        icon: Icon::Screen,
+                        logo: None,
+                        symbol: screen_symbol(target),
+                        name: tr_args("app.sessions_bars.screen_name", &[("name", &looking::host_action_name(target))]),
+                        checked: false,
+                        press: Rc::new(move || looking::look_at(desk, target)),
+                    });
+                }
+            }
+            items.extend(dock::mobile_dock_actions(desk));
+            items
+        };
+        let name = move || {
+            if looking::any_asking(desk) {
+                tr("app.sessions_bars.computer_tools_a_computer_is_asking")
+            } else {
+                tr("app.sessions_bars.more")
+            }
+        };
+        BarButton::menu("pane-more", Icon::More, "ellipsis", name, actions)
+            .waiting(move || looking::any_asking(desk), "ellipsis")
+            .badge(move || {
+                if looking::any_asking(desk) { Some(SharedString::default()) } else { dock::mobile_dock_badge(desk) }
+            })
+            .open_while(move || looking::active_host(desk).is_some() || dock::mobile_dock_open(desk), "ellipsis")
+    }
+
     /// The open session beside the sessions (tablets): its title, the button
     /// that shows or hides the sessions, and while they are hidden what
     /// their bar holds.
@@ -461,7 +548,11 @@ impl Bars {
         };
         let hidden = move || !beside(desk);
         let not_glancing = move || !desk.glancing();
-        let hidden_and_not_glancing = move || hidden() && not_glancing();
+        let compact_utilities = move || {
+            not_glancing()
+                && should_collapse_pane_utilities(hidden(), desk.stage().is_docked(), fold_posture(), across())
+        };
+        let inline_utilities = move || hidden() && not_glancing() && !compact_utilities();
         let new = self.new_session().and_shown_when(hidden);
         let open = move || {
             let host = desk.current();
@@ -470,10 +561,11 @@ impl Bars {
         let results = tray::bar_button(desk, open).and_shown_when(not_glancing);
         let [simulator, terminal] = self.tools();
         let trail = [
-            self.settings().and_shown_when(hidden_and_not_glancing),
-            self.github().and_shown_when(hidden_and_not_glancing),
-            self.screens().and_shown_when(hidden_and_not_glancing),
-            self.apps().and_shown_when(hidden_and_not_glancing),
+            self.pane_more().and_shown_when(compact_utilities),
+            self.settings().and_shown_when(inline_utilities),
+            self.github().and_shown_when(inline_utilities),
+            self.screens().and_shown_when(inline_utilities),
+            self.apps().and_shown_when(inline_utilities),
             team::bar_button(desk).and_shown_when(not_glancing),
             files::bar_button(desk).and_shown_when(not_glancing),
             results,
@@ -587,5 +679,24 @@ impl Bars {
         );
         PageBar::titled(move || rex_open.bar_title(desk).unwrap_or_else(|| BarTitle::plain("Rex")))
             .trail([refresh, more])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_utilities_collapse_into_overflow_when_narrow_or_booked() {
+        let book = FoldPosture::Book { hinge_left: 465.0, hinge_right: 486.0, left_width: 465.0, right_width: 465.0 };
+        // Sidebar visible: utilities stay in the sidebar dock, never in the pane bar.
+        assert!(!should_collapse_pane_utilities(false, true, book, 951.0));
+        // iPhone Duo 951×669 with sidebar hidden: always collapses whether Flat or Book.
+        assert!(should_collapse_pane_utilities(true, true, FoldPosture::Flat, 951.0));
+        assert!(should_collapse_pane_utilities(true, false, FoldPosture::Flat, 951.0));
+        assert!(should_collapse_pane_utilities(true, false, book, 1300.0));
+        // Wide iPad (1366pt) with Stage docked collapses; without Stage docked keeps inline buttons.
+        assert!(should_collapse_pane_utilities(true, true, FoldPosture::Flat, 1366.0));
+        assert!(!should_collapse_pane_utilities(true, false, FoldPosture::Flat, 1366.0));
     }
 }

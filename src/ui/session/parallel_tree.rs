@@ -89,6 +89,8 @@ fn edge_sheen_shader() -> Option<Shader> {
 pub enum TreeTone {
     Running,
     Done,
+    /// A finished turn that can still be woken again (muted check mark).
+    QuietDone,
     Attention,
     Failed,
     Idle,
@@ -98,7 +100,7 @@ impl TreeTone {
     pub fn rail_color(self) -> AdaptiveColor {
         match self {
             TreeTone::Running => tokens::ink(Ink::Live).opacity(0.32),
-            TreeTone::Done => theme().border.opacity(0.75),
+            TreeTone::Done | TreeTone::QuietDone => theme().border.opacity(0.75),
             TreeTone::Attention => tokens::ink(Ink::Attention).opacity(0.42),
             TreeTone::Failed => theme().destructive.opacity(0.42),
             TreeTone::Idle => theme().border.opacity(0.65),
@@ -111,7 +113,7 @@ impl TreeTone {
             TreeTone::Done => tokens::ink(Ink::Success),
             TreeTone::Attention => tokens::ink(Ink::AttentionText),
             TreeTone::Failed => theme().destructive,
-            TreeTone::Idle => theme().muted_foreground,
+            TreeTone::QuietDone | TreeTone::Idle => theme().muted_foreground,
         }
     }
 
@@ -120,7 +122,7 @@ impl TreeTone {
             TreeTone::Running => tokens::ink(Ink::Live),
             TreeTone::Attention => tokens::ink(Ink::AttentionText),
             TreeTone::Failed => theme().destructive,
-            TreeTone::Done | TreeTone::Idle => theme().muted_foreground,
+            TreeTone::Done | TreeTone::QuietDone | TreeTone::Idle => theme().muted_foreground,
         }
     }
 }
@@ -204,13 +206,11 @@ pub fn live_clock_ms(active: impl Fn() -> bool + Copy + 'static) -> Signal<f64> 
     HostClock::provided().every(TICK_MS, move || active() && pane_active.is_none_or(|gate| gate.get()))
 }
 
-/// Tracks whether an agent row should remain briefly expanded right after transitioning live from
-/// `Running` → settled, and whether it just settled live (for the crisp mark settle animation),
-/// before auto-collapsing in place.
-pub fn auto_collapse_hold(is_active: impl Fn() -> bool + Copy + 'static) -> (Signal<bool>, Signal<bool>) {
+/// Tracks whether a live agent row just transitioned from active to settled (for playing the
+/// one-shot status mark settle animation only on live completions, never on initial mount).
+pub fn live_settled(is_active: impl Fn() -> bool + Copy + 'static) -> Signal<bool> {
     let active = computed(is_active);
     let was_active = signal(active.get_untracked());
-    let holding = signal(false);
     let settled_live = signal(false);
     effect(move || {
         let now_active = active.get();
@@ -218,6 +218,22 @@ pub fn auto_collapse_hold(is_active: impl Fn() -> bool + Copy + 'static) -> (Sig
         if prev && !now_active {
             was_active.set(false);
             settled_live.set(true);
+        } else if !prev && now_active {
+            was_active.set(true);
+            settled_live.set(false);
+        }
+    });
+    settled_live
+}
+
+/// Tracks whether an agent row should remain briefly expanded right after transitioning live from
+/// `Running` → settled, and whether it just settled live (for the crisp mark settle animation),
+/// before auto-collapsing in place.
+pub fn auto_collapse_hold(is_active: impl Fn() -> bool + Copy + 'static) -> (Signal<bool>, Signal<bool>) {
+    let settled_live = live_settled(is_active);
+    let holding = signal(false);
+    effect(move || {
+        if settled_live.get() {
             if motion::is_reduced() {
                 holding.set(false);
             } else {
@@ -227,10 +243,8 @@ pub fn auto_collapse_hold(is_active: impl Fn() -> bool + Copy + 'static) -> (Sig
                     let _ = holding.try_set(false);
                 });
             }
-        } else if !prev && now_active {
-            was_active.set(true);
+        } else {
             holding.set(false);
-            settled_live.set(false);
         }
     });
     (holding, settled_live)
@@ -334,6 +348,16 @@ pub fn branch_status_mark(tone: TreeTone, animate_settle: bool) -> AnyElement {
             };
             slot.child(mark).into_element()
         }
+        TreeTone::QuietDone => {
+            let mark = view().text_color(|| theme().muted_foreground.opacity(0.8)).child(icon(Icon::Check, 14.0));
+            let mark = if animate_settle {
+                let settle = motion().entering(motion::tree_mark_settles());
+                mark.bind_motion(&settle)
+            } else {
+                mark
+            };
+            slot.child(mark).into_element()
+        }
         TreeTone::Attention => slot
             .child(
                 view()
@@ -355,16 +379,20 @@ pub fn branch_status_mark(tone: TreeTone, animate_settle: bool) -> AnyElement {
             };
             slot.child(mark).into_element()
         }
-        TreeTone::Idle => slot
-            .child(
-                view().size(px(10.0)).rounded_full().border_1().border_color(|| theme().muted_foreground.opacity(0.45)),
-            )
-            .into_element(),
+        TreeTone::Idle => {
+            slot.child(view().size(px(7.0)).rounded_full().bg(|| theme().muted_foreground.opacity(0.5))).into_element()
+        }
     }
 }
 
-fn step_icon_for(kind: Option<StepKind>, status: TreeStepStatus) -> AnyElement {
-    let slot = view().w(px(14.0)).h(px(16.0)).items_center().justify_center().flex_shrink_0();
+pub fn step_icon_for(kind: Option<StepKind>, status: TreeStepStatus) -> AnyElement {
+    let slot = view()
+        .w(px(14.0))
+        .h(px(16.0))
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .accessibility_elements_hidden(true);
     if status == TreeStepStatus::Failed {
         return slot.text_color(crate::ui::paint::DESTRUCTIVE).child(icon(Icon::Close, 11.0)).into_element();
     }
@@ -591,6 +619,33 @@ mod tests {
         // Updating the upstream signal while settled must not cancel the 300ms auto-collapse timer.
         app.press("text:Update")?;
         app.wait_for("text:holding:false settled:true")?;
+        Ok(())
+    }
+
+    #[test]
+    fn live_settled_marks_only_live_running_to_settled_transitions() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SettledBench() -> impl IntoElement {
+            let active = signal(true);
+            let settled = live_settled(move || active.get());
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .child(nsh_base::button().on_press(move || active.set(false)).child(text("Settle")))
+                    .child(nsh_base::button().on_press(move || active.set(true)).child(text("Restart")))
+                    .child(text(move || format!("settled:{}", settled.get())))
+            })
+        }
+
+        let config = EngineConfig::new(Root::of::<SettledBench>());
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("text:settled:false")?;
+        app.press("text:Settle")?;
+        app.wait_for("text:settled:true")?;
+        app.press("text:Restart")?;
+        app.wait_for("text:settled:false")?;
         Ok(())
     }
 }

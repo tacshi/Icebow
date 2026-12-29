@@ -16,6 +16,8 @@ pub(crate) enum Place {
     Elsewhere { home: PathBuf, code: Option<String> },
 }
 
+/// What to call this device where the system does not say. It goes by the idiom, not by the room
+/// there is: an unfolded iPhone Duo is as wide as a tablet, and an iPhone.
 fn fallback_device_name() -> &'static str {
     let tablet = || idiom() == Idiom::Pad;
     if cfg!(target_os = "ios") {
@@ -41,6 +43,7 @@ pub(super) fn this_computer() -> SharedString {
     })
 }
 
+/// The noun for this device in what Icebow says, by its idiom as in [`fallback_device_name`].
 pub(crate) fn this_device() -> &'static str {
     match (idiom() == Idiom::Pad, cfg!(target_os = "ios")) {
         (false, _) => "phone",

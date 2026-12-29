@@ -388,6 +388,13 @@ fn migrate_sessions_team(tx: &Transaction<'_>) -> Result<()> {
     if !exists {
         tx.execute("ALTER TABLE sessions ADD COLUMN team_meta TEXT", [])?;
     }
+    let has_planned: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('teams') WHERE name = 'planned')", [], |r| {
+            r.get(0)
+        })?;
+    if !has_planned {
+        tx.execute("ALTER TABLE teams ADD COLUMN planned INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     Ok(())
 }
 
@@ -661,7 +668,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 5;
+const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -783,6 +790,19 @@ fn migrate(tx: &Transaction<'_>) -> Result<()> {
 
     if version < 5 {
         team::note_planned_tasks(tx)?;
+    }
+
+    if version < 6 {
+        if !table_has_column(tx, "sessions", "title_settled")? {
+            tx.execute("ALTER TABLE sessions ADD COLUMN title_settled INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        tx.execute(
+            "UPDATE sessions SET title_settled = 1
+             WHERE role_meta IS NOT NULL
+                OR turns > 1
+                OR EXISTS (SELECT 1 FROM brought WHERE brought.session_id = sessions.id)",
+            [],
+        )?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {
@@ -1351,10 +1371,26 @@ impl Store {
         let kept_agents = (!agents.is_empty()).then(|| serde_json::to_string(&agents)).transpose()?;
         let (state, turns) = if asked { ("running", 1) } else { ("done", 0) };
         let public_id = alloc_public_id(&tx)?;
+        let title_settled = role.is_some();
         tx.execute(
-            "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta)
-             VALUES (?13, ?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9)",
-            params![title, says, now, taken.agent, kept_agents, taken.choice, taken.hops, asked_by, role, asked, state, turns, public_id.0],
+            "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops, created_ms, asked_by, role_meta, title_settled)
+             VALUES (?13, ?1, CASE WHEN ?10 THEN ?1 END, ?11, ?2, ?3, ?12, ?4, ?5, ?3, ?6, ?7, ?3, ?8, ?9, ?14)",
+            params![
+                title,
+                says,
+                now,
+                taken.agent,
+                kept_agents,
+                taken.choice,
+                taken.hops,
+                asked_by,
+                role,
+                asked,
+                state,
+                turns,
+                public_id.0,
+                title_settled,
+            ],
         )?;
         let id = tx.last_insert_rowid();
         for (position, (name, path, made)) in places.iter().enumerate() {
@@ -1409,7 +1445,8 @@ impl Store {
                  says = ?2, updated_ms = ?3,
                  since_ms = CASE WHEN ?7 AND since_ms > 0 THEN since_ms ELSE ?3 END,
                  agent = ?4, agents = coalesce(?6, agents), archived = 0,
-                 hops = ?5, paused = NULL, stall_warning = NULL
+                 hops = ?5, paused = NULL, stall_warning = NULL,
+                 title_settled = CASE WHEN NOT ?7 AND turns > 0 THEN 1 ELSE title_settled END
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents, continues],
                 seq,
@@ -1472,7 +1509,7 @@ impl Store {
                  settled_turns = CASE WHEN settled != 0 THEN turns ELSE settled_turns END,
                  next = NULL, items = items + 1, turns = turns + 1,
                  says = ?2, updated_ms = ?3, since_ms = ?3, agent = ?4, agents = coalesce(?6, agents), archived = 0,
-                 hops = ?5, paused = NULL, recovery = NULL, stall_warning = NULL
+                 hops = ?5, paused = NULL, recovery = NULL, stall_warning = NULL, title_settled = 1
                  WHERE id = ?1 AND state NOT IN ('running', 'waiting') RETURNING items",
                 params![id, says, now_ms(), taken.agent, taken.hops, kept_agents],
                 seq,

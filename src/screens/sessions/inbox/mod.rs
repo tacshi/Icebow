@@ -1636,6 +1636,7 @@ pub(super) fn acted_on(
         let session = id();
         match key {
             BESIDE => desk.stage().open_beside(untracked(|| desk.current()), &host, &session),
+            START_TEAM => desk.open_team_setup_for(host, &session),
             PIN => host.command(Call::Pin { session, pinned: true }),
             UNPIN => host.command(Call::Pin { session, pinned: false }),
             SETTLE => host.command(Call::Settle { session }),
@@ -1657,7 +1658,8 @@ pub(super) fn acted_on(
             let can_beside =
                 crate::ui::panes() && !desk.is_open(&host, &session.id) && !desk.stage().is_beside(&host, &session.id);
             let has_active_sidecars = session.role.is_none() && desk.has_active_sidecars(host, &session.id);
-            acts(&session, muted, can_beside, has_active_sidecars)
+            let can_start_team = desk.can_start_team_for(host, &session);
+            acts(&session, muted, can_beside, has_active_sidecars, can_start_team)
         },
         act,
     )
@@ -1675,6 +1677,7 @@ fn row_key(host: Host, id: &SessionId) -> String {
 }
 
 const BESIDE: &str = "beside";
+const START_TEAM: &str = "start-team";
 const PIN: &str = "pin";
 const UNPIN: &str = "unpin";
 const SETTLE: &str = "settle";
@@ -1684,12 +1687,21 @@ const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
 const COPY_ID: &str = "copy-id";
 
-fn acts(session: &SessionSummary, muted: bool, can_beside: bool, has_active_sidecars: bool) -> Vec<Act> {
+fn acts(
+    session: &SessionSummary,
+    muted: bool,
+    can_beside: bool,
+    has_active_sidecars: bool,
+    can_start_team: bool,
+) -> Vec<Act> {
     let act = |key, name, symbol, glyph| Act::new(key, name, symbol).with_icon(glyph);
     let archive = act(ARCHIVE, "sessions.act.archive", "archivebox", Icon::Archive);
     let mut items = Vec::new();
     if can_beside && !session.archived {
         items.push(act(BESIDE, "sessions.act.open_beside", "rectangle.split.2x1", Icon::SideBySide));
+    }
+    if can_start_team {
+        items.push(act(START_TEAM, "app.sessions_team.start_a_team_ellipsis", "person.2", Icon::People));
     }
     if !session.archived && session.role.is_none() {
         items.push(if session.pinned {
@@ -1817,7 +1829,7 @@ pub(super) fn face(
             remote: desk.several() && host.elsewhere(),
             agents: session_agents(&session),
             when,
-            settles: acts(&session, muted, false, active_sidecars).iter().any(|act| act.key == SETTLE),
+            settles: acts(&session, muted, false, active_sidecars, false).iter().any(|act| act.key == SETTLE),
             recedes: !session.pinned && !active_sidecars && resting(&session) && (session.settled || session.archived),
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
             muted,

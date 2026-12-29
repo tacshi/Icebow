@@ -2,6 +2,29 @@ use crate::i18n::{tr_args_string, tr_string};
 
 use std::ffi::{c_char, c_void};
 
+#[cfg(not(test))]
+pub(super) fn biometry_type() -> isize {
+    use objc2::{
+        msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
+
+    #[link(name = "LocalAuthentication", kind = "framework")]
+    unsafe extern "C" {
+        #[link_name = "OBJC_CLASS_$_LAContext"]
+        static LA_CONTEXT: AnyClass;
+    }
+    const BIOMETRICS: isize = 1; // LAPolicyDeviceOwnerAuthenticationWithBiometrics
+    // canEvaluatePolicy populates biometryType even when authentication is unavailable.
+    // It doesn't prompt or check the user's identity.
+    unsafe {
+        let context: Retained<AnyObject> = msg_send![&LA_CONTEXT, new];
+        let _: Bool = msg_send![&context, canEvaluatePolicy: BIOMETRICS, error: std::ptr::null_mut::<*mut AnyObject>()];
+        msg_send![&context, biometryType]
+    }
+}
+
 type Ref = *const c_void;
 
 #[repr(C)]
@@ -125,7 +148,8 @@ pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
         )
     });
     drop(Owned::new(error));
-    let access = access.ok_or_else(|| tr_string("app.unlock.this_device_has_no_passcode_so_it_cannot"))?;
+    let kind = super::biometry_kind();
+    let access = access.ok_or_else(|| tr_string(kind.no_passcode_error_key()))?;
     let data = Owned::new(unsafe { CFDataCreate(std::ptr::null(), password.as_ptr(), password.len() as isize) })
         .ok_or_else(|| tr_string("app.unlock.the_password_could_not_be_kept"))?;
     let more = unsafe { [(kSecValueData, data.0), (kSecAttrAccessControl, access.0)] };
@@ -134,7 +158,7 @@ pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
     forget(host);
     match unsafe { SecItemAdd(item.0, std::ptr::null_mut()) } {
         FOUND => Ok(()),
-        status => Err(tr_args_string("app.unlock.this_device_would_not_keep_the_password", &[("status", &status)])),
+        status => Err(tr_args_string(kind.not_kept_error_key(), &[("status", &status)])),
     }
 }
 

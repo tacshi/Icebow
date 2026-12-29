@@ -39,10 +39,9 @@ pub enum TeamMemberState {
 
 impl TeamMemberState {
     /// `says` is the session's own word on how it stands: why it stopped, once it did.
+    /// Reflects live turn state only (finite background jobs are handled in display surfaces so
+    /// finished turns do not occupy the team's live-session limit or block task handoff).
     pub fn from_session(state: SessionState, settled: bool, turns: u64, says: &str) -> Self {
-        if settled {
-            return Self::Stopped;
-        }
         match state {
             SessionState::Running => {
                 if turns == 0 {
@@ -52,7 +51,9 @@ impl TeamMemberState {
                 }
             }
             SessionState::Waiting => Self::NeedsYou,
+            SessionState::Done if settled => Self::Stopped,
             SessionState::Done => Self::Waiting,
+            SessionState::Stopped if settled => Self::Stopped,
             SessionState::Stopped if parse_stopped_error(says).is_some() => Self::Failed,
             SessionState::Stopped => Self::Stopped,
         }
@@ -147,6 +148,41 @@ pub struct TeamSnapshot {
     pub updated_ms: u64,
 }
 
+/// One teammate requested when starting or promoting a team from the composer or Team panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamStartMember {
+    /// Provider ID or name (e.g. `"claude-agent-acp"`, `"codex"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    /// Provider display name (e.g. `"Claude Code"`, `"Codex"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_name: String,
+    /// Optional model value or display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning/effort level value or display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Optional paired computer name (`None` means the lead's computer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    /// `true` to isolate in a fresh git worktree (`worktree: "new"`), `false` to share (`"share"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
+    /// Optional task/focus hint; empty lets the lead decide how to split work.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focus: String,
+}
+
+/// Team configuration attached to a [`crate::Saying`] when starting a new team session or
+/// promoting an existing solo session into a team.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamStart {
+    /// Optional explicit teammates. Empty means Auto (the lead plans tasks and chooses teammates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<TeamStartMember>,
+}
+
 /// Compact team metadata embedded in `SessionSummary.team` for single-row Inbox grouping and
 /// automatic Team panel detection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +213,10 @@ pub struct SessionTeam {
     /// Whether tasks are planned for the team (populated on root).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_tasks: bool,
+    /// Whether this session was explicitly started or promoted as a team lead (even before its
+    /// first task or child session exists).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub planned: bool,
 }
 
 /// Extracts unique normalized `@mention` handles from a board message, skipping fenced code
@@ -245,6 +285,17 @@ mod tests {
     }
 
     #[test]
+    fn active_turns_stay_live_even_if_previously_settled() {
+        assert_eq!(TeamMemberState::from_session(SessionState::Running, true, 2, "Running"), TeamMemberState::Working);
+        assert_eq!(
+            TeamMemberState::from_session(SessionState::Waiting, true, 2, "Approve?"),
+            TeamMemberState::NeedsYou
+        );
+        assert_eq!(TeamMemberState::from_session(SessionState::Done, false, 1, "Turn ended"), TeamMemberState::Waiting);
+        assert_eq!(TeamMemberState::from_session(SessionState::Done, true, 1, "Turn ended"), TeamMemberState::Stopped);
+    }
+
+    #[test]
     fn team_snapshot_round_trips() {
         let snap = TeamSnapshot {
             root: SessionId("w-root".into()),
@@ -282,5 +333,27 @@ mod tests {
         let encoded = serde_json::to_value(&snap).unwrap();
         let decoded: TeamSnapshot = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, snap);
+    }
+
+    #[test]
+    fn team_start_and_planned_meta_round_trip() {
+        let start = TeamStart {
+            members: vec![TeamStartMember {
+                agent: "claude-agent-acp".into(),
+                agent_name: "Claude Code".into(),
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                computer: Some("ROCKYPC".into()),
+                worktree: true,
+                focus: "Review sign-in diff".into(),
+            }],
+        };
+        let encoded = serde_json::to_value(&start).unwrap();
+        let decoded: TeamStart = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, start);
+
+        // Older hosts omit `planned`, which defaults to false.
+        let legacy: SessionTeam = serde_json::from_str(r#"{"root":"w-1","is_root":true,"total_members":2}"#).unwrap();
+        assert!(!legacy.planned);
     }
 }

@@ -64,6 +64,10 @@ struct Ways {
     composing: Signal<bool>,
     quota: Signal<bool>,
     palette: palette::Open,
+    field: LineField,
+    terminal_host: Signal<Option<Host>>,
+    was_focused: Stored<bool>,
+    was_panes: Stored<Option<bool>>,
 }
 
 pub(super) fn pictures_host_of(desk: Desk, preferred: Host) -> Option<Host> {
@@ -620,8 +624,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     leave_room_underneath();
     provide_context(WhereListed::new());
     let _rex_plus_drag = rex::RexPlusDrag::provide();
-    let field = LineField::default();
-    effect(move || desk.set_asked(field.asked()));
+    let field = ways.field;
+    let terminal_host = ways.terminal_host;
     let finder = element_ref();
     let right_stage = desk.stage();
     let toast_in_cover = move || ways.over() || right_stage.is_full() || ways.stage_sheet();
@@ -630,96 +634,33 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         move || toast(move || desk.trouble().unwrap_or_default()),
     );
     let speaks_to = computed(move || desk.current());
-    let terminal_host: Signal<Option<Host>> = signal(None);
     let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
-    effect(move || {
-        let _ = speaks_to.get();
-        untracked(|| {
-            if let Some(picked) = terminal_host.get_untracked()
-                && !right_stage.is_surface_open(&SurfaceId::terminal())
-            {
-                let _ = picked;
-                terminal_host.set(None);
-            }
-        });
-    });
-    let pick_terminal_host = move |target: Host| {
-        let prev = active_terminal.get_untracked();
-        if prev != target {
-            terminal_host.set(Some(target));
-            right_stage.open(SurfaceId::terminal());
-        }
-    };
-    // Reveal Terminal in the Stage whenever a host starts a command (`run`) or agent `sign_in`.
-    let seen_reveals = stored(std::collections::HashMap::<String, u64>::new());
-    effect(move || {
-        let hosts = desk.hosts();
-        let ticks: Vec<(Host, String, u64)> =
-            hosts.into_iter().map(|h| (h, h.key().to_string(), h.shells().reveal_tick())).collect();
-        untracked(|| {
-            let mut reveal = None;
-            seen_reveals.with(|map| {
-                for (host, key, tick) in ticks {
-                    let prev = map.insert(key, tick);
-                    if prev.is_some_and(|p| p != tick) {
-                        reveal = Some(host);
-                    }
-                }
-            });
-            if let Some(host) = reveal {
-                if host != desk.current() {
-                    terminal_host.set(Some(host));
-                } else {
-                    terminal_host.set(None);
-                }
-                right_stage.open(SurfaceId::terminal());
-            }
-        });
-    });
-    let visit_terminal_session = move |session: &SessionId| {
-        let host = active_terminal.get_untracked();
-        desk.open(host.place().home(), session);
-    };
-    let quote_from_terminal = move |quote: Quote| {
-        desk.drafts().quote(quote);
-        if is_desktop() {
-            field.focus();
-        }
-    };
-    right_stage.register(terminal::TerminalSurface::new(
-        desk,
-        active_terminal,
-        pick_terminal_host,
-        visit_terminal_session,
-        quote_from_terminal,
-    ));
-    right_stage.register(simulator::SimulatorSurface::new(desk));
-    right_stage.register(beside::SessionSurface::new(desk, ways.gh));
-    right_stage.register(file::FileSurface::new(desk));
-    right_stage.register(github::GitHubSurface::new(desk, ways.gh));
-    right_stage.register(review::PlanSurface::new(desk));
-    right_stage.register(files::FilesSurface::new(desk));
-    right_stage.register(files::HandedSurface::new(desk));
-    files::bind_toggle(desk, field);
-    right_stage.register(preview::PreviewSurface::new(desk));
-    right_stage.register(team::TeamSurface::new(desk, ways.gh));
-    provide_context(desk);
-    provide_context(right_stage);
-    provide_context(QuoteCover::new(move || ways.covered()));
-    provide_context(composer::reply_names(desk));
-    stage::controller(desk);
-    rex::sync(desk, ways.rex);
-    canvas::sync_canvases(desk);
-    preview::sync_preview(desk);
-    team::sync_team(desk);
     let composing = ways.composing;
     let quota = ways.quota;
+    let restore_focus = ways.was_focused.replace(false);
+    let now_panes = panes();
+    let folded_from_panes = ways.was_panes.replace(Some(now_panes)) == Some(true) && !now_panes;
     let (phone, bars) =
-        (!panes() && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));
+        (!now_panes && !is_desktop(), Bars::new(desk, field, open, ways.gh, ways.rex, composing, quota, terminal_host));
     if !phone {
         composing.set(false);
-        quota.set(false);
+        if untracked(|| beside(desk)) {
+            quota.set(false);
+        }
     } else {
+        if folded_from_panes {
+            let host = untracked(|| desk.current());
+            let has_draft = untracked(|| {
+                !desk.drafts().draft().with(|t| t.trim().is_empty())
+                    || desk.drafts().has_attached()
+                    || desk.drafts().quotes().with(|q| !q.is_empty())
+            });
+            if untracked(|| host.has_host() && host.shown_session().is_none() && !ways.rex.is_active())
+                && (has_draft || restore_focus)
+            {
+                composing.set(true);
+            }
+        }
         effect(move || {
             let host = desk.current();
             if host.shown_session().is_some() || !host.has_host() {
@@ -735,6 +676,9 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             || right_stage.is_full()
             || desk.pending_rex_pair().is_some()
     };
+    if restore_focus && untracked(|| desk.current().has_host() && !composer_blocked() && !ways.stage_sheet()) {
+        field.focus();
+    }
     let line = focus_scope(
         NavZone::Session,
         move || !composer_blocked(),
@@ -812,7 +756,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(dynamic(move || {
             pictures_host.get().map(|host| untracked(|| looked_at(desk, host, field).into_element()))
         }))
-        .child(looking::screen(desk))
+        .child(is_desktop().then(|| looking::screen(desk)))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
         .child(settings::settings(desk, ways.gh.settings()))
         .child(palette::screen(
@@ -1439,6 +1383,9 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         let terminal_keys = terminal::keys::TerminalKeys::provide();
         provide_keyboard_accessory(move || terminal_keys.shared_bar());
     }
+    let field = LineField::default();
+    effect(move || desk.set_asked(field.asked()));
+    let terminal_host: Signal<Option<Host>> = signal(None);
     let ways = Ways {
         desk,
         open,
@@ -1448,7 +1395,97 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         composing: signal(false),
         quota: signal(false),
         palette: signal(None),
+        field,
+        terminal_host,
+        was_focused: stored(false),
+        was_panes: stored(None),
     };
+    effect(move || {
+        ways.was_focused.replace(field.is_focused());
+    });
+    let right_stage = desk.stage();
+    let speaks_to = computed(move || desk.current());
+    let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
+    effect(move || {
+        let _ = speaks_to.get();
+        untracked(|| {
+            if let Some(picked) = terminal_host.get_untracked()
+                && !right_stage.is_surface_open(&SurfaceId::terminal())
+            {
+                let _ = picked;
+                terminal_host.set(None);
+            }
+        });
+    });
+    let pick_terminal_host = move |target: Host| {
+        let prev = active_terminal.get_untracked();
+        if prev != target {
+            terminal_host.set(Some(target));
+            right_stage.open(SurfaceId::terminal());
+        }
+    };
+    // Reveal Terminal in the Stage whenever a host starts a command (`run`) or agent `sign_in`.
+    let seen_reveals = stored(std::collections::HashMap::<String, u64>::new());
+    effect(move || {
+        let hosts = desk.hosts();
+        let ticks: Vec<(Host, String, u64)> =
+            hosts.into_iter().map(|h| (h, h.key().to_string(), h.shells().reveal_tick())).collect();
+        untracked(|| {
+            let mut reveal = None;
+            seen_reveals.with(|map| {
+                for (host, key, tick) in ticks {
+                    let prev = map.insert(key, tick);
+                    if prev.is_some_and(|p| p != tick) {
+                        reveal = Some(host);
+                    }
+                }
+            });
+            if let Some(host) = reveal {
+                if host != desk.current() {
+                    terminal_host.set(Some(host));
+                } else {
+                    terminal_host.set(None);
+                }
+                right_stage.open(SurfaceId::terminal());
+            }
+        });
+    });
+    let visit_terminal_session = move |session: &SessionId| {
+        let host = active_terminal.get_untracked();
+        desk.open(host.place().home(), session);
+    };
+    let quote_from_terminal = move |quote: Quote| {
+        desk.drafts().quote(quote);
+        if is_desktop() {
+            field.focus();
+        }
+    };
+    right_stage.register(terminal::TerminalSurface::new(
+        desk,
+        active_terminal,
+        pick_terminal_host,
+        visit_terminal_session,
+        quote_from_terminal,
+    ));
+    right_stage.register(simulator::SimulatorSurface::new(desk));
+    right_stage.register(beside::SessionSurface::new(desk, ways.gh));
+    right_stage.register(file::FileSurface::new(desk));
+    right_stage.register(github::GitHubSurface::new(desk, ways.gh));
+    right_stage.register(review::PlanSurface::new(desk));
+    right_stage.register(files::FilesSurface::new(desk));
+    right_stage.register(files::HandedSurface::new(desk));
+    files::bind_toggle(desk, field);
+    right_stage.register(preview::PreviewSurface::new(desk));
+    right_stage.register(team::TeamSurface::new(desk, ways.gh));
+    provide_context(desk);
+    provide_context(right_stage);
+    provide_context(QuoteCover::new(move || ways.covered()));
+    provide_context(composer::reply_names(desk));
+    stage::controller(desk);
+    rex::sync(desk, ways.rex);
+    canvas::sync_canvases(desk);
+    preview::sync_preview(desk);
+    team::sync_team(desk);
     effect(move || match desk.take_request() {
         Some(DeskRequest::Settings(section)) => {
             open.set(Some(section.unwrap_or_else(|| settings::first(desk))));
@@ -1513,7 +1550,10 @@ pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
         }),
         false => whole,
     };
-    whole.child(kb.keyboard_host()).child(for_form(move || screen(desk, open, ways)))
+    whole
+        .child(kb.keyboard_host())
+        .child((!is_desktop()).then(|| looking::screen(desk)))
+        .child(for_form(move || screen(desk, open, ways)))
 }
 
 /// Compact top-bar attention pill shown right beside Activity whenever any connected Rex pane is

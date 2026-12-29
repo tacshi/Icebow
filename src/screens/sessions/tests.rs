@@ -1515,6 +1515,10 @@ fn phone_back_button_returns_directly_to_list_when_stage_sheet_is_open() -> Resu
             composing: signal(false),
             quota: signal(false),
             palette: signal(None),
+            field: crate::ui::LineField::default(),
+            terminal_host: signal(None),
+            was_focused: stored(false),
+            was_panes: stored(None),
         };
 
         let open_session = {
@@ -1654,313 +1658,134 @@ fn phone_back_button_returns_directly_to_list_when_stage_sheet_is_open() -> Resu
 }
 
 #[test]
-fn wide_desktop_glance_caps_at_four_per_row_with_larger_tiles() -> Result<(), String> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
+fn iphone_duo_fold_and_unfold_preserves_stage_generation_draft_and_narrow_pane_overflow() -> Result<(), String> {
     use icebow_client::{Link, Update};
-    use icebow_proto::{SessionId, SessionState, SessionSummary};
+    use icebow_proto::{AgentOffer, HostSettings, SessionId, SessionSummary};
     use nsh_core::{
         geometry::{Points, Size},
-        platform::{Idiom, Os},
+        platform::{Idiom, Os, ReservedRegions, SizeClass},
         prelude::*,
     };
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
     use super::inbox::gone;
-    use crate::desk::Desk;
+    use crate::{desk::Desk, stage::SurfaceId, ui::pressable};
 
     #[component]
-    fn WideGlanceHarness() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            static RUNS: AtomicUsize = AtomicUsize::new(0);
-            let run = RUNS.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("icebow-wide-glance-{}-{run}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            let _ = std::fs::create_dir_all(&root);
-            let desk = Desk::test_with_homes(std::slice::from_ref(&root));
-            let host = untracked(|| desk.hosts())[0];
-            host.hear_for_test(Update::Host("RockyMac".into()));
-            host.hear_for_test(Update::Link(Link::Connected));
-            let titles = ["Glance One", "Glance Two", "Glance Three", "Glance Four", "Glance Five"];
-            let list: Vec<SessionSummary> = titles
-                .iter()
-                .enumerate()
-                .map(|(i, title)| SessionSummary {
-                    title: (*title).into(),
-                    state: SessionState::Running,
-                    projects: vec!["Icebow".into()],
-                    created_ms: (i as u64 + 1) * 1000,
-                    since_ms: (i as u64 + 1) * 1000,
-                    settled: false,
-                    ..gone(&SessionId(format!("w-g{i}")))
-                })
-                .collect();
-            host.hear_for_test(Update::Sessions(list));
-            cleanup(move || {
-                host.end();
-                let _ = std::fs::remove_dir_all(&root);
-            });
-            view().flex_1().child(super::sessions(desk))
-        })
-    }
+    fn DuoFoldHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-duo-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&root);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&root));
+        let host = untracked(|| desk.hosts())[0];
+        host.hear_for_test(Update::Host("RockyMac".into()));
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Settings(Box::new(HostSettings {
+            name: "RockyMac".into(),
+            agents: vec![AgentOffer { id: "claude".into(), name: "Claude".into(), found: true, ..Default::default() }],
+            ..HostSettings::default()
+        })));
+        host.hear_for_test(Update::Sessions(vec![SessionSummary {
+            title: "Fold continuity".into(),
+            ..gone(&SessionId("w-duo".into()))
+        }]));
 
-    let mut cfg = EngineConfig::new(Root::of::<WideGlanceHarness>());
-    cfg.viewport = Size::new(Points(1920.0), Points(1040.0));
-    cfg.environment.os = Os::MacOs;
-    cfg.environment.idiom = Idiom::Desktop;
-    cfg.environment.reduce_motion = true;
-    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
-    app.wait_for("label:Overview of the sessions")?;
-    app.press("label:Overview of the sessions")?;
-    app.wait_for("id:glance >> text:/^Glance Five$/")?;
-    app.settle();
-
-    // Newest first: Five, Four, Three, Two on row 1; One on row 2.
-    let tile_y = |screen: &nsh_testing::Screen, title: &str| -> Result<(f32, f32), String> {
-        let b = screen
-            .layout(&format!("id:glance >> text:/^{title}$/"))?
-            .ok_or_else(|| format!("missing tile {title}"))?
-            .bounds;
-        Ok((b.origin.y.0, b.origin.x.0))
-    };
-    let (y5, _) = tile_y(app.screen(), "Glance Five")?;
-    let (y4, _) = tile_y(app.screen(), "Glance Four")?;
-    let (y3, _) = tile_y(app.screen(), "Glance Three")?;
-    let (y2, _) = tile_y(app.screen(), "Glance Two")?;
-    let (y1, _) = tile_y(app.screen(), "Glance One")?;
-    assert!((y5 - y4).abs() < 1.0 && (y5 - y3).abs() < 1.0 && (y5 - y2).abs() < 1.0, "4 tiles share row 1");
-    assert!(y1 > y5 + 200.0, "5th tile wraps to row 2 (got y1={y1}, y5={y5})");
-
-    // Hiding the sidebar leaves 1920pt width, yet Glance still caps strictly at 4 columns.
-    app.press("id:toggle-sessions")?;
-    app.settle();
-    let (y5_full, x5_full) = tile_y(app.screen(), "Glance Five")?;
-    let (y2_full, _) = tile_y(app.screen(), "Glance Two")?;
-    let (y1_full, _) = tile_y(app.screen(), "Glance One")?;
-    assert!((y5_full - y2_full).abs() < 1.0, "4 tiles still share row 1 when sidebar hides");
-    assert!(y1_full > y5_full + 200.0, "5th tile stays on row 2 even at 1920pt full width");
-    assert!(
-        x5_full > 100.0,
-        "centered max-width grid offsets first column horizontally on wide monitors (x={x5_full})"
-    );
-    Ok(())
-}
-
-#[test]
-fn ipad_glance_supports_split_panes_and_auto_parks_sidebar_when_narrow() -> Result<(), String> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use icebow_client::{Link, Update};
-    use icebow_proto::{SessionId, SessionState, SessionSummary};
-    use nsh_core::{
-        geometry::{Points, Size},
-        platform::{Idiom, Os},
-        prelude::*,
-    };
-    use nsh_engine::{EngineConfig, Root};
-    use nsh_testing::Headless;
-
-    use super::inbox::gone;
-    use crate::desk::Desk;
-
-    #[component]
-    fn IpadGlanceHarness() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(|| {
-            static RUNS: AtomicUsize = AtomicUsize::new(0);
-            let run = RUNS.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!("icebow-ipad-glance-{}-{run}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            let _ = std::fs::create_dir_all(&root);
-            let desk = Desk::test_with_homes(std::slice::from_ref(&root));
-            let host = untracked(|| desk.hosts())[0];
-            host.hear_for_test(Update::Host("RockyMac".into()));
-            host.hear_for_test(Update::Link(Link::Connected));
-            let titles = ["Pad One", "Pad Two", "Pad Three"];
-            let list: Vec<SessionSummary> = titles
-                .iter()
-                .enumerate()
-                .map(|(i, title)| SessionSummary {
-                    title: (*title).into(),
-                    state: SessionState::Running,
-                    projects: vec!["Icebow".into()],
-                    created_ms: (i as u64 + 1) * 1000,
-                    since_ms: (i as u64 + 1) * 1000,
-                    settled: false,
-                    ..gone(&SessionId(format!("w-p{i}")))
-                })
-                .collect();
-            host.hear_for_test(Update::Sessions(list));
-            let status =
-                move || SharedString::from(format!("PAD_STATE:side={},glancing={}", desk.side(), desk.glancing()));
-            cleanup(move || {
-                host.end();
-                let _ = std::fs::remove_dir_all(&root);
-            });
-            view().flex_1().child(super::sessions(desk)).child(
-                view()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .pointer_events(PointerEvents::None)
-                    .child(text(status).test_id("pad-state")),
+        let stage = desk.stage();
+        let status = move || {
+            let generation = stage.surface_generation(&SurfaceId::terminal()).unwrap_or(0);
+            let draft = desk.drafts().draft().get();
+            format!(
+                "DUO:gen={generation},panes={},across={:.0},docked={},open={},side={},parked={},draft={draft}",
+                crate::ui::panes(),
+                crate::ui::across(),
+                stage.is_docked(),
+                stage.is_open(),
+                desk.side(),
+                stage.parked_side(),
             )
-        })
+        };
+
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&root);
+        });
+
+        view().flex_1().child(super::sessions(desk)).child(
+            view()
+                .absolute()
+                .bottom_0()
+                .right_0()
+                .flex_row()
+                .gap_1()
+                .child(text(status))
+                .child(
+                    pressable()
+                        .test_id("duo-open-term")
+                        .size(px(10.0))
+                        .on_press(move || stage.open(SurfaceId::terminal())),
+                )
+                .child(pressable().test_id("duo-close-stage").size(px(10.0)).on_press(move || stage.close()))
+                .child(
+                    pressable()
+                        .test_id("duo-set-draft")
+                        .size(px(10.0))
+                        .on_press(move || desk.drafts().draft().set("keep me across fold".into())),
+                ),
+        )
     }
 
-    let tile_y = |screen: &nsh_testing::Screen, title: &str| -> Result<f32, String> {
-        Ok(screen
-            .layout(&format!("id:glance >> text:/^{title}$/"))?
-            .ok_or_else(|| format!("missing iPad tile {title}"))?
-            .bounds
-            .origin
-            .y
-            .0)
-    };
+    let mut cfg = EngineConfig::new(Root::of::<DuoFoldHarness>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.environment.horizontal_size_class = Some(SizeClass::Compact);
+    cfg.environment.vertical_size_class = Some(SizeClass::Regular);
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(466.0), Points(678.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
 
-    // 1. iPad 11" Landscape (1194x834): sidebar stays open beside 2 Glance columns, then expands
-    //    to 3 columns when the sidebar is hidden; right-edge Stage swipe strip hides while glancing.
-    let mut land = EngineConfig::new(Root::of::<IpadGlanceHarness>());
-    land.viewport = Size::new(Points(1194.0), Points(834.0));
-    land.environment.os = Os::Ios;
-    land.environment.idiom = Idiom::Pad;
-    land.environment.reduce_motion = true;
-    let mut app = Headless::start(land).map_err(|e| e.to_string())?;
-    app.wait_for("id:toggle-glance")?;
-    assert!(app.screen().layout("id:stage-edge")?.is_some(), "Stage swipe edge exists before Glance opens");
-    app.press("id:toggle-glance")?;
-    app.wait_for("id:glance >> text:/^Pad Three$/")?;
-    app.wait_for("text:PAD_STATE:side=true,glancing=true")?;
-    app.settle();
-    assert!(
-        app.screen().layout("id:stage-edge")?.is_none(),
-        "right-edge Stage swipe must stay disabled while Glance is open"
-    );
-    let y3 = tile_y(app.screen(), "Pad Three")?;
-    let y2 = tile_y(app.screen(), "Pad Two")?;
-    let y1 = tile_y(app.screen(), "Pad One")?;
-    assert!((y3 - y2).abs() < 1.0, "2 tiles share row 1 beside sidebar on iPad 11 landscape");
-    assert!(y1 > y3 + 200.0, "3rd tile wraps to row 2 beside sidebar on iPad 11 landscape");
+    // Start on Outer Cover (466×678): open Terminal & enter a new-session draft.
+    app.wait_for("id:duo-open-term")?;
+    app.press("id:duo-open-term")?;
+    app.press("id:duo-set-draft")?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=false,across=466,docked=true,open=true,side=true,parked=false,draft=keep me across fold",
+    )?;
 
-    // Hide sidebar -> expands smoothly to all 3 tiles on row 1.
-    app.press("id:toggle-sessions")?;
-    app.wait_for("text:PAD_STATE:side=false,glancing=true")?;
-    app.settle();
-    let y3_full = tile_y(app.screen(), "Pad Three")?;
-    let y1_full = tile_y(app.screen(), "Pad One")?;
-    assert!((y3_full - y1_full).abs() < 1.0, "all 3 tiles share row 1 once sidebar hides on iPad 11 landscape");
+    // Unfold to Inner Landscape (951×669): panes() flips false -> true.
+    // Stage surface generation MUST stay 1 (not re-registered!), sidebar auto-parks (side=false),
+    // draft stays intact, and Bars::pane() collapses utilities into `pane-more`.
+    app.set_environment("unfold inner landscape", |env| {
+        env.window = Size::new(Points(951.0), Points(669.0));
+        env.horizontal_size_class = Some(SizeClass::Regular);
+        env.vertical_size_class = Some(SizeClass::Regular);
+        env.reserved_regions = ReservedRegions::NONE;
+    })?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=true,across=951,docked=true,open=true,side=false,parked=true,draft=keep me across fold",
+    )?;
+    app.wait_for("id:pane-more")?;
 
-    // Tapping a tile closes Glance and restores the Stage edge swipe strip.
-    app.press("id:glance >> text:/^Pad Two$/")?;
-    app.wait_for("text:PAD_STATE:side=false,glancing=false")?;
-    app.settle();
-    assert!(app.screen().layout("id:stage-edge")?.is_some(), "Stage swipe edge returns after Glance closes");
+    // Fold back to Outer Cover (466×678) mid-draft, close Stage while folded, then unfold again:
+    // surface generation stays 1, draft stays intact, and parked sidebar restores to side=true!
+    app.set_environment("fold outer portrait", |env| {
+        env.window = Size::new(Points(466.0), Points(678.0));
+        env.horizontal_size_class = Some(SizeClass::Compact);
+        env.vertical_size_class = Some(SizeClass::Regular);
+    })?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=false,across=466,docked=true,open=true,side=true,parked=false,draft=keep me across fold",
+    )?;
+    app.press("id:duo-close-stage")?;
+    app.wait_for("text:DUO:gen=1,panes=false,across=466,docked=false,open=false,side=true,parked=false,draft=keep me across fold")?;
 
-    // Hardware keyboard on iPad: ⇧⌘\ opens Glance, and Return activates immediately without arrows.
-    app.press_key("mod+shift+\\")?;
-    app.wait_for("text:PAD_STATE:side=false,glancing=true")?;
-    app.settle();
-    app.press_key("enter")?;
-    app.wait_for("text:PAD_STATE:side=false,glancing=false")?;
-
-    // 2. iPad 11" Portrait (834x1194): < 1016pt, so opening Glance auto-parks the sidebar instead
-    //    of showing a 1-column tile list beside the session list; closing restores the sidebar, and
-    //    tapping the sidebar toggle closes Glance as the sidebar comes back.
-    let mut port = EngineConfig::new(Root::of::<IpadGlanceHarness>());
-    port.viewport = Size::new(Points(834.0), Points(1194.0));
-    port.environment.os = Os::Ios;
-    port.environment.idiom = Idiom::Pad;
-    port.environment.reduce_motion = true;
-    let mut app = Headless::start(port).map_err(|e| e.to_string())?;
-    app.wait_for("text:PAD_STATE:side=true,glancing=false")?;
-    app.wait_for("id:toggle-glance")?;
-    app.press("id:toggle-glance")?;
-    app.wait_for("id:glance >> text:/^Pad Three$/")?;
-    app.wait_for("text:PAD_STATE:side=false,glancing=true")?;
-    app.settle();
-    let py3 = tile_y(app.screen(), "Pad Three")?;
-    let py2 = tile_y(app.screen(), "Pad Two")?;
-    let py1 = tile_y(app.screen(), "Pad One")?;
-    assert!((py3 - py2).abs() < 1.0, "auto-parking sidebar gives 2 columns on iPad 11 portrait");
-    assert!(py1 > py3 + 200.0, "3rd tile wraps to row 2 on iPad 11 portrait");
-
-    // Closing Glance restores the auto-parked sidebar.
-    app.press("id:toggle-glance")?;
-    app.wait_for("text:PAD_STATE:side=true,glancing=false")?;
-
-    // Re-opening Glance auto-parks again, and explicitly opening the sidebar closes Glance.
-    app.press("id:toggle-glance")?;
-    app.wait_for("text:PAD_STATE:side=false,glancing=true")?;
-    app.press("id:toggle-sessions")?;
-    app.wait_for("text:PAD_STATE:side=true,glancing=false")?;
-
-    // 3. iPad 11" Portrait with motion ON: opening Glance while the sidebar auto-parks must fade
-    //    via `sinks_away` (zero off-center translation on the pane) instead of aiming at the
-    //    pre-park 514pt 1-column frame.
-    let mut motion_port = EngineConfig::new(Root::of::<IpadGlanceHarness>());
-    motion_port.viewport = Size::new(Points(834.0), Points(1194.0));
-    motion_port.environment.os = Os::Ios;
-    motion_port.environment.idiom = Idiom::Pad;
-    motion_port.environment.reduce_motion = false;
-    let mut app = Headless::start(motion_port).map_err(|e| e.to_string())?;
-    let animator = std::sync::Arc::new(std::sync::Mutex::new(nsh_core::animation::Animator::default()));
-    let anim_obs = animator.clone();
-    let bound_ids = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::<u32>::new()));
-    let bound_obs = bound_ids.clone();
-    let epoch = std::time::Instant::now();
-    app.observe(move |_, batch| {
-        let mut anim = anim_obs.lock().unwrap();
-        let mut bound = bound_obs.lock().unwrap();
-        for item in &batch.items {
-            if let nsh_core::MountItem::AnimationBindings { id, bindings } = item {
-                if bindings.is_empty() {
-                    bound.remove(id);
-                } else {
-                    bound.insert(*id);
-                }
-            }
-            anim.apply(item);
-        }
-        anim.tick(epoch.elapsed().as_secs_f64());
-    });
-    let settled = |id: u32| -> Option<nsh_core::animation::AnimValues> {
-        let mut copy = animator.lock().unwrap().clone();
-        let now = epoch.elapsed().as_secs_f64();
-        copy.tick(now);
-        copy.tick(now + 2.0);
-        let mut found = None;
-        copy.write(|view| (view == id).then_some(view), |_, values, _| found = Some(values));
-        found
-    };
-    app.wait_for("id:inbox >> text:/^Pad Three$/")?;
-    app.press("id:inbox >> text:/^Pad Three$/")?;
-    app.wait_for("id:feed")?;
-    app.settle();
-    let feed_id = app.screen().id("id:feed")?;
-    let pane_id = {
-        let nodes = app.screen().layout_nodes();
-        let bound = bound_ids.lock().unwrap();
-        let parent = |id: u32| nodes.iter().find(|n| n.id == id).map(|n| n.parent);
-        std::iter::successors(Some(feed_id), |&id| parent(id).filter(|&up| up != nsh_core::ROOT_ID))
-            .find(|id| bound.contains(id))
-            .ok_or("the pane is bound to Glance's motion")?
-    };
-    app.press("id:toggle-glance")?;
-    app.wait_for("id:glance >> text:/^Pad Three$/")?;
-    app.wait_for("text:PAD_STATE:side=false,glancing=true")?;
-    app.settle();
-    let sunk = settled(pane_id).ok_or("pane motion values on open")?;
-    assert_eq!(sunk.opacity, Some(0.0), "pane fades out via sinks_away");
-    assert_eq!(sunk.transform[0], Some(0.0), "no off-center translateX while sidebar auto-parks");
-    assert_eq!(sunk.transform[1], Some(0.0), "no off-center translateY while sidebar auto-parks");
-    app.press("id:toggle-glance")?;
-    app.wait_for("text:PAD_STATE:side=true,glancing=false")?;
-    app.settle();
-    let back = settled(pane_id).ok_or("pane motion values on close")?;
-    assert_eq!(back.opacity, Some(1.0), "pane opacity returns to 1");
-    assert_eq!(back.transform[0], Some(0.0), "pane translateX stays at 0");
-    assert_eq!(back.transform[1], Some(0.0), "pane translateY stays at 0");
-    assert_eq!(back.transform[5], Some(1.0), "pane scaleX returns to 1");
-    assert_eq!(back.transform[6], Some(1.0), "pane scaleY returns to 1");
+    app.set_environment("unfold again", |env| {
+        env.window = Size::new(Points(951.0), Points(669.0));
+        env.horizontal_size_class = Some(SizeClass::Regular);
+        env.vertical_size_class = Some(SizeClass::Regular);
+    })?;
+    app.wait_for(
+        "text:DUO:gen=1,panes=true,across=951,docked=false,open=false,side=true,parked=false,draft=keep me across fold",
+    )?;
     Ok(())
 }

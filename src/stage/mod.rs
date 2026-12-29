@@ -17,7 +17,7 @@ use crate::{
     host::Host,
     i18n::tr_string,
     prefs::Prefs,
-    ui::{Icon, LineField},
+    ui::{FoldPosture, Icon, LineField},
 };
 
 /// Minimum width of any docked Right Stage surface.
@@ -258,8 +258,21 @@ pub(crate) fn clamp_stage_width(desired: f32, window_width: f32, side_visible: b
 
 /// Whether opening a docked Stage at `window_width` should auto-park the left Inbox sidebar so
 /// Chat + Stage stay at two comfortable columns instead of three cramped ones.
+#[allow(dead_code)]
 pub(crate) fn should_park_side(window_width: f32, panes_active: bool, stage_docked: bool) -> bool {
     panes_active && stage_docked && window_width < WIDE_STAGE_BREAKPOINT
+}
+
+/// Posture-aware variant of [`should_park_side`]: in [`FoldPosture::Book`], opening a docked Stage
+/// always parks the sidebar because the frame lays out two pages across the fold, never three.
+pub(crate) fn should_park_side_in_posture(
+    window_width: f32,
+    panes_active: bool,
+    stage_docked: bool,
+    posture: FoldPosture,
+) -> bool {
+    (panes_active && stage_docked && matches!(posture, FoldPosture::Book { .. }))
+        || should_park_side(window_width, panes_active, stage_docked)
 }
 
 /// Clamps the top pane fraction inside a vertically split Stage so both panes stay at least
@@ -400,6 +413,14 @@ impl StageState {
     /// The presentation of `id` given current viewport state.
     fn presentation_of(&self, id: &SurfaceId, panes_active: bool, split_allowed: bool) -> Presentation {
         if !panes_active {
+            if split_allowed && self.split_bottom.is_some() {
+                if self.split_bottom.as_ref() == Some(id) {
+                    return Presentation::SplitBottom;
+                }
+                if self.primary.as_ref() == Some(id) {
+                    return Presentation::SplitTop;
+                }
+            }
             return Presentation::Sheet;
         }
         if self.mode == StageMode::Full {
@@ -712,6 +733,11 @@ pub(crate) struct Stage {
     folder_file: Signal<Option<String>>,
     opened_preview: Signal<Option<OpenedPreview>>,
     preview_nonce: Stored<u64>,
+    team_board_showing: Signal<Option<SessionId>>,
+    team_board_open_request: Signal<Option<(SessionId, u64, u64)>>,
+    team_board_flash: Signal<Option<(SessionId, u64, u64)>>,
+    team_board_hovered_post: Signal<Option<(SessionId, u64)>>,
+    team_board_nonce: Stored<u64>,
 }
 
 impl Stage {
@@ -747,6 +773,11 @@ impl Stage {
             folder_file: signal(None),
             opened_preview: signal(None),
             preview_nonce: stored(0),
+            team_board_showing: signal(None),
+            team_board_open_request: signal(None),
+            team_board_flash: signal(None),
+            team_board_hovered_post: signal(None),
+            team_board_nonce: stored(0),
         }
     }
 
@@ -1812,6 +1843,79 @@ impl Stage {
             self.folder.set(None);
             self.clear_opened_changes();
         });
+    }
+
+    /// Records which team's Board tab is currently displayed (no focused member), or `None`.
+    pub(crate) fn set_team_board_showing(&self, root: Option<SessionId>) {
+        if self.team_board_showing.get_untracked() != root {
+            self.team_board_showing.set(root);
+        }
+    }
+
+    /// Whether the Team Board for `root` is visible right beside the session timeline in docked
+    /// split view.
+    pub(crate) fn is_team_board_beside(&self, root: &SessionId) -> bool {
+        self.state.with(|s| s.mode == StageMode::Docked && s.is_surface_visible(&SurfaceId::team()))
+            && crate::ui::panes()
+            && self.team_board_showing.with(|showing| showing.as_ref() == Some(root))
+    }
+
+    /// Opens the Team surface to the Board tab for `root` and requests revealing/flashing `seq`.
+    pub(crate) fn open_team_board_post(&self, root: SessionId, seq: u64) {
+        let nonce = self.team_board_nonce.with(|n| {
+            *n = n.wrapping_add(1);
+            *n
+        });
+        batch(|| {
+            self.dismiss_glance();
+            self.team_board_open_request.set(Some((root.clone(), seq, nonce)));
+            self.team_board_flash.set(Some((root, seq, nonce)));
+            self.open(SurfaceId::team());
+        });
+        let flash = self.team_board_flash;
+        let hold = if reduce_motion() {
+            std::time::Duration::from_millis(550)
+        } else {
+            std::time::Duration::from_millis(1150)
+        };
+        drop(spawn(async move {
+            timer(hold).await;
+            if untracked(|| flash.try_get()).flatten().is_some_and(|(_, _, n)| n == nonce) {
+                let _ = flash.try_set(None);
+            }
+        }));
+    }
+
+    /// Whether an unconsumed jump-to-board request is pending for `root`.
+    pub(crate) fn has_pending_team_board_open(&self, root: &SessionId) -> bool {
+        self.team_board_open_request.with_untracked(|req| req.as_ref().is_some_and(|(r, _, _)| r == root))
+    }
+
+    /// Reactively observes and consumes a pending jump-to-board request for `root`, clearing it so
+    /// remounting the Team surface or switching teams never replays an old jump.
+    pub(crate) fn take_team_board_open_request(&self, root: &SessionId) -> Option<(u64, u64)> {
+        let matched = self
+            .team_board_open_request
+            .with(|req| req.as_ref().filter(|(r, _, _)| r == root).map(|(_, seq, nonce)| (*seq, *nonce)))?;
+        self.team_board_open_request.set(None);
+        Some(matched)
+    }
+
+    /// Board post sequence number currently briefly highlighted for `root` after jumping.
+    pub(crate) fn flashed_team_post(&self, root: &SessionId) -> Option<u64> {
+        self.team_board_flash.with(|flash| flash.as_ref().filter(|(r, _, _)| r == root).map(|(_, seq, _)| *seq))
+    }
+
+    /// Board post sequence number currently hovered for `root` on either pane.
+    pub(crate) fn hovered_team_post(&self, root: &SessionId) -> Option<u64> {
+        self.team_board_hovered_post.with(|hovered| hovered.as_ref().filter(|(r, _)| r == root).map(|(_, seq)| *seq))
+    }
+
+    /// Updates cross-pane hover highlighting for a Team Board post.
+    pub(crate) fn set_hovered_team_post(&self, target: Option<(SessionId, u64)>) {
+        if self.team_board_hovered_post.get_untracked() != target {
+            self.team_board_hovered_post.set(target);
+        }
     }
 
     /// Drops any Right Stage surfaces bound to `host` when that computer is unpaired or removed.

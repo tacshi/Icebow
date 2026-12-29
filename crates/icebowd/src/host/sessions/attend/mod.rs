@@ -334,7 +334,7 @@ impl Sessions {
                 *map.entry(session.clone()).or_insert(0) += 1;
                 Ok(())
             }
-            Did::Named(name) => self.store().name(session, &name).map(|named| {
+            Did::Named(name) => self.store().name_by_agent(session, &name).map(|named| {
                 if let Some(event) = named {
                     self.tell(Change::Shell(event));
                 }
@@ -435,6 +435,7 @@ impl Sessions {
                     .and_then(|()| stopped.iter().try_for_each(|task| self.notify_task_stop(session, task)))
             }
             Did::Woke(why) => {
+                let _ = self.store().settle_title(session);
                 let says = if why.trim().is_empty() { "Going on" } else { why.trim() };
                 self.asking.woke(session, &agent::opening(says))
             }

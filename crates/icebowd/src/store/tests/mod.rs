@@ -2,6 +2,8 @@ use icebow_proto::{CiState, HostId, Task};
 
 use super::*;
 
+mod naming;
+
 fn said(text: &str) -> (u64, Item) {
     (1, Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() })
 }

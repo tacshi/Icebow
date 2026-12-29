@@ -1,11 +1,14 @@
 //! The team's tasks in its panel: what is to do and in what order, who does what, and what is done.
 
-use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use crate::i18n::{Tr, tr_args_string, tr_string};
 use icebow_proto::{TeamMember, TeamMemberState, TeamSnapshot, TeamTask, TeamTaskEdit, TeamTaskStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, member_display_name, member_is_active};
+use super::{
+    BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, member_display_name, member_is_active,
+    status::{self, task_status_name as status_name},
+};
 use crate::{
     keybindings::NavZone,
     ui::{
@@ -22,7 +25,7 @@ const COURSE: [TeamTaskStatus; 4] =
 /// The width from which there is room for all of [`COURSE`] side by side.
 const SIDE_BY_SIDE: f32 = 760.0;
 
-const TASK_ENTRY: Entry = Entry {
+pub(super) const TASK_ENTRY: Entry = Entry {
     asks: "app.sessions_team.add_a_task",
     spoken: "app.sessions_team.add_a_task",
     send: "common.add",
@@ -56,7 +59,7 @@ enum Standing {
 }
 
 impl Standing {
-    fn of(task: &TeamTask, team: &TeamSnapshot) -> Self {
+    fn of(task: &TeamTask, team: &TeamSnapshot, lead: Option<&TeamMember>) -> Self {
         match task.status {
             TeamTaskStatus::Done | TeamTaskStatus::Removed => return Self::Done,
             TeamTaskStatus::Todo | TeamTaskStatus::Unknown => {
@@ -65,7 +68,7 @@ impl Standing {
             TeamTaskStatus::Doing | TeamTaskStatus::Review => {}
         }
         let review = task.status == TeamTaskStatus::Review;
-        match owner_of(task, team).map(|owner| owner.state) {
+        match status::owner_state(task, team, lead) {
             Some(TeamMemberState::NeedsYou) => Self::NeedsYou,
             Some(TeamMemberState::Stopped | TeamMemberState::Failed) if !review => Self::Left,
             _ if review => Self::Review,
@@ -127,33 +130,12 @@ fn owner_name(task: &TeamTask, team: &TeamSnapshot) -> String {
     }
 }
 
-fn status_name(status: TeamTaskStatus) -> SharedString {
-    match status {
-        TeamTaskStatus::Todo | TeamTaskStatus::Unknown => tr("app.sessions_team.task_todo"),
-        TeamTaskStatus::Doing => tr("app.sessions_team.task_doing"),
-        TeamTaskStatus::Review => tr("app.sessions_team.task_review"),
-        TeamTaskStatus::Done => tr("common.done"),
-        TeamTaskStatus::Removed => tr("common.remove"),
-    }
-}
-
 /// The place of a control in the order the arrow keys go through the tasks: the row of task `id`
 /// under `status`, or the `nth` control of its details.
 fn nav_order(status: TeamTaskStatus, id: u32, nth: u16) -> u16 {
     let place = COURSE.iter().position(|place| *place == status).unwrap_or_default() as u16;
     let id = id.min(2047) as u16;
     (place << 14) + (id << 3) + nth.min(7)
-}
-
-/// How many of the team's tasks are done.
-pub(super) fn done_line(team: &TeamSnapshot) -> SharedString {
-    let done = team.tasks.iter().filter(|task| task.status == TeamTaskStatus::Done).count();
-    tr_args("app.sessions_team.n_of_m_done", &[("done", &done), ("all", &team.tasks.len())])
-}
-
-/// How many of the team's tasks are not done yet.
-pub(super) fn left_to_do(team: &TeamSnapshot) -> usize {
-    team.tasks.iter().filter(|task| task.status != TeamTaskStatus::Done).count()
 }
 
 impl Tasks {
@@ -258,7 +240,13 @@ impl Tasks {
     fn row(self, task: ReadSignal<TeamTask>, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> impl IntoElement {
         let touch = fingers();
         let (id, order) = task.with_untracked(|task| (task.id, nav_order(place(task), task.id, 0)));
-        let standing = computed(move || task.with(|task| Standing::of(task, &snap())));
+        let standing = computed(move || {
+            task.with(|task| {
+                let team = snap();
+                let lead = status::lead_member(self.panel.root_host, &team);
+                Standing::of(task, &team, lead.as_ref())
+            })
+        });
         let is_open = move || self.opened.get() == Some(id);
         let turn = move || self.opened.update(|opened| *opened = (*opened != Some(id)).then_some(id));
         let under = computed(move || {
@@ -339,7 +327,18 @@ impl Tasks {
     /// What the task says beside its title, where the person can move it, and the way to its owner.
     fn details(self, task: ReadSignal<TeamTask>, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> View {
         let words = move || SharedString::from(task.with(|task| task.details.clone()));
-        let owner = computed(move || task.with(|task| owner_of(task, &snap()).cloned()));
+        let owner = computed(move || {
+            task.with(|task| {
+                let team = snap();
+                if let Some(member) = owner_of(task, &team) {
+                    return Some(member.clone());
+                }
+                if task.owner.as_ref() == Some(&team.root) {
+                    return status::lead_member(self.panel.root_host, &team);
+                }
+                None
+            })
+        });
         let (id, at) = task.with_untracked(|task| (task.id, place(task)));
         let moves = dynamic(move || {
             let now = task.with(|task| task.status);
@@ -442,7 +441,7 @@ mod tests {
             task(6, TeamTaskStatus::Todo, None, &[]),
             task(7, TeamTaskStatus::Done, Some("w-gpu"), &[]),
         ];
-        let stands: Vec<_> = team.tasks.iter().map(|task| Standing::of(task, &team)).collect();
+        let stands: Vec<_> = team.tasks.iter().map(|task| Standing::of(task, &team, None)).collect();
         assert_eq!(
             stands,
             [
@@ -455,11 +454,31 @@ mod tests {
                 Standing::Done
             ]
         );
+        let running_lead = status::lead_member_from_summary(
+            &SessionSummary {
+                state: SessionState::Running,
+                settled: false,
+                turns: 2,
+                ..gone(&SessionId("w-root".into()))
+            },
+            &team.title,
+        );
+        assert_eq!(Standing::of(&team.tasks[3], &team, Some(&running_lead)), Standing::Doing { works: true });
+        let blocked_lead = status::lead_member_from_summary(
+            &SessionSummary {
+                state: SessionState::Waiting,
+                settled: false,
+                turns: 2,
+                ..gone(&SessionId("w-root".into()))
+            },
+            &team.title,
+        );
+        assert_eq!(Standing::of(&team.tasks[3], &team, Some(&blocked_lead)), Standing::NeedsYou);
         let says = |at: usize| stands[at].says(&team.tasks[at], &team);
         assert_eq!([says(1), says(2), says(4), says(5)], ["Owner stopped", "", "After #1, #2", "Ready"]);
         assert_eq!(owner_name(&team.tasks[0], &team), "Frontend panel \u{b7} Codex");
         assert_eq!(owner_name(&team.tasks[3], &team), "Lead");
-        assert_eq!((left_to_do(&team), done_line(&team).to_string()), (6, "1 of 7 done".to_owned()));
+        assert_eq!((status::left_to_do(&team), status::done_line(&team).to_string()), (6, "1 of 7 done".to_owned()));
     }
 
     #[test]
@@ -468,6 +487,9 @@ mod tests {
         team.tasks = vec![task(1, TeamTaskStatus::Todo, None, &[])];
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Members);
         team.members.clear();
+        assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
+        // Auto teams with no members and no tasks yet also open on Tasks.
+        team.tasks.clear();
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
         assert_eq!(TeamTab::Board.opening(&team, true), TeamTab::Board);
         assert_eq!(TeamTab::Tasks.opening(&team, false), TeamTab::Members);
@@ -494,6 +516,7 @@ mod tests {
                 needs_you: 0,
                 total_members: 0,
                 has_tasks: true,
+                planned: false,
             }),
             ..gone(&root)
         };

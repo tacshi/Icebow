@@ -1,6 +1,7 @@
 use crate::common;
 
 mod asking;
+mod naming;
 mod worktrees;
 
 use std::{
@@ -478,26 +479,6 @@ fn an_agent_works_in_the_sessions_project_and_its_steps_are_the_sessions() {
     assert_eq!(done.says, "Looked. This is turn 1 of a new session, in storefront with 1 more.");
     assert_eq!(done.projects, ["storefront", "storefront-web"]);
     assert_eq!(offered(&updates, &session), "Show me the largest file");
-}
-
-#[test]
-fn a_session_takes_the_name_its_agent_gives_it() {
-    let (_home, _host, device, updates, storefront) = bench("named");
-    device.send(
-        "Look into why the totals are off, call it Tax totals",
-        std::slice::from_ref(&storefront.id),
-        None,
-        None,
-    );
-    let session = started(&updates);
-    let done = ended(&updates, &session, SessionState::Done);
-    assert_eq!(done.title, "Tax totals");
-    assert!(device.send("And the rounding?", &[], Some(&session), None));
-    until(&updates, |update| match update {
-        Update::Message { text, .. } if text.contains("turn 2") => Some(()),
-        _ => None,
-    });
-    assert_eq!(ended(&updates, &session, SessionState::Done).title, "Tax totals");
 }
 
 #[test]
