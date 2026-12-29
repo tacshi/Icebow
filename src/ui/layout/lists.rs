@@ -16,11 +16,46 @@ pub fn list_ends<G, D>(groups: impl IntoChild<G>, folds: impl IntoChild<D>) -> V
     ends().child(groups).child(folds)
 }
 
+/// Attaches the release-past-threshold trigger for the Spotlight-style pull-down Command Palette.
+///
+/// On iOS, `UIScrollView` natively bounces vertically, feeds `pull_value` on every frame, and
+/// reports the unclamped negative release offset in `on_scroll_drag_end`. Handling release
+/// directly avoids pull-to-refresh's `contentInset.top` hold and snap-back race, so the list
+/// always springs straight back to `0` on release with no sticky offset.
+#[cfg(target_os = "ios")]
+fn attach_pull_trigger(list: Scroll, on_pull: impl Fn() + 'static) -> Scroll {
+    list.on_scroll_drag_end(move |offset: &Point<Points>| {
+        if offset.y.0 <= -PULL_COMMAND_THRESHOLD {
+            haptic(Haptic::Impact(HapticImpact::Light));
+            on_pull();
+        }
+    })
+}
+
+/// Attaches the pull-down trigger on non-iOS platforms (Android's `ScrollBox` requires
+/// `on_refresh` to intercept downward overscroll, and `nsh_core::scroll` clamps `ScrollDragEnd`
+/// offsets to `>= 0`).
+#[cfg(not(target_os = "ios"))]
+fn attach_pull_trigger(list: Scroll, on_pull: impl Fn() + 'static) -> Scroll {
+    let refreshing = signal(false);
+    list.refresh_indicator(Some(px(PULL_COMMAND_THRESHOLD))).refreshing(move || refreshing.get()).on_refresh(
+        move || {
+            if !refreshing.get_untracked() {
+                refreshing.set(true);
+                haptic(Haptic::Impact(HapticImpact::Light));
+                on_pull();
+                set_timeout(Duration::from_millis(32), move || {
+                    let _ = refreshing.try_set(false);
+                });
+            }
+        },
+    )
+}
+
 /// Wraps a vertical `Scroll` with a Spotlight-style pull-down gesture that reveals a centered `⌘`
 /// pill in the exposed gap and invokes `on_pull` on release past [`PULL_COMMAND_THRESHOLD`].
 fn pull_command_wrap(list: Scroll, on_pull: impl Fn() + 'static) -> View {
     let pull = animated_value(0.0);
-    let refreshing = signal(false);
     let pill_opacity = pull.node().interpolate(&[8.0, 24.0], &[0.0, 1.0]);
     let pill_scale = pull.node().interpolate(&[8.0, PULL_COMMAND_THRESHOLD], &[0.8, 1.0]);
     let pill_y = pull.node().interpolate(&[0.0, PULL_COMMAND_THRESHOLD, 120.0], &[-14.0, 12.0, 32.0]);
@@ -66,20 +101,7 @@ fn pull_command_wrap(list: Scroll, on_pull: impl Fn() + 'static) -> View {
         .accessibility_elements_hidden(true)
         .child(pill);
 
-    let list = list
-        .pull_value(&pull)
-        .refresh_indicator(Some(px(PULL_COMMAND_THRESHOLD)))
-        .refreshing(move || refreshing.get())
-        .on_refresh(move || {
-            if !refreshing.get_untracked() {
-                refreshing.set(true);
-                haptic(Haptic::Impact(HapticImpact::Light));
-                on_pull();
-                set_timeout(Duration::from_millis(32), move || {
-                    let _ = refreshing.try_set(false);
-                });
-            }
-        });
+    let list = attach_pull_trigger(list.pull_value(&pull), on_pull);
 
     view().flex_1().min_h(px(0.0)).relative().overflow_hidden().child(list).child(indicator)
 }
