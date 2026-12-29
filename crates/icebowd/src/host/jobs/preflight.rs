@@ -227,19 +227,25 @@ mod tests {
 
     #[test]
     fn command_gate_distinguishes_run_skip_fail_and_timeout() {
+        // Each is for the shell that runs it: `cmd` has no `;` or `sleep`.
+        let (boom, slow, slow_pipeline) = if cfg!(windows) {
+            ("echo boom>&2 & exit 127", "ping -n 6 127.0.0.1 >nul", "ping -n 7 127.0.0.1 | findstr x")
+        } else {
+            ("echo boom >&2; exit 127", "sleep 5", "sleep 6 | cat")
+        };
         assert!(matches!(run_command_gate("exit 0", None, GATE_TIMEOUT), GateOutcome::Run { .. }));
         assert!(matches!(run_command_gate("exit 1", None, GATE_TIMEOUT), GateOutcome::Skip { .. }));
-        match run_command_gate("echo boom >&2; exit 127", None, GATE_TIMEOUT) {
+        match run_command_gate(boom, None, GATE_TIMEOUT) {
             GateOutcome::Fail { why } => assert!(why.contains("127") && why.contains("boom"), "{why}"),
             other => panic!("expected Fail, got {other:?}"),
         }
-        match run_command_gate("sleep 5", None, Duration::from_millis(120)) {
+        match run_command_gate(slow, None, Duration::from_millis(120)) {
             GateOutcome::Fail { why } => assert!(why.contains("timed out"), "{why}"),
             other => panic!("expected timeout Fail, got {other:?}"),
         }
         // Pipeline with child processes holding stdout/stderr must still terminate within timeout.
         let started = Instant::now();
-        match run_command_gate("sleep 6 | cat", None, Duration::from_millis(200)) {
+        match run_command_gate(slow_pipeline, None, Duration::from_millis(200)) {
             GateOutcome::Fail { why } => assert!(why.contains("timed out"), "{why}"),
             other => panic!("expected pipeline timeout Fail, got {other:?}"),
         }
