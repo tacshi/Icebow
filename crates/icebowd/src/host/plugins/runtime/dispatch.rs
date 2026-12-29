@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -12,18 +12,19 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use icebow_proto::{
     CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasScope, MAX_CANVAS_HTML, MAX_CANVAS_MCP_PAYLOAD, PluginTier,
-    SessionId, valid_canvas_slug,
+    Request, SessionId, valid_canvas_slug,
 };
 use serde_json::{Value, json};
 
 use super::super::{
-    CallGuard, PluginManager, PluginSlot, PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch,
+    CallGuard, HostBridge, PluginManager, PluginSlot, PluginVerdict, SlotBackend, SpawnInterceptPatch,
+    TurnInterceptPatch, WorktreeSetupPatch,
     intercept::{
         CLASSIFY_INTERCEPT_TIMEOUT, COMPACT_INTERCEPT_TIMEOUT, CompactInterceptPatch, SPAWN_INTERCEPT_TIMEOUT,
         TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
     },
     manifest::McpTransport,
-    triggers::now_unix_ms,
+    triggers::{Schedules, now_unix_ms},
 };
 use super::{
     mcp_bridge::{self, McpBridgeProcess, McpToolUi, StreamableHttpMcpClient},
@@ -410,7 +411,7 @@ impl PluginManager {
     pub(crate) fn emit_hook(&self, event: &str, session: Option<&SessionId>, mut payload: Value) {
         if let Some(s) = session
             && payload.is_object()
-            && payload.get("origin_plugin").is_none_or(Value::is_null)
+            && payload.get("origin_plugin").is_none()
             && let Some(origin) = self.last_session_origin(s)
         {
             payload["origin_plugin"] = Value::String(origin);
@@ -418,6 +419,124 @@ impl PluginManager {
         let active_hook_plugins: Vec<String> =
             self.hook_subscribed_slots().into_iter().map(|s| s.manifest.id.clone()).collect();
         let _ = self.outbox.add(event, session, &payload, &active_hook_plugins);
+    }
+
+    /// Emits a durable `session.asked` post-hook event when an agent or host raises an approval or
+    /// question prompt on `session`.
+    pub(crate) fn emit_session_asked(&self, session: &SessionId, request: &Request) {
+        let question_items: Vec<Value> = request
+            .questions
+            .iter()
+            .map(|q| {
+                json!({
+                    "id": q.id,
+                    "header": q.header,
+                    "text": q.text,
+                    "many": q.many,
+                    "own": q.own,
+                    "options": q
+                        .options
+                        .iter()
+                        .map(|o| json!({ "value": o.value, "name": o.name }))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        self.emit_hook(
+            "session.asked",
+            Some(session),
+            json!({
+                "session": session.0,
+                "request_id": request.id,
+                "title": request.title,
+                "what": request.what,
+                "questions": request.questions.len(),
+                "question_items": question_items,
+            }),
+        );
+    }
+
+    /// Notifies a live subprocess that its `runtime.single_host` ownership changed.
+    pub(in crate::host::plugins) fn notify_host_ownership(&self, slot: Arc<PluginSlot>, owns: bool) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        rt.spawn(async move {
+            let maybe_proc = match &*slot.backend.lock().await {
+                SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
+                _ => None,
+            };
+            if let Some(proc) = maybe_proc {
+                let _ = proc.request("plugin.host_changed", json!({ "owns_host": owns }), HOOK_TIMEOUT).await;
+            }
+        });
+    }
+
+    pub(in crate::host::plugins) fn supervise_persistent_slot(&self, slot: &Arc<PluginSlot>) {
+        spawn_persistent_supervisor(
+            slot.clone(),
+            self.icebow_home.clone(),
+            self.bridge.clone(),
+            self.triggers.clone(),
+            self.update_stop.clone(),
+            self.update_stop_notify.clone(),
+        );
+    }
+
+    /// Notifies enabled subprocess plugins that declare `provider` (or any connector when `None`)
+    /// that a connected account changed, and wakes persistent plugins that were waiting for auth.
+    pub(crate) fn notify_connector_changed(&self, provider: Option<&str>) {
+        let want = provider.map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty());
+        let matching: Vec<(Arc<PluginSlot>, String)> = self
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter_map(|slot| {
+                if !slot.enabled
+                    || slot.decommissioned.load(Ordering::SeqCst)
+                    || slot.manifest.tier != PluginTier::Subprocess
+                    || slot.waits_for_node()
+                {
+                    return None;
+                }
+                let matched_prov = match &want {
+                    Some(target) => slot
+                        .manifest
+                        .auth
+                        .iter()
+                        .find(|a| a.provider.eq_ignore_ascii_case(target))
+                        .map(|a| a.provider.clone()),
+                    None => slot.manifest.auth.first().map(|a| a.provider.clone()),
+                }?;
+                Some((slot.clone(), matched_prov))
+            })
+            .collect();
+        if matching.is_empty() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        for (slot, prov) in matching {
+            let home = self.icebow_home.clone();
+            let bridge = self.bridge.clone();
+            let triggers = self.triggers.clone();
+            let accounts = self.connectors.list_accounts_for_provider(&prov);
+            rt.spawn(async move {
+                let maybe_proc = match &*slot.backend.lock().await {
+                    SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
+                    _ => None,
+                };
+                if let Some(proc) = maybe_proc {
+                    let _ = proc
+                        .request(
+                            "plugin.connector_changed",
+                            json!({ "provider": prov, "accounts": accounts }),
+                            HOOK_TIMEOUT,
+                        )
+                        .await;
+                } else if slot.manifest.runtime.persistent {
+                    let _ = slot.ensure_process(&home, &bridge, &triggers).await;
+                }
+            });
+        }
     }
 
     pub(in crate::host) async fn drain_outbox_once(&self) -> bool {
@@ -707,6 +826,80 @@ impl PluginManager {
             Some(allow_reason.map(PluginVerdict::Allow).unwrap_or(PluginVerdict::Ask))
         }
     }
+}
+
+const PERSISTENT_MIN_BACKOFF: Duration = Duration::from_secs(1);
+const PERSISTENT_MAX_BACKOFF: Duration = Duration::from_secs(30);
+const PERSISTENT_HEALTHY_RUN: Duration = Duration::from_secs(30);
+
+pub(in crate::host::plugins) fn spawn_persistent_supervisor(
+    slot: Arc<PluginSlot>,
+    home: PathBuf,
+    bridge: Arc<dyn HostBridge>,
+    triggers: Arc<Schedules>,
+    stop: Arc<AtomicBool>,
+    stop_notify: Arc<tokio::sync::Notify>,
+) {
+    if !slot.enabled
+        || slot.manifest.tier != PluginTier::Subprocess
+        || !slot.manifest.runtime.persistent
+        || slot.decommissioned.load(Ordering::SeqCst)
+        || stop.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    if slot.supervisor_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        slot.supervisor_started.store(false, Ordering::SeqCst);
+        return;
+    };
+    rt.spawn(async move {
+        let mut backoff = PERSISTENT_MIN_BACKOFF;
+        loop {
+            if slot.decommissioned.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let started = Instant::now();
+            let proc_res = {
+                let existing = match &*slot.backend.lock().await {
+                    SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
+                    _ => None,
+                };
+                match existing {
+                    Some(p) => Ok(p),
+                    None => slot.ensure_process(&home, &bridge, &triggers).await,
+                }
+            };
+            match proc_res {
+                Ok(proc) => {
+                    let mut exited = proc.exited();
+                    tokio::select! {
+                        _ = exited.wait_for(|done| *done) => {}
+                        () = slot.decommissioned_notify.notified() => break,
+                        () = stop_notify.notified() => break,
+                    }
+                    if slot.decommissioned.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if started.elapsed() >= PERSISTENT_HEALTHY_RUN {
+                        backoff = PERSISTENT_MIN_BACKOFF;
+                    }
+                }
+                Err(why) => {
+                    slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(why.to_string());
+                }
+            }
+            let wait = backoff;
+            backoff = (backoff * 2).min(PERSISTENT_MAX_BACKOFF);
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = slot.decommissioned_notify.notified() => break,
+                () = stop_notify.notified() => break,
+            }
+        }
+    });
 }
 
 static MCP_APP_CANVAS_SEQ: AtomicU64 = AtomicU64::new(1);

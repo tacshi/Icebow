@@ -432,6 +432,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         inject: Vec::new(),
         permissions: Default::default(),
         strict: false,
+        observe_own_turns: false,
         hooks: Vec::new(),
         interceptors: Vec::new(),
         canvases: Vec::new(),

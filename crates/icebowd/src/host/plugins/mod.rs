@@ -36,8 +36,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::PluginProposal;
 use icebow_proto::{
     BuiltInPlugin, CanvasDisplay, CanvasScope, PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo,
-    PluginSourceItem, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier, PluginToolSpec, PluginUpdateStatus,
-    SessionId, valid_plugin_id, valid_source_item_id,
+    PluginSourceItem, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier, PluginToolApproval, PluginToolSpec,
+    PluginToolSummary, SessionId, valid_plugin_id, valid_source_item_id,
 };
 use serde_json::{Value, json};
 
@@ -70,6 +70,7 @@ use self::{
     },
     outbox::Outbox,
     runtime::{
+        dispatch::spawn_persistent_supervisor,
         mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
         node::NodeRuntime,
         subprocess::{
@@ -159,7 +160,10 @@ struct PluginSlot {
     dir: PathBuf,
     manifest: PluginManifest,
     enabled: bool,
+    owns_host: Arc<AtomicBool>,
     decommissioned: AtomicBool,
+    decommissioned_notify: tokio::sync::Notify,
+    supervisor_started: AtomicBool,
     secret_gen: AtomicU64,
     scope: Arc<Mutex<EffectScope>>,
     storage: Arc<PluginStorage>,
@@ -195,20 +199,45 @@ impl PluginSlot {
         &self,
         schedules: Vec<PluginScheduleSummary>,
         source: PluginSourceInfo,
-        installed_hash: String,
-        secret_versions: &BTreeMap<String, u64>,
-        local_enabled_override: Option<bool>,
-        update: Option<PluginUpdateStatus>,
+        record: Option<&manifest::PluginRecord>,
     ) -> PluginSummary {
         let (running, sandboxed) = self.backend.try_lock().map_or((false, false), |g| g.status());
         let mut scope = self.scope.lock().unwrap_or_else(|p| p.into_inner());
+        let tool_policies = if self.enabled {
+            scope.tool_policy_summaries()
+        } else {
+            self.manifest
+                .declared_tool_specs()
+                .into_iter()
+                .map(|spec| {
+                    let manifest_auto = spec.auto_allow && spec.approval != PluginToolApproval::Always;
+                    let effective_auto = if spec.approval == PluginToolApproval::Always {
+                        false
+                    } else {
+                        record.and_then(|r| r.tool_auto_allow.get(&spec.name).copied()).unwrap_or(manifest_auto)
+                    };
+                    PluginToolSummary {
+                        name: spec.name,
+                        description: spec.description,
+                        read_only: spec.read_only,
+                        auto_allow: effective_auto,
+                        manifest_auto_allow: manifest_auto,
+                        approval: spec.approval,
+                    }
+                })
+                .collect()
+        };
         let secrets = self
             .manifest
             .secrets
             .iter()
             .map(|sec| {
                 let configured = self.secrets.is_configured(&self.manifest.id, &sec.key);
-                let secret_version = if configured { secret_versions.get(&sec.key).copied().unwrap_or(0) } else { 0 };
+                let secret_version = if configured {
+                    record.and_then(|r| r.secrets.get(&sec.key).map(|s| s.local_secret_version)).unwrap_or(0)
+                } else {
+                    0
+                };
                 PluginSecretStatus {
                     key: sec.key.clone(),
                     label: sec.label.clone(),
@@ -218,6 +247,9 @@ impl PluginSlot {
                 }
             })
             .collect();
+        let installed_hash = record.map(|r| r.installed_hash.clone()).unwrap_or_default();
+        let local_enabled_override = record.and_then(|r| r.local_enabled_override);
+        let update = record.and_then(|r| r.update.as_ref().map(CachedUpdateCheck::to_status));
         PluginSummary {
             id: self.manifest.id.clone(),
             name: self.manifest.name.clone(),
@@ -238,8 +270,10 @@ impl PluginSlot {
                 &self.dir,
             ),
             waits_for_node: self.waits_for_node(),
+            single_host: self.manifest.runtime.single_host,
             inject: self.manifest.inject.clone(),
             tools: scope.tool_names(),
+            tool_policies,
             canvases: scope.canvas_ids(),
             hooks: scope.hook_names(),
             interceptors: scope.interceptor_names(),
@@ -295,6 +329,7 @@ impl PluginSlot {
         let declared_dock_ids = self.manifest.dock.iter().map(|d| d.id.clone()).collect::<HashSet<_>>();
         Arc::new(HostContext {
             plugin_id: self.manifest.id.clone(),
+            owns_host: self.owns_host.clone(),
             inject: self.manifest.inject.iter().cloned().collect::<HashSet<_>>(),
             allowed_secrets: self.manifest.permissions.secrets.iter().cloned().collect::<HashSet<_>>(),
             allowed_auth: self.manifest.permissions.auth.iter().cloned().collect::<HashSet<_>>(),
@@ -544,6 +579,7 @@ impl PluginSlot {
 
     async fn stop_process(&self) {
         self.decommissioned.store(true, Ordering::SeqCst);
+        self.decommissioned_notify.notify_waiters();
         drop(self.stop_and_hold_backend().await);
     }
 
@@ -745,6 +781,9 @@ impl PluginManager {
         } else {
             Some(slot.ensure_warm(&self.icebow_home, &self.bridge, &self.triggers).await)
         };
+        if !slot.waits_for_node() {
+            self.supervise_persistent_slot(slot);
+        }
         if !is_coming || matches!(started, Some(Ok(()))) {
             return started.unwrap_or(Ok(()));
         }
@@ -753,9 +792,11 @@ impl PluginManager {
         let bridge = self.bridge.clone();
         let triggers = self.triggers.clone();
         let outbox = self.outbox.clone();
+        let stop = self.update_stop.clone();
+        let stop_notify = self.update_stop_notify.clone();
         tokio::spawn(async move {
             slot.node.settled().await;
-            if slot.decommissioned.load(Ordering::SeqCst) {
+            if slot.decommissioned.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
                 return;
             }
             let trouble = match slot.ensure_warm(&home, &bridge, &triggers).await {
@@ -763,6 +804,7 @@ impl PluginManager {
                 Err(why) => format!("{why:#}"),
             };
             slot.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(trouble);
+            spawn_persistent_supervisor(slot, home, bridge.clone(), triggers, stop, stop_notify);
             outbox.nudge();
             bridge.on_settings_changed();
         });
@@ -807,13 +849,30 @@ impl PluginManager {
         let seeds = if enabled { manifest.seed_canvases(dir)? } else { Vec::new() };
         let mut scope_inner = EffectScope::default();
         if enabled {
-            scope_inner.seed(manifest.declared_tool_specs(), &manifest.hooks, &manifest.interceptors);
+            let tool_overrides = self
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .record(&manifest.id)
+                .map(|r| r.tool_auto_allow.clone())
+                .unwrap_or_default();
+            scope_inner.seed(
+                manifest.declared_tool_specs(),
+                &manifest.hooks,
+                &manifest.interceptors,
+                manifest.observe_own_turns,
+                &tool_overrides,
+            );
         }
+        let owns_host = !manifest.runtime.single_host || self.owns_schedules(&manifest.id);
         let slot = Arc::new(PluginSlot {
             dir: dir.to_path_buf(),
             manifest,
             enabled,
+            owns_host: Arc::new(AtomicBool::new(owns_host)),
             decommissioned: AtomicBool::new(false),
+            decommissioned_notify: tokio::sync::Notify::new(),
+            supervisor_started: AtomicBool::new(false),
             secret_gen: AtomicU64::new(0),
             scope: Arc::new(Mutex::new(scope_inner)),
             storage,
@@ -892,6 +951,7 @@ impl PluginManager {
         let prev = self.slots.write().unwrap_or_else(|p| p.into_inner()).insert(plugin_id.clone(), fresh.clone());
         if let Some(old) = &prev {
             old.decommissioned.store(true, Ordering::SeqCst);
+            old.decommissioned_notify.notify_waiters();
             let (old_canvases, old_jobs, old_haptics) = {
                 let mut g = old.scope.lock().unwrap_or_else(|p| p.into_inner());
                 let canvases = g.tracked_canvases();
@@ -919,6 +979,7 @@ impl PluginManager {
 
     fn unwind_removed_slot(&self, slot: &PluginSlot) {
         slot.decommissioned.store(true, Ordering::SeqCst);
+        slot.decommissioned_notify.notify_waiters();
         let unwound = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).unwind();
         let mut closed = HashSet::new();
         for (scope, canvas_id) in unwound.canvases {
@@ -962,19 +1023,8 @@ impl PluginManager {
     fn slot_summary(&self, slot: &PluginSlot) -> PluginSummary {
         let schedules = if slot.enabled { self.schedule_summaries_for(&slot.manifest.id) } else { Vec::new() };
         let source = self.resolved_source(slot).to_info();
-        let (installed_hash, secret_versions, local_enabled_override, update) = {
-            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            match st.record(&slot.manifest.id) {
-                Some(r) => (
-                    r.installed_hash.clone(),
-                    r.secrets.iter().map(|(k, s)| (k.clone(), s.local_secret_version)).collect(),
-                    r.local_enabled_override,
-                    r.update.as_ref().map(CachedUpdateCheck::to_status),
-                ),
-                None => (String::new(), BTreeMap::new(), None, None),
-            }
-        };
-        slot.summary(schedules, source, installed_hash, &secret_versions, local_enabled_override, update)
+        let record = self.state.lock().unwrap_or_else(|p| p.into_inner()).record(&slot.manifest.id).cloned();
+        slot.summary(schedules, source, record.as_ref())
     }
 
     fn get_slot(&self, id: &str) -> Result<Arc<PluginSlot>> {
@@ -1092,7 +1142,20 @@ impl PluginManager {
         }
         let registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool_name).cloned();
         // A plugin registers its tools once it runs, which the call being judged may make it do.
-        registered.or_else(|| slot.manifest.declared_tool_specs().into_iter().find(|spec| spec.name == tool_name))
+        registered.or_else(|| {
+            let mut spec = slot.manifest.declared_tool_specs().into_iter().find(|spec| spec.name == tool_name)?;
+            if spec.approval != PluginToolApproval::Always
+                && let Some(&ov) = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .record(plugin_id)
+                    .and_then(|r| r.tool_auto_allow.get(tool_name))
+            {
+                spec.auto_allow = ov;
+            }
+            Some(spec)
+        })
     }
 
     #[cfg(test)]
@@ -1407,141 +1470,6 @@ impl PluginManager {
             self.triggers.nudge();
         }
         Ok(self.slot_summary(&fresh))
-    }
-
-    pub(crate) async fn set_config(&self, id: &str, key: &str, value: Value) -> Result<PluginSummary> {
-        self.set_config_inner(id, key, value, None).await
-    }
-
-    pub(super) async fn set_config_inner(
-        &self,
-        id: &str,
-        key: &str,
-        value: Value,
-        synced_ts: Option<u64>,
-    ) -> Result<PluginSummary> {
-        let slot = self.get_slot(id)?;
-        slot.storage.set_config_value(&slot.manifest.config, key, value.clone())?;
-        let source = self.resolved_source(&slot);
-        let own_host_id = self.own_host_id();
-        {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            match synced_ts {
-                Some(ts) => {
-                    let rec = st.record_mut(&slot.manifest.id);
-                    rec.config_updated_ms.insert(key.trim().to_owned(), ts);
-                }
-                None if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) => {
-                    Self::record_local_config_in(
-                        &mut st,
-                        &slot.manifest,
-                        &source,
-                        &slot.dir,
-                        own_host_id.as_deref(),
-                        slot.enabled,
-                        key.trim(),
-                        value,
-                    );
-                }
-                None => {}
-            }
-            let _ = st.save(&self.plugins_root);
-        }
-        let maybe_proc = match &*slot.backend.lock().await {
-            SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
-            _ => None,
-        };
-        if let Some(proc) = maybe_proc {
-            let resolved = slot.storage.resolved_config(&slot.manifest.config);
-            let project_config = slot.storage.project_configs();
-            let _ = proc
-                .request(
-                    "plugin.config_changed",
-                    json!({ "config": resolved, "project_config": project_config }),
-                    HOOK_TIMEOUT,
-                )
-                .await;
-        }
-        Ok(self.slot_summary(&slot))
-    }
-
-    /// Whether plugin `id` was installed from Icebow's own copy, and not only given a bundled plugin's id.
-    pub(crate) fn is_built_in(&self, id: &str) -> bool {
-        self.get_slot(id).is_ok_and(|slot| self.resolved_source(&slot) == PluginSource::BuiltIn)
-    }
-
-    pub(crate) async fn set_project_config(
-        &self,
-        id: &str,
-        project: &str,
-        values: BTreeMap<String, Value>,
-    ) -> Result<Value> {
-        let slot = self.get_slot(id)?;
-        let roots = self.bridge.workspace_roots();
-        let canon = scope::resolve_permitted_workspace_folder(&roots, project, "`plugins.setProjectConfig`")?;
-        let project_key = canon.to_string_lossy().into_owned();
-        let all_project_configs =
-            slot.storage.set_project_config_values(&slot.manifest.config, &project_key, values)?;
-
-        let maybe_proc = match &*slot.backend.lock().await {
-            SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
-            _ => None,
-        };
-        if let Some(proc) = maybe_proc {
-            let resolved = slot.storage.resolved_config(&slot.manifest.config);
-            let _ = proc
-                .request(
-                    "plugin.config_changed",
-                    json!({
-                        "config": resolved,
-                        "project_config": all_project_configs,
-                        "updated_project": project_key,
-                    }),
-                    HOOK_TIMEOUT,
-                )
-                .await;
-        }
-        Ok(json!({
-            "project": project_key,
-            "project_config": all_project_configs,
-        }))
-    }
-
-    pub(crate) fn set_secret(&self, id: &str, key: &str, value: Option<&str>) -> Result<PluginSummary> {
-        let slot = self.get_slot(id)?;
-        let key = key.trim();
-        if !slot.manifest.secrets.iter().any(|s| s.key == key) {
-            bail!("Plugin `{}` does not declare a secret named `{key}`.", slot.manifest.id);
-        }
-        self.secrets.set(&slot.manifest.id, key, value)?;
-        let source = self.resolved_source(&slot);
-        let own_host_id = self.own_host_id();
-        {
-            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) {
-                Self::record_local_secret_in(
-                    &mut st,
-                    &slot.manifest,
-                    &source,
-                    &slot.dir,
-                    own_host_id.as_deref(),
-                    slot.enabled,
-                    key,
-                    value.is_some(),
-                );
-                let _ = st.save(&self.plugins_root);
-            }
-        }
-        slot.secret_gen.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut guard) = slot.backend.try_lock() {
-            match std::mem::take(&mut *guard) {
-                SlotBackend::None => {}
-                SlotBackend::Subprocess { proc, .. } => proc.terminate(),
-                SlotBackend::Mcp { proc: mcp, .. } => mcp.terminate(),
-                SlotBackend::McpHttp { client } => client.terminate(),
-            }
-        }
-        Ok(self.slot_summary(&slot))
     }
 
     /// Persists the `origin_plugin` (or `None` for human/non-plugin turns) when a session turn begins.
@@ -1926,6 +1854,7 @@ impl Drop for PluginManager {
         if let Ok(slots) = self.slots.read() {
             for slot in slots.values() {
                 slot.decommissioned.store(true, Ordering::SeqCst);
+                slot.decommissioned_notify.notify_waiters();
                 if let Ok(mut guard) = slot.backend.try_lock() {
                     match std::mem::take(&mut *guard) {
                         SlotBackend::None => {}

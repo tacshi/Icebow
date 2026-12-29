@@ -2931,7 +2931,29 @@
       "name": "Azure DevOps"
     },
     "discord": {
-      "description": "Discord 커넥터를 사용해 서버와 채널을 나열하고 메시지를 읽거나 게시합니다.",
+      "config": {
+        "allowed_channels": {
+          "description": "봇이 메시지를 수신하고 post_message로 게시할 수 있는 채널을 제한하는 선택적 채널 ID 목록(쉼표로 구분). 비워 두면 접근 가능한 모든 채널과 DM을 허용합니다.",
+          "label": "허용된 채널 ID"
+        },
+        "allowed_user_ids": {
+          "description": "Icebow 세션을 시작할 수 있는 Discord 사용자 ID 목록(쉼표로 구분, 수신 시 필수).",
+          "label": "허용된 Discord 사용자 ID"
+        },
+        "create_threads": {
+          "description": "서버 채널의 새 @멘션마다 스레드를 생성해 후속 대화가 같은 세션에 연결되도록 합니다.",
+          "label": "스레드로 답장"
+        },
+        "default_project": {
+          "description": "Discord에서 시작되는 새 세션에 사용할 선택적 Icebow 프로젝트 이름 또는 경로입니다. 메시지에서 @Icebow [project]로 재정의할 수 있습니다.",
+          "label": "기본 프로젝트"
+        },
+        "listen_enabled": {
+          "description": "Discord Gateway에 연결해 @멘션, DM 및 연결된 스레드에 자동으로 응답합니다.",
+          "label": "수신 메시지 대기"
+        }
+      },
+      "description": "Discord 서버 및 채널 목록 조회, 메시지 읽기·전송과 함께 Discord Gateway를 통해 @멘션과 DM에 즉시 응답합니다.",
       "name": "Discord 채널 및 메시지"
     },
     "figma": {
@@ -3056,7 +3078,25 @@
       "name": "프리뷰 터널"
     },
     "slack": {
-      "description": "Slack 커넥터를 사용해 채널 목록 조회, 채널 기록 읽기, 메시지 검색 및 게시를 수행합니다.",
+      "config": {
+        "allowed_channels": {
+          "description": "봇이 메시지를 수신하고 post_message로 게시할 수 있는 채널을 제한하는 선택적 Slack 채널 ID 목록(쉼표로 구분). 비워 두면 접근 가능한 모든 채널과 DM을 허용합니다.",
+          "label": "허용된 채널 ID"
+        },
+        "allowed_user_ids": {
+          "description": "Icebow 세션을 시작할 수 있는 Slack 사용자 ID 목록(예: U01234567, 쉼표로 구분, 수신 시 필수).",
+          "label": "허용된 Slack 사용자 ID"
+        },
+        "default_project": {
+          "description": "Slack에서 시작되는 새 세션에 사용할 선택적 Icebow 프로젝트 이름 또는 경로입니다. 메시지에서 @Icebow [project]로 재정의할 수 있습니다.",
+          "label": "기본 프로젝트"
+        },
+        "listen_enabled": {
+          "description": "Slack Socket Mode로 연결해 @멘션, DM 및 연결된 스레드에 자동으로 응답합니다.",
+          "label": "수신 메시지 대기"
+        }
+      },
+      "description": "Slack 채널 목록 조회, 메시지 읽기·검색·전송과 함께 Socket Mode를 통해 @멘션과 DM에 즉시 응답합니다.",
       "name": "Slack 채널 및 메시지"
     },
     "tv-remote": {
@@ -4397,6 +4437,11 @@
         "unknown": "플러그인"
       },
       "too_old": "연결된 컴퓨터의 Icebow 버전이 오래되어 플러그인을 지원하지 않습니다. 해당 컴퓨터에서 업데이트하세요.",
+      "tools": {
+        "about": "모든 세션에서 이 플러그인 작업의 호출별 승인 프롬프트를 건너뜁니다.",
+        "title": "작업 자동 허용",
+        "toggle_a11y": "%{tool} 자동 허용"
+      },
       "update": {
         "available_heading": "업데이트 가능 · v%{current} → v%{next}",
         "download_manual": "%{url}에서 수동으로 다운로드",

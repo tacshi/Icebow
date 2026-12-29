@@ -728,10 +728,15 @@ pub struct PluginSummary {
     /// It starts once the host has downloaded the Node.js it runs on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waits_for_node: bool,
+    /// Only one paired computer runs this plugin's persistent listener at a time (`schedule_host`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_host: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inject: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_policies: Vec<PluginToolSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub canvases: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -780,6 +785,25 @@ impl PluginSummary {
     pub fn is_built_in(&self) -> bool {
         self.source.kind == PluginSourceKind::BuiltIn
     }
+}
+
+/// Per-tool permission state reported on [`PluginSummary`] for Settings → Plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginToolSummary {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// Effective auto-allow state (`manifest_auto_allow` combined with any user override,
+    /// always `false` when `approval == PluginToolApproval::Always`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_allow: bool,
+    /// Default `auto_allow` declared by `icebow-plugin.json`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manifest_auto_allow: bool,
+    #[serde(default)]
+    pub approval: PluginToolApproval,
 }
 
 /// An MCP tool registered by an enabled plugin into Icebow's `icebow` MCP server.

@@ -61,8 +61,8 @@ pub use plugin::{
     PluginLink, PluginOpenerSpec, PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard,
     PluginSecretEntry, PluginSecretRef, PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSourceKind,
     PluginSourceSpec, PluginSummary, PluginSyncState, PluginTier, PluginToolApproval, PluginToolSpec,
-    PluginUpdatePreview, PluginUpdateStatus, StartedConnectorAuth, decode_plugin_tool_name, encode_plugin_tool_name,
-    valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
+    PluginToolSummary, PluginUpdatePreview, PluginUpdateStatus, StartedConnectorAuth, decode_plugin_tool_name,
+    encode_plugin_tool_name, valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use rex::{
     DEFAULT_REX_PORT, REX_FLOAT_MIN_SIZE, REX_SPLIT_MAX_RATIO, REX_SPLIT_MIN_RATIO, RexAddMode, RexBlockInfo,

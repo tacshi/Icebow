@@ -2931,7 +2931,29 @@
       "name": "Azure DevOps"
     },
     "discord": {
-      "description": "Lista servidores y canales de Discord, lee mensajes y publica mensajes usando tu conector de Discord.",
+      "config": {
+        "allowed_channels": {
+          "description": "IDs de canal de Discord opcionales separados por comas que restringen dónde escucha el bot y dónde puede publicar post_message. Déjalo vacío para cualquier canal accesible o mensaje directo.",
+          "label": "IDs de canal permitidos"
+        },
+        "allowed_user_ids": {
+          "description": "IDs de usuario de Discord separados por comas autorizados para iniciar sesiones de Icebow (obligatorio para escuchar).",
+          "label": "IDs de usuario de Discord permitidos"
+        },
+        "create_threads": {
+          "description": "Crea un hilo de Discord por cada nueva mención @ en un canal para mantener las respuestas vinculadas a la misma sesión.",
+          "label": "Responder en hilos"
+        },
+        "default_project": {
+          "description": "Nombre o ruta de proyecto de Icebow opcional para nuevas sesiones desde Discord. Anúlalo por mensaje con @Icebow [proyecto].",
+          "label": "Proyecto predeterminado"
+        },
+        "listen_enabled": {
+          "description": "Conéctate a Discord Gateway para responder automáticamente a menciones @, mensajes directos e hilos vinculados.",
+          "label": "Escuchar mensajes entrantes"
+        }
+      },
+      "description": "Lista servidores y canales de Discord, lee y publica mensajes, y responde al instante a menciones @ y mensajes directos mediante Discord Gateway.",
       "name": "Canales y mensajes de Discord"
     },
     "figma": {
@@ -3056,7 +3078,25 @@
       "name": "Túnel de vista previa"
     },
     "slack": {
-      "description": "Lista canales de Slack, lee el historial de canales, busca mensajes y publica mensajes usando tu conector de Slack.",
+      "config": {
+        "allowed_channels": {
+          "description": "IDs de canal de Slack opcionales separados por comas que restringen dónde escucha el bot y dónde puede publicar post_message. Déjalo vacío para cualquier canal accesible o mensaje directo.",
+          "label": "IDs de canal permitidos"
+        },
+        "allowed_user_ids": {
+          "description": "IDs de usuario de Slack separados por comas (p. ej., U01234567) autorizados para iniciar sesiones de Icebow (obligatorio para escuchar).",
+          "label": "IDs de usuario de Slack permitidos"
+        },
+        "default_project": {
+          "description": "Nombre o ruta de proyecto de Icebow opcional para nuevas sesiones desde Slack. Anúlalo por mensaje con @Icebow [proyecto].",
+          "label": "Proyecto predeterminado"
+        },
+        "listen_enabled": {
+          "description": "Conéctate por Slack Socket Mode para responder automáticamente a menciones @, mensajes directos e hilos vinculados.",
+          "label": "Escuchar mensajes entrantes"
+        }
+      },
+      "description": "Lista canales de Slack, lee y busca mensajes, publica avisos y responde al instante a menciones @ y mensajes directos mediante Socket Mode.",
       "name": "Canales y mensajes de Slack"
     },
     "tv-remote": {
@@ -4397,6 +4437,11 @@
         "unknown": "Complemento"
       },
       "too_old": "Icebow en tus equipos conectados es demasiado antiguo para los complementos. Actualízalo allí.",
+      "tools": {
+        "about": "Omite las confirmaciones por llamada para estas acciones del complemento en todas las sesiones.",
+        "title": "Permitir acciones automáticamente",
+        "toggle_a11y": "Permitir automáticamente %{tool}"
+      },
       "update": {
         "available_heading": "Actualización disponible · v%{current} → v%{next}",
         "download_manual": "Descargar manualmente desde %{url}",

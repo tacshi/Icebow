@@ -6,7 +6,8 @@ use std::{
 };
 
 use icebow_proto::{
-    Call, Errand, PluginProposal, PluginProposalAction, PluginToolSpec, SessionId, decode_plugin_tool_name,
+    Call, Errand, PluginProposal, PluginProposalAction, PluginToolApproval, PluginToolSpec, SessionId,
+    decode_plugin_tool_name,
 };
 use serde_json::{Value, json};
 
@@ -16,8 +17,15 @@ pub(super) const READ_PLUGIN_SKILL: &str = "read_plugin_skill";
 pub(super) const READ_PLUGIN_SKILL_BUSY: &str = "Reading plugin skill\u{2026}";
 pub(super) const PLUGIN_BUSY: &str = "Running plugin tool\u{2026}";
 
-fn plugin_policies() -> &'static RwLock<HashMap<String, (bool, bool)>> {
-    static POLICIES: OnceLock<RwLock<HashMap<String, (bool, bool)>>> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct PluginToolPolicy {
+    auto_allow: bool,
+    read_only: bool,
+    approval: PluginToolApproval,
+}
+
+fn plugin_policies() -> &'static RwLock<HashMap<String, PluginToolPolicy>> {
+    static POLICIES: OnceLock<RwLock<HashMap<String, PluginToolPolicy>>> = OnceLock::new();
     POLICIES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -25,7 +33,10 @@ pub(crate) fn sync_plugin_tool_policies(specs: &[PluginToolSpec]) {
     let mut guard = plugin_policies().write().unwrap_or_else(|p| p.into_inner());
     guard.clear();
     for spec in specs {
-        guard.insert(spec.mcp_name.clone(), (spec.auto_allow, spec.read_only));
+        guard.insert(
+            spec.mcp_name.clone(),
+            PluginToolPolicy { auto_allow: spec.auto_allow, read_only: spec.read_only, approval: spec.approval },
+        );
     }
 }
 
@@ -36,13 +47,21 @@ pub(super) fn busy_for(tool: &str) -> Option<&'static str> {
 pub(super) fn auto_allow_for(tool: &str) -> Option<&'static str> {
     decode_plugin_tool_name(tool)?;
     let guard = plugin_policies().read().unwrap_or_else(|p| p.into_inner());
-    guard.get(tool).and_then(|(auto_allow, _)| (*auto_allow).then_some(PLUGIN_BUSY))
+    guard.get(tool).and_then(|p| (p.auto_allow && p.approval != PluginToolApproval::Always).then_some(PLUGIN_BUSY))
+}
+
+pub(super) fn can_user_auto_allow(tool: &str) -> Option<&'static str> {
+    decode_plugin_tool_name(tool)?;
+    let guard = plugin_policies().read().unwrap_or_else(|p| p.into_inner());
+    guard.get(tool).and_then(|p| (!p.auto_allow && p.approval != PluginToolApproval::Always).then_some(PLUGIN_BUSY))
 }
 
 pub(super) fn read_only_for(tool: &str) -> Option<&'static str> {
     decode_plugin_tool_name(tool)?;
     let guard = plugin_policies().read().unwrap_or_else(|p| p.into_inner());
-    guard.get(tool).and_then(|(auto_allow, read_only)| (*auto_allow && *read_only).then_some(PLUGIN_BUSY))
+    guard
+        .get(tool)
+        .and_then(|p| (p.auto_allow && p.read_only && p.approval != PluginToolApproval::Always).then_some(PLUGIN_BUSY))
 }
 
 pub(super) fn invoke(

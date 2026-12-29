@@ -915,6 +915,11 @@ impl Host {
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
+            Call::SetPluginToolAutoAllow { plugin, tool, auto_allow } => {
+                let summary = self.plugins.set_tool_auto_allow(&plugin, &tool, auto_allow)?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
             Call::SetPluginProjectConfig { plugin, project, values, canvas, .. } => {
                 if canvas.as_deref().is_some_and(|c| !c.trim().is_empty()) && !self.plugins.is_built_in(&plugin) {
                     bail!("Project config updates from Canvas are only allowed for built-in plugins.");
@@ -975,13 +980,19 @@ impl Host {
                 imported |= self.connectors.import_account_secrets(&bundle.accounts)?;
                 imported |= self.plugins.import_secrets(&bundle.plugins)?;
                 if imported {
+                    self.plugins.notify_connector_changed(None);
                     self.shared.tell(Change::Settings);
                 }
                 Ok(json!({ "imported": imported }))
             }
             Call::StartConnectorAuth { provider, scopes, mobile_callback } => {
                 let shared = self.shared.clone();
-                let on_done = Arc::new(move || shared.tell(Change::Settings));
+                let plugins = self.plugins.clone();
+                let prov = provider.clone();
+                let on_done = Arc::new(move || {
+                    plugins.notify_connector_changed(Some(&prov));
+                    shared.tell(Change::Settings);
+                });
                 let started = self.connectors.start_auth(&provider, scopes, mobile_callback, Some(on_done)).await?;
                 Ok(json!({ "auth": started }))
             }
@@ -991,6 +1002,7 @@ impl Host {
                     None => plugins::identify_key(&provider, &key).await?,
                 };
                 let account = self.connectors.add_key(&provider, &key, label.as_deref())?;
+                self.plugins.notify_connector_changed(Some(&provider));
                 self.shared.tell(Change::Settings);
                 Ok(json!({
                     "account": account,
@@ -999,6 +1011,7 @@ impl Host {
             }
             Call::FinishConnectorAuth { state, code, label } => {
                 let account = self.connectors.finish_auth(&state, &code, label.as_deref()).await?;
+                self.plugins.notify_connector_changed(Some(&account.provider));
                 self.shared.tell(Change::Settings);
                 Ok(json!({
                     "account": account,
@@ -1006,7 +1019,10 @@ impl Host {
                 }))
             }
             Call::RemoveConnector { id } => {
+                let removed_provider =
+                    self.connectors.list_accounts().into_iter().find(|a| a.id == id).map(|a| a.provider);
                 let connectors = self.connectors.remove_account(&id)?;
+                self.plugins.notify_connector_changed(removed_provider.as_deref());
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "connectors": connectors }))
             }

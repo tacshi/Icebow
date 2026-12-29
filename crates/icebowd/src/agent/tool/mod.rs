@@ -407,6 +407,14 @@ pub(super) fn auto_allow_read_only(call: &Value) -> Option<&'static str> {
     own_inner(call, true, read_only_busy).map(|(_, busy)| busy)
 }
 
+/// Returns `(plugin, tool)` if `call` invokes a registered Icebow plugin MCP tool that currently
+/// prompts for approval and is eligible for a cross-session user auto-allow grant.
+pub(super) fn user_auto_allow_target(call: &Value) -> Option<(String, String)> {
+    let (mcp_name, _) = own_inner(call, true, plugin_mcp::can_user_auto_allow)?;
+    let (plugin, tool) = icebow_proto::decode_plugin_tool_name(mcp_name)?;
+    Some((plugin.to_owned(), tool.to_owned()))
+}
+
 const CALL_IDS: [&str; 1] = ["claudecode/toolUseId"];
 pub(crate) const ANON_CALL_PREFIX: &str = "icebow-anon-";
 static ANON_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

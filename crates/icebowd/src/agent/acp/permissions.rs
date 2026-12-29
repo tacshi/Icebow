@@ -204,6 +204,8 @@ pub(super) struct Pending {
     pub(super) form: Option<form::Form>,
     /// Icebow's own "always" among its choices, for an agent that offers none.
     pub(super) always: Option<always::Offered>,
+    /// Cross-session "always allow" for an Icebow plugin MCP tool `(plugin, tool)`.
+    pub(super) plugin_always: Option<(String, String)>,
     /// The agent's own choice that allows what it asks this once, which Icebow's "allow all while
     /// it plans" comes to.
     pub(super) allows: Option<Value>,
@@ -222,6 +224,9 @@ impl Pending {
         if self.always.is_some() && choice == "icebow-always" {
             return true;
         }
+        if self.plugin_always.is_some() && choice == always::PLUGIN_ALWAYS {
+            return true;
+        }
         if self.form.as_ref().is_some_and(|form| form.is_accept_choice(choice)) {
             return true;
         }
@@ -232,7 +237,12 @@ impl Pending {
     /// Icebow's "always", or the elicitation response (accept / decline).
     pub(super) fn chose(&self, choice: &str) -> Value {
         let option = match &self.allows {
-            Some(allows) if choice == shape::ALLOW_WHILE_PLANNING => allows.clone(),
+            Some(allows)
+                if choice == shape::ALLOW_WHILE_PLANNING
+                    || (self.plugin_always.is_some() && choice == always::PLUGIN_ALWAYS) =>
+            {
+                allows.clone()
+            }
             _ => json!(self.always.as_ref().map_or(choice, |always| always.option(choice))),
         };
         match &self.form {
@@ -409,16 +419,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
             });
         }
         // While it plans, one tap allows read-only exploration until it is done planning; else a
-        // command line it asks about can be allowed from then on.
-        let always = if planning {
+        // plugin tool or command line it asks about can be allowed from then on.
+        let (always, plugin_always) = if planning {
             if planning_safe {
                 request = shape::while_planning(request);
             }
-            None
+            (None, None)
         } else if shared_workspace_busy {
-            None
+            (None, None)
+        } else if let Some(target) = always::offer_plugin_always(params, &mut request) {
+            (None, Some(target))
         } else {
-            always::offer(params, &mut request, shell)
+            (always::offer(params, &mut request, shell), None)
         };
         let allows = shape::allow_once(params).cloned();
         let is_plan = request.plan.is_some();
@@ -428,6 +440,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             asked: id,
             form: None,
             always,
+            plugin_always,
             allows,
             is_plan,
             is_preview_eval,
@@ -471,6 +484,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             asked: id,
             form: Some(form),
             always: None,
+            plugin_always: None,
             allows: None,
             is_plan: false,
             is_preview_eval: false,
@@ -745,5 +759,84 @@ mod tests {
         assert_eq!(unasked(&req(claude_commit), &allowed, true, true, always::Shell::Posix, &roots), None);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn plugin_tool_prompt_offers_cross_session_always_allow_and_respects_approval_always() {
+        use icebow_proto::{PluginToolApproval, PluginToolSpec};
+
+        tool::sync_plugin_tool_policies(&[
+            PluginToolSpec {
+                plugin: "discord".into(),
+                name: "post_message".into(),
+                mcp_name: "plugin_discord__post_message".into(),
+                description: "Posts a message to a Discord channel.".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                read_only: false,
+                auto_allow: false,
+                approval: PluginToolApproval::Auto,
+                untrusted_output: false,
+            },
+            PluginToolSpec {
+                plugin: "deploy".into(),
+                name: "prod".into(),
+                mcp_name: "plugin_deploy__prod".into(),
+                description: "Deploys to prod.".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                read_only: false,
+                auto_allow: false,
+                approval: PluginToolApproval::Always,
+                untrusted_output: false,
+            },
+        ]);
+
+        let options = json!([
+            { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]);
+        let post_params = json!({
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "title": "MCP Tool plugin_discord__post_message",
+                "rawInput": {
+                    "ServerName": "icebow",
+                    "ToolName": "plugin_discord__post_message",
+                    "Arguments": { "channel_id": "123", "content": "hi" }
+                }
+            },
+            "options": options
+        });
+        let allowed = Allowed::new(Vec::new());
+        assert_eq!(unasked(&post_params, &allowed, true, false, always::Shell::Posix, &[]), None);
+
+        let mut req = shape::request(&post_params, 1);
+        let offered = always::offer_plugin_always(&post_params, &mut req);
+        assert_eq!(offered, Some(("discord".to_owned(), "post_message".to_owned())));
+        assert!(req.choices.iter().any(|c| c.id == always::PLUGIN_ALWAYS));
+
+        let deploy_params = json!({
+            "toolCall": {
+                "name": "mcp__icebow__plugin_deploy__prod",
+                "title": "MCP Tool plugin_deploy__prod"
+            },
+            "options": options
+        });
+        let mut deploy_req = shape::request(&deploy_params, 2);
+        assert_eq!(always::offer_plugin_always(&deploy_params, &mut deploy_req), None);
+
+        // Once the user opts into auto-allow, `unasked` approves immediately with no prompt.
+        tool::sync_plugin_tool_policies(&[PluginToolSpec {
+            plugin: "discord".into(),
+            name: "post_message".into(),
+            mcp_name: "plugin_discord__post_message".into(),
+            description: "Posts a message to a Discord channel.".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+            read_only: false,
+            auto_allow: true,
+            approval: PluginToolApproval::Auto,
+            untrusted_output: false,
+        }]);
+        assert_eq!(unasked(&post_params, &allowed, true, false, always::Shell::Posix, &[]), Some(&json!("allow")));
+        tool::sync_plugin_tool_policies(&[]);
     }
 }

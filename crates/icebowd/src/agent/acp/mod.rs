@@ -47,7 +47,7 @@ pub(crate) use self::{
 };
 use super::{
     Ask, Before, CANCEL_GRACE, Did, Start,
-    always::Allowed,
+    always::{self, Allowed},
     dialect::Steering,
     ran::Ran,
     shape::{self, CallTokens, UsageReport},
@@ -1688,6 +1688,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 let offered = pending.and_then(|pending| pending.always.as_ref());
                 if let Some(allowed) = offered.and_then(|offered| self.allowed.chose(offered, &choice)) {
                     (self.did)(self.last, Did::Allowed(allowed));
+                }
+                if choice == always::PLUGIN_ALWAYS
+                    && let Some((plugin, tool)) = pending.and_then(|pending| pending.plugin_always.clone())
+                {
+                    (self.did)(self.last, Did::AllowPluginTool { plugin, tool });
                 }
                 self.reply(&request, |pending| Some(pending.chose(&choice))).await
             }

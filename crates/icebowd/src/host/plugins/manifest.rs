@@ -189,6 +189,11 @@ pub(super) struct PluginRecord {
     pub(super) updated_ms: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) config_updated_ms: BTreeMap<String, u64>,
+    /// User-granted per-tool `auto_allow` overrides (keyed by plugin-local tool name).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) tool_auto_allow: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) tool_auto_allow_updated_ms: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) secrets: BTreeMap<String, StoredSecretSync>,
     /// Host-local enable/disable override (never synced into `SharedConfig`).
@@ -215,6 +220,8 @@ impl Default for PluginRecord {
             last_checked_ms: 0,
             updated_ms: 0,
             config_updated_ms: BTreeMap::new(),
+            tool_auto_allow: BTreeMap::new(),
+            tool_auto_allow_updated_ms: BTreeMap::new(),
             secrets: BTreeMap::new(),
             local_enabled_override: None,
             synced_origin: false,
@@ -337,6 +344,10 @@ pub(super) struct RuntimeSpec {
     pub(super) command: Vec<String>,
     #[serde(default)]
     pub(super) persistent: bool,
+    /// When `true`, only one paired computer (elected via `schedule_host`) runs this plugin's
+    /// persistent background listener at a time.
+    #[serde(default)]
+    pub(super) single_host: bool,
     #[serde(default)]
     pub(super) env: BTreeMap<String, String>,
     #[serde(default)]
@@ -631,6 +642,11 @@ pub(super) struct PluginManifest {
     pub(super) permissions: PermissionsSpec,
     #[serde(default)]
     pub(super) strict: bool,
+    /// When `true`, post-hooks (`session.turn.after`, `session.state.changed`, `session.asked`,
+    /// etc.) are still delivered to this plugin for turns it originated via `sessions.wake`, so
+    /// real-time chat bridges can relay finished replies back to their channel/thread.
+    #[serde(default)]
+    pub(super) observe_own_turns: bool,
     #[serde(default)]
     pub(super) hooks: Vec<String>,
     #[serde(default)]

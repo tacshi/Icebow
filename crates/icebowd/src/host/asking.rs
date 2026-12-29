@@ -537,6 +537,14 @@ impl Asking {
         Ok(())
     }
 
+    /// Returns the currently displayed pending request on `session` when it is a question form
+    /// (never an approval or permission choice card).
+    pub(super) fn shown_question(&self, session: &SessionId) -> Option<Request> {
+        let asked = self.lock();
+        let request = &asked.get(session)?.questions.front()?.request;
+        (!request.questions.is_empty()).then(|| request.clone())
+    }
+
     /// What the session asks now, when the person can dismiss it by saying something else instead:
     /// its request's id, and the choice that declines, skips, or sends the agent back to planning.
     pub(super) fn dismiss_shown(&self, session: &SessionId) -> Option<(String, String)> {

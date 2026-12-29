@@ -389,6 +389,11 @@ pub(crate) enum Did {
     /// The person let the agent run more without asking, for the rest of the session: all it may
     /// run so now, by the words each such command starts with.
     Allowed(Vec<Vec<String>>),
+    /// The person opted into permanently auto-allowing an Icebow plugin MCP tool across sessions.
+    AllowPluginTool {
+        plugin: String,
+        tool: String,
+    },
     /// The person approved a `preview_act` `eval` request at the ACP permission prompt.
     ApprovedPreviewEval,
     Next(Option<String>),
@@ -440,6 +445,7 @@ impl Did {
                 | Self::Used(_)
                 | Self::Compaction(_)
                 | Self::Allowed(_)
+                | Self::AllowPluginTool { .. }
                 | Self::ApprovedPreviewEval
                 | Self::Next(_)
                 | Self::Steers(_)

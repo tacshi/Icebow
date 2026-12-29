@@ -33,6 +33,8 @@ pub(super) enum Shell {
 
 /// Icebow's own "always" among the agent's choices.
 const ALWAYS: &str = "icebow-always";
+/// Icebow's own cross-session "always allow" for an Icebow plugin MCP tool.
+pub(super) const PLUGIN_ALWAYS: &str = "icebow-plugin-always";
 /// Tag prefix stored in session `Prefixes` for an allowed external MCP / Codex App tool.
 const MCP_PREFIX_TAG: &str = "@mcp";
 
@@ -215,6 +217,18 @@ impl Allowed {
         }
         Some(self.0.clone())
     }
+}
+
+/// Offers a persistent cross-session "Always allow" button on permission cards for eligible Icebow
+/// plugin MCP tools (e.g. `plugin_discord__post_message`), returning `(plugin, tool)` when offered.
+pub(super) fn offer_plugin_always(params: &Value, request: &mut Request) -> Option<(String, String)> {
+    let (plugin, tool) = super::tool::user_auto_allow_target(&params["toolCall"])?;
+    let at = request.choices.iter().position(|offered| offered.kind == ChoiceKind::AllowOnce)?;
+    let once = request.choices[at].clone();
+    let label = format!("{plugin} \u{00b7} {}", tool.replace('_', " "));
+    let name = format!("{}, and always allow {label} without asking", once.name.trim());
+    request.choices.insert(at + 1, Choice { id: PLUGIN_ALWAYS.to_owned(), name, kind: ChoiceKind::AllowAlways });
+    Some((plugin, tool))
 }
 
 /// Puts Icebow's "always" among the choices of a request to run a command line or MCP/Codex App

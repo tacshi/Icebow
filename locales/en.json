@@ -2931,7 +2931,29 @@
       "name": "Azure DevOps"
     },
     "discord": {
-      "description": "List Discord servers and channels, read messages, and post messages using your Discord connector.",
+      "config": {
+        "allowed_channels": {
+          "description": "Optional comma-separated channel IDs restricting where the bot listens and where post_message may post. Leave empty for any accessible channel or DM.",
+          "label": "Allowed channel IDs"
+        },
+        "allowed_user_ids": {
+          "description": "Comma-separated Discord user IDs permitted to trigger Icebow sessions (required for listening).",
+          "label": "Allowed Discord user IDs"
+        },
+        "create_threads": {
+          "description": "Create a Discord thread for each new @mention in a server channel so follow-up replies stay linked to the same session.",
+          "label": "Reply in threads"
+        },
+        "default_project": {
+          "description": "Optional Icebow project name or path used for new Discord-triggered sessions. Override per message with @Icebow [project].",
+          "label": "Default project"
+        },
+        "listen_enabled": {
+          "description": "Connect to the Discord Gateway to reply automatically to @mentions, DMs, and bound threads.",
+          "label": "Listen for incoming messages"
+        }
+      },
+      "description": "List Discord servers and channels, read and post messages, and reply instantly to @mentions and DMs over Discord Gateway.",
       "name": "Discord Channels & Messages"
     },
     "figma": {
@@ -3056,7 +3078,25 @@
       "name": "Preview Tunnel"
     },
     "slack": {
-      "description": "List Slack channels, read channel history, search messages, and post messages using your Slack connector.",
+      "config": {
+        "allowed_channels": {
+          "description": "Optional comma-separated Slack channel IDs restricting where the bot listens and where post_message may post. Leave empty for any accessible channel or DM.",
+          "label": "Allowed channel IDs"
+        },
+        "allowed_user_ids": {
+          "description": "Comma-separated Slack user IDs (e.g. U01234567) permitted to trigger Icebow sessions (required for listening).",
+          "label": "Allowed Slack user IDs"
+        },
+        "default_project": {
+          "description": "Optional Icebow project name or path used for new Slack-triggered sessions. Override per message with @Icebow [project].",
+          "label": "Default project"
+        },
+        "listen_enabled": {
+          "description": "Connect via Slack Socket Mode to reply automatically to @mentions, DMs, and bound threads.",
+          "label": "Listen for incoming messages"
+        }
+      },
+      "description": "List Slack channels, read and search messages, post updates, and reply instantly to @mentions and DMs via Socket Mode.",
       "name": "Slack Channels & Messages"
     },
     "tv-remote": {
@@ -4397,6 +4437,11 @@
         "unknown": "Plugin"
       },
       "too_old": "Icebow on your connected computers is too old for plugins. Update it there.",
+      "tools": {
+        "about": "Skip per-call approval prompts for these plugin actions across sessions.",
+        "title": "Auto-allow actions",
+        "toggle_a11y": "Auto-allow %{tool}"
+      },
       "update": {
         "available_heading": "Update available · v%{current} → v%{next}",
         "download_manual": "Download manually from %{url}",

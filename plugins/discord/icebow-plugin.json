@@ -2,14 +2,17 @@
   "id": "discord",
   "name": "Discord Channels & Messages",
   "version": "0.1.0",
-  "description": "List Discord servers and channels, read messages, and post messages using your Discord connector.",
+  "description": "List Discord servers and channels, read and post messages, and reply instantly to @mentions and DMs over Discord Gateway.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
     "command": ["node", "server.mjs"],
-    "persistent": false
+    "persistent": true,
+    "single_host": true
   },
-  "inject": ["tools", "auth"],
+  "inject": ["tools", "auth", "storage", "sessions.read", "sessions.wake"],
+  "observe_own_turns": true,
+  "hooks": ["session.turn.after", "session.asked"],
   "permissions": {
     "network": true,
     "filesystem": "none",
@@ -20,6 +23,43 @@
       "id": "discord",
       "provider": "discord",
       "label": "Discord"
+    }
+  ],
+  "config": [
+    {
+      "key": "listen_enabled",
+      "label": "Listen for incoming messages",
+      "description": "Connect to the Discord Gateway to reply automatically to @mentions, DMs, and bound threads.",
+      "kind": "boolean",
+      "default_value": false
+    },
+    {
+      "key": "allowed_user_ids",
+      "label": "Allowed Discord user IDs",
+      "description": "Comma-separated Discord user IDs permitted to trigger Icebow sessions (required for listening).",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "allowed_channels",
+      "label": "Allowed channel IDs",
+      "description": "Optional comma-separated channel IDs restricting where the bot listens and where post_message may post. Leave empty for any accessible channel or DM.",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "default_project",
+      "label": "Default project",
+      "description": "Optional Icebow project name or path used for new Discord-triggered sessions. Override per message with @Icebow [project].",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "create_threads",
+      "label": "Reply in threads",
+      "description": "Create a Discord thread for each new @mention in a server channel so follow-up replies stay linked to the same session.",
+      "kind": "boolean",
+      "default_value": true
     }
   ],
   "tools": [

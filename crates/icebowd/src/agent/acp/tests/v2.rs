@@ -63,6 +63,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
             asked: json!(99),
             form: None,
             always: None,
+            plugin_always: None,
             allows: None,
             is_plan: false,
             is_preview_eval: false,

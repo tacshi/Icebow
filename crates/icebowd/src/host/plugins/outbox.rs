@@ -228,17 +228,35 @@ impl Outbox {
             if decommissioned.load(Ordering::SeqCst) {
                 return false;
             }
-            let (subscribed, tripped) = {
+            let (subscribed, observe_own, tripped) = {
                 let guard = scope.lock().unwrap_or_else(|p| p.into_inner());
-                (guard.listens_to(&ev.event), guard.is_breaker_open_now())
+                (guard.listens_to(&ev.event), guard.observe_own_turns(), guard.is_breaker_open_now())
             };
-            if !subscribed || ev.payload["origin_plugin"].as_str() == Some(plugin_id) {
+            let is_self_origin = ev.payload["origin_plugin"].as_str() == Some(plugin_id);
+            if !subscribed || (!observe_own && is_self_origin) {
                 self.took(plugin_id, ev.seq);
                 continue;
             }
             if tripped {
                 return true;
             }
+            struct SelfOriginGuard<'a> {
+                scope: &'a Mutex<EffectScope>,
+                active: bool,
+            }
+            impl Drop for SelfOriginGuard<'_> {
+                fn drop(&mut self) {
+                    if self.active {
+                        self.scope.lock().unwrap_or_else(|p| p.into_inner()).leave_self_origin_hook();
+                    }
+                }
+            }
+            let _self_origin_guard = if is_self_origin {
+                scope.lock().unwrap_or_else(|p| p.into_inner()).enter_self_origin_hook();
+                Some(SelfOriginGuard { scope, active: true })
+            } else {
+                None
+            };
             let started = Instant::now();
             let rpc_payload = json!({
                 "seq": ev.seq,

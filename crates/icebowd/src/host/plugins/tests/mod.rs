@@ -22,6 +22,11 @@ use crate::host::shared::Shared;
 pub(super) struct FakeBridge {
     pub(super) canvases: Mutex<HashMap<(CanvasScope, String, String), Canvas>>,
     pub(super) session_origins: Mutex<HashMap<SessionId, String>>,
+    pub(super) session_last_replies: Mutex<HashMap<SessionId, Value>>,
+    pub(super) question_replies: Mutex<Vec<(String, String, String)>>,
+    pub(super) answer_questions: Mutex<bool>,
+    pub(super) created_folders: Mutex<HashMap<SessionId, Vec<String>>>,
+    pub(super) create_delay_ms: Mutex<u64>,
     pub(super) session_projects: Mutex<HashMap<SessionId, Vec<Value>>>,
     pub(super) host_projects: Mutex<Vec<Value>>,
     pub(super) cards: Mutex<Vec<(SessionId, icebow_proto::Item)>>,
@@ -102,8 +107,28 @@ impl HostBridge for FakeBridge {
         Ok(Vec::new())
     }
 
-    fn session_get(&self, _session: &SessionId) -> Result<Option<icebow_proto::SessionSummary>> {
-        Ok(None)
+    fn session_get(&self, session: &SessionId) -> Result<Option<icebow_proto::SessionSummary>> {
+        if !self.created_folders.lock().unwrap().contains_key(session) {
+            return Ok(None);
+        }
+        let summary: icebow_proto::SessionSummary = serde_json::from_value(json!({
+            "id": session.0,
+            "title": "",
+            "state": icebow_proto::SessionState::Done,
+            "says": "",
+        }))?;
+        Ok(Some(summary))
+    }
+
+    fn session_last_reply(&self, session: &SessionId, want_turn: Option<u64>) -> Result<Option<Value>> {
+        let map = self.session_last_replies.lock().unwrap();
+        let Some(entry) = map.get(session) else { return Ok(None) };
+        if let Some(want) = want_turn
+            && entry["turn"].as_u64() != Some(want)
+        {
+            return Ok(None);
+        }
+        Ok(Some(entry.clone()))
     }
 
     fn session_projects(&self, session: &SessionId) -> Vec<Value> {
@@ -152,18 +177,31 @@ impl HostBridge for FakeBridge {
         &self,
         plugin: &str,
         prompt: &str,
-        _folders: &[String],
+        folders: &[String],
         _agent: Option<&str>,
     ) -> Result<SessionId> {
+        let delay = *self.create_delay_ms.lock().unwrap();
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
         let mut wakes = self.wakes.lock().unwrap();
         let id = format!("w{}", wakes.len() + 100);
         wakes.push((plugin.to_owned(), id.clone(), prompt.to_owned()));
+        self.created_folders.lock().unwrap().insert(SessionId(id.clone()), folders.to_vec());
         Ok(SessionId(id))
     }
 
     fn session_send(&self, plugin: &str, session: &SessionId, prompt: &str) -> Result<SessionId> {
         self.wakes.lock().unwrap().push((plugin.to_owned(), session.0.clone(), prompt.to_owned()));
         Ok(session.clone())
+    }
+
+    fn session_reply_question(&self, plugin: &str, session: &SessionId, text: &str) -> Result<bool> {
+        if !*self.answer_questions.lock().unwrap() {
+            return Ok(false);
+        }
+        self.question_replies.lock().unwrap().push((plugin.to_owned(), session.0.clone(), text.to_owned()));
+        Ok(true)
     }
 
     fn report_quota(&self, _plugin: &str, agent_id: &str, quota: icebow_proto::AgentQuota) -> Result<()> {
@@ -1578,6 +1616,254 @@ async fn spawned_update_checker_never_steals_sync_notify_permits() {
             .unwrap_or_else(|_| panic!("sync_notify waiter starved on round {round}"))
             .unwrap();
     }
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn observe_own_turns_connector_changed_and_persistent_supervisor_work_end_to_end() {
+    allow_unsandboxed_plugins_on_unsupported_os();
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-bridge-p2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("bridge-demo");
+    std::fs::create_dir_all(&src).unwrap();
+
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+  "id": "bridge-demo",
+  "name": "Bridge Demo",
+  "version": "0.1.0",
+  "tier": "subprocess",
+  "runtime": { "command": ["node", "server.mjs"], "persistent": true },
+  "inject": ["auth", "storage", "sessions.read", "sessions.wake"],
+  "observe_own_turns": true,
+  "hooks": ["session.turn.after", "session.asked"],
+  "permissions": { "network": false, "filesystem": "none", "auth": ["discord"] },
+  "auth": [{ "id": "discord", "provider": "discord", "label": "Discord" }]
+}"#,
+    )
+    .unwrap();
+    let script = r#"
+import readline from 'node:readline';
+let nextId = 1;
+const pending = new Map();
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function hostCall(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+}
+rl.on('line', async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!msg.method && msg.id && pending.has(msg.id)) {
+    const e = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) e.reject(new Error(msg.error.message));
+    else e.resolve(msg.result);
+    return;
+  }
+  try {
+    if (msg.method === 'plugin.initialize') {
+      const boots = Number((await hostCall('storage.get', { key: 'boots' }))?.value || 0) + 1;
+      await hostCall('storage.set', { key: 'boots', value: boots });
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ready: true } }) + '\n');
+    } else if (msg.method === 'plugin.hook') {
+      const seen = (await hostCall('storage.get', { key: 'hooks' }))?.value || [];
+      seen.push({ event: msg.params.event, reply: msg.params.payload?.reply, title: msg.params.payload?.title });
+      await hostCall('storage.set', { key: 'hooks', value: seen });
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+    } else if (msg.method === 'plugin.connector_changed') {
+      await hostCall('storage.set', { key: 'connector', value: msg.params.provider });
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+    } else if (msg.method === 'plugin.call') {
+      if (msg.params.method === 'probe_read') {
+        const projects = await hostCall('projects.list', {});
+        const last = await hostCall('sessions.last_reply', { session: 'w9' });
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { projects, last } }) + '\n');
+      } else if (msg.params.method === 'crash_now') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+        setTimeout(() => process.exit(1), 20);
+      } else if (msg.params.method === 'state') {
+        const all = await hostCall('storage.list', {});
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: all.entries }) + '\n');
+      }
+    } else if (msg.method === 'plugin.shutdown') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+      process.exit(0);
+    }
+  } catch (err) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: String(err) } }) + '\n');
+  }
+});
+"#;
+    std::fs::write(src.join("server.mjs"), script).unwrap();
+
+    let bridge = Arc::new(FakeBridge::default());
+    bridge.host_projects.lock().unwrap().push(json!({ "name": "Icebow", "path": "/tmp/Icebow" }));
+    bridge
+        .session_last_replies
+        .lock()
+        .unwrap()
+        .insert(SessionId("w9".into()), json!({ "session": "w9", "turn": 2, "reply": "Fixed the bug!" }));
+    let (mgr, _shared) = open_manager(&tmp, bridge);
+    mgr.add_from_dir(&src).await.unwrap();
+
+    // 1. `projects.list` and `sessions.last_reply` work under `sessions.read`.
+    let probed = mgr.call_plugin("bridge-demo", None, None, "probe_read", json!({})).await.unwrap();
+    assert_eq!(probed["projects"]["projects"][0]["name"], "Icebow");
+    assert_eq!(probed["last"]["reply"]["reply"], "Fixed the bug!");
+
+    // 2. Self-origin hooks are delivered when `observe_own_turns: true`.
+    let sid = SessionId("w9".into());
+    mgr.emit_hook("session.asked", Some(&sid), json!({ "title": "Approve push", "origin_plugin": "bridge-demo" }));
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&sid),
+        json!({ "reply": "All tests pass.", "origin_plugin": "bridge-demo" }),
+    );
+    mgr.drain_outbox_once().await;
+
+    // 3. `notify_connector_changed` delivers `plugin.connector_changed`.
+    mgr.notify_connector_changed(Some("discord"));
+    let mut saw_connector = false;
+    for _ in 0..40 {
+        let st = mgr.call_plugin("bridge-demo", None, None, "state", json!({})).await.unwrap();
+        if st["connector"] == "discord" {
+            saw_connector = true;
+            assert_eq!(st["hooks"].as_array().unwrap().len(), 2);
+            assert_eq!(st["hooks"][0]["event"], "session.asked");
+            assert_eq!(st["hooks"][0]["title"], "Approve push");
+            assert_eq!(st["hooks"][1]["event"], "session.turn.after");
+            assert_eq!(st["hooks"][1]["reply"], "All tests pass.");
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw_connector, "plugin must receive plugin.connector_changed and self-origin hooks");
+
+    // 4. Unexpected crash of a `persistent: true` plugin triggers automatic supervisor restart.
+    let _ = mgr.call_plugin("bridge-demo", None, None, "crash_now", json!({})).await.unwrap();
+    let mut restarted = false;
+    for _ in 0..60 {
+        if let Some(sum) = mgr.summary_of("bridge-demo")
+            && sum.scorecard.restarts >= 1
+            && sum.running
+        {
+            restarted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(restarted, "persistent plugin supervisor must automatically restart exited subprocess");
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn self_origin_hook_loop_guard_blocks_reentrant_wakes_and_null_origin_is_preserved() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-loop-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("loop-demo");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+  "id": "loop-demo",
+  "name": "Loop Demo",
+  "version": "0.1.0",
+  "tier": "subprocess",
+  "runtime": { "command": ["node", "server.mjs"], "persistent": true },
+  "inject": ["storage", "sessions.wake"],
+  "observe_own_turns": true,
+  "hooks": ["session.turn.after"]
+}"#,
+    )
+    .unwrap();
+    let script = r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let nextId = 1;
+const pending = new Map();
+function hostCall(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+}
+rl.on('line', async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!msg.method && msg.id && pending.has(msg.id)) {
+    const e = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) e.reject(new Error(msg.error.message));
+    else e.resolve(msg.result);
+    return;
+  }
+  try {
+    if (msg.method === 'plugin.initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ready: true } }) + '\n');
+    } else if (msg.method === 'plugin.hook') {
+      const results = [];
+      for (const [m, p] of [
+        ['sessions.create', { prompt: 'loop!' }],
+        ['sessions.send', { session: msg.params.session, prompt: 'loop!' }],
+        ['sessions.reply_question', { session: msg.params.session, text: '1' }],
+      ]) {
+        try {
+          await hostCall(m, p);
+          results.push({ m, ok: true });
+        } catch (err) {
+          results.push({ m, ok: false, err: String(err.message || err) });
+        }
+      }
+      const log = (await hostCall('storage.get', { key: 'log' }))?.value || [];
+      log.push({ origin: msg.params.payload?.origin_plugin ?? null, results });
+      await hostCall('storage.set', { key: 'log', value: log });
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+    } else if (msg.method === 'plugin.call' && msg.params.method === 'log') {
+      const log = (await hostCall('storage.get', { key: 'log' }))?.value || [];
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { log } }) + '\n');
+    } else if (msg.method === 'plugin.shutdown') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+      process.exit(0);
+    }
+  } catch (err) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: String(err) } }) + '\n');
+  }
+});
+"#;
+    std::fs::write(src.join("server.mjs"), script).unwrap();
+
+    let bridge = Arc::new(FakeBridge::default());
+    let (mgr, _shared) = open_manager(&tmp, bridge.clone());
+    mgr.add_from_dir(&src).await.unwrap();
+
+    let sid = SessionId("w-loop".into());
+    mgr.set_session_turn_origin(&sid, Some("loop-demo"));
+
+    // Self-origin hook must block all re-entrant session wake calls via the host loop guard.
+    mgr.emit_hook("session.turn.after", Some(&sid), json!({ "turn": 1, "origin_plugin": "loop-demo" }));
+    // Explicit `"origin_plugin": null` (human turn) must NOT be overwritten by stale `last_session_origin`.
+    mgr.emit_hook("session.turn.after", Some(&sid), json!({ "turn": 2, "origin_plugin": Value::Null }));
+    mgr.drain_outbox_once().await;
+
+    let res = mgr.call_plugin("loop-demo", None, None, "log", json!({})).await.unwrap();
+    let log = res["log"].as_array().unwrap();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log[0]["origin"], "loop-demo");
+    for entry in log[0]["results"].as_array().unwrap() {
+        assert_eq!(entry["ok"], false, "self-origin hook must reject {}: {entry:?}", entry["m"]);
+        assert!(entry["err"].as_str().unwrap_or("").contains("Loop guard"), "{entry:?}");
+    }
+    assert!(log[1]["origin"].is_null(), "explicit null origin_plugin must stay null: {:?}", log[1]);
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
