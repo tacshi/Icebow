@@ -3,6 +3,7 @@
   "name": "Azure DevOps",
   "version": "0.1.0",
   "description": "Connect Azure DevOps repositories, pull requests, review threads, statuses, and merges into Icebow's native Forge view.",
+  "icon": "code",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {

@@ -14,8 +14,8 @@ mod tokens;
 mod widgets;
 
 pub(crate) use button::{
-    NavFocusable, Size, TILE, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph,
-    bindable, button, command_hint, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
+    NavFocusable, Size, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph, bindable,
+    button, command_hint, corner_icon_button_of, focus_ring, foot_dock_button, foot_icon_button, forge_tile,
     frosted_interactive, glyph_tile, hint_on, hint_with_detail, icon_action_button, icon_button, icon_text_button,
     picked_tile_row, picker_button, pressable, provider_tile, sidebar_icon_button, sized_icon_button,
     sized_refresh_button, small_icon_button, small_icon_button_of, small_icon_button_sized, small_refresh_button,
@@ -32,7 +32,9 @@ pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,
     screen_picture, screen_picture_with_scroll, secret_field, secret_field_with_focus,
 };
-pub(crate) use icons::{Icon, ProviderLogo, ToolIcon, icon, icon_of, is_shell_command, looks_like_shell_prompt_title};
+pub(crate) use icons::{
+    Emblem, Icon, ProviderLogo, ToolIcon, emblem_of, icon, icon_of, is_shell_command, looks_like_shell_prompt_title,
+};
 #[cfg(test)]
 pub(crate) use layout::server_group;
 pub(crate) use layout::{
@@ -72,13 +74,13 @@ pub(crate) use session::turn::{
 };
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Finding, Glanced, HandBack, InlineCanvasRenderer, Marks, NestedSessionRow,
-    Origin, RoleCardStatus, RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge,
-    SidecarRowState, Spot, StartedCards, SwipeAct, SwipeTone, TreeStep, TreeStepStatus, TreeTone, Waiting, asking_card,
-    auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron, errand_request_body,
-    format_elapsed_ms, glance, glanced, is_own_worktree_branch, live_clock_ms, nested_tree, offer_card, offering,
-    picture, plan_name, plan_tile_bound, questions_form, quiet_tree_card, request_card, stall_warning_strip,
-    step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph, tree_meta_text, tree_row_divider,
-    unfolded, waiting_list,
+    Origin, PluginEmblems, RoleCardStatus, RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow,
+    SidecarRowBadge, SidecarRowState, Spot, StartedCards, SwipeAct, SwipeTone, TreeStep, TreeStepStatus, TreeTone,
+    Waiting, asking_card, auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron,
+    errand_request_body, format_elapsed_ms, glance, glanced, is_own_worktree_branch, live_clock_ms, nested_tree,
+    offer_card, offering, picture, plan_name, plan_tile_bound, questions_form, quiet_tree_card, request_card,
+    stall_warning_strip, step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph, tree_meta_text,
+    tree_row_divider, unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,
@@ -103,7 +105,7 @@ pub(crate) use status::{
 };
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
-    Corner, Ink, corner, ground, grouped, grouped_here, ink, paint, palette_picture, pictured_panel,
+    Corner, Ink, TILE, corner, ground, grouped, grouped_here, ink, paint, palette_picture, pictured_panel,
     take_the_systems_colours,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};

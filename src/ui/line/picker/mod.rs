@@ -10,7 +10,7 @@ mod cloud;
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on, no_project_tile, picked_tile_row, tile_row},
+        button::{NavFocusable, focus_ring, glyph_tile, hint_on, no_project_tile, picked_tile_row, tile_row},
         chip::machine_chip,
         icons::{Icon, icon, icon_of},
         layout::{BarButton, PageBar, keyed_search, stack, stacked},
@@ -18,7 +18,7 @@ use crate::{
         settings::projects::{FolderBrowser, Listing},
         status::{Reach, computer_glyph, project_mark},
         text::{STRONG, Type, label, path_line},
-        tokens::{self, Ink},
+        tokens::{self, Ink, TILE},
     },
 };
 use cloud::{

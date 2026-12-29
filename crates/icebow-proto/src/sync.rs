@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConnectorCredential, ConnectorStatus, DEFAULT_REX_PORT, ForgeKind, valid_plugin_id};
+use crate::{ConnectorCredential, ConnectorStatus, DEFAULT_REX_PORT, ForgeKind, PluginIcon, valid_plugin_id};
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -404,6 +404,13 @@ pub struct SyncedPlugin {
     pub source: Option<SyncedPluginSource>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// The icon the plugin shows, for a computer or phone that cannot ask one that has it. `None` in
+    /// records from before they kept it and the description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PluginIcon>,
+    /// What the plugin says it does, cut short if it is long.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub installed_hash: String,
     /// Optional OS family allowlist (`"macos"`, `"windows"`, `"linux"`). Empty means all platforms.
@@ -507,6 +514,8 @@ fn merge_lww_map<T: Clone + Serialize + PartialEq>(
 struct SyncedPluginBase<'a> {
     source: &'a Option<SyncedPluginSource>,
     name: &'a str,
+    icon: Option<PluginIcon>,
+    description: &'a str,
     installed_hash: &'a str,
     platforms: &'a [String],
     schedule_host: &'a Option<String>,
@@ -519,6 +528,8 @@ impl SyncedPlugin {
         SyncedPluginBase {
             source: &self.source,
             name: &self.name,
+            icon: self.icon,
+            description: &self.description,
             installed_hash: &self.installed_hash,
             platforms: &self.platforms,
             schedule_host: &self.schedule_host,
@@ -558,6 +569,8 @@ impl SyncedPlugin {
             self.updated_ms = incoming.updated_ms;
             self.source = incoming.source.clone();
             self.name = incoming.name.clone();
+            self.icon = incoming.icon;
+            self.description = incoming.description.clone();
             self.installed_hash = incoming.installed_hash.clone();
             self.platforms = incoming.platforms.clone();
             self.schedule_host = incoming.schedule_host.clone();
@@ -797,6 +810,8 @@ mod tests {
                 updated_ms: 100,
                 source: Some(SyncedPluginSource::BuiltIn),
                 name: "Linear".into(),
+                icon: Some(PluginIcon::Board),
+                description: "Issues".into(),
                 installed_hash: "h1".into(),
                 platforms: Vec::new(),
                 schedule_host: None,
@@ -833,6 +848,8 @@ mod tests {
                 updated_ms: 2_000,
                 source: Some(SyncedPluginSource::BuiltIn),
                 name: "Linear".into(),
+                icon: Some(PluginIcon::Board),
+                description: "Issues".into(),
                 installed_hash: "h1".into(),
                 platforms: Vec::new(),
                 schedule_host: None,
@@ -866,6 +883,8 @@ mod tests {
         assert!(!ab_c.plugins.contains_key("preview-tunnel"), "updated_ms == 0 must be pruned");
         assert!(!ab_c.plugins["linear"].deleted);
         assert_eq!(ab_c.plugins["linear"].purged_ms, 1_000);
+        assert_eq!(ab_c.plugins["linear"].icon, Some(PluginIcon::Board));
+        assert_eq!(ab_c.plugins["linear"].description, "Issues");
         assert_eq!(ab_c.plugins["linear"].config["team_key"].value, serde_json::json!("ENG"));
         assert_eq!(ab_c.plugins["linear"].secrets["LINEAR_API_KEY"].secret_version, 2);
         assert_eq!(ab_c.pinned_dock.items, vec!["linear:board"]);

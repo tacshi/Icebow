@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     CanvasFocus, ForgeCapabilities, MAX_CANVAS_HTML, MAX_PLUGIN_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec,
-    PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockIcon, PluginDockItem, PluginForgeSummary,
+    PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockItem, PluginForgeSummary, PluginIcon,
     PluginOpenerSpec, PluginSourceInfo, PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval,
     PluginToolSpec, PluginUpdateStatus, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
     valid_plugin_tool_name,
@@ -520,7 +520,7 @@ pub(super) struct DeclaredDockItem {
     pub(super) id: String,
     pub(super) label: String,
     #[serde(default)]
-    pub(super) icon: PluginDockIcon,
+    pub(super) icon: PluginIcon,
     pub(super) canvas: String,
 }
 
@@ -611,6 +611,8 @@ pub(super) struct PluginManifest {
     pub(super) version: String,
     #[serde(default)]
     pub(super) description: String,
+    #[serde(default)]
+    pub(super) icon: Option<PluginIcon>,
     #[serde(default)]
     #[allow(dead_code)]
     pub(super) icebow: String,
@@ -1139,6 +1141,11 @@ impl PluginManifest {
             }
         }
         Ok(())
+    }
+
+    /// The icon the plugin names, or that of its first dock item.
+    pub(super) fn shown_icon(&self) -> PluginIcon {
+        self.icon.or_else(|| self.dock.first().map(|item| item.icon)).unwrap_or_default()
     }
 
     pub(super) fn skill_names(&self) -> Vec<String> {

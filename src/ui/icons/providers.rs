@@ -54,7 +54,7 @@ impl ProviderLogo {
     ];
 
     /// Returns the provider badge matching a built-in plugin or connector slug, if any.
-    pub fn for_plugin(id: &str) -> Option<Self> {
+    pub(super) fn for_plugin(id: &str) -> Option<Self> {
         match id.trim().to_ascii_lowercase().as_str() {
             "github" => Some(Self::GitHub),
             "gitlab" => Some(Self::GitLab),

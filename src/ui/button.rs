@@ -9,10 +9,10 @@ use nsh_core::{
 };
 
 use super::{
-    icons::{Icon, ProviderLogo, character, icon, icon_of, provider_badge},
+    icons::{Icon, ProviderLogo, character, icon, icon_of, logo_tile},
     motion,
     text::{STRONG, Type, label, mono},
-    tokens::{self, Corner, Ink},
+    tokens::{self, Corner, Ink, TILE},
 };
 use crate::keybindings::{ActionId, current_keybindings};
 
@@ -690,17 +690,7 @@ pub fn no_project_tile() -> View {
 /// Leading slot for a connection row, showing the provider's full-color logo badge over the
 /// same muted surface [`glyph_tile`] uses, so logo and generic-glyph rows share one tile.
 pub fn provider_tile(logo: ProviderLogo) -> View {
-    view()
-        .size(px(TILE))
-        .flex_shrink_0()
-        .overflow_hidden()
-        .items_center()
-        .justify_center()
-        .rounded(crate::ui::paint::CORNER_SM)
-        .bg(crate::ui::paint::MUTED)
-        .border_1()
-        .border_color(|| theme().border.opacity(0.28))
-        .child(provider_badge(logo, TILE))
+    logo_tile(logo, TILE)
 }
 
 /// Leading tile for a connected code-host repository: uses the forge's full-color logo badge when
@@ -717,8 +707,6 @@ pub fn forge_tile(kind: icebow_proto::ForgeKind) -> View {
         }
     }
 }
-
-pub const TILE: f32 = 30.0;
 
 pub fn tile_row<M>(
     lead: impl IntoElement,

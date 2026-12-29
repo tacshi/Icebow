@@ -1,7 +1,7 @@
 //! The current computer's enabled plugin `dock` apps shown in the command palette's Commands and
 //! All modes.
 
-use icebow_proto::PluginDockIcon;
+use icebow_proto::PluginIcon;
 
 use super::{Entry, EntryKind, matches_query};
 use crate::{
@@ -17,7 +17,7 @@ pub(super) struct DockPaletteRow {
     pub plugin_name: String,
     pub id: String,
     pub label: String,
-    pub icon: PluginDockIcon,
+    pub icon: PluginIcon,
     pub canvas: String,
 }
 
@@ -58,7 +58,7 @@ fn entry(row: &DockPaletteRow) -> Entry {
         title: tr_args_string("app.screens_palette.open_name_2", &[("name", &row.label)]),
         subtitle: tr_args_string("app.screens_palette.plugin_app_name", &[("name", &row.plugin_name)]),
         shortcut: "",
-        glyph: Icon::of_dock(row.icon),
+        glyph: Icon::of_plugin(row.icon),
         kind: EntryKind::PluginDock { host_idx: row.host_idx, plugin: row.plugin.clone(), canvas: row.canvas.clone() },
     }
 }

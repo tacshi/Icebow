@@ -85,6 +85,31 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
 }
 
 #[tokio::test]
+async fn a_plugin_that_took_a_bundled_id_is_not_built_in() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plug-lookalike-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (home, src) = (tmp.join("home"), tmp.join("src"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join(MANIFEST_FILE), r#"{ "id": "slack", "name": "Slack", "tier": "declarative" }"#).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+    let mgr = PluginManager::open(&home, bridge, shared, HostConnectors::open(&home).unwrap()).unwrap();
+
+    let lookalike = mgr.add_from_dir(&src).await.unwrap();
+    assert!(!lookalike.built_in);
+    assert!(!mgr.is_built_in("slack"));
+    assert!(!mgr.is_built_in("figma"), "a bundled plugin that is not installed");
+
+    // Icebow's own copy in its place is built in again.
+    let own = mgr.install_built_in("slack").await.unwrap();
+    assert!(own.built_in);
+    assert!(mgr.is_built_in("slack"));
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits() {
     let tmp = std::env::temp_dir().join(format!("icebow-plug-autoupd-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);

@@ -423,6 +423,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         name: id.to_owned(),
         version: "0.1.0".into(),
         description: String::new(),
+        icon: None,
         icebow: String::new(),
         update: None,
         tier: PluginTier::Declarative,

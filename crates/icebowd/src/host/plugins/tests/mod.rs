@@ -1413,6 +1413,22 @@ async fn third_party_remote_install_and_update_over_http() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn a_plugin_shows_the_icon_it_names_or_its_first_dock_items() {
+    let shown = |more: &str| {
+        let raw = format!(r#"{{ "id": "demo", "name": "Demo" {more} }}"#);
+        serde_json::from_str::<PluginManifest>(&raw).unwrap().shown_icon()
+    };
+    let dock = r#", "dock": [
+        { "id": "a", "label": "A", "icon": "mail", "canvas": "a" },
+        { "id": "b", "label": "B", "icon": "bell", "canvas": "b" }
+    ]"#;
+    assert_eq!(shown(&format!(r#", "icon": "chart" {dock}"#)), icebow_proto::PluginIcon::Chart);
+    assert_eq!(shown(dock), icebow_proto::PluginIcon::Mail);
+    assert_eq!(shown(""), icebow_proto::PluginIcon::Plug);
+    assert_eq!(shown(r#", "icon": "a_later_icon""#), icebow_proto::PluginIcon::Plug);
+}
+
 #[tokio::test]
 async fn manifest_validates_dock_items_and_badges_unwind_on_disable() {
     let tmp = std::env::temp_dir().join(format!("icebow-plug-dock-{}", std::process::id()));
@@ -1478,7 +1494,8 @@ async fn manifest_validates_dock_items_and_badges_unwind_on_disable() {
     assert_eq!(installed.dock.len(), 1);
     assert_eq!(installed.dock[0].id, "inbox");
     assert_eq!(installed.dock[0].label, "Gmail");
-    assert_eq!(installed.dock[0].icon, icebow_proto::PluginDockIcon::Mail);
+    assert_eq!(installed.dock[0].icon, icebow_proto::PluginIcon::Mail);
+    assert_eq!(installed.icon, icebow_proto::PluginIcon::Mail);
     assert_eq!(installed.dock[0].canvas, "inbox");
     assert!(installed.dock[0].badge.is_none());
 

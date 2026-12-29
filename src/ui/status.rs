@@ -11,11 +11,11 @@ use nsh_core::{
 };
 
 use super::{
-    button::{NavFocusable, TILE},
+    button::NavFocusable,
     icons::{Icon, icon, icon_of, svg_layer},
     motion,
     text::{Type, label},
-    tokens::{self, Ink},
+    tokens::{self, Ink, tile_radius},
 };
 
 const GLYPH_SLOT: f32 = 20.0;
@@ -602,12 +602,6 @@ fn tint(name: &str) -> (impl Fn() -> AdaptiveColor + Copy + use<>, impl Fn() -> 
         AdaptiveColor { light: hsla(degrees, 0.75, 0.55, 0.16), dark: hsla(degrees, 0.65, 0.6, 0.22) }
     };
     (ink, wash)
-}
-
-/// Corner radius for a square tile of `side`, matching [`Corner::Small`] at [`TILE`] and scaling
-/// proportionally at smaller badge sizes.
-fn tile_radius(side: f32) -> impl Fn() -> Length + Copy + 'static {
-    move || px(theme().number("radius-sm").unwrap_or(7.0) * (side / TILE)).into()
 }
 
 /// A project's tile: its logo, or else a picture of its initials, painted over it rather than set in

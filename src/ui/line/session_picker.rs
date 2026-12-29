@@ -11,14 +11,14 @@ use nsh_core::{ModalPresentation, SheetDetent, prelude::*};
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on, tile_row},
+        button::{NavFocusable, focus_ring, glyph_tile, hint_on, tile_row},
         icons::{Icon, icon, icon_of},
         layout::{BarButton, PageBar, keyed_search, stack, stacked},
         motion,
         settings::projects::{FolderBrowser, Listing},
         status::project_mark,
         text::{STRONG, Type, label, path_line},
-        tokens::{self, Ink},
+        tokens::{self, Ink, TILE},
     },
 };
 

@@ -972,7 +972,6 @@ pub(super) fn plugin_details(
         .gap_3()
         .pt_1()
         .pb_3()
-        .pl(px(15.0))
         .child(label(source_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG))
         .child(computers_section)
         .child(update_panel)

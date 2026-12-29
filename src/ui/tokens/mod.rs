@@ -236,6 +236,15 @@ pub fn corner(which: Corner) -> Length {
     }
 }
 
+/// Side of the tile that leads a row.
+pub const TILE: f32 = 30.0;
+
+/// Corner radius for a square tile of `side`, matching [`Corner::Small`] at [`TILE`] and scaling
+/// proportionally at smaller badge sizes.
+pub fn tile_radius(side: f32) -> impl Fn() -> Length + Copy + 'static {
+    move || px(theme().number("radius-sm").unwrap_or(7.0) * (side / TILE)).into()
+}
+
 /// Concrete reactive color and radius getters (`fn() -> ...`) so `.bg(...)`, `.border_color(...)`,
 /// `.text_color(...)`, and `.rounded(...)` share one monomorphization across the whole crate
 /// instead of generating a distinct closure type at every call site.

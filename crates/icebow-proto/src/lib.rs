@@ -57,7 +57,7 @@ pub use plugin::{
     MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_DOCK_ITEMS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN,
     MAX_SYNCED_MCP_MANIFEST_BYTES, OAuthAppSecretEntry, OAuthAppSummary, PluginAuthSpec, PluginBundle,
     PluginCardAction, PluginCardTone, PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind,
-    PluginDockBadge, PluginDockBadgeTone, PluginDockIcon, PluginDockItem, PluginForgeSummary, PluginHapticCommand,
+    PluginDockBadge, PluginDockBadgeTone, PluginDockItem, PluginForgeSummary, PluginHapticCommand, PluginIcon,
     PluginLink, PluginOpenerSpec, PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard,
     PluginSecretEntry, PluginSecretRef, PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSourceKind,
     PluginSourceSpec, PluginSummary, PluginSyncState, PluginTier, PluginToolApproval, PluginToolSpec,

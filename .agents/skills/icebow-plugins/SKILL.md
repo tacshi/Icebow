@@ -24,6 +24,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "name": "My Plugin",
   "version": "0.1.0",
   "description": "One-sentence description shown in Settings -> Plugins.",
+  "icon": "sparkles",
   "update": { "github": "owner/repo", "subdir": "plugins/my-plugin" },
   "tier": "subprocess",
   "platforms": ["macos", "windows", "linux"],
@@ -75,6 +76,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 ### Naming & Safety Rules
 
 - **`id` / tool / command / opener / schedule slugs:** `1..=40` chars, starts with `a-z`, uses `a-z0-9-_` (`id` cannot contain `__`, end with `_`, or match reserved names `agent`, `icebow`, `host`, `auto`, `custom`, `plugin`, `data`, `secrets`, `installed`).
+- **`icon`:** Optional, for the plugin and for each `dock` item: `mail`, `calendar`, `inbox`, `board`, `chat`, `globe`, `doc`, `people`, `bell`, `bolt`, `chart`, `code`, `folder`, `terminal`, `sparkles` or `plug`. Any other name shows `plug`; image files are not supported. A plugin without one shows the icon of its first `dock` item. It appears in `Settings -> Plugins`, beside the plugin's `@prefix:` suggestions and on its timeline cards.
 - **`platforms`:** Optional OS allowlist (`macos`, `windows`, `linux`); empty or omitted means all.
 - **`strict`:** Makes a failing interceptor fail closed: `worktree.setup` aborts, `worktree.teardown` blocks, `permission.classify` falls back to `ask`. Without it, and always for the other interceptors, a failure is skipped.
 - **`"tier": "mcp"` limits:** Cannot declare `hooks`, `interceptors`, `sources` or `schedules`.

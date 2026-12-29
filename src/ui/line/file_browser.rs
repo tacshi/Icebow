@@ -14,13 +14,13 @@ use super::along::file_size;
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{Size, TILE, Variant, button, focus_ring, glyph_tile, small_icon_button},
+        button::{Size, Variant, button, focus_ring, glyph_tile, small_icon_button},
         icons::{Icon, icon, icon_of},
         layout::{BarButton, PageBar, keyed_search, stack, stacked, waiting},
         motion,
         status::project_mark,
         text::{STRONG, Type, label, path_line},
-        tokens::{self, Ink},
+        tokens::{self, Ink, TILE},
     },
 };
 
