@@ -179,6 +179,9 @@ pub struct Saying {
     /// drops, so a host that has `Feature::SaidOnce` takes it once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub once: Option<String>,
+    /// Team configuration when starting a new team session or promoting a solo session into a team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<crate::TeamStart>,
 }
 
 /// Request payload for `sessions.consult`.

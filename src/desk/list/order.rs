@@ -66,9 +66,9 @@ pub(crate) fn in_settled(session: &SessionSummary) -> bool {
 }
 
 /// The team `session` leads. One session started by it is not one yet, but a session of its own beside
-/// it; from the second, or once tasks are planned, they are its team.
+/// it; from the second, once tasks are planned, or when explicitly started as a team, they are its team.
 pub(crate) fn led_team(session: &SessionSummary) -> Option<&SessionTeam> {
-    session.team.as_ref().filter(|team| team.is_root && (team.total_members > 1 || team.has_tasks))
+    session.team.as_ref().filter(|team| team.is_root && (team.total_members > 1 || team.has_tasks || team.planned))
 }
 
 /// Whether `root` on `host` leads a team, which has a panel of its own.

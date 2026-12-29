@@ -1681,7 +1681,12 @@
       "waiting": "等待中",
       "waiting_for_permission": "等待授权",
       "working": "工作中",
-      "you": "你"
+      "you": "你",
+      "make_this_session_a_team": "将此会话转为团队",
+      "make_this_session_a_team_about": "可在下方直接添加任务开始规划，或选择成员基于当前上下文协同推进。",
+      "start_a_team": "组建团队",
+      "start_a_team_ellipsis": "组建团队…",
+      "team_ready_waiting_for_approval": "团队已就绪——回复当前请求后将自动启动队友。"
     },
     "settings_general": {
       "app_icon": "App 图标",
@@ -2179,6 +2184,34 @@
       "give_name_its_password": "向 %{name} 提供密码",
       "give_password": "允许",
       "use_face_id": "使用 Face ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "添加 %{agent} 到团队",
+      "add_teammate": "添加成员",
+      "auto_lead_plans_and_picks": "自动 — 由主会话规划任务并分配成员",
+      "choose_teammate": "选择成员",
+      "click_to_switch_back_to_solo": "点击切回单会话",
+      "coordinate_multiple_agents": "协同多个智能体",
+      "coordinate_multiple_agents_from_this_session": "在此会话中协同多个智能体",
+      "focus_is_optional": "分工可留空",
+      "lead_name": "主会话：%{name}",
+      "n_teammates": "%{n} 名成员",
+      "new_worktree": "新工作树",
+      "optional_focus_for_agent": "%{agent} 的分工（可选）",
+      "optional_focus_placeholder": "分工（可选）…",
+      "remove_agent_from_team": "从团队移除 %{agent}",
+      "shared_folder": "共享目录",
+      "start_as_a_team": "以团队方式开始",
+      "start_team": "启动团队",
+      "start_team_auto": "启动团队（自动）",
+      "switch_to_solo": "切回单会话",
+      "team_mode_auto_on": "团队模式已开启，自动分配",
+      "team_mode_n_members_on": "团队模式已开启，共 %{n} 名成员",
+      "worktree_for_agent_mode": "%{agent} 的工作区：%{mode}",
+      "change_agent": "切换代理",
+      "computer": "电脑",
+      "edit_focus": "编辑分工",
+      "one_teammate": "1 位队友"
     }
   },
   "common": {
@@ -2255,7 +2288,9 @@
       "quote": "针对这段内容提问…",
       "quote_plan": "说明要如何调整这段内容…",
       "working": "在智能体运行期间补充指示…",
-      "working_short": "说明下一步做什么…"
+      "working_short": "说明下一步做什么…",
+      "new_team": "描述团队目标，输入 @ 提及或 / 使用命令",
+      "new_team_short": "团队目标…"
     },
     "session_folders": "会话文件夹…"
   },
@@ -2636,7 +2671,9 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你选择了“%{choice}”",
-    "you_chose_choice_title": "你选择了“%{choice}” — %{title}"
+    "you_chose_choice_title": "你选择了“%{choice}” — %{title}",
+    "started_team_auto": "已启动团队（自动）",
+    "started_team_members": "已启动团队 · %{members}"
   },
   "language": {
     "en": "英语",
@@ -2747,6 +2784,14 @@
       "zoom": {
         "sub": "全屏放大或还原当前分屏窗格",
         "title": "放大 / 还原终端窗格"
+      },
+      "start_team": {
+        "sub": "在当前会话中规划任务或添加成员",
+        "title": "组建团队…"
+      },
+      "team": {
+        "sub": "打开此会话的团队、公告板与任务",
+        "title": "打开团队"
       }
     },
     "footer": {

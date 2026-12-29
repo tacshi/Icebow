@@ -171,6 +171,8 @@ mod tests {
             "Compaction cancelled",
             "Compaction failed",
             "Compaction failed: Not enough messages.",
+            "Started team (Auto)",
+            "Started team \u{00b7} Claude Code, Codex",
         ] {
             assert_eq!(said(text).as_str(), text);
         }
@@ -194,6 +196,8 @@ mod tests {
                     .child(text(|| said("Checked your computers")))
                     .child(text(|| said("Could not read CI logs: No linked pull request.")))
                     .child(text(|| said("Could not run Linear \u{00b7} Create issue: Unauthorized")))
+                    .child(text(|| said("Started team (Auto)")))
+                    .child(text(|| said("Started team \u{00b7} Claude Code, Codex")))
                     .child(
                         nsh_base::button()
                             .accessibility_label("lang-ja")
@@ -223,10 +227,14 @@ mod tests {
         app.wait_for("コンピュータを確認しました").expect("ja computers");
         app.wait_for("CI ログを読み取れませんでした：No linked pull request.").expect("ja failed ci");
         app.wait_for("Linear · Create issue を実行できませんでした：Unauthorized").expect("ja failed plugin");
+        app.wait_for("チームを開始しました（自動）").expect("ja started team auto");
+        app.wait_for("チームを開始しました \u{00b7} Claude Code, Codex").expect("ja started team members");
 
         app.press("label:lang-fr >> nth=0").expect("switch fr");
         app.wait_for("Tableau d’équipe lu").expect("fr board");
         app.wait_for("Impossible de lire les journaux CI : No linked pull request.").expect("fr failed ci");
         app.wait_for("Impossible d’exécuter Linear · Create issue : Unauthorized").expect("fr failed plugin");
+        app.wait_for("Équipe démarrée (Auto)").expect("fr started team auto");
+        app.wait_for("Équipe démarrée \u{00b7} Claude Code, Codex").expect("fr started team members");
     }
 }

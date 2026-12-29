@@ -1681,7 +1681,12 @@
       "waiting": "等待中",
       "waiting_for_permission": "等待授權",
       "working": "工作中",
-      "you": "你"
+      "you": "你",
+      "make_this_session_a_team": "將此工作階段轉為團隊",
+      "make_this_session_a_team_about": "可在下方新增任務開始規劃，或選擇成員沿用目前上下文協作。",
+      "start_a_team": "建立團隊",
+      "start_a_team_ellipsis": "建立團隊…",
+      "team_ready_waiting_for_approval": "團隊已就緒——回覆目前請求後將自動啟動隊友。"
     },
     "settings_general": {
       "app_icon": "App 圖像",
@@ -2179,6 +2184,34 @@
       "give_name_its_password": "向 %{name} 提供密碼",
       "give_password": "允許",
       "use_face_id": "使用 Face ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "將 %{agent} 加入團隊",
+      "add_teammate": "新增成員",
+      "auto_lead_plans_and_picks": "自動 — 由主工作階段規劃任務並指派成員",
+      "choose_teammate": "選擇成員",
+      "click_to_switch_back_to_solo": "點擊切回單一工作階段",
+      "coordinate_multiple_agents": "協作多個代理",
+      "coordinate_multiple_agents_from_this_session": "在此工作階段協作多個代理",
+      "focus_is_optional": "分工可留空",
+      "lead_name": "主導：%{name}",
+      "n_teammates": "%{n} 名成員",
+      "new_worktree": "新工作樹",
+      "optional_focus_for_agent": "%{agent} 的分工（選填）",
+      "optional_focus_placeholder": "分工（選填）…",
+      "remove_agent_from_team": "從團隊移除 %{agent}",
+      "shared_folder": "共用目錄",
+      "start_as_a_team": "以團隊方式開始",
+      "start_team": "啟動團隊",
+      "start_team_auto": "啟動團隊（自動）",
+      "switch_to_solo": "切回單一工作階段",
+      "team_mode_auto_on": "團隊模式已開啟，自動指派",
+      "team_mode_n_members_on": "團隊模式已開啟，共 %{n} 名成員",
+      "worktree_for_agent_mode": "%{agent} 的工作區：%{mode}",
+      "change_agent": "切換代理",
+      "computer": "電腦",
+      "edit_focus": "編輯分工",
+      "one_teammate": "1 位隊友"
     }
   },
   "common": {
@@ -2255,7 +2288,9 @@
       "quote": "針對這段內容提問…",
       "quote_plan": "說明要如何調整這段內容…",
       "working": "在代理執行期間補充指示…",
-      "working_short": "說明下一步做什麼…"
+      "working_short": "說明下一步做什麼…",
+      "new_team": "描述團隊目標，輸入 @ 提及或 / 使用指令",
+      "new_team_short": "團隊目標…"
     },
     "session_folders": "工作階段資料夾…"
   },
@@ -2636,7 +2671,9 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你選擇了「%{choice}」",
-    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}"
+    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}",
+    "started_team_auto": "已啟動團隊（自動）",
+    "started_team_members": "已啟動團隊 · %{members}"
   },
   "language": {
     "en": "英文",
@@ -2747,6 +2784,14 @@
       "zoom": {
         "sub": "放大或還原目前的分割窗格",
         "title": "放大／還原終端機窗格"
+      },
+      "start_team": {
+        "sub": "在目前工作階段規劃任務或新增成員",
+        "title": "建立團隊…"
+      },
+      "team": {
+        "sub": "開啟此工作階段的團隊、看板與任務",
+        "title": "開啟團隊"
       }
     },
     "footer": {

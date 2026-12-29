@@ -12,17 +12,33 @@ use nsh_core::prelude::*;
 use super::{
     agent::{Choosable, Picked, Taker, agent_items, picked},
     along::{Adding, add_items, added},
+    composer::{TeamMemberPick, TeamProviderChoice, decode_teammate_add, teammate_add_menu_items},
     context::{
         CONTEXT_MENU_ID, ContextSnapshot, context_alert_color, context_is_high, context_menu_item, context_sheet,
     },
 };
-use crate::ui::{button::capsule_plus_button, icons::Icon, layout::system_menu};
+use crate::ui::{
+    button::capsule_plus_button,
+    icons::Icon,
+    layout::system_menu,
+    tokens::{Ink, ink},
+};
 
 const FOLDERS_MENU_ID: &str = "icebow:session_folders";
+const TEAM_TOGGLE_MENU_ID: &str = "icebow:team_toggle";
+const TEAM_ADD_PREFIX: &str = "icebow:team_add:";
+
+/// Optional New Session team state surfaced inside [`PhoneComposerMenu`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneTeamState {
+    pub enabled: bool,
+    pub member_count: usize,
+    pub providers: Vec<TeamProviderChoice>,
+}
 
 /// Builds the combined native platform menu items for the phone capsule `+` button:
-/// Attachments, Agent & Model options, and (when available) Session folders and Context window
-/// sheet triggers.
+/// Attachments, Team (when composing a new session), Agent & Model options, and (when available)
+/// Session folders and Context window sheet triggers.
 pub(super) fn phone_menu_items(
     ways: &[Adding],
     takers: &[Taker],
@@ -30,10 +46,38 @@ pub(super) fn phone_menu_items(
     options: &[Choosable],
     folders: Option<&str>,
     context: Option<&ContextSnapshot>,
+    team: Option<&PhoneTeamState>,
 ) -> Vec<MenuButtonItem> {
     let mut items = Vec::new();
     if !ways.is_empty() {
         items.push(MenuButtonItem::section(crate::i18n::tr("composer.attach"), add_items(ways)));
+    }
+    if let Some(team) = team {
+        let subtitle = if !team.enabled {
+            tr("app.line_team.coordinate_multiple_agents")
+        } else if team.member_count == 0 {
+            tr("common.auto")
+        } else if team.member_count == 1 {
+            tr("app.line_team.one_teammate")
+        } else {
+            tr_args("app.line_team.n_teammates", &[("n", &team.member_count)])
+        };
+        let mut team_items = vec![
+            MenuButtonItem::new(TEAM_TOGGLE_MENU_ID, tr("app.line_team.start_as_a_team"))
+                .icon("person.2")
+                .svg(Icon::People.bar_symbol())
+                .subtitle(subtitle)
+                .checked(team.enabled),
+        ];
+        if team.enabled && !team.providers.is_empty() {
+            let add_rows = teammate_add_menu_items(&team.providers, TEAM_ADD_PREFIX);
+            team_items.push(
+                MenuButtonItem::submenu(tr("app.line_team.add_teammate"), add_rows)
+                    .icon("plus")
+                    .svg(Icon::Plus.bar_symbol()),
+            );
+        }
+        items.push(MenuButtonItem::section(tr("app.sessions_team.team"), team_items));
     }
     items.extend(agent_items(takers, title, options));
     let mut session_actions = Vec::new();
@@ -82,6 +126,9 @@ pub struct PhoneComposerMenu<
     OpenFolders,
     Context,
     Compact,
+    Team,
+    ToggleTeam,
+    AddTeamMember,
 > {
     pub ways: Ways,
     pub on_add: Add,
@@ -96,9 +143,13 @@ pub struct PhoneComposerMenu<
     pub on_open_folders: OpenFolders,
     pub context: Context,
     pub on_compact: Compact,
+    pub team: Team,
+    pub on_toggle_team: ToggleTeam,
+    pub on_add_team_member: AddTeamMember,
 }
 
 type TakeAgentFn = Stored<Rc<dyn Fn(&SharedString)>>;
+type AddTeamMemberFn = Stored<Rc<dyn Fn(TeamMemberPick)>>;
 type PickModelFn = Stored<Rc<dyn Fn(&SharedString, &SharedString, &SharedString)>>;
 type ChooseOptionFn = Stored<Rc<dyn Fn(&SharedString, &SharedString)>>;
 type CompactFn = Stored<Rc<dyn Fn(Option<String>, CompactMode)>>;
@@ -117,9 +168,29 @@ struct PhoneComposerMenuInner {
     on_open_folders: Stored<Rc<dyn Fn()>>,
     context: Stored<Rc<dyn Fn() -> Option<ContextSnapshot>>>,
     on_compact: CompactFn,
+    team: Stored<Rc<dyn Fn() -> Option<PhoneTeamState>>>,
+    on_toggle_team: Stored<Rc<dyn Fn()>>,
+    on_add_team_member: AddTeamMemberFn,
 }
 
-impl<Ways, Add, Takers, Take, PickModel, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
+impl<
+    Ways,
+    Add,
+    Takers,
+    Take,
+    PickModel,
+    Title,
+    All,
+    Open,
+    Choose,
+    Folders,
+    OpenFolders,
+    Context,
+    Compact,
+    Team,
+    ToggleTeam,
+    AddTeamMember,
+>
     PhoneComposerMenu<
         Ways,
         Add,
@@ -134,6 +205,9 @@ impl<Ways, Add, Takers, Take, PickModel, Title, All, Open, Choose, Folders, Open
         OpenFolders,
         Context,
         Compact,
+        Team,
+        ToggleTeam,
+        AddTeamMember,
     >
 where
     Ways: Fn() -> Vec<Adding> + 'static,
@@ -149,6 +223,9 @@ where
     OpenFolders: Fn() + Copy + 'static,
     Context: Fn() -> Option<ContextSnapshot> + Copy + 'static,
     Compact: Fn(Option<String>, CompactMode) + Copy + 'static,
+    Team: Fn() -> Option<PhoneTeamState> + Copy + 'static,
+    ToggleTeam: Fn() + Copy + 'static,
+    AddTeamMember: Fn(TeamMemberPick) + Copy + 'static,
 {
     pub fn build(self) -> AnyElement {
         let Self {
@@ -165,6 +242,9 @@ where
             on_open_folders,
             context,
             on_compact,
+            team,
+            on_toggle_team,
+            on_add_team_member,
         } = self;
         build_phone_composer_menu(PhoneComposerMenuInner {
             ways: computed(ways),
@@ -180,6 +260,9 @@ where
             on_open_folders: stored(Rc::new(on_open_folders)),
             context: stored(Rc::new(context)),
             on_compact: stored(Rc::new(on_compact)),
+            team: stored(Rc::new(team)),
+            on_toggle_team: stored(Rc::new(on_toggle_team)),
+            on_add_team_member: stored(Rc::new(on_add_team_member)),
         })
     }
 }
@@ -199,6 +282,9 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
         on_open_folders,
         context,
         on_compact,
+        team,
+        on_toggle_team,
+        on_add_team_member,
     } = menu;
     let on_add = move |way| on_add.get()(way);
     let takers = move || takers.get()();
@@ -211,6 +297,9 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
     let on_open_folders = move || on_open_folders.get()();
     let context = move || context.get()();
     let on_compact = move |focus, mode| on_compact.get()(focus, mode);
+    let team = move || team.get()();
+    let on_toggle_team = move || on_toggle_team.get()();
+    let on_add_team_member = move |pick: TeamMemberPick| on_add_team_member.get()(pick);
     let sheet_open = signal(false);
 
     let items = move || {
@@ -221,7 +310,8 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
         let options = options();
         let folders = folders();
         let snap = context();
-        phone_menu_items(&ways, &takers, &title, &options, folders.as_deref(), snap.as_ref())
+        let team_state = team();
+        phone_menu_items(&ways, &takers, &title, &options, folders.as_deref(), snap.as_ref(), team_state.as_ref())
     };
 
     let on_select = move |id: &str| {
@@ -231,6 +321,18 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
         }
         if id == CONTEXT_MENU_ID {
             sheet_open.set(true);
+            return;
+        }
+        if id == TEAM_TOGGLE_MENU_ID {
+            on_toggle_team();
+            return;
+        }
+        if let Some(encoded) = id.strip_prefix(TEAM_ADD_PREFIX) {
+            if let Some(state) = untracked(team)
+                && let Some(pick) = decode_teammate_add(&state.providers, encoded)
+            {
+                on_add_team_member(pick);
+            }
             return;
         }
         if let Some(way) = ways.with_untracked(|ways| added(ways, id)) {
@@ -246,7 +348,10 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
     };
 
     let spoken = move || phone_menu_spoken(context().as_ref());
-    let alert_dot = move || context_alert_color(context().and_then(|snap| snap.percent()));
+    let alert_dot = move || {
+        context_alert_color(context().and_then(|snap| snap.percent()))
+            .or_else(|| team().is_some_and(|t| t.enabled).then(|| ink(Ink::Live)))
+    };
     let trigger = capsule_plus_button(spoken, alert_dot);
     let menu = system_menu(spoken, items, on_select, trigger);
 
@@ -333,7 +438,7 @@ mod tests {
             working: false,
         };
 
-        let items = phone_menu_items(&ways, &takers, "For this session", &options, Some("115"), Some(&snap));
+        let items = phone_menu_items(&ways, &takers, "For this session", &options, Some("115"), Some(&snap), None);
         assert_eq!(items.len(), 4, "expected Attach, Which agent, For this session, and Session actions sections");
         assert_eq!(items[0].label, "Attach");
         assert_eq!(items[1].label, "Which agent");
@@ -356,7 +461,7 @@ mod tests {
     fn phone_menu_attach_includes_remote_computer_row_with_style_a_labels() {
         let ways =
             vec![Adding::Photos, Adding::DeviceFiles("On this iPhone".into()), Adding::Computer("RockyMac".into())];
-        let items = phone_menu_items(&ways, &[], "For this session", &[], None, None);
+        let items = phone_menu_items(&ways, &[], "For this session", &[], None, None, None);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "Attach");
         let attach = &items[0].items;
@@ -371,5 +476,61 @@ mod tests {
         );
         assert_eq!(added(&ways, &attach[1].id), Some(Adding::DeviceFiles("On this iPhone".into())));
         assert_eq!(added(&ways, &attach[2].id), Some(Adding::Computer("RockyMac".into())));
+    }
+
+    #[test]
+    fn phone_menu_includes_team_toggle_and_add_teammate_submenu_when_enabled() {
+        use super::super::composer::TeamProviderHost;
+        let providers = vec![TeamProviderChoice {
+            agent_id: "claude-agent-acp".into(),
+            agent_name: "Claude Code".into(),
+            hosts: vec![
+                TeamProviderHost {
+                    computer: None,
+                    computer_label: "RockyMac".into(),
+                    models: vec![pick("sonnet", "Sonnet"), pick("opus", "Opus")],
+                    default_model: "sonnet".into(),
+                    default_model_name: "Sonnet".into(),
+                    efforts: vec![pick("medium", "Medium"), pick("high", "High")],
+                    default_effort: "high".into(),
+                    default_effort_name: "High".into(),
+                    quota_note: SharedString::default(),
+                },
+                TeamProviderHost {
+                    computer: Some("ROCKYPC".into()),
+                    computer_label: "ROCKYPC".into(),
+                    models: vec![pick("sonnet", "Sonnet")],
+                    default_model: "sonnet".into(),
+                    default_model_name: "Sonnet".into(),
+                    efforts: Vec::new(),
+                    default_effort: SharedString::default(),
+                    default_effort_name: SharedString::default(),
+                    quota_note: SharedString::default(),
+                },
+            ],
+        }];
+        let one = PhoneTeamState { enabled: true, member_count: 1, providers: providers.clone() };
+        let items = phone_menu_items(&[Adding::Files], &[], "For this session", &[], None, None, Some(&one));
+        let team_sec = items.iter().find(|s| s.label == "Team").expect("Team section");
+        assert_eq!(team_sec.items.len(), 2);
+        assert_eq!(team_sec.items[0].id, TEAM_TOGGLE_MENU_ID);
+        assert_eq!(team_sec.items[0].checked, Some(true));
+        assert_eq!(team_sec.items[0].subtitle.as_deref(), Some("1 teammate"));
+        // Multi-computer provider exposes per-computer sections with models inside.
+        let claude_sub = &team_sec.items[1].items[0];
+        assert_eq!(claude_sub.items.len(), 2);
+        assert_eq!(claude_sub.items[0].label, "RockyMac");
+        assert_eq!(claude_sub.items[1].label, "ROCKYPC");
+        let opus_id = claude_sub.items[0].items[1].id.strip_prefix(TEAM_ADD_PREFIX).unwrap();
+        let decoded = decode_teammate_add(&providers, opus_id).expect("decoded pick");
+        assert_eq!(decoded.agent_id, "claude-agent-acp");
+        assert_eq!(decoded.model.as_deref(), Some("opus"));
+        assert_eq!(decoded.effort.as_deref(), Some("high"));
+        assert_eq!(decoded.computer, None);
+
+        let two = PhoneTeamState { enabled: true, member_count: 2, providers };
+        let items_two = phone_menu_items(&[Adding::Files], &[], "For this session", &[], None, None, Some(&two));
+        let team_sec_two = items_two.iter().find(|s| s.label == "Team").expect("Team section");
+        assert_eq!(team_sec_two.items[0].subtitle.as_deref(), Some("2 teammates"));
     }
 }

@@ -634,6 +634,14 @@ impl Sessions {
         let has_sidecar_quote = about.iter().any(|quote| quote.quoted_sidecar().is_some());
         let has_files = said.files.iter().chain(&said.host_files).any(|file| !file.trim().is_empty());
         let text = said.text.trim();
+        if let (Some(session), Some(team_start)) = (&said.session, &said.team)
+            && text.is_empty()
+            && !replied
+            && !has_sidecar_quote
+            && !has_files
+        {
+            return self.start_team(session, team_start, screen);
+        }
         if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
@@ -891,6 +899,15 @@ impl Sessions {
         let (told_about, quoted) = self.quoted_pictures(said.session.as_ref(), &about);
         let files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
         let mut asked = attached::asked_about(&told_about, text);
+        if let Some(ref team_start) = said.team {
+            let (team_words, _) =
+                self.apply_team_start(&session, team_start, said.session.is_some(), true).map_err(fail_back)?;
+            if asked.trim().is_empty() {
+                asked = team_words;
+            } else {
+                asked = format!("{asked}\n\n{team_words}");
+            }
+        }
         if let Some(ran) = &said.ran {
             asked = format!("{asked}\n\n{}", run::told(ran));
         }
@@ -1008,7 +1025,7 @@ impl Sessions {
                         .chain(&said.host_files)
                         .filter_map(|file| Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()))
                         .collect();
-                    attached::listed(&names)
+                    if !names.is_empty() { attached::listed(&names) } else { String::new() }
                 }
             }
             text => text.to_owned(),
@@ -1033,6 +1050,9 @@ impl Sessions {
         let mut claim = QueueClaim { id: queued, begun: None };
         let mut send = || {
             let sent = &entry["sent"];
+            if let Some(res) = self.try_run_held_team_prompt(session, sent, QueueMode::Release(&mut claim)) {
+                return res;
+            }
             let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
             let origin = TurnOrigin::from_held(sent);
             let call: Call = serde_json::from_value(sent["call"].clone())?;
@@ -1069,13 +1089,18 @@ impl Sessions {
             if sent["origin_plugin"].as_str().is_some() {
                 break;
             }
-            let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
-            let Ok(Call::Send(said)) = serde_json::from_value::<Call>(sent["call"].clone()) else { break };
-            if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
-                break;
-            }
-            let origin = TurnOrigin::from_held(sent);
-            match self.send_inner(&said, screen, QueueMode::Steer(queued), origin) {
+            let res = if let Some(res) = self.try_run_held_team_prompt(session, sent, QueueMode::Steer(queued)) {
+                res
+            } else {
+                let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
+                let Ok(Call::Send(said)) = serde_json::from_value::<Call>(sent["call"].clone()) else { break };
+                if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
+                    break;
+                }
+                let origin = TurnOrigin::from_held(sent);
+                self.send_inner(&said, screen, QueueMode::Steer(queued), origin)
+            };
+            match res {
                 Ok(sent) if sent.held.is_none() => {}
                 Ok(_) => break,
                 Err(why) => {

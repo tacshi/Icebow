@@ -17,13 +17,15 @@ pub use along::{Adding, Along, Shown, add_menu, along_row, file_size, this_devic
 pub use branch::{BranchChoice, BranchMenu};
 pub use composer::{
     Asked, Choosing, LineField, Offer, OfferPin, QuickAction, QuickActionKind, QuickActionsBar, ReplyNames,
-    SessionOffer, offer_list, offer_list_pinnable, reply_field,
+    SessionOffer, TeamDraftBar, TeamMemberPick, TeamProviderChoice, TeamProviderHost, TeamRow, offer_list,
+    offer_list_pinnable, promote_team_button, reply_field, team_member_rows, team_pick_chip, team_toggle_chip,
+    teammate_picker_button,
 };
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
 pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
-pub use phone_menu::PhoneComposerMenu;
+pub use phone_menu::{PhoneComposerMenu, PhoneTeamState};
 pub use picker::{
     AUTO_MACHINE_KEY, CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView, Computer, MachinePicker, Place,
     WherePicker, just_chat_row,
