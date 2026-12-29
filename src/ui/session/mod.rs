@@ -23,7 +23,7 @@ pub use row::{
     SidecarRowState, SwipeAct, SwipeTone, is_own_worktree_branch, nested_tree, offering,
 };
 pub(crate) use turn::StartedCards;
-pub use turn::{Finding, HandBack, InlineCanvasRenderer, Marks, RoleCardStatus, RoleCards};
+pub use turn::{Finding, HandBack, InlineCanvasRenderer, Marks, PluginEmblems, RoleCardStatus, RoleCards};
 
 use crate::ui::{
     button::{NavFocusable, small_icon_button},

@@ -215,7 +215,7 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
                 );
                 pills.push(capability_badge(text.to_string(), None).into_element());
             }
-        } else if let Some(catalog_entry) = built_ins().into_iter().find(|b| b.id == p.id) {
+        } else if let Some(catalog_entry) = built_ins().into_iter().find(|b| p.is_built_in() && b.id == p.id) {
             pills.extend(built_in_capability_pills_with(&catalog_entry, p.secrets.is_empty(), m.platforms.is_empty()));
         }
         if p.enabled && m.any_installed && !p.auth.is_empty() {

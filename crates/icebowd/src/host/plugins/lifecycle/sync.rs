@@ -33,6 +33,9 @@ use crate::host::shared::Change;
 
 const HASH_MISMATCH_PREFIX: &str = "PLUGIN_SYNC_HASH_MISMATCH:";
 const SYNC_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+/// A record goes to every computer and phone with each change of the shared settings, and a manifest
+/// may say as much as it likes.
+const MAX_DESCRIPTION_CHARS: usize = 400;
 
 fn bump_ms(prev: u64) -> u64 {
     now_unix_ms().max(prev.saturating_add(1))
@@ -164,18 +167,28 @@ fn to_synced_source(source: &PluginSource, plugin_dir: &Path) -> Option<SyncedPl
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Keeps in `entry` how the plugin presents itself, for the computers and phones that have only the
+/// record to go by.
+fn describe(entry: &mut SyncedPlugin, manifest: &PluginManifest) {
+    let description = manifest.description.trim();
+    entry.name = manifest.name.clone();
+    entry.icon = Some(manifest.shown_icon());
+    entry.description = match description.char_indices().nth(MAX_DESCRIPTION_CHARS) {
+        Some((end, _)) => format!("{}\u{2026}", description[..end].trim_end()),
+        None => description.to_owned(),
+    };
+}
+
 fn ensure_desired_entry<'a>(
     st: &'a mut PluginsState,
-    id: &str,
-    name: &str,
+    manifest: &PluginManifest,
     source: &PluginSource,
     plugin_dir: &Path,
-    platforms: &[String],
-    has_schedules: bool,
     own_host_id: Option<&str>,
     enabled: bool,
 ) -> Option<&'a mut SyncedPlugin> {
+    let id = &manifest.id;
+    let has_schedules = !manifest.schedules.is_empty();
     let rec = st.record(id).cloned();
     if !is_sync_owned(source, rec.as_ref()) {
         return None;
@@ -189,9 +202,9 @@ fn ensure_desired_entry<'a>(
         entry.updated_ms = ts;
         entry.purged_ms = entry.purged_ms.max(if entry.deleted { ts } else { 0 });
         entry.source = Some(synced_source);
-        entry.name = name.to_owned();
+        describe(entry, manifest);
         entry.installed_hash = installed_hash;
-        entry.platforms = normalize_platforms(platforms);
+        entry.platforms = normalize_platforms(&manifest.platforms);
         entry.schedule_host = if has_schedules { own_host_id.map(str::to_owned) } else { None };
         entry.enabled = enabled;
         entry.deleted = false;
@@ -200,8 +213,8 @@ fn ensure_desired_entry<'a>(
         if entry.source.is_none() {
             entry.source = Some(synced_source);
         }
-        if entry.platforms.is_empty() && !platforms.is_empty() {
-            entry.platforms = normalize_platforms(platforms);
+        if entry.platforms.is_empty() && !manifest.platforms.is_empty() {
+            entry.platforms = normalize_platforms(&manifest.platforms);
         }
         if has_schedules
             && entry.schedule_host.is_none()
@@ -282,23 +295,53 @@ impl PluginManager {
                     StoredSecretSync { updated_ms: 1, configured: true, secret_version: 1, local_secret_version: 1 },
                 );
             }
-            *st.desired_or_default(id) = SyncedPlugin {
+            let mut entry = SyncedPlugin {
                 updated_ms: 1,
                 source: Some(synced_source),
-                name: slot.manifest.name.clone(),
                 installed_hash,
                 platforms: normalize_platforms(&slot.manifest.platforms),
                 schedule_host: if slot.manifest.schedules.is_empty() { None } else { self.own_host_id() },
                 enabled: slot.enabled,
-                deleted: false,
-                purged_ms: 0,
                 config,
                 secrets,
+                ..SyncedPlugin::default()
             };
+            describe(&mut entry, &slot.manifest);
+            *st.desired_or_default(id) = entry;
             changed = true;
         }
         if changed {
             let _ = st.save(&self.plugins_root);
+        }
+    }
+
+    /// Adds the icon and the description to records from before they kept them. The record is made just
+    /// later than it was, so that it spreads and yet any change made to it elsewhere since still wins.
+    pub(in crate::host::plugins) fn describe_older_records(&self) {
+        let slots: Vec<Arc<PluginSlot>> =
+            self.slots.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
+        let mut changed = false;
+        for slot in slots {
+            let id = &slot.manifest.id;
+            let source = self.resolved_source(&slot);
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if !is_sync_owned(&source, st.record(id)) {
+                continue;
+            }
+            let Some(entry) = st.desired_mut(id).filter(|p| p.updated_ms > 0 && !p.deleted && p.icon.is_none()) else {
+                continue;
+            };
+            describe(entry, &slot.manifest);
+            entry.updated_ms += 1;
+            let ts = entry.updated_ms;
+            if st.record(id).is_some() {
+                let rec = st.record_mut(id);
+                rec.updated_ms = rec.updated_ms.max(ts);
+            }
+            changed = true;
+        }
+        if changed {
+            let _ = self.state.lock().unwrap_or_else(|p| p.into_inner()).save(&self.plugins_root);
         }
     }
 
@@ -348,19 +391,16 @@ impl PluginManager {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::host::plugins) fn record_local_install_in(
         st: &mut PluginsState,
-        id: &str,
-        name: &str,
+        manifest: &PluginManifest,
         source: &PluginSource,
         installed_hash: &str,
-        platforms: &[String],
-        has_schedules: bool,
         own_host_id: Option<&str>,
         enabled: bool,
         plugin_dir: &Path,
     ) {
+        let id = &manifest.id;
         let Some(synced_source) = to_synced_source(source, plugin_dir) else {
             return;
         };
@@ -374,10 +414,10 @@ impl PluginManager {
         let entry = st.desired_or_default(id);
         entry.updated_ms = ts;
         entry.source = Some(synced_source);
-        entry.name = name.to_owned();
+        describe(entry, manifest);
         entry.installed_hash = installed_hash.to_owned();
-        entry.platforms = normalize_platforms(platforms);
-        if has_schedules {
+        entry.platforms = normalize_platforms(&manifest.platforms);
+        if !manifest.schedules.is_empty() {
             if entry.schedule_host.is_none() || was_deleted {
                 entry.schedule_host = own_host_id.map(str::to_owned);
             }
@@ -396,23 +436,18 @@ impl PluginManager {
         entry.normalize();
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::host::plugins) fn record_local_enabled_in(
         st: &mut PluginsState,
-        id: &str,
-        name: &str,
+        manifest: &PluginManifest,
         source: &PluginSource,
         plugin_dir: &Path,
-        platforms: &[String],
-        has_schedules: bool,
         own_host_id: Option<&str>,
         enabled: bool,
     ) {
+        let id = &manifest.id;
         let prev = st.record(id).map_or(0, |r| r.updated_ms).max(st.desired(id).map_or(0, |p| p.updated_ms));
         let ts = bump_ms(prev);
-        if let Some(entry) =
-            ensure_desired_entry(st, id, name, source, plugin_dir, platforms, has_schedules, own_host_id, enabled)
-        {
+        if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             entry.updated_ms = entry.updated_ms.max(ts);
             entry.enabled = enabled;
             let final_ts = entry.updated_ms;
@@ -423,17 +458,15 @@ impl PluginManager {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host::plugins) fn record_local_config_in(
         st: &mut PluginsState,
-        id: &str,
-        name: &str,
+        manifest: &PluginManifest,
         source: &PluginSource,
         plugin_dir: &Path,
-        platforms: &[String],
-        has_schedules: bool,
         own_host_id: Option<&str>,
         enabled: bool,
         key: &str,
         value: Value,
     ) {
+        let id = &manifest.id;
         let prev = st
             .record(id)
             .and_then(|r| r.config_updated_ms.get(key).copied())
@@ -441,9 +474,7 @@ impl PluginManager {
             .max(st.desired(id).and_then(|p| p.config.get(key)).map_or(0, |c| c.updated_ms))
             .max(st.desired(id).map_or(0, |p| p.purged_ms));
         let ts = bump_ms(prev);
-        if let Some(entry) =
-            ensure_desired_entry(st, id, name, source, plugin_dir, platforms, has_schedules, own_host_id, enabled)
-        {
+        if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             let final_ts = ts.max(entry.purged_ms.saturating_add(1));
             entry.config.insert(key.to_owned(), SyncedConfigValue { updated_ms: final_ts, value });
             let rec_ts = entry.updated_ms;
@@ -456,26 +487,22 @@ impl PluginManager {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::host::plugins) fn record_local_secret_in(
         st: &mut PluginsState,
-        id: &str,
-        name: &str,
+        manifest: &PluginManifest,
         source: &PluginSource,
         plugin_dir: &Path,
-        platforms: &[String],
-        has_schedules: bool,
         own_host_id: Option<&str>,
         enabled: bool,
         key: &str,
         configured: bool,
     ) {
+        let id = &manifest.id;
         let prev_rec = st.record(id).and_then(|r| r.secrets.get(key).cloned()).unwrap_or_default();
         let prev_des = st.desired(id).and_then(|p| p.secrets.get(key).cloned()).unwrap_or_default();
         let prev_ts = prev_rec.updated_ms.max(prev_des.updated_ms).max(st.desired(id).map_or(0, |p| p.purged_ms));
         let ts = bump_ms(prev_ts);
         let next_version =
             if configured { prev_rec.secret_version.max(prev_des.secret_version).saturating_add(1).max(1) } else { 0 };
-        if let Some(entry) =
-            ensure_desired_entry(st, id, name, source, plugin_dir, platforms, has_schedules, own_host_id, enabled)
-        {
+        if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
             let final_ts = ts.max(entry.purged_ms.saturating_add(1));
             entry.secrets.insert(
                 key.to_owned(),
@@ -503,6 +530,8 @@ impl PluginManager {
             updated_ms: ts,
             source: None,
             name: String::new(),
+            icon: None,
+            description: String::new(),
             installed_hash: String::new(),
             platforms: Vec::new(),
             schedule_host: None,
@@ -1105,12 +1134,9 @@ impl PluginManager {
             rec.synced_origin = true;
             Self::record_local_install_in(
                 &mut st,
-                id,
-                &slot.manifest.name,
+                &slot.manifest,
                 &PluginSource::Custom,
                 &installed_hash,
-                &slot.manifest.platforms,
-                !slot.manifest.schedules.is_empty(),
                 own_id.as_deref(),
                 slot.enabled,
                 &slot.dir,

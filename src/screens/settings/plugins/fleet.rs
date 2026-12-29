@@ -113,7 +113,11 @@ pub(super) struct MergedPlugin {
 }
 
 pub(super) fn stub_summary_from_synced(id: &str, synced: &SyncedPlugin, built_ins: &[BuiltInPlugin]) -> PluginSummary {
-    let builtin = built_ins.iter().find(|b| b.id == id);
+    // The catalog describes only Icebow's own copy: any other plugin can have the same id.
+    let builtin = match synced.source {
+        Some(SyncedPluginSource::BuiltIn) => built_ins.iter().find(|b| b.id == id),
+        _ => None,
+    };
     let (source_kind, location, tier, built_in) = match synced.source.as_ref() {
         Some(SyncedPluginSource::BuiltIn) => {
             (PluginSourceKind::BuiltIn, String::new(), builtin.map_or(PluginTier::Unknown, |b| b.tier), true)
@@ -149,7 +153,8 @@ pub(super) fn stub_summary_from_synced(id: &str, synced: &SyncedPlugin, built_in
         id: id.to_owned(),
         name,
         version: builtin.map_or_else(String::new, |b| b.version.clone()),
-        description: builtin.map_or_else(String::new, |b| b.description.clone()),
+        description: builtin.map_or_else(|| synced.description.clone(), |b| b.description.clone()),
+        icon: builtin.map(|b| b.icon).or(synced.icon).unwrap_or_default(),
         tier,
         built_in,
         source: PluginSourceInfo { kind: source_kind, location },
@@ -600,6 +605,8 @@ pub(super) fn write_synced_pinned_dock(desk: Desk, next: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    use icebow_proto::PluginIcon;
+
     use super::*;
 
     #[test]
@@ -615,12 +622,44 @@ mod tests {
         assert_eq!(unpinned, vec!["a:1", "c:3"]);
     }
 
+    #[test]
+    fn a_stub_is_described_by_the_catalog_only_for_icebows_own_copy() {
+        let linear: BuiltInPlugin = serde_json::from_value(serde_json::json!({
+            "id": "linear", "name": "Linear", "version": "2.0.0", "description": "Issues", "icon": "board",
+        }))
+        .unwrap();
+        let stub = |source| {
+            let (icon, description) = (Some(PluginIcon::Chart), "Not the catalog's".to_owned());
+            let synced = SyncedPlugin { updated_ms: 1, source, icon, description, enabled: true, ..Default::default() };
+            stub_summary_from_synced("linear", &synced, std::slice::from_ref(&linear))
+        };
+
+        let own = stub(Some(SyncedPluginSource::BuiltIn));
+        assert!(own.is_built_in());
+        assert_eq!((own.name.as_str(), own.version.as_str(), own.icon), ("Linear", "2.0.0", linear.icon));
+        assert_eq!(own.description, "Issues");
+
+        let github = SyncedPluginSource::GitHub { repo: "someone/linear".into(), subdir: None };
+        for source in [Some(github), Some(SyncedPluginSource::Unknown), None] {
+            let other = stub(source.clone());
+            assert!(!other.is_built_in(), "{source:?}");
+            assert_eq!(other.name, "linear", "{source:?}");
+            assert_eq!(other.version, "", "{source:?}");
+            assert_eq!(
+                (other.icon, other.description.as_str()),
+                (PluginIcon::Chart, "Not the catalog's"),
+                "its own, as recorded: {source:?}"
+            );
+        }
+    }
+
     fn sample_summary(id: &str, name: &str, kind: PluginSourceKind) -> PluginSummary {
         PluginSummary {
             id: id.into(),
             name: name.into(),
             version: "0.1.0".into(),
             description: String::new(),
+            icon: Default::default(),
             tier: PluginTier::Subprocess,
             built_in: kind == PluginSourceKind::BuiltIn,
             source: PluginSourceInfo { kind, location: String::new() },
@@ -759,6 +798,7 @@ mod tests {
             name: "TV Remote".into(),
             version: "0.1.0".into(),
             description: String::new(),
+            icon: Default::default(),
             tier: PluginTier::Declarative,
             commands: Vec::new(),
             skills: Vec::new(),

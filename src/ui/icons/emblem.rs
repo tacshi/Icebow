@@ -1,0 +1,92 @@
+//! What stands for a plugin: a service's logo for Icebow's own plugins, or a glyph.
+
+use icebow_proto::{BuiltInPlugin, PluginSummary};
+use nsh_core::prelude::*;
+
+use super::{Icon, ProviderLogo, icon, logo_tile};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emblem {
+    Glyph(Icon),
+    Logo(ProviderLogo),
+}
+
+impl From<Icon> for Emblem {
+    fn from(glyph: Icon) -> Self {
+        Self::Glyph(glyph)
+    }
+}
+
+impl Emblem {
+    /// The logo is only for Icebow's own copy: any other plugin can take the same id and would pass
+    /// for the service's.
+    pub fn of_plugin(plugin: &PluginSummary) -> Self {
+        let glyph = Self::Glyph(Icon::of_plugin(plugin.icon));
+        if plugin.is_built_in() { Self::logo_or(&plugin.id, glyph) } else { glyph }
+    }
+
+    pub fn of_built_in(plugin: &BuiltInPlugin) -> Self {
+        Self::logo_or(&plugin.id, Self::Glyph(Icon::of_plugin(plugin.icon)))
+    }
+
+    fn logo_or(id: &str, glyph: Self) -> Self {
+        ProviderLogo::for_plugin(id).map_or(glyph, Self::Logo)
+    }
+}
+
+/// The emblem `of` gives, following its changes, in the muted colour of a row's leading glyph.
+pub fn emblem_of(of: impl Fn() -> Emblem + 'static, size: f32) -> View {
+    emblem_of_inner(Box::new(of), size)
+}
+
+fn emblem_of_inner(of: Box<dyn Fn() -> Emblem>, size: f32) -> View {
+    let of = computed(of);
+    view().size(px(size)).flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(dynamic(move || {
+        match of.get() {
+            Emblem::Glyph(glyph) => icon(glyph, size).into_element(),
+            Emblem::Logo(logo) => logo_tile(logo, size).into_element(),
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::PluginIcon;
+
+    use super::*;
+
+    fn plugin(id: &str, source: &str, icon: &str) -> PluginSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "version": "0.1.0", "enabled": true, "built_in": true, "icon": icon,
+            "source": { "kind": source },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_service_logo_is_only_for_icebows_own_plugin() {
+        assert_eq!(Emblem::of_plugin(&plugin("linear", "built_in", "board")), Emblem::Logo(ProviderLogo::Linear));
+        for source in ["local_dir", "git_hub", "remote_url", "custom", "mcp", "a_later_kind"] {
+            assert_eq!(
+                Emblem::of_plugin(&plugin("linear", source, "board")),
+                Emblem::Glyph(Icon::Board),
+                "a plugin from {source} that took the id"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plugin_without_a_logo_is_its_own_icon() {
+        assert_eq!(Emblem::of_plugin(&plugin("mobile-ota", "built_in", "bolt")), Emblem::Glyph(Icon::Bolt));
+        assert_eq!(Emblem::of_plugin(&plugin("mine", "custom", "chart")), Emblem::Glyph(Icon::Chart));
+        assert_eq!(Emblem::of_plugin(&plugin("mine", "custom", "a_later_icon")), Emblem::Glyph(Icon::Plug));
+    }
+
+    #[test]
+    fn a_plugin_of_an_older_host_is_a_plug() {
+        let mut told = serde_json::to_value(plugin("mine", "custom", "chart")).unwrap();
+        told.as_object_mut().unwrap().remove("icon");
+        let plugin: PluginSummary = serde_json::from_value(told).unwrap();
+        assert_eq!(plugin.icon, PluginIcon::Plug);
+    }
+}

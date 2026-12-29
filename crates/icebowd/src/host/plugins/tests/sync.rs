@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use icebow_proto::{PluginSecretRef, PluginSyncState, SharedConfig, SyncedPlugin, SyncedPluginSource};
+use icebow_proto::{PluginIcon, PluginSecretRef, PluginSyncState, SharedConfig, SyncedPlugin, SyncedPluginSource};
 
 use super::*;
 
@@ -256,6 +256,50 @@ async fn platform_filter_local_override_and_schedule_ownership() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A computer that is off cannot say what its plugins look like, so the record does.
+#[tokio::test]
+async fn a_synced_record_keeps_how_the_plugin_looks_and_an_older_one_gains_it() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-sync-looks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("pulse");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        json!({
+            "id": "pulse", "name": "Pulse", "version": "0.1.0", "tier": "declarative", "icon": "chart",
+            "description": format!("Uptime at a glance. {}", "\u{e9}".repeat(2_000)),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (mgr, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    mgr.add_from_dir(&src).await.unwrap();
+    mgr.share_plugin("pulse").unwrap();
+    let kept = mgr.synced_snapshot()["pulse"].clone();
+    assert_eq!(kept.icon, Some(PluginIcon::Chart));
+    assert!(kept.description.starts_with("Uptime at a glance."));
+    assert_eq!(kept.description.chars().count(), 401, "a long description is cut, with an ellipsis");
+
+    // A record from before it kept either.
+    {
+        let mut st = mgr.state.lock().unwrap();
+        let entry = st.desired_mut("pulse").unwrap();
+        entry.icon = None;
+        entry.description.clear();
+        st.save(&mgr.plugins_root).unwrap();
+    }
+    drop(mgr);
+    let (mgr, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let gained = mgr.synced_snapshot()["pulse"].clone();
+    assert_eq!((gained.icon, &gained.description), (kept.icon, &kept.description));
+    assert_eq!(gained.updated_ms, kept.updated_ms + 1, "just later, so a change made elsewhere since still wins");
+
+    drop(mgr);
+    let (mgr, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    assert_eq!(mgr.synced_snapshot()["pulse"], gained, "a record that has them is left alone");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A record keeps the platforms a built-in had when it was installed, so one from before the plugin
 /// came to this OS must not keep it from being installed here.
 #[tokio::test]
@@ -446,17 +490,12 @@ async fn unset_schedule_host_is_claimed_by_first_host_and_ensure_desired_fills_m
 
     // ensure_desired_entry fills platforms and schedule_host when creating a fresh entry.
     let mut st = PluginsState::default();
-    PluginManager::record_local_enabled_in(
-        &mut st,
-        "scheduled-pack",
-        "Scheduled Pack",
-        &PluginSource::BuiltIn,
-        &tmp,
-        &["macOS".into()],
-        true,
-        Some("host-mac"),
-        true,
-    );
+    let scheduled: PluginManifest = serde_json::from_value(json!({
+        "id": "scheduled-pack", "name": "Scheduled Pack", "platforms": ["macOS"],
+        "schedules": [{ "id": "daily", "cron": "0 9 * * *" }],
+    }))
+    .unwrap();
+    PluginManager::record_local_enabled_in(&mut st, &scheduled, &PluginSource::BuiltIn, &tmp, Some("host-mac"), true);
     let created = st.desired("scheduled-pack").unwrap();
     assert_eq!(created.platforms, vec!["macos"]);
     assert_eq!(created.schedule_host.as_deref(), Some("host-mac"));

@@ -9,10 +9,11 @@ use nsh_core::prelude::*;
 
 use super::rows::{named_row, note, row_button};
 use crate::ui::{
-    button::{NavFocusable, Size, TILE, Variant, button, glyph_tile, small_icon_button, tile_row},
+    button::{NavFocusable, Size, Variant, button, glyph_tile, small_icon_button, tile_row},
     icons::{Icon, icon},
     status::project_mark,
     text::{STRONG, Type, label, path_line},
+    tokens::TILE,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

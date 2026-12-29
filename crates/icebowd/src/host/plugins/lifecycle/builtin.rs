@@ -104,6 +104,7 @@ fn manifest_to_catalog_entry(manifest: PluginManifest, files: &[(&str, &str)]) -
     let skills = manifest.skills.as_deref().map(|rel| extract_bundled_skill_names(rel, files)).unwrap_or_default();
     let connectors = manifest.declared_auth_specs().into_iter().map(|a| connector_label(&a)).collect();
     BuiltInPlugin {
+        icon: manifest.shown_icon(),
         id: manifest.id,
         name: manifest.name,
         version: manifest.version,

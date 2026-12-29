@@ -1,4 +1,4 @@
-use icebow_proto::PluginDockIcon;
+use icebow_proto::PluginIcon;
 
 use super::*;
 
@@ -643,7 +643,7 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         plugin_name: "Google Workspace".into(),
         id: "inbox".into(),
         label: "Gmail".into(),
-        icon: PluginDockIcon::Mail,
+        icon: PluginIcon::Mail,
         canvas: "inbox".into(),
     }];
 

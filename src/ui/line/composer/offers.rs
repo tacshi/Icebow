@@ -13,7 +13,7 @@ use crate::{
     keybindings::NavZone,
     ui::{
         button::{NavFocusable, focus_ring, hint_on},
-        icons::{Icon, icon},
+        icons::{Emblem, Icon, emblem_of, icon},
         motion, room,
         text::{STRONG, Type, label},
         tokens::{self, Ink},
@@ -23,7 +23,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub key: SharedString,
-    pub glyph: Icon,
+    pub emblem: Emblem,
     pub title: SharedString,
     pub under: SharedString,
 }
@@ -157,12 +157,7 @@ where
                 on_pick(&key_nav);
                 true
             })
-            .child(
-                view()
-                    .flex_shrink_0()
-                    .text_color(crate::ui::paint::MUTED_FG)
-                    .child(icon(offer.with_untracked(|offer| offer.glyph), 14.0)),
-            )
+            .child(emblem_of(move || offer.with(|offer| offer.emblem), 14.0))
             .child(
                 label(move || offer.with(|offer| offer.title.clone()), Type::Step)
                     .font_weight(STRONG)
@@ -324,13 +319,13 @@ mod tests {
                     vec![
                         Offer {
                             key: "review".into(),
-                            glyph: Icon::Terminal,
+                            emblem: Icon::Terminal.into(),
                             title: "/review".into(),
                             under: "Review changes".into(),
                         },
                         Offer {
                             key: "artifact".into(),
-                            glyph: Icon::Terminal,
+                            emblem: Icon::Terminal.into(),
                             title: "/artifact".into(),
                             under: "Open artifacts".into(),
                         },

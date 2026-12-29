@@ -26,10 +26,10 @@ use crate::{
     timeline,
     ui::{
         AUTO_MACHINE_KEY, BranchChoice, BranchMenu, Choosing, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
-        FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer, OfferPin,
-        PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace, SidecarOptionChoice,
-        SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat, afloat_surface,
-        branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list,
+        Emblem, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker, NavFocusable, Offer,
+        OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
+        SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
+        afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list,
         offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card,
         where_chip, where_chip_group, worktree_check,
     },
@@ -239,6 +239,8 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
         Offered::Session(listed) => session_offer_key(listed),
         Offered::File(file) => format!("file {}", file.path),
     };
+    let plugin_emblem =
+        move |id: &str| desk.current().with_plugin(id, Emblem::of_plugin).unwrap_or(Emblem::Glyph(Icon::Plugin));
     let offers = move || {
         let now = desk.current().now_ms();
         let offer = |offered: Offered| {
@@ -272,7 +274,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     }
                     Offer {
                         key,
-                        glyph: Icon::of_agent(&p.agent.name),
+                        emblem: Icon::of_agent(&p.agent.name).into(),
                         title: format!("@{}", p.handle).into(),
                         under: parts.join(" \u{00b7} ").into(),
                     }
@@ -285,7 +287,12 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     } else {
                         SharedString::from(format!("{label} \u{00b7} {placeholder}"))
                     };
-                    Offer { key, glyph: Icon::Plugin, title: format!("@{}:", src.prefix).into(), under: hint }
+                    Offer {
+                        key,
+                        emblem: plugin_emblem(&src.plugin),
+                        title: format!("@{}:", src.prefix).into(),
+                        under: hint,
+                    }
                 }
                 Offered::SourceItem(item) => {
                     let under = if item.subtitle.is_empty() {
@@ -295,18 +302,18 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     };
                     Offer {
                         key,
-                        glyph: Icon::Plugin,
+                        emblem: plugin_emblem(&item.plugin),
                         title: format!("@{}:{}", item.prefix, item.id).into(),
                         under: under.into(),
                     }
                 }
                 Offered::Session(listed) => {
                     let under = session_offer_details(desk, &listed);
-                    Offer { key, glyph: Icon::At, title: listed.session.id.0.into(), under }
+                    Offer { key, emblem: Icon::At.into(), title: listed.session.id.0.into(), under }
                 }
                 Offered::File(file) => {
-                    let glyph = Icon::of_file(&file.name);
-                    Offer { key, glyph, title: file.name.into(), under: file.under.into() }
+                    let emblem = Icon::of_file(&file.name).into();
+                    Offer { key, emblem, title: file.name.into(), under: file.under.into() }
                 }
             }
         };
@@ -326,7 +333,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             };
             Offer {
                 key: command.name.clone().into(),
-                glyph: Icon::Terminal,
+                emblem: Icon::Terminal.into(),
                 title: format!("/{}", command.name).into(),
                 under: under.into(),
             }
@@ -367,7 +374,7 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             };
             Offer {
                 key: artifact.path.into(),
-                glyph: Icon::of_file(&artifact.name),
+                emblem: Icon::of_file(&artifact.name).into(),
                 title: artifact.name.into(),
                 under: under.into(),
             }
