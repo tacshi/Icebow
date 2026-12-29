@@ -563,7 +563,7 @@ pub(super) async fn review_for(
     review_with_plugins_for(params, allowed_roots, reviewer.as_deref(), plugin_classifier, shell).await
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) async fn review_with_classifier(
     params: &Value,
     allowed_roots: &[PathBuf],
