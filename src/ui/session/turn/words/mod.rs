@@ -3,10 +3,11 @@
 //! or a file, or show a picture, are parsed incrementally via [`MarkdownStream`] so that what they
 //! name shows as chips ([`mention`]) and their pictures are set apart from them ([`pictures`]).
 
+mod board_mentions;
 mod mention;
 mod pictures;
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet};
 
 use nsh_base::{
     TextViewElement,
@@ -14,6 +15,7 @@ use nsh_base::{
 };
 use nsh_core::prelude::*;
 
+pub use board_mentions::{BUILTIN_HANDLES, known_board_handles};
 pub(super) use pictures::shown_in as pictures_in;
 
 use super::Finding;
@@ -29,7 +31,10 @@ struct Reader {
 /// Has the views below read their words with chips for what `naming` knows, if given, and their
 /// pictures set apart, each opened by `look` when pressed.
 pub(super) fn provide(naming: Option<Naming>, look: pictures::Look) {
-    let plugins = use_context::<MarkdownPlugins>().unwrap_or_default().with(pictures::Shown(look));
+    let plugins = use_context::<MarkdownPlugins>()
+        .unwrap_or_default()
+        .with(pictures::Shown(look))
+        .with(board_mentions::BoardMentionPlugin);
     let plugins = match &naming {
         Some(naming) => plugins.with(mention::Chipped(naming.clone())),
         None => plugins,
@@ -50,20 +55,55 @@ pub(super) fn reading(
     extensions: Vec<MarkdownExtension>,
     fill: Fill,
 ) -> TextViewElement {
+    reading_inner(shown, words, options, extensions, fill, None::<fn() -> Vec<String>>)
+}
+
+/// Like [`reading`], also turning known Team Board `@mentions` (`@all`, `@root`, `@parent`, and
+/// member IDs returned by `board_handles`) into inline chips while keeping session/file chips,
+/// inline pictures, and Find highlights intact.
+pub(super) fn reading_with_board_mentions(
+    shown: TextViewElement,
+    words: impl Fn() -> SharedString + 'static,
+    options: MarkdownOptions,
+    extensions: Vec<MarkdownExtension>,
+    fill: Fill,
+    board_handles: impl Fn() -> Vec<String> + 'static,
+) -> TextViewElement {
+    let plugins = use_context::<MarkdownPlugins>().unwrap_or_default().with(board_mentions::BoardMentionPlugin);
+    provide_context(plugins);
+    reading_inner(shown, words, options, extensions, fill, Some(board_handles))
+}
+
+fn reading_inner(
+    shown: TextViewElement,
+    words: impl Fn() -> SharedString + 'static,
+    options: MarkdownOptions,
+    extensions: Vec<MarkdownExtension>,
+    fill: Fill,
+    board_handles: Option<impl Fn() -> Vec<String> + 'static>,
+) -> TextViewElement {
     let shown = shown.options(options).extensions(extensions.clone());
     let words = computed(words);
     let finding = use_context::<Finding>();
     let parser = Parser::new().options(options).extensions(extensions.clone());
     let as_written = move || parser.markdown(&words.get());
-    let Some(Reader { naming }) = use_context::<Reader>() else {
+    let reader = use_context::<Reader>();
+    if reader.is_none() && board_handles.is_none() {
         let shown = shown.markdown(move || Some(words.get()));
         return match finding {
             Some(finding) => finding.mark(shown, as_written),
             None => shown,
         };
+    }
+    let has_reader = reader.is_some();
+    let naming = reader.and_then(|r| r.naming);
+    let has_naming = naming.is_some();
+    let has_board = board_handles.is_some();
+    let whole = move |words: &str| {
+        (has_board && board_mentions::may_mention(words))
+            || (has_naming && mention::may_name(words))
+            || (has_reader && pictures::may_show(words))
     };
-    let names = naming.is_some();
-    let whole = move |words: &str| (names && mention::may_name(words)) || pictures::may_show(words);
     let plain = move || words.with(|words| (!whole(words)).then(|| words.clone()));
     let stream = RefCell::new(None::<(Vec<SharedString>, MarkdownStream)>);
     let read = computed(move || {
@@ -73,16 +113,27 @@ pub(super) fn reading(
             let mut slot = stream.borrow_mut();
             if slot.as_ref().is_none_or(|(prev, _)| prev != &computers) {
                 let mut all = extensions.clone();
-                if naming.is_some() {
+                // Board `@handle` extension runs before bare session IDs so `@w-xxxx` stays one
+                // board chip while bare `w-xxxx` still chips as a clickable session reference.
+                if has_board {
+                    all.push(board_mentions::extension());
+                }
+                if has_naming {
                     all.push(mention::extension_for(&computers));
                 }
                 *slot = Some((computers, MarkdownStream::new(Parser::new().options(options).extensions(all))));
             }
             let mut document = slot.as_mut().expect("stream initialized").1.update(words);
+            if let Some(handles_fn) = &board_handles {
+                let known: HashSet<String> = handles_fn().into_iter().map(|h| h.to_ascii_lowercase()).collect();
+                board_mentions::chips(&mut document, &known);
+            }
             if let Some(naming) = &naming {
                 mention::chips(&mut document, &|id: &str, on: Option<&str>| naming.exists(id, on), fill);
             }
-            pictures::set_apart(&mut document);
+            if has_reader {
+                pictures::set_apart(&mut document);
+            }
             document
         })
     });
