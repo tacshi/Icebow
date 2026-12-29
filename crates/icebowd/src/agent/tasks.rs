@@ -109,104 +109,10 @@ fn failed(printed: &str) -> bool {
 }
 
 impl Tasks {
-    /// Tracks activity emitted on a non-main child session ID (such as OpenCode background
-    /// subagents) so it surfaces in Background Tasks and keeps the session visibly Working.
-    pub(super) fn hear_child_session(&mut self, child_id: &str, update: &Value, now_ms: u64) -> Noticed {
-        let child_id = child_id.trim();
-        if child_id.is_empty() {
-            return Noticed::Nothing;
-        }
+    /// Hears, from the session `subagent` works in, what it has running beside its own work.
+    pub(super) fn hear_subagent_session(&mut self, subagent: &str, update: &Value, now_ms: u64) -> Noticed {
         self.note_call(update);
-        let listed = self.hear_background(Some(child_id), update, now_ms);
-        match self.hear_child(child_id, update, now_ms) {
-            Noticed::Nothing => listed,
-            noticed => noticed,
-        }
-    }
-
-    fn hear_child(&mut self, child_id: &str, update: &Value, now_ms: u64) -> Noticed {
-        let task_id = format!("child:{child_id}");
-        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
-        let meta_title = text(&update["_meta"]["opencode/child-session"]["title"]);
-        match kind {
-            "state_update" => {
-                let st = update["state"].as_str().unwrap_or_default();
-                if matches!(st, "running" | "busy" | "requires_action") {
-                    if let Some(known) = self.all.iter_mut().find(|k| k.task.id == task_id) {
-                        known.task.state = TaskState::Running;
-                        known.task.ended_ms = 0;
-                        if let Some(title) = meta_title {
-                            known.task.name = title;
-                        }
-                    } else {
-                        let name = meta_title.unwrap_or_else(|| format!("Subagent {child_id}"));
-                        self.all.push(Listed {
-                            task: Task {
-                                id: task_id,
-                                name,
-                                kind: "subagent".to_owned(),
-                                state: TaskState::Running,
-                                says: String::new(),
-                                since_ms: now_ms,
-                                ended_ms: 0,
-                                can_stop: false,
-                            },
-                            output: None,
-                        });
-                    }
-                    self.trim();
-                    return Noticed::Listed;
-                }
-                if st == "idle" {
-                    let Some(known) = self.all.iter_mut().find(|k| k.task.id == task_id) else {
-                        return Noticed::Nothing;
-                    };
-                    if !live(known.task.state) {
-                        return Noticed::Nothing;
-                    }
-                    known.task.state =
-                        if update["stopReason"] == "error" { TaskState::Failed } else { TaskState::Completed };
-                    known.task.ended_ms = now_ms;
-                    known.task.can_stop = false;
-                    self.trim();
-                    return Noticed::Listed;
-                }
-                Noticed::Nothing
-            }
-            "tool_call" | "tool_call_update" => {
-                let says = text(&update["title"]).or_else(|| text(&update["name"]));
-                if let Some(known) = self.all.iter_mut().find(|k| k.task.id == task_id) {
-                    if let Some(title) = meta_title {
-                        known.task.name = title;
-                    }
-                    if let Some(says) = says {
-                        known.task.says = says;
-                    }
-                    if !live(known.task.state) {
-                        known.task.state = TaskState::Running;
-                        known.task.ended_ms = 0;
-                    }
-                } else {
-                    let name = meta_title.unwrap_or_else(|| format!("Subagent {child_id}"));
-                    self.all.push(Listed {
-                        task: Task {
-                            id: task_id,
-                            name,
-                            kind: "subagent".to_owned(),
-                            state: TaskState::Running,
-                            says: says.unwrap_or_default(),
-                            since_ms: now_ms,
-                            ended_ms: 0,
-                            can_stop: false,
-                        },
-                        output: None,
-                    });
-                }
-                self.trim();
-                Noticed::Listed
-            }
-            _ => Noticed::Nothing,
-        }
+        self.hear_background(Some(subagent), update, now_ms)
     }
 
     pub(super) fn hear(&mut self, update: &Value, now_ms: u64) -> Noticed {
@@ -253,6 +159,12 @@ impl Tasks {
                 };
                 if let Some(output) = text(&update["outputFilePath"]) {
                     known.output = Some(PathBuf::from(output));
+                }
+                if let Some(name) = text(&update["name"]) {
+                    known.task.name = name;
+                }
+                if let Some(can_stop) = update["canStop"].as_bool() {
+                    known.task.can_stop = can_stop;
                 }
                 if let Some(says) = text(&update["summary"]).or_else(|| text(&update["description"])) {
                     known.task.says = says;
@@ -322,7 +234,7 @@ impl Tasks {
     }
 
     /// Takes an ACP v2 `background` list, which is always whole: what it no longer names has ended.
-    /// Subagents in it are left to [`Self::hear_child_session`], which hears their own sessions.
+    /// Subagents in it are told of as `async_task_*` updates, by what their own sessions say.
     fn hear_background(&mut self, child: Option<&str>, update: &Value, now_ms: u64) -> Noticed {
         if update["sessionUpdate"] != "state_update" {
             return Noticed::Nothing;
@@ -533,7 +445,7 @@ mod tests {
         let mut tasks = Tasks::default();
         tasks.hear(&states("running", &json!([{ "type": "tool_call", "toolCallId": "own" }])), 1);
         let theirs = states("running", &json!([{ "type": "terminal", "terminalId": "theirs" }]));
-        assert_eq!(tasks.hear_child_session("child", &theirs, 1), Noticed::Listed);
+        assert_eq!(tasks.hear_subagent_session("child", &theirs, 1), Noticed::Listed);
         assert_eq!(
             tasks.stop("main", "theirs"),
             ("terminal/cancel", json!({ "sessionId": "child", "terminalId": "theirs" }))
@@ -649,26 +561,5 @@ mod tests {
             10,
         );
         assert_eq!(tasks.listed()[0].task.kind, "daemon");
-    }
-
-    #[test]
-    fn child_session_updates_surface_in_background_tasks_until_idle() {
-        let mut tasks = Tasks::default();
-        let started = json!({
-            "sessionUpdate": "tool_call",
-            "title": "Build iOS archive",
-            "_meta": { "opencode/child-session": { "title": "iOS Release Agent" } }
-        });
-        assert_eq!(tasks.hear_child_session("ses_child_1", &started, 100), Noticed::Listed);
-        assert!(tasks.busy());
-        assert!(tasks.has_live_subagent());
-        assert_eq!(tasks.waiting_label().as_deref(), Some("iOS Release Agent \u{00b7} Build iOS archive"));
-
-        let idle = json!({ "sessionUpdate": "state_update", "state": "idle" });
-        assert_eq!(tasks.hear_child_session("ses_child_1", &idle, 250), Noticed::Listed);
-        assert!(!tasks.busy());
-        let listed = tasks.listed();
-        assert_eq!(listed[0].task.state, TaskState::Completed);
-        assert_eq!(listed[0].task.ended_ms, 250);
     }
 }

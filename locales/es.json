@@ -733,6 +733,7 @@
       "dismiss_context_suggestion": "Descartar la sugerencia de contexto",
       "focus_instructions_for_compaction": "Instrucciones de enfoque para la compactación",
       "keep_focus_on_optional": "Mantener el foco en… (opcional)",
+      "n_tokens_in_all": "%{n} tokens en total",
       "wait_for_the_current_turn_to_finish_befo": "Espera a que termine el turno actual antes de compactar."
     },
     "line_file_browser": {

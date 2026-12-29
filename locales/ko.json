@@ -733,6 +733,7 @@
       "dismiss_context_suggestion": "컨텍스트 제안 닫기",
       "focus_instructions_for_compaction": "압축 시 중점 지침",
       "keep_focus_on_optional": "중점을 둘 내용… (선택 사항)",
+      "n_tokens_in_all": "총 토큰 %{n}개",
       "wait_for_the_current_turn_to_finish_befo": "현재 턴이 끝난 뒤에 압축하세요."
     },
     "line_file_browser": {
