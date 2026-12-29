@@ -27,7 +27,7 @@ use crate::{
     keybindings::{ActionId, CardHandlers, CardPriority, current_keybindings},
     ui::{
         GitHubTone, Icon, MoreItem, NavFocusable, Size, Variant, action_button, gh_detail_foot, gh_more_menu,
-        gh_status, gh_under_way, is_safe_http_url,
+        gh_status, gh_under_way,
     },
 };
 
@@ -66,7 +66,6 @@ pub(super) fn issue_foot(host: Host, shown: Shown, issue: Memo<Option<IssueDetai
         let of = &issue.summary;
         match step {
             Step::OpenSession => return open_worker(shown, worker),
-            Step::OpenInBrowser => open_in_browser(&of.url),
             Step::Brainstorm => {
                 Work::on_issue(of, Branching::Here, issue_brainstorm_prompt(&issue)).start(shown);
             }
@@ -133,7 +132,6 @@ pub(super) fn pull_foot(host: Host, shown: Shown, pull: Memo<Option<PullDetail>>
         let (project, number) = (shown.project(), shown.number());
         match step {
             Step::OpenSession => return open_worker(shown, worker),
-            Step::OpenInBrowser => open_in_browser(&pull.summary.url),
             Step::ResolveConflicts => carry_on(pr_conflict_prompt(&pull)),
             Step::FixChecks | Step::CarryOn | Step::Work | Step::Brainstorm => carry_on(pr_carry_on_prompt(&pull)),
             Step::Approve => return answer(shown, &pull, ReviewVerdict::Approve, String::new(), None),
@@ -195,12 +193,6 @@ fn open_worker(shown: Shown, worker: Memo<Option<SessionId>>) -> bool {
     let Some(session) = worker.get_untracked() else { return false };
     shown.open(&session);
     true
-}
-
-fn open_in_browser(url: &str) {
-    if is_safe_http_url(url) {
-        drop(open_url(url.to_owned()));
-    }
 }
 
 /// On to the next one to merge while this one is merged, in the list it was picked from.
@@ -312,15 +304,13 @@ impl Step {
             Self::Approve => "app.github_detail.approve",
             Self::RequestChanges => "app.github_detail.request_changes",
             Self::Merge(None) => "app.github_detail.merge_pr",
-            Self::Merge(Some(Doubt::Unapproved)) => "app.github_detail.merge_without_approval",
-            Self::Merge(Some(Doubt::ChecksFailed)) => "app.github_detail.merge_anyway",
+            Self::Merge(Some(Doubt::Unapproved | Doubt::ChecksFailed)) => "app.github_detail.merge_anyway",
             Self::Merge(Some(Doubt::ChecksRunning | Doubt::ChecksToCome)) => "app.github_detail.merge_now",
-            Self::MergeWhenPassed => "app.github_detail.merge_when_checks_pass",
+            Self::MergeWhenPassed => "app.github_detail.auto_merge",
             Self::StopWaiting => "app.github_detail.cancel_auto_merge",
             Self::Review => "app.github_detail.review_with_agent",
             Self::DeleteBranch => "app.github_detail.delete_branch",
             Self::Revert => "app.github_detail.revert",
-            Self::OpenInBrowser => "app.ui_github.open_on_github",
         });
         if self.merges() || matches!(self, Self::RequestChanges | Self::Review) {
             return format!("{says}\u{2026}").into();
@@ -345,7 +335,6 @@ impl Step {
             Self::Review => "review",
             Self::DeleteBranch => "delete-branch",
             Self::Revert => "revert",
-            Self::OpenInBrowser => "open-in-browser",
         }
     }
 
@@ -361,7 +350,6 @@ impl Step {
             Self::Review => Icon::Eye,
             Self::DeleteBranch => Icon::Trash,
             Self::Revert => Icon::Rewind,
-            Self::OpenInBrowser => Icon::External,
         }
     }
 }

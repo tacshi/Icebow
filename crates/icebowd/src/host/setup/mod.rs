@@ -13,10 +13,10 @@ use tokio::sync::Notify;
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentModelChoice, AgentOffer, AgentOption, AgentSource, Event, HostId,
-    HostSettings, KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, ProxyMode, ProxySettings, SessionId, SessionState,
-    SharedConfig, SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64, THIS_COMPUTER,
-    TailscaleLoginRequest, TaskState, normalize_pinned_spells, provider_handles, valid_plugin_id,
+    AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentModelChoice, AgentOffer, AgentOption, AgentSource, AgentTeamAccess,
+    Event, HostId, HostSettings, KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, ProxyMode, ProxySettings, SessionId,
+    SessionState, SharedConfig, SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64,
+    THIS_COMPUTER, TailscaleLoginRequest, TaskState, normalize_pinned_spells, provider_handles, valid_plugin_id,
     valid_plugin_tool_name,
 };
 
@@ -112,6 +112,8 @@ const OFFERS: &str = "offers:";
 const COMMANDS: &str = "commands:";
 const LOGINS: &str = "logins:";
 const OPTION: &str = "option:";
+const TEAM_ACCESS: &str = "team-access:";
+const TEAM_ACCESS_AT: &str = "team-access-at:";
 const AGENT_DISABLED: &str = "agent-disabled:";
 const AGENT_SOURCE: &str = "agent-source:";
 const AGENT_PATH: &str = "agent-path:";
@@ -486,21 +488,52 @@ impl Setup {
             return String::new();
         }
         let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
-        let listed: Vec<String> =
-            handles.into_iter().map(|h| format!("{} (@{}, id: {})", h.name, h.handle, h.agent_id)).collect();
+        let listed: Vec<String> = enabled
+            .iter()
+            .zip(handles)
+            .map(|(offer, h)| match offer.team_access {
+                AgentTeamAccess::Allowed => format!("{} (@{}, id: {})", h.name, h.handle, h.agent_id),
+                AgentTeamAccess::Ask => format!("{} (@{}, id: {}, asks first)", h.name, h.handle, h.agent_id),
+                AgentTeamAccess::ManualOnly => format!("{} (@{}, id: {}, manual only)", h.name, h.handle, h.agent_id),
+            })
+            .collect();
         format!("{}.", listed.join(", "))
+    }
+
+    pub(in crate::host) fn team_access_map(&self) -> HashMap<String, AgentTeamAccess> {
+        Settings::read(&self.shared, |s| {
+            let mut map = HashMap::new();
+            for (key, value) in s.under(TEAM_ACCESS)? {
+                let Some(id) = key.strip_prefix(TEAM_ACCESS) else { continue };
+                if let Some(access) = AgentTeamAccess::parse(&value)
+                    && !access.is_default()
+                {
+                    map.insert(id.to_owned(), access);
+                }
+            }
+            Ok(map)
+        })
+        .unwrap_or_default()
+    }
+
+    pub(in crate::host) fn team_access_of(&self, id: &str) -> AgentTeamAccess {
+        self.setting(&format!("{TEAM_ACCESS}{id}")).and_then(|raw| AgentTeamAccess::parse(&raw)).unwrap_or_default()
     }
 
     /// Installed, enabled agent offers (built-in + custom profiles) with cached options, without
     /// querying Tailscale, machine info, or plugin catalogs.
     pub(super) fn enabled_agents(&self) -> Vec<AgentOffer> {
         let disabled = self.disabled_agents();
+        let access = self.team_access_map();
         let mut out: Vec<AgentOffer> = self
             .agents
             .offers()
             .into_iter()
             .filter(|offer| offer.found && !disabled.contains(&offer.id))
-            .map(|offer| AgentOffer { options: self.options_of(&offer.name), ..offer })
+            .map(|offer| {
+                let team_access = access.get(&offer.id).copied().unwrap_or_default();
+                AgentOffer { options: self.options_of(&offer.name), team_access, ..offer }
+            })
             .collect();
         out.extend(self.profile_offers().into_iter().filter(|offer| offer.found && !disabled.contains(&offer.id)));
         out
@@ -512,6 +545,7 @@ impl Setup {
 
     fn profile_offers(&self) -> Vec<AgentOffer> {
         let disabled = self.disabled_agents();
+        let access = self.team_access_map();
         let mut out: Vec<AgentOffer> = match agent::profiles::load(self.shared.home()) {
             Ok(file) => file
                 .profiles
@@ -543,6 +577,7 @@ impl Setup {
                         account,
                         signed_in: found.then_some(true),
                         disabled: disabled.contains(id),
+                        team_access: access.get(id).copied().unwrap_or_default(),
                         quota: None,
                         ..AgentOffer::default()
                     })
@@ -551,8 +586,9 @@ impl Setup {
             Err(_) => Vec::new(),
         };
         if let Some(plugins) = self.plugins.get() {
-            for entry in plugins.provider_entries(&disabled) {
+            for mut entry in plugins.provider_entries(&disabled) {
                 if !out.iter().any(|existing| existing.id == entry.offer.id) {
+                    entry.offer.team_access = access.get(&entry.offer.id).copied().unwrap_or_default();
                     out.push(entry.offer);
                 }
             }
@@ -562,6 +598,7 @@ impl Setup {
 
     fn offers_for_routing(&self) -> Vec<AgentOffer> {
         let disabled = self.disabled_agents();
+        let access = self.team_access_map();
         let probes = self.probes().clone();
         let mut offers: Vec<AgentOffer> = self
             .agents
@@ -569,10 +606,12 @@ impl Setup {
             .into_iter()
             .map(|offer| {
                 let probed = probes.get(&offer.name).and_then(Probe::signed_in);
+                let team_access = access.get(&offer.id).copied().unwrap_or_default();
                 AgentOffer {
                     options: self.options_of(&offer.name),
                     signed_in: offer.signed_in.or(probed),
                     disabled: disabled.contains(&offer.id),
+                    team_access,
                     ..offer
                 }
             })
@@ -1025,10 +1064,12 @@ impl Setup {
         let machine = self.machine();
         let machine_line = self.machine_line_of(&machine);
         let disabled = self.disabled_agents();
+        let access = self.team_access_map();
         let agents = self.agents.offers().into_iter().map(|offer| {
             let probed = self.probes().get(&offer.name).and_then(Probe::signed_in);
             let signed_in = offer.signed_in.or(probed);
             let is_disabled = disabled.contains(&offer.id);
+            let team_access = access.get(&offer.id).copied().unwrap_or_default();
             let can_sign_out = offer.found && signed_in != Some(false) && self.agents.can_sign_out(&offer.id);
             AgentOffer {
                 options: self.options_of(&offer.name),
@@ -1036,6 +1077,7 @@ impl Setup {
                 signed_in,
                 sign_ins: self.logins(&offer.id).into_iter().map(|login| login.way).collect(),
                 disabled: is_disabled,
+                team_access,
                 can_sign_out,
                 ..offer
             }
@@ -1437,6 +1479,19 @@ impl Setup {
             };
             self.set_setting(KEEP_AWAKE, mode.as_str())?;
             self.sync_wake();
+            self.tell(Change::Settings);
+            return Ok(());
+        }
+        if let Some(id) = key.strip_prefix(TEAM_ACCESS) {
+            let id = id.trim();
+            if id.is_empty() || id.len() > MAX_SYNCED_OPTION_BYTES {
+                bail!("Invalid agent id `{id}` for team access.");
+            }
+            let Some(access) = AgentTeamAccess::parse(value) else {
+                bail!("Team access must be allowed, ask, or manual_only, not {value}.");
+            };
+            let val = (!access.is_default()).then_some(access.as_str());
+            self.write_stamped(&format!("{TEAM_ACCESS}{id}"), &format!("{TEAM_ACCESS_AT}{id}"), val)?;
             self.tell(Change::Settings);
             return Ok(());
         }

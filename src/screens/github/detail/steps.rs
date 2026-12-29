@@ -66,7 +66,6 @@ pub(super) enum Step {
     Review,
     DeleteBranch,
     Revert,
-    OpenInBrowser,
 }
 
 impl Step {
@@ -104,10 +103,7 @@ impl Steps {
 
     pub(super) fn of_issue(issue: &IssueSummary, at_it: bool) -> Self {
         let first = if at_it { Step::OpenSession } else { Step::Work };
-        let mut more = vec![Step::OpenInBrowser];
-        if is_open(&issue.state) {
-            more.insert(0, Step::Work);
-        }
+        let more = if is_open(&issue.state) { vec![Step::Work] } else { Vec::new() };
         Self::new(vec![first, Step::Brainstorm], more)
     }
 
@@ -126,7 +122,7 @@ impl Steps {
         } else {
             row.push(Step::CarryOn);
         }
-        Self::new(row, vec![Step::OpenInBrowser])
+        Self::new(row, Vec::new())
     }
 
     fn of_open_pull(pull: &PullDetail, around: Around) -> Self {
@@ -169,7 +165,6 @@ impl Steps {
             (!pull.own && of.review_decision != ReviewDecision::Approved, Step::Approve),
             (can_wait, Step::MergeWhenPassed),
             (can_merge, Step::Merge(doubt)),
-            (true, Step::OpenInBrowser),
         ];
         Self::new(row, more.into_iter().filter_map(|(so, step)| so.then_some(step)).collect())
     }
@@ -235,6 +230,12 @@ mod tests {
         let waits = Around { waits: true, ..Around::default() };
         assert_eq!(steps(waits, running).row[0], Step::StopWaiting);
         assert!(!steps(waits, running).any(Step::merges), "it merges already");
+        let own_waits = steps(waits, |p| {
+            running(p);
+            p.own = true;
+        });
+        assert_eq!(own_waits.row, [Step::StopWaiting, Step::CarryOn, Step::Review]);
+        assert!(own_waits.more.is_empty(), "no overflow menu when every action is on the row");
         let both = steps(Around { at_it: true, ..waits }, running);
         assert_eq!(both.row[0], Step::OpenSession);
         assert!(both.more.contains(&Step::StopWaiting));
@@ -279,9 +280,11 @@ mod tests {
     #[test]
     fn an_issue_is_worked_on_or_its_session_opened() {
         let issue = IssueSummary { state: "open".into(), ..IssueSummary::default() };
-        assert_eq!(Steps::of_issue(&issue, false).row, [Step::Work, Step::Brainstorm]);
+        let open = Steps::of_issue(&issue, false);
+        assert_eq!(open.row, [Step::Work, Step::Brainstorm]);
+        assert!(open.more.is_empty());
         let taken = Steps::of_issue(&issue, true);
         assert_eq!(taken.row, [Step::OpenSession, Step::Brainstorm]);
-        assert_eq!(taken.more, [Step::Work, Step::OpenInBrowser]);
+        assert_eq!(taken.more, [Step::Work]);
     }
 }

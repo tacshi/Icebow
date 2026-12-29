@@ -6,8 +6,6 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use crate::{
-    desk::Desk,
-    host::Host,
     i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
     keybindings::{NavZone, PaneActive},
     timeline::{HostClock, ago},
@@ -20,7 +18,9 @@ use icebow_proto::{BoardPost, HostId, SessionId, TeamMember, TeamMemberState, Te
 use nsh_base::theme;
 use nsh_core::{FadingEdge, prelude::*};
 
-use super::{BOARD_COLUMN, Entry, FocusedMember, frosted_composer_dock, member_display_name, member_state_label};
+use super::{
+    BOARD_COLUMN, Entry, FocusedMember, Panel, frosted_composer_dock, member_display_name, member_state_label,
+};
 
 const BOARD_ENTRY: Entry = Entry {
     asks: "app.sessions_team.post_to_board_session_or_all",
@@ -55,9 +55,7 @@ pub(super) enum BoardFilter {
 /// The team's shared board view and interactive composer.
 #[derive(Clone, Copy)]
 pub(super) struct Board {
-    pub desk: Desk,
-    pub root_host: Host,
-    pub focused: Signal<Option<FocusedMember>>,
+    pub panel: Panel,
     pub draft: Signal<String>,
     pub filter: Signal<BoardFilter>,
     pub expanded: Signal<BTreeSet<u64>>,
@@ -252,7 +250,7 @@ impl Board {
     /// the frosted composer overlay.
     pub fn show(self, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> AnyElement {
         let touch = fingers();
-        provide_context(self.root_host.clock());
+        provide_context(self.panel.root_host.clock());
         let pane_active = PaneActive::current();
         let clock = HostClock::provided().every(BOARD_TIME_TICK, move || pane_active.is_none_or(|gate| gate.get()));
         let composer_h = signal(INITIAL_COMPOSER_CLEARANCE);
@@ -495,8 +493,8 @@ impl Board {
             if body.is_empty() {
                 return;
             }
-            if !untracked(|| self.root_host.connected()) {
-                self.root_host.say(tr_string("i18n_fixes.offline_keep_draft"));
+            if !untracked(|| self.panel.root_host.connected()) {
+                self.panel.root_host.say(tr_string("i18n_fixes.offline_keep_draft"));
                 return;
             }
             // If the Mentions filter is active and the new post has no mentions, reveal All so
@@ -505,7 +503,7 @@ impl Board {
                 self.filter.set(BoardFilter::All);
             }
             self.draft.set(String::new());
-            self.root_host.board_post(&untracked(snap).root, body);
+            self.panel.root_host.board_post(&untracked(snap).root, body);
         };
 
         let composer = frosted_composer_dock(
@@ -720,7 +718,7 @@ impl Board {
                     .hover(|s| s.text_color(crate::ui::paint::LIVE))
                     .text_color(crate::ui::paint::FOREGROUND)
                     .accessibility_label(move || Some(SharedString::from(spoken.clone())))
-                    .on_press(move || target.clone().show(self.desk, self.root_host, self.focused))
+                    .on_press(move || self.panel.open(target.clone()))
                     .child(label(author_name.clone(), Type::Step).font_weight(STRONG).number_of_lines(1))
                     .into_element()
             }
@@ -768,7 +766,7 @@ impl Board {
                                 .rounded(px(5.0))
                                 .when(!is_desktop(), |b| b.hit_slop(link_slop))
                                 .accessibility_label(move || Some(resolved.clone()))
-                                .on_press(move || target.clone().show(self.desk, self.root_host, self.focused))
+                                .on_press(move || self.panel.open(target.clone()))
                                 .child(pill)
                                 .into_element()
                         } else {
@@ -1057,6 +1055,7 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::{super::tests::sample_snapshot, *};
+    use crate::{desk::Desk, stage::Presentation};
 
     #[test]
     fn long_post_detection_and_line_counting_separate_briefs_from_pings() {
@@ -1130,9 +1129,12 @@ mod tests {
                 });
             };
             let board = Board {
-                desk,
-                root_host: host,
-                focused: signal(None),
+                panel: Panel {
+                    desk,
+                    root_host: host,
+                    focused: signal(None),
+                    presentation: computed(|| Presentation::Docked),
+                },
                 draft: signal(String::new()),
                 filter: signal(BoardFilter::All),
                 expanded: signal(BTreeSet::new()),

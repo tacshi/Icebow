@@ -1790,6 +1790,10 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author_session: Option<SessionId>,
     },
+    /// Promotes an existing solo session into a team lead, immediately activating the team board
+    /// and delivering or queuing the lead instructions without dismissing any pending approval.
+    #[serde(rename = "team.start")]
+    StartTeam { session: SessionId, team: crate::TeamStart },
     /// Peer RPC: wakes/steers a remote team member on this computer with a board update.
     #[serde(rename = "team.deliver_remote")]
     TeamDeliverRemote {

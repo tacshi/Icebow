@@ -161,6 +161,30 @@ fn the_sessions_a_message_points_at_name_the_computer_only_of_those_elsewhere() 
 }
 
 #[test]
+fn subagent_record_activity_only_flags_actual_errors_as_failed() {
+    let mut sub = StepSubagent::default();
+    sub.record_activity("Fix failed login test");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Running);
+    sub.record_activity("Read failed_steps.rs");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Running);
+    sub.record_activity("Search for timed out sockets");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Running);
+
+    sub.record_activity("Request failed.");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Failed);
+    sub.record_activity("Failed to connect to host");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Failed);
+    sub.record_activity("Command failed: exit 1");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Failed);
+    sub.record_activity("Request timed out");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Failed);
+    sub.record_activity("Rate limit hit");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Failed);
+    sub.record_activity("Rate limit retried");
+    assert_eq!(sub.steps.last().unwrap().status, StepStatus::Running);
+}
+
+#[test]
 fn to_dos_go_and_are_kept_as_the_plan_they_were_called_before() {
     let todos = Item::Todos { items: vec![Todo { text: "Run the tests".into(), state: TodoState::Going }] };
     let json = json!({ "item": "plan", "items": [{ "text": "Run the tests", "state": "going" }] });

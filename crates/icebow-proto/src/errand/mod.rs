@@ -7,7 +7,7 @@ pub use job::{JobId, JobShell, JobState, JobStatus, JobSummary, JobSync};
 use crate::{
     id::{HostId, SessionId},
     session::{Project, SessionSummary},
-    settings::{AgentOption, AgentQuota, KeepAwake, MachineInfo},
+    settings::{AgentOption, AgentQuota, AgentTeamAccess, KeepAwake, MachineInfo},
 };
 
 pub const THIS_COMPUTER: &str = "here";
@@ -65,6 +65,8 @@ pub struct DescribedAgent {
     pub quota: Option<AgentQuota>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<AgentOption>,
+    #[serde(default, skip_serializing_if = "AgentTeamAccess::is_default")]
+    pub team_access: AgentTeamAccess,
 }
 
 fn is_zero_u64(n: &u64) -> bool {

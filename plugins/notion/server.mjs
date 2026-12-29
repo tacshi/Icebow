@@ -204,18 +204,20 @@ async function handleTool(tool, args = {}) {
     return { text: `Appended ${children.length} block(s) to Notion page ${id}.` };
   }
   if (tool === 'create_page') {
-    const parentId = cleanId(args.parent_page_id, 'parent page ID');
     const title = String(args.title || '').trim();
     if (!title) throw new Error('`title` is required.');
     const payload = {
-      parent: { page_id: parentId },
+      parent: args.parent_page_id === undefined
+        ? { workspace: true }
+        : { page_id: cleanId(args.parent_page_id, 'parent page ID') },
       properties: { title: { title: [{ text: { content: title.slice(0, 2000) } }] } },
     };
     const children = toParagraphBlocks(args.content);
     if (children.length > 0) payload.children = children;
     const created = await notionRequest(auth, 'POST', '/v1/pages', payload);
     const url = created?.url ? ` (${created.url})` : '';
-    return { text: `Created Notion page "${title}" with id ${created?.id || 'unknown'}${url}.` };
+    const location = created?.parent?.workspace === true ? ' in Private' : '';
+    return { text: `Created Notion page "${title}"${location} with id ${created?.id || 'unknown'}${url}.` };
   }
   throw new Error(`Unknown notion tool: ${tool}`);
 }

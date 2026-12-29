@@ -1069,6 +1069,9 @@ fn phone_capsule_matches_tools_dock_height_with_external_plus_and_compact_action
                 })
             },
             on_compact: |_, _| {},
+            team: || None,
+            on_toggle_team: || {},
+            on_add_team_member: |_| {},
         }
         .build();
         let line = Line {

@@ -391,6 +391,9 @@ impl Agent {
         {
             answer(&earlier, json!({ "stopReason": "end_turn" }));
             let said = asked.rsplit("\n\n").next().unwrap_or_default();
+            if let Some((_, name)) = said.split_once("call it ") {
+                self.update(json!({ "sessionUpdate": "session_info_update", "title": name.trim() }));
+            }
             self.tool("t-heard", "read", "Read", "Read the message");
             self.says(&format!("**Carried on.** Heard while working: {said}"));
             answer(id, json!({ "stopReason": "end_turn" }));
@@ -611,6 +614,11 @@ impl Agent {
         let said = asked.rsplit("\n\n").next().unwrap_or_default();
         if let Some((_, name)) = said.split_once("call it ") {
             self.update(json!({ "sessionUpdate": "session_info_update", "title": name.trim() }));
+        } else if asked.contains("your previous turn stopped before it finished")
+            && let Some((_, rest)) = earlier.split_once("retry-name: ")
+            && let Some(name) = rest.lines().next().map(str::trim).filter(|name| !name.is_empty())
+        {
+            self.update(json!({ "sessionUpdate": "session_info_update", "title": name }));
         }
         let delegated =
             said.split_once("delegate to ").and_then(|(_, rest)| rest.split_once(": ")).map(|(computer, request)| {
@@ -1416,6 +1424,9 @@ test tides ... ok
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("");
         let last = asked.rsplit("\n\n").next().unwrap_or_default();
         let said = if last.contains("echo prompt") { asked } else { last };
+        if let Some((_, name)) = last.split_once("call it ") {
+            self.update(json!({ "sessionUpdate": "session_info_update", "title": name.trim() }));
+        }
         self.tool("t-heard", "read", "Read", "Read the message");
         self.says(&format!("**Carried on.** Heard while working: {said}"));
         answer(&prompt, json!({ "stopReason": "end_turn" }));

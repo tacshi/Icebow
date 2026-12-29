@@ -91,37 +91,95 @@ fn search_and_pinned_models_span_all_providers_while_provider_view_hides_redunda
 #[test]
 fn the_system_menu_offers_the_agents_then_each_setting_as_one_choice_and_says_which_was_picked() {
     let takers = ["Claude", "Codex"].map(|name| taker(&name.to_lowercase(), name, name == "Codex", Vec::new()));
-    let model = option("model", "Model", "model", vec![pick("opus", "Opus"), pick("sonnet", "Sonnet")], "opus");
-    let items = agent_items(&takers, "For the next session", std::slice::from_ref(&model));
+    let mode = option("mode", "Mode", "mode", vec![pick("auto", "Auto"), pick("plan", "Plan")], "auto");
+    let items = agent_items(&takers, "For the next session", std::slice::from_ref(&mode));
     let [agents, settings] = items.as_slice() else { panic!("two sections: {items:?}") };
     assert!(agents.inline && agents.single_selection);
     assert_eq!(agents.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(false), Some(true)]);
     assert_eq!(settings.label, "For the next session");
-    let [models] = settings.items.as_slice() else { panic!("one setting") };
-    assert!(!models.inline && models.single_selection);
-    assert_eq!(models.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(true), Some(false)]);
+    let [modes] = settings.items.as_slice() else { panic!("one setting") };
+    assert!(!modes.inline && modes.single_selection);
+    assert_eq!(modes.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(true), Some(false)]);
     assert_eq!(picked(&agents.items[0].id), Some(Picked::Agent("claude".into())));
-    assert_eq!(picked(&models.items[1].id), Some(Picked::Choice("model".into(), "sonnet".into())));
+    assert_eq!(picked(&modes.items[1].id), Some(Picked::Choice("mode".into(), "plan".into())));
     assert_eq!(picked("nothing"), None);
 }
 
 #[test]
-fn the_system_menu_takes_another_agent_with_one_of_its_models() {
+fn the_system_menu_folds_the_chosen_agents_models_into_its_submenu_without_duplicating_model() {
     let takers = [
-        taker("claude", "Claude", true, vec![pick("opus", "Opus")]),
+        Taker {
+            quota_note: "88% left".into(),
+            ..taker("agy", "Antigravity", true, vec![pick("neon", "Gemini Neon"), pick("carbon", "Gemini Carbon")])
+        },
         Taker { quota_note: "94% left".into(), ..taker("codex", "Codex", false, vec![pick("o3", "o3")]) },
         taker("quill", "Quill", false, Vec::new()),
     ];
-    let items = agent_items(&takers, "", &[]);
-    let [claude, codex, quill] = items[0].items.as_slice() else { panic!("three agents: {items:?}") };
-    assert!(claude.items.is_empty(), "the models of the one it has are among its settings");
-    assert_eq!(claude.checked, Some(true));
+    let model = Choosable {
+        says: "Gemini Neon".into(),
+        ..option("model", "Model", "model", vec![pick("neon", "Gemini Neon"), pick("carbon", "Gemini Carbon")], "neon")
+    };
+    let effort = option("thought_level", "Thinking Level", "thought_level", vec![pick("xhigh", "Extra High")], "xhigh");
+    let mode = option("mode", "Mode", "mode", vec![pick("auto", "Auto")], "auto");
+
+    let items = agent_items(&takers, "For this session", &[model.clone(), effort, mode]);
+    let [agents, settings] = items.as_slice() else { panic!("two sections: {items:?}") };
+    assert!(agents.inline && !agents.single_selection, "mixed submenu section is not single_selection");
+    let [agy, codex, quill] = agents.items.as_slice() else { panic!("three agents: {items:?}") };
+
+    assert!(agy.single_selection && !agy.inline);
+    assert_eq!(agy.checked, Some(true), "active agent submenu stays checked for screen readers");
+    assert_eq!(agy.icon.as_deref(), Some("checkmark"));
+    assert!(agy.svg.as_deref().is_some_and(|s| s.starts_with("<svg ")));
+    assert_eq!(agy.subtitle.as_deref(), Some("Gemini Neon \u{00b7} 88% left"));
+    assert_eq!(agy.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(true), Some(false)]);
+    assert_eq!(
+        picked(&agy.items[1].id),
+        Some(Picked::Choice("model".into(), "carbon".into())),
+        "picking another model of the active agent uses Picked::Choice without switching agents"
+    );
+
     assert_eq!((codex.label.as_str(), codex.subtitle.as_deref()), ("Codex", Some("94% left")));
+    assert_eq!(codex.checked, None);
+    assert_eq!(codex.icon, None);
     let [o3] = codex.items.as_slice() else { panic!("one model: {codex:?}") };
     assert_eq!(o3.label, "o3");
-    let model = Picked::Model { agent: "codex".into(), option: "model".into(), model: "o3".into() };
-    assert_eq!(picked(&o3.id), Some(model));
+    let picked_codex = Picked::Model { agent: "codex".into(), option: "model".into(), model: "o3".into() };
+    assert_eq!(picked(&o3.id), Some(picked_codex));
+
+    assert_eq!(quill.checked, None, "leaf agent beside submenus is not rendered as a checkbox");
     assert_eq!(picked(&quill.id), Some(Picked::Agent("quill".into())), "one with no models listed is taken as it is");
+
+    assert_eq!(settings.items.len(), 2, "Model is folded into Antigravity and not duplicated below");
+    assert_eq!(
+        settings.items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>(),
+        [said("Thinking Level").as_str(), said("Mode").as_str()]
+    );
+
+    // A second model-category option with a distinct key is NOT hidden when the first is folded.
+    let fast_model = option("fast_model", "Fast Model", "model", vec![pick("flash", "Gemini Flash")], "flash");
+    let with_second_model = agent_items(&takers, "For this session", &[model.clone(), fast_model]);
+    assert_eq!(with_second_model.len(), 2);
+    assert_eq!(with_second_model[1].items.len(), 1);
+    assert_eq!(with_second_model[1].items[0].label, "Fast Model");
+
+    // When Model is the only option and gets folded, no empty settings section is emitted.
+    let only_model = agent_items(&takers, "For this session", std::slice::from_ref(&model));
+    assert_eq!(only_model.len(), 1);
+
+    // If options are not loaded yet, the chosen agent still exposes its cached models as a submenu.
+    let cached_only = agent_items(&takers, "", &[]);
+    let [agy_cached, ..] = cached_only[0].items.as_slice() else { panic!("three agents: {cached_only:?}") };
+    assert_eq!(agy_cached.checked, Some(true));
+    assert_eq!(agy_cached.subtitle.as_deref(), Some("88% left"));
+    assert_eq!(agy_cached.icon.as_deref(), Some("checkmark"));
+    assert_eq!(picked(&agy_cached.items[0].id), Some(Picked::Choice("model".into(), "neon".into())));
+
+    // If no taker matches the active agent, Model is kept in settings rather than dropped.
+    let none_chosen = takers.iter().cloned().map(|t| Taker { chosen: false, ..t }).collect::<Vec<_>>();
+    let kept = agent_items(&none_chosen, "For this session", std::slice::from_ref(&model));
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1].items[0].label, said("Model"));
 }
 
 #[test]
@@ -152,9 +210,16 @@ fn the_picker_warns_of_stopping_the_turn_only_where_another_agent_can_be_taken()
 }
 
 #[test]
-fn one_agent_is_not_offered_and_an_agent_with_no_settings_offers_none() {
+fn one_agent_is_not_offered_and_keeps_model_among_its_settings() {
     let only = [taker("claude", "Claude", true, Vec::new())];
     assert!(agent_items(&only, "For this session", &[]).is_empty());
+
+    let model = option("model", "Model", "model", vec![pick("opus", "Opus"), pick("sonnet", "Sonnet")], "opus");
+    let items = agent_items(&only, "For this session", std::slice::from_ref(&model));
+    let [settings] = items.as_slice() else { panic!("one settings section: {items:?}") };
+    let [models] = settings.items.as_slice() else { panic!("model kept when only one agent: {settings:?}") };
+    assert_eq!(models.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(true), Some(false)]);
+    assert_eq!(picked(&models.items[1].id), Some(Picked::Choice("model".into(), "sonnet".into())));
 }
 
 #[component]

@@ -982,6 +982,7 @@ impl Connection {
             .with(Feature::SearchSessions, true)
             .with(Feature::GitActs, true)
             .with(Feature::TeamTasks, true)
+            .with(Feature::TeamStart, true)
             .with(Feature::SwitchMidTurn, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
@@ -1256,6 +1257,7 @@ impl Connection {
                 | Call::TeamRead { .. }
                 | Call::BoardPost { .. }
                 | Call::BoardTask { .. }
+                | Call::StartTeam { .. }
                 | Call::TeamDeliverRemote { .. }
                 | Call::TeamRemoteSync { .. }
                 | Call::TeamRegisterRemote { .. }

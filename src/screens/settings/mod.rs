@@ -8,6 +8,7 @@ mod paired;
 mod permissions;
 mod plugins;
 mod shortcuts;
+mod teams;
 mod welcome;
 mod workspace;
 
@@ -42,6 +43,7 @@ const GENERAL: &str = "general";
 const APPEARANCE: &str = "appearance";
 pub(crate) const SHORTCUTS: &str = "shortcuts";
 const AGENT: &str = "agent";
+const TEAMS: &str = "teams";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 pub(crate) const PROJECTS: &str = "projects";
@@ -108,6 +110,13 @@ fn parts(desk: Desk) -> Vec<Part> {
         Icon::Agent,
         agents,
         "agents model sign in account install update default command",
+    ));
+    parts.push(part(
+        TEAMS,
+        "settings.nav.teams",
+        Icon::People,
+        agents,
+        "teams team lead delegation start_session consult providers manual only ask block exclude quota model choice live sessions auto wakes",
     ));
     parts.push(part(
         INSTRUCTIONS,
@@ -225,6 +234,7 @@ fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<Strin
         (GENERAL, own) => general(desk, own).into_element(),
         (SHORTCUTS, _) => shortcuts::shortcuts(desk).into_element(),
         (AGENT, _) => agents::agent(desk, open).into_element(),
+        (TEAMS, _) => teams::teams(desk).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, _) => per_computer(desk, open, |host, _| permissions(host).into_element()).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),

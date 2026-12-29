@@ -288,6 +288,9 @@ pub(super) struct Sessions {
     quota_doubted: Mutex<HashSet<SessionId>>,
     /// Per-session `preview_act(eval)` approvals already granted through ACP `request_permission`.
     approved_preview_evals: Mutex<HashMap<SessionId, usize>>,
+    /// One-turn provider consult grants recorded when the person explicitly writes `@provider`
+    /// mid-sentence in Main (cleared on the next prompt or turn end so agents cannot reuse them).
+    user_consult_grants: Mutex<HashMap<SessionId, HashSet<String>>>,
     /// The results that sessions which asked for them already have.
     returns: Returns,
     /// Members of teams being given what they have not read. It is one delivery at a time for each:
@@ -351,6 +354,7 @@ impl Sessions {
             failover_tried: Mutex::new(HashMap::new()),
             quota_doubted: Mutex::new(HashSet::new()),
             approved_preview_evals: Mutex::new(HashMap::new()),
+            user_consult_grants: Mutex::new(HashMap::new()),
             returns: Returns::default(),
             board_deliveries: OneEach::default(),
             on_done_hook: std::sync::OnceLock::new(),
@@ -630,6 +634,14 @@ impl Sessions {
         let has_sidecar_quote = about.iter().any(|quote| quote.quoted_sidecar().is_some());
         let has_files = said.files.iter().chain(&said.host_files).any(|file| !file.trim().is_empty());
         let text = said.text.trim();
+        if let (Some(session), Some(team_start)) = (&said.session, &said.team)
+            && text.is_empty()
+            && !replied
+            && !has_sidecar_quote
+            && !has_files
+        {
+            return self.start_team(session, team_start, screen);
+        }
         if text.is_empty() && !replied && !has_sidecar_quote && !has_files {
             bail!("There was nothing to do: the request was empty.")
         }
@@ -887,14 +899,26 @@ impl Sessions {
         let (told_about, quoted) = self.quoted_pictures(said.session.as_ref(), &about);
         let files: Vec<PathBuf> = files.into_iter().chain(quoted).collect();
         let mut asked = attached::asked_about(&told_about, text);
+        if let Some(ref team_start) = said.team {
+            let (team_words, _) =
+                self.apply_team_start(&session, team_start, said.session.is_some(), true).map_err(fail_back)?;
+            if asked.trim().is_empty() {
+                asked = team_words;
+            } else {
+                asked = format!("{asked}\n\n{team_words}");
+            }
+        }
         if let Some(ran) = &said.ran {
             asked = format!("{asked}\n\n{}", run::told(ran));
         }
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
         }
+        self.clear_user_consult_grants(&session);
         if !said.providers.is_empty() {
-            for provider_output in self.provider_context_for_main(&session, &said.providers).map_err(fail_back)? {
+            for provider_output in
+                self.provider_context_for_main(&session, &said.providers, said.from.is_none()).map_err(fail_back)?
+            {
                 asked = format!("{asked}\n\n{provider_output}");
             }
         }
@@ -1001,7 +1025,7 @@ impl Sessions {
                         .chain(&said.host_files)
                         .filter_map(|file| Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()))
                         .collect();
-                    attached::listed(&names)
+                    if !names.is_empty() { attached::listed(&names) } else { String::new() }
                 }
             }
             text => text.to_owned(),
@@ -1026,6 +1050,9 @@ impl Sessions {
         let mut claim = QueueClaim { id: queued, begun: None };
         let mut send = || {
             let sent = &entry["sent"];
+            if let Some(res) = self.try_run_held_team_prompt(session, sent, QueueMode::Release(&mut claim)) {
+                return res;
+            }
             let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
             let origin = TurnOrigin::from_held(sent);
             let call: Call = serde_json::from_value(sent["call"].clone())?;
@@ -1062,13 +1089,18 @@ impl Sessions {
             if sent["origin_plugin"].as_str().is_some() {
                 break;
             }
-            let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
-            let Ok(Call::Send(said)) = serde_json::from_value::<Call>(sent["call"].clone()) else { break };
-            if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
-                break;
-            }
-            let origin = TurnOrigin::from_held(sent);
-            match self.send_inner(&said, screen, QueueMode::Steer(queued), origin) {
+            let res = if let Some(res) = self.try_run_held_team_prompt(session, sent, QueueMode::Steer(queued)) {
+                res
+            } else {
+                let screen = if sent["own"].as_bool() == Some(true) { Screen::Own } else { Screen::Elsewhere };
+                let Ok(Call::Send(said)) = serde_json::from_value::<Call>(sent["call"].clone()) else { break };
+                if said.session.as_ref() != Some(session) || is_compact_slash(&said) {
+                    break;
+                }
+                let origin = TurnOrigin::from_held(sent);
+                self.send_inner(&said, screen, QueueMode::Steer(queued), origin)
+            };
+            match res {
                 Ok(sent) if sent.held.is_none() => {}
                 Ok(_) => break,
                 Err(why) => {
@@ -1148,12 +1180,16 @@ impl Sessions {
         let Event::Session { session, .. } = &started else { bail!("a new session is a session") };
         let id = session.id.clone();
         // It keeps the words asked, and is called by them as a title reads them.
-        let titled = match explicit_title.map(str::trim).filter(|t| !t.is_empty()) {
+        let explicit = explicit_title.map(str::trim).filter(|t| !t.is_empty());
+        let titled = match explicit {
             Some(custom) => attached::titled(custom),
             None if text.is_empty() => fallback.to_owned(),
             None => attached::titled(text),
         };
         let named = if titled == text { None } else { store.name(&id, &titled)? };
+        if explicit.is_some() {
+            store.settle_title(&id)?;
+        }
         drop(store);
         self.tell(Change::Shell(named.unwrap_or(started)));
         Ok(id)

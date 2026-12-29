@@ -62,6 +62,41 @@ impl Drop for SendingGuard {
     }
 }
 
+/// One teammate configured in the inline New Session Team strip or mid-session setup panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TeamDraftMember {
+    pub uid: u64,
+    pub spec: icebow_proto::TeamStartMember,
+    /// Human-readable model label (when `spec.model` is an internal value).
+    pub model_name: Option<String>,
+    /// Human-readable effort label (when `spec.effort` is an internal value).
+    pub effort_name: Option<String>,
+}
+
+/// Inline Team mode configuration for New Session composition, shared with [`Host`] so failed
+/// sends restore it alongside the message draft.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TeamDraft {
+    pub enabled: bool,
+    pub members: Vec<TeamDraftMember>,
+}
+
+impl TeamDraft {
+    pub(crate) fn to_team_start(&self) -> icebow_proto::TeamStart {
+        icebow_proto::TeamStart {
+            members: self
+                .members
+                .iter()
+                .map(|m| {
+                    let mut spec = m.spec.clone();
+                    spec.focus = spec.focus.trim().to_owned();
+                    spec
+                })
+                .collect(),
+        }
+    }
+}
+
 /// What was said and is on its way to the host, kept to be put back in the Line it was said in
 /// if it is not sent, with where the new session it starts was to work.
 struct Outgoing {
@@ -70,6 +105,7 @@ struct Outgoing {
     reply: Option<Reply>,
     said: Unsent,
     branching: Option<Branching>,
+    team: Option<TeamDraft>,
     optimistic_follow_up: bool,
     pending_follow_up_message: Option<u64>,
     pending_role: Option<u64>,
@@ -102,6 +138,7 @@ pub(crate) struct Shared {
     shown_host: Signal<PathBuf>,
     pictures: Signal<Option<Pictures>>,
     drafts: Drafts,
+    team_draft: Signal<TeamDraft>,
     trouble: Signal<Option<(u64, SharedString)>>,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
@@ -113,6 +150,7 @@ impl Shared {
             shown_host,
             pictures: signal(None),
             drafts: Drafts::new(),
+            team_draft: signal(TeamDraft::default()),
             trouble: signal(None),
             side_by_side: signal(None),
             wrap_lines: signal(None),
@@ -121,6 +159,10 @@ impl Shared {
 
     pub(crate) fn drafts(&self) -> Drafts {
         self.drafts
+    }
+
+    pub(crate) fn team_draft(&self) -> Signal<TeamDraft> {
+        self.team_draft
     }
 
     pub(crate) fn trouble(&self) -> Option<SharedString> {
@@ -368,6 +410,7 @@ pub(crate) struct Host {
     chooses_branches: Signal<bool>,
     supports_board: Signal<bool>,
     supports_team_tasks: Signal<bool>,
+    supports_team_start: Signal<bool>,
     supports_managed_repos: Signal<bool>,
     supports_auto_merge: Signal<bool>,
     rewinds_files: Signal<bool>,
@@ -429,6 +472,7 @@ pub(crate) struct Host {
     /// start, so `shown_page()` stays `ShownPage::Started(seq)` after `starting` clears.
     started_view: Signal<Option<(SessionId, u64)>>,
     drafts: Drafts,
+    team_draft: Signal<TeamDraft>,
     trouble: Signal<Option<(u64, SharedString)>>,
     sending_count: Signal<usize>,
     outgoing: Stored<HashMap<Said, Outgoing>>,
@@ -449,6 +493,7 @@ pub(crate) struct Host {
     /// sends to an existing session via [`Host::send`] whose `Update::Started` response must not
     /// hijack the main open session.
     quiet_sends: Stored<Vec<SessionId>>,
+    answering: answering::Answering,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
     shown: Signal<Option<Shown>>,
@@ -634,6 +679,7 @@ impl Host {
                 chooses_branches: signal(false),
                 supports_board: signal(false),
                 supports_team_tasks: signal(false),
+                supports_team_start: signal(false),
                 supports_managed_repos: signal(false),
                 supports_auto_merge: signal(false),
                 rewinds_files: signal(false),
@@ -679,6 +725,7 @@ impl Host {
                 shown_host: shared.shown_host,
                 open: signal(None),
                 drafts: shared.drafts,
+                team_draft: shared.team_draft,
                 trouble: shared.trouble,
                 sending_count: signal(0),
                 outgoing: stored(HashMap::new()),
@@ -688,6 +735,7 @@ impl Host {
                 pending_sidecar_messages: signal(HashMap::new()),
                 pending_role_seq: stored(0),
                 quiet_sends: stored(Vec::new()),
+                answering: answering::Answering::new(),
                 starting: signal(None),
                 start_seq: stored(0),
                 started_view: signal(None),
@@ -1640,6 +1688,7 @@ impl Host {
             reply: None,
             said: taken.clone(),
             branching: chose,
+            team: None,
             optimistic_follow_up: false,
             pending_follow_up_message: None,
             pending_role,
@@ -1865,6 +1914,7 @@ impl Host {
     }
 }
 
+mod answering;
 mod cache;
 mod card_inputs;
 mod files;

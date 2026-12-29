@@ -232,12 +232,20 @@ fn file_tools_only_auto_approve_inside_allowed_roots_and_block_sensitive_paths()
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn external_classifier_judges_ambiguous_and_never_overrides_hard_gates() {
     let roots = vec![PathBuf::from("/tmp/repo")];
-    let allow_all = r#"printf '{"verdict":"allow","reason":"local health check"}'"#;
-    let deny_all = r#"printf '{"verdict":"deny","reason":"disallowed script"}'"#;
+    let (allow_all, deny_all) = if cfg!(windows) {
+        (
+            r#"echo {"verdict":"allow","reason":"local health check"}"#,
+            r#"echo {"verdict":"deny","reason":"disallowed script"}"#,
+        )
+    } else {
+        (
+            r#"printf '{"verdict":"allow","reason":"local health check"}'"#,
+            r#"printf '{"verdict":"deny","reason":"disallowed script"}'"#,
+        )
+    };
     let broken = "exit 1";
 
     assert_eq!(

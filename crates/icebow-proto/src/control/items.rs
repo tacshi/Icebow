@@ -179,6 +179,9 @@ pub struct Saying {
     /// drops, so a host that has `Feature::SaidOnce` takes it once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub once: Option<String>,
+    /// Team configuration when starting a new team session or promoting a solo session into a team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<crate::TeamStart>,
 }
 
 /// Request payload for `sessions.consult`.
@@ -258,6 +261,14 @@ pub struct ConsultSidecar {
     /// host tells the person, when it is asked a command and so is not told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_missed: Vec<MissedMirror>,
+    /// True when initiated autonomously by an agent (`consult` MCP tool or automated peer) rather
+    /// than directly by the person typing `@provider`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_agent: bool,
+    /// True when the person already approved this specific `Ask`-gated autonomous consult on the
+    /// asking computer before forwarding it to a paired peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approved_by_person: bool,
 }
 
 /// A repository of the parent's a cross-host sidecar has no current copy of, and why.
@@ -500,12 +511,17 @@ impl StepSubagent {
             return;
         }
         let lower = trimmed.to_ascii_lowercase();
-        let is_transient_error = (lower.contains("rate limit")
-            || lower.contains("failed")
-            || lower.contains("timed out")
-            || lower.starts_with("error"))
-            && !lower.contains("retried")
-            && !lower.contains("recovered");
+        let bare = lower.trim_end_matches(['.', '!', '\u{2026}']);
+        let is_transient_error = (bare.contains("rate limit")
+            || bare.starts_with("failed")
+            || bare.ends_with(" failed")
+            || bare.contains(" failed:")
+            || bare.starts_with("timed out")
+            || bare.ends_with(" timed out")
+            || bare.contains(" timed out:")
+            || bare.starts_with("error"))
+            && !bare.contains("retried")
+            && !bare.contains("recovered");
         let next_status = if is_transient_error { StepStatus::Failed } else { StepStatus::Running };
         if let Some(last) = self.steps.last_mut()
             && last.text.eq_ignore_ascii_case(trimmed)

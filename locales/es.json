@@ -244,6 +244,7 @@
       "all_total_noun_passed": "Las %{total} %{noun} han pasado",
       "approve": "Aprobar",
       "approved": "Aprobada",
+      "auto_merge": "Fusión automática",
       "auto_merge_cancelled": "Fusión automática cancelada",
       "auto_merge_cancelled_changes_requested": "Fusión automática cancelada: cambios solicitados",
       "auto_merge_cancelled_checks": "Fusión automática cancelada: %{checks} no se superó",
@@ -253,7 +254,7 @@
       "awaiting_noun_awaiting_approval": "%{awaiting} %{noun} pendientes de aprobación",
       "brainstorm_plan": "Idear",
       "cancel_auto_merge": "Cancelar fusión automática",
-      "carry_on": "Continuar en una sesión",
+      "carry_on": "Trabajar en la PR",
       "changes_requested": "Cambios solicitados",
       "check": "comprobación",
       "checks": "Comprobaciones",
@@ -289,7 +290,6 @@
       "merge_now": "Fusionar ahora",
       "merge_pr": "Fusionar PR",
       "merge_when_checks_pass": "Fusionar cuando pasen las comprobaciones",
-      "merge_without_approval": "Fusionar sin aprobación",
       "merged_into_base": "Fusionada en %{base}",
       "merges_when_checks_pass": "Se fusiona cuando pasen las comprobaciones",
       "merging": "Fusionando…",
@@ -319,7 +319,7 @@
       "review_comments_n": "Comentarios de revisión (%{n})",
       "review_it_then_choose_merge_pr_again": "Revísalo y vuelve a elegir Fusionar PR.",
       "review_number_with": "Revisar #%{number} con",
-      "review_with_agent": "Revisar con un agente",
+      "review_with_agent": "Revisión por agente",
       "running_of_total_noun_running": "%{running} de %{total} %{noun} en curso",
       "running_still_running": "%{running} aún en curso",
       "show_less": "Mostrar menos",
@@ -1694,7 +1694,12 @@
       "waiting": "En espera",
       "waiting_for_permission": "Esperando permiso",
       "working": "Trabajando",
-      "you": "Tú"
+      "you": "Tú",
+      "make_this_session_a_team": "Convertir esta sesión en un equipo",
+      "make_this_session_a_team_about": "Añade una tarea abajo para planificar en el tablero, o elige miembros para coordinar manteniendo todo lo ya tratado aquí.",
+      "start_a_team": "Crear un equipo",
+      "start_a_team_ellipsis": "Crear un equipo…",
+      "team_ready_waiting_for_approval": "Equipo listo — los compañeros comenzarán cuando respondas a la solicitud pendiente."
     },
     "settings_general": {
       "app_icon": "Icono de la app",
@@ -2192,6 +2197,34 @@
       "give_name_its_password": "Dar a %{name} su contraseña",
       "give_password": "Permitir",
       "use_face_id": "Usar Face ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "Añadir %{agent} al equipo",
+      "add_teammate": "Añadir miembro",
+      "auto_lead_plans_and_picks": "Auto — el líder planifica tareas y elige al equipo",
+      "choose_teammate": "Elegir miembro",
+      "click_to_switch_back_to_solo": "Haz clic para volver a una sesión individual",
+      "coordinate_multiple_agents": "Coordinar varios agentes",
+      "coordinate_multiple_agents_from_this_session": "Coordinar varios agentes desde esta sesión",
+      "focus_is_optional": "El enfoque es opcional",
+      "lead_name": "Líder: %{name}",
+      "n_teammates": "%{n} miembros",
+      "new_worktree": "Nuevo worktree",
+      "optional_focus_for_agent": "Enfoque opcional para %{agent}",
+      "optional_focus_placeholder": "Enfoque opcional…",
+      "remove_agent_from_team": "Quitar a %{agent} del equipo",
+      "shared_folder": "Compartido",
+      "start_as_a_team": "Empezar en equipo",
+      "start_team": "Iniciar equipo",
+      "start_team_auto": "Iniciar equipo (Auto)",
+      "switch_to_solo": "Volver a sesión individual",
+      "team_mode_auto_on": "Modo equipo activo, auto",
+      "team_mode_n_members_on": "Modo equipo activo, %{n} miembros",
+      "worktree_for_agent_mode": "Espacio de trabajo para %{agent}: %{mode}",
+      "change_agent": "Cambiar agente",
+      "computer": "Equipo",
+      "edit_focus": "Editar enfoque",
+      "one_teammate": "1 compañero"
     }
   },
   "common": {
@@ -2268,7 +2301,9 @@
       "quote": "Pregunta sobre esto…",
       "quote_plan": "Di qué cambiar de esto…",
       "working": "Añade instrucciones mientras el agente trabaja…",
-      "working_short": "Di qué hacer después…"
+      "working_short": "Di qué hacer después…",
+      "new_team": "Describe el objetivo del equipo. Escribe @ para mencionar o / para comandos",
+      "new_team_short": "Objetivo del equipo…"
     },
     "session_folders": "Carpetas de sesión…"
   },
@@ -2649,7 +2684,9 @@
     "you_answered_answers": "Respondiste %{answers}",
     "you_answered_nothing": "No respondiste nada",
     "you_chose_choice": "Elegiste «%{choice}»",
-    "you_chose_choice_title": "Elegiste «%{choice}» — %{title}"
+    "you_chose_choice_title": "Elegiste «%{choice}» — %{title}",
+    "started_team_auto": "Equipo iniciado (Auto)",
+    "started_team_members": "Equipo iniciado · %{members}"
   },
   "language": {
     "en": "Inglés",
@@ -2760,6 +2797,14 @@
       "zoom": {
         "sub": "Ampliar o restaurar el panel dividido activo",
         "title": "Ampliar / restaurar panel de terminal"
+      },
+      "start_team": {
+        "sub": "Planificar tareas o añadir miembros en esta sesión",
+        "title": "Crear un equipo…"
+      },
+      "team": {
+        "sub": "Abrir el Equipo, Tablero y Tareas de esta sesión",
+        "title": "Abrir Equipo"
       }
     },
     "footer": {
@@ -3182,8 +3227,8 @@
         "many": "Subagentes",
         "one": "Subagente",
         "result": "RESULTADO",
-        "row_hide_a11y": "%{role}, %{state}. Ocultar encargo y resultado",
-        "row_show_a11y": "%{role}, %{state}. Mostrar encargo y resultado",
+        "row_hide_a11y": "%{role}, %{state}. Ocultar detalles",
+        "row_show_a11y": "%{role}, %{state}. Mostrar detalles",
         "running_count": "%{count} en ejecución",
         "running_done": "%{running} en ejecución · %{done} completados",
         "show_a11y": "%{heading}, %{summary}. Mostrar subagentes",
@@ -3299,6 +3344,9 @@
         "move_down": "Bajar",
         "move_up": "Subir",
         "order_title": "Orden de conmutación",
+        "restricted_note": "Los proveedores configurados como Preguntar o Solo manual en Equipos quedan excluidos de la conmutación automática.",
+        "skipped_ask": "Omitido: configurado como Preguntar en Equipos",
+        "skipped_manual_only": "Omitido: configurado como Solo manual en Equipos",
         "title": "Conmutación por cuota"
       },
       "guardian": {
@@ -3830,7 +3878,8 @@
       "projects": "Proyectos",
       "schedules": "Programación",
       "sessions": "Sesiones",
-      "shortcuts": "Atajos"
+      "shortcuts": "Atajos",
+      "teams": "Equipos"
     },
     "network": {
       "allow_previews": {
@@ -4061,7 +4110,7 @@
       "host_running": "El host de Icebow está activo",
       "let_me_pick": "Elijo yo",
       "model_choice": {
-        "about_any": "Los agentes usan cualquier proveedor y modelo habilitado. Solo se te pregunta cuando queda poca cuota.",
+        "about_any": "Los agentes usan cualquier proveedor y modelo permitido. Se te pregunta cuando un proveedor requiere aprobación o la cuota es baja.",
         "about_defaults": "Pausa para pedir aprobación cuando un agente solicita un modelo o esfuerzo distinto al predeterminado.",
         "about_pick": "Pausa cada vez que un agente inicia una sesión para que elijas el proveedor, el modelo y el esfuerzo.",
         "title": "Elección de modelo del agente"
@@ -4479,6 +4528,28 @@
       "reset_all": "Restablecer todo",
       "reset_title": "Restablecer atajos",
       "tip": "Consejo: haz clic derecho en cualquier botón de tarjeta o barra de herramientas de Icebow para asignar o cambiar su tecla directamente."
+    },
+    "teams": {
+      "approvals": {
+        "title": "Aprobaciones",
+        "unasked_off_note": "Los agentes actualmente preguntan antes de iniciar sesiones en este equipo. Elige Siempre en una tarjeta de aprobación para permitir sesiones automáticas bajo esta regla."
+      },
+      "limits": {
+        "host_only_note": "La elección de modelo y los límites de sesión se cambian en la pantalla de %{host}.",
+        "title": "Límites"
+      },
+      "providers": {
+        "about_allowed": "Los agentes pueden iniciar sesiones, consultar y conmutar a este proveedor.",
+        "about_ask": "Excluido del enrutamiento automático y la conmutación. Pregunta antes de iniciar o consultar.",
+        "about_manual_only": "Excluido del enrutamiento automático y la conmutación. Rechaza llamadas de inicio y consulta de agentes.",
+        "access_a11y": "Acceso de equipo para %{name}",
+        "allowed": "Permitido",
+        "ask": "Preguntar",
+        "empty": "Aún no hay proveedores habilitados instalados.",
+        "footnote": "Controla qué proveedores pueden usar los agentes para nuevas sesiones de equipo, consultas en panel lateral, enrutamiento automático y conmutación por cuota. Tus propias sesiones y menciones con @ nunca se restringen.",
+        "manual_only": "Solo manual",
+        "title": "Proveedores"
+      }
     },
     "title": "Ajustes",
     "welcome": {

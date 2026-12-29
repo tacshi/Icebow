@@ -7,12 +7,10 @@ use nsh_base::theme;
 use nsh_core::{FadingEdge, prelude::*};
 
 use super::{
-    BOARD_COLUMN, Entry, FocusedMember, dotted, frosted_composer_dock, member_display_name, member_is_active,
-    member_subtitle,
+    BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, frosted_composer_dock, member_display_name,
+    member_is_active, member_subtitle,
 };
 use crate::{
-    desk::Desk,
-    host::Host,
     keybindings::NavZone,
     ui::{
         INSTANT, Icon, Ink, NavFocusable, STRONG, Type, brief_text, crisp_ring, disclosure_chevron, fingers, icon, ink,
@@ -38,7 +36,7 @@ const TASK_SPINE: f32 = 42.0;
 /// Default bottom clearance reserved under the scroll content before the composer reports its height.
 const INITIAL_COMPOSER_CLEARANCE: f32 = 64.0;
 
-const TASK_ENTRY: Entry = Entry {
+pub(super) const TASK_ENTRY: Entry = Entry {
     asks: "app.sessions_team.add_a_task",
     spoken: "app.sessions_team.add_a_task",
     send: "common.add",
@@ -51,9 +49,7 @@ const TASK_ENTRY: Entry = Entry {
 /// The tasks of a team as the panel shows them.
 #[derive(Clone, Copy)]
 pub(super) struct Tasks {
-    pub desk: Desk,
-    pub root_host: Host,
-    pub focused: Signal<Option<FocusedMember>>,
+    pub panel: Panel,
     /// The new task being written, kept while the panel shows something else.
     pub draft: Signal<String>,
     /// The task whose details show.
@@ -354,7 +350,7 @@ impl Tasks {
                 return;
             }
             let edit = TeamTaskEdit { title: Some(title), ..TeamTaskEdit::default() };
-            if self.root_host.change_task(&untracked(snap).root, edit) {
+            if self.panel.root_host.change_task(&untracked(snap).root, edit) {
                 self.draft.set(String::new());
             }
         };
@@ -739,11 +735,14 @@ impl Tasks {
             let Some(member) = owner.get() else {
                 return view().into_element();
             };
+            if self.panel.member_in_main(&member) == InMain::Beside {
+                return view().into_element();
+            }
             let target = FocusedMember::of(&member);
             let title = member_display_name(&member);
             let sub = dotted([&member_subtitle(&member), &format!("@{}", member.session.0)]);
             let glyph = Icon::of_agent(&member.agent_name);
-            let visit_press = move || target.clone().show(self.desk, self.root_host, self.focused);
+            let visit_press = move || self.panel.open(target.clone());
             let visit_nav = visit_press.clone();
             pressable()
                 .w_full()
@@ -895,7 +894,7 @@ impl Tasks {
                                 return;
                             }
                             let edit = TeamTaskEdit { task: Some(id), status: Some(status), ..TeamTaskEdit::default() };
-                            self.root_host.change_task(&untracked(snap).root, edit);
+                            self.panel.root_host.change_task(&untracked(snap).root, edit);
                         };
                         let mut btn = segment_tab(move || is_current, seg_h).on_press(press);
                         if !is_current {
@@ -925,7 +924,7 @@ impl Tasks {
             let remove_press = move || {
                 let edit =
                     TeamTaskEdit { task: Some(id), status: Some(TeamTaskStatus::Removed), ..TeamTaskEdit::default() };
-                self.root_host.change_task(&untracked(snap).root, edit);
+                self.panel.root_host.change_task(&untracked(snap).root, edit);
             };
             let remove = pressable()
                 .flex_row()
@@ -995,6 +994,7 @@ mod tests {
         *,
     };
     use crate::{
+        desk::Desk,
         screens::{github, sessions::inbox::gone},
         stage::{Presentation, Surface, SurfaceContext},
         ui::LineField,
@@ -1045,6 +1045,9 @@ mod tests {
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Members);
         team.members.clear();
         assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
+        // Auto teams with no members and no tasks yet also open on Tasks.
+        team.tasks.clear();
+        assert_eq!(TeamTab::Members.opening(&team, true), TeamTab::Tasks);
         assert_eq!(TeamTab::Board.opening(&team, true), TeamTab::Board);
         assert_eq!(TeamTab::Tasks.opening(&team, false), TeamTab::Members);
     }
@@ -1070,6 +1073,7 @@ mod tests {
                 needs_you: 0,
                 total_members: 0,
                 has_tasks: true,
+                planned: false,
             }),
             ..gone(&root)
         };
