@@ -80,10 +80,10 @@ impl Ways {
     }
 
     /// Whose shortcuts answer: GitHub's own while it is what lies over the sessions, and no card of a
-    /// session under the Stage's sheet.
+    /// session under the Stage's sheet or full-window view.
     fn keys_of(&self) -> KeysOf {
         if !self.covered() {
-            if self.stage_sheet() { KeysOf::Stage } else { KeysOf::Sessions }
+            if self.stage_sheet() || self.desk.stage().is_full() { KeysOf::Stage } else { KeysOf::Sessions }
         } else if self.gh.is_open()
             && !self.over_result()
             && !self.desk.glancing()

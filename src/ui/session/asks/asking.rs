@@ -22,9 +22,9 @@ use crate::{
 pub struct Answers(Signal<Vec<QuestionAnswer>>, Stored<Vec<Question>>);
 
 impl Answers {
-    pub fn to(questions: &[Question]) -> Self {
-        let blank = |question: &Question| QuestionAnswer { question: question.id.clone(), ..QuestionAnswer::default() };
-        Self(signal(questions.iter().map(blank).collect()), stored(questions.to_vec()))
+    /// The answers to `questions`, kept in `given`, which holds one for each.
+    pub fn to(questions: &[Question], given: Signal<Vec<QuestionAnswer>>) -> Self {
+        Self(given, stored(questions.to_vec()))
     }
 
     fn change(&self, question: &str, change: impl FnOnce(&mut QuestionAnswer)) {
@@ -521,6 +521,10 @@ fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + C
 mod tests {
     use super::*;
 
+    fn blank(questions: &[Question]) -> Answers {
+        Answers::to(questions, signal(questions.iter().map(Question::unanswered).collect()))
+    }
+
     fn option(name: &str) -> OptionChoice {
         OptionChoice { value: name.to_owned(), name: name.to_owned(), about: String::new() }
     }
@@ -545,7 +549,7 @@ mod tests {
         let _entered = runtime.enter();
         let questions =
             vec![single("q1", &["Alpha", "Beta"]), multi("q2", &["North", "South"]), single("q3", &["Yes", "No"])];
-        let answers = Answers::to(&questions);
+        let answers = blank(&questions);
         let nav =
             QuestionNav { questions: stored(questions), answers, at: signal(0usize), focused_option: signal(None) };
 
@@ -605,7 +609,7 @@ mod tests {
             },
             single("q2", &["Done"]),
         ];
-        let answers = Answers::to(&questions);
+        let answers = blank(&questions);
         let nav =
             QuestionNav { questions: stored(questions), answers, at: signal(0usize), focused_option: signal(None) };
 
@@ -627,7 +631,7 @@ mod tests {
             multi("q2", &["North", "South"]),
             Question { id: "free".into(), text: "Explain".into(), own: true, ..Question::default() },
         ];
-        let answers = Answers::to(&questions);
+        let answers = blank(&questions);
         let nav =
             QuestionNav { questions: stored(questions), answers, at: signal(0usize), focused_option: signal(None) };
 

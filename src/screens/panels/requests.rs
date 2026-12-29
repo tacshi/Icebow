@@ -5,7 +5,7 @@ use crate::i18n::{Tr, tr_args};
 use crate::i18n::{said, tr, tr_args_string, tr_string};
 use std::rc::Rc;
 
-use icebow_proto::{Call, Choice, ChoiceKind, ErrandOffer, Request, SessionId};
+use icebow_proto::{Choice, ChoiceKind, ErrandOffer, Request, SessionId};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -82,6 +82,7 @@ pub(in crate::screens) fn plan_buttons_bound(
 ) -> (Vec<AnyElement>, CardHandlers) {
     let leads = lead(request).map(|lead| lead.id.clone());
     let (session, asked) = (stored(session.clone()), stored(request.id.clone()));
+    let answering = move || host.is_answering_request(&session.get(), &asked.get());
     let mut handlers = CardHandlers::default();
     if let Some(revise) = on_revise.clone() {
         handlers.primary = Some(Rc::new(move || {
@@ -102,7 +103,9 @@ pub(in crate::screens) fn plan_buttons_bound(
             secondary_assigned = true;
         }
         let invoke = Rc::new(move || {
-            host.choose(&session.get(), &asked.get(), &chosen.get());
+            if !host.choose(&session.get(), &asked.get(), &chosen.get()) {
+                return false;
+            }
             then();
             true
         });
@@ -134,10 +137,11 @@ pub(in crate::screens) fn plan_buttons_bound(
         let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
         let shown = move |variant: Variant| {
             let do_pick = move || {
-                host.choose(&session.get(), &asked.get(), &chosen.get());
-                then();
+                if host.choose(&session.get(), &asked.get(), &chosen.get()) {
+                    then();
+                }
             };
-            let btn = action_button(variant, Size::Sm, name.get(), slot, active).on_press(do_pick);
+            let btn = action_button(variant, Size::Sm, name.get(), slot, active).disabled(answering).on_press(do_pick);
             let zone = if in_stage { NavZone::Stage } else { NavZone::Session };
             let row = if in_stage { 3 } else { 10 };
             let btn = if variant == Variant::Primary {
@@ -146,17 +150,24 @@ pub(in crate::screens) fn plan_buttons_bound(
                     row,
                     order,
                     in_stage,
-                    || true,
+                    move || !answering(),
                     move || {
                         do_pick();
                         true
                     },
                 )
             } else {
-                btn.nav_focus_scoped(zone, row, order, false, move || {
-                    do_pick();
-                    true
-                })
+                btn.nav_focus_scoped_when(
+                    zone,
+                    row,
+                    order,
+                    false,
+                    move || !answering(),
+                    move || {
+                        do_pick();
+                        true
+                    },
+                )
             };
             bindable(slot, btn)
         };
@@ -199,11 +210,12 @@ fn planned(desk: Desk, host: Host, session: SessionId, request: Request, place: 
 /// person's own words, stepping with Next through multi-question cards and Answer on the last, or
 /// Skip.
 fn questions(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
-    let answers = Answers::to(&request.questions);
+    let answers = Answers::to(&request.questions, host.written_for(&session, &request));
     let active_sig = signal(false);
     let active = move || active_sig.get();
     let (form, nav) = questions_form(&request.questions, answers, &request.title, active);
     let (to, asked) = (stored(session.clone()), stored(request.id.clone()));
+    let answering = move || host.is_answering_request(&to.get(), &asked.get());
     let primary = Rc::new(move || {
         if !untracked(|| nav.is_last()) {
             if !untracked(|| nav.current_answered()) {
@@ -214,14 +226,14 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
         if !untracked(|| answers.given()) {
             return false;
         }
-        host.command(Call::Reply { session: to.get(), request: asked.get(), answers: answers.all() });
-        true
+        host.reply(&to.get(), &asked.get(), answers.all())
     });
     let primary_btn = primary.clone();
     let primary_nav = primary.clone();
     let primary_label =
         move || tr(if nav.is_last() { "app.panels_requests.answer" } else { "app.panels_requests.next" });
-    let primary_disabled = move || if nav.is_last() { !answers.given() } else { !nav.current_answered() };
+    let primary_disabled =
+        move || answering() || if nav.is_last() { !answers.given() } else { !nav.current_answered() };
     let answer = bindable(
         ActionId::CardPrimary,
         action_button(Variant::Primary, Size::Sm, primary_label, ActionId::CardPrimary, active)
@@ -246,10 +258,7 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
         .map(|(idx, skip)| {
             let (chosen, name) = (stored(skip.id.clone()), said(&skip.name));
             let slot = if idx == 0 { ActionId::CardReject } else { ActionId::CardSecondary };
-            let press = Rc::new(move || {
-                host.choose(&to.get(), &asked.get(), &chosen.get());
-                true
-            });
+            let press = Rc::new(move || host.choose(&to.get(), &asked.get(), &chosen.get()));
             if idx == 0 {
                 reject_handler = Some(press.clone());
             }
@@ -257,14 +266,16 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
             bindable(
                 slot,
                 action_button(Variant::Default, Size::Sm, name, slot, active)
+                    .disabled(answering)
                     .on_press(move || {
                         let _ = press();
                     })
-                    .nav_focus_scoped(
+                    .nav_focus_scoped_when(
                         NavZone::Session,
                         10,
                         (60 + idx * 10).min(u16::MAX as usize) as u16,
                         false,
+                        move || !answering(),
                         move || press_nav(),
                     ),
             )
@@ -330,6 +341,8 @@ fn errand_allows(
             )
         }
     };
+    let (session_s, asked_s) = (stored(session.clone()), stored(request.id.clone()));
+    let answering = move || host.is_answering_request(&session_s.get(), &asked_s.get());
     let active_sig = signal(false);
     let active = move || active_sig.get();
     let mut handlers = CardHandlers::default();
@@ -354,17 +367,10 @@ fn errand_allows(
             let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
             let invoke = Rc::new(move || {
                 if is_allow && let Some((override_agent, override_chosen)) = selection.override_payload() {
-                    host.command(Call::Choose {
-                        session: session.clone(),
-                        request: asked.clone(),
-                        choice: chosen.clone(),
-                        override_agent,
-                        override_chosen,
-                    });
+                    host.choose_with_override(&session, &asked, &chosen, override_agent, override_chosen)
                 } else {
-                    host.choose(&session, &asked, &chosen);
+                    host.choose(&session, &asked, &chosen)
                 }
-                true
             });
             handlers.choices.push(invoke.clone());
             match slot {
@@ -384,13 +390,27 @@ fn errand_allows(
             };
             let invoke_nav = invoke.clone();
             let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
-            let btn = btn.on_press(move || {
+            let btn = btn.disabled(answering).on_press(move || {
                 let _ = invoke();
             });
             let btn = if variant == Variant::Primary {
-                btn.nav_focus_ring_scoped_when(NavZone::Session, 10, order, false, || true, move || invoke_nav())
+                btn.nav_focus_ring_scoped_when(
+                    NavZone::Session,
+                    10,
+                    order,
+                    false,
+                    move || !answering(),
+                    move || invoke_nav(),
+                )
             } else {
-                btn.nav_focus_scoped(NavZone::Session, 10, order, false, move || invoke_nav())
+                btn.nav_focus_scoped_when(
+                    NavZone::Session,
+                    10,
+                    order,
+                    false,
+                    move || !answering(),
+                    move || invoke_nav(),
+                )
             };
             bindable(slot, btn)
         })
@@ -404,6 +424,8 @@ fn errand_allows(
 /// Leave to do something: what it is, and the agent's answers, each "always" short on its button
 /// and said whole under them.
 fn allows(host: Host, session: SessionId, request: Request, place: SharedString) -> impl IntoElement {
+    let (session_s, asked_s) = (stored(session.clone()), stored(request.id.clone()));
+    let answering = move || host.is_answering_request(&session_s.get(), &asked_s.get());
     let leads = lead(&request).map(|lead| lead.id.clone());
     let named = named(&request.choices);
     let means = named.iter().filter_map(|(_, means)| means.clone()).collect();
@@ -436,10 +458,7 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
             secondary_assigned = true;
         }
         let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
-        let invoke = Rc::new(move || {
-            host.choose(&session, &asked, &chosen);
-            true
-        });
+        let invoke = Rc::new(move || host.choose(&session, &asked, &chosen));
         handlers.choices.push(invoke.clone());
         match slot {
             ActionId::CardPrimary if handlers.primary.is_none() => handlers.primary = Some(invoke.clone()),
@@ -452,13 +471,20 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
         }
         let invoke_nav = invoke.clone();
         let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
-        let btn = action_button(variant, Size::Sm, name, slot, active).on_press(move || {
+        let btn = action_button(variant, Size::Sm, name, slot, active).disabled(answering).on_press(move || {
             let _ = invoke();
         });
         let btn = if variant == Variant::Primary {
-            btn.nav_focus_ring_scoped_when(NavZone::Session, 10, order, false, || true, move || invoke_nav())
+            btn.nav_focus_ring_scoped_when(
+                NavZone::Session,
+                10,
+                order,
+                false,
+                move || !answering(),
+                move || invoke_nav(),
+            )
         } else {
-            btn.nav_focus_scoped(NavZone::Session, 10, order, false, move || invoke_nav())
+            btn.nav_focus_scoped_when(NavZone::Session, 10, order, false, move || !answering(), move || invoke_nav())
         };
         bindable(slot, btn).into_element()
     }));
@@ -604,5 +630,74 @@ mod tests {
             names(&two),
             [("Allow every edit in this folder".into(), None), ("Allow every edit on this computer".into(), None)]
         );
+    }
+
+    #[test]
+    fn allows_card_ignores_card_shortcut_while_answer_is_in_flight() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn InFlightHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-request-card-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            let kb = desk.keybindings();
+            kb.set_arrival_guard_ms(0);
+            provide_context(kb);
+
+            let sid = SessionId("w-watch".into());
+            let req = Request {
+                id: "watch-perm-1".into(),
+                title: "Watch tests in the background?".into(),
+                what: Some("cargo test".into()),
+                choices: vec![
+                    offered("Start watch", ChoiceKind::AllowOnce),
+                    offered("Decline", ChoiceKind::RejectOnce),
+                ],
+                plan: None,
+                questions: Vec::new(),
+                details: Vec::new(),
+                errand: None,
+                url: None,
+            };
+            host.mark_answering(&sid, "watch-perm-1");
+            let fired = signal(String::new());
+            let try_shortcut = move || {
+                let ran = kb.dispatch_action(ActionId::CardPrimary);
+                let trouble = desk.trouble().map(|t| t.to_string()).unwrap_or_default();
+                fired.set(format!("ran:{ran},trouble:{trouble}"));
+            };
+            let clear = move || {
+                host.hear_for_test(icebow_client::Update::Sessions(Vec::new()));
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(nsh_base::button().test_id("fire").on_press(try_shortcut).child(text("Fire")))
+                    .child(nsh_base::button().test_id("clear").on_press(clear).child(text("Clear")))
+                    .child(text(move || SharedString::from(fired.get())))
+                    .child(allows(host, sid.clone(), req.clone(), SharedString::from("On this computer")))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<InFlightHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(640.0), Points(480.0));
+        config.environment.reduce_motion = true;
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("text:Start watch").unwrap();
+        // While in flight, CardPrimary is suppressed cleanly with no duplicate send or toast.
+        app.press("id:fire").unwrap();
+        app.wait_for("text:ran:false,trouble:").unwrap();
+
+        // Once the in-flight lock clears, CardPrimary reaches host.choose again (unconnected test
+        // host reports the offline notice).
+        app.press("id:clear").unwrap();
+        app.press("id:fire").unwrap();
+        app.wait_for("text:/ran:false,trouble:.+/").unwrap();
     }
 }
