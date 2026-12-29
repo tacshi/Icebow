@@ -27,7 +27,7 @@
     {
       "key": "organizations",
       "label": "Organizations",
-      "description": "Comma-separated Azure DevOps organization names (from dev.azure.com/<org>) for repository browsing. Leave blank to auto-discover organizations on your account.",
+      "description": "Comma-separated Azure DevOps organization names (from dev.azure.com/<org>) for repository browsing. Leave blank only if your token covers all accessible organizations.",
       "kind": "string",
       "default_value": ""
     }

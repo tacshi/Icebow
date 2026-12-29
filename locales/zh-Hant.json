@@ -2778,7 +2778,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "用於瀏覽存放庫的 Azure DevOps 組織名稱（取自 dev.azure.com/<org>），以逗號分隔。留空將自動探索帳號下的組織。",
+          "description": "用於瀏覽存放庫的 Azure DevOps 組織名稱（取自 dev.azure.com/<org>），以逗號分隔。只有在權杖適用於所有可存取的組織時才可留空。",
           "label": "組織"
         }
       },
@@ -2790,7 +2790,7 @@
       "name": "Discord 頻道與訊息"
     },
     "figma": {
-      "description": "使用你的 Figma 連接器檢視 Figma 檔案、瀏覽團隊專案，以及讀取或發表設計留言。",
+      "description": "使用你的 Figma 連接器檢視 Figma 檔案、瀏覽團隊資料夾，以及讀取或發表設計留言。",
       "name": "Figma 設計稿與留言"
     },
     "linear": {
@@ -3537,19 +3537,20 @@
       "gitlab_cli_ready": "這台電腦上的 GitLab CLI 已經登入。",
       "intro": "只需連線帳號一次，即可在你所有已配對的電腦間保持同步。",
       "key_hint": {
-        "atlassian": "點擊 Create API token 並以 email:token 格式貼上（或直接貼上 Data Center 個人存取權杖），接著到「設定 → 外掛 → Atlassian」填寫你的 Atlassian 網站網址。",
+        "atlassian": "點擊 Create API token（不要選有權限範圍的那個），並以 email:token 格式貼上。若使用 Data Center，請只貼上個人存取權杖。接著到「設定 → 外掛 → Atlassian」填寫你的 Atlassian 網站網址。",
+        "azure_devops": "在 Azure DevOps 開啟 User settings → Personal access tokens，點擊 New Token。選擇你的組織，允許 Code (Read & write)，再將權杖貼在下方。接著到「設定 → 外掛 → Azure DevOps」填寫組織名稱。",
         "cloudflare": "點選「建立權杖」，選擇「編輯 Cloudflare Workers」範本（Account Settings: Read 與 Workers Scripts: Edit），再貼到下方。也可貼上 account_id:token 指定特定帳號。",
-        "discord": "建立應用程式 → Bot → Reset Token 並啟用 Message Content Intent。前往 OAuth2 → URL Generator 將機器人邀請至伺服器，再將機器人權杖貼在下方。",
-        "figma": "開啟 Security 分頁，點擊 Generate new token，啟用 file_content:read、file_comments:read 與 file_comments:write，然後貼在下方。",
+        "discord": "建立應用程式，在 Bot 頁面點擊 Reset Token 並啟用 Message Content Intent。前往 OAuth2 → URL Generator 勾選 bot，再勾選 View Channels、Read Message History 與 Send Messages，然後開啟產生的連結，將機器人加入你的伺服器。最後將機器人權杖貼在下方。",
+        "figma": "開啟 Security 分頁，點擊 Generate new token。啟用 current_user:read、file_content:read、file_comments:read、file_comments:write 與 folders:read，然後將權杖貼在下方。",
         "linear": "開啟 Account → Security & Access → Personal API keys，建立名稱為 Icebow 的金鑰並貼在下方。",
-        "notion": "點擊 New integration (Internal) 並拷貝 Internal Integration Secret。接著在 Notion 中透過 ••• → Connections 將需要的頁面分享給它。",
-        "slack": "建立或開啟應用程式 → OAuth & Permissions。新增機器人權限 channels:read、channels:history、groups:read 與 chat:write（若需搜尋請另加使用者權限 search:read），點擊 Install to Workspace，貼上 xoxb- 或 xoxp- 權杖，並將機器人邀請至頻道。"
+        "notion": "點擊 New connection，選擇 API token 並建立。在 Configuration 確認 Read content 與 Insert content 已開啟，再拷貝 API token。接著在 Content access 選擇 Icebow 可以使用的頁面。",
+        "slack": "建立或開啟應用程式 → OAuth & Permissions。新增機器人權限 channels:read、channels:history、groups:read、groups:history 與 chat:write（若需搜尋請另加使用者權限 search:read），點擊 Install to Workspace，貼上 xoxb- 或 xoxp- 權杖，並將機器人邀請至頻道。"
       },
       "key_label": {
         "cloudflare": "API 權杖",
         "default": "個人 API 金鑰",
         "discord": "機器人權杖",
-        "notion": "內部整合密鑰",
+        "notion": "API 權杖",
         "slack": "OAuth 權杖"
       },
       "key_placeholder": {
@@ -3595,11 +3596,15 @@
       "perm": {
         "cloudflare_accounts": "檢視你的 Cloudflare 帳號",
         "cloudflare_workers": "發布與更新 Cloudflare Workers",
-        "confluence_read": "讀取 Confluence 頁面",
+        "confluence_search": "搜尋 Confluence 頁面",
         "count_many": "%{count} 項權限",
         "count_one": "1 項權限",
         "draft_send_email": "以你的名義撰寫草稿及寄送電子郵件",
         "edit_calendars": "建立、編輯及刪除行事曆活動",
+        "figma_comment_write": "在 Figma 檔案中發表留言",
+        "figma_comments": "讀取 Figma 檔案中的留言",
+        "figma_files": "檢視 Figma 檔案",
+        "figma_folders": "瀏覽 Figma 團隊資料夾",
         "jira_read": "檢視 Jira 議題",
         "jira_write": "建立與編輯 Jira 議題",
         "linear_read": "檢視議題與專案",
@@ -3610,14 +3615,19 @@
           "accounts": "帳號",
           "calendar": "行事曆",
           "channels": "頻道",
+          "comments": "留言",
           "confluence": "Confluence",
           "edit_calendar": "編輯行事曆",
           "edit_jira": "編輯 Jira",
           "email": "電子郵件",
+          "files": "檔案",
+          "folders": "資料夾",
           "jira": "Jira",
+          "post_comments": "發表留言",
           "private_channels": "私人頻道",
           "read": "讀取",
           "read_messages": "讀取訊息",
+          "read_private_channels": "讀取私人頻道",
           "search": "搜尋",
           "send_email": "寄送郵件",
           "send_messages": "傳送訊息",
@@ -3627,6 +3637,7 @@
         "slack_channels": "檢視公開頻道",
         "slack_history": "讀取公開頻道訊息",
         "slack_private": "檢視私人頻道",
+        "slack_private_history": "讀取私人頻道訊息",
         "slack_search": "搜尋訊息",
         "slack_write": "傳送訊息",
         "view_calendars": "檢視你的行事曆"

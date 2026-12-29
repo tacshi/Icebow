@@ -148,8 +148,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         name: "Notion",
         subtitle: "Pages and databases",
         logo: ProviderLogo::Notion,
-        console: "https://www.notion.so/profile/integrations",
-        api_key_url: Some("https://www.notion.so/profile/integrations"),
+        console: "https://app.notion.com/developers/connections",
+        api_key_url: Some("https://app.notion.com/developers/connections"),
         supports_oauth: true,
         has_plugin: true,
     },
@@ -296,6 +296,7 @@ pub(super) fn api_key_hint(provider: &str) -> Option<String> {
         "slack" => Some(tr_string("settings.connectors.key_hint.slack")),
         "atlassian" => Some(tr_string("settings.connectors.key_hint.atlassian")),
         "discord" => Some(tr_string("settings.connectors.key_hint.discord")),
+        "azure-devops" => Some(tr_string("settings.connectors.key_hint.azure_devops")),
         "cloudflare" => Some(tr_string("settings.connectors.key_hint.cloudflare")),
         _ => None,
     }
@@ -421,6 +422,12 @@ pub(super) const SLACK_PERMISSIONS: &[PermissionOption] = &[
         default_on: false,
     },
     PermissionOption {
+        scope: "groups:history",
+        label: "settings.connectors.perm.slack_private_history",
+        short: "settings.connectors.perm.short.read_private_channels",
+        default_on: false,
+    },
+    PermissionOption {
         scope: "search:read",
         label: "settings.connectors.perm.slack_search",
         short: "settings.connectors.perm.short.search",
@@ -448,9 +455,37 @@ pub(super) const ATLASSIAN_PERMISSIONS: &[PermissionOption] = &[
         default_on: false,
     },
     PermissionOption {
-        scope: "read:confluence-content.summary",
-        label: "settings.connectors.perm.confluence_read",
+        scope: "search:confluence",
+        label: "settings.connectors.perm.confluence_search",
         short: "settings.connectors.perm.short.confluence",
+        default_on: false,
+    },
+];
+
+/// `folders:read` is only for a private Figma app, such as a person's own.
+pub(super) const FIGMA_PERMISSIONS: &[PermissionOption] = &[
+    PermissionOption {
+        scope: "file_content:read",
+        label: "settings.connectors.perm.figma_files",
+        short: "settings.connectors.perm.short.files",
+        default_on: true,
+    },
+    PermissionOption {
+        scope: "file_comments:read",
+        label: "settings.connectors.perm.figma_comments",
+        short: "settings.connectors.perm.short.comments",
+        default_on: true,
+    },
+    PermissionOption {
+        scope: "file_comments:write",
+        label: "settings.connectors.perm.figma_comment_write",
+        short: "settings.connectors.perm.short.post_comments",
+        default_on: false,
+    },
+    PermissionOption {
+        scope: "folders:read",
+        label: "settings.connectors.perm.figma_folders",
+        short: "settings.connectors.perm.short.folders",
         default_on: false,
     },
 ];
@@ -477,6 +512,7 @@ pub(super) fn permissions_for_provider(provider: &str) -> &'static [PermissionOp
         "linear" => LINEAR_PERMISSIONS,
         "slack" => SLACK_PERMISSIONS,
         "atlassian" => ATLASSIAN_PERMISSIONS,
+        "figma" => FIGMA_PERMISSIONS,
         "cloudflare" => CLOUDFLARE_PERMISSIONS,
         _ => &[],
     }
@@ -719,7 +755,28 @@ mod tests {
     fn default_scopes_start_with_read_only_presets() {
         assert_eq!(default_scopes_for_provider("google"), vec!["https://www.googleapis.com/auth/calendar.readonly"]);
         assert_eq!(default_scopes_for_provider("linear"), vec!["read"]);
+        assert_eq!(default_scopes_for_provider("figma"), vec!["file_content:read", "file_comments:read"]);
         assert!(default_scopes_for_provider("notion").is_empty());
+    }
+
+    /// A plugin is refused a permission that signing in never offered.
+    #[test]
+    fn sign_in_offers_every_permission_a_bundled_plugin_asks_for() {
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(plugins).unwrap().flatten() {
+            let Ok(raw) = std::fs::read_to_string(entry.path().join("icebow-plugin.json")) else { continue };
+            let manifest: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            for auth in manifest["auth"].as_array().into_iter().flatten() {
+                let provider = auth["provider"].as_str().unwrap();
+                let offered = permissions_for_provider(provider);
+                for scope in auth["scopes"].as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
+                    assert!(offered.iter().any(|p| p.scope == scope), "{provider} sign-in does not offer `{scope}`");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0, "no bundled plugin names a permission");
     }
 
     #[test]
@@ -749,13 +806,14 @@ mod tests {
         assert!(api_key_url("atlassian").is_some_and(|u| u.starts_with("https://")));
         assert!(api_key_url("discord").is_some_and(|u| u.starts_with("https://")));
         assert!(api_key_url("cloudflare").is_some_and(|u| u.starts_with("https://")));
-        assert!(api_key_hint("slack").is_some());
+        assert!(api_key_hint("slack").is_some_and(|h| h.contains("groups:history")));
         assert!(api_key_hint("atlassian").is_some_and(|h| h.contains("email:token")));
         assert!(api_key_hint("discord").is_some_and(|h| h.contains("Message Content Intent")));
         assert!(api_key_hint("cloudflare").is_some());
         assert!(api_key_hint("linear").is_some());
         assert!(api_key_hint("notion").is_some());
-        assert!(api_key_hint("figma").is_some());
+        assert!(api_key_hint("figma").is_some_and(|h| h.contains("current_user:read") && h.contains("folders:read")));
+        assert!(api_key_hint("azure-devops").is_some_and(|h| h.contains("Code (Read & write)")));
         assert!(!oauth_supported("discord"));
         assert!(oauth_supported("google"));
         assert!(oauth_supported("cloudflare"));
