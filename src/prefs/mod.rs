@@ -1380,9 +1380,11 @@ impl Prefs {
     }
 }
 
-/// Whether the person may hide the quota strip here: on a computer or a tablet, not a phone.
+/// Whether the person may hide the quota strip here: on a computer, a tablet or an unfolded iPhone
+/// Duo (a phone with a tablet's room both ways), not on a phone, even on its side.
 pub(crate) fn quota_strip_hideable() -> bool {
-    is_desktop() || idiom() == nsh_core::platform::Idiom::Pad
+    let regular = || horizontal_size_class() == SizeClass::Regular && vertical_size_class() == SizeClass::Regular;
+    is_desktop() || idiom() == nsh_core::platform::Idiom::Pad || regular()
 }
 
 fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {

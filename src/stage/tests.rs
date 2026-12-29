@@ -515,3 +515,11 @@ fn stage_distinguishes_sidecar_suspend_from_user_close_and_keeps_other_surfaces(
     drop(app);
     result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
 }
+
+#[test]
+fn book_posture_always_parks_sidebar() {
+    let book = FoldPosture::Book { hinge_left: 465.0, hinge_right: 486.0, left_width: 465.0, right_width: 465.0 };
+    assert!(should_park_side_in_posture(1300.0, true, true, book));
+    assert!(!should_park_side_in_posture(1300.0, true, true, FoldPosture::Flat));
+    assert!(should_park_side_in_posture(951.0, true, true, FoldPosture::Flat));
+}

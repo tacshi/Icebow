@@ -10,7 +10,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use nsh_base::theme;
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
-    element::{LinkedSignal, linked_signal},
+    element::{LinkedSignal, linked_signal, watch_measure},
     prelude::*,
     time::unix_ms,
 };
@@ -20,20 +20,108 @@ use crate::{
     host::Host,
     keybindings::{ActionId, NavMode, NavZone, current_keybindings, focus_scope},
     stage::{
-        GitHubSurfaceProbe, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface, SurfaceBadge,
-        SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
-        should_close_session_surface, should_park_side,
+        GitHubSurfaceProbe, MIN_SPLIT_PANE_HEIGHT, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage,
+        Surface, SurfaceBadge, SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width,
+        should_close_github_surface, should_close_session_surface, should_park_side_in_posture,
     },
     ui::{
-        BASE, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across, arriving, compact,
-        icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small, stage_moves, swipe_committed,
-        swipe_exit, swipe_spring, touch_target, wide_stage,
+        BASE, FoldPosture, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across,
+        arriving, compact, docks_beside, fold_posture, icon_of, ink, label, panes, room_above, room_below,
+        sized_icon_button, small, stage_moves, swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
     },
 };
 
 const HEAD: f32 = 34.0;
+const MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT: f32 = 240.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DockedStageLayout {
+    width: f32,
+    resizable: bool,
+}
+
+fn docked_stage_layout(
+    desired: f32,
+    window_width: f32,
+    side_visible: bool,
+    min_surface: f32,
+    posture: FoldPosture,
+) -> DockedStageLayout {
+    if let FoldPosture::Book { right_width, .. } = posture
+        && !side_visible
+    {
+        return DockedStageLayout { width: right_width, resizable: false };
+    }
+    DockedStageLayout { width: clamp_stage_width(desired, window_width, side_visible, min_surface), resizable: true }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StageSplitLayout {
+    top_height: f32,
+    hinge_height: f32,
+    bottom_top: f32,
+    resizable: bool,
+}
+
+fn tabletop_hinge_in_host(total_height: f32, host_top_y: f32, posture: FoldPosture) -> Option<(f32, f32)> {
+    let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture else { return None };
+    if total_height <= 0.0 {
+        return None;
+    }
+    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
+    let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
+    let below = total_height - local_bottom;
+    (local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT).then_some((local_top, local_bottom))
+}
+
+fn tabletop_unsplit_bottom(total_height: f32, host_top_y: f32, posture: FoldPosture) -> f32 {
+    let FoldPosture::Tabletop { hinge_top, .. } = posture else { return 0.0 };
+    if total_height <= 0.0 {
+        return 0.0;
+    }
+    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
+    if local_top < MIN_SPLIT_PANE_HEIGHT { 0.0 } else { (total_height - local_top).max(0.0) }
+}
+
+fn can_split_stage_in_posture(
+    panes_active: bool,
+    total_height: f32,
+    host_top_y: f32,
+    posture: FoldPosture,
+    keyboard_open: bool,
+) -> bool {
+    if matches!(posture, FoldPosture::Tabletop { .. }) {
+        return tabletop_hinge_in_host(total_height, host_top_y, posture).is_some()
+            || total_height >= MIN_SPLIT_TOTAL_HEIGHT
+            || (keyboard_open && total_height >= MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT);
+    }
+    panes_active && total_height >= MIN_SPLIT_TOTAL_HEIGHT
+}
+
+fn stage_split_layout(
+    desired_ratio: f32,
+    total_height: f32,
+    host_top_y: f32,
+    posture: FoldPosture,
+) -> StageSplitLayout {
+    if let Some((local_top, local_bottom)) = tabletop_hinge_in_host(total_height, host_top_y, posture) {
+        let top = local_top.round();
+        let bottom = local_bottom.round();
+        return StageSplitLayout {
+            top_height: top,
+            hinge_height: (bottom - top).max(0.0),
+            bottom_top: bottom,
+            resizable: false,
+        };
+    }
+    let top = (total_height * clamp_split_ratio(desired_ratio, total_height)).round();
+    StageSplitLayout { top_height: top, hinge_height: 0.0, bottom_top: top, resizable: true }
+}
 const GRIP: f32 = 6.0;
 const DOUBLE_TAP_MS: f64 = 400.0;
+/// Viewport height below which the mobile Stage sheet grabber tightens visually while keeping a
+/// full 44pt touch target via vertical hit-slop (e.g. iPhone Duo outer cover landscape at 466pt).
+const COMPACT_GRABBER_MAX_HEIGHT: f32 = 500.0;
 
 fn stage_head_height() -> f32 {
     if is_desktop() { HEAD } else { touch_target() }
@@ -247,9 +335,11 @@ fn should_sync_opened_file(
 pub(crate) fn controller(desk: Desk) {
     let stage = desk.stage();
 
-    // Auto-park left Inbox on medium widths (820..1180px) when Stage opens docked, and restore
-    // it when Stage closes or the window widens past WIDE_STAGE_BREAKPOINT.
-    let wants_park = computed(move || should_park_side(across(), panes(), stage.is_docked() && !desk.glancing()));
+    // Auto-park left Inbox on medium widths (820..1180px) or in Book pose when Stage opens docked,
+    // and restore it when Stage closes or the window widens past WIDE_STAGE_BREAKPOINT.
+    let wants_park = computed(move || {
+        should_park_side_in_posture(across(), panes(), stage.is_docked() && !desk.glancing(), fold_posture())
+    });
     let was_parked = Cell::new(false);
     effect(move || {
         let park = wants_park.get();
@@ -988,7 +1078,8 @@ fn surface_pane(
     panes_active: bool,
     split_active: impl Fn() -> bool + Copy + 'static,
     show_switcher: impl Fn() -> bool + Copy + 'static,
-    top_height: impl Fn() -> f32 + Copy + 'static,
+    split_layout: impl Fn() -> StageSplitLayout + Copy + 'static,
+    unsplit_bottom: impl Fn() -> f32 + Copy + 'static,
     field: LineField,
 ) -> impl IntoElement {
     let id = spec.id.clone();
@@ -1035,9 +1126,21 @@ fn surface_pane(
         .absolute()
         .left(px(0.0))
         .right(px(0.0))
-        .top(move || if is_split_bottom.get() { Length::from(px(top_height())) } else { Length::from(px(0.0)) })
-        .h(move || if is_split_top.get() { Length::from(px(top_height())) } else { auto() })
-        .bottom(move || if is_split_top.get() { auto() } else { Length::from(px(0.0)) })
+        .top(
+            move || {
+                if is_split_bottom.get() { Length::from(px(split_layout().bottom_top)) } else { Length::from(px(0.0)) }
+            },
+        )
+        .h(move || if is_split_top.get() { Length::from(px(split_layout().top_height)) } else { auto() })
+        .bottom(move || {
+            if is_split_top.get() {
+                auto()
+            } else if is_split_bottom.get() {
+                Length::from(px(0.0))
+            } else {
+                Length::from(px(unsplit_bottom()))
+            }
+        })
         .overflow_hidden()
         .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
         .style_when(move || !active.get(), |s| s.hidden())
@@ -1209,13 +1312,33 @@ fn stage_inner(
     panes_active: bool,
     field: LineField,
 ) -> impl IntoElement {
+    let host_ref = element_ref();
     let room = signal(0.0_f32);
-    let split_active = move || panes_active && shown.split_bottom().is_some() && room.get() >= MIN_SPLIT_TOTAL_HEIGHT;
-    let top_height = move || {
-        let total = room.get();
-        let ratio = clamp_split_ratio(stage.split_ratio(), total);
-        (total * ratio).round()
+    let host_top_y = signal(0.0_f32);
+    watch_measure(
+        move || host_ref.node(),
+        move |m: &Measurement, _root: Size<Points>| {
+            let h = m.frame.size.height.0;
+            if (room.get_untracked() - h).abs() > 0.5 {
+                room.set(h);
+            }
+            let y = m.page.y.0;
+            if (host_top_y.get_untracked() - y).abs() > 0.5 {
+                host_top_y.set(y);
+            }
+        },
+    );
+    let can_split = move || {
+        can_split_stage_in_posture(
+            panes_active,
+            room.get(),
+            host_top_y.get(),
+            fold_posture(),
+            keyboard_height().0 > 0.0,
+        )
     };
+    let split_active = move || shown.split_bottom().is_some() && can_split();
+    let split_layout = move || stage_split_layout(stage.split_ratio(), room.get(), host_top_y.get(), fold_posture());
 
     let primary_owns_chrome = move || {
         let Some(id) = shown.primary() else { return false };
@@ -1231,14 +1354,14 @@ fn stage_inner(
             .absolute()
             .left(px(0.0))
             .right(px(0.0))
-            .top(move || px(top_height() - GRIP / 2.0))
+            .top(move || px(split_layout().top_height - GRIP / 2.0))
             .h(px(GRIP))
             .cursor(Cursor::RowResize)
             .test_id("stage-split-resize");
         dragged(
             handle,
             stage,
-            move || began.set(untracked(top_height)),
+            move || began.set(untracked(|| split_layout().top_height)),
             move |moved| {
                 let total = room.get_untracked();
                 if total > 0.0 {
@@ -1251,8 +1374,35 @@ fn stage_inner(
         )
     };
 
+    let tabletop_hinge = when(
+        move || split_active() && split_layout().hinge_height > 0.0,
+        move || {
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .top(move || px(split_layout().top_height))
+                .h(move || px(split_layout().hinge_height))
+                .bg(crate::ui::paint::BACKGROUND)
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .test_id("stage-tabletop-hinge")
+        },
+    );
+
+    let unsplit_tabletop_bottom = move || {
+        if split_active() {
+            return 0.0;
+        }
+        // Simulator arranges its own upper/lower Tabletop split.
+        if shown.primary().is_some_and(|id| id == SurfaceId::simulator()) {
+            return 0.0;
+        }
+        tabletop_unsplit_bottom(room.get(), host_top_y.get(), fold_posture())
+    };
     let surface_keys = move || stage.surface_keys();
     let host = view()
+        .element_ref(&host_ref)
         .flex_1()
         .min_h(px(0.0))
         .relative()
@@ -1277,13 +1427,15 @@ fn stage_inner(
                         panes_active,
                         split_active,
                         show_switcher,
-                        top_height,
+                        split_layout,
+                        unsplit_tabletop_bottom,
                         field,
                     )
                 })
             },
         ))
-        .child(when(split_active, split_grip));
+        .child(tabletop_hinge)
+        .child(when(move || split_active() && split_layout().resizable, split_grip));
 
     view()
         .flex_1()
@@ -1298,7 +1450,7 @@ fn stage_inner(
                 panes_active,
                 split_active,
                 show_switcher,
-                move || panes_active && room.get() >= MIN_SPLIT_TOTAL_HEIGHT,
+                can_split,
                 switcher_focusable,
                 field,
             )
@@ -1332,15 +1484,17 @@ fn docked_with(
     hand_back(whole, stage, field);
 
     let visible = computed(move || stage.is_open() && !glancing());
+    docks_beside(move || stage.is_open() && !glancing());
     let on_screen = signal(untracked(|| visible.get()));
     let shown = Shown::new(stage, computed(move || on_screen.get()));
     let full = move || stage.is_full() && !glancing();
     let min_surface =
         move || shown.primary().and_then(|id| stage.spec_of(&id)).map_or(MIN_STAGE_WIDTH, |s| s.min_width);
-    let width = move || {
-        let side_up = side_visible() && wide_stage();
-        clamp_stage_width(stage.width(), across(), side_up, min_surface())
+    let layout = move || {
+        let side_up = side_visible() && wide_stage() && !matches!(fold_posture(), crate::ui::FoldPosture::Book { .. });
+        docked_stage_layout(stage.width(), across(), side_up, min_surface(), fold_posture())
     };
+    let width = move || layout().width;
 
     let resize_grip = move || {
         let began = signal(0.0_f32);
@@ -1475,7 +1629,7 @@ fn docked_with(
         .style_when(move || !on_screen.get(), |s| s.hidden())
         .bind_translate_x(&right_slide)
         .child(stage_inner(glancing, stage, shown, true, field))
-        .child(when(move || is_desktop() && visible.get() && !full(), resize_grip))
+        .child(when(move || is_desktop() && visible.get() && !full() && layout().resizable, resize_grip))
         .child(when(move || !is_desktop() && visible.get() && !surface_owns_horizontal_pan(), touch_close_edge));
 
     let kb = current_keybindings();
@@ -1629,9 +1783,11 @@ pub(crate) fn sheet(desk: Desk, field: LineField) -> impl IntoElement {
         when(
             move || !owns_sheet_chrome(),
             move || {
+                let compact_grabber = move || window().height.0 < COMPACT_GRABBER_MAX_HEIGHT;
                 view()
                     .flex_shrink_0()
-                    .h(px(24.0))
+                    .h(move || px(if compact_grabber() { 16.0 } else { 24.0 }))
+                    .hit_slop(EdgeInsets { top: px(14.0), right: px(0.0), bottom: px(14.0), left: px(0.0) })
                     .items_center()
                     .justify_center()
                     .test_id("stage-sheet-grabber")

@@ -39,13 +39,13 @@ pub(crate) use icons::{
 pub(crate) use layout::server_group;
 pub(crate) use layout::{
     BAR, BarAction, BarButton, BarTitle, PageBar, PaneSwipes, Reading, Shot, SidebarTabBadge, Top, arriving, bar,
-    bar_row, capsule, capsule_button, column_list, column_list_with_pull, connecting_notice, dialog_frame, filling,
-    find_field, fold, following, following_in_stage, foot_aside_signal, foot_menu_button, for_form, frame,
-    frame_with_sub, frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with,
-    nav_bar_tabs, nav_bar_title, notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search,
-    result_frame_with, result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list,
-    side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll,
-    stage_scroll_when, system_menu, toast, toast_over, waiting,
+    bar_row, capsule, capsule_button, column_list, column_list_with_pull, connecting_notice, dialog_frame, find_field,
+    fold, following, following_in_stage, foot_aside_signal, foot_menu_button, for_form, frame, frame_with_sub,
+    frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with, nav_bar_tabs, nav_bar_title,
+    notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search, result_frame_with,
+    result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list, side_list_with_pull,
+    side_search_with, sidebar_tabs, stack, stacked, stacked_over_picture, stage_scroll, stage_scroll_when, system_menu,
+    toast, toast_over, waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
@@ -64,10 +64,14 @@ pub(crate) use motion::{
     press_scale, refresh_spin, remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves,
     swipe_committed, swipe_exit, swipe_spring, words_rise,
 };
+// What the screens lay themselves around a folding display (iPhone Duo) with.
+pub(crate) use layout::{book_split_in, docks_beside, filling_with_deck, fold_gutter, page_notice, spans_fold_when};
 pub(crate) use room::{
     BarRoom, COLUMN, MARGIN, WIDE_STAGE_BREAKPOINT, across, bar_room, compact, fingers, floating, on_a_computer, small,
     touch_target, wide_stage,
 };
+#[allow(unused_imports)]
+pub(crate) use room::{FoldPosture, fold_posture, occlusion_insets, regular_touch, regular_width, short_touch};
 pub(crate) use session::turn::{
     BOARD_BUILTIN_HANDLES, KeptInputs, Unfolded, brief_text, brief_text_with_mentions, history, known_board_handles,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},

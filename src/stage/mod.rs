@@ -17,7 +17,7 @@ use crate::{
     host::Host,
     i18n::tr_string,
     prefs::Prefs,
-    ui::{Icon, LineField},
+    ui::{FoldPosture, Icon, LineField},
 };
 
 /// Minimum width of any docked Right Stage surface.
@@ -258,8 +258,21 @@ pub(crate) fn clamp_stage_width(desired: f32, window_width: f32, side_visible: b
 
 /// Whether opening a docked Stage at `window_width` should auto-park the left Inbox sidebar so
 /// Chat + Stage stay at two comfortable columns instead of three cramped ones.
+#[allow(dead_code)]
 pub(crate) fn should_park_side(window_width: f32, panes_active: bool, stage_docked: bool) -> bool {
     panes_active && stage_docked && window_width < WIDE_STAGE_BREAKPOINT
+}
+
+/// Posture-aware variant of [`should_park_side`]: in [`FoldPosture::Book`], opening a docked Stage
+/// always parks the sidebar because the frame lays out two pages across the fold, never three.
+pub(crate) fn should_park_side_in_posture(
+    window_width: f32,
+    panes_active: bool,
+    stage_docked: bool,
+    posture: FoldPosture,
+) -> bool {
+    (panes_active && stage_docked && matches!(posture, FoldPosture::Book { .. }))
+        || should_park_side(window_width, panes_active, stage_docked)
 }
 
 /// Clamps the top pane fraction inside a vertically split Stage so both panes stay at least
@@ -400,6 +413,14 @@ impl StageState {
     /// The presentation of `id` given current viewport state.
     fn presentation_of(&self, id: &SurfaceId, panes_active: bool, split_allowed: bool) -> Presentation {
         if !panes_active {
+            if split_allowed && self.split_bottom.is_some() {
+                if self.split_bottom.as_ref() == Some(id) {
+                    return Presentation::SplitBottom;
+                }
+                if self.primary.as_ref() == Some(id) {
+                    return Presentation::SplitTop;
+                }
+            }
             return Presentation::Sheet;
         }
         if self.mode == StageMode::Full {

@@ -107,7 +107,7 @@ impl RemoteControls {
     }
 
     /// What a touch does now, in a line above the floating controls.
-    fn hint(self) -> SharedString {
+    pub(super) fn hint(self) -> SharedString {
         if self.is_drag_locked() {
             tr("app.looking_controls.dragging_glide_to_move_tap_to_drop")
         } else if self.mode() == ScreenInputMode::Trackpad {
@@ -842,10 +842,195 @@ fn hud_pill(
         .child(label(caption, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
-/// Collapsible floating thumb-zone HUD for mobile touch devices: puts clearly labeled Trackpad/Touch
-/// mode, Drag-Lock, Right-Click, Live Keyboard, Shortcuts, and Clipboard within natural thumb reach
-/// while maximizing remote screen height.
-pub(super) fn mobile_thumb_hud(
+/// Shared horizontal strip of touch controls for both the floating [`mobile_thumb_hud`] and the
+/// docked [`mobile_thumb_hud_docked`] deck below a Tabletop fold.
+#[allow(clippy::too_many_arguments)]
+fn mobile_hud_strip(
+    host: Host,
+    looking: impl Fn() -> Looking + Copy + 'static,
+    controls: RemoteControls,
+    live_field: ElementRef,
+    on_leave: Stored<Option<std::rc::Rc<dyn Fn()>>>,
+    clear_the_bar: impl Fn() + Copy + 'static,
+    collapsible: bool,
+    test_id: &'static str,
+) -> impl IntoElement {
+    let is_trackpad = move || controls.mode() == ScreenInputMode::Trackpad;
+    let mode_glyph = move || if is_trackpad() { Icon::Move } else { Icon::Crosshair };
+    let mode_caption = move || -> SharedString {
+        if is_trackpad() { tr("app.looking_controls.trackpad") } else { tr("app.looking_controls.touch") }
+    };
+    let mode_name = move || -> SharedString {
+        if is_trackpad() {
+            tr("app.looking_controls.trackpad_mode_tap_to_switch_to_direct_to")
+        } else {
+            tr("app.looking_controls.direct_touch_mode_tap_to_switch_to_track")
+        }
+    };
+    let mode_btn = hud_pill(mode_glyph, mode_caption, mode_name, is_trackpad, false)
+        .test_id("screen-mode-toggle")
+        .on_press(move || {
+            let current = untracked(looking);
+            controls.toggle_mode(host, &current);
+        });
+
+    let drag_lock_btn = when(is_trackpad, move || {
+        let locked = move || controls.is_drag_locked();
+        let caption = move || -> SharedString {
+            if locked() { tr("app.looking_controls.drop") } else { tr("app.looking_controls.drag") }
+        };
+        let name = move || -> SharedString {
+            if locked() {
+                tr("app.looking_controls.release_drag_lock")
+            } else {
+                tr("app.looking_controls.hold_mouse_button_to_drag")
+            }
+        };
+        hud_pill(|| Icon::Pin, caption, name, locked, true).test_id("screen-drag-lock").on_press(move || {
+            let current = untracked(looking);
+            controls.toggle_drag_lock(host, &current);
+        })
+    });
+
+    let right_click_btn = {
+        let armed = move || !is_trackpad() && controls.is_right_click_armed();
+        let name = move || -> SharedString {
+            if is_trackpad() {
+                tr("app.looking_controls.right_click_at_cursor")
+            } else {
+                tr("app.looking_controls.right_click_next_tap")
+            }
+        };
+        key_toggle_button("R-Click", "app.looking_controls.right_click", armed)
+            .test_id("screen-mobile-right-click")
+            .accessibility_label(move || Some(name()))
+            .on_press(move || {
+                if is_trackpad() {
+                    let (cx, cy) = controls.cursor().get_untracked();
+                    let current = untracked(looking);
+                    let call = if untracked(|| host.screen_control()) {
+                        current.click_display(cx, cy, MouseButton::Right, 1)
+                    } else {
+                        current.landing_display(cx, cy)
+                    };
+                    if let Some(call) = call {
+                        host.send_screen_input([call]);
+                    }
+                    haptic(Haptic::Impact(HapticImpact::Medium));
+                } else {
+                    controls.toggle_right_click();
+                    haptic(Haptic::Selection);
+                }
+            })
+    };
+
+    let keyboard_btn = hud_pill(
+        || Icon::Keyboard,
+        || tr("app.looking_controls.keys"),
+        || tr("app.looking_controls.open_live_keyboard"),
+        || false,
+        false,
+    )
+    .test_id("screen-mobile-keyboard")
+    .on_press(move || {
+        controls.set_mobile_typing(true);
+        haptic(Haptic::Selection);
+        spawn(async move {
+            timer(std::time::Duration::from_millis(30)).await;
+            live_field.focus();
+        });
+    });
+
+    let bar_btn = when(
+        move || controls.can_show_bar(host),
+        move || {
+            small_icon_button_sized(Icon::BottomBar, mobile_hud_button_height(), move || bar_name(looking().is_macos()))
+                .rounded_full()
+                .test_id("screen-show-bar")
+                .on_press(move || {
+                    controls.show_bar(host, &untracked(looking));
+                    clear_the_bar();
+                    haptic(Haptic::Selection);
+                })
+        },
+    );
+
+    let scroll_dir_btn = when(is_trackpad, move || {
+        let natural = move || controls.is_natural_scroll();
+        let name = move || -> SharedString {
+            if natural() {
+                tr("app.looking_controls.scroll_drag_down_scrolls_up")
+            } else {
+                tr("app.looking_controls.scroll_drag_down_scrolls_down")
+            }
+        };
+        hud_pill(|| Icon::ArrowUpDown, || tr("app.looking_controls.scroll"), name, natural, false)
+            .test_id("screen-scroll-direction")
+            .on_press(move || {
+                controls.toggle_natural_scroll();
+                haptic(Haptic::Selection);
+            })
+    });
+
+    let guide_btn =
+        small_icon_button_sized(Icon::About, mobile_hud_button_height(), || tr("app.looking.how_to_control"))
+            .rounded_full()
+            .test_id("screen-hud-guide")
+            .on_press(move || {
+                controls.toggle_guide();
+                haptic(Haptic::Selection);
+            });
+
+    let leave_btn = on_leave.get().map(|leave_fn| {
+        small_icon_button_sized(Icon::Shrink, mobile_hud_button_height(), || tr("app.looking.leave_full_screen"))
+            .rounded_full()
+            .test_id("screen-hud-leave")
+            .on_press(move || {
+                leave_fn();
+            })
+    });
+
+    let collapse_btn = collapsible.then(|| {
+        small_icon_button_sized(Icon::ChevronDown, mobile_hud_button_height(), || {
+            tr("app.looking_controls.hide_controls")
+        })
+        .rounded_full()
+        .test_id("screen-hud-collapse")
+        .on_press(move || {
+            controls.set_hud_shown(false);
+            haptic(Haptic::Selection);
+        })
+    });
+
+    scroll().horizontal().scrollbar(false).max_w(relative(1.0)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded_full()
+            .border_1()
+            .border_color(crate::ui::paint::BORDER)
+            .bg(crate::ui::paint::CARD)
+            .shadow_lg()
+            .test_id(test_id)
+            .child(mode_btn)
+            .child(drag_lock_btn)
+            .child(right_click_btn)
+            .child(keyboard_btn)
+            .child(bar_btn)
+            .child(scroll_dir_btn)
+            .child(shortcuts_control(host, looking, controls, clear_the_bar))
+            .child(clipboard_control(host))
+            .child(guide_btn)
+            .child(leave_btn)
+            .child(collapse_btn),
+    )
+}
+
+/// Non-floating mobile thumb controls bar anchored cleanly inside the lower half of a
+/// [`crate::ui::FoldPosture::Tabletop`] deck.
+pub(super) fn mobile_thumb_hud_docked(
     host: Host,
     looking: impl Fn() -> Looking + Copy + 'static,
     controls: RemoteControls,
@@ -863,7 +1048,43 @@ pub(super) fn mobile_thumb_hud(
             && !input_focused.get()
     };
     when(shown, move || {
-        let is_trackpad = move || controls.mode() == ScreenInputMode::Trackpad;
+        let on_leave = stored(on_leave.clone());
+        view().items_center().max_w(relative(1.0)).child(mobile_hud_strip(
+            host,
+            looking,
+            controls,
+            live_field,
+            on_leave,
+            || {},
+            false,
+            "screen-tabletop-hud",
+        ))
+    })
+}
+
+/// Collapsible floating thumb-zone HUD for mobile touch devices: puts clearly labeled Trackpad/Touch
+/// mode, Drag-Lock, Right-Click, Live Keyboard, Shortcuts, and Clipboard within natural thumb reach
+/// while maximizing remote screen height. Hidden in Tabletop pose where [`mobile_thumb_hud_docked`]
+/// lives below the fold instead.
+pub(super) fn mobile_thumb_hud(
+    host: Host,
+    looking: impl Fn() -> Looking + Copy + 'static,
+    controls: RemoteControls,
+    input_focused: Signal<bool>,
+    live_field: ElementRef,
+    on_leave: Option<std::rc::Rc<dyn Fn()>>,
+) -> impl IntoElement {
+    let shown = move || {
+        !is_desktop()
+            && !matches!(crate::ui::fold_posture(), crate::ui::FoldPosture::Tabletop { .. })
+            && looking().refused().is_none()
+            && looking().size().is_some()
+            && !looking().locked()
+            && !controls.is_mobile_typing()
+            && !controls.is_guide_open()
+            && !input_focused.get()
+    };
+    when(shown, move || {
         let on_leave = stored(on_leave.clone());
         let hud_bounds = signal(nsh_core::Size::<Points>::default());
         let covers = move || hud_covers(looking().size(), hud_bounds.get(), mobile_hud_reach());
@@ -876,157 +1097,6 @@ pub(super) fn mobile_thumb_hud(
         let expanded = when(
             move || controls.is_hud_shown(covers),
             move || {
-                let mode_glyph = move || if is_trackpad() { Icon::Move } else { Icon::Crosshair };
-                let mode_caption = move || -> SharedString {
-                    if is_trackpad() { tr("app.looking_controls.trackpad") } else { tr("app.looking_controls.touch") }
-                };
-                let mode_name = move || -> SharedString {
-                    if is_trackpad() {
-                        tr("app.looking_controls.trackpad_mode_tap_to_switch_to_direct_to")
-                    } else {
-                        tr("app.looking_controls.direct_touch_mode_tap_to_switch_to_track")
-                    }
-                };
-                let mode_btn = hud_pill(mode_glyph, mode_caption, mode_name, is_trackpad, false)
-                    .test_id("screen-mode-toggle")
-                    .on_press(move || {
-                        let current = untracked(looking);
-                        controls.toggle_mode(host, &current);
-                    });
-
-                let drag_lock_btn = when(is_trackpad, move || {
-                    let locked = move || controls.is_drag_locked();
-                    let caption = move || -> SharedString {
-                        if locked() { tr("app.looking_controls.drop") } else { tr("app.looking_controls.drag") }
-                    };
-                    let name = move || -> SharedString {
-                        if locked() {
-                            tr("app.looking_controls.release_drag_lock")
-                        } else {
-                            tr("app.looking_controls.hold_mouse_button_to_drag")
-                        }
-                    };
-                    hud_pill(|| Icon::Pin, caption, name, locked, true).test_id("screen-drag-lock").on_press(
-                        move || {
-                            let current = untracked(looking);
-                            controls.toggle_drag_lock(host, &current);
-                        },
-                    )
-                });
-
-                let right_click_btn = {
-                    let armed = move || !is_trackpad() && controls.is_right_click_armed();
-                    let name = move || -> SharedString {
-                        if is_trackpad() {
-                            tr("app.looking_controls.right_click_at_cursor")
-                        } else {
-                            tr("app.looking_controls.right_click_next_tap")
-                        }
-                    };
-                    key_toggle_button("R-Click", "app.looking_controls.right_click", armed)
-                        .test_id("screen-mobile-right-click")
-                        .accessibility_label(move || Some(name()))
-                        .on_press(move || {
-                            if is_trackpad() {
-                                let (cx, cy) = controls.cursor().get_untracked();
-                                let current = untracked(looking);
-                                let call = if untracked(|| host.screen_control()) {
-                                    current.click_display(cx, cy, MouseButton::Right, 1)
-                                } else {
-                                    current.landing_display(cx, cy)
-                                };
-                                if let Some(call) = call {
-                                    host.send_screen_input([call]);
-                                }
-                                haptic(Haptic::Impact(HapticImpact::Medium));
-                            } else {
-                                controls.toggle_right_click();
-                                haptic(Haptic::Selection);
-                            }
-                        })
-                };
-
-                let keyboard_btn = hud_pill(
-                    || Icon::Keyboard,
-                    || tr("app.looking_controls.keys"),
-                    || tr("app.looking_controls.open_live_keyboard"),
-                    || false,
-                    false,
-                )
-                .test_id("screen-mobile-keyboard")
-                .on_press(move || {
-                    controls.set_mobile_typing(true);
-                    haptic(Haptic::Selection);
-                    spawn(async move {
-                        timer(std::time::Duration::from_millis(30)).await;
-                        live_field.focus();
-                    });
-                });
-
-                let bar_btn = when(
-                    move || controls.can_show_bar(host),
-                    move || {
-                        small_icon_button_sized(Icon::BottomBar, mobile_hud_button_height(), move || {
-                            bar_name(looking().is_macos())
-                        })
-                        .rounded_full()
-                        .test_id("screen-show-bar")
-                        .on_press(move || {
-                            controls.show_bar(host, &untracked(looking));
-                            clear_the_bar();
-                            haptic(Haptic::Selection);
-                        })
-                    },
-                );
-
-                let scroll_dir_btn = when(is_trackpad, move || {
-                    let natural = move || controls.is_natural_scroll();
-                    let name = move || -> SharedString {
-                        if natural() {
-                            tr("app.looking_controls.scroll_drag_down_scrolls_up")
-                        } else {
-                            tr("app.looking_controls.scroll_drag_down_scrolls_down")
-                        }
-                    };
-                    hud_pill(|| Icon::ArrowUpDown, || tr("app.looking_controls.scroll"), name, natural, false)
-                        .test_id("screen-scroll-direction")
-                        .on_press(move || {
-                            controls.toggle_natural_scroll();
-                            haptic(Haptic::Selection);
-                        })
-                });
-
-                let guide_btn = small_icon_button_sized(Icon::About, mobile_hud_button_height(), || {
-                    tr("app.looking.how_to_control")
-                })
-                .rounded_full()
-                .test_id("screen-hud-guide")
-                .on_press(move || {
-                    controls.toggle_guide();
-                    haptic(Haptic::Selection);
-                });
-
-                let leave_btn = on_leave.get().map(|leave_fn| {
-                    small_icon_button_sized(Icon::Shrink, mobile_hud_button_height(), || {
-                        tr("app.looking.leave_full_screen")
-                    })
-                    .rounded_full()
-                    .test_id("screen-hud-leave")
-                    .on_press(move || {
-                        leave_fn();
-                    })
-                });
-
-                let collapse_btn = small_icon_button_sized(Icon::ChevronDown, mobile_hud_button_height(), || {
-                    tr("app.looking_controls.hide_controls")
-                })
-                .rounded_full()
-                .test_id("screen-hud-collapse")
-                .on_press(move || {
-                    controls.set_hud_shown(false);
-                    haptic(Haptic::Selection);
-                });
-
                 view()
                     .items_center()
                     .max_w(relative(1.0))
@@ -1056,32 +1126,16 @@ pub(super) fn mobile_thumb_hud(
                             )
                             .child(view().text_color(crate::ui::paint::MUTED_FG).child(icon_of(|| Icon::About, 12.0))),
                     )
-                    .child(
-                        scroll().horizontal().scrollbar(false).max_w(relative(1.0)).child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .p_1()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(crate::ui::paint::BORDER)
-                                .bg(crate::ui::paint::CARD)
-                                .shadow_lg()
-                                .test_id("screen-mobile-hud")
-                                .child(mode_btn)
-                                .child(drag_lock_btn)
-                                .child(right_click_btn)
-                                .child(keyboard_btn)
-                                .child(bar_btn)
-                                .child(scroll_dir_btn)
-                                .child(shortcuts_control(host, looking, controls, clear_the_bar))
-                                .child(clipboard_control(host))
-                                .child(guide_btn)
-                                .child(leave_btn)
-                                .child(collapse_btn),
-                        ),
-                    )
+                    .child(mobile_hud_strip(
+                        host,
+                        looking,
+                        controls,
+                        live_field,
+                        on_leave,
+                        clear_the_bar,
+                        true,
+                        "screen-mobile-hud",
+                    ))
             },
         );
 

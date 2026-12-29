@@ -595,6 +595,7 @@ APP="$PACKAGE/$APP_NAME.app"
 if [[ "$RELEASE" == true ]]; then
   echo "Building $APP_NAME $VERSION for iOS (release)"
   nsh_package ios "$PACKAGE" --sign "$IDENTITY" --profile "$PROFILE"
+  ios_scene_manifest "$APP"
   if [[ -n "$NOTICES_PROFILE" ]]; then
     quiet env ICEBOW_IOS_SKIP_APP_SIGN=1 bash "$ROOT/scripts/ios-notices.sh" "$APP" "$IDENTITY" "$NOTICES_PROFILE"
   fi

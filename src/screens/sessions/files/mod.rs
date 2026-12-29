@@ -24,8 +24,8 @@ use crate::{
         FilesTab, Presentation, Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec,
     },
     ui::{
-        BarAction, BarButton, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type, action_tooltip, bindable,
-        icon, icon_of, ink, label, note, panes, small_icon_button, tool_button, touch_target,
+        BarAction, BarButton, FoldPosture, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type, action_tooltip,
+        bindable, fold_posture, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button, touch_target,
     },
 };
 use changes::ChangesTab;
@@ -168,19 +168,28 @@ impl FilesSurface {
                     .into_element()
             })
         });
+        let book_hinge = move || fold_posture().hinge_width();
+        let tree_width = move || match fold_posture() {
+            FoldPosture::Book { left_width, .. } => left_width,
+            _ => TREE_W,
+        };
+        let hinge_spacer = crate::ui::fold_gutter("files-book-hinge", book_hinge);
         view()
             .flex_row()
             .flex_1()
             .min_h(px(0.0))
             .child(
                 view()
-                    .w(px(TREE_W))
+                    .style_with(move |s| s.w(px(tree_width())))
                     .flex_shrink_0()
                     .min_h(px(0.0))
-                    .border_r_1()
-                    .border_color(|| theme().border.opacity(0.6))
+                    .style_when(
+                        move || book_hinge() == 0.0,
+                        |s| s.border_r_1().border_color(|| theme().border.opacity(0.6)),
+                    )
                     .child(folder.body()),
             )
+            .child(hinge_spacer)
             .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(shown))
             .into_element()
     }

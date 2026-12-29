@@ -511,8 +511,13 @@ fn build_line(inner: LineInner) -> View {
         }
     });
     // A software keyboard's return while offers show picks the chosen one; it never sends.
+    // Capture the counter at mount time so lifting `LineField` across a fold/unfold rebuild does
+    // not replay a previous Return press.
+    let last_soft_return = std::cell::Cell::new(untracked(|| handle.soft_returned()));
     effect(move || {
-        if handle.soft_returned() > 0
+        let now = handle.soft_returned();
+        if now != last_soft_return.replace(now)
+            && now > 0
             && let Some(takes) = takes_return.as_ref()
         {
             untracked(|| takes());
