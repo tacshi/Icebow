@@ -655,6 +655,7 @@
       "full_screen": "フルスクリーン"
     },
     "line_agent": {
+      "another_agent_stops_this_turn": "別のエージェントを選ぶと、このターンを停止してそこから続行します",
       "clear_search": "検索を消去",
       "effort": "思考の深さ",
       "models": "モデル",
@@ -2569,6 +2570,7 @@
     "stopped_pr_watch": "PR ウォッチを停止しました",
     "stopped_task": "タスクを停止しました",
     "stopped_task_id": "タスクを停止しました: %{id}",
+    "stopped_to_go_on_with_name": "%{name} で続行するために停止しました。",
     "stopped_while_preparing_the_repository": "リポジトリの準備中に停止しました。",
     "stopping_dev_server": "開発サーバーを停止中…",
     "subagent_role": "サブエージェント · %{role}",
@@ -2600,6 +2602,7 @@
     "use_touch_id_or_your_password_if_macos_a": "macOS に求められたら **Touch ID** かパスワードを使う",
     "use_your_apps": "アプリを操作する",
     "waiting_for_another_session": "別のセッションを待っています…",
+    "waiting_for_the_previous_agent_to_stop": "前のエージェントの停止を待っています…",
     "waiting_for_what_held_by_title": "「%{title}」が使用中の %{what} を待っています",
     "went_on_with_name_told_what_came_before": "これまでの経緯を伝えて %{name} に引き継ぎました",
     "work_in_documents_desktop_and_downloads": "macOS の確認で止まることなく、書類・デスクトップ・ダウンロードで作業します。",

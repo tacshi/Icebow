@@ -290,6 +290,15 @@ pub(super) struct Answered {
     pub rests: bool,
 }
 
+/// What a session asked when it was all called off.
+#[derive(Default)]
+pub(super) struct CalledOff {
+    /// The plans that waited for the person's word, which only their questions held.
+    pub plans: Vec<String>,
+    /// What the session says at rest, when its turn had ended and only the questions kept it waiting.
+    pub rests: Option<String>,
+}
+
 /// How ending a session's turn went.
 pub(super) enum Ended {
     /// It rests, or was stopped, now.
@@ -453,6 +462,17 @@ impl Asking {
         }
         self.shared.tell(Change::Shell(event));
         Ok(Some(Answered { to, also, asked_too, rests }))
+    }
+
+    /// Calls off all the session asks, for its turn to be ended next: no answer is taken any more, and
+    /// who asked hears that none comes.
+    pub(super) fn call_off(&self, session: &SessionId) -> CalledOff {
+        let Some(asked) = self.lock().remove(session) else { return CalledOff::default() };
+        let rests = match asked.after {
+            After::GoesOn => None,
+            After::Rests(says) => Some(says),
+        };
+        CalledOff { plans: asked.questions.into_iter().filter_map(|question| question.request.plan).collect(), rests }
     }
 
     /// Ends a session's turn, as `state` says. A session that is stopped no longer asks anything;

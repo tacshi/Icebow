@@ -679,10 +679,7 @@ impl Sessions {
             if live.get(session).is_some_and(|l| l.id == agent) { live.remove(session) } else { None }
         };
         if let Some(old) = evicted {
-            if old.busy.shown().is_some() {
-                self.tell(super::Change::Busy { session: session.clone(), text: None });
-            }
-            let _ = old.asks.send(Ask::Stop);
+            self.let_go(session, old);
         }
         match self.end_by_itself(session, &why, true) {
             Ok(Ended::Now) => {}
@@ -715,10 +712,7 @@ impl Sessions {
         };
         let evicted = self.live().remove(session);
         if let Some(old) = evicted {
-            if old.busy.shown().is_some() {
-                self.tell(super::Change::Busy { session: session.clone(), text: None });
-            }
-            let _ = old.asks.send(Ask::Stop);
+            self.let_go(session, old);
         }
         let hops = self.store().hops(session)?;
         self.forget_recovery(session);

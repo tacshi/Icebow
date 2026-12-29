@@ -1,4 +1,4 @@
-use icebow_proto::{ChoiceKind, Request};
+use icebow_proto::{ChoiceKind, Chosen, Request};
 
 use super::*;
 use crate::{agent::Did, host::asking::Answer};
@@ -694,6 +694,162 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
     assert!(matches!(wedged_rx.try_recv(), Ok(Ask::Stop)));
     assert!(!sessions.live().contains_key(&wedged));
     assert!(sessions.store().summary(&wedged).unwrap().unwrap().retrying());
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// A host in a new folder named after `name`, with the agents Quill and Ink, which has two models.
+fn host_with_quill_and_ink(name: &str) -> (PathBuf, Arc<crate::host::Host>) {
+    let home = std::env::temp_dir().join(format!("icebow-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let known = |id: &str, name: &str| crate::agent::KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: vec!["true".into()],
+        found: true,
+        listed: None,
+    };
+    let agents = vec![known("quill-acp", "Quill"), known("ink-acp", "Ink")];
+    let host =
+        crate::host::Host::open(&home, Duration::ZERO, None, agents, vec![], None, Arc::new(Terminals::default()))
+            .unwrap();
+    let models = json!([{ "value": "small", "name": "Small" }, { "value": "large", "name": "Large" }]);
+    let model = json!({ "id": "model", "name": "Model", "category": "model", "current": "small", "choices": models });
+    host.setup.keep_options("Ink", &[serde_json::from_value(model).unwrap()]).unwrap();
+    (home, host)
+}
+
+#[tokio::test]
+async fn a_plan_that_waits_is_kept_for_the_agent_taken_instead_which_does_not_begin_on_it() {
+    let (home, host) = host_with_quill_and_ink("interrupt-plan");
+    let sessions = &host.sessions;
+    for turn_ended in [false, true] {
+        let session = sessions.begin("Plan the tides", "", &[], "quill-acp", 0, &Saying::default()).unwrap();
+        if turn_ended {
+            sessions.store().settle(&session, SessionState::Done, "Planned it.").unwrap();
+        }
+        let request = json!({ "id": "p1", "title": "It has a plan.", "plan": "1. Check the tables", "choices": [] });
+        let request: Request = serde_json::from_value(request).unwrap();
+        assert!(sessions.asking.put(&session, request, Answer::Agent).unwrap());
+        assert_eq!(sessions.store().summary(&session).unwrap().unwrap().state, SessionState::Waiting);
+
+        sessions.interrupt_with_agent(&session, "ink-acp", false, &[]).unwrap();
+        let summary = sessions.store().summary(&session).unwrap().unwrap();
+        assert_eq!((summary.agent.as_str(), summary.turns), ("Ink", 1), "no one approved the plan");
+        assert_eq!(summary.state, if turn_ended { SessionState::Done } else { SessionState::Stopped });
+        assert!(summary.request.is_none() && !summary.recovering());
+        assert!(!sessions.live().contains_key(&session));
+        let items = sessions.store().items_after(&session, None).unwrap();
+        let plans =
+            items.iter().filter(|timed| matches!(&timed.item, Item::Proposal { text } if text.contains("tables")));
+        assert_eq!(plans.count(), 1, "the plan is kept, for the person and the new agent");
+    }
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn the_agent_taken_instead_begins_once_the_one_before_is_gone() {
+    let (home, host) = host_with_quill_and_ink("interrupt-seat");
+    let sessions = &host.sessions;
+    let session = sessions.begin("Tide tables", "", &[], "quill-acp", 0, &Saying::default()).unwrap();
+    let quill = sessions.seats.next(&session);
+    sessions.interrupt_with_agent(&session, "ink-acp", false, &[]).unwrap();
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(sessions.busy_now(&session).as_deref(), Some(LEAVING), "Ink does not work beside Quill");
+    drop(quill);
+    let begins = async {
+        while sessions.busy_now(&session).as_deref() == Some(LEAVING) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), begins).await.expect("Ink never began");
+    drop(host);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn interrupting_with_another_agent_keeps_what_was_said_and_queued_but_waits_out_a_compaction() {
+    let (home, host) = host_with_quill_and_ink("interrupt-agent");
+    let sessions = &host.sessions;
+    let session = sessions.begin("Tide tables", "", &[], "quill-acp", 0, &Saying::default()).unwrap();
+    let detail = json!({ "id": "s1", "status": "running", "subagent": { "role": "Auditor" } });
+    sessions.step_detail(&session, "Auditor", Some(serde_json::from_value(detail).unwrap()), false);
+    let usage = serde_json::from_value(json!({ "used": 190_000, "size": 200_000 })).unwrap();
+    sessions.store().keep_context_usage(&session, Some(&usage)).unwrap();
+    let words = agent::Words::default();
+    words.push("The Tuesday times look");
+    let (asks, mut old) = mpsc::unbounded_channel();
+    let task: Task = serde_json::from_value(json!({ "id": "t1", "name": "Build", "state": "running" })).unwrap();
+    sessions.keep_tasks(&session, std::slice::from_ref(&task)).unwrap();
+    sessions.live().insert(
+        session.clone(),
+        Live {
+            id: 77,
+            name: "Quill".into(),
+            asks,
+            turn: 1,
+            steers: false,
+            outputs: HashMap::new(),
+            agent_tasks: vec![task],
+            user_stops: Default::default(),
+            busy: Busy::default(),
+            words,
+            compaction: Some(compact::ActiveCompaction {
+                id: "c-1".into(),
+                trigger: icebow_proto::CompactionTrigger::Auto,
+                before_tokens: None,
+                after_tokens: None,
+                summary: String::new(),
+                status: icebow_proto::CompactionStatus::InProgress,
+                error: None,
+                awaiting_after_tokens: false,
+            }),
+            compaction_guard: compact::CompactionGuard::default(),
+            last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
+        },
+    );
+    let later = Saying { session: Some(session.clone()), text: "Then open a PR".into(), ..Saying::default() };
+    assert!(sessions.send(&later, crate::host::Screen::Own).unwrap().held.is_some());
+
+    assert!(sessions.interrupt_with_agent(&session, "ink-acp", false, &[]).is_err(), "it is compacting");
+    assert!(old.try_recv().is_err(), "a refused switch leaves the turn alone");
+    sessions.live().get_mut(&session).unwrap().compaction = None;
+
+    let mut heard = host.shared.listen();
+    let large = Chosen { id: "model".into(), value: "large".into() };
+    sessions.interrupt_with_agent(&session, "ink-acp", false, std::slice::from_ref(&large)).unwrap();
+    while let Ok(change) = heard.try_recv() {
+        if let Change::Shell(Event::Session { session: now, .. }) = change {
+            assert!(now.state != SessionState::Stopped || now.recovering(), "it was shown stopped for good: {now:?}");
+        }
+    }
+    assert!(matches!(old.try_recv(), Ok(Ask::Stop)));
+    let taken = sessions.live().get(&session).map(|live| (live.id, live.name.clone(), live.turn)).unwrap();
+    assert_ne!(taken.0, 77);
+    assert_eq!((taken.1.as_str(), taken.2), ("Ink", 2));
+    let summary = sessions.store().summary(&session).unwrap().unwrap();
+    assert_eq!((summary.agent.as_str(), summary.state), ("Ink", SessionState::Running));
+    assert!(summary.recovering(), "who follows the first turn goes on to the new agent's");
+    assert_eq!(summary.held.len(), 1, "what was queued waits for the new agent");
+    assert!(summary.tasks.is_empty(), "the old agent's background work went with it");
+    assert_eq!(summary.chosen, [large]);
+    assert!(summary.context_usage.is_none(), "how full the old agent was says nothing of the new one");
+    let items = sessions.store().items_after(&session, None).unwrap();
+    let subagent = items.iter().rev().find_map(|timed| match &timed.item {
+        Item::Step { detail: Some(detail), .. } if detail.id == "s1" => Some(detail.status),
+        _ => None,
+    });
+    assert_eq!(subagent, Some(StepStatus::Done), "its subagent no longer shows as at work");
+    assert!(
+        items.iter().any(|timed| matches!(&timed.item, Item::Note { text } if text == "The Tuesday times look")),
+        "what the old agent was saying is kept, and told to the new one"
+    );
 
     drop(host);
     let _ = std::fs::remove_dir_all(home);

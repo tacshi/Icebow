@@ -378,6 +378,7 @@ pub enum Update {
     SupportsManagedRepos(bool),
     SupportsAutoMerge(bool),
     RewindsFiles(bool),
+    SwitchesMidTurn(bool),
     ActsOnGit(bool),
     SearchesSessions(bool),
     /// Where the words of `query` were said in the host's sessions, the latest first.

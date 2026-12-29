@@ -35,7 +35,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     AGENT_AUTO, Base, Branching, Call, Event, ForgeRemote, HandedFile, Item, OptionKind, Point, Project, ProjectId,
-    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
+    Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail, StepStatus, Task, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -67,6 +67,8 @@ use crate::{
 
 /// What a new session says while its worktree is made, before its agent starts.
 const PREPARING: &str = "Preparing worktree\u{2026}";
+/// What a session says while the agent that another takes over from is still there.
+const LEAVING: &str = "Waiting for the previous agent to stop\u{2026}";
 
 #[derive(Debug, Clone)]
 pub(super) struct PrepareSpec {
@@ -264,6 +266,8 @@ pub(super) struct Sessions {
     landings: Arc<Landings>,
     stage: Stage,
     live: Mutex<HashMap<SessionId, Live>>,
+    /// Also those let go, which are no longer in `live`, until their processes are gone.
+    seats: attend::Seats,
     starts: AtomicU64,
     pace: Duration,
     tool: Option<Program>,
@@ -334,6 +338,7 @@ impl Sessions {
             plugins,
             activity,
             live: Mutex::new(HashMap::new()),
+            seats: attend::Seats::default(),
             starts: AtomicU64::new(0),
             pace,
             tool,
@@ -1422,7 +1427,9 @@ impl Sessions {
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(ask);
         let command = taking.map(|(_, command)| command);
-        let initial_busy = prepare.as_ref().map(PrepareSpec::initial_busy);
+        let seat = self.seats.next(session);
+        let leaving = seat.is_taken().then(|| LEAVING.to_owned());
+        let initial_busy = prepare.as_ref().map(PrepareSpec::initial_busy).or(leaving);
         let busy = match &initial_busy {
             Some(text) => Busy { told: Some(text.clone()), ..Busy::default() },
             None => Busy::default(),
@@ -1460,20 +1467,28 @@ impl Sessions {
                 browser: browser.clone(),
                 armed: true,
             };
-            let mut start = start;
-            let ready = match prepare {
-                Some(spec) => host.prepare_apart(&session, spec, &mut start).await,
-                None => true,
-            };
-            if ready {
-                let words = start.instructions.read().all_models.text;
-                if !words.trim().is_empty() {
-                    start.told.push_str("\n\n");
-                    start.told.push_str(words.trim());
+            let work = async {
+                // It may have been let go itself while it waited.
+                if host.live().get(&session).is_none_or(|live| live.id != id) {
+                    return;
                 }
-                host.plugin_before_agent_spawn(&session, &agent_name, &mut start).await;
-                host.attend(&session, id, command, start, asked).await;
-            }
+                host.busy(&session, |busy| drop(busy.told.take_if(|told| *told == LEAVING)));
+                let mut start = start;
+                let ready = match prepare {
+                    Some(spec) => host.prepare_apart(&session, spec, &mut start).await,
+                    None => true,
+                };
+                if ready {
+                    let words = start.instructions.read().all_models.text;
+                    if !words.trim().is_empty() {
+                        start.told.push_str("\n\n");
+                        start.told.push_str(words.trim());
+                    }
+                    host.plugin_before_agent_spawn(&session, &agent_name, &mut start).await;
+                    host.attend(&session, id, command, start, asked).await;
+                }
+            };
+            seat.hold(work).await;
             guard.armed = false;
             host.agent_exited(session, id, browser).await;
         });
@@ -1527,6 +1542,34 @@ impl Sessions {
             rex: self.setup.has_rex_hosts(),
         };
         extend_context_disabled_tools(disabled, &has);
+    }
+
+    /// Stops the agent `old`, already taken out of `live`, which leaves the session to another: what
+    /// it still reports is not heard, and what it ran in the background goes with it.
+    fn let_go(&self, session: &SessionId, old: Live) {
+        if old.busy.shown().is_some() {
+            self.tell(Change::Busy { session: session.clone(), text: None });
+        }
+        let _ = old.asks.send(Ask::Stop);
+        let _ = self.sync_tasks(session);
+        self.end_subagents(session);
+    }
+
+    /// Ends the subagents still shown at work, as a stop its agent reports itself does.
+    fn end_subagents(&self, session: &SessionId) {
+        let conversation = self.store().conversation(session).unwrap_or_default();
+        let mut at_work: Vec<(String, StepDetail)> = Vec::new();
+        for timed in conversation {
+            let Item::Step { text, detail: Some(detail), .. } = timed.item else { continue };
+            at_work.retain(|(_, earlier)| earlier.id != detail.id);
+            if detail.subagent.is_some() && detail.status == StepStatus::Running && !detail.id.is_empty() {
+                at_work.push((text, detail));
+            }
+        }
+        for (text, mut detail) in at_work {
+            detail.status = StepStatus::Done;
+            let _ = self.record_any(session, Item::Step { text, moment: false, detail: Some(detail) });
+        }
     }
 
     async fn agent_exited(self: &Arc<Self>, session: SessionId, id: u64, browser: Option<agent::Browser>) {
@@ -1743,9 +1786,14 @@ impl Sessions {
             .any(|sf| parent_norm.iter().any(|pf| sf == *pf || sf.starts_with(pf) || pf.starts_with(&sf)))
     }
 
+    /// What the agent was saying and had not finished, taken out of `words` as a note of the session.
+    fn unfinished(&self, session: &SessionId, words: &agent::Words) -> Option<Item> {
+        words.take().map(|text| Item::Note { text: self.pictures_kept(session, &text) })
+    }
+
     fn steered(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&str>) -> Result<bool> {
-        let taken = self.live().get(session).and_then(|live| live.words.take());
-        let before = taken.map(|text| Item::Note { text: self.pictures_kept(session, &text) });
+        let words = self.live().get(session).map(|live| live.words.clone());
+        let before = words.and_then(|words| self.unfinished(session, &words));
         let recorded = match queued {
             Some(queued) => self.store().steer_held(session, before.as_ref(), said, hops, queued)?,
             None => self.store().steer(session, before.as_ref(), &said, hops)?,

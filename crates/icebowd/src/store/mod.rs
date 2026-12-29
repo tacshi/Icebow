@@ -1856,9 +1856,15 @@ impl Store {
         })
     }
 
-    pub(crate) fn switch_resting_agent(&mut self, session: &SessionId, name: &str, choice: &str) -> Result<bool> {
+    pub(crate) fn switch_resting_agent(
+        &mut self,
+        session: &SessionId,
+        name: &str,
+        choice: &str,
+        recovery: Option<&icebow_proto::Recovery>,
+    ) -> Result<bool> {
         let Some(id) = self.lookup_row(session)? else { return Ok(false) };
-        update_resting_agent(&self.db, id, name, choice)
+        update_resting_agent(&self.db, id, name, choice, recovery)
     }
 }
 
@@ -1889,11 +1895,21 @@ fn parse_paused_row(found: rusqlite::Result<(String, String)>) -> Option<(Sessio
     Some((SessionId(id), serde_json::from_str(&paused).ok()?))
 }
 
-fn update_resting_agent(db: &Connection, id: i64, name: &str, choice: &str) -> Result<bool> {
+/// Gives a session at rest another agent, with nothing left of the one before: a session stopped only
+/// until the new agent goes on keeps that `recovery` throughout, so no one sees it stopped for good.
+fn update_resting_agent(
+    db: &Connection,
+    id: i64,
+    name: &str,
+    choice: &str,
+    recovery: Option<&icebow_proto::Recovery>,
+) -> Result<bool> {
+    let recovery = recovery.map(serde_json::to_string).transpose()?;
     let switched = db.execute(
-        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, paused = NULL, recovery = NULL, stall_warning = NULL
+        "UPDATE sessions SET agent = ?2, agent_choice = ?3, agent_session = NULL, forks = 0, context_usage = NULL,
+             paused = NULL, recovery = ?4, stall_warning = NULL
          WHERE id = ?1 AND state NOT IN ('running', 'waiting')",
-        params![id, name, choice],
+        params![id, name, choice, recovery],
     )?;
     Ok(switched > 0)
 }

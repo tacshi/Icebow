@@ -46,7 +46,7 @@ pub(crate) use self::{
     session::{Probed, TerminalLogin, probe, works},
 };
 use super::{
-    Ask, Before, Did, Start,
+    Ask, Before, CANCEL_GRACE, Did, Start,
     always::Allowed,
     dialect::Steering,
     ran::Ran,
@@ -56,7 +56,6 @@ use super::{
 
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
-const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const NEWS_POLL: Duration = Duration::from_millis(500);
 const IMPLICIT_TURN_SETTLE_AFTER_PROSE: Duration = Duration::from_secs(10);
 const IMPLICIT_TURN_SETTLE_QUIET: Duration = Duration::from_secs(60);

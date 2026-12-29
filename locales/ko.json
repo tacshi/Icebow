@@ -655,6 +655,7 @@
       "full_screen": "전체 화면"
     },
     "line_agent": {
+      "another_agent_stops_this_turn": "다른 에이전트를 선택하면 이 턴을 중지하고 거기서부터 계속합니다",
       "clear_search": "검색 지우기",
       "effort": "노력 수준",
       "models": "모델",
@@ -2569,6 +2570,7 @@
     "stopped_pr_watch": "PR 감시를 중지했습니다",
     "stopped_task": "작업을 중지함",
     "stopped_task_id": "작업 중지함: %{id}",
+    "stopped_to_go_on_with_name": "%{name}(으)로 계속하기 위해 중지했습니다.",
     "stopped_while_preparing_the_repository": "저장소를 준비하는 중에 중지되었습니다.",
     "stopping_dev_server": "개발 서버 중지 중…",
     "subagent_role": "하위 에이전트 · %{role}",
@@ -2600,6 +2602,7 @@
     "use_touch_id_or_your_password_if_macos_a": "macOS가 요청하면 **Touch ID**나 암호 사용",
     "use_your_apps": "내 앱 사용",
     "waiting_for_another_session": "다른 세션 대기 중…",
+    "waiting_for_the_previous_agent_to_stop": "이전 에이전트가 중지되기를 기다리는 중…",
     "waiting_for_what_held_by_title": "“%{title}”이(가) 점유 중인 %{what} 대기 중",
     "went_on_with_name_told_what_came_before": "이전 내용을 전달하고 %{name}에게 넘겼습니다",
     "work_in_documents_desktop_and_downloads": "macOS가 묻느라 멈추지 않고 문서, 데스크탑, 다운로드에서 작업합니다.",

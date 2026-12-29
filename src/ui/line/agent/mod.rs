@@ -43,6 +43,8 @@ pub struct Taker {
     pub key: SharedString,
     pub name: SharedString,
     pub chosen: bool,
+    /// Taking it stops the turn the session is in.
+    pub interrupts: bool,
     pub host: Option<SharedString>,
     pub quota: Option<AgentQuota>,
     pub quota_note: SharedString,
@@ -140,6 +142,20 @@ struct ModelEntry {
     is_default: bool,
     pinned: bool,
     show_provider: bool,
+}
+
+/// Says that taking another agent stops the turn the session is in.
+const INTERRUPTS: &str = "app.line_agent.another_agent_stops_this_turn";
+
+fn interrupts(takers: &[Taker]) -> bool {
+    takers.iter().any(|taker| taker.interrupts)
+}
+
+/// Whether a press among the `entries` shown can take another agent and stop the turn: on one of its
+/// models, or on an agent with none listed, which is taken as soon as it is pressed.
+fn may_interrupt(takers: &[Taker], entries: &[ModelEntry]) -> bool {
+    let offered = |taker: &Taker| taker.models.is_empty() || entries.iter().any(|entry| entry.agent_key == taker.key);
+    takers.iter().any(|taker| taker.interrupts && offered(taker))
 }
 
 fn model_of(options: &[Choosable]) -> Option<&Choosable> {
@@ -400,6 +416,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
         };
         let select = move |id: &str| match picked(id) {
             Some(Picked::Agent(key)) => on_take(&key),
+            Some(Picked::Model { agent, option, model }) => on_pick_model(&agent, &option, &model),
             Some(Picked::Choice(option, value)) => on_choose(&option, &value),
             None => {}
         };
@@ -995,6 +1012,18 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
                 .child(bar)
         });
 
+        let notice = when(
+            move || entries.with(|entries| may_interrupt(&takers(), entries)),
+            || {
+                view()
+                    .px_3()
+                    .py_1p5()
+                    .border_t(px(1.0))
+                    .border_color(crate::ui::paint::BORDER)
+                    .child(label(Tr(INTERRUPTS), Type::Micro).text_pretty().text_color(crate::ui::paint::MUTED_FG))
+            },
+        );
+
         view()
             .style_with(move |s| s.w(px(card_width(compact(), several()))))
             .overflow_hidden()
@@ -1007,6 +1036,7 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
             .test_id("agent-picker")
             .child(top_bar)
             .child(body)
+            .child(notice)
             .child(effort_section)
             .child(footer)
     };
@@ -1057,19 +1087,29 @@ fn build_agent_menu(menu: AgentMenuInner) -> AnyElement {
     .into_element()
 }
 
-const PART: char = '\u{1f}';
+const PART: &str = "\u{1f}";
 
 /// The agent's menu as the system shows it (phones and tablets): which agent, if there are
-/// several, then a submenu of each of its settings, each one choice.
+/// several, each other one a submenu of its models, then a submenu of each setting of the one it
+/// has, each one choice.
 pub(super) fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) -> Vec<MenuButtonItem> {
     let mut items = Vec::new();
     if takers.len() > 1 {
         let agent = |taker: &Taker| {
-            let item = MenuButtonItem::new(format!("{PART}{}", taker.key), taker.name.clone()).checked(taker.chosen);
+            let model = |model: &Pick| {
+                let id = [taker.key.as_str(), taker.model_option.as_str(), model.key.as_str()].join(PART);
+                MenuButtonItem::new(format!("{PART}{id}"), model.name.clone())
+            };
+            let item = if taker.chosen || taker.models.is_empty() {
+                MenuButtonItem::new(format!("{PART}{}", taker.key), taker.name.clone()).checked(taker.chosen)
+            } else {
+                MenuButtonItem::submenu(taker.name.clone(), taker.models.iter().map(model))
+            };
             if taker.quota_note.is_empty() { item } else { item.subtitle(taker.quota_note.clone()) }
         };
         let agents = takers.iter().map(agent);
-        items.push(MenuButtonItem::section(tr("app.line_agent.which_agent"), agents).single_selection(true));
+        let which = if interrupts(takers) { INTERRUPTS } else { "app.line_agent.which_agent" };
+        items.push(MenuButtonItem::section(tr(which), agents).single_selection(true));
     }
     if !options.is_empty() {
         let option = |option: &Choosable| {
@@ -1089,13 +1129,19 @@ pub(super) fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Picked {
     Agent(SharedString),
+    Model { agent: SharedString, option: SharedString, model: SharedString },
     Choice(SharedString, SharedString),
 }
 
 pub(super) fn picked(id: &str) -> Option<Picked> {
-    match id.split_once(PART)? {
-        ("", agent) => Some(Picked::Agent(agent.to_owned().into())),
-        (option, value) => Some(Picked::Choice(option.to_owned().into(), value.to_owned().into())),
+    let part = |part: &str| SharedString::from(part.to_owned());
+    match id.splitn(4, PART).collect::<Vec<_>>()[..] {
+        ["", agent] => Some(Picked::Agent(part(agent))),
+        ["", agent, option, model] => {
+            Some(Picked::Model { agent: part(agent), option: part(option), model: part(model) })
+        }
+        [option, value] => Some(Picked::Choice(part(option), part(value))),
+        _ => None,
     }
 }
 

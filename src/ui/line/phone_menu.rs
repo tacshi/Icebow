@@ -68,12 +68,26 @@ pub(super) fn phone_menu_spoken(context: Option<&ContextSnapshot>) -> SharedStri
 /// Unified `+` button beside the phone capsule composer. Opens one native platform menu for
 /// attachments, agent/model options, and the context compaction sheet, with a quiet status dot
 /// when context usage reaches the warning threshold.
-pub struct PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
-{
+pub struct PhoneComposerMenu<
+    Ways,
+    Add,
+    Takers,
+    Take,
+    PickModel,
+    Title,
+    All,
+    Open,
+    Choose,
+    Folders,
+    OpenFolders,
+    Context,
+    Compact,
+> {
     pub ways: Ways,
     pub on_add: Add,
     pub takers: Takers,
     pub on_take: Take,
+    pub on_pick_model: PickModel,
     pub title: Title,
     pub options: All,
     pub on_open: Open,
@@ -85,6 +99,7 @@ pub struct PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, 
 }
 
 type TakeAgentFn = Stored<Rc<dyn Fn(&SharedString)>>;
+type PickModelFn = Stored<Rc<dyn Fn(&SharedString, &SharedString, &SharedString)>>;
 type ChooseOptionFn = Stored<Rc<dyn Fn(&SharedString, &SharedString)>>;
 type CompactFn = Stored<Rc<dyn Fn(Option<String>, CompactMode)>>;
 
@@ -93,6 +108,7 @@ struct PhoneComposerMenuInner {
     on_add: Stored<Rc<dyn Fn(Adding)>>,
     takers: Stored<Rc<dyn Fn() -> Vec<Taker>>>,
     on_take: TakeAgentFn,
+    on_pick_model: PickModelFn,
     title: Stored<Rc<dyn Fn() -> SharedString>>,
     options: Stored<Rc<dyn Fn() -> Vec<Choosable>>>,
     on_open: Stored<Rc<dyn Fn()>>,
@@ -103,13 +119,28 @@ struct PhoneComposerMenuInner {
     on_compact: CompactFn,
 }
 
-impl<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
-    PhoneComposerMenu<Ways, Add, Takers, Take, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
+impl<Ways, Add, Takers, Take, PickModel, Title, All, Open, Choose, Folders, OpenFolders, Context, Compact>
+    PhoneComposerMenu<
+        Ways,
+        Add,
+        Takers,
+        Take,
+        PickModel,
+        Title,
+        All,
+        Open,
+        Choose,
+        Folders,
+        OpenFolders,
+        Context,
+        Compact,
+    >
 where
     Ways: Fn() -> Vec<Adding> + 'static,
     Add: Fn(Adding) + Copy + 'static,
     Takers: Fn() -> Vec<Taker> + 'static,
     Take: Fn(&SharedString) + Copy + 'static,
+    PickModel: Fn(&SharedString, &SharedString, &SharedString) + Copy + 'static,
     Title: Fn() -> SharedString + 'static,
     All: Fn() -> Vec<Choosable> + 'static,
     Open: Fn() + Copy + 'static,
@@ -125,6 +156,7 @@ where
             on_add,
             takers,
             on_take,
+            on_pick_model,
             title,
             options,
             on_open,
@@ -139,6 +171,7 @@ where
             on_add: stored(Rc::new(on_add)),
             takers: stored(Rc::new(takers)),
             on_take: stored(Rc::new(on_take)),
+            on_pick_model: stored(Rc::new(on_pick_model)),
             title: stored(Rc::new(title)),
             options: stored(Rc::new(options)),
             on_open: stored(Rc::new(on_open)),
@@ -157,6 +190,7 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
         on_add,
         takers,
         on_take,
+        on_pick_model,
         title,
         options,
         on_open,
@@ -205,6 +239,7 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
         }
         match picked(id) {
             Some(Picked::Agent(key)) => on_take(&key),
+            Some(Picked::Model { agent, option, model }) => on_pick_model.get()(&agent, &option, &model),
             Some(Picked::Choice(option, value)) => on_choose(&option, &value),
             None => {}
         }
@@ -247,6 +282,7 @@ mod tests {
                 key: "agy".into(),
                 name: "Antigravity".into(),
                 chosen: true,
+                interrupts: false,
                 host: None,
                 quota: None,
                 quota_note: SharedString::default(),
@@ -257,6 +293,7 @@ mod tests {
                 key: "claude".into(),
                 name: "Claude Code".into(),
                 chosen: false,
+                interrupts: false,
                 host: None,
                 quota: None,
                 quota_note: SharedString::default(),

@@ -1,6 +1,8 @@
 //! Running a live agent for a session: forwarding turns and steers, monitoring quiet turns and
 //! periodic diff snapshots, and applying each update (`Did`) the agent reports.
 
+mod seats;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -22,6 +24,8 @@ use crate::{
         shared::Change,
     },
 };
+
+pub(super) use seats::Seats;
 
 /// How often, at most, a working agent's projects are compared again to show what it changed: each
 /// look records the whole working tree, too slow in a large one to take at every step.

@@ -1008,6 +1008,7 @@ fn phone_capsule_matches_tools_dock_height_with_external_plus_and_compact_action
             on_add: |_| {},
             takers: Vec::new,
             on_take: |_: &SharedString| {},
+            on_pick_model: |_: &SharedString, _: &SharedString, _: &SharedString| {},
             title: || "For this session".into(),
             options: Vec::new,
             on_open: || {},

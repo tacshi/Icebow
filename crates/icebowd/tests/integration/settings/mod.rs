@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::{Person, connected, device, home, scripted_agent, sessions_when, until};
 use icebow_client::Update;
-use icebow_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, HostSettings, SessionState, SessionSummary};
+use icebow_proto::{AGENT_AUTO, AGENT_CUSTOM, Call, Chosen, HostSettings, SessionState, SessionSummary};
 use icebowd::{Config, KnownAgent, Listing, Program};
 
 /// The next settings heard: those asked for, or any the host sent unasked just before. A test that
@@ -562,7 +562,7 @@ fn a_session_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_
     assert!(own.send("A second one", &[], None, None));
     assert!(said("You said: A second one").ends_with("Set to: model large, mode ask."));
     sessions_when(&updates, |sessions| ended(sessions) && sessions[0].id != first.id);
-    let chosen = vec![icebow_proto::Chosen { id: "model".into(), value: "default".into() }];
+    let chosen = vec![Chosen { id: "model".into(), value: "default".into() }];
     assert!(own.does(Call::Send(icebow_proto::Saying {
         text: "A third one".to_owned(),
         chosen,
@@ -1143,7 +1143,13 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     );
     assert!(first.says.contains("goes on by itself once Quill can work again"), "{}", first.says);
 
-    assert!(own.does(Call::SwitchAgent { session: first.id.clone(), agent: "Ink".into(), resume: false }));
+    assert!(own.does(Call::SwitchAgent {
+        session: first.id.clone(),
+        agent: "Ink".into(),
+        resume: false,
+        interrupt: false,
+        chosen: Vec::new()
+    }));
     let switched = sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == first.id && known.agent == "Ink" && known.paused.is_none())
     });
@@ -1172,7 +1178,13 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     .into_iter()
     .find(|known| known.title == "Support displaying this file of agy")
     .unwrap();
-    assert!(own.does(Call::SwitchAgent { session: attached_wait.id.clone(), agent: "Ink".into(), resume: false }));
+    assert!(own.does(Call::SwitchAgent {
+        session: attached_wait.id.clone(),
+        agent: "Ink".into(),
+        resume: false,
+        interrupt: false,
+        chosen: Vec::new()
+    }));
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == attached_wait.id && known.agent == "Ink" && known.paused.is_none())
     });
@@ -1198,7 +1210,13 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     // One-tap continue (`resume: true`) switches a paused session to another agent and resumes it
     // immediately without requiring a second send.
     let one_tap = waits("Audit the auth middleware");
-    assert!(own.does(Call::SwitchAgent { session: one_tap.id.clone(), agent: "Ink".into(), resume: true }));
+    assert!(own.does(Call::SwitchAgent {
+        session: one_tap.id.clone(),
+        agent: "Ink".into(),
+        resume: true,
+        interrupt: false,
+        chosen: Vec::new()
+    }));
     let continued = until(&updates, |update| match update {
         Update::Message { session, text, .. } if *session == one_tap.id => Some(text.clone()),
         _ => None,
@@ -1242,7 +1260,13 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == mid && known.state == SessionState::Done && known.agent == "Quill")
     });
-    assert!(own.does(Call::SwitchAgent { session: mid.clone(), agent: "Ink".into(), resume: false }));
+    assert!(own.does(Call::SwitchAgent {
+        session: mid.clone(),
+        agent: "Ink".into(),
+        resume: false,
+        interrupt: false,
+        chosen: Vec::new()
+    }));
     sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == mid && known.agent == "Ink"));
     assert!(own.send("continue", &[], Some(&mid), None));
     let handoff = until(&updates, |update| match update {
@@ -1254,6 +1278,78 @@ fn a_session_whose_agent_cannot_work_waits_goes_on_with_another_agent_or_by_itse
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| known.id == mid && known.state == SessionState::Done && known.agent == "Ink")
     });
+}
+
+#[test]
+fn another_agent_and_model_taken_in_the_middle_of_a_turn_stop_it_and_go_on_with_it() {
+    let home = home("interrupt-with-agent");
+    let known = |id: &str, name: &str| KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        // Quill takes a while to stop, which Ink waits for.
+        command: [scripted_agent(), vec!["--slow-cancel".to_owned()]].concat(),
+        found: true,
+        listed: None,
+    };
+    let _host = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: vec![known("ink-acp", "Ink"), known("quill-acp", "Quill")],
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    until(&updates, |update| matches!(update, Update::SwitchesMidTurn(true)).then_some(()));
+    connected(&updates);
+    // Ink works once, so that the host knows which models it has.
+    assert!(own.does(set("agent", "ink-acp")));
+    assert!(own.send("Greet the harbour", &[], None, None));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.agent == "Ink" && known.state == SessionState::Done)
+    });
+
+    assert!(own.does(set("agent", "quill-acp")));
+    assert!(own.send("Check the tide tables slowly", &[], None, None));
+    let works = |known: &SessionSummary| {
+        known.agent == "Quill" && known.state == SessionState::Running && known.says.contains("sleep 600")
+    };
+    let session = sessions_when(&updates, |sessions| sessions.iter().any(works)).into_iter().find(works).unwrap().id;
+    let take = |interrupt: bool, model: &str| Call::SwitchAgent {
+        session: session.clone(),
+        agent: "ink-acp".into(),
+        resume: false,
+        interrupt,
+        chosen: vec![Chosen { id: "model".into(), value: model.into() }],
+    };
+    let refused = || until(&updates, |update| matches!(update, Update::Refused(_)).then_some(()));
+    assert!(own.does(take(false, "large")));
+    refused();
+    assert!(own.does(take(true, "no such model")));
+    refused();
+
+    assert!(own.does(take(true, "large")));
+    let mut busy = Vec::new();
+    let told = until(&updates, |update| match update {
+        Update::Busy { session: of, text } if *of == session => {
+            busy.push(text.clone());
+            None
+        }
+        Update::Message { session: from, text, .. } if *from == session => Some(text.clone()),
+        _ => None,
+    });
+    let waited = [Some("Waiting for the previous agent to stop\u{2026}".to_owned()), None];
+    assert!(busy.starts_with(&waited), "Ink did not wait for Quill to stop, or did not say so: {busy:?}");
+    assert!(told.contains("Check the tide tables slowly"), "the new agent was not told the request: {told}");
+    assert!(told.contains("Continue where the previous agent stopped"), "{told}");
+    let done = until_within_done(&updates, &session);
+    assert_eq!((done.agent.as_str(), done.turns), ("Ink", 2), "refused switches left Quill's turn alone");
+    assert_eq!(done.agents, ["Quill", "Ink"]);
+    assert_eq!(done.chosen, [Chosen { id: "model".into(), value: "large".into() }]);
+    assert!(done.recovery.is_none());
 }
 
 /// The session `id` once it is done again, waiting for a minute at most.
