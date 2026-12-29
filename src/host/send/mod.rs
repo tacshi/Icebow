@@ -1698,6 +1698,11 @@ impl Host {
         })
     }
 
+    /// Reads plugin `id` as this host tells of it.
+    pub(crate) fn with_plugin<T>(&self, id: &str, read: impl FnOnce(&PluginSummary) -> T) -> Option<T> {
+        self.settings.with(|s| s.as_ref()?.plugins.iter().find(|p| p.id == id).map(read))
+    }
+
     /// Finds an enabled plugin's forge declaration matching `host`.
     pub(crate) fn plugin_forge(&self, host: &str) -> Option<icebow_proto::PluginForgeSummary> {
         let target = host.trim();

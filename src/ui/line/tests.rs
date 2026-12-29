@@ -223,7 +223,12 @@ fn on_ipad_software_return_picks_the_chosen_mention_instead_of_adding_a_line() {
         let asking = move || draft.with(|draft| draft.rsplit(' ').next().is_some_and(|word| word.starts_with('@')));
         let offers = move || {
             if asking() {
-                vec![Offer { key: "codex".into(), glyph: Icon::At, title: "@codex".into(), under: "Codex".into() }]
+                vec![Offer {
+                    key: "codex".into(),
+                    mark: Icon::At.into(),
+                    title: "@codex".into(),
+                    under: "Codex".into(),
+                }]
             } else {
                 Vec::new()
             }

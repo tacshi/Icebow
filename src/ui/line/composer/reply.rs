@@ -37,7 +37,7 @@ pub struct SessionOffer {
 
 impl SessionOffer {
     fn shown(&self) -> Offer {
-        Offer { key: self.key.clone(), glyph: Icon::At, title: self.id.clone(), under: self.under.clone() }
+        Offer { key: self.key.clone(), mark: Icon::At.into(), title: self.id.clone(), under: self.under.clone() }
     }
 }
 

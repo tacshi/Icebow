@@ -16,8 +16,8 @@ use crate::{
     i18n::{Tr, plugin_description, plugin_name, tr, tr_args, tr_string},
     stage::SurfaceId,
     ui::{
-        Ink, NavFocusable, STRONG, Size, Type, Variant, button, group_of, ink, label, note, pressable, rule, spaced,
-        toggle,
+        Ink, Mark, NavFocusable, STRONG, Size, Type, Variant, button, group_of, ink, label, mark, note, pressable,
+        rule, spaced, toggle,
     },
 };
 
@@ -51,6 +51,15 @@ pub(super) fn page(desk: Desk, open: Open, connect: Signal<Option<String>>) -> i
         .child(offline_sync_note(desk))
         .child(when(move || !any_supported(), move || note(status_note)))
         .child(when(any_supported, move || plugins_body(desk, open, connect)))
+}
+
+/// A plugin's logo or glyph, in line with its name.
+fn row_mark(of: impl Fn() -> Mark + 'static) -> impl IntoElement {
+    let of = computed(of);
+    view()
+        .flex_shrink_0()
+        .text_color(crate::ui::paint::MUTED_FG)
+        .child(dynamic(move || mark(of.get(), 18.0).into_element()))
 }
 
 fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
@@ -196,6 +205,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     .flex_shrink_0()
                     .child(view().size(px(7.0)).rounded_full().bg(dot_color)),
             )
+            .child(row_mark(move || item.with(|m| Mark::of_plugin(&m.canonical))))
             .child(
                 view()
                     .flex_1()
@@ -486,11 +496,20 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     .child(
                         view()
                             .flex_row()
-                            .flex_wrap()
-                            .items_baseline()
+                            .items_start()
                             .gap_2()
-                            .child(label(title, Type::Step).font_weight(STRONG))
-                            .child(label(tier_label, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+                            .child(row_mark(move || item.with(Mark::of_built_in)))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(label(title, Type::Step).font_weight(STRONG))
+                                    .child(label(tier_label, Type::Micro).text_color(crate::ui::paint::MUTED_FG)),
+                            ),
                     )
                     .child(when(has_desc, move || note(desc)))
                     .child(badges),

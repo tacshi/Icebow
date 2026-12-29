@@ -36,6 +36,7 @@ mod words;
 
 pub(crate) use notice::StartedCards;
 pub use notice::{RoleCardStatus, RoleCards};
+pub use plugin_card::PluginMarks;
 
 use self::{
     compaction::compaction_divider,

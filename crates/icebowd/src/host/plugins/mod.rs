@@ -36,8 +36,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::PluginProposal;
 use icebow_proto::{
     BuiltInPlugin, CanvasDisplay, CanvasScope, PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo,
-    PluginSourceItem, PluginSummary, PluginSyncState, PluginTier, PluginToolSpec, PluginUpdateStatus, SessionId,
-    valid_plugin_id, valid_source_item_id,
+    PluginSourceItem, PluginSourceKind, PluginSummary, PluginSyncState, PluginTier, PluginToolSpec, PluginUpdateStatus,
+    SessionId, valid_plugin_id, valid_source_item_id,
 };
 use serde_json::{Value, json};
 
@@ -223,8 +223,9 @@ impl PluginSlot {
             name: self.manifest.name.clone(),
             version: self.manifest.version.clone(),
             description: self.manifest.description.clone(),
+            icon: self.manifest.shown_icon(),
             tier: self.manifest.tier,
-            built_in: builtin::is_built_in(&self.manifest.id),
+            built_in: source.kind == PluginSourceKind::BuiltIn,
             source,
             installed_hash,
             update,
@@ -1472,8 +1473,9 @@ impl PluginManager {
         Ok(self.slot_summary(&slot))
     }
 
+    /// Whether plugin `id` was installed from Icebow's own copy, and not only given a bundled plugin's id.
     pub(crate) fn is_built_in(&self, id: &str) -> bool {
-        builtin::is_built_in(id)
+        self.get_slot(id).is_ok_and(|slot| self.resolved_source(&slot) == PluginSource::BuiltIn)
     }
 
     pub(crate) async fn set_project_config(
@@ -1812,7 +1814,7 @@ impl PluginManager {
         if let Some(staged) = self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).get(id) {
             return staged.source == PluginSource::BuiltIn;
         }
-        self.get_slot(id).is_ok_and(|slot| self.resolved_source(&slot) == PluginSource::BuiltIn)
+        self.is_built_in(id)
     }
 
     /// Executes any due durable schedules from `plugin_schedules` (`every_secs` or `cron`).

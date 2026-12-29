@@ -191,11 +191,11 @@ pub struct PluginScheduleSummary {
     pub last_status: String,
 }
 
-/// Curated icon set for plugin `dock` entries (maps natively to Icebow `Icon` glyphs and iOS SF
-/// Symbols without untrusted SVG injection).
+/// Curated icon set for plugins and their `dock` entries (maps natively to Icebow `Icon` glyphs and
+/// iOS SF Symbols without untrusted SVG injection).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PluginDockIcon {
+pub enum PluginIcon {
     Mail,
     Calendar,
     Inbox,
@@ -263,7 +263,7 @@ pub struct PluginDockItem {
     pub id: String,
     pub label: String,
     #[serde(default)]
-    pub icon: PluginDockIcon,
+    pub icon: PluginIcon,
     pub canvas: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<PluginDockBadge>,
@@ -587,6 +587,8 @@ pub struct BuiltInPlugin {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default)]
+    pub icon: PluginIcon,
+    #[serde(default)]
     pub tier: PluginTier,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
@@ -701,7 +703,10 @@ pub struct PluginSummary {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default)]
+    pub icon: PluginIcon,
+    #[serde(default)]
     pub tier: PluginTier,
+    /// Installed from Icebow's own copy. Hosts before `icon` set it for any plugin with a bundled one's id.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub built_in: bool,
     #[serde(default)]
@@ -1423,10 +1428,10 @@ mod tests {
         let tone: PluginCardTone = serde_json::from_str("\"purple\"").unwrap();
         assert_eq!(tone, PluginCardTone::Unknown);
 
-        let icon: PluginDockIcon = serde_json::from_str("\"mail\"").unwrap();
-        assert_eq!(icon, PluginDockIcon::Mail);
-        let fallback: PluginDockIcon = serde_json::from_str("\"future_icon\"").unwrap();
-        assert_eq!(fallback, PluginDockIcon::Plug);
+        let icon: PluginIcon = serde_json::from_str("\"mail\"").unwrap();
+        assert_eq!(icon, PluginIcon::Mail);
+        let fallback: PluginIcon = serde_json::from_str("\"future_icon\"").unwrap();
+        assert_eq!(fallback, PluginIcon::Plug);
 
         let badge = PluginDockBadge { count: Some(120), dot: false, tone: PluginDockBadgeTone::Attention };
         assert_eq!(badge.label().as_deref(), Some("99+"));
@@ -1438,7 +1443,7 @@ mod tests {
             plugin: "gmail".into(),
             id: "inbox".into(),
             label: "Gmail".into(),
-            icon: PluginDockIcon::Mail,
+            icon: PluginIcon::Mail,
             canvas: "inbox".into(),
             badge: Some(badge),
         };

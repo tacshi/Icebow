@@ -1,11 +1,13 @@
 mod character;
 mod files;
+mod mark;
 mod providers;
 mod tools;
 
 use nsh_core::prelude::*;
 
 use self::files::FileIcon;
+pub use self::mark::{Mark, mark};
 pub use self::providers::ProviderLogo;
 pub use self::tools::{ToolIcon, is_shell_command, looks_like_shell_prompt_title};
 
@@ -180,9 +182,9 @@ impl Icon {
         }
     }
 
-    /// Maps a curated plugin `dock` icon name to a native Icebow vector glyph.
-    pub fn of_dock(kind: icebow_proto::PluginDockIcon) -> Icon {
-        use icebow_proto::PluginDockIcon as D;
+    /// Maps the curated icon name of a plugin, or of its `dock` item, to a native Icebow vector glyph.
+    pub fn of_plugin(kind: icebow_proto::PluginIcon) -> Icon {
+        use icebow_proto::PluginIcon as D;
         match kind {
             D::Mail => Icon::Mail,
             D::Calendar => Icon::Calendar,
@@ -204,8 +206,8 @@ impl Icon {
     }
 
     /// Maps a curated plugin `dock` icon name to its native iOS SF Symbol.
-    pub fn dock_symbol(kind: icebow_proto::PluginDockIcon) -> &'static str {
-        use icebow_proto::PluginDockIcon as D;
+    pub fn dock_symbol(kind: icebow_proto::PluginIcon) -> &'static str {
+        use icebow_proto::PluginIcon as D;
         match kind {
             D::Mail => "envelope",
             D::Calendar => "calendar",
@@ -891,7 +893,7 @@ mod tests {
 
     #[test]
     fn every_plugin_dock_icon_parses_as_a_valid_vector_drawing() {
-        use icebow_proto::PluginDockIcon as D;
+        use icebow_proto::PluginIcon as D;
         for kind in [
             D::Mail,
             D::Calendar,
@@ -910,7 +912,7 @@ mod tests {
             D::Sparkles,
             D::Plug,
         ] {
-            let glyph = Icon::of_dock(kind);
+            let glyph = Icon::of_plugin(kind);
             let markup = glyph.bar_symbol();
             let drawing = nsh_core::svg::drawing(&markup).expect("valid plugin dock vector drawing");
             assert!(!drawing.ops.is_empty(), "{kind:?} -> {glyph:?} should draw vector ops");

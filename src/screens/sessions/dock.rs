@@ -115,7 +115,7 @@ fn bar_actions_for(desk: Desk, host: Host, items: Vec<PluginDockItem>) -> Vec<Ba
             let checked = stage.is_surface_open(&surface);
             let name = dock_button_label(&item);
             let key: SharedString = format!("plugin-dock:{}", item.key()).into();
-            let glyph = Icon::of_dock(item.icon);
+            let glyph = Icon::of_plugin(item.icon);
             let symbol = Icon::dock_symbol(item.icon);
             let plugin = item.plugin;
             let canvas = item.canvas;
@@ -144,7 +144,7 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
         move |item_sig: ReadSignal<PluginDockItem>, idx: ReadSignal<usize>| {
             let initial = item_sig.get_untracked();
             let key_id = initial.key();
-            let glyph = Icon::of_dock(initial.icon);
+            let glyph = Icon::of_plugin(initial.icon);
             let test_key = format!("plugin-dock:{key_id}");
             let open_item = move || {
                 let cur = item_sig.get_untracked();
@@ -256,7 +256,7 @@ pub(super) fn mobile_dock_button(desk: Desk) -> BarButton {
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{PluginDockIcon, PluginSummary};
+    use icebow_proto::{PluginIcon, PluginSummary};
 
     use super::*;
 
@@ -265,7 +265,7 @@ mod tests {
             plugin: plugin.into(),
             id: id.into(),
             label: label.into(),
-            icon: PluginDockIcon::Mail,
+            icon: PluginIcon::Mail,
             canvas: id.into(),
             badge,
         }
@@ -277,6 +277,7 @@ mod tests {
             name: id.into(),
             version: "0.1.0".into(),
             description: String::new(),
+            icon: Default::default(),
             tier: icebow_proto::PluginTier::Declarative,
             built_in: false,
             source: Default::default(),
