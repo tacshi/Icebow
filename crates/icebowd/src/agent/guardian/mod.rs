@@ -1810,7 +1810,8 @@ async fn run_classifier(script: &str, params: &Value, allowed_roots: &[PathBuf])
     #[cfg(windows)]
     let mut command = {
         let mut c = Command::new("cmd");
-        c.args(["/C", script]);
+        // `cmd` reads its line as written, so quotes must not be escaped. `/S` strips the outer pair alone.
+        c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\""));
         c
     };
 
