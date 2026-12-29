@@ -301,6 +301,7 @@ pub(super) struct Sessions {
     on_done_hook: std::sync::OnceLock<OnDoneHook>,
     /// Team members being woken with what is new on their board.
     wakes: sidecars::Wakes,
+    sidecar_returns: sidecars::SidecarReturns,
     /// Monotonic per-host sequence counter for ordered `Call::TeamRemoteSync` peer updates.
     team_remote_sync_seq: AtomicU64,
     /// Host-managed background watches (GitHub Actions runs or workspace commands) per session.
@@ -359,6 +360,7 @@ impl Sessions {
             board_deliveries: OneEach::default(),
             on_done_hook: std::sync::OnceLock::new(),
             wakes: sidecars::Wakes::default(),
+            sidecar_returns: sidecars::SidecarReturns::default(),
             team_remote_sync_seq: AtomicU64::new(sync_seed),
             watches: watches::SessionWatches::default(),
             managed_locks: files::ManagedRepoLocks::default(),
@@ -369,6 +371,7 @@ impl Sessions {
         let going: Vec<SessionId> = interrupted.iter().map(|one| one.session.clone()).collect();
         sessions.start_team_listener(&going);
         sessions.recover_interrupted(interrupted);
+        sessions.reconcile_pending_sidecar_returns();
         sessions.start_health_monitor();
         Ok(sessions)
     }
@@ -673,10 +676,14 @@ impl Sessions {
         }
         let pointed: Vec<Pointed> = said.mentions.iter().map(|session| self.pointed(session)).collect::<Result<_>>()?;
         // Whatever is said to a session goes on in place of Icebow's retries of its turn.
+        let is_release = matches!(queue, QueueMode::Release(_));
+        let keep_sidecar_report = is_user_turn
+            && said.session.as_ref().is_some_and(|session| self.sidecar_report_still_unfinished(session, is_release));
         if let Some(session) = &said.session {
             self.forget_recovery(session);
             if is_user_turn {
                 self.reset_team_wakes_on_user_message(session);
+                self.on_user_message_sidecar_returns(session, &about);
             }
         }
         // What the person says while the agent waits on a card (a plan, permission, or question)
@@ -690,7 +697,6 @@ impl Sessions {
             let _ = self.choose(session, &request, &back, None, &[]);
             return Ok(Sent { session: session.clone(), turn: None, held: Some(held) });
         }
-        let is_release = matches!(queue, QueueMode::Release(_));
         let steering = said
             .session
             .as_ref()
@@ -765,11 +771,11 @@ impl Sessions {
                         {
                             self.tell(Change::Shell(event));
                         }
-                        (
-                            session.clone(),
-                            Some(self.again(session, said, hops, release_claim, is_user_turn)?),
-                            pending_spec,
-                        )
+                        let of = self.again(session, said, hops, release_claim, is_user_turn)?;
+                        if is_user_turn {
+                            self.reconcile_sidecar_report_on_child_turn(session, keep_sidecar_report);
+                        }
+                        (session.clone(), Some(of), pending_spec)
                     }
                 }
             }
@@ -809,15 +815,7 @@ impl Sessions {
                 let fallback = if !names.is_empty() {
                     attached::listed(&names)
                 } else {
-                    about
-                        .iter()
-                        .find_map(|quote| {
-                            quote.quoted_sidecar().map(|(handle, body)| {
-                                let lead = agent::opening(body);
-                                if lead.is_empty() { format!("@{handle}") } else { lead }
-                            })
-                        })
-                        .unwrap_or_default()
+                    Self::quoted_sidecar_preview(&about, false).unwrap_or_default()
                 };
                 let session = self.begin_titled(text, &fallback, explicit_title, &projects, choice, hops, said)?;
                 let carried_branching = matches!(branching, Branching::Existing { .. } | Branching::PullRequest { .. });
@@ -914,7 +912,9 @@ impl Sessions {
         for other in &pointed {
             asked = format!("{asked}\n\n{}", other.told());
         }
-        self.clear_user_consult_grants(&session);
+        if steering.is_none() || is_user_turn {
+            self.clear_user_consult_grants(&session);
+        }
         if !said.providers.is_empty() {
             for provider_output in
                 self.provider_context_for_main(&session, &said.providers, said.from.is_none()).map_err(fail_back)?
@@ -1018,6 +1018,8 @@ impl Sessions {
                 let replied = replies.collect::<Vec<_>>().join(" ");
                 if !replied.is_empty() {
                     replied
+                } else if let Some(sidecar) = Self::quoted_sidecar_preview(&said.about, true) {
+                    sidecar
                 } else {
                     let names: Vec<String> = said
                         .files

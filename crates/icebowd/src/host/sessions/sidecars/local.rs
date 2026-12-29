@@ -25,7 +25,10 @@ use icebow_proto::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::super::{Sessions, recap};
+use super::{
+    super::{Sessions, recap},
+    MAX_SIDECAR_INJECT_CHARS, truncate_chars,
+};
 use crate::{
     agent::{self, Ask},
     attached, files,
@@ -38,9 +41,6 @@ use crate::{
 const MAX_INLINE_DIFF_BYTES: usize = 24_576;
 /// Maximum commits listed in the diff summary header.
 const MAX_DIFF_LOG_COMMITS: usize = 30;
-/// Maximum characters kept from a single sidecar reply when injected inline into Main or returned
-/// by MCP `consult`/`read_sidecar`/`read_main`.
-pub(super) const MAX_SIDECAR_INJECT_CHARS: usize = 16_000;
 /// Maximum total characters of Main conversation delta auto-injected into a sidecar follow-up.
 const MAX_MAIN_DELTA_CHARS: usize = 12_000;
 /// Maximum characters kept for a single Main message inside a sidecar delta or initial goal pack.
@@ -48,6 +48,11 @@ const MAX_MAIN_DELTA_ENTRY_CHARS: usize = 6_000;
 /// Maximum characters kept for a sidecar's next words while all it is asked is commands.
 const MAX_UNTOLD_CHARS: usize = 64_000;
 pub(super) const MAX_CONSULT_WAIT_SECS: u64 = 600;
+/// Minimum approval window for `Ask`-gated autonomous consults (including `seconds: 0` background
+/// consults so the approval card never expires after 1 second).
+const CONSULT_APPROVAL_MIN_SECS: u64 = 90;
+
+type ConsultWaitSlot = Arc<std::sync::Mutex<Option<std::result::Result<(SessionId, u64), ()>>>>;
 
 /// Authorization outcome for a `Call::Consult` request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,15 +90,6 @@ const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
 /// Icebow MCP tools always hidden from every sidecar (including `Workspace` sidecars) so a sidecar
 /// cannot recursively consult another sidecar or propose host plugins.
 const SIDECAR_DISABLED_TOOLS: &[&str] = &["consult", "propose_plugin"];
-
-pub(super) fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let kept: String = text.chars().take(max_chars).collect();
-    if kept.len() < text.len() {
-        format!("{}\n[\u{2026} truncated; inspect files or use read_sidecar for more]", kept.trim_end())
-    } else {
-        kept
-    }
-}
 
 /// Finds a real ancestor commit SHA that represents the branch base for `folder` (commits ahead of
 /// trunk/upstream on a worktree or feature branch). Returns `None` when `HEAD` has no commits
@@ -982,7 +978,7 @@ impl Sessions {
             let _ = self.expire_approval(parent, &expire_id);
         }));
         let mut answered = self.raise(parent, request)?;
-        let timeout_secs = wait_seconds.unwrap_or(60).clamp(1, MAX_CONSULT_WAIT_SECS);
+        let timeout_secs = wait_seconds.unwrap_or(0).clamp(CONSULT_APPROVAL_MIN_SECS, MAX_CONSULT_WAIT_SECS);
         let choice = match tokio::time::timeout(Duration::from_secs(timeout_secs), &mut answered).await {
             Ok(Ok(choice)) => choice,
             Ok(Err(_)) => bail!("Approval to consult {provider_name} was cancelled."),
@@ -1003,6 +999,15 @@ impl Sessions {
     /// Invokes a `@provider` sidecar bound to `(parent, agent_id)`, creating a draft parent when
     /// invoked from a blank New Session composer.
     pub(in crate::host) fn consult_sidecar(self: &Arc<Self>, req: &ConsultSidecar, screen: Screen) -> Result<Value> {
+        self.consult_sidecar_inner(req, screen, None)
+    }
+
+    fn consult_sidecar_inner(
+        self: &Arc<Self>,
+        req: &ConsultSidecar,
+        screen: Screen,
+        wait_slot: Option<&ConsultWaitSlot>,
+    ) -> Result<Value> {
         let (offer, handle) = self.resolve_enabled_provider(&req.agent)?;
         if req.from_agent
             && !self.check_consult_access(&offer.id, &offer.name, offer.team_access, req.approved_by_person)?
@@ -1027,19 +1032,21 @@ impl Sessions {
         };
         let resolved_model_name = resolve_option_name(OptionKind::Model, req.model.as_deref());
         let resolved_effort_name = resolve_option_name(OptionKind::Effort, req.effort.as_deref());
-        let invoked = |parent: &SessionId, child: &SessionId, access: SidecarAccess| {
-            json!({
-                "sidecar_invoked": {
-                    "parent": parent.0,
-                    "child": child.0,
-                    "agent": offer.id,
-                    "handle": handle.handle,
-                    "name": agent_name,
-                    "model": resolved_model_name,
-                    "effort": resolved_effort_name,
-                    "access": access.as_str(),
-                }
-            })
+        let invoked = |parent: &SessionId, child: &SessionId, access: SidecarAccess, turn: Option<u64>| {
+            let mut body = json!({
+                "parent": parent.0,
+                "child": child.0,
+                "agent": offer.id,
+                "handle": handle.handle,
+                "name": agent_name,
+                "model": resolved_model_name,
+                "effort": resolved_effort_name,
+                "access": access.as_str(),
+            });
+            if let Some(turn) = turn {
+                body["turn"] = json!(turn);
+            }
+            json!({ "sidecar_invoked": body })
         };
         if let Some((parent, child)) = self.answering_sidecar(req, &offer.id, &agent_name)? {
             self.apply_sidecar_access_in_place(&child, req.access)?;
@@ -1055,7 +1062,7 @@ impl Sessions {
             if resolved_model_name.is_some() || resolved_effort_name.is_some() {
                 self.update_sidecar_options(&child, resolved_model_name.clone(), resolved_effort_name.clone());
             }
-            return Ok(invoked(&parent, &child, req.access));
+            return Ok(invoked(&parent, &child, req.access, None));
         }
 
         let mut files = attached::taken(self.shared.home(), &req.files, screen == Screen::Own)?;
@@ -1291,10 +1298,46 @@ impl Sessions {
             }
         }
         let (turn_of, ask) = self.turn_ask(&child, &telling.asked, files, of, None).map_err(fail_back)?;
-        self.hand(&child, turn_of, ask, None).map_err(fail_back)?;
+        let armed_local_report = req.remote_parent.is_none();
+        let mut caller_cancelled = false;
+        if armed_local_report {
+            if req.report {
+                let wait_in_flight = match wait_slot {
+                    Some(slot) => {
+                        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                        if matches!(*guard, Some(Err(()))) {
+                            caller_cancelled = true;
+                            false
+                        } else {
+                            let _ = self.arm_local_sidecar_return(&parent, &offer.id, &child, turn_of, true);
+                            *guard = Some(Ok((child.clone(), turn_of)));
+                            true
+                        }
+                    }
+                    None => req.wait_seconds.is_some(),
+                };
+                if wait_slot.is_none() || caller_cancelled {
+                    let _ = self.arm_local_sidecar_return(&parent, &offer.id, &child, turn_of, wait_in_flight);
+                }
+            } else {
+                self.disarm_local_sidecar_return(&parent, &offer.id, &child, turn_of);
+            }
+        }
+        if let Err(why) = self.hand(&child, turn_of, ask, None) {
+            if armed_local_report && req.report {
+                if let Some(slot) = wait_slot {
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(()));
+                }
+                self.disarm_local_sidecar_return(&parent, &offer.id, &child, turn_of);
+            }
+            return Err(fail_back(why));
+        }
         self.commit_telling(&telling);
+        if caller_cancelled {
+            self.finish_consult_wait(&child, turn_of, false);
+        }
 
-        Ok(invoked(&parent, &child, effective_access))
+        Ok(invoked(&parent, &child, effective_access, Some(turn_of)))
     }
 
     /// Invokes a provider sidecar and awaits its turn completion up to `wait_secs` (backing MCP
@@ -1305,10 +1348,34 @@ impl Sessions {
         screen: Screen,
         wait_secs: u64,
     ) -> Result<Value> {
+        struct WaitDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for WaitDrop<F> {
+            fn drop(&mut self) {
+                if let Some(f) = self.0.take() {
+                    f();
+                }
+            }
+        }
+        let waiting_local = req.report && req.remote_parent.is_none();
+        let wait_slot: Option<ConsultWaitSlot> = waiting_local.then(|| Arc::new(std::sync::Mutex::new(None)));
+        let mut wait_drop = wait_slot.as_ref().map(|slot| {
+            let slot_drop = Arc::clone(slot);
+            let sessions_drop = Arc::clone(self);
+            WaitDrop(Some(move || {
+                let prev = slot_drop.lock().unwrap_or_else(|e| e.into_inner()).replace(Err(()));
+                if let Some(Ok((child, turn))) = prev {
+                    sessions_drop.finish_consult_wait(&child, turn, false);
+                }
+            }))
+        });
+
         let sessions_bg = Arc::clone(self);
         let req_owned = req.clone();
-        let mut invoked =
-            tokio::task::spawn_blocking(move || sessions_bg.consult_sidecar(&req_owned, screen)).await??;
+        let slot_bg = wait_slot.clone();
+        let mut invoked = tokio::task::spawn_blocking(move || {
+            sessions_bg.consult_sidecar_inner(&req_owned, screen, slot_bg.as_ref())
+        })
+        .await??;
         // A forwarded follow-up whose `remote_child` is gone started no thread: hand the signal
         // back so the parent host retries with a full context pack.
         if invoked["stale_remote_child"].as_bool() == Some(true) {
@@ -1318,17 +1385,33 @@ impl Sessions {
             .as_str()
             .map(|s| SessionId(s.to_owned()))
             .context("consult_sidecar did not return child session id")?;
-        let target_turns = self.store().summary(&child_id)?.map_or(1, |s| s.turns);
+        let parent_id = invoked["sidecar_invoked"]["parent"].as_str().map(|s| SessionId(s.to_owned()));
+        let agent_id = invoked["sidecar_invoked"]["agent"].as_str().unwrap_or(&req.agent).to_owned();
+        let handle = invoked["sidecar_invoked"]["handle"]
+            .as_str()
+            .unwrap_or_else(|| req.agent.trim().trim_start_matches('@'))
+            .to_owned();
+        let target_turn = invoked["sidecar_invoked"]["turn"]
+            .as_u64()
+            .unwrap_or_else(|| self.store().summary(&child_id).ok().flatten().map_or(1, |s| s.turns));
 
-        let wait = wait_secs.clamp(1, MAX_CONSULT_WAIT_SECS);
+        let wait = wait_secs.clamp(0, MAX_CONSULT_WAIT_SECS);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
         let mut heard = self.shared.listen();
         let mut final_summary = self.store().summary(&child_id)?;
         loop {
-            if let Some(ref summary) = final_summary
-                && summary.turns >= target_turns
-                && !matches!(summary.state, SessionState::Running)
-            {
+            if let Some(ref summary) = final_summary {
+                let done_or_waiting = match summary.state {
+                    SessionState::Done => summary.turns >= target_turn,
+                    SessionState::Stopped => !summary.recovering(),
+                    SessionState::Waiting => true,
+                    SessionState::Running => false,
+                };
+                if done_or_waiting {
+                    break;
+                }
+            }
+            if wait == 0 {
                 break;
             }
             let now = tokio::time::Instant::now();
@@ -1348,18 +1431,32 @@ impl Sessions {
         }
 
         let summary = final_summary.context("Sidecar session disappeared while consulting.")?;
-        let reply = self
-            .store()
-            .conversation(&child_id)?
-            .into_iter()
-            .rev()
-            .find_map(|timed| match timed.item {
-                Item::Message { text, .. } if !text.trim().is_empty() => {
-                    Some(truncate_chars(text.trim(), MAX_SIDECAR_INJECT_CHARS))
+        let still_pending = Self::sidecar_turn_still_pending(&summary, target_turn);
+        let reply = if summary.state == SessionState::Done && summary.turns >= target_turn {
+            self.sidecar_turn_reply(&child_id, target_turn, summary.turns)?
+                .map(|text| truncate_chars(&text, MAX_SIDECAR_INJECT_CHARS))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        if !still_pending {
+            if let Some(ref mut guard) = wait_drop {
+                if let Some(ref slot) = wait_slot {
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(()));
                 }
-                _ => None,
-            })
-            .unwrap_or_default();
+                if let Some(ref parent) = parent_id {
+                    let _ = Self::claim_sidecar_report_turn(&self.shared, parent, &agent_id, target_turn);
+                }
+                self.forget_pending_sidecar(&child_id);
+                guard.0.take();
+                self.finish_consult_wait(&child_id, target_turn, true);
+            }
+        } else if waiting_local {
+            invoked["auto_return"] = json!(true);
+            invoked["note"] = json!(Self::auto_return_note(&handle, summary.state));
+        }
+        drop(wait_drop);
 
         invoked["child"] = json!(child_id.0);
         invoked["agent"] = invoked["sidecar_invoked"]["agent"].clone();
@@ -1369,6 +1466,8 @@ impl Sessions {
         invoked["effort"] = invoked["sidecar_invoked"]["effort"].clone();
         invoked["access"] = invoked["sidecar_invoked"]["access"].clone();
         invoked["state"] = json!(format!("{:?}", summary.state).to_lowercase());
+        invoked["turns"] = json!(summary.turns);
+        invoked["recovering"] = json!(summary.recovering());
         invoked["says"] = json!(summary.says);
         invoked["reply"] = json!(reply);
         Ok(invoked)
@@ -1397,6 +1496,7 @@ impl Sessions {
 
     fn reset_local_sidecar(self: &Arc<Self>, parent: &SessionId, agent_id: &str) -> Result<()> {
         if let Some(child) = Self::unbind_local_sidecar_child(&self.shared, parent, agent_id)? {
+            self.forget_pending_sidecar(&child);
             let _ = self.stop(&child);
             let _ = self.archive_with(&child, true, || self.settle_sidecar_children(&child));
         }
@@ -1452,6 +1552,7 @@ impl Sessions {
         for entry in bound {
             match entry {
                 BoundSidecar::Local { child, .. } => {
+                    self.forget_pending_sidecar(&child);
                     let _ = self.stop(&child);
                     if let Ok(Some(event)) = self.store().settled(&child) {
                         self.tell(Change::Shell(event));
@@ -1460,7 +1561,8 @@ impl Sessions {
                         self.prune_empty_session_dirs(&child);
                     }
                 }
-                BoundSidecar::Remote { host, child, .. } => {
+                BoundSidecar::Remote { key, host, child, .. } => {
+                    self.cancel_remote_sidecar_watch(parent, &key);
                     self.archive_remote_sidecar(host, child);
                 }
             }
@@ -1517,10 +1619,24 @@ impl Sessions {
             }));
         };
         let conversation = self.store().conversation(child)?;
-        let latest = conversation.iter().rev().find_map(|timed| match &timed.item {
-            Item::Message { text, .. } if !text.trim().is_empty() => Some(text.trim().to_owned()),
-            _ => None,
-        });
+        let (latest, latest_turn) = conversation
+            .iter()
+            .rev()
+            .find_map(|timed| match &timed.item {
+                Item::Message { text, turn } if !text.trim().is_empty() => Some((text.trim().to_owned(), *turn)),
+                _ => None,
+            })
+            .or_else(|| {
+                conversation.iter().rev().take_while(|t| !matches!(t.item, Item::Said { .. })).find_map(|timed| {
+                    match &timed.item {
+                        Item::Proposal { text } if !text.trim().is_empty() => {
+                            Some((text.trim().to_owned(), summary.turns))
+                        }
+                        _ => None,
+                    }
+                })
+            })
+            .map_or((None, None), |(text, turn)| (Some(text), Some(turn)));
         let handle = summary.role.as_ref().map(|m| m.handle.as_str()).unwrap_or(key);
         let label = summary.role.as_ref().map(|m| m.label.as_str()).unwrap_or(&summary.agent);
         let access = summary.role.as_ref().map(|m| m.access.as_str()).unwrap_or("read_only");
@@ -1539,6 +1655,7 @@ impl Sessions {
             "state": format!("{:?}", summary.state).to_lowercase(),
             "says": summary.says,
             "turns": summary.turns,
+            "latest_turn": latest_turn,
             "latest": latest.as_deref().map(|t| truncate_chars(t, MAX_SIDECAR_INJECT_CHARS)).unwrap_or_default(),
         });
         if include_history {
@@ -1580,9 +1697,9 @@ impl Sessions {
             tx.execute(
                 "INSERT INTO session_roles (
                      parent_session_id, role, child_session_id, parent_seen_seq, context_mode,
-                     last_diff_hash, remote_host, remote_child_id, remote_computer
+                     last_diff_hash, remote_host, remote_child_id, remote_computer, report_turn
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', '', '')
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', '', '', 0)
                  ON CONFLICT (parent_session_id, role) DO UPDATE SET
                      child_session_id = excluded.child_session_id,
                      parent_seen_seq = excluded.parent_seen_seq,
@@ -1590,7 +1707,8 @@ impl Sessions {
                      last_diff_hash = excluded.last_diff_hash,
                      remote_host = '',
                      remote_child_id = '',
-                     remote_computer = ''",
+                     remote_computer = '',
+                     report_turn = 0",
                 params![p, key, c, seen, context_mode.as_str(), last_diff_hash],
             )?;
             Ok(())
@@ -1833,10 +1951,12 @@ impl Sessions {
         if let Some(removed) = Self::unbind_bound_sidecar(&self.shared, parent, key)? {
             match removed {
                 BoundSidecar::Local { child, .. } => {
+                    self.forget_pending_sidecar(&child);
                     let _ = self.stop(&child);
                     let _ = self.archive_with(&child, true, || self.settle_sidecar_children(&child));
                 }
                 BoundSidecar::Remote { host, child, .. } => {
+                    self.cancel_remote_sidecar_watch(parent, key);
                     self.archive_remote_sidecar(host, child);
                 }
             }
@@ -1861,10 +1981,12 @@ impl Sessions {
         };
         match existing {
             BoundSidecar::Local { child, .. } if keep_local != Some(&child) => {
+                self.forget_pending_sidecar(&child);
                 let _ = self.stop(&child);
                 let _ = self.archive_with(&child, true, || self.settle_sidecar_children(&child));
             }
             BoundSidecar::Remote { host, child, .. } if keep_remote != Some((&host, &child)) => {
+                self.cancel_remote_sidecar_watch(parent, key);
                 self.archive_remote_sidecar(host, child);
             }
             _ => {}

@@ -387,7 +387,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 })?,
             };
             let reset = given["reset"].as_bool().unwrap_or(false);
-            let wait_secs = given["seconds"].as_u64().unwrap_or(50).clamp(1, 600);
+            let report = given["report"].as_bool().unwrap_or(true);
+            let wait_secs = given["seconds"].as_u64().unwrap_or(50).clamp(0, 600);
             let wait_seconds = Some(wait_secs);
             let target_host = maybe("computer").map(icebow_proto::HostId);
             let answer = icebow_client::ask_once_with_timeout(
@@ -404,6 +405,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     wait_seconds,
                     target_host,
                     from_agent: true,
+                    report,
                     ..ConsultSidecar::default()
                 }),
                 client_timeout_for_wait(wait_secs),

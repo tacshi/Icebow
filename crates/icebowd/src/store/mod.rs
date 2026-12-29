@@ -367,6 +367,7 @@ fn migrate_session_roles_remote(tx: &Transaction<'_>) -> Result<()> {
         ("remote_host", "ALTER TABLE session_roles ADD COLUMN remote_host TEXT NOT NULL DEFAULT ''"),
         ("remote_child_id", "ALTER TABLE session_roles ADD COLUMN remote_child_id TEXT NOT NULL DEFAULT ''"),
         ("remote_computer", "ALTER TABLE session_roles ADD COLUMN remote_computer TEXT NOT NULL DEFAULT ''"),
+        ("report_turn", "ALTER TABLE session_roles ADD COLUMN report_turn INTEGER NOT NULL DEFAULT 0"),
     ] {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_roles') WHERE name = ?1)",

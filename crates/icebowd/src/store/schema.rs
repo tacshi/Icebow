@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS session_roles (
     remote_host TEXT NOT NULL DEFAULT '',
     remote_child_id TEXT NOT NULL DEFAULT '',
     remote_computer TEXT NOT NULL DEFAULT '',
+    report_turn INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (parent_session_id, role)
 );
 CREATE TABLE IF NOT EXISTS session_github_links (
