@@ -93,6 +93,16 @@ fn bench(name: &str) -> (PathBuf, icebowd::Running, Client, Receiver<Update>, Pr
     (home, host, device, updates, project)
 }
 
+fn bench_v2(name: &str) -> (PathBuf, icebowd::Running, Client, Receiver<Update>, Project) {
+    let home = home(name);
+    let host = host_with(&home, [scripted_agent(), vec!["--v2".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let project = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    (home, host, device, updates, project)
+}
+
 fn steps_of(updates: &Receiver<Update>, session: &SessionId, done: impl Fn(&[Step]) -> bool) -> Vec<Step> {
     until(updates, |update| match update {
         Update::Steps { session: of, steps } if of == session && done(steps) => Some(steps.clone()),
@@ -149,6 +159,49 @@ fn a_session_forks_from_before_a_message_or_goes_back_to_it_and_the_agent_forget
     assert!(full.contains("Remembered: First\n"), "Second was taken out: {full}");
     let now = steps_of(&updates, &session, |steps| steps.iter().any(|step| step.text == "What do you remember now?"));
     assert!(now.iter().all(|step| step.text != "Second"), "{now:?}");
+}
+
+#[test]
+fn an_acp_v2_session_goes_back_to_before_a_message_or_forks_there_but_not_at_its_first() {
+    let (home, _host, device, updates, storefront) = bench_v2("v2-back");
+    device.send("First", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    assert!(ended(&updates, &session, SessionState::Done).forks);
+    assert!(device.send("Second", &[], Some(&session), None));
+    ended(&updates, &session, SessionState::Done);
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    assert!(reader.watch(&session));
+    let steps = steps_of(&heard, &session, |steps| {
+        steps.iter().any(|step| step.by == By::Answer && step.text.contains("Handled: Second"))
+    });
+    let said: Vec<_> = steps.iter().filter(|step| step.by == By::Person).collect();
+    let points: Vec<_> = said
+        .iter()
+        .map(|step| (step.text.as_str(), step.point.as_ref().map(|point| (point.fork, point.rewind))))
+        .collect();
+    assert_eq!(points, [("Second", Some((true, true)))], "the first leaves nothing to go back to");
+
+    let instead = icebow_proto::Saying { text: "Third".into(), ..icebow_proto::Saying::default() };
+    assert!(device.ask(Call::Rewind { session: session.clone(), to: said[0].seq, then: Some(instead), files: false }));
+    answer_of(&updates, &session, "Handled: Third");
+    let kept = steps_of(&heard, &session, |steps| {
+        steps.iter().any(|step| step.by == By::Answer && step.text.contains("Handled: Third"))
+    });
+    let said: Vec<_> = kept.iter().filter(|step| step.by == By::Person).collect();
+    assert_eq!(said.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(), ["Third"]);
+    assert!(said[0].point.is_some());
+
+    let remembers = |before: Option<u64>| {
+        assert!(device.ask(Call::Fork { session: session.clone(), before }));
+        let fork = started(&updates);
+        assert!(device.send("Still there?", &[], Some(&fork), None));
+        answer_of(&updates, &fork, "Handled: Still there?")
+    };
+    let whole = remembers(None);
+    assert!(whole.contains("(remembered: First, Third)"), "Second was taken out: {whole}");
+    let cut = remembers(Some(said[0].seq));
+    assert!(cut.contains("(remembered: First)"), "only what came before Third: {cut}");
 }
 
 /// What is heard of what was said: taken, or not sent and why.
@@ -1086,6 +1139,175 @@ fn grok_builds_subagents_show_what_they_do_and_answer_and_end_when_it_says_so() 
             ("Subagent \u{b7} Count lines in a.txt", StepStatus::Done, "LINES: 2", vec!["Read a.txt"]),
         ]
     );
+}
+
+#[test]
+fn acp_v2_subagents_are_cards_with_what_they_do_and_one_left_at_work_is_called_off() {
+    let (home, _host, device, updates, storefront) = bench_v2("v2-subagents");
+    device.send("Delegate the counting", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let of = |sessions: Vec<SessionSummary>| sessions.into_iter().find(|known| known.id == session).unwrap();
+    let left = of(sessions_when(&updates, |sessions| {
+        sessions
+            .iter()
+            .any(|known| known.id == session && known.state == SessionState::Done && in_background(known) == 1)
+    }));
+    let task = left.tasks.iter().find(|task| task.state == TaskState::Running).unwrap();
+    assert_eq!((task.name.as_str(), task.says.as_str(), task.can_stop), ("Count the ebbs", "Read tides.csv", true));
+    let usage = left.context_usage.as_ref().unwrap();
+    assert_eq!((usage.used, usage.tokens), (24_000, Some(30_000)), "its subagents' tokens count with its own");
+    assert!(device.does(Call::StopTask { session: session.clone(), task: task.id.clone() }));
+    let over = of(sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && !known.tasks.is_empty() && in_background(known) == 0)
+    }));
+    let mut ends: Vec<_> = over.tasks.iter().map(|task| (task.name.as_str(), task.state)).collect();
+    ends.sort_by_key(|(name, _)| *name);
+    assert_eq!(ends, [("Count the ebbs", TaskState::Stopped), ("Count the tides", TaskState::Completed)]);
+
+    let (reader, heard) = common::device(&home);
+    connected(&heard);
+    assert!(reader.watch(&session));
+    let is_card = |step: &&Step| step.detail.as_ref().is_some_and(|detail| detail.subagent.is_some());
+    let steps = steps_of(&heard, &session, |steps| {
+        let done = |step: &&Step| step.detail.as_ref().is_some_and(|detail| detail.status == StepStatus::Done);
+        steps.iter().filter(is_card).filter(done).count() == 2
+    });
+    let cards: Vec<_> = steps
+        .iter()
+        .filter(is_card)
+        .map(|step| {
+            let detail = step.detail.as_ref().unwrap();
+            let subagent = detail.subagent.as_ref().unwrap();
+            let did: Vec<&str> = subagent.steps.iter().map(|step| step.text.as_str()).collect();
+            (step.text.as_str(), detail.status, subagent.brief.as_deref(), detail.output.as_deref(), did)
+        })
+        .collect();
+    let task = Some("Count its lines.");
+    assert_eq!(
+        cards,
+        [
+            (
+                "Subagent \u{b7} Count the ebbs",
+                StepStatus::Done,
+                task,
+                Some("Type: Explore\n\nCount its lines."),
+                vec!["Read tides.csv"]
+            ),
+            ("Subagent \u{b7} Count the tides", StepStatus::Done, task, Some("Three tides."), vec!["Read tides.csv"]),
+        ]
+    );
+}
+
+#[test]
+fn what_an_acp_v2_subagent_asks_from_its_own_session_reaches_the_person_and_the_answer_goes_back() {
+    let (_home, _host, device, updates, storefront) = bench_v2("v2-subagent-asks");
+    device.send("Delegate with care", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let request = ended(&updates, &session, SessionState::Waiting).request.unwrap();
+    assert_eq!((request.title.as_str(), request.what.as_deref()), ("Clear the silt", Some("rm -r silt")));
+    assert!(device.choose(&session, &request.id, "yes"));
+    assert_eq!(ended(&updates, &session, SessionState::Done).says, "It was told yes.");
+}
+
+#[test]
+fn opencodes_subagents_are_cards_that_go_on_after_the_turn_and_say_nothing_in_its_answer() {
+    let home = home("opencode-subagents");
+    let _host = host_with(&home, [scripted_agent(), vec!["--opencode".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Count the lines", std::slice::from_ref(&storefront.id), None, None);
+    let session = started(&updates);
+    let is_card = |step: &&Step| step.detail.as_ref().is_some_and(|detail| detail.subagent.is_some());
+    let steps = steps_of(&updates, &session, |steps| {
+        steps.iter().filter(is_card).any(|step| step.detail.as_ref().unwrap().status == StepStatus::Done)
+    });
+    let cards: Vec<_> = steps.iter().filter(is_card).collect();
+    let [card] = &cards[..] else { panic!("the call that starts it is no card of its own: {cards:?}") };
+    let detail = card.detail.as_ref().unwrap();
+    let subagent = detail.subagent.as_ref().unwrap();
+    assert_eq!(card.text, "Subagent \u{b7} Count the tides");
+    assert_eq!((subagent.kind.as_deref(), subagent.brief.as_deref()), (Some("explore"), Some("Count its lines.")));
+    assert_eq!(subagent.steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(), ["Read tides.csv"]);
+    assert_eq!(detail.output.as_deref(), Some("Three tides."));
+    let answers: Vec<&str> = steps.iter().filter(|step| step.by == By::Answer).map(|step| step.text.as_str()).collect();
+    assert_eq!(answers, ["It is being counted."]);
+}
+
+/// The cards of the two subagents an agent delegates to, one of which ends only after the turn: each
+/// with what it was asked, `did` and answered, and not a word of theirs in the answer to the person.
+#[track_caller]
+fn both_subagents_are_cards(updates: &Receiver<Update>, session: &SessionId, did: &str) {
+    let is_card = |step: &&Step| step.detail.as_ref().is_some_and(|detail| detail.subagent.is_some());
+    let steps = steps_of(updates, session, |steps| {
+        let done = |step: &&Step| step.detail.as_ref().is_some_and(|detail| detail.status == StepStatus::Done);
+        steps.iter().filter(is_card).filter(done).count() == 2
+    });
+    let cards: Vec<_> = steps
+        .iter()
+        .filter(is_card)
+        .map(|step| {
+            let detail = step.detail.as_ref().unwrap();
+            let subagent = detail.subagent.as_ref().unwrap();
+            assert_eq!(
+                (subagent.kind.as_deref(), subagent.brief.as_deref()),
+                (Some("Explore"), Some("Count its lines."))
+            );
+            assert_eq!(subagent.steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(), [did]);
+            (step.text.as_str(), detail.output.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            ("Subagent \u{b7} Count the tides", Some("Three tides.")),
+            ("Subagent \u{b7} Count the ebbs", Some("Four ebbs.")),
+        ]
+    );
+    let others: Vec<_> = steps.iter().filter(|step| step.detail.is_some() && !is_card(step)).collect();
+    assert!(others.is_empty(), "a call that starts one is no card of its own: {others:?}");
+    let answers: Vec<&str> = steps.iter().filter(|step| step.by == By::Answer).map(|step| step.text.as_str()).collect();
+    assert_eq!(answers, ["One is still being counted."]);
+    let over = sessions_when(updates, |sessions| {
+        sessions.iter().any(|known| known.id == *session && !known.tasks.is_empty() && in_background(known) == 0)
+    });
+    let tasks = &over.iter().find(|known| known.id == *session).unwrap().tasks;
+    assert!(tasks.len() == 2 && tasks.iter().all(|task| task.state == TaskState::Completed), "{tasks:?}");
+}
+
+#[test]
+fn qwen_codes_subagents_are_cards_and_say_nothing_in_its_answer() {
+    let home = home("qwen-subagents");
+    let _host = host_with(&home, [scripted_agent(), vec!["--qwen".to_owned()]].concat());
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    device.send("Count the lines", std::slice::from_ref(&storefront.id), None, None);
+    both_subagents_are_cards(&updates, &started(&updates), "ReadFile: tides.csv");
+}
+
+#[test]
+fn kimi_codes_subagents_are_cards_with_what_its_logs_say_they_do() {
+    let home = home("kimi-subagents");
+    let command = [scripted_agent(), vec!["--kimi".to_owned()]].concat();
+    let profile = serde_json::json!({ "command": command, "env": { "KIMI_CODE_HOME": home.join("kimi") } });
+    std::fs::create_dir_all(&home).unwrap();
+    let profiles = serde_json::json!({ "profiles": { "kimi-here": profile } });
+    std::fs::write(home.join("profiles.json"), profiles.to_string()).unwrap();
+    let _host = host_with_agent(&home);
+    let (device, updates) = device(&home);
+    connected(&updates);
+    assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
+    let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
+    assert!(device.ask(Call::Send(icebow_proto::Saying {
+        text: "Count the lines".into(),
+        agent: Some("kimi-here".into()),
+        projects: vec![storefront.id.clone()],
+        ..icebow_proto::Saying::default()
+    })));
+    both_subagents_are_cards(&updates, &started(&updates), "Read tides.csv");
 }
 
 #[test]

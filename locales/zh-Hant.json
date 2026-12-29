@@ -678,6 +678,7 @@
       "dismiss_context_suggestion": "忽略脈絡建議",
       "focus_instructions_for_compaction": "壓縮時的著重指示",
       "keep_focus_on_optional": "重點保留…（選填）",
+      "n_tokens_in_all": "共 %{n} 個 token",
       "wait_for_the_current_turn_to_finish_befo": "請等目前回合結束後再壓縮。"
     },
     "line_file_browser": {

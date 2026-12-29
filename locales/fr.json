@@ -678,6 +678,7 @@
       "dismiss_context_suggestion": "Ignorer la suggestion de contexte",
       "focus_instructions_for_compaction": "Consignes à privilégier lors du compactage",
       "keep_focus_on_optional": "Garder l’accent sur… (facultatif)",
+      "n_tokens_in_all": "%{n} jetons au total",
       "wait_for_the_current_turn_to_finish_befo": "Attendez la fin du tour en cours avant de compacter."
     },
     "line_file_browser": {

@@ -38,6 +38,8 @@ pub struct ContextSnapshot {
     pub size: u64,
     pub cost_micro: Option<u64>,
     pub currency: Option<SharedString>,
+    /// What the session went through so far, its subagents too.
+    pub tokens: Option<u64>,
     pub compactions: usize,
     pub working: bool,
 }
@@ -196,6 +198,16 @@ fn token_summary(snap: &ContextSnapshot) -> SharedString {
     }
 }
 
+/// What the session took so far: its tokens and its cost, each when the agent says it.
+fn spent(snap: &ContextSnapshot) -> SharedString {
+    let tokens = snap.tokens.filter(|tokens| *tokens > 0).map(|tokens| {
+        tr_args("app.line_context.n_tokens_in_all", &[("n", &ContextUsage::format_tokens(tokens))]).to_string()
+    });
+    let cost = format_cost(snap.cost_micro.unwrap_or_default(), snap.currency.as_deref()).to_string();
+    let said: Vec<String> = tokens.into_iter().chain((!cost.is_empty()).then_some(cost)).collect();
+    said.join(" \u{b7} ").into()
+}
+
 fn compaction_history(count: usize) -> Option<SharedString> {
     match count {
         0 => None,
@@ -284,10 +296,7 @@ fn popover_body(
     let pct = move || snapshot().percent();
     let pct_label = move || pct().map(|p| SharedString::from(format!("{p}%"))).unwrap_or_default();
     let tokens_line = move || token_summary(&snapshot());
-    let cost_line = move || {
-        let snap = snapshot();
-        format_cost(snap.cost_micro.unwrap_or_default(), snap.currency.as_deref())
-    };
+    let spent_line = move || spent(&snapshot());
     let history = move || compaction_history(snapshot().compactions);
     let working = move || snapshot().working;
     let pct_ratio = move || pct().map_or(0.0_f32, |p| (p as f32 / 100.0).clamp(0.0, 1.0));
@@ -324,8 +333,8 @@ fn popover_body(
         .gap_0p5()
         .child(label(tokens_line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG))
         .child(when(
-            move || !cost_line().is_empty(),
-            move || label(cost_line, Type::Micro).text_color(crate::ui::paint::MUTED_FG),
+            move || !spent_line().is_empty(),
+            move || label(spent_line, Type::Micro).tabular_nums().text_color(crate::ui::paint::MUTED_FG),
         ))
         // The meter's tooltip says it on a desktop; a touch screen has no tooltips.
         .child(when(
@@ -585,6 +594,7 @@ mod tests {
             size: 200_000,
             cost_micro: Some(48_000),
             currency: Some("USD".into()),
+            tokens: Some(1_240_000),
             compactions: 1,
             working: false,
         });
@@ -625,7 +635,7 @@ mod tests {
         app.press("id:context-meter").unwrap();
         app.wait_for("text:/Context window/").unwrap();
         app.wait_for("text:/142k \\/ 200k tokens/").unwrap();
-        app.wait_for("text:/\\$0\\.05$/").unwrap();
+        app.wait_for("text:/^1\\.2M tokens in all \u{b7} \\$0\\.05$/").unwrap();
 
         app.type_text("id:compact-focus-input", "keep auth diff").unwrap();
         app.press("id:compact-now").unwrap();

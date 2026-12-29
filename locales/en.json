@@ -678,6 +678,7 @@
       "dismiss_context_suggestion": "Dismiss context suggestion",
       "focus_instructions_for_compaction": "Focus instructions for compaction",
       "keep_focus_on_optional": "Keep focus on… (optional)",
+      "n_tokens_in_all": "%{n} tokens in all",
       "wait_for_the_current_turn_to_finish_befo": "Wait for the current turn to finish before compacting."
     },
     "line_file_browser": {

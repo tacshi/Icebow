@@ -221,6 +221,7 @@ fn build_phone_composer_menu(menu: PhoneComposerMenuInner) -> AnyElement {
             size: 0,
             cost_micro: None,
             currency: None,
+            tokens: None,
             compactions: 0,
             working: false,
         })
@@ -278,6 +279,7 @@ mod tests {
             size: 200_000,
             cost_micro: None,
             currency: None,
+            tokens: None,
             compactions: 0,
             working: false,
         };

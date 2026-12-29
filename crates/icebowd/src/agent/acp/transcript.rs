@@ -5,112 +5,151 @@
 //! `rawOutput`) and does not emit ACP `async_task_*` notifications when subagents finish via
 //! reactive wake-up. Watching only newly appended lines of the session's `transcript.jsonl`
 //! while non-swarm async subagents are running lets Icebow correlate `conversationId`s and mark
-//! each subagent `Done` (with its response text) the moment it finishes.
+//! each subagent `Done` (with its response text) the moment it finishes. What a subagent does until
+//! then is in a transcript of its own, kept beside that of the session.
 
 use std::{
     collections::{HashMap, VecDeque},
-    fs::File,
-    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
-const MAX_PENDING_LINE_BYTES: usize = 512 * 1024;
+use super::journal::{self, Tail};
+use crate::agent::shape::Glimpse;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TranscriptEvent {
     /// A `invoke_subagent` tool call produced a child `conversationId`.
     Spawned { agent_id: String, role: Option<String> },
+    /// A child subagent at work made a call, which reads as `doing`.
+    Doing { agent_id: String, doing: String },
     /// A child subagent went idle or sent a completion message back to the parent.
     Completed { agent_id: String, role: Option<String>, result: Option<String> },
 }
 
+/// The update that says the subagent `agent_id` is at `doing`.
+pub(super) fn progress(agent_id: &str, doing: &str) -> Value {
+    json!({ "sessionUpdate": "async_task_progress", "asyncTaskId": agent_id, "description": doing })
+}
+
+/// A subagent at work, followed in its own transcript.
+struct Child {
+    agent_id: String,
+    tail: Tail,
+    work: Glimpse,
+    calls: usize,
+}
+
 pub(super) struct AgyTranscript {
-    path: PathBuf,
-    offset: u64,
-    pending_line: String,
+    tail: Tail,
     /// Maps expected tool-result `step_index` -> delegated `Role` from `PLANNER_RESPONSE.tool_calls`.
     pending_spawns: HashMap<u64, String>,
     /// FIFO fallback of recent `invoke_subagent` roles in case `step_index` numbering ever shifts.
     pending_roles_fifo: VecDeque<String>,
     /// Known `conversationId` -> `Role` observed during this watcher's lifetime.
     conv_to_role: HashMap<String, String>,
+    children: Vec<Child>,
+    /// Where the transcripts of the session and its subagents are kept, each by its id.
+    brain: PathBuf,
+    /// Where the session works, which paths are told from.
+    folder: PathBuf,
+}
+
+impl Child {
+    fn poll(&mut self, folder: &Path, events: &mut Vec<TranscriptEvent>) {
+        for line in self.tail.lines() {
+            let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
+            for call in entry["tool_calls"].as_array().into_iter().flatten() {
+                // What it sends is its answer, which the session it works for hears.
+                let Some(name) = call["name"].as_str().filter(|name| *name != "send_message") else { continue };
+                self.calls += 1;
+                let made = json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": self.calls.to_string(),
+                    "name": name,
+                    "title": name,
+                    "status": "in_progress",
+                    "rawInput": given(&call["args"], folder),
+                });
+                if let Some(doing) = self.work.doing(&made) {
+                    events.push(TranscriptEvent::Doing { agent_id: self.agent_id.clone(), doing });
+                }
+            }
+        }
+    }
+}
+
+/// The input of a call as the agent gave it, with paths as they are from `folder`: a transcript keeps
+/// each argument as JSON of its own.
+fn given(args: &Value, folder: &Path) -> Map<String, Value> {
+    let read = |arg: &Value| {
+        let arg = arg.as_str().and_then(|arg| serde_json::from_str(arg).ok()).unwrap_or_else(|| arg.clone());
+        journal::from_folder(&arg, folder)
+    };
+    args.as_object().into_iter().flatten().map(|(key, arg)| (key.clone(), read(arg))).collect()
 }
 
 impl AgyTranscript {
     /// Resolves the Antigravity `transcript.jsonl` path for `session_id` from the launched `agy`
     /// command flags and user home directory, positioning the cursor at EOF if the file exists.
-    pub(super) fn for_session(command: &[String], session_id: &str) -> Option<Self> {
-        let path = transcript_path(command, session_id, crate::projects::home_dir().as_deref())?;
-        Some(Self::at_path(path, true))
+    pub(super) fn for_session(command: &[String], session_id: &str, folder: &Path) -> Option<Self> {
+        let brain = brain_of(command, crate::projects::home_dir().as_deref())?;
+        let path = transcript_in(&brain, session_id)?;
+        Some(Self { brain, folder: folder.to_owned(), ..Self::at_path(path, true) })
     }
 
     pub(super) fn at_path(path: PathBuf, start_at_eof: bool) -> Self {
-        let offset = if start_at_eof { std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) } else { 0 };
+        let mut tail = Tail::new(path);
+        if start_at_eof {
+            tail.skip_to_end();
+        }
         Self {
-            path,
-            offset,
-            pending_line: String::new(),
+            tail,
             pending_spawns: HashMap::new(),
             pending_roles_fifo: VecDeque::new(),
             conv_to_role: HashMap::new(),
+            children: Vec::new(),
+            brain: PathBuf::new(),
+            folder: PathBuf::new(),
         }
     }
 
     /// Advances the tail cursor to the current end of `transcript.jsonl` before a fresh turn with
     /// no carried subagents, preventing historical turns from being re-read or mis-correlated.
     pub(super) fn seek_to_eof(&mut self) {
-        self.offset = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-        self.pending_line.clear();
+        self.tail.skip_to_end();
         self.pending_spawns.clear();
         self.pending_roles_fifo.clear();
+        self.children.clear();
     }
 
-    /// Reads any newly appended complete JSONL lines and returns subagent lifecycle events in order.
+    /// Reads any newly appended complete JSONL lines and returns subagent lifecycle events in order,
+    /// with what each subagent did before the last of them.
     pub(super) fn poll(&mut self) -> Vec<TranscriptEvent> {
-        let Ok(mut file) = File::open(&self.path) else {
-            return Vec::new();
-        };
-        let Ok(meta) = file.metadata() else {
-            return Vec::new();
-        };
-        let len = meta.len();
-        if len < self.offset {
-            self.offset = 0;
-            self.pending_line.clear();
+        let mut told = Vec::new();
+        for line in self.tail.lines() {
+            self.parse_line(&line, &mut told);
         }
-        if len == self.offset {
-            return Vec::new();
-        }
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return Vec::new();
-        }
-        let to_read = usize::try_from(len - self.offset).unwrap_or(MAX_READ_BYTES).min(MAX_READ_BYTES);
-        let mut buf = vec![0_u8; to_read];
-        let Ok(read) = file.read(&mut buf) else {
-            return Vec::new();
-        };
-        if read == 0 {
-            return Vec::new();
-        }
-        buf.truncate(read);
-        self.offset += read as u64;
-
-        let chunk = String::from_utf8_lossy(&buf);
-        self.pending_line.push_str(&chunk);
-        let mut events = Vec::new();
-        while let Some(nl) = self.pending_line.find('\n') {
-            let line = self.pending_line[..nl].trim_end_matches('\r').to_owned();
-            self.pending_line.drain(..=nl);
-            if !line.trim().is_empty() {
-                self.parse_line(&line, &mut events);
+        let (mut events, ended): (Vec<_>, Vec<_>) =
+            told.into_iter().partition(|event| matches!(event, TranscriptEvent::Spawned { .. }));
+        for event in &events {
+            if let TranscriptEvent::Spawned { agent_id, .. } = event
+                && let Some(path) = transcript_in(&self.brain, agent_id)
+            {
+                let (tail, work) = (Tail::new(path), Glimpse::default());
+                self.children.push(Child { agent_id: agent_id.clone(), tail, work, calls: 0 });
             }
         }
-        if self.pending_line.len() > MAX_PENDING_LINE_BYTES {
-            self.pending_line.clear();
+        for child in &mut self.children {
+            child.poll(&self.folder, &mut events);
         }
+        self.children.retain(|child| {
+            !ended.iter().any(
+                |event| matches!(event, TranscriptEvent::Completed { agent_id, .. } if *agent_id == child.agent_id),
+            )
+        });
+        events.extend(ended);
         events
     }
 
@@ -200,11 +239,13 @@ fn resolve_dir(base: &Path, raw: &str, home: Option<&Path>) -> PathBuf {
     if path.is_absolute() { path } else { base.join(path) }
 }
 
-pub(super) fn transcript_path(command: &[String], session_id: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let session_id = session_id.trim();
-    if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id == "." || session_id == ".." {
-        return None;
-    }
+/// The transcript of the session `id` among those kept in `brain`.
+fn transcript_in(brain: &Path, id: &str) -> Option<PathBuf> {
+    Some(journal::folder_of(brain, id)?.join(".system_generated").join("logs").join("transcript.jsonl"))
+}
+
+/// Where the agent run as `command` keeps the transcripts of its sessions.
+fn brain_of(command: &[String], home: Option<&Path>) -> Option<PathBuf> {
     let gemini_flag = flag_value(command, &["--gemini-dir", "--gemini_dir"]);
     let app_data_flag = flag_value(command, &["--app-data-dir", "--app_data_dir"]);
     let gemini_dir = match gemini_flag {
@@ -218,7 +259,7 @@ pub(super) fn transcript_path(command: &[String], session_id: &str, home: Option
         Some(raw) => resolve_dir(&gemini_dir, raw, home),
         None => gemini_dir.join("antigravity-cli"),
     };
-    Some(app_data_dir.join("brain").join(session_id).join(".system_generated").join("logs").join("transcript.jsonl"))
+    Some(app_data_dir.join("brain"))
 }
 
 fn unquote_arg(value: &Value) -> Option<String> {
@@ -359,6 +400,7 @@ fn parse_system_message_completions(raw: &str, known: &HashMap<String, String>) 
 #[cfg(test)]
 mod tests {
     use std::{
+        fs::File,
         io::Write,
         sync::atomic::{AtomicU64, Ordering},
     };
@@ -394,9 +436,10 @@ mod tests {
     #[test]
     fn resolves_default_and_custom_flag_transcript_paths() {
         let home = PathBuf::from("/Users/ada");
+        let path = |command: &[String], id: &str| transcript_in(&brain_of(command, Some(&home))?, id);
         let default_cmd = vec!["agy".into(), "acp".into()];
         assert_eq!(
-            transcript_path(&default_cmd, "conv-123", Some(&home)),
+            path(&default_cmd, "conv-123"),
             Some(PathBuf::from(
                 "/Users/ada/.gemini/antigravity-cli/brain/conv-123/.system_generated/logs/transcript.jsonl"
             ))
@@ -410,11 +453,11 @@ mod tests {
             "--app_data_dir=custom-cli".into(),
         ];
         assert_eq!(
-            transcript_path(&custom_cmd, "conv-123", Some(&home)),
+            path(&custom_cmd, "conv-123"),
             Some(PathBuf::from("/opt/gemini/custom-cli/brain/conv-123/.system_generated/logs/transcript.jsonl"))
         );
 
-        assert_eq!(transcript_path(&default_cmd, "../escape", Some(&home)), None);
+        assert_eq!(path(&default_cmd, "../escape"), None);
     }
 
     #[test]
@@ -483,6 +526,63 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn what_a_subagent_does_is_read_from_its_own_transcript_until_it_ends() {
+        let dir = TempDir::new("child");
+        let open = |id: &str| {
+            let path = transcript_in(dir.path(), id).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            (File::create(&path).unwrap(), path)
+        };
+        let line = |file: &mut File, entry: Value| writeln!(file, "{entry}").unwrap();
+        let (mut parent, path) = open("parent");
+        let folder = dir.path().join("work");
+        let brain = dir.path().to_owned();
+        let mut watch = AgyTranscript { brain, folder: folder.clone(), ..AgyTranscript::at_path(path, false) };
+        line(
+            &mut parent,
+            json!({ "step_index": 1, "type": "PLANNER_RESPONSE",
+            "tool_calls": [{ "name": "invoke_subagent", "args": { "Role": "\"Tide counter\"" } }] }),
+        );
+        line(
+            &mut parent,
+            json!({ "step_index": 2, "type": "GENERIC",
+            "content": "Created the following subagent:\n{\"conversationId\": \"child\"}" }),
+        );
+        let spawned = TranscriptEvent::Spawned { agent_id: "child".into(), role: Some("Tide counter".into()) };
+        assert_eq!(watch.poll(), [spawned], "it has written nothing yet");
+
+        let (mut own, _) = open("child");
+        let calls = json!([
+            { "name": "read_file", "args": { "Path": json!(folder.join("tides.csv")).to_string() } },
+            { "name": "run_command", "args": { "CommandLine": "\"wc -l tides.csv\"", "WaitMsBeforeAsync": "10000",
+                "toolSummary": "\"Count the lines\"" } }
+        ]);
+        line(&mut own, json!({ "type": "PLANNER_RESPONSE", "tool_calls": calls }));
+        let doing = |doing: &str| TranscriptEvent::Doing { agent_id: "child".into(), doing: doing.into() };
+        assert_eq!(watch.poll(), [doing("Read tides.csv"), doing("Count the lines")]);
+
+        let calls = json!([
+            { "name": "edit_file", "args": { "Path": "\"tides.md\"", "Edits": "[]" } },
+            { "name": "send_message", "args": { "Recipient": "\"parent\"", "Message": "\"Three.\"" } }
+        ]);
+        line(&mut own, json!({ "type": "PLANNER_RESPONSE", "tool_calls": calls }));
+        line(
+            &mut parent,
+            json!({ "step_index": 3, "type": "SYSTEM_MESSAGE",
+            "content": "<SYSTEM_MESSAGE>\n[Message] sender=child content=Three.\n</SYSTEM_MESSAGE>" }),
+        );
+        let ended = TranscriptEvent::Completed {
+            agent_id: "child".into(),
+            role: Some("Tide counter".into()),
+            result: Some("Three.".into()),
+        };
+        assert_eq!(watch.poll(), [doing("Edit tides.md"), ended]);
+
+        line(&mut own, json!({ "type": "PLANNER_RESPONSE", "tool_calls": [{ "name": "read_file", "args": {} }] }));
+        assert!(watch.poll().is_empty(), "it is followed no more");
     }
 
     #[test]
