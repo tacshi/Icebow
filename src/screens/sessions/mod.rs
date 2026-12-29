@@ -1312,7 +1312,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 plugins.top_bar_widgets(is_new_session, move || right_stage.is_open(), cycle_nav_mode).into_element();
             top(desk, field, open, ways, finder, terminal_host, plugin_pill, true)
         });
-        let pane = glance::over(desk, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
+        let pane = glance::over(desk, field, ways.rex, pane(desk, field, ways.gh, ways.rex, composing, open));
         let (groups, folds) = desktop_inbox(desk, ways.rex, move || ways.palette.set(Some(palette::Mode::Repos)));
         let foot = focus_scope(
             NavZone::Sidebar,

@@ -80,14 +80,6 @@ fn bound_body(text: &str) -> String {
     format!("{}\u{2026}", cut.trim_end())
 }
 
-fn is_generic_request_title(title: &str) -> bool {
-    title.is_empty()
-        || title == "It asks to be allowed this."
-        || title == "It has a plan for you to approve."
-        || title == "Please answer the following questions."
-        || (title.starts_with("It asks you ") && title.ends_with(" things."))
-}
-
 fn normalized_words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
@@ -110,7 +102,7 @@ fn extract_prompt_context(request: &Request) -> (Option<String>, Option<String>)
     }
     let raw_title = request.title.trim();
     let raw_what = request.what.as_deref().map(str::trim).filter(|w| !w.is_empty());
-    if !is_generic_request_title(raw_title) {
+    if !request.is_titled_in_general() {
         let what = raw_what.filter(|w| !same_text(w, raw_title)).map(bound_body);
         return (Some(raw_title.to_owned()), what);
     }
@@ -143,7 +135,7 @@ fn record_choice(request: &Request, chosen: &Choice) -> (String, Option<StepDeta
             .collect();
         let title = match request.questions.as_slice() {
             [only] => only.text.trim().to_owned(),
-            _ if !is_generic_request_title(request.title.trim()) => request.title.trim().to_owned(),
+            _ if !request.is_titled_in_general() => request.title.trim().to_owned(),
             _ => String::new(),
         };
         let inline_subject = if !title.is_empty() {
@@ -257,7 +249,7 @@ fn record_answers(request: &Request, answers: &[QuestionAnswer]) -> (String, Opt
                 [one] => format!("You answered {one}"),
                 [before @ .., last] => format!("You answered {} and {last}", before.join(", ")),
             };
-            if !any_header && !is_generic_request_title(request.title.trim()) {
+            if !any_header && !request.is_titled_in_general() {
                 format!("{base} \u{2014} {}", compact_line(request.title.trim(), STEP_PROMPT_INLINE_CHARS))
             } else if said_parts.is_empty() && !many.is_empty() {
                 format!("{base} \u{2014} {} questions", many.len())
@@ -269,7 +261,7 @@ fn record_answers(request: &Request, answers: &[QuestionAnswer]) -> (String, Opt
 
     let title = match prompt_answers.as_slice() {
         [only] => only.question.clone(),
-        _ if !is_generic_request_title(request.title.trim()) => request.title.trim().to_owned(),
+        _ if !request.is_titled_in_general() => request.title.trim().to_owned(),
         _ => String::new(),
     };
     let detail = prompt_detail(

@@ -856,7 +856,8 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
         if let Some(busy) = busy {
             (Some(said(busy)), None)
         } else {
-            match turn.last() {
+            // Asking an agent beside it adds that agent's card, which is no step of this one's.
+            match turn.iter().rev().find(|step| step.by != By::Role) {
                 Some(step) if step.by == By::Agent => {
                     let kind = step.detail.as_ref().and_then(|d| infer_doing_kind(&step.text, d));
                     (Some(said(&step.text)), kind)

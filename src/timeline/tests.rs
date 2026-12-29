@@ -65,6 +65,8 @@ fn a_glimpse_says_the_step_a_turn_is_on_what_was_said_last_and_how_far_its_to_do
     assert_eq!(glimpse(&steps, false, Some("Drawing")).doing, None, "an ended turn is on no step");
     let talking = glimpse(&steps[..7], true, None);
     assert_eq!(talking.doing, None, "a turn whose agent spoke after its last step is on none");
+    let asked = [&steps[..], &[step(By::Role, "", 0)]].concat();
+    assert_eq!(glimpse(&asked, true, None).doing.as_deref(), Some("cargo test"), "an agent asked beside it is no step");
     let first = glimpse(&steps[..3], false, None);
     assert_eq!(first.said.as_deref(), Some("The Tuesday times were off."));
     assert_eq!(first.todos, None, "a turn with no list has no to-dos");

@@ -1,25 +1,34 @@
 //! Glance: the sessions that need the person or work, as tiles over the pane, each saying what it
-//! is doing, what its agent said last and how far along it is, until it finishes. A tile opens its
-//! session; Glance pressed again, Escape or Back goes back to what the pane showed, which stays
-//! under it as it was. A computer's, while the list of sessions has room beside the pane.
+//! is doing, what its agent said last and how far along it is, until it finishes. The agents beside
+//! a session show on its tile, which stays while any of them works. A tile opens its session, and an
+//! agent on it opens in the Stage beside that; Glance pressed again, Escape or Back goes back to what
+//! the pane showed, which stays under it as it was. A computer's, while the list of sessions has room
+//! beside the pane.
 
-use crate::i18n::{tr, tr_string};
-use std::{cell::Cell, collections::HashMap, path::PathBuf};
+use crate::i18n::{said, tr, tr_string};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
-use icebow_proto::{CiState, SessionId, SessionState, SessionSummary};
+use icebow_proto::{CiState, Request, SessionId, SessionSidecar, SessionState, SessionSummary};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::inbox::{acted_on, at_work, face, gone, needs_you};
+use super::inbox::{acted_on, at_work, face, gone, needs_you, shown_state, when_line};
 use crate::{
-    desk::{Desk, begun},
+    desk::{
+        BoundSidecar, Desk, begun,
+        order::{SessionKey, SidecarActivity, resolve_sidecar_parent, resting},
+    },
     host::Host,
     keybindings::{ActionId, NavZone},
     screens::panels::rex,
     timeline::Glimpse,
     ui::{
-        Face, Glanced, Icon, Ink, NavFocusable, Spot, action_tooltip, bindable, glance, glanced, glides, ink,
-        sidebar_icon_button,
+        Face, Glanced, GlancedSidecar, Icon, Ink, LineField, NavFocusable, Spot, action_tooltip, bindable, glance,
+        glanced, glides, ink, sidebar_icon_button,
     },
 };
 
@@ -136,12 +145,15 @@ pub(super) fn toggle_side(desk: Desk) {
     desk.set_side(None);
 }
 
-/// What the window's bar says while Glance shows: how many sessions work and need the person.
+/// What the window's bar says while Glance shows: how many sessions work and need the person, as
+/// many as have tiles.
 pub(super) fn title(desk: Desk) -> SharedString {
-    let all = desk.sessions();
-    let count = |holds: fn(&SessionSummary) -> bool| all.iter().filter(|listed| holds(&listed.session)).count();
+    let (working, needing) = with_seen(desk, |all| {
+        let count = |stands: SessionState| all.iter().filter(|seen| seen.stands() == Some(stands)).count();
+        (count(SessionState::Running), count(SessionState::Waiting))
+    });
     let (rex_working, rex_needing) = rex_counts(desk);
-    at_work_line(count(at_work) + rex_working, count(needs_you) + rex_needing).into()
+    at_work_line(working + rex_working, needing + rex_needing).into()
 }
 
 fn at_work_line(working: usize, needing: usize) -> String {
@@ -155,7 +167,7 @@ fn at_work_line(working: usize, needing: usize) -> String {
 }
 
 /// The pane with Glance over it while it shows.
-pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> View {
+pub(super) fn over(desk: Desk, field: LineField, rex_open: rex::Open, pane: impl IntoElement) -> View {
     let rex_sessions: Memo<RexSessionMap> = computed(move || {
         if !desk.glancing() {
             return HashMap::new();
@@ -189,6 +201,20 @@ pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> V
     effect(move || {
         drop(opened.get());
         untracked(|| desk.set_glancing(false));
+    });
+    // The tiles take the keyboard from the Line, which has it back as Glance closes.
+    let lent = Cell::new(false);
+    effect(move || {
+        if desk.glancing() {
+            lent.set(untracked(|| field.is_focused()));
+        } else if lent.replace(false) {
+            drop(spawn(async move {
+                next_frame().await;
+                if !untracked(|| desk.glancing()) {
+                    field.focus();
+                }
+            }));
+        }
     });
     // Refresh connected Rex servers whenever Glance opens so active Rex sessions appear promptly.
     effect(move || {
@@ -224,48 +250,146 @@ fn tiles(desk: Desk, rex_sessions: Memo<RexSessionMap>) -> Memo<Vec<Key>> {
         if !on {
             return kept.get();
         }
-        let listed = desk.sessions();
-        let all: Vec<Seen> =
-            listed.iter().map(|listed| (Key::Session(listed.key().0, listed.key().1), &listed.session)).collect();
         let (rex_needs, rex_working) = rex_sessions.with(active_rex_keys);
-        let now = if opening {
-            wanted(&all, &rex_needs, &rex_working)
-        } else {
-            placed(&kept.get(), &all, &rex_needs, &rex_working)
-        };
+        let now = with_seen(desk, |all| {
+            if opening {
+                wanted(all, &rex_needs, &rex_working)
+            } else {
+                placed(&kept.get(), all, &rex_needs, &rex_working)
+            }
+        });
         kept.replace(now.clone());
         now
     });
-    effect(move || {
-        if !desk.glancing() {
-            return;
-        }
-        let now = tiles.get();
-        untracked(|| {
-            for listed in desk.sessions().into_iter().filter(|listed| {
-                let (home, id) = listed.key();
-                now.contains(&Key::Session(home, id))
-            }) {
-                listed.host.follow(&listed.session.id);
-            }
-        });
-    });
+    follow(desk, tiles);
     tiles
 }
 
-/// A session listed, by where it runs and its id.
-type Seen<'a> = (Key, &'a SessionSummary);
+/// Follows the work of the sessions with `tiles`, and of the agents beside them that show there.
+fn follow(desk: Desk, tiles: Memo<Vec<Key>>) {
+    let shown = computed(move || {
+        if !desk.glancing() {
+            return Vec::new();
+        }
+        let hosts = desk.hosts();
+        let mut shown: Vec<SessionKey> = Vec::new();
+        for key in tiles.get() {
+            let Key::Session(home, id) = key else { continue };
+            if let Some(host) = hosts.iter().find(|host| *host.place().home() == home) {
+                let beside = beside(desk, *host, &id);
+                shown.extend(beside.iter().map(|one| (one.host.place().home().clone(), one.session.id.clone())));
+            }
+            shown.push((home, id));
+        }
+        shown
+    });
+    let followed = stored(Vec::new());
+    effect(move || {
+        let now = shown.get();
+        let before = followed.replace(now.clone());
+        untracked(|| {
+            let hosts = desk.hosts();
+            for (home, id) in now.iter().filter(|key| !before.contains(key)) {
+                if let Some(host) = hosts.iter().find(|host| host.place().home() == home) {
+                    host.follow(id);
+                }
+            }
+        });
+    });
+}
+
+/// A session Glance has a tile for while it works or needs the person, with the agents beside it
+/// that do.
+struct Seen<'a> {
+    key: Key,
+    session: &'a SessionSummary,
+    beside: SidecarActivity,
+}
+
+impl Seen<'_> {
+    /// Whether it needs the person or works, by itself or by an agent beside it.
+    fn stands(&self) -> Option<SessionState> {
+        let beside = |has: bool| has && !self.session.archived;
+        if needs_you(self.session) || beside(self.beside.has_waiting()) {
+            Some(SessionState::Waiting)
+        } else if at_work(self.session) || beside(self.beside.has_working()) {
+            Some(SessionState::Running)
+        } else {
+            None
+        }
+    }
+
+    /// When its latest work began, that of the agents beside it too, as the list orders it.
+    fn begun(&self) -> u64 {
+        begun(self.session).max(self.beside.working_begun)
+    }
+}
+
+/// Runs `with` on the sessions listed on every computer, as Glance sees them.
+fn with_seen<R>(desk: Desk, with: impl FnOnce(&[Seen]) -> R) -> R {
+    let listed = desk.sessions();
+    let hosts = desk.hosts();
+    let all: Vec<(SessionKey, &SessionSummary)> = listed.iter().map(|one| (one.key(), &one.session)).collect();
+    with(&seen(&all, &desk.sidecar_activity_map(), |key, role| resolve_sidecar_parent(key, role, &hosts)))
+}
+
+/// `all` sessions as Glance sees them: an agent beside another one listed is part of that one, and
+/// stands for itself only when its session is not there to show it.
+fn seen<'a>(
+    all: &[(SessionKey, &'a SessionSummary)],
+    beside: &HashMap<SessionKey, SidecarActivity>,
+    parent: impl Fn(&SessionKey, &SessionSidecar) -> Option<SessionKey>,
+) -> Vec<Seen<'a>> {
+    let there: HashSet<&SessionKey> =
+        all.iter().filter(|(_, session)| session.role.is_none() && !session.archived).map(|(key, _)| key).collect();
+    let on_another = |key: &SessionKey, session: &SessionSummary| {
+        session.role.as_ref().and_then(|role| parent(key, role)).is_some_and(|parent| there.contains(&parent))
+    };
+    all.iter()
+        .filter(|(key, session)| !on_another(key, session))
+        .map(|(key, session)| Seen {
+            key: Key::Session(key.0.clone(), key.1.clone()),
+            session,
+            beside: beside.get(key).cloned().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The agents beside a session that its tile shows: those that need the person, then those at
+/// work, the newest first, then those whose reply is unread.
+fn beside(desk: Desk, host: Host, id: &SessionId) -> Vec<BoundSidecar> {
+    let unread = |one: &BoundSidecar| desk.is_sidecar_unread(&one.host, &one.session.id);
+    let mut all = desk.sidecars_for(host, id);
+    all.retain(|one| pressing(&one.session, unread(one)).is_some());
+    all.sort_by_key(|one| pressing(&one.session, unread(one)));
+    all
+}
+
+/// Where an agent beside a session comes among the others on its tile, the least first, or `None`
+/// when it has nothing to say there.
+fn pressing(session: &SessionSummary, unread: bool) -> Option<(u8, std::cmp::Reverse<u64>)> {
+    // The same agent is asked again and again, so its latest turn counts, not when it was first asked.
+    let turn = std::cmp::Reverse(session.since_ms.max(session.created_ms));
+    if needs_you(session) {
+        Some((0, turn))
+    } else if at_work(session) {
+        Some((1, turn))
+    } else {
+        unread.then_some((2, std::cmp::Reverse(session.updated_ms)))
+    }
+}
 
 /// The sessions Glance shows as it opens: those that need the person (Icebow sessions, then
 /// blocked/errored Rex sessions), then those at work (newest Icebow sessions first, then working
 /// Rex sessions).
 fn wanted(all: &[Seen], rex_needs: &[Key], rex_working: &[Key]) -> Vec<Key> {
-    let needs = all.iter().filter(|(_, session)| needs_you(session)).map(|(key, _)| key.clone());
-    let mut working: Vec<&Seen> = all.iter().filter(|(_, session)| at_work(session)).collect();
-    working.sort_by_key(|(_, session)| std::cmp::Reverse(begun(session)));
+    let standing = |stands: SessionState| all.iter().filter(move |seen| seen.stands() == Some(stands));
+    let needs = standing(SessionState::Waiting).map(|seen| seen.key.clone());
+    let mut working: Vec<&Seen> = standing(SessionState::Running).collect();
+    working.sort_by_key(|seen| std::cmp::Reverse(seen.begun()));
     needs
         .chain(rex_needs.iter().cloned())
-        .chain(working.into_iter().map(|(key, _)| key.clone()))
+        .chain(working.into_iter().map(|seen| seen.key.clone()))
         .chain(rex_working.iter().cloned())
         .collect()
 }
@@ -291,9 +415,28 @@ fn tile(desk: Desk, rex_open: rex::Open, rex_sessions: Memo<RexSessionMap>, key:
             let face = face(desk, host, of);
             let seen = move || {
                 let session = of();
-                Glanced { face: face(), glimpse: host.glimpse(&session), asks: asks(&session), pull: pull(&session) }
+                let beside = beside(desk, host, &session.id);
+                Glanced {
+                    face: tile_face(face(), &session, &beside),
+                    own: shown_state(&session),
+                    glimpse: host.glimpse(&session),
+                    asks: asks(&session),
+                    pull: pull(&session),
+                    sidecars: beside.iter().map(glanced_sidecar).collect(),
+                }
             };
-            let shown = glanced(seen, spot, move || desk.open_on(&host, &id()));
+            let open_beside = move |key: &SharedString| {
+                let pressed = untracked(|| beside(desk, host, &id())).into_iter().find(|one| sidecar_key(one) == *key);
+                batch(|| {
+                    match pressed {
+                        Some(one) => desk.open_sidecar(&one.host, &one.session.id),
+                        None => desk.open_on(&host, &id()),
+                    }
+                    // Its session may be what the pane already shows, which opens nothing.
+                    desk.set_glancing(false);
+                });
+            };
+            let shown = glanced(seen, spot, move || desk.open_on(&host, &id()), open_beside);
             acted_on(desk, host, id, shown).into_element()
         }
         Key::Rex { home, host_id, session_id } => {
@@ -304,7 +447,7 @@ fn tile(desk: Desk, rex_open: rex::Open, rex_sessions: Memo<RexSessionMap>, key:
             let row_memo = computed(move || rex_sessions.with(|map| map.get(&lookup_key).cloned()));
             let press_key = key_tuple;
             let seen = move || row_memo.with(|row| rex_glanced(desk, host, row.as_ref()));
-            glanced(seen, spot, move || {
+            let on_press = move || {
                 let row = rex_sessions.with_untracked(|map| map.get(&press_key).cloned());
                 if let Some(row) = row {
                     rex_open.pick_session(desk, host, &row);
@@ -312,10 +455,40 @@ fn tile(desk: Desk, rex_open: rex::Open, rex_sessions: Memo<RexSessionMap>, key:
                     desk.set_glancing(false);
                 }
                 host.rex_refresh_list(None);
-            })
-            .into_element()
+            };
+            glanced(seen, spot, on_press, |_| {}).into_element()
         }
     }
+}
+
+/// What tells an agent beside a session from the others on its tile, whichever computers they run on.
+fn sidecar_key(one: &BoundSidecar) -> SharedString {
+    format!("{}\t{}", one.host.place().home().display(), one.session.id.0).into()
+}
+
+fn glanced_sidecar(one: &BoundSidecar) -> GlancedSidecar {
+    let agent = if one.session.agent.is_empty() { &one.sidecar.label } else { &one.session.agent };
+    GlancedSidecar {
+        key: sidecar_key(one),
+        handle: one.sidecar.handle.clone().into(),
+        agent: agent.clone().into(),
+        state: shown_state(&one.session),
+        glimpse: one.host.glimpse(&one.session),
+        asks: asks(&one.session),
+    }
+}
+
+/// The face of a session's row as its tile wears it: the agents beside it have boxes there, so it
+/// has no mark for them, and says how long the only one at work has been rather than its name.
+fn tile_face(face: Face, session: &SessionSummary, beside: &[BoundSidecar]) -> Face {
+    let mut at_it = beside.iter().filter(|one| !resting(&one.session));
+    let when = match (at_it.next(), at_it.next()) {
+        (Some(only), None) if resting(session) && at_work(&only.session) => {
+            when_line(&only.session, only.host.now_ms())
+        }
+        _ => face.when,
+    };
+    Face { when, sidecar: None, ..face }
 }
 
 fn rex_glanced(desk: Desk, host: Host, row: Option<&rex::RexSessionRow>) -> Glanced {
@@ -329,8 +502,8 @@ fn rex_glanced_from_parts(
     format_pwd: impl Fn(&str) -> SharedString,
 ) -> Glanced {
     let Some(row) = row else {
-        return Glanced {
-            face: Face {
+        return Glanced::alone(
+            Face {
                 state: SessionState::Waiting,
                 folders: vec!["Rex".into()],
                 id: SharedString::default(),
@@ -350,10 +523,10 @@ fn rex_glanced_from_parts(
                 quiet: false,
                 sidecar: None,
             },
-            glimpse: Glimpse::default(),
-            asks: Some(tr("app.sessions_glance.blocked")),
-            pull: Some("Rex".into()),
-        };
+            Glimpse::default(),
+            Some(tr("app.sessions_glance.blocked")),
+            Some("Rex".into()),
+        );
     };
     let state_kind = row.aggregate_state();
     let primary = row.primary_pane();
@@ -388,8 +561,8 @@ fn rex_glanced_from_parts(
     } else {
         SharedString::default()
     };
-    Glanced {
-        face: Face {
+    Glanced::alone(
+        Face {
             state: face_state,
             folders: vec!["Rex".into()],
             id: pane_id,
@@ -409,17 +582,17 @@ fn rex_glanced_from_parts(
             quiet: false,
             sidecar: None,
         },
-        glimpse: Glimpse { doing, doing_kind: None, said: context_line, todos: None, steps: 0 },
+        Glimpse { doing, doing_kind: None, said: context_line, todos: None, steps: 0 },
         asks,
         pull,
-    }
+    )
 }
 
 /// What a session that needs the person asks of them: its request, or what Icebow offers after its
 /// push.
 fn asks(session: &SessionSummary) -> Option<SharedString> {
     if let Some(request) = &session.request {
-        return Some(request.title.clone().into());
+        return asked(request);
     }
     match session.ci.as_ref().map(|ci| ci.state) {
         Some(CiState::Offered) => Some(tr("app.sessions_feed.watch_the_ci_of_this_push")),
@@ -431,6 +604,19 @@ fn asks(session: &SessionSummary) -> Option<SharedString> {
     }
 }
 
+/// What a request asks, in a line: its title, or, when that says only that the agent asks, what it
+/// is for or the first of its questions.
+fn asked(request: &Request) -> Option<SharedString> {
+    if request.plan.is_none() && request.is_titled_in_general() {
+        let questions = request.questions.iter().map(|question| question.text.as_str());
+        let mut lines = request.what.as_deref().into_iter().chain(questions).flat_map(str::lines).map(str::trim);
+        if let Some(line) = lines.find(|line| !line.is_empty()) {
+            return Some(line.to_owned().into());
+        }
+    }
+    Some(request.title.trim()).filter(|title| !title.is_empty()).map(said)
+}
+
 /// The pull request a session follows, or the one its push went to.
 fn pull(session: &SessionSummary) -> Option<SharedString> {
     let watched = session.pr_watch.as_ref().map(|watch| watch.number);
@@ -440,16 +626,36 @@ fn pull(session: &SessionSummary) -> Option<SharedString> {
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{Request, SessionState};
-
     use super::*;
+    use crate::desk::order::collect_sidecar_activity;
 
     fn session(id: &str, state: SessionState, created_ms: u64) -> SessionSummary {
         SessionSummary { state, created_ms, settled: false, ..gone(&SessionId(id.into())) }
     }
 
+    fn key(id: &str) -> SessionKey {
+        (PathBuf::from("home"), SessionId(id.into()))
+    }
+
+    /// `all`, listed on one computer, as Glance sees them.
     fn seen(all: &[SessionSummary]) -> Vec<Seen<'_>> {
-        all.iter().map(|session| (Key::Session(PathBuf::from("home"), session.id.clone()), session)).collect()
+        let parent = |key: &SessionKey, role: &SessionSidecar| Some((key.0.clone(), role.parent.clone()));
+        let all: Vec<(SessionKey, &SessionSummary)> = all.iter().map(|one| (key(&one.id.0), one)).collect();
+        super::seen(&all, &collect_sidecar_activity(&all, parent), parent)
+    }
+
+    fn beside(parent: &str, session: SessionSummary) -> SessionSummary {
+        let role = SessionSidecar {
+            agent_id: "codex-acp".into(),
+            handle: "codex".into(),
+            label: "Codex".into(),
+            parent: SessionId(parent.into()),
+            parent_host: None,
+            access: icebow_proto::SidecarAccess::ReadOnly,
+            model: None,
+            effort: None,
+        };
+        SessionSummary { role: Some(role), ..session }
     }
 
     fn ids(all: &[Key]) -> Vec<String> {
@@ -525,6 +731,84 @@ mod tests {
         assert_eq!(ids(&wanted(&seen(&all), &[], &[])), ["w4", "w3", "w1"]);
         assert_eq!(asks(&all[3]).as_deref(), Some("Allow npm install?"));
         assert_eq!(asks(&all[0]), None);
+        let unsaid = |what: &str, plan: Option<&str>| {
+            let request = all[3].request.clone().expect("the session that asks has a request");
+            let title = "It asks to be allowed this.".into();
+            asked(&Request { title, what: Some(what.into()), plan: plan.map(Into::into), ..request })
+        };
+        let told = unsaid("\nnpm install\nnpm test", None);
+        assert_eq!(told.as_deref(), Some("npm install"), "what it is for, when its title does not say");
+        let plan = unsaid("Plan", Some("# Plan"));
+        assert_eq!(plan.as_deref(), Some("It asks to be allowed this."), "a plan's name is no question");
+        let question = |text: &str| icebow_proto::Question { text: text.into(), ..Default::default() };
+        let form = |title: &str, questions: Vec<icebow_proto::Question>| {
+            let request = all[3].request.clone().expect("the session that asks has a request");
+            asked(&Request { title: title.into(), questions, ..request })
+        };
+        let two = vec![question("Which database?"), question("Which ports?")];
+        assert_eq!(form("It asks you 2 things.", two).as_deref(), Some("Which database?"), "its first question");
+        assert_eq!(form("", Vec::new()), None, "with nothing said, the tile says that it waits");
+    }
+
+    #[test]
+    fn a_session_whose_agent_beside_it_works_has_the_tile_and_the_agent_none() {
+        let all = [
+            session("w1", SessionState::Done, 10),
+            beside("w1", session("w1-side", SessionState::Running, 40)),
+            session("w2", SessionState::Running, 30),
+            session("w3", SessionState::Running, 20),
+            beside("w3", session("w3-side", SessionState::Waiting, 25)),
+            session("w4", SessionState::Done, 50),
+            beside("w4", session("w4-side", SessionState::Done, 60)),
+        ];
+        let seen = seen(&all);
+        assert_eq!(ids(&wanted(&seen, &[], &[])), ["w3", "w1", "w2"], "asked first, then by the newest work");
+        let standing = |stands| seen.iter().filter(|seen| seen.stands() == Some(stands)).count();
+        assert_eq!((standing(SessionState::Running), standing(SessionState::Waiting)), (2, 1), "as the bar counts");
+    }
+
+    #[test]
+    fn an_agent_beside_a_session_that_is_not_there_to_show_it_keeps_a_tile_of_its_own() {
+        let lost = [beside("w1", session("w1-side", SessionState::Running, 10))];
+        assert_eq!(ids(&wanted(&seen(&lost), &[], &[])), ["w1-side"]);
+        let archived = [
+            SessionSummary { archived: true, ..session("w1", SessionState::Done, 5) },
+            beside("w1", session("w1-side", SessionState::Running, 10)),
+        ];
+        assert_eq!(ids(&wanted(&seen(&archived), &[], &[])), ["w1-side"]);
+    }
+
+    #[test]
+    fn a_tile_stays_in_its_place_as_the_work_passes_between_a_session_and_the_agent_beside_it() {
+        let own = |own, side| {
+            [
+                session("w1", own, 10),
+                beside("w1", session("w1-side", side, 40)),
+                session("w2", SessionState::Running, 30),
+            ]
+        };
+        let first = own(SessionState::Running, SessionState::Done);
+        let shown = wanted(&seen(&first), &[], &[]);
+        assert_eq!(ids(&shown), ["w2", "w1"]);
+        let then = own(SessionState::Done, SessionState::Running);
+        assert_eq!(ids(&placed(&shown, &seen(&then), &[], &[])), ["w2", "w1"]);
+        let done = own(SessionState::Done, SessionState::Done);
+        assert_eq!(ids(&placed(&shown, &seen(&done), &[], &[])), ["w2"], "it goes once both have finished");
+    }
+
+    #[test]
+    fn the_agent_that_needs_the_person_comes_first_then_the_newest_at_work_then_an_unread_reply() {
+        let rank = |state, created_ms, unread| pressing(&session("w1", state, created_ms), unread);
+        let asks = rank(SessionState::Waiting, 1, false);
+        let (newer, older) = (rank(SessionState::Running, 9, false), rank(SessionState::Running, 5, false));
+        let replied = rank(SessionState::Done, 20, true);
+        assert!(asks < newer && newer < older && older < replied);
+        assert_eq!(rank(SessionState::Done, 20, false), None, "a reply read has nothing more to say");
+        let again = |state, turn| SessionSummary { since_ms: turn, updated_ms: turn, ..session("w1", state, 1) };
+        let asked_again = pressing(&again(SessionState::Running, 30), false);
+        assert!(asked_again < newer, "one asked again counts from its latest turn");
+        let (late, early) = (again(SessionState::Done, 50), again(SessionState::Done, 40));
+        assert!(pressing(&late, true) < pressing(&early, true), "the latest reply first");
     }
 
     #[test]

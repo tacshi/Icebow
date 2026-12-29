@@ -97,6 +97,19 @@ pub struct Request {
     pub url: Option<String>,
 }
 
+impl Request {
+    /// Whether its title says only that the agent asks, and not what for, as when the agent gave no
+    /// reason: `what` then says more.
+    pub fn is_titled_in_general(&self) -> bool {
+        let title = self.title.trim();
+        title.is_empty()
+            || title == "It asks to be allowed this."
+            || title == "It has a plan for you to approve."
+            || title == "Please answer the following questions."
+            || (title.starts_with("It asks you ") && title.ends_with(" things."))
+    }
+}
+
 /// One thing the agent asks the person.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Question {
