@@ -3016,6 +3016,14 @@
           "description": "プロジェクトフォルダーからの任意のフォールバック .apk 相対パス（空欄の場合は一般的なビルド出力フォルダーを自動検出）。",
           "label": "フォールバック APK 相対パス（任意）"
         },
+        "cloudflare_hostname": {
+          "description": "そのトンネルにつながるホスト名（例: ota.example.com）です。`cloudflared tunnel route dns` で設定します。ホスト名はコンピュータごとに異なります。",
+          "label": "Cloudflare トンネルのホスト名（任意）"
+        },
+        "cloudflare_tunnel": {
+          "description": "インストールリンクに使う自分の Cloudflare トンネルです。`cloudflared tunnel create` で作成します。アドレスが変わらないため、Quick Tunnel より早くリンクが使えるようになります。トンネルはコンピュータごとに別のものが必要です。",
+          "label": "Cloudflare トンネル名（任意）"
+        },
         "default_ttl": {
           "description": "新しい OTA インストールリンクのデフォルト有効期限。",
           "label": "デフォルトのリンク有効期限",

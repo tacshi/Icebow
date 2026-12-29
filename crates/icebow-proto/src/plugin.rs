@@ -123,6 +123,9 @@ pub struct PluginConfigField {
     pub default_value: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<PluginConfigChoice>,
+    /// Whether each computer keeps a value of its own, which is not synced to the ones paired with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub per_computer: bool,
 }
 
 /// Write-only secret status reported to clients (secret values never cross `icebow/2` back to UI).

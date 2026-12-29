@@ -3016,6 +3016,14 @@
           "description": "Chemin .apk de secours facultatif relatif au dossier du projet (laissez vide pour détecter automatiquement les dossiers de sortie courants).",
           "label": "Chemin relatif APK de secours (facultatif)"
         },
+        "cloudflare_hostname": {
+          "description": "Le nom d’hôte qui mène à ce tunnel, par exemple ota.example.com, défini avec `cloudflared tunnel route dns`. Chaque ordinateur a le sien.",
+          "label": "Nom d’hôte du tunnel Cloudflare (facultatif)"
+        },
+        "cloudflare_tunnel": {
+          "description": "Votre propre tunnel Cloudflare pour les liens d’installation, créé avec `cloudflared tunnel create`. Son adresse ne change pas : les liens sont prêts plus vite qu’avec un Quick Tunnel. Chaque ordinateur a besoin de son propre tunnel.",
+          "label": "Nom du tunnel Cloudflare (facultatif)"
+        },
         "default_ttl": {
           "description": "Délai d'expiration par défaut pour les nouveaux liens d'installation OTA.",
           "label": "Durée de validité par défaut du lien",

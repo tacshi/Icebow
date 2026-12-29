@@ -13,6 +13,7 @@ import {
   inspectIpa,
   inspectPackage,
 } from './inspect.mjs';
+import { joinNamedTunnel, namedTunnelHint, namedTunnelSettings } from './named-tunnel.mjs';
 import {
   PLATFORMS,
   computeFreshness,
@@ -49,11 +50,14 @@ const MAX_TTL_MINUTES = 60;
 const DEFAULT_MAX_DOWNLOADS = 3;
 const MIN_MAX_DOWNLOADS = 1;
 const MAX_MAX_DOWNLOADS = 20;
+const PROVIDERS = ['tailscale-serve', 'tailscale-funnel', 'cloudflare-tunnel', 'cloudflared', 'lan', 'loopback'];
 const RESERVE_MINUTES = [5, 15, 30, MAX_TTL_MINUTES];
 const RESERVE_DOWNLOADS = [1, 3, 5, 10, MAX_MAX_DOWNLOADS];
 const DOWNLOAD_GRACE_MS = 5000;
 const SERVE_SYNC_BUDGET_MS = 10000;
 const MAX_VERIFY_MS = 12 * 60 * 1000;
+// A named tunnel's hostname is known already: when it does not lead here soon, something is set up wrong.
+const NAMED_TUNNEL_VERIFY_MS = 60 * 1000;
 const VERIFY_FAST_INTERVAL_MS = 1500;
 const VERIFY_SLOW_INTERVAL_MS = 5000;
 const VERIFY_FAST_PHASE_MS = 30000;
@@ -71,6 +75,9 @@ const CONFIG_KEYS = [
   'apk_rel_path',
 ];
 
+// Settings of this computer, which no project has its own of.
+const COMPUTER_CONFIG_KEYS = ['default_ttl', 'cloudflare_tunnel', 'cloudflare_hostname'];
+
 const DEFAULT_CONFIG = {
   ios_build_command: '',
   ios_release_build_command: '',
@@ -79,6 +86,8 @@ const DEFAULT_CONFIG = {
   android_release_build_command: '',
   apk_rel_path: '',
   default_ttl: '30',
+  cloudflare_tunnel: '',
+  cloudflare_hostname: '',
 };
 
 const shares = new Map();
@@ -245,7 +254,7 @@ function serializeShare(entry) {
 function normalizeConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const out = { ...DEFAULT_CONFIG };
-  for (const key of [...CONFIG_KEYS, 'default_ttl']) {
+  for (const key of [...CONFIG_KEYS, ...COMPUTER_CONFIG_KEYS]) {
     const val = typeof src[key] === 'string' ? src[key].trim() : '';
     if (val) out[key] = val;
   }
@@ -492,6 +501,11 @@ function serializeBuild(build) {
   };
 }
 
+function namedTunnelReady(providers) {
+  const settings = namedTunnelSettings(cachedConfig);
+  return Boolean(providers.cloudflared && settings && !settings.problem);
+}
+
 function serializeState() {
   const existingRecent = recentPackages.filter((item) => {
     if (!item || !item.file) return false;
@@ -506,6 +520,7 @@ function serializeState() {
     hostPlatform: process.platform,
     providers: {
       tailscale: prov.tailscale,
+      cloudflareTunnel: namedTunnelReady(prov),
       cloudflared: prov.cloudflared,
       lan: prov.lan,
     },
@@ -549,6 +564,7 @@ function stopShare(id, reason = 'stopped') {
   if (entry.rlOut) entry.rlOut.close();
   if (entry.rlErr) entry.rlErr.close();
   if (entry.child && !entry.child.killed) entry.child.kill('SIGTERM');
+  if (entry.leaveTunnel) entry.leaveTunnel();
   if (entry.tailscaleHttpsPort && (entry.provider === 'tailscale-serve' || entry.provider === 'tailscale-funnel')) {
     const subcmd = entry.provider === 'tailscale-funnel' ? 'funnel' : 'serve';
     try {
@@ -581,153 +597,159 @@ function stopAllShares(filterFn = () => true) {
   return stopped;
 }
 
-function startLocalHttpServer(entry, bindHost = '127.0.0.1') {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const commonHeaders = {
-        'Cache-Control': 'no-store',
-        'X-Robots-Tag': 'noindex, nofollow',
-        'X-Content-Type-Options': 'nosniff',
-      };
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        res.writeHead(405, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Method Not Allowed\n');
-        return;
-      }
+// Answers for the shares `findShare` gives for a token.
+function createShareServer(findShare) {
+  return http.createServer((req, res) => {
+    const commonHeaders = {
+      'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex, nofollow',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed\n');
+      return;
+    }
 
-      const rawUrl = new URL(req.url || '/', 'http://127.0.0.1');
-      const parts = rawUrl.pathname.split('/').filter(Boolean);
-      if (parts.length < 2 || parts[0] !== 't' || !constantTimeTokenMatch(parts[1], entry.token)) {
-        res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Not Found\n');
-        return;
-      }
-
-      const resource = parts.slice(2).join('/') || 'install.html';
-      const effectiveBase = entry.baseUrl || `http://127.0.0.1:${entry.localPort}`;
-      const isIos = entry.platform === 'ios';
-      const manifestUrl = `${effectiveBase}/t/${entry.token}/manifest.plist`;
-      const ipaUrl = `${effectiveBase}/t/${entry.token}/app.ipa`;
-      const apkUrl = `${effectiveBase}/t/${entry.token}/app.apk`;
-
-      if (resource === 'install.html') {
-        const html = buildInstallPage(entry.meta, { manifestUrl, apkUrl }, entry);
-        const body = Buffer.from(html, 'utf8');
-        res.writeHead(200, {
-          ...commonHeaders,
-          [SHARE_HEADER]: entry.id,
-          'Content-Type': 'text/html; charset=utf-8',
-          'Content-Length': body.length,
-        });
-        if (req.method === 'HEAD') res.end();
-        else res.end(body);
-        return;
-      }
-
-      if (isIos && resource === 'manifest.plist') {
-        const xml = buildManifestPlist(entry.meta, ipaUrl);
-        const body = Buffer.from(xml, 'utf8');
-        res.writeHead(200, {
-          ...commonHeaders,
-          'Content-Type': 'application/xml; charset=utf-8',
-          'Content-Length': body.length,
-        });
-        if (req.method === 'HEAD') res.end();
-        else res.end(body);
-        return;
-      }
-
-      const expectedPkgResource = isIos ? 'app.ipa' : 'app.apk';
-      if (resource === expectedPkgResource) {
-        let stat;
-        try {
-          stat = fs.statSync(entry.filePath);
-        } catch {
-          res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end('Package no longer available\n');
-          return;
-        }
-        const total = stat.size;
-        const range = parseSingleByteRange(req.headers.range, total);
-        if (range && range.invalid) {
-          res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
-          res.end();
-          return;
-        }
-
-        const start = range ? range.start : 0;
-        const end = range ? range.end : total - 1;
-        const chunkLength = end - start + 1;
-        const statusCode = range ? 206 : 200;
-        const ext = isIos ? '.ipa' : '.apk';
-        const asciiBase = entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '') || 'app';
-        const utf8Name = encodeURIComponent(`${entry.meta.appName || 'app'}${ext}`);
-        const headers = {
-          ...commonHeaders,
-          'Content-Type': isIos ? 'application/octet-stream' : 'application/vnd.android.package-archive',
-          'Accept-Ranges': 'bytes',
-          'Content-Length': chunkLength,
-          'Content-Disposition': `attachment; filename="${asciiBase}${ext}"; filename*=UTF-8''${utf8Name}`,
-        };
-        if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
-
-        res.writeHead(statusCode, headers);
-        if (req.method === 'HEAD') {
-          res.end();
-          return;
-        }
-
-        const isFinalChunk = total > 0 && end === total - 1 && (!range || chunkLength > 1 || total === 1);
-        entry.activeDownloads = (entry.activeDownloads || 0) + 1;
-        let decremented = false;
-        const releaseActive = () => {
-          if (decremented) return;
-          decremented = true;
-          entry.activeDownloads = Math.max(0, (entry.activeDownloads || 1) - 1);
-        };
-
-        const stream = fs.createReadStream(entry.filePath, { start, end });
-        res.on('close', () => {
-          releaseActive();
-          if (!stream.destroyed) stream.destroy();
-        });
-        stream.on('error', () => {
-          releaseActive();
-          if (!res.headersSent) res.writeHead(500);
-          res.end();
-        });
-        stream.on('end', () => {
-          releaseActive();
-          if (isFinalChunk && !res.destroyed && shares.get(entry.id) === entry) {
-            entry.downloads += 1;
-            appendLog(entry, `Served ${ext} (${entry.downloads}/${entry.maxDownloads})`);
-            pushCanvasState();
-            if (entry.downloads >= entry.maxDownloads && !entry.graceTimer) {
-              appendLog(entry, 'Download limit reached; closing link shortly.');
-              const scheduleClose = () => {
-                entry.graceTimer = setTimeout(async () => {
-                  if (shares.get(entry.id) !== entry) return;
-                  if ((entry.activeDownloads || 0) > 0 && Date.now() < entry.expiresAt) {
-                    scheduleClose();
-                    return;
-                  }
-                  if (stopShare(entry.id, 'completed')) {
-                    await pushCanvasState();
-                    await syncDockBadge();
-                  }
-                }, DOWNLOAD_GRACE_MS);
-              };
-              scheduleClose();
-            }
-          }
-        });
-        stream.pipe(res);
-        return;
-      }
-
+    const rawUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const parts = rawUrl.pathname.split('/').filter(Boolean);
+    const entry = parts[0] === 't' ? findShare(parts[1]) : null;
+    if (!entry) {
       res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found\n');
-    });
+      return;
+    }
+
+    const resource = parts.slice(2).join('/') || 'install.html';
+    const effectiveBase = entry.baseUrl || `http://127.0.0.1:${entry.localPort}`;
+    const isIos = entry.platform === 'ios';
+    const manifestUrl = `${effectiveBase}/t/${entry.token}/manifest.plist`;
+    const ipaUrl = `${effectiveBase}/t/${entry.token}/app.ipa`;
+    const apkUrl = `${effectiveBase}/t/${entry.token}/app.apk`;
+
+    if (resource === 'install.html') {
+      const html = buildInstallPage(entry.meta, { manifestUrl, apkUrl }, entry);
+      const body = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        ...commonHeaders,
+        [SHARE_HEADER]: entry.id,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': body.length,
+      });
+      if (req.method === 'HEAD') res.end();
+      else res.end(body);
+      return;
+    }
+
+    if (isIos && resource === 'manifest.plist') {
+      const xml = buildManifestPlist(entry.meta, ipaUrl);
+      const body = Buffer.from(xml, 'utf8');
+      res.writeHead(200, {
+        ...commonHeaders,
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Content-Length': body.length,
+      });
+      if (req.method === 'HEAD') res.end();
+      else res.end(body);
+      return;
+    }
+
+    const expectedPkgResource = isIos ? 'app.ipa' : 'app.apk';
+    if (resource === expectedPkgResource) {
+      let stat;
+      try {
+        stat = fs.statSync(entry.filePath);
+      } catch {
+        res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Package no longer available\n');
+        return;
+      }
+      const total = stat.size;
+      const range = parseSingleByteRange(req.headers.range, total);
+      if (range && range.invalid) {
+        res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+
+      const start = range ? range.start : 0;
+      const end = range ? range.end : total - 1;
+      const chunkLength = end - start + 1;
+      const statusCode = range ? 206 : 200;
+      const ext = isIos ? '.ipa' : '.apk';
+      const asciiBase = entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '') || 'app';
+      const utf8Name = encodeURIComponent(`${entry.meta.appName || 'app'}${ext}`);
+      const headers = {
+        ...commonHeaders,
+        'Content-Type': isIos ? 'application/octet-stream' : 'application/vnd.android.package-archive',
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkLength,
+        'Content-Disposition': `attachment; filename="${asciiBase}${ext}"; filename*=UTF-8''${utf8Name}`,
+      };
+      if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+
+      res.writeHead(statusCode, headers);
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+
+      const isFinalChunk = total > 0 && end === total - 1 && (!range || chunkLength > 1 || total === 1);
+      entry.activeDownloads = (entry.activeDownloads || 0) + 1;
+      let decremented = false;
+      const releaseActive = () => {
+        if (decremented) return;
+        decremented = true;
+        entry.activeDownloads = Math.max(0, (entry.activeDownloads || 1) - 1);
+      };
+
+      const stream = fs.createReadStream(entry.filePath, { start, end });
+      res.on('close', () => {
+        releaseActive();
+        if (!stream.destroyed) stream.destroy();
+      });
+      stream.on('error', () => {
+        releaseActive();
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
+      stream.on('end', () => {
+        releaseActive();
+        if (isFinalChunk && !res.destroyed && shares.get(entry.id) === entry) {
+          entry.downloads += 1;
+          appendLog(entry, `Served ${ext} (${entry.downloads}/${entry.maxDownloads})`);
+          pushCanvasState();
+          if (entry.downloads >= entry.maxDownloads && !entry.graceTimer) {
+            appendLog(entry, 'Download limit reached; closing link shortly.');
+            const scheduleClose = () => {
+              entry.graceTimer = setTimeout(async () => {
+                if (shares.get(entry.id) !== entry) return;
+                if ((entry.activeDownloads || 0) > 0 && Date.now() < entry.expiresAt) {
+                  scheduleClose();
+                  return;
+                }
+                if (stopShare(entry.id, 'completed')) {
+                  await pushCanvasState();
+                  await syncDockBadge();
+                }
+              }, DOWNLOAD_GRACE_MS);
+            };
+            scheduleClose();
+          }
+        }
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found\n');
+  });
+}
+
+function startLocalHttpServer(entry, bindHost = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    const server = createShareServer((token) => (constantTimeTokenMatch(token, entry.token) ? entry : null));
 
     server.on('error', reject);
     server.listen(0, bindHost, () => {
@@ -765,34 +787,10 @@ function armExpiryTimer(entry, ttlMs) {
   if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
   entry.expiresAt = Date.now() + ttlMs;
   entry.expiryTimer = setTimeout(async () => {
-    const expiredSession = entry.session;
-    const expiredPostCard = entry.postCard;
-    const expiredId = entry.id;
-    const appName = entry.meta.appName;
-    const platLabel = PLATFORMS[entry.platform].label;
-    if (stopShare(expiredId, 'expired')) {
+    if (stopShare(entry.id, 'expired')) {
       await pushCanvasState();
       await syncDockBadge();
-      if (expiredPostCard && expiredSession) {
-        try {
-          const reserve = reserveForm(expiredId);
-          await hostCall('sessions.post_card', {
-            session: expiredSession,
-            card_id: `mobile-ota-${expiredId}`,
-            title: `${platLabel} OTA Link Expired (${appName})`,
-            subtitle: expiredId,
-            body: 'The temporary install link expired. **Re-serve** makes a fresh one right away, without rebuilding.',
-            tone: 'neutral',
-            blocks: reserve.blocks,
-            actions: [
-              reserve.action,
-              { id: 'open_installer', label: 'Open Installer', primary: false, open_canvas: 'installer' },
-            ],
-          });
-        } catch {
-          // Ignore card update failure.
-        }
-      }
+      await postEndedCard(entry, { title: 'Expired', said: 'The temporary install link expired.', tone: 'neutral' });
     }
   }, ttlMs);
 }
@@ -812,6 +810,38 @@ function waitCancelable(entry, ms) {
       resolve(false);
     };
   });
+}
+
+// Turns the card of a link that worked into one that says it has ended and offers a fresh one.
+async function postEndedCard(entry, { title, said, reason = '', tone }) {
+  if (!entry.postCard || !entry.session) return;
+  const reserve = reserveForm(entry.id);
+  try {
+    await hostCall('sessions.post_card', {
+      session: entry.session,
+      card_id: `mobile-ota-${entry.id}`,
+      title: `${PLATFORMS[entry.platform].label} OTA Link ${title} (${entry.meta.appName})`,
+      subtitle: entry.id,
+      body: `${said}${reason ? `\n\n- **Reason:** ${reason}\n\n` : ' '}**Re-serve** makes a fresh one right away, without rebuilding.`,
+      tone,
+      blocks: reserve.blocks,
+      actions: [
+        reserve.action,
+        { id: 'open_installer', label: 'Open Installer', primary: false, open_canvas: 'installer' },
+      ],
+    });
+  } catch {
+    // Ignore card update failure.
+  }
+}
+
+// Says in its session why a link ended by itself, before it was ready or after.
+async function postLostCard(entry, wasPending, reason) {
+  if (wasPending) {
+    await postVerificationFailureCard(entry, reason);
+  } else {
+    await postEndedCard(entry, { title: 'Stopped', said: 'The install link stopped working.', reason, tone: 'warning' });
+  }
 }
 
 async function postVerificationFailureCard(entry, reason) {
@@ -909,7 +939,7 @@ function startVerification(entry, options = {}) {
   if (entry.verifyPromise) return entry.verifyPromise;
 
   const probe = options.probe || probeShareReady;
-  const maxVerifyMs = options.maxVerifyMs ?? MAX_VERIFY_MS;
+  const maxVerifyMs = options.maxVerifyMs ?? entry.maxVerifyMs ?? MAX_VERIFY_MS;
   const fastIntervalMs = options.fastIntervalMs ?? VERIFY_FAST_INTERVAL_MS;
   const slowIntervalMs = options.slowIntervalMs ?? VERIFY_SLOW_INTERVAL_MS;
   const fastPhaseMs = options.fastPhaseMs ?? VERIFY_FAST_PHASE_MS;
@@ -937,7 +967,7 @@ function startVerification(entry, options = {}) {
 
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        const msg = `Timed out waiting for link readiness (${reason}).`;
+        const msg = [`Timed out waiting for link readiness (${reason}).`, entry.verifyHint].filter(Boolean).join(' ');
         appendLog(entry, msg);
         stopShare(entry.id, 'failed');
         await pushCanvasState();
@@ -963,6 +993,78 @@ function startVerification(entry, options = {}) {
   });
 
   return entry.verifyPromise;
+}
+
+// The transport that serves a package of `platform`. Throws when it could not: a build asks first, so
+// that it does not run only to end in a package that cannot be served.
+function chooseProvider(provider, platform) {
+  const providers = detectProviders();
+  const namedTunnel = namedTunnelSettings(cachedConfig);
+  let chosen = String(provider || 'auto').trim();
+  if (chosen === 'auto') {
+    if (providers.tailscale) chosen = 'tailscale-serve';
+    else if (providers.cloudflared && namedTunnel) chosen = 'cloudflare-tunnel';
+    else if (providers.cloudflared) chosen = 'cloudflared';
+    else if (platform === 'android' && providers.lan) chosen = 'lan';
+    else {
+      throw new Error(
+        platform === 'android'
+          ? 'No OTA transport provider is ready. Start Tailscale (`tailscale serve`/`funnel`), install `cloudflared`, or connect to a LAN network.'
+          : 'No HTTPS tunnel provider is ready for iOS OTA. Start Tailscale (`tailscale serve`/`funnel`) or install `cloudflared`.',
+      );
+    }
+  }
+  if (!PROVIDERS.includes(chosen)) {
+    throw new Error(`Unsupported provider: ${chosen}`);
+  }
+  if (chosen === 'cloudflare-tunnel') {
+    if (!namedTunnel) {
+      throw new Error(
+        'No Cloudflare tunnel is set up on this computer. Fill in its name and hostname in the plugin\'s settings, or use `cloudflared` for a Quick Tunnel.',
+      );
+    }
+    if (namedTunnel.problem) throw new Error(namedTunnel.problem);
+    if (!providers.cloudflared) throw new Error('`cloudflared` is not installed on this computer.');
+  }
+  if (chosen === 'lan') {
+    if (platform === 'ios') {
+      throw new Error(
+        'iOS OTA requires trusted HTTPS (`tailscale-serve`, `tailscale-funnel`, `cloudflare-tunnel`, or `cloudflared`). Local Wi-Fi `lan` HTTP is only supported for Android .apk installs.',
+      );
+    }
+    if (!providers.lanIp) {
+      throw new Error('No local Wi-Fi / LAN IPv4 address detected on this host.');
+    }
+  }
+  return chosen;
+}
+
+function findNamedTunnelShare(token) {
+  for (const entry of shares.values()) {
+    if (entry.provider === 'cloudflare-tunnel' && constantTimeTokenMatch(token, entry.token)) return entry;
+  }
+  return null;
+}
+
+async function startOnNamedTunnel(entry) {
+  const { tunnel, hostname } = namedTunnelSettings(cachedConfig);
+  entry.maxVerifyMs = NAMED_TUNNEL_VERIFY_MS;
+  entry.verifyHint = namedTunnelHint({ tunnel, hostname });
+  const { ready, leave } = joinNamedTunnel(tunnel, {
+    createServer: () => createShareServer(findNamedTunnelShare),
+    onLog: (line) => appendLog(entry, line),
+    onLost: async (why) => {
+      const wasPending = entry.status === 'verifying';
+      if (!stopShare(entry.id, 'failed')) return;
+      await pushCanvasState();
+      await syncDockBadge();
+      await postLostCard(entry, wasPending, why);
+    },
+  });
+  entry.leaveTunnel = leave;
+  entry.localPort = await ready;
+  entry.baseUrl = `https://${hostname}`;
+  return entry.localPort;
 }
 
 async function servePackage({
@@ -991,32 +1093,7 @@ async function servePackage({
     Math.max(MIN_MAX_DOWNLOADS, Math.round(Number(max_downloads) || DEFAULT_MAX_DOWNLOADS)),
   );
 
-  let chosen = String(provider || 'auto').trim();
-  if (chosen === 'auto') {
-    if (providers.tailscale) chosen = 'tailscale-serve';
-    else if (providers.cloudflared) chosen = 'cloudflared';
-    else if (platform === 'android' && providers.lan) chosen = 'lan';
-    else {
-      throw new Error(
-        platform === 'android'
-          ? 'No OTA transport provider is ready. Start Tailscale (`tailscale serve`/`funnel`), install `cloudflared`, or connect to a LAN network.'
-          : 'No HTTPS tunnel provider is ready for iOS OTA. Start Tailscale (`tailscale serve`/`funnel`) or install `cloudflared`.',
-      );
-    }
-  }
-  if (!['tailscale-serve', 'tailscale-funnel', 'cloudflared', 'lan', 'loopback'].includes(chosen)) {
-    throw new Error(`Unsupported provider: ${chosen}`);
-  }
-  if (chosen === 'lan') {
-    if (platform === 'ios') {
-      throw new Error(
-        'iOS OTA requires trusted HTTPS (`tailscale-serve`, `tailscale-funnel`, or `cloudflared`). Local Wi-Fi `lan` HTTP is only supported for Android .apk installs.',
-      );
-    }
-    if (!providers.lanIp) {
-      throw new Error('No local Wi-Fi / LAN IPv4 address detected on this host.');
-    }
-  }
+  const chosen = chooseProvider(provider, platform);
 
   const serveStartedAt = Date.now();
   const id = crypto.randomBytes(4).toString('hex');
@@ -1049,12 +1126,22 @@ async function servePackage({
     verifyPromise: null,
     verifyAborted: false,
     cancelVerifyWait: null,
+    maxVerifyMs: null,
+    verifyHint: '',
+    leaveTunnel: null,
   };
 
   shares.set(id, entry);
   try {
     const bindHost = chosen === 'lan' ? '0.0.0.0' : '127.0.0.1';
-    const localPort = await startLocalHttpServer(entry, bindHost);
+    const localPort =
+      chosen === 'cloudflare-tunnel'
+        ? await startOnNamedTunnel(entry)
+        : await startLocalHttpServer(entry, bindHost);
+    if (shares.get(id) !== entry) {
+      entry.server?.close();
+      throw new Error(`${platLabel} OTA share ${id} was stopped while it was starting.`);
+    }
     armExpiryTimer(entry, MAX_VERIFY_MS + 60 * 1000);
 
     const tunnelHooks = {
@@ -1063,7 +1150,7 @@ async function servePackage({
       pushCanvasState,
       stopShare,
       startVerification,
-      postVerificationFailureCard,
+      postLostCard,
     };
 
     if (chosen === 'loopback') {
@@ -1090,6 +1177,8 @@ async function servePackage({
       if (entry.postCard && entry.session) {
         await postSessionArtifacts(entry);
       }
+    } else if (chosen === 'cloudflare-tunnel') {
+      entry.status = 'verifying';
     } else if (chosen === 'cloudflared') {
       await attachTunnelProcess(
         entry,
@@ -1453,6 +1542,7 @@ async function prepareBuild({
       `No ${spec.label} ${normalizedMode} build command configured for ${target.name}. Configure a custom build script for this project in the Mobile OTA Installer panel.`,
     );
   }
+  chooseProvider(provider, inferredPlatform);
   const started = await hostCall('jobs.start', {
     command_key: commandKey,
     folder: target.path,
@@ -1761,7 +1851,12 @@ function startStdioServer() {
         return {
           protocol: 'icebow-plugin/1',
           ready: true,
-          providers: { tailscale: prov.tailscale, cloudflared: prov.cloudflared, lan: prov.lan },
+          providers: {
+            tailscale: prov.tailscale,
+            cloudflareTunnel: namedTunnelReady(prov),
+            cloudflared: prov.cloudflared,
+            lan: prov.lan,
+          },
         };
       },
       config_changed: (params) => {
@@ -1817,6 +1912,7 @@ export {
   probeHttpHead,
   probeShareReady,
   serializeShare,
+  servePackage,
   setCachedConfig,
   setCachedProjectConfigs,
   setHostCall,

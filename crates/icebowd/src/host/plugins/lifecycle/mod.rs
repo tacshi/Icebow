@@ -96,7 +96,9 @@ impl PluginManager {
                     let rec = st.record_mut(&slot.manifest.id);
                     rec.config_updated_ms.insert(key.trim().to_owned(), ts);
                 }
-                None if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) => {
+                None if !slot.manifest.keeps_config_here(key.trim())
+                    && sync::is_sync_owned(&source, st.record(&slot.manifest.id)) =>
+                {
                     Self::record_local_config_in(
                         &mut st,
                         &slot.manifest,

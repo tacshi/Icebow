@@ -3016,6 +3016,14 @@
           "description": "Ruta alternativa opcional de .apk relativa a la carpeta del proyecto (déjalo en blanco para detectar automáticamente las carpetas de salida habituales).",
           "label": "Ruta relativa de APK alternativa (opcional)"
         },
+        "cloudflare_hostname": {
+          "description": "El nombre de host que lleva a ese túnel, como ota.example.com, configurado con `cloudflared tunnel route dns`. Cada equipo tiene el suyo.",
+          "label": "Nombre de host del túnel de Cloudflare (opcional)"
+        },
+        "cloudflare_tunnel": {
+          "description": "Un túnel de Cloudflare propio para los enlaces de instalación, creado con `cloudflared tunnel create`. Su dirección no cambia, así que los enlaces están listos antes que con un Quick Tunnel. Cada equipo necesita su propio túnel.",
+          "label": "Nombre del túnel de Cloudflare (opcional)"
+        },
         "default_ttl": {
           "description": "Tiempo de expiración predeterminado para los nuevos enlaces de instalación OTA.",
           "label": "Caducidad predeterminada del enlace",

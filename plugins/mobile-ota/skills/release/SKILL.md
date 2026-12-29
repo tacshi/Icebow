@@ -16,9 +16,12 @@ description: 'Build (if needed) and share an iOS .ipa or Android .apk for over-t
 ## 2. Check active shares and transport providers
 - Call `plugin_mobile-ota__list` first when unsure which transport provider is available, whether a build is running, or whether an old share is still live.
 - Prefer `provider: "auto"`:
-  - **iOS:** uses `tailscale-serve` on the person's tailnet when available, else `cloudflared` (iOS `itms-services://` requires trusted HTTPS; `lan` HTTP is not supported for iOS).
-  - **Android:** uses `tailscale-serve` when available, else `cloudflared`, else local Wi-Fi `lan` HTTP.
-- Use `tailscale-funnel` or `cloudflared` when the target phone is on cellular or not on the tailnet; mention that the URL is publicly reachable until it expires or reaches `max_downloads`.
+  - **iOS:** uses `tailscale-serve` on the person's tailnet when available, else `cloudflare-tunnel` when one is set up, else a `cloudflared` Quick Tunnel (iOS `itms-services://` requires trusted HTTPS; `lan` HTTP is not supported for iOS).
+  - **Android:** uses `tailscale-serve` when available, else `cloudflare-tunnel` when one is set up, else a `cloudflared` Quick Tunnel, else local Wi-Fi `lan` HTTP.
+- Use `tailscale-funnel`, `cloudflare-tunnel` or `cloudflared` when the target phone is on cellular or not on the tailnet; mention that the URL is publicly reachable until it expires or reaches `max_downloads`.
+- A `cloudflared` Quick Tunnel gets a new address each time, which can take minutes to be reachable. When the person finds that slow, suggest a tunnel of their own, which keeps one address:
+  1. On this computer, once: `cloudflared tunnel login`, `cloudflared tunnel create <name>`, then `cloudflared tunnel route dns <name> <hostname>`. These change the person's Cloudflare account and DNS, so run them only when asked to.
+  2. The person fills in **Cloudflare Tunnel Name** and **Cloudflare Tunnel Hostname** in this plugin's settings. Each computer needs a tunnel and hostname of its own, with no Cloudflare Access login on it.
 - Reserve `loopback` strictly for local testing on the host.
 
 ## 3. Serve with tight defaults

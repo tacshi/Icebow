@@ -78,6 +78,22 @@
         { "value": "30", "name": "30 minutes" },
         { "value": "60", "name": "60 minutes (1 hour)" }
       ]
+    },
+    {
+      "key": "cloudflare_tunnel",
+      "label": "Cloudflare Tunnel Name (optional)",
+      "description": "A Cloudflare tunnel of your own for install links, made with `cloudflared tunnel create`. Its address stays the same, so links are ready sooner than with a Quick Tunnel. Each computer needs a tunnel of its own.",
+      "kind": "string",
+      "default_value": "",
+      "per_computer": true
+    },
+    {
+      "key": "cloudflare_hostname",
+      "label": "Cloudflare Tunnel Hostname (optional)",
+      "description": "The hostname that leads to that tunnel, such as ota.example.com, set with `cloudflared tunnel route dns`. Each computer has its own.",
+      "kind": "string",
+      "default_value": "",
+      "per_computer": true
     }
   ],
   "canvases": [
@@ -90,6 +106,7 @@
         "hostPlatform": "darwin",
         "providers": {
           "tailscale": false,
+          "cloudflareTunnel": false,
           "cloudflared": false,
           "lan": false
         },
@@ -106,7 +123,9 @@
           "android_build_command": "",
           "android_release_build_command": "",
           "apk_rel_path": "",
-          "default_ttl": "30"
+          "default_ttl": "30",
+          "cloudflare_tunnel": "",
+          "cloudflare_hostname": ""
         },
         "projectConfigs": {}
       }
@@ -153,8 +172,8 @@
           },
           "provider": {
             "type": "string",
-            "enum": ["auto", "tailscale-serve", "tailscale-funnel", "cloudflared", "lan", "loopback"],
-            "description": "Transport provider (default: auto — uses tailscale-serve, else cloudflared, else local Wi-Fi lan for Android)."
+            "enum": ["auto", "tailscale-serve", "tailscale-funnel", "cloudflare-tunnel", "cloudflared", "lan", "loopback"],
+            "description": "Transport provider (default: auto — uses tailscale-serve, else cloudflare-tunnel when one is set up, else a cloudflared Quick Tunnel, else local Wi-Fi lan for Android)."
           },
           "ttl_minutes": {
             "type": "integer",
@@ -177,7 +196,7 @@
     },
     {
       "name": "serve",
-      "description": "Serves an existing iOS .ipa or Android .apk file from the workspace over a short-lived OTA link (Tailscale Serve, Tailscale Funnel, Cloudflare Quick Tunnel, or local Wi-Fi LAN HTTP for Android) with a mobile install page, QR code, and session card.",
+      "description": "Serves an existing iOS .ipa or Android .apk file from the workspace over a short-lived OTA link (Tailscale Serve, Tailscale Funnel, your own Cloudflare Tunnel, Cloudflare Quick Tunnel, or local Wi-Fi LAN HTTP for Android) with a mobile install page, QR code, and session card.",
       "read_only": false,
       "auto_allow": false,
       "input_schema": {
@@ -197,8 +216,8 @@
           },
           "provider": {
             "type": "string",
-            "enum": ["auto", "tailscale-serve", "tailscale-funnel", "cloudflared", "lan", "loopback"],
-            "description": "Transport provider (default: auto — uses tailscale-serve when Tailscale is running, else cloudflared, else lan for Android)."
+            "enum": ["auto", "tailscale-serve", "tailscale-funnel", "cloudflare-tunnel", "cloudflared", "lan", "loopback"],
+            "description": "Transport provider (default: auto — uses tailscale-serve when Tailscale is running, else cloudflare-tunnel when one is set up, else a cloudflared Quick Tunnel, else lan for Android)."
           },
           "ttl_minutes": {
             "type": "integer",

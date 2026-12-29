@@ -987,6 +987,7 @@ mod tests {
                 kind: PluginConfigKind::String,
                 default_value: json!(""),
                 options: Vec::new(),
+                per_computer: false,
             },
             PluginConfigField {
                 key: "android_build_command".into(),
@@ -995,6 +996,7 @@ mod tests {
                 kind: PluginConfigKind::String,
                 default_value: json!(""),
                 options: Vec::new(),
+                per_computer: false,
             },
         ];
 
