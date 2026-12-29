@@ -15,3 +15,24 @@ pub struct SessionMatch {
     /// The message around the words, on one line.
     pub excerpt: String,
 }
+
+/// What an agent looks for in earlier sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "look", rename_all = "snake_case")]
+pub enum PastLook {
+    /// Where words were said, in the asking session's own projects unless another is named.
+    Find {
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        /// Only what was said from this day on, as `YYYY-MM-DD`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+    },
+    /// What was said in the session `of` around the place `at`, or last in it.
+    Read {
+        of: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+}

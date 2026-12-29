@@ -17,6 +17,7 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 mod edits;
+mod words;
 
 use super::shared::{Change, Screen, Settings, Shared};
 use crate::{
