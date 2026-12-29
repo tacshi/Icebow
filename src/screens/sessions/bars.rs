@@ -22,8 +22,8 @@ use crate::{
     i18n::{l, tr, tr_args},
     stage::SurfaceId,
     ui::{
-        BarAction, BarButton, BarTitle, FoldPosture, Icon, LineField, PageBar, WIDE_STAGE_BREAKPOINT, across, capsule,
-        capsule_button, fold_posture, nav_bar_title, place_subtitle, quota_button_spoken,
+        BarAction, BarButton, BarTitle, FoldPosture, Icon, LineField, PageBar, across, capsule, capsule_button,
+        fold_posture, nav_bar_title, place_subtitle, quota_button_spoken,
     },
 };
 
@@ -54,6 +54,13 @@ fn screen_symbol(host: Host) -> &'static str {
     }
 }
 
+/// Minimum full-window width where `Bars::pane()` keeps hidden-sidebar utilities (`[settings,
+/// github, screens, apps]`) inline when Stage is closed and the display is flat. Below this
+/// (unfolded iPhone Duo at 951pt, 11-inch iPad portrait at 820–834pt, and narrow Split View),
+/// utilities collapse into `pane-more`; full-width tablets (1024pt+, including 1080–1133pt
+/// landscape iPads) have >=318pt of title budget even when every optional bar button is visible.
+const PANE_INLINE_UTILITIES_MIN_WIDTH: f32 = 1024.0;
+
 /// Whether `Bars::pane()` should collapse hidden-sidebar utilities (`[settings, github, screens,
 /// apps]`) into a single overflow `More` menu so narrow split/Book navigation bars never crowd.
 pub(super) fn should_collapse_pane_utilities(
@@ -62,7 +69,10 @@ pub(super) fn should_collapse_pane_utilities(
     posture: FoldPosture,
     across_width: f32,
 ) -> bool {
-    side_hidden && (stage_docked || matches!(posture, FoldPosture::Book { .. }) || across_width < WIDE_STAGE_BREAKPOINT)
+    side_hidden
+        && (stage_docked
+            || matches!(posture, FoldPosture::Book { .. })
+            || across_width < PANE_INLINE_UTILITIES_MIN_WIDTH)
 }
 
 impl Bars {
@@ -691,11 +701,15 @@ mod tests {
         let book = FoldPosture::Book { hinge_left: 465.0, hinge_right: 486.0, left_width: 465.0, right_width: 465.0 };
         // Sidebar visible: utilities stay in the sidebar dock, never in the pane bar.
         assert!(!should_collapse_pane_utilities(false, true, book, 951.0));
-        // iPhone Duo 951×669 with sidebar hidden: always collapses whether Flat or Book.
+        // iPhone Duo 951×669 and portrait 11" iPad (834pt) with sidebar hidden: always collapses.
         assert!(should_collapse_pane_utilities(true, true, FoldPosture::Flat, 951.0));
         assert!(should_collapse_pane_utilities(true, false, FoldPosture::Flat, 951.0));
+        assert!(should_collapse_pane_utilities(true, false, FoldPosture::Flat, 834.0));
         assert!(should_collapse_pane_utilities(true, false, book, 1300.0));
-        // Wide iPad (1366pt) with Stage docked collapses; without Stage docked keeps inline buttons.
+        // Full-width tablets (1024–1366pt, including 1100pt PANES) keep inline buttons unless Stage docks.
+        assert!(should_collapse_pane_utilities(true, true, FoldPosture::Flat, 1100.0));
+        assert!(!should_collapse_pane_utilities(true, false, FoldPosture::Flat, 1024.0));
+        assert!(!should_collapse_pane_utilities(true, false, FoldPosture::Flat, 1100.0));
         assert!(should_collapse_pane_utilities(true, true, FoldPosture::Flat, 1366.0));
         assert!(!should_collapse_pane_utilities(true, false, FoldPosture::Flat, 1366.0));
     }
