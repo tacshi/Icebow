@@ -11,7 +11,7 @@ use super::{
     heads_in_bar,
     queue::{Entry, EntryId, Queue},
     repos::{Rest, Source},
-    standing::Group,
+    standing::{Group, group_name, group_paint},
     state::{Open, is_on_github},
 };
 use crate::{
@@ -20,7 +20,7 @@ use crate::{
     timeline,
     ui::{
         GH_READING, GhRow, Icon, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, Variant, button, gh_group_head,
-        gh_group_toggle, gh_item_row, gh_search_input, note, pick as pick_one, segmented,
+        gh_group_toggle, gh_item_row, gh_search_input, list_ends, note, pick as pick_one, segmented,
     },
 };
 
@@ -57,7 +57,16 @@ pub(super) fn list_pane(open: Open, chevron: bool) -> View {
         .min_h(px(0.0))
         .keyboard_dismiss_mode(KeyboardDismissMode::Interactive)
         .fading_edge_length(|| nsh_core::FadingEdge { start: px(12.0), end: px(0.0) })
-        .child(view().w_full().max_w(px(GH_READING)).self_center().px_2().pb_3().child(listed(open, chevron)));
+        .child(
+            view()
+                .w_full()
+                .min_h(relative(1.0))
+                .max_w(px(GH_READING))
+                .self_center()
+                .px_2()
+                .pb_3()
+                .child(listed(open, chevron)),
+        );
     view().flex_1().min_h(px(0.0)).child(controls).child(rows)
 }
 
@@ -103,35 +112,44 @@ impl Line {
             Self::NothingClosed => LineKey::Other(4),
         }
     }
+}
 
+/// The list split into its open items at the top and its merged/closed fold anchored to the bottom.
+#[derive(Clone, Default, PartialEq)]
+struct Sections {
+    open: Vec<Line>,
+    closed: Vec<Line>,
+}
+
+impl Sections {
     /// The lines of `entries`, which come group by group. The closed ones are there `with_closed`, and
     /// may still be on their way while the list `comes`.
-    fn of(entries: Vec<Entry>, rest: Rest, with_closed: bool, comes: bool) -> Vec<Self> {
+    fn of(entries: Vec<Entry>, rest: Rest, with_closed: bool, comes: bool) -> Self {
         let first_closed = entries.partition_point(|entry| entry.group != Group::Closed);
         let mut entries = entries;
-        let closed = entries.split_off(first_closed);
-        let mut lines = Vec::new();
+        let closed_entries = entries.split_off(first_closed);
+        let mut open = Vec::new();
         if !rest.trouble.is_empty() {
-            lines.push(Self::Trouble(rest.trouble));
+            open.push(Line::Trouble(rest.trouble));
         }
         if entries.is_empty() {
-            lines.push(Self::NothingOpen);
+            open.push(Line::NothingOpen);
         }
         for alike in entries.chunk_by(|a, b| a.group == b.group) {
-            lines.push(Self::Head(alike[0].group, alike.len()));
-            lines.extend(alike.iter().cloned().map(Box::new).map(Self::Item));
+            open.push(Line::Head(alike[0].group, alike.len()));
+            open.extend(alike.iter().cloned().map(Box::new).map(Line::Item));
         }
         if rest.more {
-            lines.push(Self::More);
+            open.push(Line::More);
         }
-        lines.push(Self::Closed);
+        let mut closed = vec![Line::Closed];
         if with_closed {
-            if closed.is_empty() && !comes {
-                lines.push(Self::NothingClosed);
+            if closed_entries.is_empty() && !comes {
+                closed.push(Line::NothingClosed);
             }
-            lines.extend(closed.into_iter().map(Box::new).map(Self::Item));
+            closed.extend(closed_entries.into_iter().map(Box::new).map(Line::Item));
         }
-        lines
+        Self { open, closed }
     }
 }
 
@@ -147,11 +165,10 @@ fn listed(open: Open, chevron: bool) -> impl IntoElement {
             Queue::Listed(..) => Shows::Rows,
         })
     });
-    let lines = computed(move || match queue.get() {
-        Queue::Listed(entries, rest) => Line::of(entries, rest, open.shows_closed(), comes.get()),
-        Queue::Loading | Queue::Failed(_) => Vec::new(),
+    let sections = computed(move || match queue.get() {
+        Queue::Listed(entries, rest) => Sections::of(entries, rest, open.shows_closed(), comes.get()),
+        Queue::Loading | Queue::Failed(_) => Sections::default(),
     });
-    unfold_as_one_closes(open, queue);
     dynamic(move || match shows.get() {
         Shows::Loading => quiet(tr("app.screens_github.loading_from_github")),
         Shows::SignedOut => not_connected(open),
@@ -159,14 +176,25 @@ fn listed(open: Open, chevron: bool) -> impl IntoElement {
         Shows::Failed(why) => quiet(SharedString::from(why)),
         Shows::Rows => untracked(|| {
             let line = move |line: ReadSignal<Line>, _: ReadSignal<usize>| line_view(open, line, comes, chevron);
-            view().w_full().min_w(px(0.0)).child(each(move || lines.get(), Line::key, line)).into_element()
+            let open_lines = move || sections.with(|s| s.open.clone());
+            let closed_lines = move || sections.with(|s| s.closed.clone());
+            list_ends(
+                view().w_full().min_w(px(0.0)).child(each(open_lines, Line::key, line)),
+                view().w_full().min_w(px(0.0)).child(each(closed_lines, Line::key, line)),
+            )
+            .flex_1()
+            .w_full()
+            .min_w(px(0.0))
+            .into_element()
         }),
     })
 }
 
 /// Unfolds the merged and closed ones as one of the open ones listed joins them, so that what was
-/// just merged is seen to be.
-fn unfold_as_one_closes(open: Open, queue: Memo<Queue>) {
+/// just merged is seen to be. Runs in the GitHub overlay root so narrow windows still catch a merge
+/// while the list pane is unmounted behind the detail view.
+pub(super) fn unfold_as_one_closes(open: Open) {
+    let queue = computed(move || open.queue());
     let seen_open = stored(SeenOpen::default());
     effect(move || {
         let closes = queue.with(|queue| seen_open.with(|seen| seen.one_closes(queue)));
@@ -214,7 +242,7 @@ fn line_view(open: Open, line: ReadSignal<Line>, comes: Memo<bool>, chevron: boo
             .into_element(),
         Line::Head(group, _) => {
             let count = move || line.with(|line| if let Line::Head(_, count) = line { *count } else { 0 });
-            gh_group_head(group.name(), group.paint(), count).into_element()
+            gh_group_head(group_name(group), group_paint(group), count).into_element()
         }
         Line::Item(entry) => item(open, *entry, line, chevron).into_element(),
         Line::NothingOpen => quiet(move || {
@@ -228,7 +256,7 @@ fn line_view(open: Open, line: ReadSignal<Line>, comes: Memo<bool>, chevron: boo
         Line::NothingClosed => hint(tr("app.github_list.nothing_closed")),
         Line::Closed => {
             let name = move || {
-                if open.kind() == GitHubKind::Issue { tr("app.github_list.closed") } else { Group::Closed.name() }
+                if open.kind() == GitHubKind::Issue { tr("app.github_list.closed") } else { group_name(Group::Closed) }
             };
             let unfolded = move || open.shows_closed();
             gh_group_toggle(
@@ -407,10 +435,10 @@ mod tests {
         }
     }
 
-    /// `ready 2, #1, #2` as a line would be read out.
-    fn read(entries: &[(u64, Group)], rest: Rest, with_closed: bool, comes: bool) -> Vec<String> {
+    /// `(open, closed)` sections as each line would be read out.
+    fn read(entries: &[(u64, Group)], rest: Rest, with_closed: bool, comes: bool) -> (Vec<String>, Vec<String>) {
         let entries = entries.iter().map(|(number, group)| entry(*number, *group)).collect();
-        let lines = Line::of(entries, rest, with_closed, comes);
+        let Sections { open, closed } = Sections::of(entries, rest, with_closed, comes);
         let said = |line: Line| match line {
             Line::Trouble(why) => why,
             Line::Head(group, count) => format!("{group:?} {count}"),
@@ -420,17 +448,26 @@ mod tests {
             Line::Closed => "closed".into(),
             Line::NothingClosed => "nothing closed".into(),
         };
-        lines.into_iter().map(said).collect()
+        (open.into_iter().map(said).collect(), closed.into_iter().map(said).collect())
     }
 
     #[test]
     fn each_group_is_headed_by_its_count_and_the_closed_ones_stay_folded_until_asked_for() {
         let all = [(1, Group::Ready), (2, Group::Ready), (3, Group::Fix), (4, Group::Closed)];
-        let open = ["Ready 2", "#1", "#2", "Fix 1", "#3", "closed"];
-        assert_eq!(read(&all, Rest::default(), false, false), open);
-        assert_eq!(read(&all, Rest::default(), true, false), [&open[..], &["#4"]].concat());
+        let open = ["Ready 2", "#1", "#2", "Fix 1", "#3"];
+        assert_eq!(
+            read(&all, Rest::default(), false, false),
+            (open.iter().map(|s| (*s).into()).collect(), vec!["closed".into()])
+        );
+        assert_eq!(
+            read(&all, Rest::default(), true, false),
+            (open.iter().map(|s| (*s).into()).collect(), vec!["closed".into(), "#4".into()])
+        );
         let rest = Rest { trouble: "studio is offline".into(), more: true };
-        assert_eq!(read(&all[2..3], rest, false, false), ["studio is offline", "Fix 1", "#3", "more", "closed"]);
+        assert_eq!(
+            read(&all[2..3], rest, false, false),
+            (vec!["studio is offline".into(), "Fix 1".into(), "#3".into(), "more".into()], vec!["closed".into()])
+        );
     }
 
     #[test]
@@ -450,9 +487,15 @@ mod tests {
 
     #[test]
     fn nothing_closed_is_said_only_once_the_list_is_here() {
-        assert_eq!(read(&[], Rest::default(), true, true), ["nothing open", "closed"]);
-        assert_eq!(read(&[], Rest::default(), true, false), ["nothing open", "closed", "nothing closed"]);
+        assert_eq!(read(&[], Rest::default(), true, true), (vec!["nothing open".into()], vec!["closed".into()]));
+        assert_eq!(
+            read(&[], Rest::default(), true, false),
+            (vec!["nothing open".into()], vec!["closed".into(), "nothing closed".into()])
+        );
         let merged = [(4, Group::Closed)];
-        assert_eq!(read(&merged, Rest::default(), true, false), ["nothing open", "closed", "#4"]);
+        assert_eq!(
+            read(&merged, Rest::default(), true, false),
+            (vec!["nothing open".into()], vec!["closed".into(), "#4".into()])
+        );
     }
 }

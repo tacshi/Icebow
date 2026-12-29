@@ -1244,3 +1244,321 @@ fn a_docked_pull_request_is_the_one_shown_again_once_the_github_view_closes() {
     let mut app = Headless::start(config).unwrap();
     app.wait_for("text:docked-ok").unwrap();
 }
+
+fn test_project(id: &str, name: &str, slug: &str) -> Project {
+    Project {
+        id: ProjectId(id.into()),
+        name: name.into(),
+        path: format!("/tmp/{name}"),
+        repository: true,
+        branch: Some("main".into()),
+        github: true,
+        github_repo: Some(slug.into()),
+        forge: Some(icebow_proto::ForgeKind::GitHub),
+        forge_host: None,
+        forge_repo: Some(slug.into()),
+        added_ms: 0,
+        logo: None,
+        managed: false,
+    }
+}
+
+fn test_pull(project: &str, repo: &str, number: u64, title: &str, state: &str, updated_ms: u64) -> PullSummary {
+    PullSummary {
+        number,
+        title: title.into(),
+        state: state.into(),
+        repo: repo.into(),
+        author: "tacshi".into(),
+        updated_ms,
+        project: Some(ProjectId(project.into())),
+        ..PullSummary::default()
+    }
+}
+
+#[test]
+fn merged_and_closed_sticks_to_the_bottom_like_settled_until_rows_overflow() {
+    use icebow_client::{Link, Update};
+    use icebow_proto::GitHubList;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn BottomFoldHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-bottom-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Projects(vec![test_project("p1", "Leaflet", "tacshi/Leaflet")]));
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        open.open_default();
+        let make_pull = |number: u64, state: &str, updated_ms: u64| {
+            test_pull("p1", "tacshi/Leaflet", number, &format!("PR #{number}"), state, updated_ms)
+        };
+        host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
+            pulls: vec![make_pull(10, "merged", 100)],
+            ..GitHubList::default()
+        })));
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(button(Variant::Default, Size::Sm, "One open").test_id("one-open").on_press(move || {
+                            host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
+                                pulls: vec![make_pull(20, "open", 200), make_pull(10, "merged", 100)],
+                                ..GitHubList::default()
+                            })));
+                        }))
+                        .child(button(Variant::Default, Size::Sm, "Many open").test_id("many-open").on_press(
+                            move || {
+                                let pulls = (1..=14)
+                                    .map(|n| make_pull(n, "open", n * 100))
+                                    .chain(std::iter::once(make_pull(100, "merged", 50)))
+                                    .collect();
+                                host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
+                                    pulls,
+                                    ..GitHubList::default()
+                                })));
+                            },
+                        )),
+                )
+                .child(view().flex_1().min_h(px(0.0)).test_id("list-host").child(super::list::list_pane(open, false)))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<BottomFoldHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(340.0), Points(640.0));
+    let mut app = Headless::start(config).unwrap();
+
+    let bounds = |app: &Headless, sel: &str| {
+        app.screen().layout(sel).unwrap().unwrap_or_else(|| panic!("{sel} is laid out nowhere")).bounds
+    };
+
+    app.wait_for("text:No matching pull requests.").unwrap();
+    app.wait_for("label:Merged and closed").unwrap();
+    let host_box = bounds(&app, "id:list-host");
+    let host_bottom = host_box.origin.y.0 + host_box.size.height.0;
+    let empty_box = bounds(&app, "text:No matching pull requests.");
+    let toggle_box = bounds(&app, "label:Merged and closed");
+    let toggle_bottom = toggle_box.origin.y.0 + toggle_box.size.height.0;
+    assert!(
+        (host_bottom - toggle_bottom).abs() <= 20.0,
+        "collapsed 'Merged and closed' ({toggle_box:?}) should stick near bottom ({host_bottom})"
+    );
+    assert!(
+        toggle_box.origin.y.0 - (empty_box.origin.y.0 + empty_box.size.height.0) > 200.0,
+        "empty state ({empty_box:?}) should stay near the top while 'Merged and closed' ({toggle_box:?}) sits at the bottom"
+    );
+
+    // With 1 open PR and collapsed fold, the fold still stays anchored to the bottom.
+    app.press("id:one-open").unwrap();
+    app.wait_for("label:Pull request #20: PR #20").unwrap();
+    let open_row = bounds(&app, "label:Pull request #20: PR #20");
+    let toggle_with_one = bounds(&app, "label:Merged and closed");
+    let toggle_with_one_bottom = toggle_with_one.origin.y.0 + toggle_with_one.size.height.0;
+    assert!(
+        (host_bottom - toggle_with_one_bottom).abs() <= 20.0,
+        "with one open PR, 'Merged and closed' ({toggle_with_one:?}) should still stick to bottom ({host_bottom})"
+    );
+    assert!(
+        toggle_with_one.origin.y.0 > open_row.origin.y.0 + open_row.size.height.0 + 150.0,
+        "open PR ({open_row:?}) stays at the top while 'Merged and closed' ({toggle_with_one:?}) sticks to bottom"
+    );
+
+    // Expanding with 1 closed PR keeps the fold and its single row at the bottom.
+    app.press("label:Merged and closed").unwrap();
+    app.wait_for("label:Pull request #10: PR #10, Merged").unwrap();
+    let closed_row = bounds(&app, "label:Pull request #10: PR #10, Merged");
+    let closed_bottom = closed_row.origin.y.0 + closed_row.size.height.0;
+    assert!(
+        (host_bottom - closed_bottom).abs() <= 20.0,
+        "expanded short closed section ({closed_row:?}) should sit at the bottom ({host_bottom})"
+    );
+
+    // With many open PRs overflowing the viewport, 'Merged and closed' flows after the last open PR without overlap.
+    app.press("id:many-open").unwrap();
+    app.wait_for("label:Pull request #1: PR #1").unwrap();
+    let last_open = bounds(&app, "label:Pull request #1: PR #1");
+    let toggle_overflow = bounds(&app, "label:Merged and closed");
+    assert!(
+        toggle_overflow.origin.y.0 >= last_open.origin.y.0 + last_open.size.height.0,
+        "overflowing list should place 'Merged and closed' ({toggle_overflow:?}) below the last open PR ({last_open:?})"
+    );
+}
+
+#[test]
+fn github_list_order_stays_steady_after_freshening_and_refreshing() {
+    use icebow_client::{ForgeItem, Link, Update};
+    use icebow_proto::GitHubList;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn SteadyOrderHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-steady-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::Projects(vec![
+            test_project("p-ice", "Icebow", "tacshi/Icebow"),
+            test_project("p-leaf", "Leaflet", "tacshi/Leaflet"),
+        ]));
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+        open.open_default();
+        open.show_closed(true);
+
+        // Two open PRs (#157 newer, #155 older) plus three merged PRs (#156, #796, #788).
+        let initial = vec![
+            test_pull("p-leaf", "tacshi/Leaflet", 157, "Open newer", "open", 3_000),
+            test_pull("p-leaf", "tacshi/Leaflet", 156, "Bump untie", "merged", 2_000),
+            test_pull("p-ice", "tacshi/Icebow", 796, "Polish UI", "merged", 1_000),
+            test_pull("p-ice", "tacshi/Icebow", 788, "Shorten AGENTS", "merged", 500),
+            test_pull("p-leaf", "tacshi/Leaflet", 155, "Bump golangci", "open", 100),
+        ];
+        host.hear_for_test(Update::GitHubList(Box::new(GitHubList { pulls: initial, ..GitHubList::default() })));
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(button(Variant::Default, Size::Sm, "View 155").test_id("view-155").on_press(move || {
+                            // Opening #155 sees a newer updated_ms while still open -> must hold its place below #157.
+                            let freshened = test_pull("p-leaf", "tacshi/Leaflet", 155, "Bump golangci", "open", 4_000);
+                            host.hear_for_test(Update::GitHubDetail(Box::new(GitHubDetail::Pull(Box::new(
+                                PullDetail { summary: freshened, ..PullDetail::default() },
+                            )))));
+                        }))
+                        .child(button(Variant::Default, Size::Sm, "Merge 155").test_id("merge-155").on_press(
+                            move || {
+                                let merged =
+                                    test_pull("p-leaf", "tacshi/Leaflet", 155, "Bump golangci", "merged", 5_000);
+                                host.hear_for_test(Update::GitHubActed {
+                                    on: ForgeItem {
+                                        project: ProjectId("p-leaf".into()),
+                                        kind: GitHubKind::PullRequest,
+                                        number: 155,
+                                    },
+                                    done: Ok(Some(Box::new(GitHubDetail::Pull(Box::new(PullDetail {
+                                        summary: merged,
+                                        ..PullDetail::default()
+                                    }))))),
+                                });
+                            },
+                        ))
+                        .child(button(Variant::Default, Size::Sm, "Lagging list").test_id("lagging-list").on_press(
+                            move || {
+                                let stale = vec![
+                                    test_pull("p-leaf", "tacshi/Leaflet", 157, "Open newer", "open", 3_000),
+                                    test_pull("p-leaf", "tacshi/Leaflet", 156, "Bump untie", "merged", 2_000),
+                                    test_pull("p-ice", "tacshi/Icebow", 796, "Polish UI", "merged", 1_000),
+                                    test_pull("p-ice", "tacshi/Icebow", 788, "Shorten AGENTS", "merged", 500),
+                                    test_pull("p-leaf", "tacshi/Leaflet", 155, "Bump golangci", "open", 100),
+                                ];
+                                host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
+                                    pulls: stale,
+                                    ..GitHubList::default()
+                                })));
+                            },
+                        ))
+                        .child(button(Variant::Default, Size::Sm, "Delete branch 156").test_id("delete-156").on_press(
+                            move || {
+                                // Deleting #156's branch bumps updated_ms on GitHub, but #156 stays Closed -> holds place.
+                                let updated = test_pull("p-leaf", "tacshi/Leaflet", 156, "Bump untie", "merged", 6_000);
+                                host.hear_for_test(Update::GitHubActed {
+                                    on: ForgeItem {
+                                        project: ProjectId("p-leaf".into()),
+                                        kind: GitHubKind::PullRequest,
+                                        number: 156,
+                                    },
+                                    done: Ok(Some(Box::new(GitHubDetail::Pull(Box::new(PullDetail {
+                                        summary: updated,
+                                        ..PullDetail::default()
+                                    }))))),
+                                });
+                            },
+                        ))
+                        .child(button(Variant::Default, Size::Sm, "Fresh list").test_id("fresh-list").on_press(
+                            move || {
+                                let fresh = vec![
+                                    test_pull("p-leaf", "tacshi/Leaflet", 156, "Bump untie", "merged", 6_000),
+                                    test_pull("p-leaf", "tacshi/Leaflet", 155, "Bump golangci", "merged", 5_000),
+                                    test_pull("p-leaf", "tacshi/Leaflet", 157, "Open newer", "open", 3_000),
+                                    test_pull("p-ice", "tacshi/Icebow", 796, "Polish UI", "merged", 1_000),
+                                    test_pull("p-ice", "tacshi/Icebow", 788, "Shorten AGENTS", "merged", 500),
+                                ];
+                                host.hear_for_test(Update::GitHubList(Box::new(GitHubList {
+                                    pulls: fresh,
+                                    ..GitHubList::default()
+                                })));
+                            },
+                        )),
+                )
+                .child(super::list::list_pane(open, false))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<SteadyOrderHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(360.0), Points(640.0));
+    let mut app = Headless::start(config).unwrap();
+
+    let y_of = |app: &Headless, sel: &str| {
+        app.screen().layout(sel).unwrap().unwrap_or_else(|| panic!("{sel} is laid out nowhere")).bounds.origin.y.0
+    };
+    let assert_closed_order = |app: &Headless, stage: &str| {
+        let y155 = y_of(app, "label:Pull request #155: Bump golangci, Merged");
+        let y156 = y_of(app, "label:Pull request #156: Bump untie, Merged");
+        let y796 = y_of(app, "label:Pull request #796: Polish UI, Merged");
+        let y788 = y_of(app, "label:Pull request #788: Shorten AGENTS, Merged");
+        assert!(
+            y155 < y156 && y156 < y796 && y796 < y788,
+            "{stage}: expected steady order #155 < #156 < #796 < #788, got y=({y155}, {y156}, {y796}, {y788})"
+        );
+    };
+
+    // Opening #155 with a newer updated_ms while still in Ready does NOT jump it above #157.
+    app.wait_for("label:Pull request #155: Bump golangci").unwrap();
+    let y157_before = y_of(&app, "label:Pull request #157: Open newer");
+    let y155_before = y_of(&app, "label:Pull request #155: Bump golangci");
+    assert!(y157_before < y155_before);
+    app.press("id:view-155").unwrap();
+    assert!(
+        y_of(&app, "label:Pull request #157: Open newer") < y_of(&app, "label:Pull request #155: Bump golangci"),
+        "detail refresh within Ready must hold #155 below #157"
+    );
+
+    // Merging #155 changes its group (Ready -> Closed), placing it at the top of Merged and closed.
+    app.press("id:merge-155").unwrap();
+    app.wait_for("label:Pull request #155: Bump golangci, Merged").unwrap();
+    assert_closed_order(&app, "immediately after merge moves #155 to Closed");
+
+    // A lagging list response cannot regress #155's merged state or order.
+    app.press("id:lagging-list").unwrap();
+    app.wait_for("label:Pull request #155: Bump golangci, Merged").unwrap();
+    assert_closed_order(&app, "after lagging list response");
+
+    // Deleting a branch on already-closed #156 bumps updated_ms without changing group -> holds its place below #155.
+    app.press("id:delete-156").unwrap();
+    assert_closed_order(&app, "after deleting branch on #156 within Closed");
+
+    // Only once a fresh list arrives does #156 move to the top by its new list-time timestamp.
+    app.press("id:fresh-list").unwrap();
+    let y156 = y_of(&app, "label:Pull request #156: Bump untie, Merged");
+    let y155 = y_of(&app, "label:Pull request #155: Bump golangci, Merged");
+    assert!(y156 < y155, "fresh list should place #156 above #155, got y=({y156}, {y155})");
+}

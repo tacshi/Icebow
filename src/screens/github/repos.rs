@@ -88,10 +88,13 @@ impl Picked {
 pub(super) struct Row<T, H = Host> {
     pub(super) source: Option<Source<H>>,
     pub(super) item: T,
+    /// Sort timestamp held steady from when the list arrived (or when the item changed group).
+    pub(super) order_ms: u64,
 }
 
 trait Item {
     fn project(&self) -> Option<&ProjectId>;
+    fn repo(&self) -> &str;
     fn number(&self) -> u64;
     fn updated_ms(&self) -> u64;
 }
@@ -99,6 +102,9 @@ trait Item {
 impl Item for PullSummary {
     fn project(&self) -> Option<&ProjectId> {
         self.project.as_ref()
+    }
+    fn repo(&self) -> &str {
+        &self.repo
     }
     fn number(&self) -> u64 {
         self.number
@@ -111,6 +117,9 @@ impl Item for PullSummary {
 impl Item for IssueSummary {
     fn project(&self) -> Option<&ProjectId> {
         self.project.as_ref()
+    }
+    fn repo(&self) -> &str {
+        &self.repo
     }
     fn number(&self) -> u64 {
         self.number
@@ -179,14 +188,41 @@ pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Li
     asked.retain(|host| host.github().with(|g| g.list_request.is_some()));
     let several = asked.len() > 1;
     let mut loading = false;
-    let mut lists = Vec::new();
+    let mut pulls = Vec::new();
+    let mut issues = Vec::new();
+    let mut listed_any = false;
     let mut notes = Vec::new();
     let mut more = false;
     for host in asked {
-        let (list, coming, error) = host.github().with(|g| (g.list.clone(), g.list_loading, g.list_error.clone()));
+        let (note, capped, coming, error, items) = host.github().with(|g| {
+            let note = g.list.as_ref().map(|list| list.note.clone());
+            let capped = g.list.as_ref().is_some_and(|list| list.capped);
+            let items = g.list.as_ref().map(|list| {
+                if kind == GitHubKind::Issue {
+                    (
+                        Vec::new(),
+                        list.issues
+                            .iter()
+                            .map(|i| (i.clone(), g.order_ms(i.repo(), GitHubKind::Issue, i.number(), i.updated_ms())))
+                            .collect(),
+                    )
+                } else {
+                    (
+                        list.pulls
+                            .iter()
+                            .map(|p| {
+                                (p.clone(), g.order_ms(p.repo(), GitHubKind::PullRequest, p.number(), p.updated_ms()))
+                            })
+                            .collect(),
+                        Vec::new(),
+                    )
+                }
+            });
+            (note, capped, g.list_loading, g.list_error.clone(), items)
+        });
         loading |= coming;
-        let told = match &list {
-            Some(list) => list.note.clone(),
+        let told = match note {
+            Some(note) => note,
             None if coming => String::new(),
             None if several && !host.connected() => {
                 notes.push(tr_args_string("sessions.link.peers_offline", &[("names", &host.computer_name())]));
@@ -197,22 +233,29 @@ pub(super) fn listing(desk: Desk, kind: GitHubKind, only: Option<&Source>) -> Li
         if !told.trim().is_empty() {
             notes.push(if several { format!("{}: {told}", host.computer_name()) } else { told });
         }
-        more |= list.as_ref().is_some_and(|list| list.capped);
-        lists.extend(list.map(|list| (host, list)));
+        more |= capped;
+        if let Some((host_pulls, host_issues)) = items {
+            listed_any = true;
+            if kind == GitHubKind::Issue {
+                issues.push((host, host_issues));
+            } else {
+                pulls.push((host, host_pulls));
+            }
+        }
     }
     let trouble = notes.join("\n");
-    if lists.is_empty() {
+    if !listed_any {
         return if loading { Listing::Loading } else { Listing::Failed(trouble) };
     }
     let rows = if kind == GitHubKind::Issue {
-        Rows::Issues(gather(lists.into_iter().map(|(host, list)| (host, list.issues)), only))
+        Rows::Issues(gather(issues.into_iter(), only))
     } else {
-        Rows::Pulls(gather(lists.into_iter().map(|(host, list)| (host, list.pulls)), only))
+        Rows::Pulls(gather(pulls.into_iter(), only))
     };
     if loading && rows.is_empty() { Listing::Loading } else { Listing::Listed(rows, Rest { trouble, more }) }
 }
 
-fn gather<T: Item>(lists: impl Iterator<Item = (Host, Vec<T>)>, only: Option<&Source>) -> Vec<Row<T>> {
+fn gather<T: Item>(lists: impl Iterator<Item = (Host, Vec<(T, u64)>)>, only: Option<&Source>) -> Vec<Row<T>> {
     let stamped = lists.map(|(host, items)| {
         let key = host.key();
         let repos: HashMap<ProjectId, SharedString> =
@@ -222,32 +265,34 @@ fn gather<T: Item>(lists: impl Iterator<Item = (Host, Vec<T>)>, only: Option<&So
             let repo = repos.get(project)?.clone();
             Some(Source { host, project: project.clone(), repo })
         };
-        items.into_iter().map(|item| Row { source: source_of(&item), item }).collect()
+        items.into_iter().map(|(item, order_ms)| Row { source: source_of(&item), item, order_ms }).collect()
     });
-    interleave(stamped.collect())
+    newest_first(stamped.collect())
 }
 
-/// Puts `lists` together, newest first, the first of two that list the same one kept. Each list keeps
-/// its own order, so a row does not move when only what it says changes.
-fn interleave<T: Item, H>(lists: Vec<Vec<Row<T, H>>>) -> Vec<Row<T, H>> {
+/// Puts `lists` together, newest first by each row's held `order_ms`, keeping the first copy of a
+/// repository listed by more than one computer.
+fn newest_first<T: Item, H>(lists: Vec<Vec<Row<T, H>>>) -> Vec<Row<T, H>> {
     let mut seen = HashSet::new();
-    let mut lists: Vec<_> = lists
-        .into_iter()
-        .map(|mut rows| {
-            rows.retain(|row| {
-                row.source.as_ref().is_none_or(|source| seen.insert((source.repo.clone(), row.item.number())))
-            });
-            rows.into_iter().peekable()
-        })
-        .collect();
     let mut all = Vec::new();
-    loop {
-        let heads = lists.iter_mut().enumerate().filter_map(|(at, rows)| {
-            rows.peek().map(|row| ((row.item.updated_ms(), row.item.number()), std::cmp::Reverse(at)))
-        });
-        let Some((_, std::cmp::Reverse(newest))) = heads.max() else { return all };
-        all.extend(lists[newest].next());
+    for rows in lists {
+        for row in rows {
+            let unique = row.source.as_ref().is_none_or(|source| seen.insert((source.repo.clone(), row.item.number())));
+            if unique {
+                all.push(row);
+            }
+        }
     }
+    fn repo_of<T, H>(row: &Row<T, H>) -> &str {
+        row.source.as_ref().map_or("", |source| source.repo.as_str())
+    }
+    all.sort_by(|a, b| {
+        b.order_ms
+            .cmp(&a.order_ms)
+            .then_with(|| b.item.number().cmp(&a.item.number()))
+            .then_with(|| repo_of(a).cmp(repo_of(b)))
+    });
+    all
 }
 
 #[cfg(test)]
@@ -258,6 +303,7 @@ mod tests {
         Row {
             source: Some(Source { host, project: ProjectId(format!("{host}-{repo}")), repo: repo.to_owned().into() }),
             item: PullSummary { number, updated_ms, ..PullSummary::default() },
+            order_ms: updated_ms,
         }
     }
 
@@ -266,13 +312,46 @@ mod tests {
         let pc = vec![row("pc", "icebow", 707, 50), row("pc", "115go", 3, 20)];
         let mac = vec![row("mac", "nsh", 9, 60), row("mac", "icebow", 707, 50), row("mac", "nsh", 3, 10)];
         let all: Vec<_> =
-            interleave(vec![pc, mac]).into_iter().map(|r| (r.source.unwrap().host, r.item.number)).collect();
+            newest_first(vec![pc, mac]).into_iter().map(|r| (r.source.unwrap().host, r.item.number)).collect();
         assert_eq!(all, [("mac", 9), ("pc", 707), ("pc", 3), ("mac", 3)]);
     }
 
     #[test]
     fn rows_without_a_repository_are_all_kept() {
-        let untold = |number| Row::<_, &str> { source: None, item: PullSummary { number, ..PullSummary::default() } };
-        assert_eq!(interleave(vec![vec![untold(1)], vec![untold(1)]]).len(), 2);
+        let untold = |number| Row::<_, &str> {
+            source: None,
+            item: PullSummary { number, ..PullSummary::default() },
+            order_ms: 0,
+        };
+        assert_eq!(newest_first(vec![vec![untold(1)], vec![untold(1)]]).len(), 2);
+    }
+
+    #[test]
+    fn newest_first_sorts_by_held_order_ms_and_breaks_ties_steadily_regardless_of_host_order() {
+        // #155 changed group and got order_ms=300; #796 stayed in its group so order_ms stays 100
+        // even though its displayed updated_ms bumped to 999.
+        let mut stale_place = row("pc", "icebow", 796, 100);
+        stale_place.item.updated_ms = 999;
+        let pc = vec![row("pc", "leaflet", 156, 200), stale_place, row("pc", "leaflet", 155, 300)];
+        let mac = vec![row("mac", "alpha", 10, 200), row("mac", "zeta", 10, 200)];
+        let forward: Vec<_> = newest_first(vec![pc.clone(), mac.clone()])
+            .into_iter()
+            .map(|r| (r.source.unwrap().repo.to_string(), r.item.number))
+            .collect();
+        let reversed: Vec<_> = newest_first(vec![mac, pc])
+            .into_iter()
+            .map(|r| (r.source.unwrap().repo.to_string(), r.item.number))
+            .collect();
+        assert_eq!(
+            forward,
+            [
+                ("leaflet".into(), 155),
+                ("leaflet".into(), 156),
+                ("alpha".into(), 10),
+                ("zeta".into(), 10),
+                ("icebow".into(), 796),
+            ]
+        );
+        assert_eq!(forward, reversed);
     }
 }

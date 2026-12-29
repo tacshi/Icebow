@@ -4,10 +4,56 @@
 use std::collections::HashMap;
 
 use icebow_client::ForgeItem;
-use icebow_proto::{Call, GitHubDetail, GitHubKind, GitHubList, ProjectId, PullFile, PullSummary};
+use icebow_proto::{
+    Call, CheckRollup, GitHubDetail, GitHubKind, GitHubList, IssueSummary, Mergeability, ProjectId, PullFile,
+    PullSummary, ReviewDecision,
+};
 use nsh_core::prelude::*;
 
 use crate::i18n::{tr, tr_args};
+
+/// What a pull request or an issue waits for, in the order they are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ForgeGroup {
+    Ready,
+    Review,
+    Fix,
+    Waiting,
+    InProgress,
+    NotStarted,
+    Closed,
+}
+
+impl ForgeGroup {
+    pub(crate) fn of_pull(pull: &PullSummary) -> Self {
+        let blocked = pull.mergeable == Mergeability::Conflicting
+            || pull.checks == CheckRollup::Failed
+            || pull.review_decision == ReviewDecision::ChangesRequested;
+        if !pull.state.eq_ignore_ascii_case("open") {
+            Self::Closed
+        } else if pull.draft {
+            Self::Waiting
+        } else if blocked {
+            Self::Fix
+        } else if pull.review_decision == ReviewDecision::ReviewRequired {
+            Self::Review
+        } else if matches!(pull.checks, CheckRollup::Pending | CheckRollup::AwaitingApproval) {
+            Self::Waiting
+        } else {
+            Self::Ready
+        }
+    }
+
+    pub(crate) fn of_issue(issue: &IssueSummary) -> Self {
+        if !issue.state.eq_ignore_ascii_case("open") {
+            Self::Closed
+        } else if issue.linked_sessions.is_empty() {
+            Self::NotStarted
+        } else {
+            Self::InProgress
+        }
+    }
+}
 
 /// What is asked to be done to a pull request or an issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +104,10 @@ pub(crate) type AfterAct = Box<dyn FnOnce()>;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct GitHubCache {
     pub list: Option<GitHubList>,
+    /// Per-item sort timestamps (`updated_ms` when listed, or when an item last changed group)
+    /// keyed by `(repo_lowercase, kind, number)` so detail refreshes hold a row's place within its
+    /// group until a new list arrives.
+    order_ms: HashMap<(String, GitHubKind, u64), u64>,
     pub detail: Option<GitHubDetail>,
     /// Cached PR/issue details keyed by `(repo_slug_lowercase, kind, number)` for instant switching.
     details: HashMap<(String, GitHubKind, u64), GitHubDetail>,
@@ -108,10 +158,25 @@ impl GitHubCache {
         kept.or_else(|| self.detail.as_ref().filter(|detail| of(&key_of(detail))))
     }
 
+    /// Sort timestamp for a listed item: held steady from when the list arrived (or when the item
+    /// last changed group) so detail refreshes do not jump rows within their group.
+    pub(crate) fn order_ms(&self, repo: &str, kind: GitHubKind, number: u64, fallback: u64) -> u64 {
+        self.order_ms.get(&(repo.to_ascii_lowercase(), kind, number)).copied().unwrap_or(fallback)
+    }
+
+    /// Clears the current list and its held row positions before a different list loads.
+    pub(crate) fn clear_list(&mut self) {
+        self.list = None;
+        self.order_ms.clear();
+    }
+
     /// Takes in how a pull request or an issue stands now, where it is listed and where it is kept.
     fn remember_detail(&mut self, detail: &GitHubDetail) -> (String, GitHubKind, u64) {
-        if let Some(list) = &mut self.list {
-            freshen(list, detail);
+        if let Some(list) = &mut self.list
+            && let Some(f) = apply_detail(list, detail, |_, _| true)
+        {
+            let kept = self.order_ms.remove(&f.old_key).unwrap_or(f.old_ms);
+            self.order_ms.insert(f.new_key, if f.moved_group { f.new_ms } else { kept });
         }
         let key = key_of(detail);
         if self.details.len() >= 32 && !self.details.contains_key(&key) {
@@ -119,6 +184,26 @@ impl GitHubCache {
         }
         self.details.insert(key.clone(), detail.clone());
         key
+    }
+
+    /// Takes in a freshly listed set of pull requests or issues, keeping any strictly newer detail
+    /// already known for a listed item so a lagging list response cannot regress its state or order.
+    pub(super) fn listed(&mut self, mut list: GitHubList) {
+        for detail in self.details.values() {
+            apply_detail(&mut list, detail, |listed_ms, fresh_ms| fresh_ms > listed_ms);
+        }
+        self.order_ms.clear();
+        for pull in &list.pulls {
+            self.order_ms
+                .insert((pull.repo.to_ascii_lowercase(), GitHubKind::PullRequest, pull.number), pull.updated_ms);
+        }
+        for issue in &list.issues {
+            self.order_ms.insert((issue.repo.to_ascii_lowercase(), GitHubKind::Issue, issue.number), issue.updated_ms);
+        }
+        self.list = Some(list);
+        self.list_loading = false;
+        self.list_interrupted = false;
+        self.list_error = None;
     }
 
     /// Takes in a pull request or an issue asked for, and shows it if it is still the one opened.
@@ -178,6 +263,8 @@ impl GitHubCache {
         let Some(list) = &mut self.list else { return };
         let of = |p: &PullSummary| p.number == opened.number && p.repo.eq_ignore_ascii_case(&opened.repo);
         if !list.pulls.iter().any(of) {
+            self.order_ms
+                .insert((opened.repo.to_ascii_lowercase(), GitHubKind::PullRequest, opened.number), opened.updated_ms);
             list.pulls.insert(0, PullSummary { project: Some(project.clone()), ..opened });
         }
     }
@@ -249,29 +336,64 @@ fn key_of(detail: &GitHubDetail) -> (String, GitHubKind, u64) {
     }
 }
 
-/// Takes in what the code host told of one of the pull requests or issues listed since it was.
-fn freshen(list: &mut GitHubList, detail: &GitHubDetail) {
+struct Freshened {
+    old_key: (String, GitHubKind, u64),
+    new_key: (String, GitHubKind, u64),
+    old_ms: u64,
+    new_ms: u64,
+    moved_group: bool,
+}
+
+/// Replaces the listed summary matching `detail` when `accept(listed_ms, fresh_ms)` is true.
+fn apply_detail(
+    list: &mut GitHubList,
+    detail: &GitHubDetail,
+    accept: impl FnOnce(u64, u64) -> bool,
+) -> Option<Freshened> {
     // A summary without its repository is matched by its number alone.
-    let same =
-        |repo: &str, number: u64, of: &str, at: u64| number == at && (repo.is_empty() || of.is_empty() || repo == of);
+    let same = |repo: &str, number: u64, of: &str, at: u64| {
+        number == at && (repo.is_empty() || of.is_empty() || repo.eq_ignore_ascii_case(of))
+    };
     match detail {
         GitHubDetail::Pull(pull) => {
             let fresh = &pull.summary;
-            let listed = list.pulls.iter_mut().find(|p| same(&p.repo, p.number, &fresh.repo, fresh.number));
-            if let Some(listed) = listed {
-                let project = listed.project.take();
-                *listed = fresh.clone();
-                listed.project = project;
+            let listed = list.pulls.iter_mut().find(|p| same(&p.repo, p.number, &fresh.repo, fresh.number))?;
+            if !accept(listed.updated_ms, fresh.updated_ms) {
+                return None;
             }
+            let old_key = (listed.repo.to_ascii_lowercase(), GitHubKind::PullRequest, listed.number);
+            let old_ms = listed.updated_ms;
+            let moved_group = ForgeGroup::of_pull(listed) != ForgeGroup::of_pull(fresh);
+            let project = listed.project.take();
+            *listed = fresh.clone();
+            listed.project = project;
+            Some(Freshened {
+                old_key,
+                new_key: (fresh.repo.to_ascii_lowercase(), GitHubKind::PullRequest, fresh.number),
+                old_ms,
+                new_ms: fresh.updated_ms,
+                moved_group,
+            })
         }
         GitHubDetail::Issue(issue) => {
             let fresh = &issue.summary;
-            let listed = list.issues.iter_mut().find(|i| same(&i.repo, i.number, &fresh.repo, fresh.number));
-            if let Some(listed) = listed {
-                let project = listed.project.take();
-                *listed = fresh.clone();
-                listed.project = project;
+            let listed = list.issues.iter_mut().find(|i| same(&i.repo, i.number, &fresh.repo, fresh.number))?;
+            if !accept(listed.updated_ms, fresh.updated_ms) {
+                return None;
             }
+            let old_key = (listed.repo.to_ascii_lowercase(), GitHubKind::Issue, listed.number);
+            let old_ms = listed.updated_ms;
+            let moved_group = ForgeGroup::of_issue(listed) != ForgeGroup::of_issue(fresh);
+            let project = listed.project.take();
+            *listed = fresh.clone();
+            listed.project = project;
+            Some(Freshened {
+                old_key,
+                new_key: (fresh.repo.to_ascii_lowercase(), GitHubKind::Issue, fresh.number),
+                old_ms,
+                new_ms: fresh.updated_ms,
+                moved_group,
+            })
         }
     }
 }
@@ -328,15 +450,20 @@ mod tests {
             checks: CheckRollup::Passed,
             ..listed(12, "ada/tides")
         };
-        freshen(
+        apply_detail(
             &mut list,
             &GitHubDetail::Pull(Box::new(PullDetail { summary: merged.clone(), ..PullDetail::default() })),
+            |_, _| true,
         );
         assert_eq!(list.pulls[1], merged);
         assert_eq!(list.pulls[0], listed(7, "ada/tides"), "the others are as they were");
 
         let elsewhere = PullSummary { state: "closed".into(), ..listed(7, "bob/tides") };
-        freshen(&mut list, &GitHubDetail::Pull(Box::new(PullDetail { summary: elsewhere, ..PullDetail::default() })));
+        apply_detail(
+            &mut list,
+            &GitHubDetail::Pull(Box::new(PullDetail { summary: elsewhere, ..PullDetail::default() })),
+            |_, _| true,
+        );
         assert_eq!(list.pulls[0].state, "open", "#7 of another repository is not this one");
     }
 
@@ -413,5 +540,81 @@ mod tests {
         cache.acted(&item(2), Some(detail(9, "open")));
         let listed: Vec<u64> = cache.list.as_ref().unwrap().pulls.iter().map(|p| p.number).collect();
         assert_eq!(listed, [9, 8, 1, 2], "each new one is listed first, and once");
+    }
+
+    #[test]
+    fn listed_keeps_strictly_newer_cached_detail_and_matches_repo_case_insensitively() {
+        let mut cache = GitHubCache::default();
+        let merged = PullSummary {
+            number: 155,
+            repo: "tacshi/Leaflet".into(),
+            state: "merged".into(),
+            updated_ms: 2_000,
+            ..PullSummary::default()
+        };
+        cache.told(GitHubDetail::Pull(Box::new(PullDetail { summary: merged.clone(), ..PullDetail::default() })));
+
+        // A lagging list response with older updated_ms (and different repo casing) cannot regress #155.
+        let lagging = PullSummary {
+            number: 155,
+            repo: "tacshi/leaflet".into(),
+            state: "open".into(),
+            updated_ms: 1_000,
+            project: Some(ProjectId("p-leaflet".into())),
+            ..PullSummary::default()
+        };
+        cache.listed(GitHubList { pulls: vec![lagging], ..GitHubList::default() });
+        let kept = &cache.list.as_ref().unwrap().pulls[0];
+        assert_eq!(kept.state, "merged");
+        assert_eq!(kept.updated_ms, 2_000);
+        assert_eq!(kept.project, Some(ProjectId("p-leaflet".into())));
+
+        // A newer list response wins over the older cached detail.
+        let newer = PullSummary {
+            number: 155,
+            repo: "tacshi/leaflet".into(),
+            state: "merged".into(),
+            title: "Updated".into(),
+            updated_ms: 3_000,
+            project: Some(ProjectId("p-leaflet".into())),
+            ..PullSummary::default()
+        };
+        cache.listed(GitHubList { pulls: vec![newer], ..GitHubList::default() });
+        let updated = &cache.list.as_ref().unwrap().pulls[0];
+        assert_eq!(updated.updated_ms, 3_000);
+        assert_eq!(updated.title, "Updated");
+    }
+
+    #[test]
+    fn detail_refresh_holds_order_within_same_group_and_updates_order_on_group_change() {
+        let mut cache = GitHubCache::default();
+        let pr = |number, state: &str, updated_ms| PullSummary {
+            number,
+            repo: "tacshi/Leaflet".into(),
+            state: state.into(),
+            updated_ms,
+            ..PullSummary::default()
+        };
+        cache.listed(GitHubList {
+            pulls: vec![pr(156, "merged", 2_000), pr(155, "open", 100)],
+            ..GitHubList::default()
+        });
+        assert_eq!(cache.order_ms("tacshi/leaflet", GitHubKind::PullRequest, 156, 0), 2_000);
+        assert_eq!(cache.order_ms("tacshi/leaflet", GitHubKind::PullRequest, 155, 0), 100);
+
+        // Deleting a branch on already-merged #156 bumps updated_ms without changing group -> order_ms holds.
+        cache.told(GitHubDetail::Pull(Box::new(PullDetail {
+            summary: pr(156, "merged", 9_000),
+            ..PullDetail::default()
+        })));
+        assert_eq!(cache.list.as_ref().unwrap().pulls[0].updated_ms, 9_000);
+        assert_eq!(cache.order_ms("tacshi/leaflet", GitHubKind::PullRequest, 156, 0), 2_000);
+
+        // Merging open #155 changes group (Ready -> Closed) -> order_ms moves to its merge timestamp.
+        cache.told(GitHubDetail::Pull(Box::new(PullDetail {
+            summary: pr(155, "merged", 5_000),
+            ..PullDetail::default()
+        })));
+        assert_eq!(cache.order_ms("tacshi/leaflet", GitHubKind::PullRequest, 155, 0), 5_000);
     }
 }

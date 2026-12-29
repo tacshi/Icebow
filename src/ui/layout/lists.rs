@@ -10,6 +10,12 @@ fn ends() -> View {
     view().min_h(relative(1.0)).pt_1().justify_between().gap_3()
 }
 
+/// Stacks primary `groups` at the top and folded `folds` anchored to the bottom of a scrolling
+/// list, flowing naturally with a gap once the content fills the viewport.
+pub fn list_ends<G, D>(groups: impl IntoChild<G>, folds: impl IntoChild<D>) -> View {
+    ends().child(groups).child(folds)
+}
+
 /// Wraps a vertical `Scroll` with a Spotlight-style pull-down gesture that reveals a centered `⌘`
 /// pill in the exposed gap and invokes `on_pull` on release past [`PULL_COMMAND_THRESHOLD`].
 fn pull_command_wrap(list: Scroll, on_pull: impl Fn() + 'static) -> View {
@@ -93,7 +99,7 @@ where
         .min_h(px(0.0))
         .test_id("inbox")
         .label(Tr("app.layout_lists.sessions"))
-        .child(ends().px_2().pb_1().child(groups).child(folds));
+        .child(list_ends(groups, folds).px_2().pb_1());
     let body = match on_pull_command {
         Some(on_pull) => pull_command_wrap(list, on_pull).into_element(),
         None => list.into_element(),
@@ -133,7 +139,10 @@ where
     let measure = || view().w_full().max_w(px(room::COLUMN));
     let room = hinge::covered_below();
     let head = view().items_center().px(px(room::INSET)).child(measure().child(head));
-    let list = ends().items_center().px(px(room::INSET)).style_with(move |s| s.pb(px(20.0 + room())));
+    let list = list_ends(measure().child(groups), measure().child(folds))
+        .items_center()
+        .px(px(room::INSET))
+        .style_with(move |s| s.pb(px(20.0 + room())));
     let scrolled = element_ref();
     runs_underneath(scrolled);
     let list = scrolling()
@@ -141,7 +150,7 @@ where
         .label(Tr("app.layout_lists.sessions"))
         .element_ref(&scrolled)
         .fading_edge_length(touch_bottom_fade)
-        .child(list.child(measure().child(groups)).child(measure().child(folds)));
+        .child(list);
     let body = match on_pull_command {
         Some(on_pull) => pull_command_wrap(list, on_pull).into_element(),
         None => list.into_element(),
