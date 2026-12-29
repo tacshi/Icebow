@@ -353,8 +353,8 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": LINK_GITHUB,
-            "description": "Links a GitHub issue or PR to this session, and watches a PR. A PR you open is linked and \
-                            watched by itself: call this only for an issue, or a PR you did not open.",
+            "description": "Links a GitHub issue or PR to this session, and watches a PR. Call as soon as you work on \
+                            one. Only a PR whose URL your own `gh pr create` printed is linked by itself.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
