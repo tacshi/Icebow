@@ -20,7 +20,7 @@ use crate::{
     host::Host,
     keybindings::NavZone,
     stage::SurfaceId,
-    ui::{BarAction, BarButton, Icon, NavFocusable, foot_dock_button, foot_menu_button},
+    ui::{BarAction, BarButton, Emblem, Icon, NavFocusable, foot_dock_button, foot_menu_button},
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,6 +106,11 @@ fn dock_surface_id(item: &PluginDockItem) -> SurfaceId {
     SurfaceId::canvas_scoped(&CanvasScope::Host, &item.plugin, &item.canvas)
 }
 
+fn dock_emblem(host: Host, item: &PluginDockItem) -> Emblem {
+    host.with_plugin(&item.plugin, |plugin| Emblem::of_dock(plugin, item))
+        .unwrap_or(Emblem::Glyph(Icon::of_plugin(item.icon)))
+}
+
 fn bar_actions_for(desk: Desk, host: Host, items: Vec<PluginDockItem>) -> Vec<BarAction> {
     let stage = desk.stage();
     items
@@ -117,12 +122,14 @@ fn bar_actions_for(desk: Desk, host: Host, items: Vec<PluginDockItem>) -> Vec<Ba
             let key: SharedString = format!("plugin-dock:{}", item.key()).into();
             let glyph = Icon::of_plugin(item.icon);
             let symbol = Icon::dock_symbol(item.icon);
+            let logo = dock_emblem(host, &item).logo();
             let plugin = item.plugin;
             let canvas = item.canvas;
             BarAction {
                 key,
                 icon: glyph,
                 symbol,
+                logo,
                 name,
                 checked,
                 press: Rc::new(move || desk.open_dock_item(&host, &plugin, &canvas)),
@@ -144,7 +151,7 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
         move |item_sig: ReadSignal<PluginDockItem>, idx: ReadSignal<usize>| {
             let initial = item_sig.get_untracked();
             let key_id = initial.key();
-            let glyph = Icon::of_plugin(initial.icon);
+            let emblem = move || item_sig.with(|it| dock_emblem(desk.current(), it));
             let test_key = format!("plugin-dock:{key_id}");
             let open_item = move || {
                 let cur = item_sig.get_untracked();
@@ -154,7 +161,7 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
             let badge = move || item_sig.with(|it| it.badge.clone());
             let name = move || item_sig.with(dock_button_label);
             let nav_order = 25_u16.saturating_add(idx.get_untracked() as u16);
-            foot_dock_button(glyph, name, is_open, badge).test_id(&test_key).on_press(open_item).nav_focus_scoped(
+            foot_dock_button(emblem, name, is_open, badge).test_id(&test_key).on_press(open_item).nav_focus_scoped(
                 NavZone::Sidebar,
                 30,
                 nav_order,

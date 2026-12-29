@@ -1,13 +1,13 @@
 //! The current computer's enabled plugin `dock` apps shown in the command palette's Commands and
 //! All modes.
 
-use icebow_proto::PluginIcon;
+use icebow_proto::PluginDockItem;
 
 use super::{Entry, EntryKind, matches_query};
 use crate::{
     host::Host,
     i18n::{plugin_dock_label, plugin_name, tr_args_string},
-    ui::Icon,
+    ui::Emblem,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +17,7 @@ pub(super) struct DockPaletteRow {
     pub plugin_name: String,
     pub id: String,
     pub label: String,
-    pub icon: PluginIcon,
+    pub emblem: Emblem,
     pub canvas: String,
 }
 
@@ -30,15 +30,16 @@ pub(super) fn collect_dock(host: Host, host_index: &mut impl FnMut(Host) -> usiz
         .filter(|plugin| plugin.enabled)
         .flat_map(|plugin| {
             let name = plugin_name(&plugin.id, &plugin.name).to_string();
-            plugin.dock.into_iter().map(move |item| DockPaletteRow {
+            let row = |item: &PluginDockItem| DockPaletteRow {
                 host_idx,
                 label: plugin_dock_label(&item.plugin, &item.id, &item.label).to_string(),
-                plugin: item.plugin,
+                plugin: item.plugin.clone(),
                 plugin_name: name.clone(),
-                id: item.id,
-                icon: item.icon,
-                canvas: item.canvas,
-            })
+                id: item.id.clone(),
+                emblem: Emblem::of_dock(&plugin, item),
+                canvas: item.canvas.clone(),
+            };
+            plugin.dock.iter().map(row).collect::<Vec<_>>()
         })
         .collect()
 }
@@ -58,7 +59,7 @@ fn entry(row: &DockPaletteRow) -> Entry {
         title: tr_args_string("app.screens_palette.open_name_2", &[("name", &row.label)]),
         subtitle: tr_args_string("app.screens_palette.plugin_app_name", &[("name", &row.plugin_name)]),
         shortcut: "",
-        glyph: Icon::of_plugin(row.icon),
+        emblem: row.emblem,
         kind: EntryKind::PluginDock { host_idx: row.host_idx, plugin: row.plugin.clone(), canvas: row.canvas.clone() },
     }
 }
