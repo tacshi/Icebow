@@ -339,8 +339,9 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     let Some((source, options)) = LAUNCH.lock().expect("launch lock").take() else {
         return log::error!("no app to launch");
     };
-    if let Some(restrictions) = scene.sizeRestrictions() {
-        // Only Mac Catalyst has resizable windows.
+    if cfg!(target_abi = "macabi")
+        && let Some(restrictions) = scene.sizeRestrictions()
+    {
         restrictions.setMinimumSize(CATALYST_WINDOW);
         restrictions.setMaximumSize(CATALYST_WINDOW);
     }

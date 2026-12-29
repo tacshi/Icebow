@@ -259,6 +259,23 @@ nsh_package() {
   (cd "$ROOT" && quiet env CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}" nsh package --target "$target" --out "$out" "$@" "$stage")
 }
 
+# NSH 0.11.1 can put the single-scene flag at the plist root and rejects
+# a manifest in nsh.json. Move it before the extensions and icons re-sign the app.
+ios_scene_manifest() {
+  python3 - "$1/Info.plist" <<'PY'
+import plistlib, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+info = plistlib.loads(path.read_bytes())
+key = "UIApplicationSupportsMultipleScenes"
+if key in info or "UIApplicationSceneManifest" not in info:
+    manifest = info.setdefault("UIApplicationSceneManifest", {})
+    manifest.setdefault(key, info.pop(key, False))
+    path.write_bytes(plistlib.dumps(info))
+PY
+}
+
 remove_stale_builds() {
   local target_dir="${CARGO_TARGET_DIR:-$ROOT/target}"
   local info line output dep stale deps removed=""
