@@ -1,36 +1,35 @@
-//! The team's shared message board: filterable chronological posts keyed by sequence number,
-//! card-scaled Markdown, measured collapsible long briefs, live relative timestamps, author and
-//! `@mention` routing (including member-specific `@parent`), and a frosted multiline composer with
-//! human-readable target chips.
+//! The team's shared `@mention` board: filterable chronological posts keyed by sequence number,
+//! card-scaled Markdown with inline `@mention` chips, measured collapsible long briefs, live
+//! relative timestamps, cross-pane hover/flash sync and native `reveal()` jump-to-post, author
+//! and `@mention` routing (including member-specific `@parent`), and a frosted multiline composer
+//! with caret-aware `@` suggestions.
 
-use std::{collections::BTreeSet, time::Duration};
-
-use crate::{
-    i18n::{Tr, tr, tr_args, tr_args_string, tr_string},
-    keybindings::{NavZone, PaneActive},
-    timeline::{HostClock, ago},
-    ui::{
-        INSTANT, Icon, Ink, NavFocusable, STRONG, Type, brief_text, fingers, icon, icon_of, ink, label, line_arrives,
-        mono, press_scale, pressable, segment_tab, segment_track, stage_scroll, touch_hit_slop, touch_target,
-    },
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+    time::Duration,
 };
-use icebow_proto::{BoardPost, HostId, SessionId, TeamMember, TeamMemberState, TeamSnapshot, parse_board_mentions};
+
+use icebow_proto::{BoardPost, HostId, SessionId, TeamMember, TeamSnapshot, parse_board_mentions};
 use nsh_base::theme;
 use nsh_core::{FadingEdge, prelude::*};
 
-use super::{
-    BOARD_COLUMN, Entry, FocusedMember, Panel, frosted_composer_dock, member_display_name, member_state_label,
+use super::{BOARD_COLUMN, FocusedMember, Panel, member_display_name};
+use crate::{
+    i18n::{Tr, tr, tr_args, tr_args_string},
+    keybindings::{NavZone, PaneActive},
+    stage::Stage,
+    timeline::{HostClock, ago},
+    ui::{
+        ChipSurface, INSTANT, Icon, Ink, NavFocusable, STRONG, Type, brief_text_with_mentions, fingers, icon, icon_of,
+        ink, known_board_handles, label, line_arrives, mono, pressable, segment_tab, segment_track, stage_scroll,
+        touch_hit_slop, touch_target,
+    },
 };
 
-const BOARD_ENTRY: Entry = Entry {
-    asks: "app.sessions_team.post_to_board_session_or_all",
-    spoken: "app.sessions_team.post_to_team_board",
-    send: "app.sessions_team.post",
-    lead_icon: None,
-    send_icon: Some(Icon::Send),
-    multiline: true,
-    test_ids: ["team-board-input", "team-board-send"],
-};
+mod composer;
+#[cfg(test)]
+mod tests;
 
 /// Maximum rendered height of a collapsed long board post before its bottom fade.
 const BOARD_FOLDED: f32 = 204.0;
@@ -56,10 +55,12 @@ pub(super) enum BoardFilter {
 #[derive(Clone, Copy)]
 pub(super) struct Board {
     pub panel: Panel,
+    pub stage: Stage,
     pub draft: Signal<String>,
     pub filter: Signal<BoardFilter>,
     pub expanded: Signal<BTreeSet<u64>>,
     pub long_posts: Signal<BTreeSet<u64>>,
+    pub reveal_post: Signal<Option<(u64, u64)>>,
 }
 
 /// Approximate visual line count of a board post (accounting for long wrapped paragraphs) for the
@@ -81,6 +82,15 @@ pub(super) fn post_line_count(body: &str) -> usize {
 /// Pre-layout heuristic (character-based, not UTF-8 byte length) for whether a post starts folded.
 pub(super) fn is_long_post(body: &str) -> bool {
     body.chars().count() > LONG_POST_CHARS || post_line_count(body) > LONG_POST_LINES
+}
+
+/// Short single-line title for a member chip in the composer mention bar and routing pills.
+pub(super) fn short_member_label(member: &TeamMember) -> String {
+    const MAX_CHARS: usize = 22;
+    let title = member_display_name(member);
+    let mut chars = title.chars();
+    let head: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() { format!("{}\u{2026}", head.trim_end()) } else { head }
 }
 
 /// Stable member identity fields needed by Board cards. Deliberately excludes fast-changing
@@ -186,15 +196,6 @@ fn author_emblem(glyph: Icon, size: f32, bg: fn() -> AdaptiveColor, fg: fn() -> 
         .child(icon(glyph, size))
 }
 
-/// Short single-line title for a member chip in the composer mention bar and routing pills.
-fn short_member_label(member: &TeamMember) -> String {
-    const MAX_CHARS: usize = 22;
-    let title = member_display_name(member);
-    let mut chars = title.chars();
-    let head: String = chars.by_ref().take(MAX_CHARS).collect();
-    if chars.next().is_some() { format!("{}\u{2026}", head.trim_end()) } else { head }
-}
-
 /// Resolves a normalized `@mention` token relative to the post author's parent, team root, and
 /// known members. Returns `(display_label, clickable_member, is_neutral_all)`.
 fn resolve_mention<'a>(
@@ -236,24 +237,27 @@ fn insert_mention_into(draft: Signal<String>, target: &str) {
     });
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct MentionChipTarget {
-    id: String,
-    name: SharedString,
-    sub: Option<SharedString>,
-    state: Option<TeamMemberState>,
+/// Shared layout and reactive handles passed into individual post card builders.
+#[derive(Clone, Copy)]
+struct CardContext {
+    root_sig: Memo<SessionId>,
+    members_sig: Memo<Vec<BoardMember>>,
+    handles_sig: Memo<Rc<Vec<String>>>,
+    clock: Signal<f64>,
+    post_refs: Stored<HashMap<u64, ElementRef>>,
+    laid_out_target: Signal<u64>,
 }
 
 impl Board {
     /// Renders the team's board. Individual posts are keyed by `seq` via `each`, live timestamps
-    /// tick on the host clock without rebuilding cards, and scrolled content passes cleanly behind
-    /// the frosted composer overlay.
+    /// tick on the host clock without rebuilding cards, jumped-to posts reveal smoothly, and
+    /// scrolled content passes cleanly behind the frosted composer overlay.
     pub fn show(self, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> AnyElement {
-        let touch = fingers();
         provide_context(self.panel.root_host.clock());
         let pane_active = PaneActive::current();
         let clock = HostClock::provided().every(BOARD_TIME_TICK, move || pane_active.is_none_or(|gate| gate.get()));
         let composer_h = signal(INITIAL_COMPOSER_CLEARANCE);
+        let chip_layout = ChipSurface::provide();
 
         let paused = computed(move || snap().wakes_paused);
         let paused_banner = when(
@@ -284,7 +288,35 @@ impl Board {
 
         let root_sig = computed(move || snap().root);
         let members_sig = computed(move || snap().members.iter().map(BoardMember::of).collect::<Vec<_>>());
+        let handles_sig = computed(move || Rc::new(known_board_handles(&snap())));
         let posts_sig = computed(move || snap().posts);
+
+        let post_refs: Stored<HashMap<u64, ElementRef>> = stored(HashMap::new());
+        let feed_laid_out = signal(false);
+        let laid_out_target = signal(0_u64);
+        let last_revealed_nonce = stored(0_u64);
+
+        // Reveal a jumped-to post using native `ElementRef::reveal()` once the feed and target
+        // card have laid out. `last_revealed_nonce` ensures each Jump request fires once while
+        // repeated Jumps to the same post still re-reveal cleanly.
+        effect(move || {
+            let Some((seq, nonce)) = self.reveal_post.get() else { return };
+            let _ = laid_out_target.get();
+            if !feed_laid_out.get() {
+                return;
+            }
+            if last_revealed_nonce.with(|prev| *prev == nonce) {
+                return;
+            }
+            let Some(target) = post_refs.with(|map| map.get(&seq).copied()) else {
+                return;
+            };
+            if target.node().is_none() {
+                return;
+            }
+            last_revealed_nonce.replace(nonce);
+            target.reveal(RevealOptions::default().vertical(ScrollAlignment::Center).animated(!reduce_motion()));
+        });
 
         // Seed pre-layout long-post estimates for newly arriving posts without overriding heights
         // already measured on layout.
@@ -336,6 +368,7 @@ impl Board {
 
         let toolbar = when(move || show_toolbar.get(), move || self.toolbar(posts_sig, visible_posts));
 
+        let card_ctx = CardContext { root_sig, members_sig, handles_sig, clock, post_refs, laid_out_target };
         let cards = each(
             move || visible_posts.get(),
             |post: &BoardPost| post.seq,
@@ -343,7 +376,7 @@ impl Board {
                 let snapshot = post.get_untracked();
                 let animate_enter =
                     snapshot.seq > mounted_max_seq && animated_seqs.with(|seen| seen.insert(snapshot.seq));
-                self.post_card(snapshot, root_sig, members_sig, clock, animate_enter)
+                self.post_card(snapshot, card_ctx, animate_enter)
             },
         );
 
@@ -370,158 +403,30 @@ impl Board {
             },
         );
 
-        let feed = view().items_center().child(
-            view()
-                .w_full()
-                .max_w(px(BOARD_COLUMN))
-                .px_3p5()
-                .pt_3()
-                .pb(move || px(composer_h.get() + 12.0))
-                .gap_2p5()
-                .child(toolbar)
-                .child(empty_board)
-                .child(empty_mentions)
-                .child(view().gap_2p5().style_when(move || visible_empty.get(), |s| s.hidden()).child(cards)),
-        );
+        let feed = view()
+            .items_center()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                chip_layout(bounds);
+                if bounds.size.height.0 > 0.0 && !feed_laid_out.get_untracked() {
+                    feed_laid_out.set(true);
+                }
+            })
+            .child(
+                view()
+                    .w_full()
+                    .max_w(px(BOARD_COLUMN))
+                    .px_3p5()
+                    .pt_3()
+                    .pb(move || px(composer_h.get() + 12.0))
+                    .gap_2p5()
+                    .child(toolbar)
+                    .child(empty_board)
+                    .child(empty_mentions)
+                    .child(view().gap_2p5().style_when(move || visible_empty.get(), |s| s.hidden()).child(cards)),
+            );
 
-        let mention_targets = computed(move || {
-            let team = snap();
-            let mut targets = vec![
-                MentionChipTarget { id: "all".into(), name: SharedString::from("@all"), sub: None, state: None },
-                MentionChipTarget {
-                    id: "root".into(),
-                    name: tr("app.sessions_team.lead"),
-                    sub: Some(SharedString::from("@root")),
-                    state: None,
-                },
-            ];
-            let active = |state| !matches!(state, TeamMemberState::Stopped | TeamMemberState::Failed);
-            for member in team.members.into_iter().filter(|m| active(m.state)) {
-                let id = member.session.0.clone();
-                let short = short_member_label(&member);
-                targets.push(MentionChipTarget {
-                    sub: Some(SharedString::from(format!("@{id}"))),
-                    id,
-                    name: SharedString::from(short),
-                    state: Some(member.state),
-                });
-            }
-            targets
-        });
-
-        let drafted_mentions = computed(move || parse_board_mentions(&self.draft.get()));
-        let chip_h = if touch { 30.0 } else { 23.0 };
-        let chip_slop = touch_hit_slop(chip_h);
-
-        let quick_mentions = each(
-            move || mention_targets.get(),
-            |target: &MentionChipTarget| target.id.clone(),
-            move |target, _| {
-                let id = target.with_untracked(|t| t.id.clone());
-                let insert_id = id.clone();
-                let picked_memo =
-                    computed(move || drafted_mentions.with(|list| list.iter().any(|m| m.eq_ignore_ascii_case(&id))));
-                let picked = move || picked_memo.get();
-                let scale = press_scale(false);
-                let has_dot = target.with_untracked(|t| t.state.is_some());
-                let dot = has_dot.then(|| {
-                    let color = move || match target.with(|t| t.state) {
-                        Some(TeamMemberState::Starting | TeamMemberState::Working) => ink(Ink::Live),
-                        Some(TeamMemberState::NeedsYou) => ink(Ink::Attention),
-                        _ => theme().muted_foreground.opacity(0.45),
-                    };
-                    view().size(px(5.5)).rounded_full().flex_shrink_0().accessibility_elements_hidden(true).bg(color)
-                });
-                let sub = target.with_untracked(|t| t.sub.clone()).map(|handle| {
-                    mono(handle, Type::Micro).number_of_lines(1).opacity(0.75).style_with(move |s| {
-                        if picked() {
-                            s.text_color(crate::ui::paint::LIVE)
-                        } else {
-                            s.text_color(crate::ui::paint::MUTED_FG)
-                        }
-                    })
-                });
-                let name = move || target.with(|t| t.name.clone());
-                let spoken = move || {
-                    let t = target.get();
-                    let base = match t.sub {
-                        Some(sub) => format!("{} {sub}", t.name),
-                        None => t.name.to_string(),
-                    };
-                    match t.state {
-                        Some(state) => SharedString::from(format!("{base}, {}", member_state_label(state))),
-                        None => SharedString::from(base),
-                    }
-                };
-                pressable()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_1()
-                    .h(px(chip_h))
-                    .when(!is_desktop(), |b| b.min_w(px(touch_target())).hit_slop(chip_slop))
-                    .px_2()
-                    .rounded(px(6.0))
-                    .border(px(0.5))
-                    .transition_all()
-                    .duration(INSTANT)
-                    .ease_out()
-                    .active(move |s| s.scale(scale))
-                    .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
-                    .style_with(move |s| {
-                        if picked() {
-                            s.bg(crate::ui::paint::LIVE_WASH)
-                                .border_color(|| ink(Ink::Live).opacity(0.32))
-                                .text_color(crate::ui::paint::LIVE)
-                        } else {
-                            s.bg(crate::ui::paint::CARD)
-                                .border_color(crate::ui::paint::BORDER)
-                                .text_color(crate::ui::paint::MUTED_FG)
-                        }
-                    })
-                    .selected(picked)
-                    .accessibility_label(move || Some(spoken()))
-                    .on_press(move || insert_mention_into(self.draft, &insert_id))
-                    .child(dot)
-                    .child(label(name, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
-                    .child(sub)
-            },
-        );
-
-        let send_post = move || {
-            let body = self.draft.get_untracked().trim().to_owned();
-            if body.is_empty() {
-                return;
-            }
-            if !untracked(|| self.panel.root_host.connected()) {
-                self.panel.root_host.say(tr_string("i18n_fixes.offline_keep_draft"));
-                return;
-            }
-            // If the Mentions filter is active and the new post has no mentions, reveal All so
-            // the user's own post doesn't seem to disappear right after posting.
-            if self.filter.get_untracked() == BoardFilter::Mentions && parse_board_mentions(&body).is_empty() {
-                self.filter.set(BoardFilter::All);
-            }
-            self.draft.set(String::new());
-            self.panel.root_host.board_post(&untracked(snap).root, body);
-        };
-
-        let composer = frosted_composer_dock(
-            view()
-                .gap_1p5()
-                .child(view().flex_row().flex_wrap().items_center().gap_1().child(quick_mentions))
-                .child(BOARD_ENTRY.field(self.draft, send_post)),
-        )
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .on_layout(move |bounds: &Bounds<Points>| {
-            let h = bounds.size.height.0;
-            if h > 0.0 && (composer_h.get_untracked() - h).abs() > 0.5 {
-                composer_h.set(h);
-            }
-        });
+        let (composer_overlay, input_ref) =
+            composer::board_composer(self.panel.root_host, self.draft, self.filter, composer_h, snap);
 
         view()
             .flex_1()
@@ -533,8 +438,13 @@ impl Board {
                     .relative()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(stage_scroll().fading_edge_length(|| FadingEdge::both(px(12.0))).child(feed))
-                    .child(composer),
+                    .child(
+                        stage_scroll()
+                            .fading_edge_length(|| FadingEdge::both(px(12.0)))
+                            .on_mouse_up(move |_: &MouseEvent| input_ref.blur())
+                            .child(feed),
+                    )
+                    .child(composer_overlay),
             )
             .into_element()
     }
@@ -652,28 +562,26 @@ impl Board {
             .child(expand_toggle)
     }
 
-    fn post_card(
-        self,
-        post: BoardPost,
-        root_sig: Memo<SessionId>,
-        members_sig: Memo<Vec<BoardMember>>,
-        clock: Signal<f64>,
-        animate_enter: bool,
-    ) -> AnyElement {
+    fn post_card(self, post: BoardPost, ctx: CardContext, animate_enter: bool) -> AnyElement {
         if post.author == "system" {
-            return self.system_post_card(&post, clock, animate_enter);
+            return self.system_post_card(&post, ctx, animate_enter);
         }
 
         let seq = post.seq;
         let at_ms = post.at_ms;
         let lines = post_line_count(&post.body);
-        let root = root_sig.get_untracked();
-        let members = members_sig.get_untracked();
+        let root = ctx.root_sig.get_untracked();
+        let members = ctx.members_sig.get_untracked();
         let author = PostAuthor::resolve(&post, &root, &members);
         let is_user = matches!(author, PostAuthor::User);
         let is_lead = matches!(author, PostAuthor::Lead);
         let author_name = author.display_name(&post);
         let reply_target = author.reply_target(&post);
+
+        let row_ref = element_ref();
+        ctx.post_refs.with(|map| {
+            map.insert(seq, row_ref);
+        });
 
         let is_long = move || self.long_posts.with(|set| set.contains(&seq));
         let is_open = move || self.expanded.with(|set| set.contains(&seq));
@@ -784,6 +692,7 @@ impl Board {
                 .children(pills)
         });
 
+        let clock = ctx.clock;
         let time_el = (at_ms > 0).then(|| {
             label(move || SharedString::from(ago(clock.get(), at_ms)), Type::Micro)
                 .tabular_nums()
@@ -831,7 +740,12 @@ impl Board {
             );
 
         let body_text = SharedString::from(post.body);
-        let prose = brief_text(move || body_text.clone(), Type::Step);
+        let handles = ctx.handles_sig;
+        let prose = brief_text_with_mentions(
+            move || body_text.clone(),
+            move || handles.with(|list| (**list).clone()),
+            Type::Step,
+        );
         let measured = view().flex_shrink_0().child(prose).on_layout(move |bounds: &Bounds<Points>| {
             if bounds.size.height.0 <= 0.0 {
                 return;
@@ -961,13 +875,47 @@ impl Board {
                 .child(reply_btn)
         });
 
+        let stage = self.stage;
+        let root_for_border = root.clone();
+        let root_for_enter = root.clone();
+        let root_for_leave = root;
+        let laid_out_target = ctx.laid_out_target;
+
         let card = view()
+            .element_ref(&row_ref)
             .rounded(crate::ui::paint::CORNER_MD)
             .bg(card_bg)
             .border_1()
-            .border_color(|| theme().border.opacity(0.85))
+            .border_color(move || {
+                if stage.flashed_team_post(&root_for_border) == Some(seq) {
+                    ink(Ink::Live)
+                } else if stage.hovered_team_post(&root_for_border) == Some(seq) {
+                    ink(Ink::Live).opacity(0.6)
+                } else {
+                    theme().border.opacity(0.85)
+                }
+            })
+            .transition_colors()
+            .duration(INSTANT)
+            .ease_out()
             .overflow_hidden()
             .test_id(&format!("team-board-post-{seq}"))
+            .on_layout(move |bounds: &Bounds<Points>| {
+                if bounds.size.height.0 > 0.0
+                    && self.reveal_post.with_untracked(|req| req.is_some_and(|(target, _)| target == seq))
+                    && laid_out_target.get_untracked() != seq
+                {
+                    laid_out_target.set(seq);
+                }
+            })
+            .on_mouse_enter(move |_: &MouseEvent| {
+                stage.set_hovered_team_post(Some((root_for_enter.clone(), seq)));
+            })
+            .on_mouse_leave(move |_: &MouseEvent| {
+                if stage.hovered_team_post(&root_for_leave) == Some(seq) {
+                    stage.set_hovered_team_post(None);
+                }
+            })
             .child(header)
             .child(body_wrap)
             .child(footer);
@@ -979,8 +927,16 @@ impl Board {
         }
     }
 
-    fn system_post_card(self, post: &BoardPost, clock: Signal<f64>, animate_enter: bool) -> AnyElement {
+    fn system_post_card(self, post: &BoardPost, ctx: CardContext, animate_enter: bool) -> AnyElement {
+        let seq = post.seq;
         let at_ms = post.at_ms;
+        let root = ctx.root_sig.get_untracked();
+        let row_ref = element_ref();
+        ctx.post_refs.with(|map| {
+            map.insert(seq, row_ref);
+        });
+
+        let clock = ctx.clock;
         let time_el = (at_ms > 0).then(|| {
             label(move || SharedString::from(ago(clock.get(), at_ms)), Type::Micro)
                 .tabular_nums()
@@ -988,17 +944,51 @@ impl Board {
                 .opacity(0.8)
         });
         let body_text = SharedString::from(post.body.clone());
+        let stage = self.stage;
+        let root_for_border = root.clone();
+        let root_for_enter = root.clone();
+        let root_for_leave = root;
+        let laid_out_target = ctx.laid_out_target;
+
         let card = view()
+            .element_ref(&row_ref)
             .px_3p5()
             .py_2p5()
             .rounded(crate::ui::paint::CORNER_MD)
             .bg(crate::ui::paint::ATTENTION_WASH)
             .border_1()
-            .border_color(|| ink(Ink::Attention).opacity(0.38))
+            .border_color(move || {
+                if stage.flashed_team_post(&root_for_border) == Some(seq) {
+                    ink(Ink::Live)
+                } else if stage.hovered_team_post(&root_for_border) == Some(seq) {
+                    ink(Ink::Live).opacity(0.6)
+                } else {
+                    ink(Ink::Attention).opacity(0.38)
+                }
+            })
+            .transition_colors()
+            .duration(INSTANT)
+            .ease_out()
             .flex_row()
             .items_start()
             .gap_2p5()
-            .test_id(&format!("team-board-post-{}", post.seq))
+            .test_id(&format!("team-board-post-{seq}"))
+            .on_layout(move |bounds: &Bounds<Points>| {
+                if bounds.size.height.0 > 0.0
+                    && self.reveal_post.with_untracked(|req| req.is_some_and(|(target, _)| target == seq))
+                    && laid_out_target.get_untracked() != seq
+                {
+                    laid_out_target.set(seq);
+                }
+            })
+            .on_mouse_enter(move |_: &MouseEvent| {
+                stage.set_hovered_team_post(Some((root_for_enter.clone(), seq)));
+            })
+            .on_mouse_leave(move |_: &MouseEvent| {
+                if stage.hovered_team_post(&root_for_leave) == Some(seq) {
+                    stage.set_hovered_team_post(None);
+                }
+            })
             .child(
                 view()
                     .size(px(14.0))
@@ -1029,7 +1019,7 @@ impl Board {
                             )
                             .child(
                                 view().flex_row().items_center().gap_1p5().child(time_el).child(
-                                    mono(format!("#{}", post.seq), Type::Micro)
+                                    mono(format!("#{seq}"), Type::Micro)
                                         .tabular_nums()
                                         .text_color(crate::ui::paint::ATTENTION_TEXT)
                                         .opacity(0.7),
@@ -1044,159 +1034,5 @@ impl Board {
         } else {
             card.into_element()
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use icebow_client::{Link, Update};
-    use nsh_core::platform::Os;
-    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
-    use nsh_testing::Headless;
-
-    use super::{super::tests::sample_snapshot, *};
-    use crate::{desk::Desk, stage::Presentation};
-
-    #[test]
-    fn long_post_detection_and_line_counting_separate_briefs_from_pings() {
-        let short = "@w-fe Looks good, go ahead.";
-        assert!(!is_long_post(short));
-        assert_eq!(post_line_count(short), 1);
-
-        // 160 Chinese characters (~480 UTF-8 bytes) is a short paragraph, not a long brief.
-        let cjk_short: String = "测试".repeat(80);
-        assert!(cjk_short.len() >= 480);
-        assert!(!is_long_post(&cjk_short), "char count should not treat 160 CJK chars as long");
-
-        let long = (1..=14).map(|i| format!("- Line {i} of technical brief")).collect::<Vec<_>>().join("\n");
-        assert!(is_long_post(&long));
-        assert_eq!(post_line_count(&long), 14);
-    }
-
-    #[test]
-    fn parent_mention_resolves_to_the_authors_actual_parent_member_or_lead() {
-        let mut snap = sample_snapshot();
-        // Make w-gpu a child of w-fe rather than w-root.
-        snap.members[1].parent = Some(SessionId("w-fe".into()));
-        let members: Vec<BoardMember> = snap.members.iter().map(BoardMember::of).collect();
-        let (label_child_of_fe, target_fe, _) =
-            resolve_mention("parent", members[1].resolve_parent(&snap.root, &members), &snap.root, &members);
-        assert_eq!(label_child_of_fe.as_str(), "Frontend panel");
-        assert_eq!(target_fe.map(|m| m.session.0.as_str()), Some("w-fe"));
-
-        let (label_child_of_root, target_root, _) =
-            resolve_mention("parent", members[0].resolve_parent(&snap.root, &members), &snap.root, &members);
-        assert_eq!(label_child_of_root.as_str(), "Lead");
-        assert!(target_root.is_none());
-    }
-
-    #[test]
-    fn board_filters_mentions_expands_long_posts_and_inserts_reply_handles() {
-        #[component]
-        fn BoardHarness() -> impl IntoElement {
-            let home = std::env::temp_dir().join(format!("icebow-team-board-{}", nsh_core::time::unix_ms()));
-            let _ = std::fs::remove_dir_all(&home);
-            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
-            let host = desk.hosts().into_iter().next().expect("test host");
-            host.hear_for_test(Update::Link(Link::Connected));
-            let mut snap = sample_snapshot();
-            let long_body = (1..=14)
-                .map(|i| format!("- Spec item {i}: detailed architecture contract for iPhone Duo"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            snap.posts = vec![
-                BoardPost {
-                    seq: 1,
-                    author: "w-root".into(),
-                    author_title: "Ship Team & Board".into(),
-                    mentions: Vec::new(),
-                    body: format!("# Technical Brief\n\n{long_body}"),
-                    at_ms: 1_000,
-                },
-                BoardPost {
-                    seq: 2,
-                    author: "w-fe".into(),
-                    author_title: "Frontend panel".into(),
-                    mentions: vec!["root".into()],
-                    body: "@root Audit finished.".into(),
-                    at_ms: 2_000,
-                },
-            ];
-            let snap = signal(snap);
-            let update_state = move || {
-                snap.update(|team| {
-                    team.members[0].state = TeamMemberState::Working;
-                });
-            };
-            let board = Board {
-                panel: Panel {
-                    desk,
-                    root_host: host,
-                    focused: signal(None),
-                    presentation: computed(|| Presentation::Docked),
-                },
-                draft: signal(String::new()),
-                filter: signal(BoardFilter::All),
-                expanded: signal(BTreeSet::new()),
-                long_posts: signal(BTreeSet::new()),
-            };
-            nsh_core::element::desktop::window().id("main").open(true).content(move || {
-                view()
-                    .flex_1()
-                    .child(nsh_base::button().test_id("update-member-state").on_press(update_state).child(text("Work")))
-                    .child(board.show(move || snap.get()))
-            })
-        }
-
-        let mut config = EngineConfig::new(Root::of::<BoardHarness>());
-        config.environment.os = Os::MacOs;
-        config.viewport = ViewportSize::new(Points(460.0), Points(720.0));
-        let mut app = Headless::start(config).unwrap();
-
-        app.wait_for("id:team-board-post-1").unwrap();
-        app.wait_for("id:team-board-post-2").unwrap();
-        app.wait_for("id:team-board-toggle-1").unwrap();
-        // Quick-mention chips announce member status alongside the status dot.
-        app.wait_for("label:/Frontend panel @w-fe, Needs you/").unwrap();
-
-        // Expanding a collapsed brief flips aria-expanded and grows the post height.
-        let collapsed_h = app.screen().layout("id:team-board-post-1").unwrap().unwrap().bounds.size.height.0;
-        let heading_h = app.screen().layout("text:Technical Brief").unwrap().unwrap().bounds.size.height.0;
-        assert!(heading_h <= 26.0, "card H1 must stay card-proportioned, got height {heading_h}");
-        assert_eq!(app.screen().accessibility_state("id:team-board-toggle-1").unwrap().expanded, Some(false));
-        app.press("id:team-board-toggle-1").unwrap();
-        app.wait_for("text:Collapse post").unwrap();
-        assert_eq!(app.screen().accessibility_state("id:team-board-toggle-1").unwrap().expanded, Some(true));
-        let expanded_h = app.screen().layout("id:team-board-post-1").unwrap().unwrap().bounds.size.height.0;
-        assert!(
-            expanded_h > collapsed_h + 40.0,
-            "expanding long post should reveal full content: collapsed={collapsed_h}, expanded={expanded_h}"
-        );
-
-        // Filtering to Mentions hides post #1 (no mentions) while keeping post #2.
-        app.press("id:team-board-filter-mentions").unwrap();
-        app.wait_for("id:team-board-post-2").unwrap();
-        assert!(app.screen().layout("id:team-board-post-1").unwrap().is_none());
-
-        // Posting without a mention while Mentions filter is on resets filter to All so it stays visible.
-        app.type_text("id:team-board-input", "General status update").unwrap();
-        app.press("id:team-board-send").unwrap();
-        app.wait_for("id:team-board-post-1").unwrap();
-
-        // Member state updates refresh mention-chip spoken status without rebuilding board cards
-        // or collapsing an expanded brief.
-        let mut s = sample_snapshot();
-        let before_member = BoardMember::of(&s.members[0]);
-        s.members[0].state = TeamMemberState::Working;
-        assert_eq!(before_member, BoardMember::of(&s.members[0]));
-        app.press("id:update-member-state").unwrap();
-        app.wait_for("label:/Frontend panel @w-fe, Working/").unwrap();
-        assert_eq!(app.screen().accessibility_state("id:team-board-toggle-1").unwrap().expanded, Some(true));
-
-        // Pressing Reply inserts the author's @handle once without duplicating it.
-        app.press("id:team-board-reply-2").unwrap();
-        assert_eq!(app.screen().input_text("id:team-board-input").unwrap(), Some("@w-fe "));
-        app.press("id:team-board-reply-2").unwrap();
-        assert_eq!(app.screen().input_text("id:team-board-input").unwrap(), Some("@w-fe "));
     }
 }

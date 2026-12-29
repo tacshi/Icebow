@@ -266,6 +266,18 @@ pub fn role_chip(handle: &str, fill: Fill) -> View {
         )
 }
 
+/// Team Board `@handle` (`@all`, `@root`, `@parent`, or a team member session id) as an inline
+/// chip inside board posts and standalone board update cards, sharing [`chip`]'s baseline and
+/// hidden-surface recovery behavior.
+pub fn board_mention_chip(handle: &str) -> View {
+    let written = SharedString::from(format!("@{handle}"));
+    let spoken = written.clone();
+    chip(Fill::Page, move || spoken.clone(), None)
+        .bg(|| crate::ui::tokens::ink(crate::ui::tokens::Ink::LiveWash))
+        .copy_text(written.clone())
+        .child(label(written, Type::Meta).font_weight(STRONG).text_color(crate::ui::paint::LIVE))
+}
+
 /// Plugin context item `@<prefix>:<id>` as an inline chip inside the Line or conversation.
 pub fn source_chip(prefix: &str, id: &str, fill: Fill) -> View {
     let display = format!("{prefix}:{id}");

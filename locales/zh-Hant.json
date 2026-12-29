@@ -138,6 +138,14 @@
       "flowchart_said": "流程圖：%{said}",
       "flowchart_title_said": "流程圖 %{title}：%{said}"
     },
+    "face_id": {
+      "back": "返回",
+      "checking": "正在驗證…",
+      "enter_password": "輸入密碼",
+      "give_name_its_password": "向 %{name} 提供密碼",
+      "give_password": "允許",
+      "use_face_id": "使用 Face ID"
+    },
     "files": {
       "a_to_z": "A–Z",
       "plus_attach": "+ 附加"
@@ -209,6 +217,17 @@
       "later": "下一處",
       "none": "沒有相符項目"
     },
+    "forge_acts": {
+      "approved": "已核准 #%{number}",
+      "approving": "正在核准…",
+      "commented": "已在 #%{number} 發表評論",
+      "deleted_branch": "已刪除 #%{number} 的分支",
+      "merged": "已合併 #%{number}",
+      "refused": "#%{number}: %{why}",
+      "requested_changes": "已對 #%{number} 要求修改",
+      "requesting_changes": "正在要求修改…",
+      "reverted": "已建立還原 #%{number} 的拉取請求"
+    },
     "git_acts": {
       "all_committed": "已全部提交",
       "commit": "提交",
@@ -228,17 +247,6 @@
       "put_aside": "有擱置的變更",
       "stash": "擱置變更",
       "unstash": "還原擱置的變更"
-    },
-    "forge_acts": {
-      "approved": "已核准 #%{number}",
-      "approving": "正在核准…",
-      "commented": "已在 #%{number} 發表評論",
-      "deleted_branch": "已刪除 #%{number} 的分支",
-      "merged": "已合併 #%{number}",
-      "refused": "#%{number}: %{why}",
-      "requested_changes": "已對 #%{number} 要求修改",
-      "requesting_changes": "正在要求修改…",
-      "reverted": "已建立還原 #%{number} 的拉取請求"
     },
     "github_detail": {
       "all_total_noun_passed": "全部 %{total} 項%{noun}通過",
@@ -859,6 +867,7 @@
       "diff_goal": "差異 + 目標",
       "diff_when_dirty_repo_when_clean": "有變更時看差異，否則看儲存庫",
       "dismiss_read_only_notice": "關閉唯讀提示",
+      "edits_stay_on_comp": "修改保留在 %{comp}",
       "git_diff_and_session_goal": "Git 差異和工作階段目標",
       "inspect_files_diffs_and_web_search_only": "僅查看檔案、差異和網頁搜尋",
       "model": "模型",
@@ -870,12 +879,39 @@
       "recent_summary": "近期摘要",
       "recovery": "復原",
       "repo_only": "僅儲存庫",
-      "edits_stay_on_comp": "修改保留在 %{comp}",
       "switch_to_workspace_and_retry": "切換到「工作區」並重試",
       "switch_to_workspace_retry": "切換到工作區權限並重試",
       "title_chosen": "%{title}，已選取",
       "workspace_folders_only": "僅工作區資料夾",
       "workspace_retry": "工作區權限並重試"
+    },
+    "line_team": {
+      "add_agent_to_team": "將 %{agent} 加入團隊",
+      "add_teammate": "新增成員",
+      "auto_lead_plans_and_picks": "自動 — 由主工作階段規劃任務並指派成員",
+      "change_agent": "切換代理",
+      "choose_teammate": "選擇成員",
+      "click_to_switch_back_to_solo": "點擊切回單一工作階段",
+      "computer": "電腦",
+      "coordinate_multiple_agents": "協作多個代理",
+      "coordinate_multiple_agents_from_this_session": "在此工作階段協作多個代理",
+      "edit_focus": "編輯分工",
+      "focus_is_optional": "分工可留空",
+      "lead_name": "主導：%{name}",
+      "n_teammates": "%{n} 名成員",
+      "new_worktree": "新工作樹",
+      "one_teammate": "1 位隊友",
+      "optional_focus_for_agent": "%{agent} 的分工（選填）",
+      "optional_focus_placeholder": "分工（選填）…",
+      "remove_agent_from_team": "從團隊移除 %{agent}",
+      "shared_folder": "共用目錄",
+      "start_as_a_team": "以團隊方式開始",
+      "start_team": "啟動團隊",
+      "start_team_auto": "啟動團隊（自動）",
+      "switch_to_solo": "切回單一工作階段",
+      "team_mode_auto_on": "團隊模式已開啟，自動指派",
+      "team_mode_n_members_on": "團隊模式已開啟，共 %{n} 名成員",
+      "worktree_for_agent_mode": "%{agent} 的工作區：%{mode}"
     },
     "looking": {
       "copy_from_remote": "從遠端電腦剪貼簿複製",
@@ -1632,6 +1668,7 @@
     },
     "sessions_team": {
       "add_a_task": "新增任務",
+      "all_tasks_done": "全部任務已完成",
       "another_computer": "另一台電腦",
       "automatic_board_wakes_paused_at_the_host": "看板自動喚醒已達主機上限並暫停。在看板發文或回覆任一團隊工作階段即可重設計數。",
       "automatic_board_wakes_paused_at_the_host_2": "看板自動喚醒已達主機上限並暫停。在看板發文或回覆任一團隊工作階段即可恢復。",
@@ -1644,6 +1681,7 @@
       "board_filter_all": "全部",
       "board_filter_mentions": "@提及",
       "board_no_mentions": "還沒有包含 @提及 的貼文。",
+      "board_ref": "看板 %{seq}",
       "board_reply": "回覆",
       "board_show_full_post": "展開全文 · %{lines} 行",
       "close_team_panel": "關閉團隊面板",
@@ -1651,13 +1689,28 @@
       "host": "主機",
       "inspect": "查看",
       "inspect_blocked_session_m_title": "查看受阻工作階段 %{m_title}",
+      "jump": "定位",
       "lead": "負責人",
+      "lead_failed": "負責人失敗",
+      "lead_needs_you": "負責人需要你",
+      "lead_working": "負責人工作中",
       "loading_team": "正在載入團隊…",
       "m_title_needs_your_approval": "%{m_title} 需要你核准",
       "m_title_state_inspect_session": "%{m_title}，%{state}，查看工作階段",
+      "make_this_session_a_team": "將此工作階段轉為團隊",
+      "make_this_session_a_team_about": "可在下方新增任務開始規劃，或選擇成員沿用目前上下文協作。",
+      "mention_in_board": "在團隊看板中提及",
+      "mention_keys_hint": "↑↓ · Tab 或 ↵",
+      "mention_member": "提及團隊成員",
+      "n_failed": "%{n} 個失敗",
+      "n_members": "%{n} 個成員",
       "n_needs_you": "%{n} 個需要你",
       "n_of_m_done": "已完成 %{done}/%{all}",
+      "n_posts": "%{n} 則動態",
       "n_stopped": "%{n} 個已停止",
+      "n_tasks_left": "剩餘 %{n} 個任務",
+      "n_tasks_open": "%{n} 個未完成任務",
+      "n_updates": "%{n} 則更新",
       "n_waiting": "%{n} 個等待中",
       "n_working": "%{n} 個工作中",
       "name_id_runs_on_computer_name_which_is_p": "%{name}（@%{id}）執行於與主電腦配對的 %{computer_name}。請用共享看板提及或協調它。",
@@ -1666,11 +1719,21 @@
       "no_child_sessions_started_yet": "還沒有啟動子工作階段。",
       "no_members_yet": "還沒有成員",
       "no_tasks_yet": "還沒有任務",
+      "notify_everyone": "通知團隊所有成員",
+      "one_member": "1 個成員",
+      "one_task_left": "剩餘 1 個任務",
+      "one_task_open": "1 個未完成任務",
+      "open_board": "開啟看板",
+      "open_board_at_seq": "開啟看板並定位至 %{seq}",
       "open_board_to_mention": "開啟看板以 @提及",
       "open_its_session": "開啟它的工作階段",
       "post": "發布",
       "post_to_board_session_or_all": "發布到看板（@工作階段 或 @all）…",
       "post_to_team_board": "發布到團隊看板",
+      "show_earlier_board_post_one": "展開較早的 1 則動態",
+      "show_earlier_board_posts": "展開較早的 %{n} 則動態",
+      "start_a_team": "建立團隊",
+      "start_a_team_ellipsis": "建立團隊…",
       "starting": "啟動中",
       "stop_m_title": "停止 %{m_title}",
       "task_after": "在 %{tasks} 之後",
@@ -1687,19 +1750,18 @@
       "task_todo": "待辦",
       "tasks": "任務",
       "team": "團隊",
+      "team_board": "團隊看板",
       "team_board_is_empty_turn_reports_mention": "團隊看板是空的。輪次回報、@提及和你發布的訊息會顯示在這裡。",
       "team_n": "團隊 · %{n}",
+      "team_ready_waiting_for_approval": "團隊已就緒——回覆目前請求後將自動啟動隊友。",
       "team_summary": "團隊：%{summary}",
+      "to_all": "發給 @all",
       "unknown": "未知",
+      "viewing": "目前檢視",
       "waiting": "等待中",
       "waiting_for_permission": "等待授權",
       "working": "工作中",
-      "you": "你",
-      "make_this_session_a_team": "將此工作階段轉為團隊",
-      "make_this_session_a_team_about": "可在下方新增任務開始規劃，或選擇成員沿用目前上下文協作。",
-      "start_a_team": "建立團隊",
-      "start_a_team_ellipsis": "建立團隊…",
-      "team_ready_waiting_for_approval": "團隊已就緒——回覆目前請求後將自動啟動隊友。"
+      "you": "你"
     },
     "settings_general": {
       "app_icon": "App 圖像",
@@ -1769,8 +1831,8 @@
     "settings_sessions": {
       "bring_back_title": "恢復 %{title}",
       "clear_archived": "清空已封存工作階段",
-      "clear_archived_kept_one": "保留了 1 個已封存工作階段，因為它仍有工作樹、未合併分支或分支工作階段相依。",
       "clear_archived_kept_many": "保留了 %{count} 個已封存工作階段，因為它們仍有工作樹、未合併分支或分支工作階段相依。",
+      "clear_archived_kept_one": "保留了 1 個已封存工作階段，因為它仍有工作樹、未合併分支或分支工作階段相依。",
       "it": "它",
       "open_title": "打開 %{title}",
       "unexpected_sign_in_response_why": "登入傳回未預期的回應：%{why}"
@@ -2144,7 +2206,6 @@
       "agent_quota_summary_toggle": "代理額度：%{summary}。%{toggle}",
       "confirm": "確認",
       "confirm_using_spoken_target": "確認使用 %{spoken_target}",
-      "unavailable": "無法使用",
       "exp_left": "%{left} 後到期",
       "expires_in_left": "%{left} 後到期",
       "expiring": "即將到期",
@@ -2161,6 +2222,7 @@
       "resets_in_when": "%{when} 後重設",
       "resetting": "正在重設…",
       "show_reset_timers_and_tickets": "顯示重設時間和重設券",
+      "unavailable": "無法使用",
       "unlimited": "無限",
       "updated_ago": "%{ago}更新",
       "use_spoken_target": "使用 %{spoken_target}"
@@ -2189,42 +2251,6 @@
       "stop_tunnel": "停止通道",
       "stop_tunnel_on_port_port_to_host": "停止連接埠 %{port} 到 %{host} 的通道",
       "tunnels": "通道"
-    },
-    "face_id": {
-      "back": "返回",
-      "checking": "正在驗證…",
-      "enter_password": "輸入密碼",
-      "give_name_its_password": "向 %{name} 提供密碼",
-      "give_password": "允許",
-      "use_face_id": "使用 Face ID"
-    },
-    "line_team": {
-      "add_agent_to_team": "將 %{agent} 加入團隊",
-      "add_teammate": "新增成員",
-      "auto_lead_plans_and_picks": "自動 — 由主工作階段規劃任務並指派成員",
-      "choose_teammate": "選擇成員",
-      "click_to_switch_back_to_solo": "點擊切回單一工作階段",
-      "coordinate_multiple_agents": "協作多個代理",
-      "coordinate_multiple_agents_from_this_session": "在此工作階段協作多個代理",
-      "focus_is_optional": "分工可留空",
-      "lead_name": "主導：%{name}",
-      "n_teammates": "%{n} 名成員",
-      "new_worktree": "新工作樹",
-      "optional_focus_for_agent": "%{agent} 的分工（選填）",
-      "optional_focus_placeholder": "分工（選填）…",
-      "remove_agent_from_team": "從團隊移除 %{agent}",
-      "shared_folder": "共用目錄",
-      "start_as_a_team": "以團隊方式開始",
-      "start_team": "啟動團隊",
-      "start_team_auto": "啟動團隊（自動）",
-      "switch_to_solo": "切回單一工作階段",
-      "team_mode_auto_on": "團隊模式已開啟，自動指派",
-      "team_mode_n_members_on": "團隊模式已開啟，共 %{n} 名成員",
-      "worktree_for_agent_mode": "%{agent} 的工作區：%{mode}",
-      "change_agent": "切換代理",
-      "computer": "電腦",
-      "edit_focus": "編輯分工",
-      "one_teammate": "1 位隊友"
     }
   },
   "common": {
@@ -2296,16 +2322,41 @@
       "more_short": "繼續輸入…",
       "new": "輸入你想做的事。輸入 @ 提及項目或輸入 / 使用指令",
       "new_short": "輸入你想做的事…",
+      "new_team": "描述團隊目標，輸入 @ 提及或 / 使用指令",
+      "new_team_short": "團隊目標…",
       "plan": "說明要如何修改計畫…",
       "plan_short": "說明要修改計畫的哪些部分…",
       "quote": "針對這段內容提問…",
       "quote_plan": "說明要如何調整這段內容…",
       "working": "在代理執行期間補充指示…",
-      "working_short": "說明下一步做什麼…",
-      "new_team": "描述團隊目標，輸入 @ 提及或 / 使用指令",
-      "new_team_short": "團隊目標…"
+      "working_short": "說明下一步做什麼…"
     },
     "session_folders": "工作階段資料夾…"
+  },
+  "confirm": {
+    "clear_archived_about": "這將永久刪除這些已封存工作階段、其歷史記錄以及移交與接收的檔案。仍有工作樹、未合併分支或分支工作階段相依的工作階段將被保留。此操作無法復原。",
+    "clear_archived_title_many": "清空 %{count} 個已封存工作階段？",
+    "clear_archived_title_one": "清空 1 個已封存工作階段？",
+    "delete_branch_about": "這將在遠端儲存庫中刪除 PR #%{number} 的來源分支。",
+    "delete_branch_title": "刪除 Pull Request 分支？",
+    "delete_rex_session_about": "此 Rex 工作階段中的所有終端機分頁與執行中程序都將終止。",
+    "delete_rex_session_title": "刪除 Rex 工作階段「%{name}」？",
+    "remove_computer_about": "這將解除此裝置與 %{name} 的配對，重新連線需要新的配對碼。",
+    "remove_computer_title": "移除 %{name}？",
+    "remove_device_about": "這將立即解除 %{name} 的配對，重新配對前該裝置無法遠端存取。",
+    "remove_device_title": "移除 %{name}？",
+    "remove_plugin_about": "此主機上的該外掛工具、畫布與排程都將被移除。",
+    "remove_plugin_title": "移除外掛「%{name}」？",
+    "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。",
+    "reset_shortcuts_title": "重設所有自訂快捷鍵？",
+    "revert_pr_about": "這將建立還原 Pull Request 以撤銷 PR #%{number} 已合併的變更。",
+    "revert_pr_title": "還原 PR #%{number}？",
+    "stop_hosting_about_reach": "重新開啟之前，已配對的裝置將無法連線到 %{name}。",
+    "stop_hosting_about_work": "正在 %{name} 上工作的代理將被中斷。",
+    "stop_hosting_action": "關閉",
+    "stop_hosting_title": "不再在這台電腦上執行工作階段？",
+    "stop_hosting_title_many": "停止 %{count} 個活躍工作階段？",
+    "stop_hosting_title_one": "停止 1 個活躍工作階段？"
   },
   "device": {
     "computer": "電腦",
@@ -2610,6 +2661,8 @@
     "started_dev_server": "已啟動開發伺服器",
     "started_rex_pane": "已啟動 Rex 窗格",
     "started_task": "開始了任務 %{id}：%{title}",
+    "started_team_auto": "已啟動團隊（自動）",
+    "started_team_members": "已啟動團隊 · %{members}",
     "started_with_name": "已使用 %{name} 啟動",
     "started_with_name_reason": "已使用 %{name} 啟動（%{reason}）",
     "starting": "正在啟動",
@@ -2684,9 +2737,25 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你選擇了「%{choice}」",
-    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}",
-    "started_team_auto": "已啟動團隊（自動）",
-    "started_team_members": "已啟動團隊 · %{members}"
+    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}"
+  },
+  "i18n_fixes": {
+    "collapsed": "已收合",
+    "expanded": "已展開",
+    "index_of_total": "第 %{index} / %{total} 項",
+    "invalid_mcp_command": "請輸入引號成對的有效 MCP 指令。",
+    "invalid_mcp_url": "請輸入有效的 http:// 或 https:// MCP 網址。",
+    "offline_keep_draft": "主機離線，訊息已保留，重新連線後即可傳送。",
+    "on_host": "位於 %{host}",
+    "pct_left": "剩餘 %{pct}%",
+    "published_snapshot_copied": "已發佈快照，連結已複製到剪貼簿。",
+    "quota_item_left": "%{name} 剩餘 %{value}",
+    "quota_two_windows": "%{name} 5 小時剩餘 %{five}%，每週剩餘 %{week}%",
+    "quota_unavailable": "%{name} 無法使用",
+    "rex_session_spoken": "%{name}，%{count} 個分頁，%{state}",
+    "rex_session_spoken_one": "%{name}，1 個分頁，%{state}",
+    "server_actions": "%{name} 動作",
+    "what_on_host": "%{what} · %{host}"
   },
   "language": {
     "en": "英文",
@@ -2769,6 +2838,14 @@
         "sub": "將目前終端機或 Rex 窗格向下分割",
         "title": "向下分割終端機"
       },
+      "start_team": {
+        "sub": "在目前工作階段規劃任務或新增成員",
+        "title": "建立團隊…"
+      },
+      "team": {
+        "sub": "開啟此工作階段的團隊、看板與任務",
+        "title": "開啟團隊"
+      },
       "term": {
         "sub": "顯示或隱藏終端機面板",
         "title": "切換終端機"
@@ -2797,14 +2874,6 @@
       "zoom": {
         "sub": "放大或還原目前的分割窗格",
         "title": "放大／還原終端機窗格"
-      },
-      "start_team": {
-        "sub": "在目前工作階段規劃任務或新增成員",
-        "title": "建立團隊…"
-      },
-      "team": {
-        "sub": "開啟此工作階段的團隊、看板與任務",
-        "title": "開啟團隊"
       }
     },
     "footer": {
@@ -4097,8 +4166,8 @@
     "paired": {
       "add_computer": "新增電腦…",
       "add_help_code": "在目標電腦上開啟 Icebow 的「設定 › 裝置」，選擇「新增裝置」。輸入其顯示的配對碼，若跨網路則貼上長配對碼。",
-      "add_help_page": "在目標電腦上開啟 Icebow 的「設定 › 裝置」，選擇「新增裝置」。輸入其顯示的配對碼。",
       "add_help_own": "在另一台電腦上開啟 Icebow 的「設定 › 裝置」，選擇「新增裝置」。在此輸入配對碼，若跨網路則貼上長配對碼。配對後兩台電腦可互相檢視工作階段。",
+      "add_help_page": "在目標電腦上開啟 Icebow 的「設定 › 裝置」，選擇「新增裝置」。輸入其顯示的配對碼。",
       "add_help_scan": "在目標電腦上開啟 Icebow 的「設定 › 裝置」，選擇「新增裝置」。輸入或掃描配對碼。此%{device}需連上相同的 Wi‑Fi。",
       "any_enabled": "任何已啟用模型",
       "ask_me_first": "先詢問我",
@@ -4238,8 +4307,8 @@
       "installed": "已安裝外掛",
       "open_stage": "開啟側邊面板",
       "open_stage_named": "開啟側邊面板：%{name}",
-      "reconnect_name": "重新連線 %{name}",
       "reads_files": "在 %{hosts} 上，此外掛能讀取你可以讀取的任何檔案，而不僅是你的專案。請僅在信任它時保留。",
+      "reconnect_name": "重新連線 %{name}",
       "reload": "重新載入",
       "reload_plugin": "重新載入外掛",
       "requires_newer_app": "需要較新版本的 Icebow 應用程式。",
@@ -4255,8 +4324,8 @@
       },
       "scorecard": {
         "breaker_open": "連續發生 5 次錯誤後已停止。請重新載入外掛以重試。",
-        "error_one": "1 次呼叫失敗",
-        "error_many": "%{count} 次呼叫失敗"
+        "error_many": "%{count} 次呼叫失敗",
+        "error_one": "1 次呼叫失敗"
       },
       "secret": {
         "done_editing_a11y": "完成編輯 %{name}",
@@ -4653,48 +4722,5 @@
     "quota": {
       "title": "額度"
     }
-  },
-  "confirm": {
-    "remove_computer_title": "移除 %{name}？",
-    "remove_computer_about": "這將解除此裝置與 %{name} 的配對，重新連線需要新的配對碼。",
-    "remove_device_title": "移除 %{name}？",
-    "remove_device_about": "這將立即解除 %{name} 的配對，重新配對前該裝置無法遠端存取。",
-    "remove_plugin_title": "移除外掛「%{name}」？",
-    "remove_plugin_about": "此主機上的該外掛工具、畫布與排程都將被移除。",
-    "delete_rex_session_title": "刪除 Rex 工作階段「%{name}」？",
-    "delete_rex_session_about": "此 Rex 工作階段中的所有終端機分頁與執行中程序都將終止。",
-    "delete_branch_title": "刪除 Pull Request 分支？",
-    "delete_branch_about": "這將在遠端儲存庫中刪除 PR #%{number} 的來源分支。",
-    "revert_pr_title": "還原 PR #%{number}？",
-    "revert_pr_about": "這將建立還原 Pull Request 以撤銷 PR #%{number} 已合併的變更。",
-    "clear_archived_title_one": "清空 1 個已封存工作階段？",
-    "clear_archived_title_many": "清空 %{count} 個已封存工作階段？",
-    "clear_archived_about": "這將永久刪除這些已封存工作階段、其歷史記錄以及移交與接收的檔案。仍有工作樹、未合併分支或分支工作階段相依的工作階段將被保留。此操作無法復原。",
-    "reset_shortcuts_title": "重設所有自訂快捷鍵？",
-    "reset_shortcuts_about": "所有自訂鍵盤與遙控器綁定都將恢復為目前預設組的預設值。",
-    "stop_hosting_title": "不再在這台電腦上執行工作階段？",
-    "stop_hosting_title_one": "停止 1 個活躍工作階段？",
-    "stop_hosting_title_many": "停止 %{count} 個活躍工作階段？",
-    "stop_hosting_about_work": "正在 %{name} 上工作的代理將被中斷。",
-    "stop_hosting_about_reach": "重新開啟之前，已配對的裝置將無法連線到 %{name}。",
-    "stop_hosting_action": "關閉"
-  },
-  "i18n_fixes": {
-    "on_host": "位於 %{host}",
-    "what_on_host": "%{what} · %{host}",
-    "index_of_total": "第 %{index} / %{total} 項",
-    "pct_left": "剩餘 %{pct}%",
-    "quota_unavailable": "%{name} 無法使用",
-    "quota_two_windows": "%{name} 5 小時剩餘 %{five}%，每週剩餘 %{week}%",
-    "quota_item_left": "%{name} 剩餘 %{value}",
-    "server_actions": "%{name} 動作",
-    "rex_session_spoken": "%{name}，%{count} 個分頁，%{state}",
-    "rex_session_spoken_one": "%{name}，1 個分頁，%{state}",
-    "expanded": "已展開",
-    "collapsed": "已收合",
-    "published_snapshot_copied": "已發佈快照，連結已複製到剪貼簿。",
-    "offline_keep_draft": "主機離線，訊息已保留，重新連線後即可傳送。",
-    "invalid_mcp_url": "請輸入有效的 http:// 或 https:// MCP 網址。",
-    "invalid_mcp_command": "請輸入引號成對的有效 MCP 指令。"
   }
 }

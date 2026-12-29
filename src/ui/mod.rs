@@ -58,7 +58,7 @@ pub(crate) use line::{
     offer_list_pinnable, promote_team_button, quotes_going, team_member_rows, team_pick_chip, team_toggle_chip,
     teammate_picker_button, this_device_label,
 };
-pub(crate) use line::{Mentions, Named};
+pub(crate) use line::{ChipSurface, Mentions, Named};
 pub(crate) use motion::{
     BASE, INSTANT, SINK, SwipeRule, animate_popover, glides, line_arrives, pager_spring, palette_closes, palette_opens,
     press_scale, refresh_spin, remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves,
@@ -69,7 +69,7 @@ pub(crate) use room::{
     touch_target, wide_stage,
 };
 pub(crate) use session::turn::{
-    KeptInputs, Unfolded, brief_text, history,
+    BOARD_BUILTIN_HANDLES, KeptInputs, Unfolded, brief_text, brief_text_with_mentions, history, known_board_handles,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
     reading, reading_document, said_by_person,
     todos::todos_card,
@@ -77,12 +77,12 @@ pub(crate) use session::turn::{
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Finding, Glanced, GlancedSidecar, HandBack, InlineCanvasRenderer, Marks,
     NestedSessionRow, Origin, PluginEmblems, RoleCardStatus, RoleCards, RowSwipes, SessionFold, SessionFoldTone,
-    SessionRow, SidecarRowBadge, SidecarRowState, Spot, StartedCards, SwipeAct, SwipeTone, TreeStep, TreeStepStatus,
-    TreeTone, Waiting, asking_card, auto_collapse_hold, branch_status_mark, concise_outcome, disclosure_chevron,
-    errand_request_body, format_elapsed_ms, glance, glanced, is_own_worktree_branch, live_clock_ms, nested_tree,
-    offer_card, offering, picture, plan_name, plan_tile_bound, questions_form, quiet_tree_card, request_card,
-    stall_warning_strip, step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph, tree_meta_text,
-    tree_row_divider, unfolded, waiting_list,
+    SessionRow, SidecarRowBadge, SidecarRowState, Spot, StartedCards, SwipeAct, SwipeTone, TeamBoardCards, TreeStep,
+    TreeStepStatus, TreeTone, Waiting, asking_card, auto_collapse_hold, branch_status_mark, concise_outcome,
+    disclosure_chevron, errand_request_body, format_elapsed_ms, glance, glanced, is_own_worktree_branch, live_clock_ms,
+    nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound, questions_form, quiet_tree_card,
+    request_card, stall_warning_strip, step_rail_list, steps_aside, stopped_strip, tree_divider, tree_header_glyph,
+    tree_meta_text, tree_row_divider, unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,

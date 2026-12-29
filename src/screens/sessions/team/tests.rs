@@ -313,10 +313,12 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
                         TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get()),
                         TeamTab::Board | TeamTab::Tasks => Board {
                             panel: docked(desk, host, focused),
+                            stage: desk.stage(),
                             draft,
                             filter: board_filter,
                             expanded: expanded_posts,
                             long_posts,
+                            reveal_post: signal(None),
                         }
                         .show(move || snap.get()),
                     }
@@ -346,7 +348,19 @@ fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
     app.wait_for("id:team-member-remote-card").unwrap();
     app.press("id:team-member-open-board").unwrap();
     app.wait_for("id:team-board").unwrap();
-    app.wait_for("text:@w-fe @w-gpu Kick off UI and GPU benchmarks.").unwrap();
+    // Inline `@mention` chips render inside the post body instead of duplicating as header pills
+    // (1 inline chip in post #1 + 1 quick-mention pill in the composer strip = 2, not 3).
+    app.wait_for("text:/Kick off UI and GPU benchmarks\\./").unwrap();
+    assert_eq!(
+        app.screen().count("text:@w-fe").unwrap(),
+        2,
+        "post body renders @w-fe inline plus quick strip without header duplicate"
+    );
+    assert_eq!(
+        app.screen().count("text:@w-gpu").unwrap(),
+        2,
+        "post body renders @w-gpu inline plus quick strip without header duplicate"
+    );
 }
 
 #[test]
@@ -371,10 +385,12 @@ fn mobile_team_sheet_renders_touch_targets_and_board_without_clipping() {
                 TeamTab::Members => render_team_roster(docked(desk, host, focused), gh, move || snap.get()),
                 TeamTab::Board | TeamTab::Tasks => Board {
                     panel: docked(desk, host, focused),
+                    stage: desk.stage(),
                     draft,
                     filter: board_filter,
                     expanded: expanded_posts,
                     long_posts,
+                    reveal_post: signal(None),
                 }
                 .show(move || snap.get()),
             }),

@@ -138,6 +138,14 @@
       "flowchart_said": "流程图：%{said}",
       "flowchart_title_said": "流程图 %{title}：%{said}"
     },
+    "face_id": {
+      "back": "返回",
+      "checking": "正在验证…",
+      "enter_password": "输入密码",
+      "give_name_its_password": "向 %{name} 提供密码",
+      "give_password": "允许",
+      "use_face_id": "使用 Face ID"
+    },
     "files": {
       "a_to_z": "A–Z",
       "plus_attach": "+ 附加"
@@ -209,6 +217,17 @@
       "later": "下一处",
       "none": "没有匹配项"
     },
+    "forge_acts": {
+      "approved": "已批准 #%{number}",
+      "approving": "正在批准…",
+      "commented": "已评论 #%{number}",
+      "deleted_branch": "已删除 #%{number} 的分支",
+      "merged": "已合并 #%{number}",
+      "refused": "#%{number}: %{why}",
+      "requested_changes": "已对 #%{number} 请求修改",
+      "requesting_changes": "正在请求修改…",
+      "reverted": "已创建还原 #%{number} 的拉取请求"
+    },
     "git_acts": {
       "all_committed": "已全部提交",
       "commit": "提交",
@@ -228,17 +247,6 @@
       "put_aside": "有搁置的更改",
       "stash": "搁置更改",
       "unstash": "恢复搁置的更改"
-    },
-    "forge_acts": {
-      "approved": "已批准 #%{number}",
-      "approving": "正在批准…",
-      "commented": "已评论 #%{number}",
-      "deleted_branch": "已删除 #%{number} 的分支",
-      "merged": "已合并 #%{number}",
-      "refused": "#%{number}: %{why}",
-      "requested_changes": "已对 #%{number} 请求修改",
-      "requesting_changes": "正在请求修改…",
-      "reverted": "已创建还原 #%{number} 的拉取请求"
     },
     "github_detail": {
       "all_total_noun_passed": "全部 %{total} 项%{noun}通过",
@@ -859,6 +867,7 @@
       "diff_goal": "差异 + 目标",
       "diff_when_dirty_repo_when_clean": "有改动时看差异，否则看仓库",
       "dismiss_read_only_notice": "关闭只读提示",
+      "edits_stay_on_comp": "修改保留在 %{comp}",
       "git_diff_and_session_goal": "Git 差异和会话目标",
       "inspect_files_diffs_and_web_search_only": "仅查看文件、差异和网页搜索",
       "model": "模型",
@@ -870,12 +879,39 @@
       "recent_summary": "近期摘要",
       "recovery": "恢复",
       "repo_only": "仅仓库",
-      "edits_stay_on_comp": "修改保留在 %{comp}",
       "switch_to_workspace_and_retry": "切换到“工作区”并重试",
       "switch_to_workspace_retry": "切换到工作区权限并重试",
       "title_chosen": "%{title}，已选中",
       "workspace_folders_only": "仅工作区文件夹",
       "workspace_retry": "工作区权限并重试"
+    },
+    "line_team": {
+      "add_agent_to_team": "添加 %{agent} 到团队",
+      "add_teammate": "添加成员",
+      "auto_lead_plans_and_picks": "自动 — 由主会话规划任务并分配成员",
+      "change_agent": "切换代理",
+      "choose_teammate": "选择成员",
+      "click_to_switch_back_to_solo": "点击切回单会话",
+      "computer": "电脑",
+      "coordinate_multiple_agents": "协同多个智能体",
+      "coordinate_multiple_agents_from_this_session": "在此会话中协同多个智能体",
+      "edit_focus": "编辑分工",
+      "focus_is_optional": "分工可留空",
+      "lead_name": "主会话：%{name}",
+      "n_teammates": "%{n} 名成员",
+      "new_worktree": "新工作树",
+      "one_teammate": "1 位队友",
+      "optional_focus_for_agent": "%{agent} 的分工（可选）",
+      "optional_focus_placeholder": "分工（可选）…",
+      "remove_agent_from_team": "从团队移除 %{agent}",
+      "shared_folder": "共享目录",
+      "start_as_a_team": "以团队方式开始",
+      "start_team": "启动团队",
+      "start_team_auto": "启动团队（自动）",
+      "switch_to_solo": "切回单会话",
+      "team_mode_auto_on": "团队模式已开启，自动分配",
+      "team_mode_n_members_on": "团队模式已开启，共 %{n} 名成员",
+      "worktree_for_agent_mode": "%{agent} 的工作区：%{mode}"
     },
     "looking": {
       "copy_from_remote": "从远程电脑剪贴板复制",
@@ -1632,6 +1668,7 @@
     },
     "sessions_team": {
       "add_a_task": "添加任务",
+      "all_tasks_done": "全部任务已完成",
       "another_computer": "另一台电脑",
       "automatic_board_wakes_paused_at_the_host": "看板自动唤醒已达主机上限并暂停。在看板发帖或回复任一团队会话即可重置计数。",
       "automatic_board_wakes_paused_at_the_host_2": "看板自动唤醒已达主机上限并暂停。在看板发帖或回复任一团队会话即可恢复。",
@@ -1644,6 +1681,7 @@
       "board_filter_all": "全部",
       "board_filter_mentions": "@提及",
       "board_no_mentions": "还没有包含 @提及 的帖子。",
+      "board_ref": "看板 %{seq}",
       "board_reply": "回复",
       "board_show_full_post": "展开全文 · %{lines} 行",
       "close_team_panel": "关闭团队面板",
@@ -1651,13 +1689,28 @@
       "host": "主机",
       "inspect": "查看",
       "inspect_blocked_session_m_title": "查看受阻会话 %{m_title}",
+      "jump": "定位",
       "lead": "负责人",
+      "lead_failed": "负责人失败",
+      "lead_needs_you": "负责人需要你",
+      "lead_working": "负责人工作中",
       "loading_team": "正在加载团队…",
       "m_title_needs_your_approval": "%{m_title} 需要你批准",
       "m_title_state_inspect_session": "%{m_title}，%{state}，查看会话",
+      "make_this_session_a_team": "将此会话转为团队",
+      "make_this_session_a_team_about": "可在下方直接添加任务开始规划，或选择成员基于当前上下文协同推进。",
+      "mention_in_board": "在团队看板中提及",
+      "mention_keys_hint": "↑↓ · Tab 或 ↵",
+      "mention_member": "提及团队成员",
+      "n_failed": "%{n} 个失败",
+      "n_members": "%{n} 个成员",
       "n_needs_you": "%{n} 个需要你",
       "n_of_m_done": "已完成 %{done}/%{all}",
+      "n_posts": "%{n} 条动态",
       "n_stopped": "%{n} 个已停止",
+      "n_tasks_left": "剩余 %{n} 个任务",
+      "n_tasks_open": "%{n} 个未完成任务",
+      "n_updates": "%{n} 条更新",
       "n_waiting": "%{n} 个等待中",
       "n_working": "%{n} 个工作中",
       "name_id_runs_on_computer_name_which_is_p": "%{name}（@%{id}）运行在与主电脑配对的 %{computer_name} 上。请用共享看板提及或协调它。",
@@ -1666,11 +1719,21 @@
       "no_child_sessions_started_yet": "还没有启动子会话。",
       "no_members_yet": "还没有成员",
       "no_tasks_yet": "还没有任务",
+      "notify_everyone": "通知团队所有成员",
+      "one_member": "1 个成员",
+      "one_task_left": "剩余 1 个任务",
+      "one_task_open": "1 个未完成任务",
+      "open_board": "打开看板",
+      "open_board_at_seq": "打开看板并定位到 %{seq}",
       "open_board_to_mention": "打开看板以 @提及",
       "open_its_session": "打开它的会话",
       "post": "发布",
       "post_to_board_session_or_all": "发布到看板（@会话 或 @all）…",
       "post_to_team_board": "发布到团队看板",
+      "show_earlier_board_post_one": "展开更早的 1 条动态",
+      "show_earlier_board_posts": "展开更早的 %{n} 条动态",
+      "start_a_team": "组建团队",
+      "start_a_team_ellipsis": "组建团队…",
       "starting": "启动中",
       "stop_m_title": "停止 %{m_title}",
       "task_after": "在 %{tasks} 之后",
@@ -1687,19 +1750,18 @@
       "task_todo": "待办",
       "tasks": "任务",
       "team": "团队",
+      "team_board": "团队看板",
       "team_board_is_empty_turn_reports_mention": "团队看板是空的。轮次汇报、@提及和你发布的消息会显示在这里。",
       "team_n": "团队 · %{n}",
+      "team_ready_waiting_for_approval": "团队已就绪——回复当前请求后将自动启动队友。",
       "team_summary": "团队：%{summary}",
+      "to_all": "发给 @all",
       "unknown": "未知",
+      "viewing": "当前查看",
       "waiting": "等待中",
       "waiting_for_permission": "等待授权",
       "working": "工作中",
-      "you": "你",
-      "make_this_session_a_team": "将此会话转为团队",
-      "make_this_session_a_team_about": "可在下方直接添加任务开始规划，或选择成员基于当前上下文协同推进。",
-      "start_a_team": "组建团队",
-      "start_a_team_ellipsis": "组建团队…",
-      "team_ready_waiting_for_approval": "团队已就绪——回复当前请求后将自动启动队友。"
+      "you": "你"
     },
     "settings_general": {
       "app_icon": "App 图标",
@@ -1769,8 +1831,8 @@
     "settings_sessions": {
       "bring_back_title": "恢复 %{title}",
       "clear_archived": "清空已归档会话",
-      "clear_archived_kept_one": "保留了 1 个已归档会话，因为它仍有工作树、未合并分支或分支会话依赖。",
       "clear_archived_kept_many": "保留了 %{count} 个已归档会话，因为它们仍有工作树、未合并分支或分支会话依赖。",
+      "clear_archived_kept_one": "保留了 1 个已归档会话，因为它仍有工作树、未合并分支或分支会话依赖。",
       "it": "它",
       "open_title": "打开 %{title}",
       "unexpected_sign_in_response_why": "登录返回了意外响应：%{why}"
@@ -2144,7 +2206,6 @@
       "agent_quota_summary_toggle": "智能体额度：%{summary}。%{toggle}",
       "confirm": "确认",
       "confirm_using_spoken_target": "确认使用 %{spoken_target}",
-      "unavailable": "不可用",
       "exp_left": "%{left} 后到期",
       "expires_in_left": "%{left} 后过期",
       "expiring": "即将过期",
@@ -2161,6 +2222,7 @@
       "resets_in_when": "%{when} 后重置",
       "resetting": "正在重置…",
       "show_reset_timers_and_tickets": "显示重置时间和重置券",
+      "unavailable": "不可用",
       "unlimited": "无限",
       "updated_ago": "%{ago}更新",
       "use_spoken_target": "使用 %{spoken_target}"
@@ -2189,42 +2251,6 @@
       "stop_tunnel": "停止隧道",
       "stop_tunnel_on_port_port_to_host": "停止端口 %{port} 到 %{host} 的隧道",
       "tunnels": "隧道"
-    },
-    "face_id": {
-      "back": "返回",
-      "checking": "正在验证…",
-      "enter_password": "输入密码",
-      "give_name_its_password": "向 %{name} 提供密码",
-      "give_password": "允许",
-      "use_face_id": "使用 Face ID"
-    },
-    "line_team": {
-      "add_agent_to_team": "添加 %{agent} 到团队",
-      "add_teammate": "添加成员",
-      "auto_lead_plans_and_picks": "自动 — 由主会话规划任务并分配成员",
-      "choose_teammate": "选择成员",
-      "click_to_switch_back_to_solo": "点击切回单会话",
-      "coordinate_multiple_agents": "协同多个智能体",
-      "coordinate_multiple_agents_from_this_session": "在此会话中协同多个智能体",
-      "focus_is_optional": "分工可留空",
-      "lead_name": "主会话：%{name}",
-      "n_teammates": "%{n} 名成员",
-      "new_worktree": "新工作树",
-      "optional_focus_for_agent": "%{agent} 的分工（可选）",
-      "optional_focus_placeholder": "分工（可选）…",
-      "remove_agent_from_team": "从团队移除 %{agent}",
-      "shared_folder": "共享目录",
-      "start_as_a_team": "以团队方式开始",
-      "start_team": "启动团队",
-      "start_team_auto": "启动团队（自动）",
-      "switch_to_solo": "切回单会话",
-      "team_mode_auto_on": "团队模式已开启，自动分配",
-      "team_mode_n_members_on": "团队模式已开启，共 %{n} 名成员",
-      "worktree_for_agent_mode": "%{agent} 的工作区：%{mode}",
-      "change_agent": "切换代理",
-      "computer": "电脑",
-      "edit_focus": "编辑分工",
-      "one_teammate": "1 位队友"
     }
   },
   "common": {
@@ -2296,16 +2322,41 @@
       "more_short": "继续输入…",
       "new": "输入你想做的事。输入 @ 提及对象或输入 / 使用命令",
       "new_short": "输入你想做的事…",
+      "new_team": "描述团队目标，输入 @ 提及或 / 使用命令",
+      "new_team_short": "团队目标…",
       "plan": "说明要如何修改计划…",
       "plan_short": "说明要修改计划的哪些部分…",
       "quote": "针对这段内容提问…",
       "quote_plan": "说明要如何调整这段内容…",
       "working": "在智能体运行期间补充指示…",
-      "working_short": "说明下一步做什么…",
-      "new_team": "描述团队目标，输入 @ 提及或 / 使用命令",
-      "new_team_short": "团队目标…"
+      "working_short": "说明下一步做什么…"
     },
     "session_folders": "会话文件夹…"
+  },
+  "confirm": {
+    "clear_archived_about": "这将永久删除这些已归档会话、其历史记录以及移交和接收的文件。仍有工作树、未合并分支或分支会话依赖的会话将被保留。此操作无法撤销。",
+    "clear_archived_title_many": "清空 %{count} 个已归档会话？",
+    "clear_archived_title_one": "清空 1 个已归档会话？",
+    "delete_branch_about": "这将在远程仓库中删除 PR #%{number} 的源分支。",
+    "delete_branch_title": "删除拉取请求分支？",
+    "delete_rex_session_about": "该 Rex 会话中的所有终端标签页及正在运行的进程都将被终止。",
+    "delete_rex_session_title": "删除 Rex 会话“%{name}”？",
+    "remove_computer_about": "这将解除此设备与 %{name} 的配对，重新连接需要新的配对码。",
+    "remove_computer_title": "移除 %{name}？",
+    "remove_device_about": "这将立即解除 %{name} 的配对，重新配对前该设备无法远程访问。",
+    "remove_device_title": "移除 %{name}？",
+    "remove_plugin_about": "此主机上的该插件工具、画布和计划任务都将被移除。",
+    "remove_plugin_title": "移除插件“%{name}”？",
+    "reset_shortcuts_about": "所有自定义键盘与遥控器绑定都将恢复为当前预设的默认值。",
+    "reset_shortcuts_title": "重置所有自定义快捷键？",
+    "revert_pr_about": "这将创建一个回滚拉取请求以撤销 PR #%{number} 已合并的更改。",
+    "revert_pr_title": "回滚 PR #%{number}？",
+    "stop_hosting_about_reach": "重新开启之前，已配对的设备将无法连接到 %{name}。",
+    "stop_hosting_about_work": "正在 %{name} 上工作的智能体将被中断。",
+    "stop_hosting_action": "关闭",
+    "stop_hosting_title": "不再在此电脑上运行会话？",
+    "stop_hosting_title_many": "停止 %{count} 个活跃会话？",
+    "stop_hosting_title_one": "停止 1 个活跃会话？"
   },
   "device": {
     "computer": "电脑",
@@ -2610,6 +2661,8 @@
     "started_dev_server": "已启动开发服务器",
     "started_rex_pane": "已启动 Rex 窗格",
     "started_task": "开始了任务 %{id}：%{title}",
+    "started_team_auto": "已启动团队（自动）",
+    "started_team_members": "已启动团队 · %{members}",
     "started_with_name": "已使用 %{name} 启动",
     "started_with_name_reason": "已使用 %{name} 启动（%{reason}）",
     "starting": "正在启动",
@@ -2684,9 +2737,25 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你选择了“%{choice}”",
-    "you_chose_choice_title": "你选择了“%{choice}” — %{title}",
-    "started_team_auto": "已启动团队（自动）",
-    "started_team_members": "已启动团队 · %{members}"
+    "you_chose_choice_title": "你选择了“%{choice}” — %{title}"
+  },
+  "i18n_fixes": {
+    "collapsed": "已折叠",
+    "expanded": "已展开",
+    "index_of_total": "第 %{index} / %{total} 项",
+    "invalid_mcp_command": "请输入引号匹配的合法 MCP 命令。",
+    "invalid_mcp_url": "请输入有效的 http:// 或 https:// MCP 地址。",
+    "offline_keep_draft": "主机离线，消息已保留，重连后即可发送。",
+    "on_host": "位于 %{host}",
+    "pct_left": "剩余 %{pct}%",
+    "published_snapshot_copied": "已发布快照，链接已复制到剪贴板。",
+    "quota_item_left": "%{name} 剩余 %{value}",
+    "quota_two_windows": "%{name} 5 小时剩余 %{five}%，每周剩余 %{week}%",
+    "quota_unavailable": "%{name} 不可用",
+    "rex_session_spoken": "%{name}，%{count} 个标签页，%{state}",
+    "rex_session_spoken_one": "%{name}，1 个标签页，%{state}",
+    "server_actions": "%{name} 操作",
+    "what_on_host": "%{what} · %{host}"
   },
   "language": {
     "en": "英语",
@@ -2769,6 +2838,14 @@
         "sub": "将当前终端或 Rex 窗格向下分屏",
         "title": "向下拆分终端"
       },
+      "start_team": {
+        "sub": "在当前会话中规划任务或添加成员",
+        "title": "组建团队…"
+      },
+      "team": {
+        "sub": "打开此会话的团队、公告板与任务",
+        "title": "打开团队"
+      },
       "term": {
         "sub": "显示或隐藏终端面板",
         "title": "切换终端"
@@ -2797,14 +2874,6 @@
       "zoom": {
         "sub": "全屏放大或还原当前分屏窗格",
         "title": "放大 / 还原终端窗格"
-      },
-      "start_team": {
-        "sub": "在当前会话中规划任务或添加成员",
-        "title": "组建团队…"
-      },
-      "team": {
-        "sub": "打开此会话的团队、公告板与任务",
-        "title": "打开团队"
       }
     },
     "footer": {
@@ -4097,8 +4166,8 @@
     "paired": {
       "add_computer": "添加电脑…",
       "add_help_code": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入其显示的配对码，若跨网络则粘贴长配对码。",
-      "add_help_page": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入其显示的配对码。",
       "add_help_own": "在另一台电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。在此输入配对码，若跨网络则粘贴长配对码。配对后两台电脑可互相查看会话。",
+      "add_help_page": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入其显示的配对码。",
       "add_help_scan": "在目标电脑上打开 Icebow 的“设置 › 设备”，点击“添加设备”。输入或扫描其配对码。此%{device}需处于同一 Wi‑Fi 下。",
       "any_enabled": "任意已启用模型",
       "ask_me_first": "先询问我",
@@ -4238,8 +4307,8 @@
       "installed": "已安装插件",
       "open_stage": "打开侧边面板",
       "open_stage_named": "打开侧边面板：%{name}",
-      "reconnect_name": "重新连接 %{name}",
       "reads_files": "在 %{hosts} 上，此插件能读取你可以读取的任何文件，而不仅是你的项目。请仅在信任它时保留。",
+      "reconnect_name": "重新连接 %{name}",
       "reload": "重新加载",
       "reload_plugin": "重新加载插件",
       "requires_newer_app": "需要更新版本的 Icebow 应用。",
@@ -4255,8 +4324,8 @@
       },
       "scorecard": {
         "breaker_open": "连续发生 5 次错误后已停止。重新加载插件即可重试。",
-        "error_one": "1 次调用失败",
-        "error_many": "%{count} 次调用失败"
+        "error_many": "%{count} 次调用失败",
+        "error_one": "1 次调用失败"
       },
       "secret": {
         "done_editing_a11y": "完成编辑 %{name}",
@@ -4653,48 +4722,5 @@
     "quota": {
       "title": "额度"
     }
-  },
-  "confirm": {
-    "remove_computer_title": "移除 %{name}？",
-    "remove_computer_about": "这将解除此设备与 %{name} 的配对，重新连接需要新的配对码。",
-    "remove_device_title": "移除 %{name}？",
-    "remove_device_about": "这将立即解除 %{name} 的配对，重新配对前该设备无法远程访问。",
-    "remove_plugin_title": "移除插件“%{name}”？",
-    "remove_plugin_about": "此主机上的该插件工具、画布和计划任务都将被移除。",
-    "delete_rex_session_title": "删除 Rex 会话“%{name}”？",
-    "delete_rex_session_about": "该 Rex 会话中的所有终端标签页及正在运行的进程都将被终止。",
-    "delete_branch_title": "删除拉取请求分支？",
-    "delete_branch_about": "这将在远程仓库中删除 PR #%{number} 的源分支。",
-    "revert_pr_title": "回滚 PR #%{number}？",
-    "revert_pr_about": "这将创建一个回滚拉取请求以撤销 PR #%{number} 已合并的更改。",
-    "clear_archived_title_one": "清空 1 个已归档会话？",
-    "clear_archived_title_many": "清空 %{count} 个已归档会话？",
-    "clear_archived_about": "这将永久删除这些已归档会话、其历史记录以及移交和接收的文件。仍有工作树、未合并分支或分支会话依赖的会话将被保留。此操作无法撤销。",
-    "reset_shortcuts_title": "重置所有自定义快捷键？",
-    "reset_shortcuts_about": "所有自定义键盘与遥控器绑定都将恢复为当前预设的默认值。",
-    "stop_hosting_title": "不再在此电脑上运行会话？",
-    "stop_hosting_title_one": "停止 1 个活跃会话？",
-    "stop_hosting_title_many": "停止 %{count} 个活跃会话？",
-    "stop_hosting_about_work": "正在 %{name} 上工作的智能体将被中断。",
-    "stop_hosting_about_reach": "重新开启之前，已配对的设备将无法连接到 %{name}。",
-    "stop_hosting_action": "关闭"
-  },
-  "i18n_fixes": {
-    "on_host": "位于 %{host}",
-    "what_on_host": "%{what} · %{host}",
-    "index_of_total": "第 %{index} / %{total} 项",
-    "pct_left": "剩余 %{pct}%",
-    "quota_unavailable": "%{name} 不可用",
-    "quota_two_windows": "%{name} 5 小时剩余 %{five}%，每周剩余 %{week}%",
-    "quota_item_left": "%{name} 剩余 %{value}",
-    "server_actions": "%{name} 操作",
-    "rex_session_spoken": "%{name}，%{count} 个标签页，%{state}",
-    "rex_session_spoken_one": "%{name}，1 个标签页，%{state}",
-    "expanded": "已展开",
-    "collapsed": "已折叠",
-    "published_snapshot_copied": "已发布快照，链接已复制到剪贴板。",
-    "offline_keep_draft": "主机离线，消息已保留，重连后即可发送。",
-    "invalid_mcp_url": "请输入有效的 http:// 或 https:// MCP 地址。",
-    "invalid_mcp_command": "请输入引号匹配的合法 MCP 命令。"
   }
 }

@@ -1051,19 +1051,35 @@ pub(super) struct Entry {
 
 impl Entry {
     pub(super) fn field(self, draft: Signal<String>, send: impl Fn() + Copy + 'static) -> View {
+        self.field_with(draft, send, None::<AnyElement>, |el| {
+            el.on_change(move |v: &str| draft.set(v.to_owned())).on_submit(move |_: &str| send())
+        })
+    }
+
+    pub(super) fn field_with(
+        self,
+        draft: Signal<String>,
+        send: impl Fn() + Copy + 'static,
+        leading: Option<impl IntoElement>,
+        configure: impl FnOnce(nsh_core::element::Input) -> nsh_core::element::Input,
+    ) -> View {
         let touch = fingers();
         let spoken = self.spoken;
         let [input_id, send_id] = self.test_ids;
         let written = move || draft.with(|draft| !draft.trim().is_empty());
-        let lead = self.lead_icon.map(|glyph| {
-            view()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .text_color(crate::ui::paint::MUTED_FG)
-                .accessibility_elements_hidden(true)
-                .child(icon(glyph, 14.0))
-        });
+        let has_custom_lead = leading.is_some();
+        let lead = match leading {
+            Some(custom) => Some(view().flex_shrink_0().when(self.multiline, |v| v.mb(px(2.0))).child(custom)),
+            None => self.lead_icon.map(|glyph| {
+                view()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .text_color(crate::ui::paint::MUTED_FG)
+                    .accessibility_elements_hidden(true)
+                    .child(icon(glyph, 14.0))
+            }),
+        };
         let commit_size = if touch { Size::Md } else { Size::Sm };
         let commit = match self.send_icon {
             Some(glyph) => icon_text_button(Variant::Primary, commit_size, glyph, Tr(self.send)),
@@ -1093,8 +1109,6 @@ impl Entry {
             .return_key_type(ReturnKeyType::Send)
             .submit_behavior(SubmitBehavior::Submit)
             .value(move || draft.get())
-            .on_change(move |v: &str| draft.set(v.to_owned()))
-            .on_submit(move |_: &str| send())
             .test_id(input_id);
 
         field = if self.multiline {
@@ -1102,11 +1116,19 @@ impl Entry {
         } else {
             field.h(px(base_h))
         };
+        let field = configure(field);
 
+        let pl = if has_custom_lead {
+            6.0
+        } else if self.lead_icon.is_some() {
+            10.0
+        } else {
+            11.0
+        };
         let box_row = view()
             .flex_row()
-            .gap_2()
-            .pl(px(if self.lead_icon.is_some() { 10.0 } else { 11.0 }))
+            .gap_1p5()
+            .pl(px(pl))
             .pr(px(5.0))
             .py(px(if touch { 5.0 } else { 4.0 }))
             .rounded(crate::ui::paint::CORNER_MD)
@@ -1336,6 +1358,7 @@ impl Surface for TeamSurface {
         let team = computed(move || Self::active_team(desk));
         let setup_target = computed(move || desk.team_setup_target());
         let opened = stored(None::<SessionId>);
+        let reveal_post: Signal<Option<(u64, u64)>> = signal(None);
         effect(move || {
             if active_team_target(desk).is_some() {
                 untracked(|| {
@@ -1368,6 +1391,7 @@ impl Surface for TeamSurface {
                 None
             });
             if let Some((new_root, next_tab, next_auto)) = outcome {
+                let preserve_jump = new_root.as_ref().is_some_and(|root| ctx.stage.has_pending_team_board_open(root));
                 if let Some(root) = new_root {
                     opened.replace(Some(root));
                     opened_task.set(None);
@@ -1375,13 +1399,47 @@ impl Surface for TeamSurface {
                     expanded_posts.set(BTreeSet::new());
                     long_posts.set(BTreeSet::new());
                 }
-                if let Some(auto_state) = next_auto {
-                    auto_opened_tasks.replace(auto_state);
+                if !preserve_jump {
+                    if let Some(auto_state) = next_auto {
+                        auto_opened_tasks.replace(auto_state);
+                    }
+                    tab.set(next_tab);
                 }
-                tab.set(next_tab);
+            }
+        });
+        effect(move || {
+            let Some(root) = team.with(|team| team.as_ref().map(|(_, snap)| snap.root.clone())) else {
+                return;
+            };
+            if let Some(req) = ctx.stage.take_team_board_open_request(&root) {
+                auto_opened_tasks.replace(None);
+                untracked(|| {
+                    batch(|| {
+                        focused.set(None);
+                        board_filter.set(BoardFilter::All);
+                        tab.set(TeamTab::Board);
+                        reveal_post.set(Some(req));
+                    });
+                });
             }
         });
         let panel = move |root_host| Panel { desk, root_host, focused, presentation: ctx.presentation };
+        let board_showing_root = computed(move || {
+            if !is_wide(ctx) && ctx.active.get() && tab.get() == TeamTab::Board {
+                team.with(|team| {
+                    let (root_host, snap) = team.as_ref()?;
+                    panel(*root_host).opened().is_none().then(|| snap.root.clone())
+                })
+            } else {
+                None
+            }
+        });
+        effect(move || {
+            ctx.stage.set_team_board_showing(board_showing_root.get());
+        });
+        cleanup(move || {
+            ctx.stage.set_team_board_showing(None);
+        });
         // Updates arrive for as long as a member works. Only a change of what is shown builds the
         // panel again: a member's feed keeps its scroll, and a post its words.
         let shown = computed(move || {
@@ -1467,10 +1525,12 @@ impl Surface for TeamSurface {
                 Shown::Board(root_host, root) => {
                     let board = Board {
                         panel: panel(root_host),
+                        stage: ctx.stage,
                         draft: drafts,
                         filter: board_filter,
                         expanded: expanded_posts,
                         long_posts,
+                        reveal_post,
                     };
                     board.show(latest(team, root))
                 }

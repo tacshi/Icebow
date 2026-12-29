@@ -39,14 +39,18 @@ pub(in crate::ui) mod todos;
 mod words;
 
 pub(crate) use notice::StartedCards;
+pub use notice::board::TeamBoardCards;
 pub use notice::{RoleCardStatus, RoleCards};
 pub use plugin_card::PluginEmblems;
+pub use words::{BUILTIN_HANDLES as BOARD_BUILTIN_HANDLES, known_board_handles};
 
 use self::{
     compaction::compaction_divider,
     drawing::{drawn, flowchart, flowcharts},
     notice::{
-        AutomatedNotice, Tone, automated_card, automated_card_with, parse_automated, role_notice, spawned_notice,
+        AutomatedNotice, Tone, automated_card, automated_card_with,
+        board::{board_update_view, is_board_update},
+        parse_automated, role_notice, spawned_notice,
     },
     plugin_card::plugin_card,
     prose::{Raised, quotable, runnable},
@@ -361,6 +365,7 @@ impl TurnActions {
 enum Shape {
     Said,
     Automated,
+    BoardUpdate,
     Work,
     Answer,
     Error,
@@ -402,6 +407,7 @@ pub fn said_by_person(said: &Said) -> bool {
 
 fn shape(block: &Block) -> Shape {
     match block {
+        Block::Said(said) if is_board_update(said) => Shape::BoardUpdate,
         Block::Said(said) if is_automated(said) => Shape::Automated,
         Block::Said(_) => Shape::Said,
         Block::Work(_) => Shape::Work,
@@ -606,6 +612,12 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
                 let shown = signal(false);
                 let acts = said_acts(move || notice().prompt, move || of().at, move || of().back, now, shown, on_go);
                 automated_card(notice, on_ask, acts, shown, None).into_element()
+            }
+            Shape::BoardUpdate => {
+                let of = move || said_of().unwrap_or_default();
+                let shown = signal(false);
+                let acts = said_acts(move || of().text, move || of().at, move || of().back, now, shown, on_go);
+                board_update_view(of, on_ask, acts, shown).into_element()
             }
             Shape::Answer => {
                 let answer_of = move || {
@@ -916,7 +928,7 @@ fn history_inner(blocks: BlocksFn, sessions: Option<Naming>, on_look_rc: LookAll
 }
 
 /// How the agent's Markdown is drawn: its list numbers lined up, its bold, its links.
-fn parts() -> TextViewParts {
+pub(super) fn parts() -> TextViewParts {
     TextViewParts::new()
         .part(TextViewPart::ListMarker, |s| s.tabular_nums())
         .part(TextViewPart::Strong, |s| s.font_weight(STRONG))
@@ -971,19 +983,47 @@ fn brief_styles(step: Type) -> TextViewStyles {
 /// writer made.
 pub fn brief_text(words: impl Fn() -> SharedString + 'static, step: Type) -> TextViewElement {
     provide_context(parts());
-    prose::numbered_code_blocks(words::reading(
-        text_view(),
-        words,
-        MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
-        Vec::new(),
-        Fill::Page,
-    ))
-    .styles(move || brief_styles(step))
-    .selectable(true)
-    .gap_1p5()
-    .text_size(px(step.size()))
-    .line_height(px((step.size() * 1.54).round()))
-    .text_color(crate::ui::paint::FOREGROUND)
+    style_brief(
+        prose::numbered_code_blocks(words::reading(
+            text_view(),
+            words,
+            MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
+            Vec::new(),
+            Fill::Page,
+        )),
+        step,
+    )
+}
+
+/// Like [`brief_text`], also rendering known Team Board `@mentions` as inline chips while keeping
+/// session/file chips, inline pictures, and Find highlights intact.
+pub fn brief_text_with_mentions(
+    words: impl Fn() -> SharedString + 'static,
+    known_handles: impl Fn() -> Vec<String> + 'static,
+    step: Type,
+) -> TextViewElement {
+    provide_context(parts());
+    style_brief(
+        prose::numbered_code_blocks(words::reading_with_board_mentions(
+            text_view(),
+            words,
+            MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
+            Vec::new(),
+            Fill::Page,
+            known_handles,
+        )),
+        step,
+    )
+}
+
+fn style_brief(shown: TextViewElement, step: Type) -> TextViewElement {
+    shown
+        .styles(move || brief_styles(step))
+        .selectable(true)
+        .gap_1p5()
+        .text_size(px(step.size()))
+        .line_height(px((step.size() * 1.54).round()))
+        .text_color(crate::ui::paint::FOREGROUND)
 }
 
 /// The agent's words to read on their own, as the plan it asks to carry out: drawn as its answers
