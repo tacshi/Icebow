@@ -714,6 +714,13 @@ pub fn tool_badge(tool: ToolIcon, size: f32) -> Svg {
     svg(tool.badge_source()).size(px(size)).flex_shrink_0()
 }
 
+/// Rex's own tile for a plain shell, `width` wide and a whole number of points tall, so its edges
+/// stay crisp.
+pub fn terminal_badge(width: f32) -> Svg {
+    let height = (width / tools::TERMINAL_BADGE_ASPECT).round();
+    svg(tools::terminal_badge_source()).w(px(width)).h(px(height)).flex_shrink_0()
+}
+
 pub fn provider_badge(logo: ProviderLogo, size: f32) -> Svg {
     svg(logo.badge_source()).size(px(size)).flex_shrink_0()
 }
@@ -963,6 +970,25 @@ mod tests {
         assert!(bg[0] > 210 && bg[1] > 130 && bg[2] < 80, "Homebrew badge should have amber fill: {bg:?}");
         let mug = rgba_at(11, 14);
         assert!(mug[0] > 235 && mug[1] > 235 && mug[2] > 235, "Homebrew mug body should be crisp white: {mug:?}");
+    }
+
+    #[test]
+    fn a_plain_shells_badge_is_rexs_green_prompt_on_a_dark_screen() {
+        let markup = url_decode_svg(&tools::terminal_badge_source());
+        let drawing = nsh_core::svg::drawing(&markup).expect("terminal badge drawing");
+        assert!(!drawing.ops.is_empty(), "terminal badge drawing should have ops");
+
+        let raster = nsh_core::svg::rasterize_scaled(markup.as_bytes(), 2.0).expect("terminal badge raster");
+        assert_eq!((raster.width, raster.height), (38, 30));
+        let rgba_at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * raster.width + x) * 4) as usize;
+            raster.pixels[i..i + 4].try_into().unwrap()
+        };
+        assert!(rgba_at(0, 0)[3] < 40, "the tile's corners are rounded: {:?}", rgba_at(0, 0));
+        let screen = rgba_at(30, 15);
+        assert!(screen[3] > 240 && screen[..3].iter().all(|&c| c < 80), "the screen is dark: {screen:?}");
+        let cursor = rgba_at(23, 20);
+        assert!(cursor[1] > 200 && cursor[0] < 160 && cursor[2] < 170, "the prompt is green: {cursor:?}");
     }
 
     #[test]

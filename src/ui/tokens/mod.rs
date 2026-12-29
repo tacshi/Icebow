@@ -185,8 +185,6 @@ pub enum Ink {
     Stage,
     Toast,
     ToastForeground,
-    Term,
-    TermForeground,
 }
 
 fn role(name: &str, fallback: AdaptiveColor) -> AdaptiveColor {
@@ -216,8 +214,6 @@ pub fn ink(which: Ink) -> AdaptiveColor {
         Ink::Stage => role("stage", theme().muted),
         Ink::Toast => role("toast", theme().primary),
         Ink::ToastForeground => role("toast-foreground", theme().primary_foreground),
-        Ink::Term => role("term", theme().foreground),
-        Ink::TermForeground => role("term-foreground", theme().background),
     }
 }
 
