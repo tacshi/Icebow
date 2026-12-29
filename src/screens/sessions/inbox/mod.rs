@@ -2,6 +2,8 @@
 //! person, it is pinned, it works, it is done or settled), and the row that shows it, with what can
 //! be done to it from there.
 
+mod sync;
+
 use crate::i18n::tr_args_string;
 use std::{
     cell::Cell,
@@ -15,16 +17,17 @@ use std::{
 use icebow_proto::{Call, SessionId, SessionState, SessionSummary};
 use nsh_core::prelude::*;
 
+use self::sync::{INBOX_PAGE_CAP, visible_sessions_to_sync};
 use super::{
     super::panels::rex,
     chrome::{any_rex_shown, effective_sidebar_tab},
 };
 use crate::{
     desk::{
-        Desk, Listed, begun as session_begun,
+        Desk, Listed,
         order::{
-            InboxBucket, SessionKey, SidecarActivity, ended, group_session_threads, in_done, in_pinned, in_settled,
-            in_working, led_team, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary,
+            InboxBucket, SessionKey, SidecarActivity, ended, group_session_threads, led_team, pick_from_ordered,
+            resolve_asker_parent, resting, team_inbox_summary,
         },
     },
     host::Host,
@@ -40,13 +43,10 @@ use crate::{
 
 pub(super) use crate::desk::order::{at_work, needs_you};
 
-const INBOX_PAGE_CAP: usize = 60;
 /// Maximum number of visible sessions proactively synced per host. Kept well below `icebow-client`'s
 /// `MAX_WATCHED` (96) so explicitly opened sessions, Glance tiles, and Beside sessions never cause
 /// watch-eviction thrashing against the inbox set.
 const VISIBLE_SYNC_CAP: usize = 48;
-/// Maximum number of search matches proactively synced per host after the user pauses typing.
-const SEARCH_SYNC_CAP: usize = 16;
 const SEARCH_SYNC_DEBOUNCE: Duration = Duration::from_millis(200);
 
 #[derive(Clone, PartialEq)]
@@ -60,6 +60,7 @@ struct NestedChild {
 struct SessionThread {
     root: Listed,
     bucket: InboxBucket,
+    can_settle: bool,
     sidecars: SidecarActivity,
     children: Vec<NestedChild>,
 }
@@ -131,10 +132,19 @@ impl SessionThread {
         None
     }
 
-    fn has_active_or_unsettled_child(&self) -> bool {
-        self.sidecars.is_active()
-            || led_team(&self.root.session).is_some_and(|team| team.working > 0 || team.needs_you > 0)
-            || self.children.iter().any(|c| !in_settled(&c.listed.session) || c.sidecars.is_active())
+    fn row_standing(&self) -> RowStanding {
+        RowStanding { can_settle: self.can_settle, keep_prominent: self.bucket != InboxBucket::Settled }
+    }
+
+    fn can_settle(&self) -> bool {
+        self.can_settle
+    }
+
+    fn settle(&self) {
+        send_settle_targets(unsettled_member_targets(
+            (self.root.host, &self.root.session.id, self.root.session.settled),
+            self.children.iter().map(|c| (c.listed.host, &c.listed.session.id, c.listed.session.settled)),
+        ));
     }
 
     fn is_unfolded(&self, desk: Desk) -> bool {
@@ -400,7 +410,13 @@ fn build_inbox(
                         Some(NestedChild { listed, sidecars: child_sidecars, via_parent: via.map(SharedString::from) })
                     })
                     .collect();
-                Some(SessionThread { root, bucket: spec.bucket, sidecars: root_sidecars, children })
+                Some(SessionThread {
+                    root,
+                    bucket: spec.bucket,
+                    can_settle: spec.can_settle,
+                    sidecars: root_sidecars,
+                    children,
+                })
             })
             .collect::<Vec<_>>()
     });
@@ -789,7 +805,7 @@ fn build_inbox(
                     let session_rows = each(
                         move || found.get().unwrap_or_default(),
                         Listed::key,
-                        found_row(listed_row(desk, rex_open, open_row, false, nav)),
+                        found_row(listed_row(desk, rex_open, open_row, false, nav, all_threads)),
                     );
                     group(
                         Tr("sessions.group.found"),
@@ -1194,13 +1210,21 @@ fn build_inbox(
                     let Some(session) = untracked(|| host.session(&id)) else {
                         return false;
                     };
-                    if ended(&session)
+                    let key = (home, id.clone());
+                    if let Some(thread) = all_threads.get_untracked().into_iter().find(|t| t.key() == key) {
+                        if thread.can_settle() {
+                            thread.settle();
+                            return true;
+                        }
+                    } else if ended(&session)
                         && !untracked(|| desk.has_active_sidecars(host, &id))
                         && !session.settled
                         && !session.archived
                     {
                         host.command(Call::Settle { session: id });
-                    } else if !session.archived {
+                        return true;
+                    }
+                    if !session.archived {
                         host.command(Call::Pin { session: id, pinned: !session.pinned });
                     }
                     true
@@ -1282,157 +1306,68 @@ fn build_inbox(
     (groups, folds)
 }
 
-/// Selects the ordered list of `(host, session_id)` pairs that should be proactively watched so
-/// every visible session in the sidebar is already synced before the user opens it.
-///
-/// Priority per host (up to `per_host_cap` per host):
-/// 1. Currently open and Beside sessions, plus their non-archived sidecars
-/// 2. Needs you
-/// 3. Working (newest begun first, matching the UI)
-/// 4. Pinned
-/// 5. Search results (when searching, up to `SEARCH_SYNC_CAP` per host)
-/// 6. Visible Done sessions
-/// 7. Visible Settled sessions (only when the Settled fold is expanded and not searching)
-#[allow(clippy::too_many_arguments)]
-fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
-    sessions: &[(K, &SessionSummary)],
-    sidecars: &HashMap<(K, SessionId), SidecarActivity>,
-    open_ids: &[(K, SessionId)],
-    settled_visible: bool,
-    show_all_done: bool,
-    show_all_settled: bool,
-    found: Option<&[(K, SessionId)]>,
-    per_host_cap: usize,
-) -> Vec<(K, SessionId)> {
-    let mut out: Vec<(K, SessionId)> = Vec::new();
-    let mut seen: HashSet<(K, SessionId)> = HashSet::new();
-    let mut per_host: HashMap<K, usize> = HashMap::new();
-    let mut push = |host: &K, id: &SessionId| -> bool {
-        let count = per_host.entry(host.clone()).or_insert(0);
-        if *count >= per_host_cap {
-            return false;
-        }
-        let key = (host.clone(), id.clone());
-        if seen.insert(key.clone()) {
-            *count += 1;
-            out.push(key);
-            true
-        } else {
-            false
-        }
-    };
-
-    // 1. Open and Beside sessions + their non-archived sidecars.
-    for (host, id) in open_ids {
-        push(host, id);
-    }
-    for (host, session) in sessions {
-        if !session.archived
-            && let Some(role) = &session.role
-            && open_ids.iter().any(|(open_host, open_id)| open_host == host && *open_id == role.parent)
-        {
-            push(host, &session.id);
-        }
-    }
-
-    // 2. Needs you (including parents promoted by waiting sidecars, plus those waiting sidecars).
-    for (host, session) in sessions {
-        if session.role.is_none()
-            && !session.archived
-            && (needs_you(session)
-                || sidecars.get(&(host.clone(), session.id.clone())).is_some_and(SidecarActivity::has_waiting))
-        {
-            push(host, &session.id);
-        }
-    }
-    for (host, session) in sessions {
-        if session.role.is_some() && !session.archived && needs_you(session) {
-            push(host, &session.id);
-        }
-    }
-
-    // 3. Working (newest begun first, including parents promoted by working sidecars, plus active sidecars).
-    let mut working: Vec<(&(K, &SessionSummary), u64)> = sessions
-        .iter()
-        .filter_map(|entry @ (host, session)| {
-            if session.role.is_some() || session.archived || session.pinned {
-                return None;
-            }
-            let sc = sidecars.get(&(host.clone(), session.id.clone()));
-            let promoted_working = sc.is_some_and(SidecarActivity::has_working);
-            if in_working(session) || promoted_working {
-                let begun_ms = if in_working(session) {
-                    session_begun(session).max(sc.map_or(0, |s| s.working_begun))
-                } else {
-                    sc.map_or(0, |s| s.working_begun).max(session_begun(session))
-                };
-                Some((entry, begun_ms))
-            } else {
-                None
-            }
-        })
-        .collect();
-    working.sort_by_key(|(_, begun_ms)| std::cmp::Reverse(*begun_ms));
-    for ((host, session), _) in working {
-        push(host, &session.id);
-    }
-    for (host, session) in sessions {
-        if session.role.is_some() && !session.archived && at_work(session) {
-            push(host, &session.id);
-        }
-    }
-
-    // 4. Pinned.
-    for (host, session) in sessions {
-        if session.role.is_none() && in_pinned(session) {
-            push(host, &session.id);
-        }
-    }
-
-    // 5. Search results (when searching), capped per host.
-    if let Some(matches) = found {
-        let mut search_per_host: HashMap<K, usize> = HashMap::new();
-        for (host, id) in matches {
-            let used = search_per_host.entry(host.clone()).or_insert(0);
-            if *used >= SEARCH_SYNC_CAP {
-                continue;
-            }
-            if push(host, id) {
-                *used += 1;
-            }
-        }
-    }
-
-    // 6. Visible Done sessions.
-    let done_limit = if show_all_done { usize::MAX } else { INBOX_PAGE_CAP };
-    for (host, session) in sessions.iter().filter(|(_, s)| s.role.is_none() && in_done(s)).take(done_limit) {
-        push(host, &session.id);
-    }
-
-    // 7. Visible Settled sessions (only when expanded and not searching).
-    if settled_visible && found.is_none() {
-        let settled_limit = if show_all_settled { usize::MAX } else { INBOX_PAGE_CAP };
-        for (host, session) in sessions.iter().filter(|(_, s)| s.role.is_none() && in_settled(s)).take(settled_limit) {
-            push(host, &session.id);
-        }
-    }
-
-    out
-}
-
 fn is_row_selected(desk: Desk, rex_open: rex::Open, host: Host, id: &SessionId) -> bool {
     !rex_open.is_active() && desk.is_open(&host, id)
 }
 
-fn listed(
-    desk: Desk,
-    rex_open: rex::Open,
-    host: Host,
-    id: SessionId,
-    open_row: Signal<Option<String>>,
-    in_pinned: bool,
-) -> impl IntoElement {
-    listed_with_fold(desk, rex_open, host, id, open_row, in_pinned, None, Rc::new(|| false))
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowStanding {
+    can_settle: bool,
+    keep_prominent: bool,
+}
+
+#[derive(Clone)]
+struct RowThread {
+    standing: Rc<dyn Fn() -> RowStanding>,
+    on_settle: Rc<dyn Fn()>,
+}
+
+fn session_can_archive(desk: Desk, host: Host, session: &SessionSummary) -> bool {
+    !session.archived && ended(session) && !(session.role.is_none() && desk.has_active_sidecars(host, &session.id))
+}
+
+fn single_row_standing(desk: Desk, host: Host, session: &SessionSummary) -> RowStanding {
+    RowStanding { can_settle: session_can_archive(desk, host, session) && !session.settled, keep_prominent: false }
+}
+
+fn unsettled_member_targets<'a>(
+    root: (Host, &SessionId, bool),
+    children: impl IntoIterator<Item = (Host, &'a SessionId, bool)>,
+) -> Vec<(Host, SessionId)> {
+    let mut targets = Vec::new();
+    for (host, id, settled) in children {
+        if !settled {
+            targets.push((host, id.clone()));
+        }
+    }
+    if !root.2 || targets.is_empty() {
+        targets.push((root.0, root.1.clone()));
+    }
+    targets
+}
+
+fn send_settle_targets(targets: Vec<(Host, SessionId)>) {
+    for (host, session) in targets {
+        host.command(Call::Settle { session });
+    }
+}
+
+fn thread_standing(desk: Desk, host: Host, id: &SessionId) -> RowStanding {
+    let key = (host.place().home().clone(), id.clone());
+    let sessions = desk.inbox_sessions();
+    let sidecars = desk.sidecar_activity_map();
+    let hosts = desk.hosts();
+    let pairs: Vec<(SessionKey, &SessionSummary)> =
+        sessions.iter().map(|listed| (listed.key(), &listed.session)).collect();
+    if let Some(spec) =
+        group_session_threads(&pairs, &sidecars, |child_key, asker| resolve_asker_parent(child_key, asker, &hosts))
+            .into_iter()
+            .find(|s| s.root == key)
+    {
+        return RowStanding { can_settle: spec.can_settle, keep_prominent: spec.bucket != InboxBucket::Settled };
+    }
+    let session = host.session(id).unwrap_or_else(|| gone(id));
+    single_row_standing(desk, host, &session)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1444,13 +1379,26 @@ fn listed_with_fold(
     open_row: Signal<Option<String>>,
     in_pinned: bool,
     fold: Option<SessionFold>,
-    keep_prominent: Rc<dyn Fn() -> bool>,
+    thread: Option<RowThread>,
 ) -> impl IntoElement {
     let key = untracked(|| row_key(host, &id));
     let id = stored(id);
     let id = move || id.get();
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
-    let keep_prominent = stored(keep_prominent);
+    let thread_for_menu = thread.clone();
+    let thread = stored(thread);
+    let standing = move || {
+        thread.with(|t| match t {
+            Some(t) => (t.standing)(),
+            None => single_row_standing(desk, host, &of()),
+        })
+    };
+    let do_settle = move || {
+        thread.with(|t| match t {
+            Some(t) => (t.on_settle)(),
+            None => host.command(Call::Settle { session: id() }),
+        });
+    };
     // A press outside the Line puts a touch screen's keyboard away, this one too.
     let open = move || {
         if !is_desktop() {
@@ -1473,13 +1421,13 @@ fn listed_with_fold(
                     tone: SwipeTone::Success,
                     on_press: Rc::new(move || host.command(Call::Archive { session: id(), archived: false })),
                 })
-            } else if ended(&session) && !desk.has_active_sidecars(host, &session.id) && !session.settled {
+            } else if standing().can_settle {
                 Some(SwipeAct {
                     key: SETTLE,
                     label: "sessions.act.settle",
                     glyph: Icon::Settle,
                     tone: SwipeTone::Success,
-                    on_press: Rc::new(move || host.command(Call::Settle { session: id() })),
+                    on_press: Rc::new(do_settle),
                 })
             } else {
                 None
@@ -1510,7 +1458,7 @@ fn listed_with_fold(
                 tone: SwipeTone::Attention,
                 on_press: Rc::new(move || desk.toggle_mute(&host, &id())),
             });
-            if ended(&session) && !desk.has_active_sidecars(host, &session.id) {
+            if session_can_archive(desk, host, &session) {
                 items.push(SwipeAct {
                     key: ARCHIVE,
                     label: "sessions.act.archive",
@@ -1525,21 +1473,15 @@ fn listed_with_fold(
     let selected = computed(move || is_row_selected(desk, rex_open, host, &id()));
     let row = SessionRow(move || {
         let mut f = face(desk, host, of)();
-        if keep_prominent.with(|k| k()) {
+        let s = standing();
+        f.settles = s.can_settle;
+        if s.keep_prominent {
             f.recedes = false;
         }
         f
     })
-    .listed_with_swipes_and_fold(
-        &key,
-        move || selected.get(),
-        open,
-        move || host.command(Call::Settle { session: id() }),
-        Some(swipes),
-        in_pinned,
-        fold,
-    );
-    acted_on(desk, host, id, row)
+    .listed_with_swipes_and_fold(&key, move || selected.get(), open, do_settle, Some(swipes), in_pinned, fold);
+    acted_on_with(desk, host, id, row, thread_for_menu)
 }
 
 fn nested_child_row(
@@ -1564,7 +1506,7 @@ fn nested_child_row(
     };
     let selected = computed(move || is_row_selected(desk, rex_open, host, &id()));
     let row = NestedSessionRow(face(desk, host, of)).listed(&key, via_parent, move || selected.get(), open);
-    acted_on(desk, host, id, row)
+    acted_on_with(desk, host, id, row, None)
 }
 
 fn threaded_row(
@@ -1600,10 +1542,12 @@ fn threaded_row(
                 desk.set_unfolded(thread_key.get(), !untracked(is_expanded));
             }),
         };
-        let keep_prominent: Rc<dyn Fn() -> bool> =
-            Rc::new(move || thread_sig.with(SessionThread::has_active_or_unsettled_child));
+        let row_thread = RowThread {
+            standing: Rc::new(move || thread_sig.with(SessionThread::row_standing)),
+            on_settle: Rc::new(move || thread_sig.with_untracked(SessionThread::settle)),
+        };
         let parent_el =
-            listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, Some(fold), keep_prominent);
+            listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, Some(fold), Some(row_thread));
         let parent_wrapped = nav.wrap(NavKey::Session(home, id), parent_el);
         let children = move || thread_sig.with(|t| t.children.clone());
         let child_tree = when(is_expanded, move || {
@@ -1631,7 +1575,23 @@ pub(super) fn acted_on(
     id: impl Fn() -> SessionId + Copy + 'static,
     shown: impl IntoElement + 'static,
 ) -> impl IntoElement {
+    let standing = computed(move || thread_standing(desk, host, &id()));
+    let thread = RowThread {
+        standing: Rc::new(move || standing.get()),
+        on_settle: Rc::new(move || settle_session(desk, host, &id())),
+    };
+    acted_on_with(desk, host, id, shown, Some(thread))
+}
+
+fn acted_on_with(
+    desk: Desk,
+    host: Host,
+    id: impl Fn() -> SessionId + Copy + 'static,
+    shown: impl IntoElement + 'static,
+    thread: Option<RowThread>,
+) -> impl IntoElement {
     let of = move || host.session(&id()).unwrap_or_else(|| gone(&id()));
+    let thread = stored(thread);
     let act = move |key: &'static str| {
         let session = id();
         match key {
@@ -1639,7 +1599,10 @@ pub(super) fn acted_on(
             START_TEAM => desk.open_team_setup_for(host, &session),
             PIN => host.command(Call::Pin { session, pinned: true }),
             UNPIN => host.command(Call::Pin { session, pinned: false }),
-            SETTLE => host.command(Call::Settle { session }),
+            SETTLE => thread.with(|t| match t {
+                Some(t) => (t.on_settle)(),
+                None => host.command(Call::Settle { session }),
+            }),
             ARCHIVE => host.command(Call::Archive { session, archived: true }),
             RESTORE => host.command(Call::Archive { session, archived: false }),
             MUTE | UNMUTE => desk.toggle_mute(&host, &session),
@@ -1657,9 +1620,13 @@ pub(super) fn acted_on(
             let muted = desk.is_muted(&host, &session.id);
             let can_beside =
                 crate::ui::panes() && !desk.is_open(&host, &session.id) && !desk.stage().is_beside(&host, &session.id);
-            let has_active_sidecars = session.role.is_none() && desk.has_active_sidecars(host, &session.id);
+            let can_archive = session_can_archive(desk, host, &session);
+            let can_settle = thread.with(|t| match t {
+                Some(t) => (t.standing)().can_settle,
+                None => can_archive && !session.settled,
+            });
             let can_start_team = desk.can_start_team_for(host, &session);
-            acts(&session, muted, can_beside, has_active_sidecars, can_start_team)
+            acts_with(&session, muted, can_beside, can_settle, can_archive, can_start_team)
         },
         act,
     )
@@ -1694,6 +1661,18 @@ fn acts(
     has_active_sidecars: bool,
     can_start_team: bool,
 ) -> Vec<Act> {
+    let can_archive = !session.archived && ended(session) && !has_active_sidecars;
+    acts_with(session, muted, can_beside, can_archive && !session.settled, can_archive, can_start_team)
+}
+
+fn acts_with(
+    session: &SessionSummary,
+    muted: bool,
+    can_beside: bool,
+    can_settle: bool,
+    can_archive: bool,
+    can_start_team: bool,
+) -> Vec<Act> {
     let act = |key, name, symbol, glyph| Act::new(key, name, symbol).with_icon(glyph);
     let archive = act(ARCHIVE, "sessions.act.archive", "archivebox", Icon::Archive);
     let mut items = Vec::new();
@@ -1710,13 +1689,15 @@ fn acts(
             act(PIN, "sessions.act.pin", "pin", Icon::Pin)
         });
     }
-    match (session.archived, ended(session) && !has_active_sidecars, session.settled) {
-        (true, ..) => items.push(act(RESTORE, "settings.sessions.bring_back", "arrow.uturn.backward", Icon::Rewind)),
-        (false, true, false) => {
-            items.extend([act(SETTLE, "sessions.act.settle", "checkmark.circle", Icon::Settle), archive])
+    if session.archived {
+        items.push(act(RESTORE, "settings.sessions.bring_back", "arrow.uturn.backward", Icon::Rewind));
+    } else {
+        if can_settle {
+            items.push(act(SETTLE, "sessions.act.settle", "checkmark.circle", Icon::Settle));
         }
-        (false, true, true) => items.push(archive),
-        (false, false, _) => {}
+        if can_archive {
+            items.push(archive);
+        }
     }
     if !session.archived {
         items.push(if muted {
@@ -1737,11 +1718,28 @@ fn listed_row(
     open_row: Signal<Option<String>>,
     in_pinned: bool,
     nav: RemoteSidebarNav,
+    all_threads: Memo<Vec<SessionThread>>,
 ) -> impl Fn(ReadSignal<Listed>, ReadSignal<usize>) -> AnyElement + Copy {
     move |row, _| {
         row.with_untracked(|known| {
             let (home, id) = known.key();
-            let el = listed(desk, rex_open, known.host, id.clone(), open_row, in_pinned);
+            let host = known.host;
+            let key = (home.clone(), id.clone());
+            let row_thread = RowThread {
+                standing: {
+                    let key = key.clone();
+                    Rc::new(move || {
+                        all_threads.with(|all| {
+                            all.iter().find(|t| t.key() == key).map(SessionThread::row_standing).unwrap_or_else(|| {
+                                let session = host.session(&key.1).unwrap_or_else(|| gone(&key.1));
+                                single_row_standing(desk, host, &session)
+                            })
+                        })
+                    })
+                },
+                on_settle: Rc::new(move || settle_session(desk, host, &key.1)),
+            };
+            let el = listed_with_fold(desk, rex_open, host, id.clone(), open_row, in_pinned, None, Some(row_thread));
             nav.wrap(NavKey::Session(home, id), el)
         })
     }
@@ -1914,6 +1912,54 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         from: None,
         role: None,
         team: None,
+    }
+}
+
+enum SettlePlan {
+    Commands(Vec<(Host, SessionId)>),
+    TeamBusy,
+}
+
+fn settle_plan(desk: Desk, host: Host, id: &SessionId) -> SettlePlan {
+    let key = (host.place().home().clone(), id.clone());
+    let sessions = untracked(|| desk.inbox_sessions());
+    let sidecars = untracked(|| desk.sidecar_activity_map());
+    let hosts = untracked(|| desk.hosts());
+    let pairs: Vec<(SessionKey, &SessionSummary)> =
+        sessions.iter().map(|listed| (listed.key(), &listed.session)).collect();
+    let specs =
+        group_session_threads(&pairs, &sidecars, |child_key, asker| resolve_asker_parent(child_key, asker, &hosts));
+    if let Some(spec) = specs.into_iter().find(|s| s.root == key) {
+        let by_key: HashMap<SessionKey, &Listed> = sessions.iter().map(|listed| (listed.key(), listed)).collect();
+        if let Some(root) = by_key.get(&spec.root).copied()
+            && (!spec.children.is_empty() || led_team(&root.session).is_some())
+        {
+            if !spec.can_settle {
+                if spec.settled || !ended(&root.session) {
+                    return SettlePlan::Commands(vec![(host, id.clone())]);
+                }
+                return SettlePlan::TeamBusy;
+            }
+            let children = spec
+                .children
+                .iter()
+                .filter_map(|(ck, _)| by_key.get(ck).copied())
+                .map(|c| (c.host, &c.session.id, c.session.settled));
+            return SettlePlan::Commands(unsettled_member_targets(
+                (root.host, &root.session.id, root.session.settled),
+                children,
+            ));
+        }
+    }
+    SettlePlan::Commands(vec![(host, id.clone())])
+}
+
+/// Settles `id` on `host`. When `(host, id)` leads a visible team thread, settles every unsettled
+/// session in the team once all members have ended, and refuses if any member is still going.
+pub(super) fn settle_session(desk: Desk, host: Host, id: &SessionId) {
+    match settle_plan(desk, host, id) {
+        SettlePlan::Commands(targets) => send_settle_targets(targets),
+        SettlePlan::TeamBusy => host.say(tr("app.sessions_team.cannot_settle_working")),
     }
 }
 

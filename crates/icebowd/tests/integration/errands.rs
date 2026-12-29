@@ -755,6 +755,80 @@ fn settling_a_session_cascades_to_pure_helper_children_and_grandchildren_only() 
 }
 
 #[test]
+fn settling_a_team_lead_does_not_cascade_through_running_or_human_messaged_children() {
+    let (_home, _host, own, updates) = on_its_own("errand-cascade-stop-at-parent");
+    assert!(own.does(Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true }));
+
+    // Lead spawns three branches (forming a team):
+    // 1. pure_child -> pure_grandchild: both finish untouched, so both should auto-settle.
+    // 2. alpha -> gamma: alpha receives a human follow-up turn; resting pure helper gamma must NOT settle.
+    // 3. beta -> delta: beta stays Running (`and hold on`, escaped in lead's JSON so lead itself ends);
+    //    resting pure helper delta must NOT settle while beta is still working.
+    let pure_grandchild = serde_json::json!({ "report": false, "request": "Pure grandchild" });
+    let pure_child =
+        serde_json::json!({ "report": false, "request": format!("use icebow.start_session {pure_grandchild}") });
+    let gamma = serde_json::json!({ "report": false, "request": "Grandchild under human child" });
+    let alpha = serde_json::json!({ "report": false, "request": format!("use icebow.start_session {gamma}") });
+    let delta = serde_json::json!({ "report": false, "request": "Grandchild under running child" });
+    let beta_json = serde_json::to_string(&serde_json::json!({
+        "report": false,
+        "seconds": 1,
+        "request": format!("use icebow.start_session {delta}\nand hold on")
+    }))
+    .unwrap()
+    .replace("and hold on", r"\u0061nd hold on");
+
+    let lead_prompt = format!(
+        "use icebow.start_session {pure_child}\n\
+         use icebow.start_session {alpha}\n\
+         use icebow.start_session {beta_json}\n\
+         without waiting"
+    );
+    assert!(own.send(&lead_prompt, &[], None, None));
+
+    let is_beta = |it: &icebow_proto::SessionSummary| {
+        it.from.is_some()
+            && it.title.starts_with("use icebow.start_session")
+            && it.title.contains("Grandchild under running child")
+    };
+    let ready = sessions_when(&updates, |s| {
+        s.len() == 7
+            && s.iter().any(|it| it.title == "Grandchild under running child" && it.state == SessionState::Done)
+            && s.iter().any(|it| is_beta(it) && it.state == SessionState::Running)
+            && s.iter().filter(|it| !is_beta(it)).all(|it| it.state == SessionState::Done)
+    });
+    let lead_id = ready.iter().find(|it| it.from.is_none()).unwrap().id.clone();
+    let pure_child_id = ready.iter().find(|it| it.title == pure_child["request"]).unwrap().id.clone();
+    let pure_grandchild_id = ready.iter().find(|it| it.title == "Pure grandchild").unwrap().id.clone();
+    let alpha_id = ready.iter().find(|it| it.title == alpha["request"]).unwrap().id.clone();
+    let gamma_id = ready.iter().find(|it| it.title == "Grandchild under human child").unwrap().id.clone();
+    let beta_id = ready.iter().find(|it| is_beta(it)).unwrap().id.clone();
+    let delta_id = ready.iter().find(|it| it.title == "Grandchild under running child").unwrap().id.clone();
+
+    // Promote `alpha` with a human-authored follow-up turn.
+    assert!(own.send("Human follow up in alpha", &[], Some(&alpha_id), None));
+    sessions_when(&updates, |s| {
+        s.iter().any(|it| it.id == alpha_id && it.state == SessionState::Done && it.turns == 2)
+    });
+
+    // Settle the team lead.
+    assert!(own.does(Call::Settle { session: lead_id.clone() }));
+    let after = sessions_when(&updates, |s| {
+        find(s, &lead_id).settled && find(s, &pure_child_id).settled && find(s, &pure_grandchild_id).settled
+    });
+    assert!(find(&after, &lead_id).settled);
+    assert!(find(&after, &pure_child_id).settled, "resting pure helper child should settle");
+    assert!(find(&after, &pure_grandchild_id).settled, "resting pure helper grandchild should settle");
+    assert!(!find(&after, &alpha_id).settled, "human-messaged child must not auto-settle");
+    assert!(!find(&after, &gamma_id).settled, "resting grandchild under a human-messaged child must not auto-settle");
+    assert!(!find(&after, &beta_id).settled, "running child must not auto-settle");
+    assert!(!find(&after, &delta_id).settled, "resting grandchild under a running child must not auto-settle");
+
+    // Stop the running child cleanly before teardown.
+    assert!(own.stop(&beta_id));
+}
+
+#[test]
 fn a_lead_hands_a_task_to_the_session_it_starts_which_marks_it_done() {
     let (home, _host, own, updates) = on_its_own("errand-task");
     assert!(own.does(Call::Unasked { host: icebow_proto::HostId("here".into()), unasked: true }));

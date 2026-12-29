@@ -1692,6 +1692,7 @@
       "board_ref": "Board %{seq}",
       "board_reply": "Reply",
       "board_show_full_post": "Show full post · %{lines} lines",
+      "cannot_settle_working": "A team with active sessions cannot be settled. Stop them first, or wait for them to finish.",
       "close_team_panel": "Close team panel",
       "failed": "Failed",
       "host": "Host",

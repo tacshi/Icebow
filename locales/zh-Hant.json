@@ -1692,6 +1692,7 @@
       "board_ref": "看板 %{seq}",
       "board_reply": "回覆",
       "board_show_full_post": "展開全文 · %{lines} 行",
+      "cannot_settle_working": "團隊中仍有進行中的工作階段，無法完結。請先停止它們，或等待其完成。",
       "close_team_panel": "關閉團隊面板",
       "failed": "失敗",
       "host": "主機",

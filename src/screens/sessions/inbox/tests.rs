@@ -195,30 +195,6 @@ fn non_archived_sessions_offer_pin_and_mute_actions() {
 }
 
 #[test]
-fn pinned_sessions_stay_in_pinned_unless_waiting_or_archived() {
-    let base = |state, settled, pinned| SessionSummary { state, settled, pinned, ..gone(&SessionId("w1".into())) };
-    let pinned_running = base(SessionState::Running, false, true);
-    assert!(in_pinned(&pinned_running));
-    assert!(!in_working(&pinned_running));
-    assert!(at_work(&pinned_running), "Glance still sees pinned running sessions as working");
-
-    let pinned_done = base(SessionState::Done, false, true);
-    assert!(in_pinned(&pinned_done));
-    assert!(!in_done(&pinned_done));
-
-    let pinned_settled = base(SessionState::Done, true, true);
-    assert!(in_pinned(&pinned_settled));
-    assert!(!in_settled(&pinned_settled));
-
-    let pinned_waiting = base(SessionState::Waiting, false, true);
-    assert!(needs_you(&pinned_waiting), "a waiting pinned session promotes to Needs you");
-    assert!(!in_pinned(&pinned_waiting));
-
-    let archived_pinned = SessionSummary { archived: true, ..pinned_done };
-    assert!(!in_pinned(&archived_pinned));
-}
-
-#[test]
 fn visible_sessions_to_sync_skips_collapsed_settled_prioritizes_active_and_caps_per_host() {
     let mk = |id: &str, state: SessionState, settled: bool, pinned: bool, created_ms: u64| SessionSummary {
         state,
@@ -494,7 +470,13 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
 
 #[test]
 fn team_root_promotes_bucket_and_formats_single_row_summary() {
-    use crate::desk::order::{own_bucket, team_inbox_summary};
+    use crate::desk::order::team_inbox_summary;
+    let bucket_of = |session: &SessionSummary| {
+        group_session_threads(&[(("Mac", session.id.0.as_str()), session)], &HashMap::new(), |_, _| None)
+            .into_iter()
+            .next()
+            .map(|t| t.bucket)
+    };
     let mut root = gone(&SessionId("w-root".into()));
     root.state = SessionState::Done;
     root.settled = false;
@@ -510,27 +492,27 @@ fn team_root_promotes_bucket_and_formats_single_row_summary() {
         has_tasks: false,
         planned: false,
     });
-    assert_eq!(own_bucket(&root), Some(InboxBucket::NeedsYou));
+    assert_eq!(bucket_of(&root), Some(InboxBucket::NeedsYou));
     assert_eq!(
         team_inbox_summary(root.team.as_ref().unwrap()),
         Some(("2 working \u{00b7} 1 needs you".into(), true, true))
     );
 
     root.team.as_mut().unwrap().needs_you = 0;
-    assert_eq!(own_bucket(&root), Some(InboxBucket::Working));
+    assert_eq!(bucket_of(&root), Some(InboxBucket::Working));
     assert_eq!(team_inbox_summary(root.team.as_ref().unwrap()), Some(("2 working".into(), false, true)));
 
     root.team.as_mut().unwrap().working = 0;
-    assert_eq!(own_bucket(&root), Some(InboxBucket::Done));
+    assert_eq!(bucket_of(&root), Some(InboxBucket::Done));
     assert_eq!(team_inbox_summary(root.team.as_ref().unwrap()), Some(("3 in team".into(), false, false)));
 
     // One started session is no team: what it is doing is said in its own row alone.
     let alone = root.team.as_mut().unwrap();
     (alone.total_members, alone.working) = (1, 1);
-    assert_eq!(own_bucket(&root), Some(InboxBucket::Done));
+    assert_eq!(bucket_of(&root), Some(InboxBucket::Done));
     // Tasks planned for it make one of it.
     root.team.as_mut().unwrap().has_tasks = true;
-    assert_eq!(own_bucket(&root), Some(InboxBucket::Working));
+    assert_eq!(bucket_of(&root), Some(InboxBucket::Working));
 }
 
 #[test]
@@ -800,4 +782,505 @@ fn a_team_row_unfolds_to_its_sessions_and_opens_one_in_main() {
     app.wait_for("text:Main: w-far").unwrap();
     app.press("id:session-w-alone").unwrap();
     app.wait_for("text:Main: w-alone").unwrap();
+}
+
+#[test]
+fn thread_standing_covers_team_children_offers_sidecars_and_remote_members() {
+    let mk_team = |working: u16, needs_you: u16, waiting: u16, total: u16| {
+        Some(icebow_proto::SessionTeam {
+            root: SessionId("w-lead".into()),
+            root_host: None,
+            root_computer: None,
+            is_root: true,
+            working,
+            waiting,
+            needs_you,
+            total_members: total,
+            has_tasks: false,
+            planned: false,
+        })
+    };
+    let done = |id: &str, settled: bool| SessionSummary {
+        state: SessionState::Done,
+        settled,
+        turns: 1,
+        ..gone(&SessionId(id.into()))
+    };
+    let child_of = |id: &str, state: SessionState, settled: bool| SessionSummary {
+        state,
+        settled,
+        turns: 1,
+        from: Some(icebow_proto::Asker {
+            session: SessionId("w-lead".into()),
+            title: String::new(),
+            on: String::new(),
+            hops: 1,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
+        }),
+        ..gone(&SessionId(id.into()))
+    };
+    let standing_of =
+        |lead: &SessionSummary, kids: &[&SessionSummary], sidecars: &HashMap<(&str, &str), SidecarActivity>| {
+            let mut items: Vec<((&str, &str), &SessionSummary)> = vec![(("Mac", lead.id.0.as_str()), lead)];
+            for kid in kids {
+                items.push((("Mac", kid.id.0.as_str()), *kid));
+            }
+            let spec = group_session_threads(&items, sidecars, |(h, _), asker| {
+                let target = items.iter().find(|((ih, id), _)| ih == h && *id == asker.session.0.as_str())?.0.1;
+                Some((*h, target))
+            })
+            .into_iter()
+            .find(|t| t.root == ("Mac", lead.id.0.as_str()))
+            .expect("lead thread");
+            (spec.bucket, spec.can_settle, spec.settled)
+        };
+    let no_sidecars = HashMap::new();
+    let bg_task = |kind: &str, state: icebow_proto::TaskState| icebow_proto::Task {
+        id: "t1".into(),
+        name: "cargo build".into(),
+        kind: kind.into(),
+        state,
+        says: String::new(),
+        since_ms: 100,
+        ended_ms: 0,
+        can_stop: true,
+    };
+
+    // 1. Settled lead + 1 unsettled resting child -> can_settle, NOT settled -> offers Settle + Archive.
+    let lead_settled = SessionSummary { team: mk_team(0, 0, 1, 2), ..done("w-lead", true) };
+    let child_open = child_of("w-c1", SessionState::Done, false);
+    let child_settled = child_of("w-c2", SessionState::Done, true);
+    let (bucket, can_settle, settled) = standing_of(&lead_settled, &[&child_open, &child_settled], &no_sidecars);
+    assert_eq!((bucket, can_settle, settled), (InboxBucket::Done, true, false));
+    let keys: Vec<_> =
+        acts_with(&lead_settled, false, false, can_settle, true, false).into_iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec![PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
+
+    // 2. Settled lead + all children settled -> cannot settle, settled -> omits Settle, keeps Archive.
+    let lead_all_settled = SessionSummary { team: mk_team(0, 0, 0, 2), ..done("w-lead", true) };
+    let child_settled_2 = child_of("w-c1", SessionState::Done, true);
+    let (bucket, can_settle, settled) =
+        standing_of(&lead_all_settled, &[&child_settled_2, &child_settled], &no_sidecars);
+    assert_eq!((bucket, can_settle, settled), (InboxBucket::Settled, false, true));
+    let keys: Vec<_> =
+        acts_with(&lead_all_settled, false, false, can_settle, true, false).into_iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec![PIN, ARCHIVE, MUTE, COPY_ID]);
+
+    // 3. Done lead + Running child -> cannot settle, but lead can still be archived.
+    let lead_open = SessionSummary { team: mk_team(1, 0, 1, 2), ..done("w-lead", false) };
+    let child_running = child_of("w-c1", SessionState::Running, false);
+    let (_, can_settle, _) = standing_of(&lead_open, &[&child_running, &child_settled], &no_sidecars);
+    assert!(!can_settle);
+    let keys: Vec<_> =
+        acts_with(&lead_open, false, false, can_settle, true, false).into_iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec![PIN, ARCHIVE, MUTE, COPY_ID]);
+
+    // 4. Done lead + child with a running finite background job -> cannot settle (would kill the job);
+    //    monitors/daemons do not block settling.
+    let lead_quiet = SessionSummary { team: mk_team(0, 0, 1, 2), ..done("w-lead", false) };
+    let child_bg_build =
+        SessionSummary { tasks: vec![bg_task("command", icebow_proto::TaskState::Running)], ..child_open.clone() };
+    assert_eq!(
+        standing_of(&lead_quiet, &[&child_bg_build, &child_settled], &no_sidecars),
+        (InboxBucket::Working, false, false)
+    );
+    let child_bg_daemon =
+        SessionSummary { tasks: vec![bg_task("daemon", icebow_proto::TaskState::Running)], ..child_open.clone() };
+    assert_eq!(
+        standing_of(&lead_quiet, &[&child_bg_daemon, &child_settled], &no_sidecars),
+        (InboxBucket::Done, true, false)
+    );
+    let lead_bg_build =
+        SessionSummary { tasks: vec![bg_task("command", icebow_proto::TaskState::Running)], ..lead_quiet.clone() };
+    assert!(!standing_of(&lead_bg_build, &[&child_open, &child_settled], &no_sidecars).1);
+
+    // 5. Done lead + child with active sidecar -> cannot settle.
+    let mut child_sc = HashMap::new();
+    child_sc.insert(("Mac", "w-c1"), SidecarActivity { working: vec!["codex".into()], ..Default::default() });
+    assert!(!standing_of(&lead_quiet, &[&child_open, &child_settled], &child_sc).1);
+
+    // 6. Done lead + unreachable/remote working or waiting member -> cannot settle, still archivable.
+    let lead_remote_working = SessionSummary { team: mk_team(1, 0, 0, 2), ..done("w-lead", false) };
+    assert!(!standing_of(&lead_remote_working, &[], &no_sidecars).1);
+    let keys: Vec<_> =
+        acts_with(&lead_remote_working, false, false, false, true, false).into_iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec![PIN, ARCHIVE, MUTE, COPY_ID]);
+    let lead_remote_waiting = SessionSummary { team: mk_team(0, 1, 0, 2), ..done("w-lead", false) };
+    assert!(!standing_of(&lead_remote_waiting, &[], &no_sidecars).1);
+
+    // 7. Done lead + child with pending PR offer -> can_settle and NOT settled (can dismiss by settling).
+    let child_pr_offer = SessionSummary {
+        pr_watch: Some(icebow_proto::PrWatchState {
+            number: 9,
+            pending_offer: Some(PrOffer::ReadyToMerge { pr: 9, head_sha: "abc".into() }),
+            ..Default::default()
+        }),
+        ..child_of("w-c1", SessionState::Done, false)
+    };
+    assert_eq!(
+        standing_of(&lead_settled, &[&child_pr_offer, &child_settled], &no_sidecars),
+        (InboxBucket::NeedsYou, true, false)
+    );
+
+    // 8. Pinned settled lead + unsettled child -> can_settle and NOT settled -> offers Unpin + Settle.
+    let pinned_lead = SessionSummary { pinned: true, ..lead_settled };
+    let (_, can_settle, _) = standing_of(&pinned_lead, &[&child_open, &child_settled], &no_sidecars);
+    let keys: Vec<_> =
+        acts_with(&pinned_lead, false, false, can_settle, true, false).into_iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec![UNPIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
+}
+
+#[test]
+fn a_team_row_offers_settle_when_root_is_already_settled_and_hides_it_while_working_or_all_settled() {
+    use icebow_client::{Link, Update};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    fn led(id: &str, settled: bool, working: u16, waiting: u16) -> SessionSummary {
+        SessionSummary {
+            title: "Add iPhone Duo".into(),
+            state: SessionState::Done,
+            settled,
+            turns: 1,
+            team: Some(icebow_proto::SessionTeam {
+                root: SessionId(id.into()),
+                root_host: None,
+                root_computer: None,
+                is_root: true,
+                working,
+                waiting,
+                needs_you: 0,
+                total_members: 2,
+                has_tasks: false,
+                planned: false,
+            }),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    fn member(id: &str, title: &str, lead: &SessionSummary, state: SessionState, settled: bool) -> SessionSummary {
+        SessionSummary {
+            title: title.into(),
+            state,
+            settled,
+            turns: 1,
+            from: Some(icebow_proto::Asker {
+                session: lead.id.clone(),
+                title: String::new(),
+                on: String::new(),
+                hops: 1,
+                team_root: None,
+                team_host: None,
+                team_computer: None,
+                report: true,
+            }),
+            team: lead.team.clone().map(|team| icebow_proto::SessionTeam { is_root: false, ..team }),
+            ..gone(&SessionId(id.into()))
+        }
+    }
+
+    #[component]
+    fn TeamSettleHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-inbox-team-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        host.hear_for_test(Update::Link(Link::Connected));
+        host.hear_for_test(Update::SupportsBoard(true));
+        let push_state = move |lead_settled: bool, fe_state: SessionState, fe_settled: bool, docs_settled: bool| {
+            let working = u16::from(fe_state == SessionState::Running);
+            let waiting = u16::from(fe_state == SessionState::Done && !fe_settled) + u16::from(!docs_settled);
+            let lead = led("w-lead", lead_settled, working, waiting);
+            let fe = member("w-fe", "Platform support", &lead, fe_state, fe_settled);
+            let docs = member("w-docs", "Fold geometry", &lead, SessionState::Done, docs_settled);
+            host.hear_for_test(Update::Sessions(vec![lead, fe, docs]));
+        };
+        // Start with lead Done and w-fe still Running.
+        push_state(false, SessionState::Running, false, true);
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let (groups, folds) = inbox(desk, rex::Open::new());
+            view()
+                .flex_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            nsh_base::button()
+                                .test_id("lead-settled-child-open")
+                                .on_press(move || push_state(true, SessionState::Done, false, true))
+                                .child(text("LeadSettled")),
+                        )
+                        .child(
+                            nsh_base::button()
+                                .test_id("all-settled")
+                                .on_press(move || push_state(true, SessionState::Done, true, true))
+                                .child(text("AllSettled")),
+                        ),
+                )
+                .child(groups)
+                .child(folds)
+        })
+    }
+
+    let gone_in = std::time::Duration::from_secs(5);
+    let mut config = EngineConfig::new(Root::of::<TeamSettleHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size::new(Points(320.0), Points(720.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // 1. While a teammate works, the team sits in Working and omits Settle (both hover and menu),
+    //    while keeping Archive on the done lead so an unreachable teammate cannot trap the row.
+    app.wait_for("text:/^Working$/").unwrap();
+    assert_eq!(app.screen().count("label:Settle").unwrap(), 0, "working team must not render hover Settle");
+    app.right_click("id:session-w-lead").unwrap();
+    app.wait_for("text:/^Pin$/").unwrap();
+    app.wait_for("text:/^Archive$/").unwrap();
+    assert_eq!(app.screen().count("text:/^Settle$/").unwrap(), 0, "working team menu must omit Settle");
+
+    // 2. Lead is already settled, one child is unsettled -> team sits in Done and MUST offer Settle
+    //    both on hover and in its right-click menu.
+    app.press("id:lead-settled-child-open").unwrap();
+    app.wait_for("text:/^Done$/").unwrap();
+    app.wait_for("label:Settle").unwrap();
+    assert_eq!(app.screen().count("label:Settle").unwrap(), 1, "done team row must render hover Settle");
+    app.right_click("id:session-w-lead").unwrap();
+    app.wait_for("text:/^Settle$/").unwrap();
+    app.wait_for("text:/^Archive$/").unwrap();
+
+    // 3. Once every member is settled, the team moves to Settled and no longer offers Settle.
+    app.press("id:all-settled").unwrap();
+    app.wait_for("label:Settled: 1, folded").unwrap();
+    app.wait_for_gone("text:/^Done$/", gone_in).unwrap();
+    app.press("label:Settled: 1, folded").unwrap();
+    app.wait_for("id:session-w-lead").unwrap();
+    assert_eq!(app.screen().count("label:Settle").unwrap(), 0, "settled team has nothing left to settle");
+    app.right_click("id:session-w-lead").unwrap();
+    app.wait_for("text:/^Archive$/").unwrap();
+    assert_eq!(app.screen().count("text:/^Settle$/").unwrap(), 0, "settled team menu must omit Settle");
+}
+
+#[test]
+fn settle_session_refuses_active_teams_settles_cross_host_members_and_glance_menu_matches() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use icebow_client::{Link, Update};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    type Outcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<Outcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    fn mk_lead(settled: bool, working: u16, waiting: u16) -> SessionSummary {
+        SessionSummary {
+            title: "Cross-host team".into(),
+            state: SessionState::Done,
+            settled,
+            turns: 1,
+            team: Some(icebow_proto::SessionTeam {
+                root: SessionId("w-lead".into()),
+                root_host: None,
+                root_computer: None,
+                is_root: true,
+                working,
+                waiting,
+                needs_you: 0,
+                total_members: 2,
+                has_tasks: false,
+                planned: false,
+            }),
+            ..gone(&SessionId("w-lead".into()))
+        }
+    }
+
+    fn mk_remote_child(
+        mac_name: &str,
+        state: SessionState,
+        settled: bool,
+        tasks: Vec<icebow_proto::Task>,
+    ) -> SessionSummary {
+        SessionSummary {
+            title: "Remote worker".into(),
+            state,
+            settled,
+            turns: 1,
+            tasks,
+            from: Some(icebow_proto::Asker {
+                session: SessionId("w-lead".into()),
+                title: String::new(),
+                on: mac_name.to_owned(),
+                hops: 1,
+                team_root: None,
+                team_host: None,
+                team_computer: None,
+                report: true,
+            }),
+            ..gone(&SessionId("w-pc".into()))
+        }
+    }
+
+    #[component]
+    fn CrossHostSettleBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-inbox-xhost-settle-{}", std::process::id()));
+        let mac_home = root.join("mac");
+        let pc_home = root.join("pc");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&mac_home);
+        let _ = std::fs::create_dir_all(&pc_home);
+        let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+        let hosts = untracked(|| desk.hosts());
+        let (mac, pc) = (hosts[0], hosts[1]);
+        mac.hear_for_test(Update::Link(Link::Connected));
+        pc.hear_for_test(Update::Link(Link::Connected));
+        let mac_name = untracked(|| mac.computer_name().to_string());
+        let lead_id = SessionId("w-lead".into());
+        let pc_id = SessionId("w-pc".into());
+
+        let push = move |lead: SessionSummary, pc_child: Option<SessionSummary>| {
+            mac.hear_for_test(Update::Sessions(vec![lead]));
+            pc.hear_for_test(Update::Sessions(pc_child.into_iter().collect()));
+        };
+
+        let outcome = (|| -> Result<(), String> {
+            let expected_refusal = tr("app.sessions_team.cannot_settle_working");
+
+            // 1. Cross-host teammate is still Running -> settle_session refuses with cannot_settle_working.
+            push(mk_lead(false, 1, 0), Some(mk_remote_child(&mac_name, SessionState::Running, false, Vec::new())));
+            if !matches!(settle_plan(desk, mac, &lead_id), SettlePlan::TeamBusy) {
+                return Err("expected TeamBusy while remote teammate runs".into());
+            }
+            settle_session(desk, mac, &lead_id);
+            if untracked(|| desk.trouble()) != Some(expected_refusal.clone()) {
+                return Err(format!("expected cannot_settle_working refusal, got {:?}", untracked(|| desk.trouble())));
+            }
+
+            // 2. Cross-host teammate finished its turn but still runs a finite background command -> refuses.
+            let bg = icebow_proto::Task {
+                id: "bg1".into(),
+                name: "cargo test".into(),
+                kind: "command".into(),
+                state: icebow_proto::TaskState::Running,
+                says: String::new(),
+                since_ms: 100,
+                ended_ms: 0,
+                can_stop: true,
+            };
+            push(mk_lead(false, 0, 1), Some(mk_remote_child(&mac_name, SessionState::Done, false, vec![bg])));
+            if !matches!(settle_plan(desk, mac, &lead_id), SettlePlan::TeamBusy) {
+                return Err("expected TeamBusy while teammate has a running background job".into());
+            }
+
+            // 3. Unreachable remote teammate (team.working == 1, no local child) -> refuses settle.
+            push(mk_lead(false, 1, 0), None);
+            if !matches!(settle_plan(desk, mac, &lead_id), SettlePlan::TeamBusy) {
+                return Err("expected TeamBusy while unreachable remote member works".into());
+            }
+
+            // 4. Both lead on Mac and teammate on PC are unsettled Done -> targets PC child and Mac lead.
+            push(mk_lead(false, 0, 1), Some(mk_remote_child(&mac_name, SessionState::Done, false, Vec::new())));
+            let SettlePlan::Commands(targets) = settle_plan(desk, mac, &lead_id) else {
+                return Err("expected Commands when whole cross-host team is done".into());
+            };
+            let target_keys: Vec<_> = targets.into_iter().map(|(h, id)| (h.place().home().clone(), id)).collect();
+            if target_keys != vec![(pc_home.clone(), pc_id.clone()), (mac_home.clone(), lead_id.clone())] {
+                return Err(format!("unexpected cross-host settle targets: {target_keys:?}"));
+            }
+
+            // 5. Lead on Mac already settled, teammate on PC still unsettled -> settles only PC teammate.
+            push(mk_lead(true, 0, 1), Some(mk_remote_child(&mac_name, SessionState::Done, false, Vec::new())));
+            let SettlePlan::Commands(targets) = settle_plan(desk, mac, &lead_id) else {
+                return Err("expected Commands when lead settled and remote teammate open".into());
+            };
+            let target_keys: Vec<_> = targets.into_iter().map(|(h, id)| (h.place().home().clone(), id)).collect();
+            if target_keys != vec![(pc_home.clone(), pc_id.clone())] {
+                return Err(format!("expected only remote teammate settle target, got {target_keys:?}"));
+            }
+            Ok(())
+        })();
+
+        *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+
+        // Leave state at #5 (lead settled on Mac, unsettled Done teammate on PC) for Glance `acted_on` check.
+        let mac_name_for_btn = mac_name.clone();
+        let dir_to_clean = root.clone();
+        cleanup(move || {
+            mac.end();
+            pc.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let mac_name_btn = mac_name_for_btn.clone();
+            let state_text = move || {
+                if mac
+                    .session(&SessionId("w-lead".into()))
+                    .is_some_and(|s| s.team.as_ref().is_some_and(|t| t.working > 0))
+                {
+                    "team:working"
+                } else {
+                    "team:done"
+                }
+            };
+            view()
+                .flex_1()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            nsh_base::button()
+                                .test_id("pc-working")
+                                .on_press(move || {
+                                    push(
+                                        mk_lead(false, 1, 0),
+                                        Some(mk_remote_child(&mac_name_btn, SessionState::Running, false, Vec::new())),
+                                    )
+                                })
+                                .child(text("PcWorking")),
+                        )
+                        .child(text(state_text)),
+                )
+                .child(acted_on(
+                    desk,
+                    mac,
+                    || SessionId("w-lead".into()),
+                    view().test_id("glance-lead-tile").w(px(200.0)).h(px(60.0)).child(text("Cross-host team")),
+                ))
+        })
+    }
+
+    let gone_in = std::time::Duration::from_secs(5);
+    let mut cfg = EngineConfig::new(Root::of::<CrossHostSettleBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(400.0), Points(300.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // Glance tile uses `acted_on`: when lead is settled and PC teammate is unsettled Done, menu offers Settle.
+    app.wait_for("id:glance-lead-tile")?;
+    if let Some(outcome) = result.lock().unwrap().take() {
+        outcome?;
+    } else {
+        return Err("bench did not record a result".into());
+    }
+    app.wait_for("text:/^team:done$/")?;
+    app.right_click("id:glance-lead-tile")?;
+    app.wait_for("text:/^Settle$/")?;
+    app.wait_for("text:/^Archive$/")?;
+
+    // When PC teammate starts working, Glance menu omits Settle while keeping Archive on the done lead.
+    app.press("id:pc-working")?;
+    app.wait_for("text:/^team:working$/")?;
+    app.wait_for_gone("text:/^Settle$/", gone_in)?;
+    app.right_click("id:glance-lead-tile")?;
+    app.wait_for("text:/^Archive$/")?;
+    assert_eq!(app.screen().count("text:/^Settle$/")?, 0, "Glance tile menu must omit Settle while teammate works");
+    drop(app);
+    Ok(())
 }

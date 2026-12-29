@@ -1692,6 +1692,7 @@
       "board_ref": "Tablero %{seq}",
       "board_reply": "Responder",
       "board_show_full_post": "Ver mensaje completo · %{lines} líneas",
+      "cannot_settle_working": "No se puede cerrar un equipo con sesiones activas. Detenlas primero o espera a que terminen.",
       "close_team_panel": "Cerrar el panel del equipo",
       "failed": "Falló",
       "host": "Host",

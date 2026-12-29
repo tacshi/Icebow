@@ -1692,6 +1692,7 @@
       "board_ref": "ボード %{seq}",
       "board_reply": "返信",
       "board_show_full_post": "全文を表示 · %{lines} 行",
+      "cannot_settle_working": "実行中のセッションがあるチームは完了にできません。先に停止するか、終了するまでお待ちください。",
       "close_team_panel": "チームパネルを閉じる",
       "failed": "失敗",
       "host": "ホスト",
