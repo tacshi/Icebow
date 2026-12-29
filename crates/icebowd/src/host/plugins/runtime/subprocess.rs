@@ -283,6 +283,10 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
 
     fn session_get(&self, session: &SessionId) -> Result<Option<SessionSummary>>;
 
+    fn session_last_reply(&self, _session: &SessionId, _turn: Option<u64>) -> Result<Option<Value>> {
+        Ok(None)
+    }
+
     fn on_tools_changed(&self) {}
 
     fn workspace_roots(&self) -> Vec<PathBuf> {
@@ -335,6 +339,10 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
         bail!("Session wake is unavailable on this bridge.")
     }
 
+    fn session_reply_question(&self, _plugin: &str, _session: &SessionId, _text: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     fn on_settings_changed(&self) {}
 
     fn haptics_play(&self, _plugin: &str, _req: HapticPlayRequest) -> Result<bool> {
@@ -382,6 +390,7 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
 
 pub(in crate::host::plugins) struct HostContext {
     pub(in crate::host::plugins) plugin_id: String,
+    pub(in crate::host::plugins) owns_host: Arc<AtomicBool>,
     pub(in crate::host::plugins) inject: HashSet<String>,
     pub(in crate::host::plugins) allowed_secrets: HashSet<String>,
     pub(in crate::host::plugins) allowed_auth: HashSet<String>,
@@ -616,6 +625,7 @@ impl PluginProcess {
             "pluginId": ctx.plugin_id,
             "dataDir": ctx.storage.dir().to_string_lossy(),
             "sandboxed": sandboxed,
+            "owns_host": ctx.owns_host.load(Ordering::SeqCst),
             "config": ctx.storage.resolved_config(&ctx.config_schema),
             "project_config": ctx.storage.project_configs(),
         });
@@ -628,6 +638,10 @@ impl PluginProcess {
 
     pub(in crate::host::plugins) fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    pub(in crate::host::plugins) fn exited(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.exited.clone()
     }
 
     pub(in crate::host::plugins) fn is_sandboxed(&self) -> bool {
@@ -723,8 +737,12 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
-        "sessions.list" | "sessions.get" => Some("sessions.read"),
-        "sessions.post_card" | "sessions.link_item" | "sessions.create" | "sessions.send" => Some("sessions.wake"),
+        "sessions.list" | "sessions.get" | "sessions.last_reply" | "projects.list" => Some("sessions.read"),
+        "sessions.post_card"
+        | "sessions.link_item"
+        | "sessions.create"
+        | "sessions.send"
+        | "sessions.reply_question" => Some("sessions.wake"),
         "jobs.start" | "jobs.status" | "jobs.stop" => Some("jobs"),
         "triggers.schedule" | "triggers.cancel" | "triggers.list" => Some("triggers"),
         "providers.report_quota" => Some("providers"),
@@ -1197,6 +1215,12 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let id = params["session"].as_str().context("`sessions.get` requires `session`")?;
             Ok(json!({ "session": ctx.bridge.session_get(&SessionId(id.to_owned()))? }))
         }
+        "sessions.last_reply" => {
+            let id = params["session"].as_str().context("`sessions.last_reply` requires `session`")?;
+            let turn = params["turn"].as_u64();
+            Ok(json!({ "reply": ctx.bridge.session_last_reply(&SessionId(id.to_owned()), turn)? }))
+        }
+        "projects.list" => Ok(json!({ "projects": ctx.bridge.all_projects() })),
         "storage.get" => {
             let key = params["key"].as_str().context("`storage.get` requires `key`")?;
             Ok(json!({ "value": ctx.storage.get(key) }))
@@ -1215,6 +1239,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         "config.get" => Ok(json!({
             "config": ctx.storage.resolved_config(&ctx.config_schema),
             "project_config": ctx.storage.project_configs(),
+            "owns_host": ctx.owns_host.load(Ordering::SeqCst),
         })),
         "secrets.get" => {
             let key = params["key"].as_str().context("`secrets.get` requires `key`")?.trim();
@@ -1288,7 +1313,16 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let folders: Vec<String> =
                 params.get("folders").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
             let agent = params["agent"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).try_consume_wake_budget(&ctx.plugin_id)?;
+            {
+                let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+                if scope.in_self_origin_hook() {
+                    bail!(
+                        "Loop guard: plugin `{}` cannot call `sessions.create` while handling a self-origin hook event.",
+                        ctx.plugin_id
+                    );
+                }
+                scope.try_consume_wake_budget(&ctx.plugin_id)?;
+            }
             let created = ctx.bridge.session_create(&ctx.plugin_id, prompt, &folders, agent)?;
             Ok(json!({ "session": created.0 }))
         }
@@ -1303,9 +1337,40 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             if session_raw.is_empty() {
                 bail!("`sessions.send` requires non-empty `session`.");
             }
-            ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).try_consume_wake_budget(&ctx.plugin_id)?;
+            {
+                let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+                if scope.in_self_origin_hook() {
+                    bail!(
+                        "Loop guard: plugin `{}` cannot call `sessions.send` while handling a self-origin hook event.",
+                        ctx.plugin_id
+                    );
+                }
+                scope.try_consume_wake_budget(&ctx.plugin_id)?;
+            }
             let sent = ctx.bridge.session_send(&ctx.plugin_id, &SessionId(session_raw.to_owned()), prompt)?;
             Ok(json!({ "session": sent.0 }))
+        }
+        "sessions.reply_question" => {
+            let session_raw =
+                params["session"].as_str().context("`sessions.reply_question` requires `session`")?.trim();
+            let text = params["text"]
+                .as_str()
+                .or_else(|| params["answer"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("`sessions.reply_question` requires non-empty `text`")?;
+            if session_raw.is_empty() {
+                bail!("`sessions.reply_question` requires non-empty `session`.");
+            }
+            if ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).in_self_origin_hook() {
+                bail!(
+                    "Loop guard: plugin `{}` cannot call `sessions.reply_question` while handling a self-origin hook event.",
+                    ctx.plugin_id
+                );
+            }
+            let answered =
+                ctx.bridge.session_reply_question(&ctx.plugin_id, &SessionId(session_raw.to_owned()), text)?;
+            Ok(json!({ "answered": answered }))
         }
         "triggers.schedule" => {
             let spec: ScheduleSpec = serde_json::from_value(params.clone()).context("invalid schedule spec")?;

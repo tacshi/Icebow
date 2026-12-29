@@ -85,6 +85,42 @@ impl HostBridge for HostPluginBridge {
         self.shared.store().summary(session)
     }
 
+    fn session_last_reply(&self, session: &SessionId, want_turn: Option<u64>) -> Result<Option<Value>> {
+        let store = self.shared.store();
+        let Some(summary) = store.summary(session)? else { return Ok(None) };
+        let items = store.conversation(session)?;
+        let found = match want_turn {
+            Some(want) => items.iter().rev().find_map(|timed| match &timed.item {
+                icebow_proto::Item::Message { text, turn } if *turn == want => Some((*turn, text.as_str())),
+                _ => None,
+            }),
+            None => items
+                .iter()
+                .rev()
+                .find_map(|timed| match &timed.item {
+                    icebow_proto::Item::Message { text, turn } => Some((*turn, text.as_str())),
+                    _ => None,
+                })
+                .or_else(|| {
+                    items.iter().rev().find_map(|timed| match &timed.item {
+                        icebow_proto::Item::Note { text } => Some((summary.turns, text.as_str())),
+                        _ => None,
+                    })
+                }),
+        };
+        let Some((turn, text)) = found else {
+            return Ok(None);
+        };
+        let capped = truncate_utf8_bytes(text, 64 * 1024);
+        Ok(Some(json!({
+            "session": session.0,
+            "turn": turn,
+            "reply": capped,
+            "says": summary.says,
+            "state": summary.state,
+        })))
+    }
+
     fn on_tools_changed(&self) {
         if let Some(mgr) = self.plugins.get().and_then(|w| w.upgrade()) {
             crate::agent::sync_plugin_tool_policies(&mgr.tools());
@@ -170,6 +206,15 @@ impl HostBridge for HostPluginBridge {
             .and_then(|w| w.upgrade())
             .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
         sessions.plugin_wake_send(plugin, session, prompt)
+    }
+
+    fn session_reply_question(&self, plugin: &str, session: &SessionId, text: &str) -> Result<bool> {
+        let sessions = self
+            .sessions
+            .get()
+            .and_then(|w| w.upgrade())
+            .ok_or_else(|| anyhow::anyhow!("Host sessions are shutting down."))?;
+        sessions.plugin_reply_question(plugin, session, text)
     }
 
     fn on_settings_changed(&self) {
@@ -266,6 +311,17 @@ impl HostBridge for HostPluginBridge {
         let job = job.clone();
         Box::pin(async move { jobs.stop(&job).await })
     }
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\u{2026}", text[..end].trim_end())
 }
 
 /// Wraps external untrusted text returned by a plugin tool (`untrusted_output: true`) in explicit

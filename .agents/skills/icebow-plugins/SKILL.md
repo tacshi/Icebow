@@ -32,6 +32,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "runtime": {
     "command": ["node", "server.mjs"],
     "persistent": false,
+    "single_host": false,
     "env": { "LOG_LEVEL": "info" },
     "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
   },
@@ -96,7 +97,7 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 
 ### Host -> Plugin Requests
 
-- `plugin.initialize` (`{ protocol, pluginId, dataDir, sandboxed, config }`) -> `{ ready: true }`
+- `plugin.initialize` (`{ protocol, pluginId, dataDir, sandboxed, config, owns_host }`) -> `{ ready: true }` (`owns_host` is `false` on non-owning paired computers when `runtime.single_host` is `true`)
 - `plugin.call` (`{ method, params, session?, canvas? }`) — invoked by `window.icebow.call(method, params)` from a Stage Canvas
 - `plugin.tool_call` (`{ tool, arguments, session }`) -> `{ text: "..." }` (or structured JSON)
 - `plugin.command` (`{ command, args, session }`) -> `{ prompt: "..." }`
@@ -113,15 +114,16 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `plugin.hook` (`{ seq, event, session?, payload, at_ms }`) — durable `Seq` post-hook for the events named in `"hooks"` (see below)
 - `plugin.canvas_event` (`{ session, canvas, action, payload }`) — sent when a Canvas this plugin opened calls `window.icebow.emit(action, payload)`; `subprocess` tier only
 - `plugin.trigger` (`{ id, scheduled_ms, fired_ms, payload }`) — durable cron/interval fire
-- `plugin.config_changed` (`{ config }`) & `plugin.shutdown` (`{}`)
+- `plugin.config_changed` (`{ config }`), `plugin.host_changed` (`{ owns_host }`), `plugin.connector_changed` (`{ provider, accounts }`) & `plugin.shutdown` (`{}`)
 
 ### Hook Events (`"hooks"`)
 
-Spell names exactly: the manifest does not validate them, so a misspelled hook never fires.
+Spell names exactly: the manifest does not validate them, so a misspelled hook never fires. Set `"observe_own_turns": true` in `icebow-plugin.json` if a plugin needs to observe post-hooks (such as `session.turn.after` or `session.asked`) for turns it originated via `sessions.wake` (for example, to relay replies back to Discord or Slack). While a self-origin hook is in flight, `sessions.create`, `sessions.send`, and `sessions.reply_question` are rejected by the host loop guard so hooks cannot trigger recursive wakes.
 
 | Event | Payload, besides `session` |
 | --- | --- |
-| `session.turn.after` | `turn`, `finished`, `state`, `agent`, `says`, `files_changed`, `checkpoints`, `checks` |
+| `session.turn.after` | `turn`, `finished`, `state`, `agent`, `says`, `reply`, `files_changed`, `checkpoints`, `checks`, `origin_plugin` |
+| `session.asked` | `request_id`, `title`, `what`, `questions`, `question_items`, `origin_plugin` |
 | `session.state.changed` | `state`, `turn` |
 | `session.settled` | — |
 | `session.rewound` | `to_seq`, `remaining_turns` |
@@ -147,8 +149,8 @@ Spell names exactly: the manifest does not validate them, so a misspelled hook n
 - `"auth"`: `auth.list_accounts` (`{ auth_id }`), `auth.get_token` (`{ auth_id, account_id?, scopes? }` — returns `{ account_id, access_token, credential, expires_at_ms, scopes }`, where `credential` is `"oauth"` for `Authorization: Bearer <token>` or `"api_key"` for a personal API key formatted per provider, e.g. bare `Authorization: <key>` for Linear, `X-Figma-Token: <key>` for Figma, `Authorization: Bot <key>` for Discord, `Authorization: Basic <base64(email:token)>` for Atlassian Cloud (or `Bearer` without `:`), and `Bearer` for Notion/Slack; refresh tokens stay on host)
 - `"approvals"`: `sessions.request_approval` (`{ session, title, summary?, fields?, confirm_label?, cancel_label?, wait_secs? }`)
 - `"tools"`: `tools.register`
-- `"sessions.read"`: `sessions.list`, `sessions.get`
-- `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression)
+- `"sessions.read"`: `sessions.list`, `sessions.get`, `sessions.last_reply` (accepts optional `turn` to scope lookup to an exact turn), `projects.list`
+- `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send`, `sessions.reply_question` (answers a pending structured question form on a plugin-originated turn; never answers approval cards; rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression and self-origin hook re-entry guard)
 - `"jobs"`: `jobs.start` (`{ command_key, folder, timeout_secs? }` — runs a manifest-declared `string` config command unsandboxed on the host inside a permitted workspace root; never accepts arbitrary runtime commands), `jobs.status` (`{ job_id, wait_secs? }`), `jobs.stop` (`{ job_id }`) — strictly scoped to jobs started by this plugin (max 2 concurrent)
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)

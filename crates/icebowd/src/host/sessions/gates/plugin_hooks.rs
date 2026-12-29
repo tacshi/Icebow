@@ -22,6 +22,17 @@ use crate::{
 const DEFAULT_PLUGIN_APPROVAL_WAIT: u64 = 60;
 const MAX_PLUGIN_APPROVAL_WAIT: u64 = 600;
 
+fn truncate_reply_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\u{2026}", text[..end].trim_end())
+}
+
 struct SessionPluginClassifier {
     plugins: Arc<PluginManager>,
 }
@@ -276,8 +287,22 @@ impl Sessions {
         finished: bool,
         origin_plugin: Option<&str>,
     ) {
-        let (summary, checkpoints, checks, projects) = {
+        let (summary, checkpoints, checks, projects, reply) = {
             let store = self.store();
+            let reply = store
+                .conversation(session)
+                .ok()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .rev()
+                        .find_map(|timed| match &timed.item {
+                            Item::Message { text, turn: t } if *t == turn => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .map(|text| truncate_reply_bytes(text, 32 * 1024))
+                })
+                .unwrap_or_default();
             (
                 store.summary(session).ok().flatten(),
                 store.turn_checkpoints(session, turn).unwrap_or_default(),
@@ -288,6 +313,7 @@ impl Sessions {
                     .into_iter()
                     .filter_map(|p| serde_json::to_value(p).ok())
                     .collect::<Vec<_>>(),
+                reply,
             )
         };
         let Some(summary) = summary else { return };
@@ -304,6 +330,7 @@ impl Sessions {
                 "state": summary.state,
                 "agent": summary.agent,
                 "says": summary.says,
+                "reply": reply,
                 "files_changed": total_files,
                 "checkpoints": checkpoints,
                 "checks": checks,

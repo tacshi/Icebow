@@ -5,7 +5,7 @@ use std::rc::Rc;
 use icebow_proto::{
     Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigField, PluginConfigKind,
     PluginDockItem, PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSyncState, PluginTier,
-    SyncedPlugin, valid_pinned_spell,
+    PluginToolApproval, PluginToolSummary, SyncedPlugin, valid_pinned_spell,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -249,18 +249,21 @@ pub(super) fn plugin_details(
             item.with(|m| {
                 m.synced
                     && m.hosts.len() > 1
-                    && !m.canonical.schedules.is_empty()
+                    && (!m.canonical.schedules.is_empty() || m.canonical.single_host)
                     && m.hosts.iter().any(|h| !h.host_id.is_empty())
             })
         };
         when(show_owner, move || {
             let choices = move || {
                 item.with(|m| {
-                    let mut opts: Vec<Pick> = vec![Pick {
-                        key: SharedString::default(),
-                        name: tr("settings.plugins.schedule.every_computer"),
-                        about: SharedString::default(),
-                    }];
+                    let mut opts: Vec<Pick> = Vec::new();
+                    if !m.canonical.single_host {
+                        opts.push(Pick {
+                            key: SharedString::default(),
+                            name: tr("settings.plugins.schedule.every_computer"),
+                            about: SharedString::default(),
+                        });
+                    }
                     for h in &m.hosts {
                         if h.host_id.is_empty() {
                             continue;
@@ -568,6 +571,63 @@ pub(super) fn plugin_details(
                     setting(lbl_reactive, about_reactive, control, stack_field)
                 };
                 view().gap_2p5().child(each(schema, |f: &PluginConfigField| f.key.clone(), one_field))
+            },
+        )
+    };
+
+    let tool_permissions = {
+        let pid_tools = stored(pid.clone());
+        let toggleable_tools = move || {
+            item.with(|m| {
+                m.canonical
+                    .tool_policies
+                    .iter()
+                    .filter(|t| {
+                        t.approval != PluginToolApproval::Always
+                            && (!t.read_only || !t.manifest_auto_allow || !t.auto_allow)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        };
+        when(
+            move || !toggleable_tools().is_empty(),
+            move || {
+                let one_tool = move |tool: ReadSignal<PluginToolSummary>, _| {
+                    let tool_name = tool.with_untracked(|t| t.name.clone());
+                    let display = humanize_tool_name(&tool_name);
+                    let p_id = stored(pid_tools.get());
+                    let tool_key = stored(tool_name.clone());
+                    let display_stored = stored(display);
+                    let title_reactive = move || SharedString::from(display_stored.get());
+                    let desc_reactive = move || tool.with(|t| SharedString::from(t.description.clone()));
+                    let a11y_reactive =
+                        move || tr_args("settings.plugins.tools.toggle_a11y", &[("tool", &display_stored.get())]);
+                    let control = toggle(
+                        a11y_reactive,
+                        move || tool.with(|t| t.auto_allow),
+                        move |on| {
+                            let m = item.get_untracked();
+                            if let Some(host) = target_host_for_plugin(desk, &m) {
+                                host.command(Call::SetPluginToolAutoAllow {
+                                    plugin: p_id.get(),
+                                    tool: tool_key.get(),
+                                    auto_allow: on,
+                                });
+                            }
+                        },
+                    );
+                    setting(title_reactive, desc_reactive, control, false)
+                };
+                view()
+                    .gap_2()
+                    .child(
+                        view()
+                            .gap_0p5()
+                            .child(label(Tr("settings.plugins.tools.title"), Type::Meta).font_weight(STRONG))
+                            .child(note(Tr("settings.plugins.tools.about"))),
+                    )
+                    .child(each(toggleable_tools, |t: &PluginToolSummary| t.name.clone(), one_tool))
             },
         )
     };
@@ -982,9 +1042,23 @@ pub(super) fn plugin_details(
         .child(dock_row)
         .child(spells_row)
         .child(config_fields)
+        .child(tool_permissions)
         .child(connectors_row)
         .child(secret_fields)
         .child(actions)
+}
+
+fn humanize_tool_name(name: &str) -> String {
+    let words: Vec<&str> = name.split(['_', '-']).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return name.to_owned();
+    }
+    let joined = words.join(" ");
+    let mut chars = joined.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => joined,
+    }
 }
 
 #[cfg(test)]

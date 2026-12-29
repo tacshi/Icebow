@@ -1107,6 +1107,8 @@ pub enum Call {
         #[serde(default)]
         value: Value,
     },
+    #[serde(rename = "plugins.setToolAutoAllow")]
+    SetPluginToolAutoAllow { plugin: String, tool: String, auto_allow: bool },
     #[serde(rename = "plugins.setProjectConfig")]
     SetPluginProjectConfig {
         plugin: String,

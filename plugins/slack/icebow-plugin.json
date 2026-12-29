@@ -1,25 +1,66 @@
 {
   "id": "slack",
   "name": "Slack Channels & Messages",
-  "version": "0.1.0",
-  "description": "List Slack channels, read channel history, search messages, and post messages using your Slack connector.",
+  "version": "0.2.0",
+  "description": "List Slack channels, read and search messages, post updates, and reply instantly to @mentions and DMs via Socket Mode.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
     "command": ["node", "server.mjs"],
-    "persistent": false
+    "persistent": true,
+    "single_host": true
   },
-  "inject": ["tools", "auth"],
+  "inject": ["tools", "auth", "secrets", "storage", "sessions.read", "sessions.wake"],
+  "observe_own_turns": true,
+  "hooks": ["session.turn.after", "session.asked"],
   "permissions": {
     "network": true,
     "filesystem": "none",
-    "auth": ["slack"]
+    "auth": ["slack"],
+    "secrets": ["SLACK_APP_TOKEN"]
   },
   "auth": [
     {
       "id": "slack",
       "provider": "slack",
       "label": "Slack"
+    }
+  ],
+  "secrets": [
+    {
+      "key": "SLACK_APP_TOKEN",
+      "label": "App-Level Token (Socket Mode)",
+      "description": "Slack xapp-... token with connections:write scope, required only for listening to incoming messages."
+    }
+  ],
+  "config": [
+    {
+      "key": "listen_enabled",
+      "label": "Listen for incoming messages",
+      "description": "Connect via Slack Socket Mode to reply automatically to @mentions, DMs, and bound threads.",
+      "kind": "boolean",
+      "default_value": false
+    },
+    {
+      "key": "allowed_user_ids",
+      "label": "Allowed Slack user IDs",
+      "description": "Comma-separated Slack user IDs (e.g. U01234567) permitted to trigger Icebow sessions (required for listening).",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "allowed_channels",
+      "label": "Allowed channel IDs",
+      "description": "Optional comma-separated Slack channel IDs restricting where the bot listens and where post_message may post. Leave empty for any accessible channel or DM.",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "default_project",
+      "label": "Default project",
+      "description": "Optional Icebow project name or path used for new Slack-triggered sessions. Override per message with @Icebow [project].",
+      "kind": "string",
+      "default_value": ""
     }
   ],
   "tools": [

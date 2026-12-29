@@ -1329,6 +1329,7 @@ impl Connection {
                 | Call::ApplyPluginUpdate { .. }
                 | Call::SetPluginEnabled { .. }
                 | Call::SetPluginConfig { .. }
+                | Call::SetPluginToolAutoAllow { .. }
                 | Call::SetPluginProjectConfig { .. }
                 | Call::ExportPluginBundle { .. }
                 | Call::ImportPluginBundle { .. }

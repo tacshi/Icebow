@@ -175,6 +175,7 @@ impl Sessions {
                             did,
                             Did::Asked(_)
                                 | Did::Allowed(_)
+                                | Did::AllowPluginTool { .. }
                                 | Did::ApprovedPreviewEval
                                 | Did::Rewound { .. }
                                 | Did::Used(_)
@@ -205,6 +206,7 @@ impl Sessions {
                                 | Did::Replayed(_)
                                 | Did::Next(_)
                                 | Did::Allowed(_)
+                                | Did::AllowPluginTool { .. }
                                 | Did::ApprovedPreviewEval
                                 | Did::Used(_)
                         );
@@ -295,6 +297,7 @@ impl Sessions {
             did,
             Did::Asked(_)
                 | Did::Allowed(_)
+                | Did::AllowPluginTool { .. }
                 | Did::ApprovedPreviewEval
                 | Did::Rewound { .. }
                 | Did::Used(_)
@@ -329,6 +332,13 @@ impl Sessions {
             Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
             Did::BeforeWaits(waits) => self.store().keep_before_waits(session, waits),
             Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
+            Did::AllowPluginTool { plugin, tool } => {
+                let res = self.plugins.set_tool_auto_allow(&plugin, &tool, true).map(|_| ());
+                if res.is_ok() {
+                    self.tell(Change::Settings);
+                }
+                res
+            }
             Did::ApprovedPreviewEval => {
                 let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());
                 *map.entry(session.clone()).or_insert(0) += 1;
@@ -388,7 +398,9 @@ impl Sessions {
                 done
             }
             Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
-                if !asked {
+                if asked {
+                    self.plugins.emit_session_asked(session, &request);
+                } else {
                     self.decline(session, &request);
                 }
             }),

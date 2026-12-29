@@ -438,6 +438,8 @@ pub struct SyncedPlugin {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config: BTreeMap<String, SyncedConfigValue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_auto_allow: BTreeMap<String, SyncedConfigValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, SyncedSecretMeta>,
 }
 
@@ -559,6 +561,9 @@ impl SyncedPlugin {
         let cfg_before = self.config.len();
         self.config.retain(|k, v| !k.trim().is_empty() && v.updated_ms > cutoff);
         changed |= self.config.len() != cfg_before;
+        let tool_before = self.tool_auto_allow.len();
+        self.tool_auto_allow.retain(|k, v| !k.trim().is_empty() && v.updated_ms > cutoff);
+        changed |= self.tool_auto_allow.len() != tool_before;
         let sec_before = self.secrets.len();
         self.secrets.retain(|k, v| !k.trim().is_empty() && v.updated_ms > cutoff);
         changed |= self.secrets.len() != sec_before;
@@ -594,6 +599,12 @@ impl SyncedPlugin {
         }
         let cutoff = self.purged_ms;
         changed |= merge_lww_map(&mut self.config, &incoming.config, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
+        changed |= merge_lww_map(
+            &mut self.tool_auto_allow,
+            &incoming.tool_auto_allow,
+            |v| v.updated_ms,
+            |_, v| v.updated_ms > cutoff,
+        );
         changed |= merge_lww_map(&mut self.secrets, &incoming.secrets, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
         changed |= self.normalize();
         changed
@@ -828,6 +839,7 @@ mod tests {
                 deleted: false,
                 purged_ms: 0,
                 config: a_cfg,
+                tool_auto_allow: BTreeMap::new(),
                 secrets: BTreeMap::new(),
             },
         );
@@ -866,6 +878,7 @@ mod tests {
                 deleted: false,
                 purged_ms: 0,
                 config: c_cfg,
+                tool_auto_allow: BTreeMap::new(),
                 secrets: c_sec,
             },
         );

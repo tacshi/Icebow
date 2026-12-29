@@ -2931,7 +2931,29 @@
       "name": "Azure DevOps"
     },
     "discord": {
-      "description": "Listez les serveurs et salons Discord, lisez les messages et publiez des messages avec votre connecteur Discord.",
+      "config": {
+        "allowed_channels": {
+          "description": "Identifiants de salons Discord facultatifs séparés par des virgules limitant où le bot écoute et où post_message peut publier. Laissez vide pour tous les salons accessibles et messages privés.",
+          "label": "Identifiants de salons autorisés"
+        },
+        "allowed_user_ids": {
+          "description": "Identifiants d’utilisateurs Discord séparés par des virgules autorisés à lancer des sessions Icebow (requis pour l’écoute).",
+          "label": "Utilisateurs Discord autorisés"
+        },
+        "create_threads": {
+          "description": "Crée un fil Discord pour chaque nouvelle @mention dans un salon afin que les réponses restent liées à la même session.",
+          "label": "Répondre dans des fils"
+        },
+        "default_project": {
+          "description": "Nom ou chemin de projet Icebow facultatif pour les nouvelles sessions lancées depuis Discord. Remplacez-le par message avec @Icebow [projet].",
+          "label": "Projet par défaut"
+        },
+        "listen_enabled": {
+          "description": "Se connecter à Discord Gateway pour répondre automatiquement aux @mentions, messages privés et fils liés.",
+          "label": "Écouter les messages entrants"
+        }
+      },
+      "description": "Liste les serveurs et salons Discord, lit et publie des messages, et répond instantanément aux @mentions et messages privés via Discord Gateway.",
       "name": "Salons et messages Discord"
     },
     "figma": {
@@ -3056,7 +3078,25 @@
       "name": "Tunnel d'aperçu"
     },
     "slack": {
-      "description": "Listez les canaux Slack, lisez l'historique, recherchez des messages et publiez des messages avec votre connecteur Slack.",
+      "config": {
+        "allowed_channels": {
+          "description": "Identifiants de canaux Slack facultatifs séparés par des virgules limitant où le bot écoute et où post_message peut publier. Laissez vide pour tous les canaux accessibles et messages privés.",
+          "label": "Identifiants de canaux autorisés"
+        },
+        "allowed_user_ids": {
+          "description": "Identifiants d’utilisateurs Slack séparés par des virgules (ex. U01234567) autorisés à lancer des sessions Icebow (requis pour l’écoute).",
+          "label": "Utilisateurs Slack autorisés"
+        },
+        "default_project": {
+          "description": "Nom ou chemin de projet Icebow facultatif pour les nouvelles sessions lancées depuis Slack. Remplacez-le par message avec @Icebow [projet].",
+          "label": "Projet par défaut"
+        },
+        "listen_enabled": {
+          "description": "Se connecter via Slack Socket Mode pour répondre automatiquement aux @mentions, messages privés et fils liés.",
+          "label": "Écouter les messages entrants"
+        }
+      },
+      "description": "Liste les canaux Slack, lit et recherche les messages, publie des mises à jour et répond instantanément aux @mentions et messages privés via Socket Mode.",
       "name": "Canaux et messages Slack"
     },
     "tv-remote": {
@@ -4397,6 +4437,11 @@
         "unknown": "Extension"
       },
       "too_old": "Icebow sur vos ordinateurs connectés est trop ancien pour les extensions. Mettez-le à jour là-bas.",
+      "tools": {
+        "about": "Ignorer la demande d’approbation pour ces actions du plugin sur toutes les sessions.",
+        "title": "Autoriser automatiquement les actions",
+        "toggle_a11y": "Autoriser automatiquement %{tool}"
+      },
       "update": {
         "available_heading": "Mise à jour disponible · v%{current} → v%{next}",
         "download_manual": "Télécharger manuellement depuis %{url}",

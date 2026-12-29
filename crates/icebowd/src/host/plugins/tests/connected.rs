@@ -181,3 +181,856 @@ async fn atlassian_keys_reach_data_center_under_its_path_and_a_cloud_site_withou
     assert!(issue.contains("In the cloud"), "{issue}");
     host.close().await;
 }
+
+/// Spawns a single-connection mock WebSocket server that runs `driver` over the accepted stream,
+/// returning its `ws://127.0.0.1:<port>` URL.
+async fn spawn_mock_ws<F, Fut>(driver: F) -> String
+where
+    F: FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await
+            && let Ok(ws) = tokio_tungstenite::accept_async(stream).await
+        {
+            driver(ws).await;
+        }
+    });
+    format!("ws://{addr}")
+}
+
+#[tokio::test]
+async fn discord_gateway_bridge_wakes_authorized_mentions_and_relays_replies_and_approvals() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-gw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let routes = vec![
+        ("POST".into(), "/channels/555/messages/901/threads".into(), 200, json!({ "id": "777" }).to_string()),
+        ("POST".into(), "/channels/777/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/777/messages".into(), 200, json!({ "id": "902" }).to_string()),
+        ("POST".into(), "/channels/777/messages".into(), 200, json!({ "id": "903" }).to_string()),
+    ];
+    let seen = SeenRequests::default();
+    let api_base = spawn_mock_bb(Arc::new(Mutex::new(routes)), seen.clone()).await;
+
+    let ws_url = spawn_mock_ws(|mut ws| async move {
+        let _ =
+            ws.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 30_000 } }).to_string().into())).await;
+        // Wait for Identify (op 2).
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Message::Text(text) = frame
+                && let Ok(v) = serde_json::from_str::<Value>(&text)
+                && v["op"] == 2
+            {
+                break;
+            }
+        }
+        let _ = ws
+            .send(Message::Text(
+                json!({
+                    "op": 0,
+                    "s": 1,
+                    "t": "READY",
+                    "d": { "user": { "id": "999" }, "session_id": "sess-1", "resume_gateway_url": "" }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+        // Unauthorized user must be ignored.
+        let _ = ws
+            .send(Message::Text(
+                json!({
+                    "op": 0,
+                    "s": 2,
+                    "t": "MESSAGE_CREATE",
+                    "d": {
+                        "id": "900",
+                        "guild_id": "100",
+                        "channel_id": "555",
+                        "author": { "id": "222", "username": "stranger", "bot": false },
+                        "content": "<@999> drop database",
+                        "mentions": [{ "id": "999" }]
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+        // Authorized user mention creates a thread and wakes an Icebow session.
+        let _ = ws
+            .send(Message::Text(
+                json!({
+                    "op": 0,
+                    "s": 3,
+                    "t": "MESSAGE_CREATE",
+                    "d": {
+                        "id": "901",
+                        "guild_id": "100",
+                        "channel_id": "555",
+                        "author": { "id": "111", "username": "rocky", "bot": false },
+                        "content": "<@999> [Icebow] Can you fix bugs through this chat?",
+                        "mentions": [{ "id": "999" }]
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+        // Keep socket open while plugin finishes hooks.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    })
+    .await;
+
+    let bridge = Arc::new(FakeBridge::default());
+    bridge.host_projects.lock().unwrap().push(json!({ "name": "Icebow", "path": "/tmp/Icebow" }));
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("discord", "discord-bot-token", Some("IcebowBot")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
+
+    let dir = tmp.join("discord");
+    builtin::stage("discord", &dir).unwrap();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["runtime"]["env"] = json!({
+        "DISCORD_API_URL": api_base,
+        "DISCORD_GATEWAY_URL": ws_url,
+        "DISCORD_DEBOUNCE_MS": "40",
+        "DISCORD_PACE_MS": "0",
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    mgr.add_from_dir(&dir).await.unwrap();
+
+    mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
+    mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
+
+    // Wait for debounce + session wake.
+    let mut woke_session = None;
+    for _ in 0..60 {
+        let wakes = bridge.wakes.lock().unwrap().clone();
+        if let Some((plugin, sid, prompt)) = wakes.first() {
+            assert_eq!(plugin, "discord");
+            assert_eq!(prompt, "Can you fix bugs through this chat?");
+            woke_session = Some(SessionId(sid.clone()));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session = woke_session.expect("authorized Discord mention must wake a session");
+    assert_eq!(bridge.wakes.lock().unwrap().len(), 1, "unauthorized user must never wake a session");
+
+    // Emit self-origin `session.asked` and `session.turn.after` hooks and verify Discord thread replies.
+    mgr.emit_hook(
+        "session.asked",
+        Some(&session),
+        json!({ "title": "Approve git push", "what": "git push origin fix", "origin_plugin": "discord" }),
+    );
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 1, "finished": true, "reply": "Yes! I can fix bugs right here in this thread.", "says": "Yes!", "origin_plugin": "discord" }),
+    );
+    mgr.drain_outbox_once().await;
+
+    let posted = wait_for_posts(&seen, "/channels/777/messages", 2).await;
+    assert_eq!(posted.len(), 2, "expected approval notice + full reply in thread: {posted:?}");
+    assert!(posted[0].contains("Waiting for your approval in Icebow"), "{}", posted[0]);
+    assert!(posted[1].contains("Yes! I can fix bugs right here in this thread."), "{}", posted[1]);
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn slack_socket_mode_bridge_acks_dedupes_wakes_and_relays_thread_replies() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-slack-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let routes = vec![
+        ("POST".into(), "/auth.test".into(), 200, json!({ "ok": true, "user_id": "UBOT" }).to_string()),
+        ("POST".into(), "/reactions.add".into(), 200, json!({ "ok": true }).to_string()),
+        ("POST".into(), "/chat.postMessage".into(), 200, json!({ "ok": true, "ts": "200.1" }).to_string()),
+    ];
+    let seen = SeenRequests::default();
+    let api_base = spawn_mock_bb(Arc::new(Mutex::new(routes)), seen.clone()).await;
+
+    let acked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let acked_srv = acked.clone();
+    let ws_url = spawn_mock_ws(move |mut ws| async move {
+        let _ = ws.send(Message::Text(json!({ "type": "hello" }).to_string().into())).await;
+        // Send both `app_mention` and duplicate `message` with the same ts (Slack sends both!).
+        for (env_id, ev_type) in [("env-1", "app_mention"), ("env-2", "message")] {
+            let _ = ws
+                .send(Message::Text(
+                    json!({
+                        "envelope_id": env_id,
+                        "type": "events_api",
+                        "payload": {
+                            "event": {
+                                "type": ev_type,
+                                "user": "UROCKY",
+                                "channel": "C123",
+                                "ts": "100.1",
+                                "text": "<@UBOT> Fix the flaky test"
+                            }
+                        }
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await;
+        }
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Message::Text(text) = frame
+                && let Ok(v) = serde_json::from_str::<Value>(&text)
+                && let Some(id) = v["envelope_id"].as_str()
+            {
+                acked_srv.lock().unwrap().push(id.to_owned());
+                if acked_srv.lock().unwrap().len() >= 2 {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    })
+    .await;
+
+    let bridge = Arc::new(FakeBridge::default());
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("slack", "xoxb-test", Some("IcebowSlack")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
+
+    let dir = tmp.join("slack");
+    builtin::stage("slack", &dir).unwrap();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["runtime"]["env"] = json!({
+        "SLACK_API_URL": api_base,
+        "SLACK_SOCKET_URL": ws_url,
+        "SLACK_DEBOUNCE_MS": "40",
+        "SLACK_PACE_MS": "0",
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    mgr.add_from_dir(&dir).await.unwrap();
+
+    mgr.set_config("slack", "allowed_user_ids", json!("UROCKY")).await.unwrap();
+    mgr.set_config("slack", "listen_enabled", json!(true)).await.unwrap();
+
+    let mut woke_session = None;
+    for _ in 0..60 {
+        let wakes = bridge.wakes.lock().unwrap().clone();
+        if let Some((plugin, sid, prompt)) = wakes.first() {
+            assert_eq!(plugin, "slack");
+            assert_eq!(prompt, "Fix the flaky test");
+            woke_session = Some(SessionId(sid.clone()));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session = woke_session.expect("Slack app_mention must wake a session");
+    assert_eq!(bridge.wakes.lock().unwrap().len(), 1, "duplicate app_mention + message must dedupe to one wake");
+    assert_eq!(acked.lock().unwrap().len(), 2, "every Socket Mode envelope must be ACKed");
+
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 1, "finished": true, "reply": "Flaky test fixed in PR #42.", "says": "Flaky test fixed.", "origin_plugin": "slack" }),
+    );
+    mgr.drain_outbox_once().await;
+
+    let posted = wait_for_posts(&seen, "/chat.postMessage", 1).await;
+    assert_eq!(posted.len(), 1, "expected thread reply posted to Slack: {posted:?}");
+    let body: Value = serde_json::from_str(&posted[0]).unwrap();
+    assert_eq!(body["channel"], "C123");
+    assert_eq!(body["thread_ts"], "100.1");
+    assert_eq!(body["text"], "Flaky test fixed in PR #42.");
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Polls `seen` until at least `want` POST requests to `path` arrive (since hooks ACK immediately
+/// and send replies asynchronously), returning their bodies.
+async fn wait_for_posts(seen: &SeenRequests, path: &str, want: usize) -> Vec<String> {
+    for _ in 0..60 {
+        let found: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p == path)
+            .map(|(_, _, body)| body.clone())
+            .collect();
+        if found.len() >= want {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    seen.lock().unwrap().iter().filter(|(m, p, _)| m == "POST" && p == path).map(|(_, _, body)| body.clone()).collect()
+}
+
+type ScriptedRoute = (String, String, u16, String);
+type ScriptedResponses = Arc<Mutex<std::collections::VecDeque<ScriptedRoute>>>;
+
+/// Mock HTTP server that supports scripted one-shot responses (e.g. HTTP 429) in front of steady
+/// fallback routes.
+async fn spawn_scripted_http(scripted: ScriptedResponses, fallback: Vec<ScriptedRoute>, seen: SeenRequests) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let fallback = Arc::new(fallback);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let scripted = scripted.clone();
+            let fallback = fallback.clone();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                loop {
+                    let n = sock.read_buf(&mut got).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&got);
+                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let len = head.lines().find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                        });
+                        body.len() >= len.unwrap_or(0)
+                    });
+                    if n == 0 || complete {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&got);
+                let first = req.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("").to_owned();
+                let path = parts.next().unwrap_or("").to_owned();
+                let body = req.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default();
+                let (status, resp_body) = {
+                    let mut q = scripted.lock().unwrap();
+                    if let Some(pos) = q.iter().position(|(m, p, _, _)| m == &method && p == &path) {
+                        let (_, _, s, b) = q.remove(pos).unwrap();
+                        (s, b)
+                    } else {
+                        fallback
+                            .iter()
+                            .find(|(m, p, _, _)| m == &method && p == &path)
+                            .map(|(_, _, s, b)| (*s, b.clone()))
+                            .unwrap_or((404, r#"{"message":"Not Found"}"#.to_owned()))
+                    }
+                };
+                if status != 429 {
+                    seen.lock().unwrap().push((method, path, body));
+                }
+                let retry_hdr = if status == 429 { "Retry-After: 0.05\r\n" } else { "" };
+                let raw = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n{retry_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(raw.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn discord_bridge_hardening_fixes_leaks_429_chunks_failed_turns_mentions_tags_and_questions() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-hardening-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    // Script one HTTP 429 on the 2nd chunk posted to thread 777 so we verify retry_after backoff.
+    let scripted = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        ("POST".into(), "/channels/777/messages".into(), 200, json!({ "id": "m1" }).to_string()),
+        ("POST".into(), "/channels/777/messages".into(), 429, json!({ "retry_after": 0.05 }).to_string()),
+    ])));
+    let fallback = vec![
+        ("POST".into(), "/channels/555/messages/901/threads".into(), 200, json!({ "id": "777" }).to_string()),
+        ("POST".into(), "/channels/777/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/555/typing".into(), 204, String::new()),
+        ("POST".into(), "/channels/777/messages".into(), 200, json!({ "id": "m-ok" }).to_string()),
+        ("POST".into(), "/channels/555/messages".into(), 200, json!({ "id": "m-555" }).to_string()),
+    ];
+    let seen = SeenRequests::default();
+    let api_base = spawn_scripted_http(scripted, fallback, seen.clone()).await;
+
+    let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let ws_url = spawn_mock_ws(move |mut ws| async move {
+        let _ =
+            ws.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 30_000 } }).to_string().into())).await;
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Message::Text(text) = frame
+                && let Ok(v) = serde_json::from_str::<Value>(&text)
+                && v["op"] == 2
+            {
+                break;
+            }
+        }
+        let _ = ws
+            .send(Message::Text(
+                json!({
+                    "op": 0, "s": 1, "t": "READY",
+                    "d": { "user": { "id": "999" }, "session_id": "sess-h", "resume_gateway_url": "" }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+        while let Some(ev) = ws_rx.recv().await {
+            if ws.send(Message::Text(ev.to_string().into())).await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+
+    let bridge = Arc::new(FakeBridge::default());
+    bridge.host_projects.lock().unwrap().push(json!({ "name": "Icebow", "path": "/tmp/Icebow" }));
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("discord", "discord-bot-token", Some("IcebowBot")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
+
+    let dir = tmp.join("discord");
+    builtin::stage("discord", &dir).unwrap();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["runtime"]["env"] = json!({
+        "DISCORD_API_URL": api_base,
+        "DISCORD_GATEWAY_URL": ws_url,
+        "DISCORD_DEBOUNCE_MS": "30",
+        "DISCORD_PACE_MS": "0",
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    mgr.add_from_dir(&dir).await.unwrap();
+
+    mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
+    mgr.set_config("discord", "allowed_channels", json!("555")).await.unwrap();
+    mgr.set_config("discord", "default_project", json!("Icebow")).await.unwrap();
+    mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
+
+    // 1. Trigger a thread-bound session and verify unknown `[WIP]` tag is preserved & default_project applies.
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 2, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "901", "guild_id": "100", "channel_id": "555",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "<@999> [WIP] tidy up",
+                "mentions": [{ "id": "999" }]
+            }
+        }))
+        .unwrap();
+
+    let mut session = None;
+    for _ in 0..60 {
+        if let Some((_, sid, prompt)) = bridge.wakes.lock().unwrap().first().cloned() {
+            assert_eq!(prompt, "[WIP] tidy up", "unknown [WIP] tag must not be stripped");
+            let sid = SessionId(sid);
+            assert_eq!(
+                bridge.created_folders.lock().unwrap().get(&sid).cloned(),
+                Some(vec!["/tmp/Icebow".to_owned()]),
+                "unknown [WIP] tag must still fall back to default_project"
+            );
+            session = Some(sid);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let session = session.expect("mention must wake a session");
+
+    // 2. Fix 1: human-typed Icebow turn (`origin_plugin: null`) must NEVER leak to Discord.
+    mgr.set_session_turn_origin(&session, Some("discord"));
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 1, "finished": true, "reply": "SECRET HUMAN TURN", "origin_plugin": Value::Null }),
+    );
+    mgr.drain_outbox_once().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        seen.lock().unwrap().iter().all(|(_, p, _)| p != "/channels/777/messages"),
+        "human turn must not leak to Discord: {:?}",
+        seen.lock().unwrap()
+    );
+
+    // 3. Fix 3: long >4500-char reply with 429 on chunk 2 delivers ALL 3 chunks with `allowed_mentions: { parse: [] }`.
+    let long_reply = format!("@everyone {}\n\n{}\n\n{}", "A".repeat(1600), "B".repeat(1600), "C".repeat(1600));
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 2, "finished": true, "reply": long_reply, "origin_plugin": "discord" }),
+    );
+    mgr.drain_outbox_once().await;
+    let chunks = wait_for_posts(&seen, "/channels/777/messages", 3).await;
+    assert_eq!(chunks.len(), 3, "all 3 chunks must arrive after 429 retry: {chunks:?}");
+    for raw in &chunks {
+        let parsed: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed["allowed_mentions"], json!({ "parse": [] }), "must disable pings: {raw}");
+    }
+    assert!(chunks[0].contains("AAAA") && chunks[1].contains("BBBB") && chunks[2].contains("CCCC"));
+
+    // 4. Fix 4: failed turn (`finished: false`) must NEVER repost turn 1's `sessions.last_reply`.
+    bridge
+        .session_last_replies
+        .lock()
+        .unwrap()
+        .insert(session.clone(), json!({ "session": session.0, "turn": 2, "reply": "OLD TURN 2 ANSWER" }));
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 3, "finished": false, "reply": "", "says": "Timed out", "origin_plugin": "discord" }),
+    );
+    mgr.drain_outbox_once().await;
+    let after_fail = wait_for_posts(&seen, "/channels/777/messages", 4).await;
+    assert!(after_fail[3].contains("Session paused: Timed out"), "{}", after_fail[3]);
+    assert!(!after_fail[3].contains("OLD TURN 2 ANSWER"), "{}", after_fail[3]);
+
+    // 5. Should fix: `session.asked` with `question_items` posts choices and chat reply answers via `sessions.reply_question`.
+    *bridge.answer_questions.lock().unwrap() = true;
+    mgr.emit_hook(
+        "session.asked",
+        Some(&session),
+        json!({
+            "title": "Choose branch",
+            "question_items": [{ "id": "q1", "header": "Branch", "text": "Which target?", "options": [{ "value": "main", "name": "Main" }, { "value": "dev", "name": "Dev" }] }],
+            "origin_plugin": "discord",
+        }),
+    );
+    mgr.drain_outbox_once().await;
+    let after_q = wait_for_posts(&seen, "/channels/777/messages", 5).await;
+    assert!(after_q[4].contains("Icebow has a question for you") && after_q[4].contains("1. Main"), "{}", after_q[4]);
+
+    let wakes_before_q = bridge.wakes.lock().unwrap().len();
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 3, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "902", "guild_id": "100", "channel_id": "777",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "1",
+                "mentions": []
+            }
+        }))
+        .unwrap();
+    let mut answered = false;
+    for _ in 0..40 {
+        if !bridge.question_replies.lock().unwrap().is_empty() {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(answered, "thread reply must call sessions.reply_question");
+    assert_eq!(bridge.question_replies.lock().unwrap()[0], ("discord".into(), session.0.clone(), "1".into()));
+    assert_eq!(bridge.wakes.lock().unwrap().len(), wakes_before_q, "answering question must not queue a new turn");
+    *bridge.answer_questions.lock().unwrap() = false;
+
+    // 6. Should fix: `allowed_channels` restricts `post_message` tool calls too.
+    let err = mgr
+        .call_tool(&session, "discord", "post_message", json!({ "channel_id": "888", "content": "nope" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Allowed channel IDs"), "{err}");
+    let ok = mgr
+        .call_tool(&session, "discord", "post_message", json!({ "channel_id": "555", "content": "@everyone hi" }))
+        .await
+        .unwrap();
+    assert!(ok["text"].as_str().unwrap_or("").contains("555"), "{ok}");
+
+    // 7. Should fix: `create_threads: false` never binds the whole guild channel to non-mentioned chatter,
+    // and concurrent messages sent while `sessions.create` is in flight create only ONE session.
+    mgr.set_config("discord", "create_threads", json!(false)).await.unwrap();
+    *bridge.create_delay_ms.lock().unwrap() = 180;
+    let wakes_before_race = bridge.wakes.lock().unwrap().len();
+    let created_before_race = bridge.created_folders.lock().unwrap().len();
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 4, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "903", "guild_id": "100", "channel_id": "555",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "<@999> first part",
+                "mentions": [{ "id": "999" }]
+            }
+        }))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(75)).await;
+    // Second mention arrives while flush #1 is sleeping inside `sessions.create`.
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 5, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "904", "guild_id": "100", "channel_id": "555",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "<@999> second part",
+                "mentions": [{ "id": "999" }]
+            }
+        }))
+        .unwrap();
+    for _ in 0..60 {
+        let joined: String = bridge.wakes.lock().unwrap()[wakes_before_race..]
+            .iter()
+            .map(|w| w.2.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.contains("first part") && joined.contains("second part") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let race_wakes: Vec<_> = bridge.wakes.lock().unwrap()[wakes_before_race..].to_vec();
+    assert!(!race_wakes.is_empty(), "expected wakes for concurrent mentions");
+    assert!(
+        race_wakes.iter().all(|w| w.1 == race_wakes[0].1),
+        "second message during create must reuse the same session: {race_wakes:?}"
+    );
+    assert_eq!(
+        bridge.created_folders.lock().unwrap().len(),
+        created_before_race + 1,
+        "concurrent mentions must create exactly one session"
+    );
+    *bridge.create_delay_ms.lock().unwrap() = 0;
+
+    // Non-mentioned casual chatter in channel 555 must be ignored even though channel 555 is bound (`isThread: false`).
+    let wakes_before_chatter = bridge.wakes.lock().unwrap().len();
+    ws_tx
+        .send(json!({
+            "op": 0, "s": 6, "t": "MESSAGE_CREATE",
+            "d": {
+                "id": "905", "guild_id": "100", "channel_id": "555",
+                "author": { "id": "111", "username": "rocky", "bot": false },
+                "content": "hey Dana, lunch at 1?",
+                "mentions": []
+            }
+        }))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        bridge.wakes.lock().unwrap().len(),
+        wakes_before_chatter,
+        "create_threads=false must never capture non-mentioned guild messages"
+    );
+
+    // 8. Fix 1 (part 2): turning `listen_enabled` off suppresses relay even for Discord-origin turns.
+    mgr.set_config("discord", "listen_enabled", json!(false)).await.unwrap();
+    let count_before_off = seen.lock().unwrap().iter().filter(|(_, p, _)| p == "/channels/777/messages").count();
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 4, "finished": true, "reply": "SHOULD NOT POST WHILE OFF", "origin_plugin": "discord" }),
+    );
+    mgr.drain_outbox_once().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let count_after_off = seen.lock().unwrap().iter().filter(|(_, p, _)| p == "/channels/777/messages").count();
+    assert_eq!(count_after_off, count_before_off, "turning listening off must stop all outbound relays");
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn discord_oauth_token_surfaces_trouble_when_listening_enabled() {
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-discord-oauth-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let routes = vec![(
+        "POST".into(),
+        "/oauth2/token".into(),
+        200,
+        json!({ "access_token": "oauth-tok", "expires_in": 3600 }).to_string(),
+    )];
+    let seen = SeenRequests::default();
+    let api_base = spawn_mock_bb(Arc::new(Mutex::new(routes)), seen).await;
+
+    let conns = HostConnectors::open(&home).unwrap();
+    let token_url = format!("{api_base}/oauth2/token");
+    conns.configure_app("discord", "cid", Some("csec"), None, Some(&token_url)).unwrap();
+    let started = conns.start_auth("discord", vec!["identify".into()], true, None).await.unwrap();
+    conns.finish_auth(&started.state, "code", Some("rocky")).await.unwrap();
+
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, conns).unwrap();
+    let dir = tmp.join("discord");
+    builtin::stage("discord", &dir).unwrap();
+    mgr.add_from_dir(&dir).await.unwrap();
+
+    mgr.set_config("discord", "allowed_user_ids", json!("111")).await.unwrap();
+    mgr.set_config("discord", "listen_enabled", json!(true)).await.unwrap();
+
+    let mut trouble = None;
+    for _ in 0..40 {
+        if let Some(t) = mgr.summary_of("discord").map(|s| s.trouble)
+            && t.contains("Bot token")
+        {
+            trouble = Some(t);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(trouble.is_some(), "OAuth Discord connection must report a clear Bot token error in trouble");
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn slack_bridge_hardening_fixes_leaks_429_failed_turn_allowed_channels_and_mentions() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let tmp = std::env::temp_dir().join(format!("icebow-connected-slack-hardening-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let scripted = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        ("POST".into(), "/chat.postMessage".into(), 200, json!({ "ok": true, "ts": "200.1" }).to_string()),
+        ("POST".into(), "/chat.postMessage".into(), 429, json!({ "ok": false, "retry_after": 0.05 }).to_string()),
+    ])));
+    let fallback = vec![
+        ("POST".into(), "/auth.test".into(), 200, json!({ "ok": true, "user_id": "UBOT" }).to_string()),
+        ("POST".into(), "/reactions.add".into(), 200, json!({ "ok": true }).to_string()),
+        ("POST".into(), "/chat.postMessage".into(), 200, json!({ "ok": true, "ts": "200.2" }).to_string()),
+    ];
+    let seen = SeenRequests::default();
+    let api_base = spawn_scripted_http(scripted, fallback, seen.clone()).await;
+
+    let (ws_tx, mut ws_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let ws_url = spawn_mock_ws(move |mut ws| async move {
+        let _ = ws.send(Message::Text(json!({ "type": "hello" }).to_string().into())).await;
+        while let Some(ev) = ws_rx.recv().await {
+            if ws.send(Message::Text(ev.to_string().into())).await.is_err() {
+                break;
+            }
+            let _ = ws.next().await;
+        }
+    })
+    .await;
+
+    let bridge = Arc::new(FakeBridge::default());
+    bridge.host_projects.lock().unwrap().push(json!({ "name": "Icebow", "path": "/tmp/Icebow" }));
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("slack", "xoxb-test", Some("IcebowSlack")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, conns).unwrap();
+
+    let dir = tmp.join("slack");
+    builtin::stage("slack", &dir).unwrap();
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["runtime"]["env"] = json!({
+        "SLACK_API_URL": api_base,
+        "SLACK_SOCKET_URL": ws_url,
+        "SLACK_DEBOUNCE_MS": "30",
+        "SLACK_PACE_MS": "0",
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    mgr.add_from_dir(&dir).await.unwrap();
+
+    mgr.set_config("slack", "allowed_user_ids", json!("UROCKY")).await.unwrap();
+    mgr.set_config("slack", "allowed_channels", json!("C123")).await.unwrap();
+    mgr.set_config("slack", "default_project", json!("Icebow")).await.unwrap();
+    mgr.set_config("slack", "listen_enabled", json!(true)).await.unwrap();
+
+    ws_tx
+        .send(json!({
+            "envelope_id": "e1",
+            "type": "events_api",
+            "payload": {
+                "event": {
+                    "type": "app_mention",
+                    "user": "UROCKY",
+                    "channel": "C123",
+                    "ts": "100.1",
+                    "text": "<@UBOT> [WIP] inspect logs"
+                }
+            }
+        }))
+        .unwrap();
+
+    let mut session = None;
+    for _ in 0..60 {
+        if let Some((_, sid, prompt)) = bridge.wakes.lock().unwrap().first().cloned() {
+            assert_eq!(prompt, "[WIP] inspect logs");
+            let sid = SessionId(sid);
+            assert_eq!(bridge.created_folders.lock().unwrap().get(&sid).cloned(), Some(vec!["/tmp/Icebow".to_owned()]));
+            session = Some(sid);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let session = session.expect("Slack mention must wake session");
+
+    // Human turn must not leak.
+    mgr.set_session_turn_origin(&session, Some("slack"));
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 1, "finished": true, "reply": "SECRET HUMAN TURN", "origin_plugin": Value::Null }),
+    );
+    mgr.drain_outbox_once().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(seen.lock().unwrap().iter().all(|(_, p, _)| p != "/chat.postMessage"));
+
+    // Long reply with 429 on chunk 2 and `<!channel>` mention sanitization.
+    let long_reply = format!("<!channel> {}\n\n{}", "X".repeat(3000), "Y".repeat(3000));
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 2, "finished": true, "reply": long_reply, "origin_plugin": "slack" }),
+    );
+    mgr.drain_outbox_once().await;
+    let chunks = wait_for_posts(&seen, "/chat.postMessage", 2).await;
+    assert_eq!(chunks.len(), 2, "both Slack chunks must arrive after 429 retry: {chunks:?}");
+    assert!(!chunks[0].contains("<!channel>"), "must neutralize <!channel> ping: {}", chunks[0]);
+
+    // Failed turn must not repost turn 2's reply.
+    bridge
+        .session_last_replies
+        .lock()
+        .unwrap()
+        .insert(session.clone(), json!({ "session": session.0, "turn": 2, "reply": "OLD SLACK ANSWER" }));
+    mgr.emit_hook(
+        "session.turn.after",
+        Some(&session),
+        json!({ "turn": 3, "finished": false, "reply": "", "says": "Stopped", "origin_plugin": "slack" }),
+    );
+    mgr.drain_outbox_once().await;
+    let after_fail = wait_for_posts(&seen, "/chat.postMessage", 3).await;
+    assert!(after_fail[2].contains("Session paused: Stopped"), "{}", after_fail[2]);
+    assert!(!after_fail[2].contains("OLD SLACK ANSWER"), "{}", after_fail[2]);
+
+    // `allowed_channels` blocks `post_message` to unlisted channel.
+    let err = mgr
+        .call_tool(&session, "slack", "post_message", json!({ "channel": "C999", "text": "nope" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Allowed channel IDs"), "{err}");
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

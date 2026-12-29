@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     CanvasScope, HapticTarget, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginScorecard,
-    PluginToolApproval, PluginToolSpec, encode_plugin_tool_name, valid_plugin_tool_name,
+    PluginToolApproval, PluginToolSpec, PluginToolSummary, encode_plugin_tool_name, valid_plugin_tool_name,
 };
 use serde_json::{Value, json};
 
@@ -41,9 +41,13 @@ pub(super) struct BreakerToken {
 pub(super) struct EffectScope {
     declared_tools: Vec<PluginToolSpec>,
     tools: BTreeMap<String, PluginToolSpec>,
+    tool_auto_allow_overrides: BTreeMap<String, bool>,
+    manifest_auto_allow: BTreeMap<String, bool>,
     canvases: HashSet<(CanvasScope, String)>,
     dock_badges: BTreeMap<String, PluginDockBadge>,
     hooks: BTreeSet<String>,
+    observe_own_turns: bool,
+    self_origin_hooks_in_flight: usize,
     interceptors: BTreeSet<String>,
     owned_jobs: VecDeque<String>,
     running_jobs: HashSet<String>,
@@ -68,17 +72,82 @@ pub(super) struct UnwoundEffects {
 }
 
 impl EffectScope {
-    pub(super) fn seed(&mut self, tools: Vec<PluginToolSpec>, hooks: &[String], interceptors: &[String]) {
-        self.declared_tools = tools.clone();
+    fn apply_auto_allow_override(&self, spec: &mut PluginToolSpec) {
+        if spec.approval == PluginToolApproval::Always {
+            spec.auto_allow = false;
+            return;
+        }
+        if let Some(&override_val) = self.tool_auto_allow_overrides.get(&spec.name) {
+            spec.auto_allow = override_val;
+        }
+    }
+
+    pub(super) fn seed(
+        &mut self,
+        tools: Vec<PluginToolSpec>,
+        hooks: &[String],
+        interceptors: &[String],
+        observe_own_turns: bool,
+        auto_allow_overrides: &BTreeMap<String, bool>,
+    ) {
+        self.tool_auto_allow_overrides = auto_allow_overrides.clone();
+        self.manifest_auto_allow.clear();
+        self.declared_tools = tools
+            .into_iter()
+            .map(|mut spec| {
+                self.manifest_auto_allow.insert(spec.name.clone(), spec.auto_allow);
+                self.apply_auto_allow_override(&mut spec);
+                spec
+            })
+            .collect();
         self.tools.clear();
-        for spec in tools {
-            self.tools.insert(spec.name.clone(), spec);
+        for spec in &self.declared_tools {
+            self.tools.insert(spec.name.clone(), spec.clone());
         }
         self.hooks = hooks.iter().map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
+        self.observe_own_turns = observe_own_turns;
         self.interceptors = interceptors.iter().map(|i| i.trim().to_owned()).filter(|i| !i.is_empty()).collect();
         self.dock_badges.clear();
         self.reset_breaker();
         self.trouble.clear();
+    }
+
+    pub(super) fn set_tool_auto_allow_override(&mut self, tool_name: &str, auto_allow: bool) -> Result<()> {
+        let name = tool_name.trim();
+        let existing = self
+            .tools
+            .get(name)
+            .or_else(|| self.declared_tools.iter().find(|t| t.name == name))
+            .cloned()
+            .with_context(|| format!("Unknown tool `{name}`."))?;
+        if existing.approval == PluginToolApproval::Always {
+            bail!("Tool `{name}` always requires explicit approval and cannot be auto-allowed.");
+        }
+        self.tool_auto_allow_overrides.insert(name.to_owned(), auto_allow);
+        if let Some(spec) = self.tools.get_mut(name) {
+            spec.auto_allow = auto_allow;
+        }
+        if let Some(spec) = self.declared_tools.iter_mut().find(|t| t.name == name) {
+            spec.auto_allow = auto_allow;
+        }
+        Ok(())
+    }
+
+    pub(super) fn tool_policy_summaries(&self) -> Vec<PluginToolSummary> {
+        self.tools
+            .values()
+            .map(|spec| {
+                let manifest_auto_allow = self.manifest_auto_allow.get(&spec.name).copied().unwrap_or(false);
+                PluginToolSummary {
+                    name: spec.name.clone(),
+                    description: spec.description.clone(),
+                    read_only: spec.read_only,
+                    auto_allow: spec.auto_allow && spec.approval != PluginToolApproval::Always,
+                    manifest_auto_allow: manifest_auto_allow && spec.approval != PluginToolApproval::Always,
+                    approval: spec.approval,
+                }
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -100,17 +169,20 @@ impl EffectScope {
         let Some(mcp_name) = encode_plugin_tool_name(plugin_id, name) else {
             bail!("Plugin tool `{name}` exceeds the 64-character MCP name limit.");
         };
-        let spec = PluginToolSpec {
+        let manifest_auto = auto_allow && approval != PluginToolApproval::Always;
+        self.manifest_auto_allow.insert(name.to_owned(), manifest_auto);
+        let mut spec = PluginToolSpec {
             plugin: plugin_id.to_owned(),
             name: name.to_owned(),
             mcp_name,
             description,
             input_schema,
             read_only,
-            auto_allow: auto_allow && approval != PluginToolApproval::Always,
+            auto_allow: manifest_auto,
             approval,
             untrusted_output,
         };
+        self.apply_auto_allow_override(&mut spec);
         self.tools.insert(name.to_owned(), spec.clone());
         Ok(spec)
     }
@@ -122,7 +194,9 @@ impl EffectScope {
         for spec in &self.declared_tools {
             self.tools.insert(spec.name.clone(), spec.clone());
         }
-        for spec in dynamic {
+        for mut spec in dynamic {
+            self.manifest_auto_allow.entry(spec.name.clone()).or_insert(spec.auto_allow);
+            self.apply_auto_allow_override(&mut spec);
             self.tools.insert(spec.name.clone(), spec);
         }
     }
@@ -158,6 +232,22 @@ impl EffectScope {
 
     pub(super) fn listens_to(&self, hook: &str) -> bool {
         self.hooks.contains(hook)
+    }
+
+    pub(super) fn observe_own_turns(&self) -> bool {
+        self.observe_own_turns
+    }
+
+    pub(super) fn enter_self_origin_hook(&mut self) {
+        self.self_origin_hooks_in_flight = self.self_origin_hooks_in_flight.saturating_add(1);
+    }
+
+    pub(super) fn leave_self_origin_hook(&mut self) {
+        self.self_origin_hooks_in_flight = self.self_origin_hooks_in_flight.saturating_sub(1);
+    }
+
+    pub(super) fn in_self_origin_hook(&self) -> bool {
+        self.self_origin_hooks_in_flight > 0
     }
 
     pub(super) fn has_any_hooks(&self) -> bool {
@@ -818,7 +908,13 @@ mod tests {
     #[test]
     fn breaker_distinguishes_app_errors_enforces_single_flight_probe_and_guards_late_ok() {
         let mut scope = EffectScope::default();
-        scope.seed(Vec::new(), &["session.turn.after".into()], &["session.turn.before".into()]);
+        scope.seed(
+            Vec::new(),
+            &["session.turn.after".into()],
+            &["session.turn.before".into()],
+            false,
+            &BTreeMap::new(),
+        );
 
         // Application errors never trip the breaker:
         for i in 0..10 {

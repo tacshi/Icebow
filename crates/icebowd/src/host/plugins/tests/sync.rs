@@ -524,3 +524,158 @@ async fn unset_schedule_host_is_claimed_by_first_host_and_ensure_desired_fills_m
     pc.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn per_tool_auto_allow_persists_syncs_and_rejects_approval_always_tools() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-tool-autoallow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (mac, mac_shared) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let (pc, _) = open_manager(&tmp.join("pc"), Arc::new(FakeBridge::default()));
+
+    let discord = mac.install_built_in("discord").await.unwrap();
+    let post = discord.tool_policies.iter().find(|t| t.name == "post_message").expect("post_message policy");
+    assert!(!post.auto_allow);
+    assert!(!post.manifest_auto_allow);
+    assert_eq!(mac.tool_policy("plugin_discord__post_message"), Some((false, false)));
+
+    let updated = mac.set_tool_auto_allow("discord", "post_message", true).unwrap();
+    let post_after = updated.tool_policies.iter().find(|t| t.name == "post_message").unwrap();
+    assert!(post_after.auto_allow);
+    assert!(!post_after.manifest_auto_allow);
+    assert_eq!(mac.tool_policy("plugin_discord__post_message"), Some((true, false)));
+
+    // Syncs cleanly to a second paired host.
+    let snap = mac.synced_snapshot();
+    assert_eq!(snap["discord"].tool_auto_allow["post_message"].value, json!(true));
+    pc.apply_synced(&snap).unwrap();
+    pc.reconcile_synced_once().await;
+    assert_eq!(pc.tool_policy("plugin_discord__post_message"), Some((true, false)));
+
+    // Persists across daemon restart.
+    mac.shutdown().await;
+    let mac2 = PluginManager::open(
+        &tmp.join("mac/home"),
+        Arc::new(FakeBridge::default()),
+        mac_shared,
+        HostConnectors::open(&tmp.join("mac/home")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mac2.tool_policy("plugin_discord__post_message"), Some((true, false)));
+
+    // Hard-gated `approval: "always"` tools cannot be overridden to auto-allow.
+    let gated_src = tmp.join("gated-src");
+    std::fs::create_dir_all(&gated_src).unwrap();
+    std::fs::write(
+        gated_src.join(MANIFEST_FILE),
+        r#"{
+  "id": "gated-demo",
+  "name": "Gated Demo",
+  "version": "0.1.0",
+  "tier": "declarative",
+  "tools": [
+    { "name": "ship", "description": "Ships prod.", "approval": "always" }
+  ]
+}"#,
+    )
+    .unwrap();
+    mac2.add_from_dir(&gated_src).await.unwrap();
+    assert!(mac2.set_tool_auto_allow("gated-demo", "ship", true).is_err());
+
+    mac2.shutdown().await;
+    pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn single_host_listener_plugin_claims_one_owner_blocks_clearing_and_notifies_host_changed() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plugin-single-host-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (mac, _) = open_manager(&tmp.join("mac"), Arc::new(FakeBridge::default()));
+    let (pc, _) = open_manager(&tmp.join("pc"), Arc::new(FakeBridge::default()));
+    mac.set_test_host_id("host-mac");
+    pc.set_test_host_id("host-pc");
+
+    // Installing Discord (`runtime.single_host: true`) claims `host-mac` as sole owner.
+    let discord = mac.install_built_in("discord").await.unwrap();
+    assert!(discord.single_host, "Discord summary must advertise single_host");
+    assert!(mac.owns_schedules("discord"));
+    let snap = mac.synced_snapshot();
+    assert_eq!(snap["discord"].schedule_host.as_deref(), Some("host-mac"));
+
+    // Syncing to a second computer keeps `pc` installed/enabled, but `pc` does NOT own the listener.
+    pc.apply_synced(&snap).unwrap();
+    pc.reconcile_synced_once().await;
+    assert!(pc.summary_of("discord").is_some_and(|s| s.enabled && s.single_host));
+    assert!(!pc.owns_schedules("discord"), "second computer must not claim ownership while host-mac owns it");
+
+    // Clearing schedule_host to empty ("Every computer") is forbidden for `single_host` plugins.
+    assert!(mac.set_schedule_host("discord", "").is_err(), "single_host plugin cannot run on every computer");
+
+    // Transferring ownership to `host-pc` flips ownership cleanly across both machines.
+    mac.set_schedule_host("discord", "host-pc").unwrap();
+    assert!(!mac.owns_schedules("discord"));
+    pc.apply_synced(&mac.synced_snapshot()).unwrap();
+    assert!(pc.owns_schedules("discord"));
+
+    // Live subprocess with `single_host: true` receives `owns_host` at init and `plugin.host_changed` on transfer.
+    let probe_src = tmp.join("probe-single-host");
+    std::fs::create_dir_all(&probe_src).unwrap();
+    std::fs::write(
+        probe_src.join(MANIFEST_FILE),
+        r#"{
+  "id": "probe-single",
+  "name": "Probe Single Host",
+  "version": "0.1.0",
+  "tier": "subprocess",
+  "runtime": { "command": ["node", "server.mjs"], "persistent": true, "single_host": true },
+  "inject": ["storage"]
+}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        probe_src.join("server.mjs"),
+        r#"
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const events = [];
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'plugin.initialize') {
+    events.push({ kind: 'init', owns: msg.params.owns_host });
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ready: true } }) + '\n');
+  } else if (msg.method === 'plugin.host_changed') {
+    events.push({ kind: 'changed', owns: msg.params.owns_host });
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+  } else if (msg.method === 'plugin.call' && msg.params.method === 'events') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { events } }) + '\n');
+  } else if (msg.method === 'plugin.shutdown') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+    process.exit(0);
+  }
+});
+"#,
+    )
+    .unwrap();
+    mac.add_from_dir(&probe_src).await.unwrap();
+    mac.share_plugin("probe-single").unwrap();
+    let initial = mac.call_plugin("probe-single", None, None, "events", json!({})).await.unwrap();
+    assert_eq!(initial["events"], json!([{ "kind": "init", "owns": true }]));
+
+    mac.set_schedule_host("probe-single", "host-pc").unwrap();
+    let mut saw_flip = false;
+    for _ in 0..40 {
+        let evs = mac.call_plugin("probe-single", None, None, "events", json!({})).await.unwrap();
+        if evs["events"].as_array().is_some_and(|a| a.len() >= 2) {
+            assert_eq!(evs["events"][1], json!({ "kind": "changed", "owns": false }));
+            saw_flip = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(saw_flip, "live single_host plugin must receive plugin.host_changed(owns_host=false)");
+
+    mac.shutdown().await;
+    pc.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

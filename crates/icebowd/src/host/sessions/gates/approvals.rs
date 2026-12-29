@@ -138,6 +138,7 @@ impl Sessions {
 
     pub(in crate::host) fn raise(&self, session: &SessionId, request: Request) -> Result<oneshot::Receiver<String>> {
         let (answer, answered) = oneshot::channel();
+        let asked_snapshot = request.clone();
         if !self.asking.put(
             session,
             request,
@@ -145,6 +146,7 @@ impl Sessions {
         )? {
             bail!("That session was stopped.")
         }
+        self.plugins.emit_session_asked(session, &asked_snapshot);
         Ok(answered)
     }
 
@@ -199,6 +201,32 @@ impl Sessions {
         self.answer(session, request, Given::Answers(answers))
     }
 
+    /// Answers a pending agent question form on `session` with plain text from a plugin (such as a
+    /// Discord or Slack thread reply). Only accepts sessions waiting on a structured question form
+    /// (`!request.questions.is_empty()`) whose latest turn originated from `plugin` — never
+    /// permission or approval cards. Returns `Ok(true)` when answered, `Ok(false)` when no
+    /// question form is pending.
+    pub(in crate::host) fn plugin_reply_question(
+        self: &Arc<Self>,
+        plugin: &str,
+        session: &SessionId,
+        text: &str,
+    ) -> Result<bool> {
+        let Some(req) = self.asking.shown_question(session) else {
+            return Ok(false);
+        };
+        if self.plugins.last_session_origin(session).as_deref() != Some(plugin) {
+            return Ok(false);
+        }
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            bail!("Question reply cannot be empty.");
+        }
+        let answers = match_plain_question_answers(&req.questions, trimmed)?;
+        self.reply(session, &req.id, &answers)?;
+        Ok(true)
+    }
+
     pub(in crate::host) fn expire_approval(self: &Arc<Self>, session: &SessionId, request: &str) -> Result<bool> {
         let Some(expired) = self.asking.expire(session, request)? else { return Ok(false) };
         if expired.rests {
@@ -249,5 +277,133 @@ impl Sessions {
             let _ = self.release(session);
         }
         Ok(())
+    }
+}
+
+fn match_option_token(q: &icebow_proto::Question, token: &str) -> Option<String> {
+    let clean = token.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Ok(idx) = clean.parse::<usize>()
+        && idx >= 1
+        && idx <= q.options.len()
+    {
+        return Some(q.options[idx - 1].value.clone());
+    }
+    q.options
+        .iter()
+        .find(|o| o.value.eq_ignore_ascii_case(clean) || o.name.eq_ignore_ascii_case(clean))
+        .map(|o| o.value.clone())
+}
+
+fn format_option_choices(q: &icebow_proto::Question) -> String {
+    q.options.iter().enumerate().map(|(i, o)| format!("{}. {}", i + 1, o.name)).collect::<Vec<_>>().join(", ")
+}
+
+fn match_one_question(q: &icebow_proto::Question, raw: &str) -> Result<QuestionAnswer> {
+    let text = raw.trim();
+    if q.options.is_empty() {
+        let ans = QuestionAnswer { question: q.id.clone(), picked: Vec::new(), written: text.to_owned() };
+        if let Some(err) = q.answer_error(Some(&ans)) {
+            bail!("{} {err}", q.text);
+        }
+        return Ok(ans);
+    }
+    if q.many {
+        let tokens: Vec<&str> = text.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()).collect();
+        let matched: Vec<String> = tokens.iter().filter_map(|t| match_option_token(q, t)).collect();
+        if !tokens.is_empty() && matched.len() == tokens.len() {
+            let mut deduped = Vec::new();
+            for val in matched {
+                if !deduped.contains(&val) {
+                    deduped.push(val);
+                }
+            }
+            return Ok(QuestionAnswer { question: q.id.clone(), picked: deduped, written: String::new() });
+        }
+    } else if let Some(val) = match_option_token(q, text) {
+        return Ok(QuestionAnswer { question: q.id.clone(), picked: vec![val], written: String::new() });
+    }
+    if q.own {
+        let ans = QuestionAnswer { question: q.id.clone(), picked: Vec::new(), written: text.to_owned() };
+        if let Some(err) = q.answer_error(Some(&ans)) {
+            bail!("{} {err}", q.text);
+        }
+        return Ok(ans);
+    }
+    bail!("Please choose one of: {}", format_option_choices(q))
+}
+
+fn match_plain_question_answers(questions: &[icebow_proto::Question], text: &str) -> Result<Vec<QuestionAnswer>> {
+    if questions.len() == 1 {
+        return Ok(vec![match_one_question(&questions[0], text)?]);
+    }
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut out = Vec::with_capacity(questions.len());
+    for (idx, q) in questions.iter().enumerate() {
+        match lines.get(idx) {
+            Some(line) => out.push(match_one_question(q, line)?),
+            None if !q.required => {
+                out.push(QuestionAnswer { question: q.id.clone(), picked: Vec::new(), written: String::new() });
+            }
+            None => bail!("Please reply with one line per question ({} questions).", questions.len()),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::{OptionChoice, Question};
+
+    use super::*;
+
+    fn choice_question(id: &str, many: bool, own: bool, required: bool) -> Question {
+        Question {
+            id: id.into(),
+            header: "Target".into(),
+            text: "Pick an environment".into(),
+            options: vec![
+                OptionChoice { value: "dev".into(), name: "Development".into(), about: String::new() },
+                OptionChoice { value: "staging".into(), name: "Staging".into(), about: String::new() },
+                OptionChoice { value: "prod".into(), name: "Production".into(), about: String::new() },
+            ],
+            many,
+            own,
+            required,
+            numeric: None,
+        }
+    }
+
+    #[test]
+    fn plain_question_answers_match_numbered_named_multi_and_custom_replies() {
+        let q = choice_question("env", false, false, true);
+        let by_num = match_plain_question_answers(std::slice::from_ref(&q), "2").unwrap();
+        assert_eq!(by_num[0].picked, vec!["staging"]);
+
+        let by_name = match_plain_question_answers(std::slice::from_ref(&q), "production").unwrap();
+        assert_eq!(by_name[0].picked, vec!["prod"]);
+
+        let bad = match_plain_question_answers(std::slice::from_ref(&q), "mars").unwrap_err().to_string();
+        assert!(bad.contains("1. Development"), "{bad}");
+
+        let multi = choice_question("envs", true, false, true);
+        let picked = match_plain_question_answers(&[multi], "1, 3, 1").unwrap();
+        assert_eq!(picked[0].picked, vec!["dev", "prod"]);
+
+        let custom = choice_question("env", false, true, true);
+        let free = match_plain_question_answers(&[custom], "canary-eu").unwrap();
+        assert!(free[0].picked.is_empty());
+        assert_eq!(free[0].written, "canary-eu");
+
+        let q1 = choice_question("first", false, false, true);
+        let q2_opt = choice_question("second", false, true, false);
+        let two_partial = match_plain_question_answers(&[q1.clone(), q2_opt], "1").unwrap();
+        assert_eq!(two_partial[0].picked, vec!["dev"]);
+        assert!(two_partial[1].picked.is_empty());
+
+        let q2_req = choice_question("second", false, false, true);
+        assert!(match_plain_question_answers(&[q1, q2_req], "1").is_err());
     }
 }

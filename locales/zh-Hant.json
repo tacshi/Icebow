@@ -2931,7 +2931,29 @@
       "name": "Azure DevOps"
     },
     "discord": {
-      "description": "使用你的 Discord 連接器列出伺服器與頻道、讀取訊息並發送訊息。",
+      "config": {
+        "allowed_channels": {
+          "description": "選填的逗號分隔頻道 ID，用於限制機器人監聽範圍與 post_message 的發送目標。留空則允許所有可存取頻道與私訊。",
+          "label": "允許的頻道 ID"
+        },
+        "allowed_user_ids": {
+          "description": "允許觸發 Icebow 工作階段的逗號分隔 Discord 使用者 ID（開啟監聽時必填）。",
+          "label": "允許的 Discord 使用者 ID"
+        },
+        "create_threads": {
+          "description": "在伺服器頻道收到新的 @提及時建立討論串，讓後續回覆維持連結至同一個工作階段。",
+          "label": "在討論串中回覆"
+        },
+        "default_project": {
+          "description": "由 Discord 觸發的新工作階段預設使用的 Icebow 專案名稱或路徑（選填）。可透過 @Icebow [專案] 依訊息覆寫。",
+          "label": "預設專案"
+        },
+        "listen_enabled": {
+          "description": "連線至 Discord Gateway，自動回覆 @提及、私訊與已綁定的討論串。",
+          "label": "監聽傳入訊息"
+        }
+      },
+      "description": "列出 Discord 伺服器與頻道、讀取與發送訊息，並透過 Discord Gateway 即時回覆 @提及與私訊。",
       "name": "Discord 頻道與訊息"
     },
     "figma": {
@@ -3056,7 +3078,25 @@
       "name": "預覽通道"
     },
     "slack": {
-      "description": "使用你的 Slack 連接器列出頻道、讀取歷史訊息、搜尋訊息並傳送訊息。",
+      "config": {
+        "allowed_channels": {
+          "description": "選填的逗號分隔 Slack 頻道 ID，用於限制機器人監聽範圍與 post_message 的發送目標。留空則允許所有可存取頻道與私訊。",
+          "label": "允許的頻道 ID"
+        },
+        "allowed_user_ids": {
+          "description": "允許觸發 Icebow 工作階段的逗號分隔 Slack 使用者 ID（例如 U01234567，開啟監聽時必填）。",
+          "label": "允許的 Slack 使用者 ID"
+        },
+        "default_project": {
+          "description": "由 Slack 觸發的新工作階段預設使用的 Icebow 專案名稱或路徑（選填）。可透過 @Icebow [專案] 依訊息覆寫。",
+          "label": "預設專案"
+        },
+        "listen_enabled": {
+          "description": "透過 Slack Socket Mode 連線，自動回覆 @提及、私訊與已綁定的討論串。",
+          "label": "監聽傳入訊息"
+        }
+      },
+      "description": "列出 Slack 頻道、讀取與搜尋訊息、發送更新，並透過 Socket Mode 即時回覆 @提及與私訊。",
       "name": "Slack 頻道與訊息"
     },
     "tv-remote": {
@@ -4397,6 +4437,11 @@
         "unknown": "外掛"
       },
       "too_old": "已連線電腦上的 Icebow 版本過舊，尚未支援外掛功能，請先更新。",
+      "tools": {
+        "about": "在所有工作階段中略過以下外掛操作的逐次核准提示。",
+        "title": "自動允許操作",
+        "toggle_a11y": "自動允許 %{tool}"
+      },
       "update": {
         "available_heading": "有可用更新 · v%{current} → v%{next}",
         "download_manual": "從 %{url} 手動下載",

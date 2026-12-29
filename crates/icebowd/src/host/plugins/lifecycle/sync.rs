@@ -188,7 +188,7 @@ fn ensure_desired_entry<'a>(
     enabled: bool,
 ) -> Option<&'a mut SyncedPlugin> {
     let id = &manifest.id;
-    let has_schedules = !manifest.schedules.is_empty();
+    let needs_single_host = !manifest.schedules.is_empty() || manifest.runtime.single_host;
     let rec = st.record(id).cloned();
     if !is_sync_owned(source, rec.as_ref()) {
         return None;
@@ -205,7 +205,7 @@ fn ensure_desired_entry<'a>(
         describe(entry, manifest);
         entry.installed_hash = installed_hash;
         entry.platforms = normalize_platforms(&manifest.platforms);
-        entry.schedule_host = if has_schedules { own_host_id.map(str::to_owned) } else { None };
+        entry.schedule_host = if needs_single_host { own_host_id.map(str::to_owned) } else { None };
         entry.enabled = enabled;
         entry.deleted = false;
         entry.normalize();
@@ -216,7 +216,7 @@ fn ensure_desired_entry<'a>(
         if entry.platforms.is_empty() && !manifest.platforms.is_empty() {
             entry.platforms = normalize_platforms(&manifest.platforms);
         }
-        if has_schedules
+        if needs_single_host
             && entry.schedule_host.is_none()
             && let Some(owner) = own_host_id
         {
@@ -300,7 +300,11 @@ impl PluginManager {
                 source: Some(synced_source),
                 installed_hash,
                 platforms: normalize_platforms(&slot.manifest.platforms),
-                schedule_host: if slot.manifest.schedules.is_empty() { None } else { self.own_host_id() },
+                schedule_host: if slot.manifest.schedules.is_empty() && !slot.manifest.runtime.single_host {
+                    None
+                } else {
+                    self.own_host_id()
+                },
                 enabled: slot.enabled,
                 config,
                 secrets,
@@ -485,6 +489,37 @@ impl PluginManager {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(in crate::host::plugins) fn record_local_tool_auto_allow_in(
+        st: &mut PluginsState,
+        manifest: &PluginManifest,
+        source: &PluginSource,
+        plugin_dir: &Path,
+        own_host_id: Option<&str>,
+        enabled: bool,
+        tool: &str,
+        auto_allow: bool,
+    ) {
+        let id = &manifest.id;
+        let prev = st
+            .record(id)
+            .and_then(|r| r.tool_auto_allow_updated_ms.get(tool).copied())
+            .unwrap_or(0)
+            .max(st.desired(id).and_then(|p| p.tool_auto_allow.get(tool)).map_or(0, |c| c.updated_ms))
+            .max(st.desired(id).map_or(0, |p| p.purged_ms));
+        let ts = bump_ms(prev);
+        if let Some(entry) = ensure_desired_entry(st, manifest, source, plugin_dir, own_host_id, enabled) {
+            let final_ts = ts.max(entry.purged_ms.saturating_add(1));
+            entry
+                .tool_auto_allow
+                .insert(tool.to_owned(), SyncedConfigValue { updated_ms: final_ts, value: Value::Bool(auto_allow) });
+            let rec_ts = entry.updated_ms;
+            let rec = st.record_mut(id);
+            rec.updated_ms = rec.updated_ms.max(rec_ts);
+            rec.tool_auto_allow_updated_ms.insert(tool.to_owned(), final_ts);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::host::plugins) fn record_local_secret_in(
         st: &mut PluginsState,
         manifest: &PluginManifest,
@@ -539,6 +574,7 @@ impl PluginManager {
             deleted: true,
             purged_ms: ts,
             config: BTreeMap::new(),
+            tool_auto_allow: BTreeMap::new(),
             secrets: BTreeMap::new(),
         };
     }
@@ -616,6 +652,7 @@ impl PluginManager {
     ) -> Result<bool> {
         let mut changed = false;
         let mut secrets_to_clear: Vec<(String, String)> = Vec::new();
+        let mut ownership_changed: Vec<String> = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             for (id, raw_value) in incoming {
@@ -644,6 +681,7 @@ impl PluginManager {
                         }
                     }
                 }
+                let prev_owner = st.desired(id).and_then(|d| d.schedule_host.clone());
                 let entry_changed = match st.desired_mut(id) {
                     None => {
                         let mut entry = value;
@@ -655,6 +693,9 @@ impl PluginManager {
                 };
                 if entry_changed {
                     changed = true;
+                    if st.desired(id).and_then(|d| d.schedule_host.clone()) != prev_owner {
+                        ownership_changed.push(id.clone());
+                    }
                 }
                 let desired = st.desired(id).cloned().unwrap_or_default();
                 if !desired.deleted
@@ -690,6 +731,9 @@ impl PluginManager {
             if let Ok(slot) = self.get_slot(&plugin_id) {
                 slot.secret_gen.fetch_add(1, Ordering::SeqCst);
             }
+        }
+        for plugin_id in ownership_changed {
+            self.refresh_host_ownership(&plugin_id);
         }
         if changed {
             self.sync_notify.notify_one();
@@ -888,9 +932,36 @@ impl PluginManager {
             }
         }
 
-        // Claim schedule ownership when unset so synced schedules don't fire on every host.
-        if !slot.manifest.schedules.is_empty() && desired.schedule_host.as_deref().is_none_or(str::is_empty) {
+        // Sync per-tool auto-allow overrides.
+        let local_tool_ts: BTreeMap<String, u64> = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record(id)
+            .map(|r| r.tool_auto_allow_updated_ms.clone())
+            .unwrap_or_default();
+        for (tool, scv) in &desired.tool_auto_allow {
+            let have_ts = local_tool_ts.get(tool).copied().unwrap_or(0);
+            if scv.updated_ms <= have_ts {
+                continue;
+            }
+            let Some(auto_allow) = scv.value.as_bool() else {
+                continue;
+            };
+            if self.set_tool_auto_allow_inner(id, tool, auto_allow, Some(scv.updated_ms)).is_ok() {
+                changed = true;
+            }
+        }
+
+        // Claim single-host ownership when unset so synced schedules and persistent listeners
+        // never double-run across paired computers.
+        if (!slot.manifest.schedules.is_empty() || slot.manifest.runtime.single_host)
+            && desired.schedule_host.as_deref().is_none_or(str::is_empty)
+        {
             let _ = self.owns_schedules(id);
+        }
+        if slot.manifest.runtime.single_host {
+            self.refresh_host_ownership(id);
         }
 
         // Keep local record's `updated_ms` and desired secret metadata aligned with `desired`.
@@ -1160,6 +1231,9 @@ impl PluginManager {
             let trimmed = host_id.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         };
+        if next_owner.is_none() && self.get_slot(id).is_ok_and(|slot| slot.manifest.runtime.single_host) {
+            bail!("Single-host plugin `{id}` must be assigned to a specific computer.");
+        }
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let Some(entry) = st.desired_mut(id) else {
@@ -1178,8 +1252,23 @@ impl PluginManager {
             }
             st.save(&self.plugins_root)?;
         }
+        self.refresh_host_ownership(id);
         self.shared.tell(Change::Settings);
         Ok(())
+    }
+
+    /// Recomputes `owns_host` for a `runtime.single_host` plugin and notifies its live subprocess
+    /// whenever single-host ownership changes across paired computers.
+    pub(in crate::host::plugins) fn refresh_host_ownership(&self, id: &str) {
+        let Ok(slot) = self.get_slot(id) else { return };
+        if !slot.enabled || !slot.manifest.runtime.single_host {
+            return;
+        }
+        let owns = self.owns_schedules(&slot.manifest.id);
+        let prev = slot.owns_host.swap(owns, Ordering::SeqCst);
+        if prev != owns {
+            self.notify_host_ownership(slot, owns);
+        }
     }
 
     /// Exports requested plugin secrets from this host's Keychain vault for in-memory relay to a

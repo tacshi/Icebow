@@ -2931,7 +2931,29 @@
       "name": "Azure DevOps"
     },
     "discord": {
-      "description": "使用你的 Discord 连接器列出服务器与频道、读取消息并发送消息。",
+      "config": {
+        "allowed_channels": {
+          "description": "可选的逗号分隔频道 ID，用于限制机器人监听范围和 post_message 的发送目标。留空则允许所有可访问频道与私信。",
+          "label": "允许的频道 ID"
+        },
+        "allowed_user_ids": {
+          "description": "允许触发 Icebow 会话的逗号分隔 Discord 用户 ID（开启监听时必填）。",
+          "label": "允许的 Discord 用户 ID"
+        },
+        "create_threads": {
+          "description": "在服务器频道收到新的 @提及时创建子区，使后续回复保持关联到同一会话。",
+          "label": "在子区中回复"
+        },
+        "default_project": {
+          "description": "由 Discord 触发的新会话默认使用的 Icebow 项目名称或路径（可选）。可通过 @Icebow [项目] 按消息覆盖。",
+          "label": "默认项目"
+        },
+        "listen_enabled": {
+          "description": "连接到 Discord Gateway，自动回复 @提及、私信和已绑定的子区。",
+          "label": "监听传入消息"
+        }
+      },
+      "description": "列出 Discord 服务器与频道、读取和发送消息，并通过 Discord Gateway 即时回复 @提及与私信。",
       "name": "Discord 频道与消息"
     },
     "figma": {
@@ -3056,7 +3078,25 @@
       "name": "预览隧道"
     },
     "slack": {
-      "description": "使用你的 Slack 连接器列出频道、读取历史消息、搜索消息并发送消息。",
+      "config": {
+        "allowed_channels": {
+          "description": "可选的逗号分隔 Slack 频道 ID，用于限制机器人监听范围和 post_message 的发送目标。留空则允许所有可访问频道与私信。",
+          "label": "允许的频道 ID"
+        },
+        "allowed_user_ids": {
+          "description": "允许触发 Icebow 会话的逗号分隔 Slack 用户 ID（例如 U01234567，开启监听时必填）。",
+          "label": "允许的 Slack 用户 ID"
+        },
+        "default_project": {
+          "description": "由 Slack 触发的新会话默认使用的 Icebow 项目名称或路径（可选）。可通过 @Icebow [项目] 按消息覆盖。",
+          "label": "默认项目"
+        },
+        "listen_enabled": {
+          "description": "通过 Slack Socket Mode 连接，自动回复 @提及、私信和已绑定的话题串。",
+          "label": "监听传入消息"
+        }
+      },
+      "description": "列出 Slack 频道、读取与搜索消息、发送更新，并通过 Socket Mode 即时回复 @提及与私信。",
       "name": "Slack 频道与消息"
     },
     "tv-remote": {
@@ -4397,6 +4437,11 @@
         "unknown": "插件"
       },
       "too_old": "已连接电脑上的 Icebow 版本过旧，不支持插件功能，请先更新。",
+      "tools": {
+        "about": "在所有会话中跳过以下插件操作的逐次审批提示。",
+        "title": "自动允许操作",
+        "toggle_a11y": "自动允许 %{tool}"
+      },
       "update": {
         "available_heading": "有可用更新 · v%{current} → v%{next}",
         "download_manual": "请从 %{url} 手动下载",
