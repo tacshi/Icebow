@@ -9,7 +9,7 @@ use nsh_core::{
 };
 
 use super::{
-    icons::{Icon, ProviderLogo, character, icon, icon_of, logo_tile},
+    icons::{Emblem, Icon, ProviderLogo, character, icon, icon_of, logo_tile},
     motion,
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink, TILE},
@@ -1007,12 +1007,14 @@ pub fn way_button(
 }
 
 pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
-    small_button(name, Placement::Top)
-        .hover(|s| {
-            s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
-                .text_color(crate::ui::paint::FOREGROUND)
-        })
-        .child(icon(glyph, 16.0))
+    foot_button(name).child(icon(glyph, 16.0))
+}
+
+fn foot_button(name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
+    small_button(name, Placement::Top).hover(|s| {
+        s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+            .text_color(crate::ui::paint::FOREGROUND)
+    })
 }
 
 pub fn waiting_foot_icon_button(
@@ -1108,12 +1110,14 @@ fn dock_badge_overlay(badge: impl Fn() -> Option<icebow_proto::PluginDockBadge> 
 /// Sidebar-footer icon button for a pinned plugin `dock` app: carries an active/open highlight and
 /// an optional live badge dot/count overlay.
 pub fn foot_dock_button(
-    glyph: Icon,
+    emblem: impl Fn() -> Emblem + 'static,
     name: impl Fn() -> SharedString + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
     badge: impl Fn() -> Option<icebow_proto::PluginDockBadge> + Copy + 'static,
 ) -> ButtonElement {
-    foot_icon_button(glyph, name)
+    let emblem = computed(emblem);
+    foot_button(name)
+        .child(dynamic(move || emblem.get().drawn(16.0)))
         .selected(open)
         .style_when(open, |s| {
             s.bg(|| if is_desktop() && room::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })

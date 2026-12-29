@@ -60,7 +60,7 @@ pub(super) fn build_commands(
         title,
         subtitle,
         shortcut,
-        glyph,
+        emblem: glyph.into(),
         kind: EntryKind::Command(id),
     };
     let t = crate::i18n::tr_string;
