@@ -1283,3 +1283,43 @@ fn tabletop_unsplit_stage_sheet_ends_above_the_horizontal_fold() -> Result<(), S
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[test]
+fn book_and_tabletop_stage_layout_geometry() {
+    let book = FoldPosture::Book { hinge_left: 465.0, hinge_right: 486.0, left_width: 465.0, right_width: 465.0 };
+    assert_eq!(
+        docked_stage_layout(460.0, 951.0, false, MIN_STAGE_WIDTH, book),
+        DockedStageLayout { width: 465.0, resizable: false }
+    );
+    assert_eq!(
+        docked_stage_layout(460.0, 951.0, false, MIN_STAGE_WIDTH, FoldPosture::Flat),
+        DockedStageLayout { width: 460.0, resizable: true }
+    );
+
+    let tabletop =
+        FoldPosture::Tabletop { hinge_top: 465.0, hinge_bottom: 486.0, top_height: 465.0, bottom_height: 465.0 };
+    assert!(can_split_stage_in_posture(false, 883.0, 68.0, tabletop, false));
+    assert_eq!(
+        stage_split_layout(0.60, 883.0, 68.0, tabletop),
+        StageSplitLayout { top_height: 397.0, hinge_height: 21.0, bottom_top: 418.0, resizable: false }
+    );
+    assert!(!can_split_stage_in_posture(true, 0.0, 0.0, tabletop, false));
+    assert!(!can_split_stage_in_posture(true, 300.0, 68.0, tabletop, false));
+    assert!(can_split_stage_in_posture(false, 300.0, 68.0, tabletop, true));
+    assert_eq!(
+        stage_split_layout(0.60, 300.0, 68.0, tabletop),
+        StageSplitLayout { top_height: 150.0, hinge_height: 0.0, bottom_top: 150.0, resizable: true }
+    );
+    assert_eq!(
+        stage_split_layout(0.60, 0.0, 0.0, tabletop),
+        StageSplitLayout { top_height: 0.0, hinge_height: 0.0, bottom_top: 0.0, resizable: true }
+    );
+    assert_eq!(tabletop_unsplit_bottom(0.0, 0.0, tabletop), 0.0);
+    assert_eq!(tabletop_unsplit_bottom(883.0, 68.0, tabletop), 486.0);
+    assert!(!can_split_stage_in_posture(false, 883.0, 68.0, FoldPosture::Flat, false));
+    assert!(can_split_stage_in_posture(true, 600.0, 68.0, FoldPosture::Flat, false));
+    assert_eq!(
+        stage_split_layout(0.60, 600.0, 68.0, FoldPosture::Flat),
+        StageSplitLayout { top_height: 360.0, hinge_height: 0.0, bottom_top: 360.0, resizable: true }
+    );
+}

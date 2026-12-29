@@ -376,6 +376,7 @@ pub enum Update {
     },
     SupportsBoard(bool),
     SupportsTeamTasks(bool),
+    SupportsTeamStart(bool),
     SupportsManagedRepos(bool),
     SupportsAutoMerge(bool),
     RewindsFiles(bool),
@@ -397,6 +398,12 @@ pub enum Update {
     GitActed {
         session: SessionId,
         done: Result<Vec<icebow_proto::Checkout>, String>,
+    },
+    /// The host did not take the person's answer to what `session` asks in `request`.
+    AnswerRefused {
+        session: SessionId,
+        request: String,
+        why: String,
     },
     /// How many milliseconds the host's clock is ahead of this device's, or behind when below zero.
     ClockAhead(i64),

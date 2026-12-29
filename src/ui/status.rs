@@ -12,7 +12,7 @@ use nsh_core::{
 
 use super::{
     button::NavFocusable,
-    icons::{Icon, icon, icon_of, svg_layer},
+    icons::{Icon, character, icon, icon_of, svg_layer},
     motion,
     text::{Type, label},
     tokens::{self, Ink, tile_radius},
@@ -606,7 +606,7 @@ fn tint(name: &str) -> (impl Fn() -> AdaptiveColor + Copy + use<>, impl Fn() -> 
 
 /// A project's tile: its logo, or else a picture of its initials, painted over it rather than set in
 /// its flow, so that a tile in a line of words (a session's chip) leaves the line's baseline to the
-/// words.
+/// words. A session in no project wears Icebow's character, as the `No project` rows do.
 fn tile(name: Option<&SharedString>, side: f32) -> View {
     let radius = tile_radius(side);
     let tile = view().size(px(side)).flex_shrink_0().items_center().justify_center().rounded(radius);
@@ -635,9 +635,7 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
                     )
                 }))
         }
-        None => {
-            tile.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::MUTED_FG).child(icon(Icon::Agent, side * 0.6))
-        }
+        None => tile.bg(crate::ui::paint::MUTED).child(character(side)),
     }
 }
 

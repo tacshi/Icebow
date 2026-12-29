@@ -21,6 +21,7 @@ pub(super) fn command_action(cmd: CommandId) -> Option<ActionId> {
         | CommandId::OpenDevPreview
         | CommandId::OpenShortcuts
         | CommandId::OpenDiagnostics
+        | CommandId::OpenTeam
         | CommandId::OpenBackground
         | CommandId::ThemeSystem
         | CommandId::ThemeLight
@@ -60,7 +61,7 @@ pub(super) fn build_commands(
         title,
         subtitle,
         shortcut,
-        glyph,
+        emblem: glyph.into(),
         kind: EntryKind::Command(id),
     };
     let t = crate::i18n::tr_string;
@@ -186,6 +187,27 @@ pub(super) fn build_commands(
     if has_open {
         for sidecar in &results.sidecars {
             items.push(sidecar_entry(sidecar));
+        }
+        if let Some(is_active) = results.team {
+            items.push(if is_active {
+                cmd(
+                    "team",
+                    t("palette.cmd.team.title"),
+                    t("palette.cmd.team.sub"),
+                    "",
+                    Icon::People,
+                    CommandId::OpenTeam,
+                )
+            } else {
+                cmd(
+                    "team",
+                    t("palette.cmd.start_team.title"),
+                    t("palette.cmd.start_team.sub"),
+                    "",
+                    Icon::People,
+                    CommandId::OpenTeam,
+                )
+            });
         }
         if let Some(subtitle) = &results.changes {
             items.push(cmd(

@@ -13,9 +13,9 @@ use crate::{
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
-        Corner, Heard, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip, bindable,
-        corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes, palette_opens,
-        path_line, project_mark, segmented, small_icon_button,
+        Corner, Emblem, Heard, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip,
+        bindable, corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes,
+        palette_opens, path_line, project_mark, segmented, small_icon_button,
     },
 };
 
@@ -101,6 +101,7 @@ enum CommandId {
     OpenChanges,
     OpenPullRequest,
     OpenFiles,
+    OpenTeam,
     OpenBackground,
     TogglePin,
     ToggleMute,
@@ -216,7 +217,7 @@ struct Entry {
     title: String,
     subtitle: String,
     shortcut: &'static str,
-    glyph: Icon,
+    emblem: Emblem,
     kind: EntryKind,
 }
 
@@ -367,7 +368,7 @@ fn project_entry(project: &MatchedProject<'_>) -> Entry {
         title: project.name.to_owned(),
         subtitle,
         shortcut: "",
-        glyph: Icon::Folder,
+        emblem: Icon::Folder.into(),
         kind: EntryKind::Project {
             host_idx: project.host_idx,
             id: project.id.clone(),
@@ -387,7 +388,7 @@ fn session_entry(row: &SessionRow) -> Entry {
         title: if row.title.is_empty() { row.id.0.clone() } else { row.title.clone() },
         subtitle,
         shortcut: "",
-        glyph: Icon::Chat,
+        emblem: Icon::Chat.into(),
         kind: EntryKind::Session {
             host_idx: row.host_idx,
             id: row.id.clone(),
@@ -413,7 +414,7 @@ fn rex_entry(item: &RexPaletteRow) -> Entry {
         title,
         subtitle,
         shortcut: "",
-        glyph: Icon::Rex,
+        emblem: Icon::Rex.into(),
         kind: EntryKind::RexPane { host_idx: item.host_idx, target: item.row.target.clone(), blocked, working },
     }
 }
@@ -468,6 +469,9 @@ struct SessionResults {
     pull_request: Option<String>,
     files: Option<String>,
     background: Option<String>,
+    /// `Some(true)` when the open session leads a team; `Some(false)` when it is an eligible solo
+    /// session that can start a team.
+    team: Option<bool>,
     sidecars: Vec<SidecarPaletteRow>,
 }
 
@@ -502,7 +506,7 @@ impl SessionResults {
                 tr_args_string("app.screens_palette.count_background_tasks", &[("count", &count)])
             }
         });
-        Self { changes, pull_request, files, background, sidecars: Vec::new() }
+        Self { changes, pull_request, files, background, team: None, sidecars: Vec::new() }
     }
 }
 
@@ -512,7 +516,7 @@ fn sidecar_entry(item: &SidecarPaletteRow) -> Entry {
         title: tr_args_string("app.screens_palette.open_name", &[("name", &item.handle)]),
         subtitle: tr_args_string("app.screens_palette.sidecar_name", &[("name", &item.subtitle)]),
         shortcut: "",
-        glyph: if item.agent.is_empty() { Icon::At } else { Icon::of_agent(&item.agent) },
+        emblem: if item.agent.is_empty() { Icon::At } else { Icon::of_agent(&item.agent) }.into(),
         kind: EntryKind::Sidecar {
             host_idx: item.host_idx,
             id: item.id.clone(),
@@ -758,7 +762,7 @@ fn build_entries_with_cloud(
             title: tr_args_string("app.screens_palette.start_session_trimmed", &[("trimmed", &trimmed)]),
             subtitle: tr_string("app.screens_palette.send_to_the_line_on_the_current_computer"),
             shortcut: "\u{21a9}",
-            glyph: Icon::Compose,
+            emblem: Icon::Compose.into(),
             kind: EntryKind::CreateSession(trimmed.to_owned()),
         });
     }
@@ -945,6 +949,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     host.open_files(&session.id, false);
                 }
             }
+            CommandId::OpenTeam => desk.open_team_panel(),
             CommandId::OpenBackground => {
                 let host = desk.current();
                 if let Some(session) = host.open_session() {
@@ -1147,7 +1152,7 @@ fn render_row(
             .items_center()
             .justify_center()
             .text_color(crate::ui::paint::MUTED_FG)
-            .child(icon(entry.glyph, if mobile { 15.0 } else { 14.0 }))
+            .child(entry.emblem.drawn(if mobile { 15.0 } else { 14.0 }))
             .into_element(),
     };
     let pinned_flag = matches!(entry.kind, EntryKind::Session { pinned: true, .. });
@@ -1277,6 +1282,13 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let github_shown = actions.desk.github_shown();
                 let rex_shown = current.rex_shown();
                 let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
+                results.team = if actions.desk.open_session_team_root().is_some() {
+                    Some(true)
+                } else if actions.desk.can_start_team_in_open_session().is_some() {
+                    Some(false)
+                } else {
+                    None
+                };
                 results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
                 if !github_enabled {
                     results.pull_request = None;

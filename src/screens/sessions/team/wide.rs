@@ -7,15 +7,15 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
-    FocusedMember, TeamTab, chip, dotted, member_display_name, member_is_active, member_place, member_state_label,
-    member_status_mark, member_subtitle, tasks,
+    FocusedMember, Panel, TeamTab, chip, dotted, member_display_name, member_is_active, member_place,
+    member_state_label, member_status_mark, member_subtitle, tasks,
 };
 use crate::{
     desk::Desk,
     host::Host,
     keybindings::NavZone,
     screens::{github, stage::dragged},
-    stage::Stage,
+    stage::{Presentation, Stage},
     ui::{
         FoldPosture, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, fingers, fold_posture,
         icon, ink, label, pressable,
@@ -35,6 +35,7 @@ pub(super) struct Wide {
     pub team: Memo<Option<(Host, TeamSnapshot)>>,
     pub tab: Signal<TeamTab>,
     pub focused: Signal<Option<FocusedMember>>,
+    pub presentation: Memo<Presentation>,
     /// The team whose board was last looked at, and its newest post then.
     pub board_seen: Signal<Option<(SessionId, u64)>>,
     pub width: Signal<f32>,
@@ -93,7 +94,8 @@ impl Wide {
     fn choose(self, member: FocusedMember) {
         let root_host = self.team.with_untracked(|team| team.as_ref().map(|(host, _)| *host));
         if let Some(root_host) = root_host {
-            member.show(self.desk, root_host, self.focused);
+            let Self { desk, focused, presentation, .. } = self;
+            Panel { desk, root_host, focused, presentation }.open(member);
         }
     }
 
@@ -477,6 +479,7 @@ mod tests {
                 team: computed(move || Some((host, team.get()))),
                 tab: signal(TeamTab::Members),
                 focused: signal(None),
+                presentation: computed(|| Presentation::Full),
                 board_seen: signal(None),
                 width: signal(SIDE),
             };

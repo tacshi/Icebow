@@ -1,3 +1,5 @@
+mod team;
+
 use super::files::tree::{Browse, Browser};
 use super::pending::{record_pending_send, rollback_pending_send};
 use super::*;
@@ -1185,6 +1187,13 @@ impl Host {
     /// sessions it names (`pointed`) are about. If the host does not take it, it all goes back in
     /// the Line it was said in.
     pub(crate) fn send(&self, text: String, pointed: Vec<Pointed>, providers: Vec<String>) {
+        self.send_with_team(text, pointed, providers);
+    }
+
+    /// Sends `text`, consuming any active inline New Session [`TeamDraft`] from shared state so
+    /// failed sends restore it atomically alongside the message draft. Against hosts without
+    /// `Feature::TeamStart`, appends concise team-lead instructions to `text`.
+    pub(crate) fn send_with_team(&self, text: String, pointed: Vec<Pointed>, providers: Vec<String>) {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let starts = open.is_none();
         if starts && untracked(|| self.start_unanswered()) {
@@ -1194,6 +1203,7 @@ impl Host {
         let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
+        let team_draft = self.take_new_session_team_draft(starts);
         let (taken, optimistic_follow_up, pending_follow_up_message) =
             self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
         let outgoing = Outgoing {
@@ -1201,12 +1211,13 @@ impl Host {
             reply: None,
             said: taken.clone(),
             branching: chose,
+            team: team_draft.clone(),
             optimistic_follow_up,
             pending_follow_up_message,
             pending_role: None,
             pending_sidecar_message: None,
         };
-        let Unsent { draft: text, quotes: about, editing, attached, preferred } = taken;
+        let Unsent { draft: mut text, quotes: about, editing, attached, preferred } = taken;
         let (local_files, host_files) = match files_for(&home, attached) {
             Ok(files) => files,
             Err(from) => return self.put_back(outgoing, self.files_elsewhere(&from)),
@@ -1229,6 +1240,7 @@ impl Host {
             Vec::new()
         };
         let agent = if starts { self.agent.get_untracked() } else { None };
+        let wire_team = self.wire_or_fallback_team(starts, team_draft.as_ref(), &mut text);
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
             let saying = Saying {
@@ -1245,6 +1257,7 @@ impl Host {
                 chosen: preferred,
                 agent,
                 branching,
+                team: wire_team,
                 ..Saying::default()
             };
             match (editing, open) {
@@ -1317,6 +1330,7 @@ impl Host {
             reply: Some(reply),
             said,
             branching: None,
+            team: None,
             optimistic_follow_up,
             pending_follow_up_message,
             pending_role: None,
@@ -1373,6 +1387,7 @@ impl Host {
             reply,
             said,
             branching,
+            team,
             optimistic_follow_up,
             pending_follow_up_message,
             pending_role,
@@ -1400,6 +1415,11 @@ impl Host {
                 }
                 if self.branching.get_untracked().is_none() {
                     self.branching.set(branching);
+                }
+                if let Some(team) = team
+                    && !self.team_draft.with_untracked(|d| d.enabled)
+                {
+                    self.team_draft.set(team);
                 }
             }
             match reply {
@@ -1639,16 +1659,6 @@ impl Host {
             };
             let _ = self.ask(Call::Set { key, value: value.to_owned() });
         }
-    }
-
-    pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
-        self.command(Call::Choose {
-            session: session.clone(),
-            request: request.to_owned(),
-            choice: choice.to_owned(),
-            override_agent: None,
-            override_chosen: Vec::new(),
-        });
     }
 
     pub(crate) fn stop(&self, session: &SessionId) {

@@ -244,6 +244,7 @@
       "all_total_noun_passed": "全部 %{total} 项%{noun}通过",
       "approve": "批准",
       "approved": "已批准",
+      "auto_merge": "自动合并",
       "auto_merge_cancelled": "自动合并已取消",
       "auto_merge_cancelled_changes_requested": "自动合并已取消：请求修改",
       "auto_merge_cancelled_checks": "自动合并已取消：%{checks} 未通过",
@@ -253,7 +254,7 @@
       "awaiting_noun_awaiting_approval": "%{awaiting} 项%{noun}等待批准",
       "brainstorm_plan": "头脑风暴",
       "cancel_auto_merge": "取消自动合并",
-      "carry_on": "在会话中继续",
+      "carry_on": "处理 PR",
       "changes_requested": "请求修改",
       "check": "检查",
       "checks": "检查",
@@ -289,7 +290,6 @@
       "merge_now": "立即合并",
       "merge_pr": "合并 PR",
       "merge_when_checks_pass": "检查通过后合并",
-      "merge_without_approval": "未经批准直接合并",
       "merged_into_base": "已合并到 %{base}",
       "merges_when_checks_pass": "检查通过后自动合并",
       "merging": "正在合并…",
@@ -319,7 +319,7 @@
       "review_comments_n": "审查评论（%{n}）",
       "review_it_then_choose_merge_pr_again": "请先审核，再重新选择“合并 PR”。",
       "review_number_with": "审查 #%{number}，使用",
-      "review_with_agent": "让智能体审查",
+      "review_with_agent": "智能体审查",
       "running_of_total_noun_running": "%{total} 项%{noun}中 %{running} 项运行中",
       "running_still_running": "%{running} 项仍在运行",
       "show_less": "收起",
@@ -1644,19 +1644,27 @@
       "automatic_wakes_paused_at_limit_posting": "自动唤醒已达上限并暂停。在此发布消息即可重置计数。",
       "back_to_team": "返回团队",
       "board": "看板",
+      "board_ref": "看板 %{seq}",
       "close_team_panel": "关闭团队面板",
       "failed": "失败",
       "host": "主机",
       "inspect": "查看",
       "inspect_blocked_session_m_title": "查看受阻会话 %{m_title}",
+      "jump": "定位",
       "lead": "负责人",
       "loading_team": "正在加载团队…",
       "m_title_needs_your_approval": "%{m_title} 需要你批准",
       "m_title_state_inspect_session": "%{m_title}，%{state}，查看会话",
+      "mention_in_board": "在团队看板中提及",
+      "mention_keys_hint": "↑↓ · Tab 或 ↵",
+      "mention_member": "提及团队成员",
       "move_to": "移到",
+      "n_members": "%{n} 个成员",
       "n_needs_you": "%{n} 个需要你",
       "n_of_m_done": "已完成 %{done}/%{all}",
+      "n_posts": "%{n} 条动态",
       "n_stopped": "%{n} 个已停止",
+      "n_updates": "%{n} 条更新",
       "n_waiting": "%{n} 个等待中",
       "n_working": "%{n} 个工作中",
       "name_id_runs_on_computer_name_which_is_p": "%{name}（@%{id}）运行在与主电脑配对的 %{computer_name} 上。请用共享看板提及或协调它。",
@@ -1665,11 +1673,17 @@
       "no_child_sessions_started_yet": "还没有启动子会话。",
       "no_members_yet": "还没有成员",
       "no_tasks_yet": "还没有任务",
+      "notify_everyone": "通知团队所有成员",
+      "one_member": "1 个成员",
+      "open_board": "打开看板",
+      "open_board_at_seq": "打开看板并定位到 %{seq}",
       "open_board_to_mention": "打开看板以 @提及",
       "open_its_session": "打开它的会话",
       "post": "发布",
       "post_to_board_session_or_all": "发布到看板（@会话 或 @all）…",
       "post_to_team_board": "发布到团队看板",
+      "show_earlier_board_post_one": "展开更早的 1 条动态",
+      "show_earlier_board_posts": "展开更早的 %{n} 条动态",
       "starting": "启动中",
       "stop_m_title": "停止 %{m_title}",
       "task_after": "在 %{tasks} 之后",
@@ -1680,14 +1694,21 @@
       "task_todo": "待办",
       "tasks": "任务",
       "team": "团队",
+      "team_board": "团队看板",
       "team_board_is_empty_turn_reports_mention": "团队看板是空的。轮次汇报、@提及和你发布的消息会显示在这里。",
       "team_n": "团队 · %{n}",
       "team_summary": "团队：%{summary}",
+      "to_all": "发给 @all",
       "unknown": "未知",
       "waiting": "等待中",
       "waiting_for_permission": "等待授权",
       "working": "工作中",
-      "you": "你"
+      "you": "你",
+      "make_this_session_a_team": "将此会话转为团队",
+      "make_this_session_a_team_about": "可在下方直接添加任务开始规划，或选择成员基于当前上下文协同推进。",
+      "start_a_team": "组建团队",
+      "start_a_team_ellipsis": "组建团队…",
+      "team_ready_waiting_for_approval": "团队已就绪——回复当前请求后将自动启动队友。"
     },
     "settings_general": {
       "app_icon": "App 图标",
@@ -2196,6 +2217,34 @@
       "use_face_id": "使用 Face ID",
       "use_optic_id": "使用 Optic ID",
       "use_touch_id": "使用触控 ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "添加 %{agent} 到团队",
+      "add_teammate": "添加成员",
+      "auto_lead_plans_and_picks": "自动 — 由主会话规划任务并分配成员",
+      "choose_teammate": "选择成员",
+      "click_to_switch_back_to_solo": "点击切回单会话",
+      "coordinate_multiple_agents": "协同多个智能体",
+      "coordinate_multiple_agents_from_this_session": "在此会话中协同多个智能体",
+      "focus_is_optional": "分工可留空",
+      "lead_name": "主会话：%{name}",
+      "n_teammates": "%{n} 名成员",
+      "new_worktree": "新工作树",
+      "optional_focus_for_agent": "%{agent} 的分工（可选）",
+      "optional_focus_placeholder": "分工（可选）…",
+      "remove_agent_from_team": "从团队移除 %{agent}",
+      "shared_folder": "共享目录",
+      "start_as_a_team": "以团队方式开始",
+      "start_team": "启动团队",
+      "start_team_auto": "启动团队（自动）",
+      "switch_to_solo": "切回单会话",
+      "team_mode_auto_on": "团队模式已开启，自动分配",
+      "team_mode_n_members_on": "团队模式已开启，共 %{n} 名成员",
+      "worktree_for_agent_mode": "%{agent} 的工作区：%{mode}",
+      "change_agent": "切换代理",
+      "computer": "电脑",
+      "edit_focus": "编辑分工",
+      "one_teammate": "1 位队友"
     }
   },
   "common": {
@@ -2272,7 +2321,9 @@
       "quote": "针对这段内容提问…",
       "quote_plan": "说明要如何调整这段内容…",
       "working": "在智能体运行期间补充指示…",
-      "working_short": "说明下一步做什么…"
+      "working_short": "说明下一步做什么…",
+      "new_team": "描述团队目标，输入 @ 提及或 / 使用命令",
+      "new_team_short": "团队目标…"
     },
     "session_folders": "会话文件夹…"
   },
@@ -2653,7 +2704,9 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你选择了“%{choice}”",
-    "you_chose_choice_title": "你选择了“%{choice}” — %{title}"
+    "you_chose_choice_title": "你选择了“%{choice}” — %{title}",
+    "started_team_auto": "已启动团队（自动）",
+    "started_team_members": "已启动团队 · %{members}"
   },
   "language": {
     "en": "英语",
@@ -2764,6 +2817,14 @@
       "zoom": {
         "sub": "全屏放大或还原当前分屏窗格",
         "title": "放大 / 还原终端窗格"
+      },
+      "start_team": {
+        "sub": "在当前会话中规划任务或添加成员",
+        "title": "组建团队…"
+      },
+      "team": {
+        "sub": "打开此会话的团队、公告板与任务",
+        "title": "打开团队"
       }
     },
     "footer": {
@@ -2795,7 +2856,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "用于浏览仓库的 Azure DevOps 组织名称（来自 dev.azure.com/<org>），多个以逗号分隔。留空则自动发现账号下的组织。",
+          "description": "用于浏览仓库的 Azure DevOps 组织名称（来自 dev.azure.com/<org>），多个以逗号分隔。仅当你的令牌适用于所有可访问的组织时才可留空。",
           "label": "组织"
         }
       },
@@ -2807,7 +2868,7 @@
       "name": "Discord 频道与消息"
     },
     "figma": {
-      "description": "使用你的 Figma 连接器查看 Figma 文件、浏览团队项目以及读取或发表设计评论。",
+      "description": "使用你的 Figma 连接器查看 Figma 文件、浏览团队文件夹以及读取或发表设计评论。",
       "name": "Figma 设计稿与评论"
     },
     "linear": {
@@ -3186,8 +3247,8 @@
         "many": "子智能体",
         "one": "子智能体",
         "result": "结果",
-        "row_hide_a11y": "%{role}，%{state}。隐藏任务简报和结果",
-        "row_show_a11y": "%{role}，%{state}。显示任务简报和结果",
+        "row_hide_a11y": "%{role}，%{state}。隐藏详情",
+        "row_show_a11y": "%{role}，%{state}。显示详情",
         "running_count": "%{count} 个运行中",
         "running_done": "%{running} 个运行中 · %{done} 个已完成",
         "show_a11y": "%{heading}，%{summary}。显示子智能体",
@@ -3303,6 +3364,9 @@
         "move_down": "下移",
         "move_up": "上移",
         "order_title": "故障转移顺序",
+        "restricted_note": "在“团队”中设为“询问”或“仅手动”的提供方不会参与自动故障转移。",
+        "skipped_ask": "已跳过 — 在团队中设为询问",
+        "skipped_manual_only": "已跳过 — 在团队中设为仅手动",
         "title": "额度故障转移"
       },
       "guardian": {
@@ -3554,19 +3618,20 @@
       "gitlab_cli_ready": "GitLab CLI 已在此电脑上登录。",
       "intro": "只需连接一次账号，即可在所有已配对电脑间保持同步。",
       "key_hint": {
-        "atlassian": "点击“Create API token”，并以 email:token 格式粘贴（或直接粘贴 Data Center 个人访问令牌）。然后在“设置 → 插件 → Atlassian”中填写你的 Atlassian 站点 URL。",
+        "atlassian": "点击“Create API token”（不要选带权限范围的那个），并以 email:token 格式粘贴。如果使用 Data Center，请只粘贴个人访问令牌。然后在“设置 → 插件 → Atlassian”中填写你的 Atlassian 站点 URL。",
+        "azure_devops": "在 Azure DevOps 中打开 User settings → Personal access tokens，点击“New Token”。选择你的组织，允许 Code (Read & write)，然后在下方粘贴令牌。最后在“设置 → 插件 → Azure DevOps”中填写组织名称。",
         "cloudflare": "点击“创建令牌”，选择“编辑 Cloudflare Workers”模板（Account Settings: Read 与 Workers Scripts: Edit），然后粘贴到下方。你也可以粘贴 account_id:token 来指定账号。",
-        "discord": "创建应用 → Bot → Reset Token 并启用 Message Content Intent。在 OAuth2 → URL Generator 中将机器人邀请至你的服务器，然后在下方粘贴机器人令牌。",
-        "figma": "打开 Security 标签页，点击“Generate new token”，勾选 file_content:read、file_comments:read 和 file_comments:write，然后在下方粘贴。",
+        "discord": "创建应用，在 Bot 页面点击“Reset Token”并启用 Message Content Intent。在 OAuth2 → URL Generator 中勾选 bot，再勾选 View Channels、Read Message History 和 Send Messages，然后打开生成的链接，将机器人添加到你的服务器。最后在下方粘贴机器人令牌。",
+        "figma": "打开 Security 标签页，点击“Generate new token”。勾选 current_user:read、file_content:read、file_comments:read、file_comments:write 和 folders:read，然后在下方粘贴令牌。",
         "linear": "打开 Account → Security & Access → Personal API keys，创建名为 Icebow 的密钥，然后在下方粘贴。",
-        "notion": "点击“New integration”（Internal）并复制 Internal Integration Secret。在 Notion 中通过“••• → Connections”将需要访问的页面共享给它。",
-        "slack": "创建或打开应用 → OAuth & Permissions。添加机器人权限范围 channels:read、channels:history、groups:read 和 chat:write（如需搜索可添加用户权限范围 search:read），点击“Install to Workspace”，粘贴 xoxb- 或 xoxp- 令牌，并将机器人邀请至频道。"
+        "notion": "点击“New connection”，选择 API token 并创建。在 Configuration 中确认 Read content 和 Insert content 已开启，然后复制 API token。在 Content access 中选择 Icebow 可以使用的页面。",
+        "slack": "创建或打开应用 → OAuth & Permissions。添加机器人权限范围 channels:read、channels:history、groups:read、groups:history 和 chat:write（如需搜索可添加用户权限范围 search:read），点击“Install to Workspace”，粘贴 xoxb- 或 xoxp- 令牌，并将机器人邀请至频道。"
       },
       "key_label": {
         "cloudflare": "API 令牌",
         "default": "个人 API 密钥",
         "discord": "机器人令牌",
-        "notion": "内部集成密钥",
+        "notion": "API 令牌",
         "slack": "OAuth 令牌"
       },
       "key_placeholder": {
@@ -3612,11 +3677,15 @@
       "perm": {
         "cloudflare_accounts": "查看你的 Cloudflare 账号",
         "cloudflare_workers": "发布和更新 Cloudflare Workers",
-        "confluence_read": "读取 Confluence 页面",
+        "confluence_search": "搜索 Confluence 页面",
         "count_many": "%{count} 项权限",
         "count_one": "1 项权限",
         "draft_send_email": "以你的名义起草并发送邮件",
         "edit_calendars": "创建、编辑和删除日历日程",
+        "figma_comment_write": "在 Figma 文件中发表评论",
+        "figma_comments": "读取 Figma 文件中的评论",
+        "figma_files": "查看 Figma 文件",
+        "figma_folders": "浏览 Figma 团队文件夹",
         "jira_read": "查看 Jira 议题",
         "jira_write": "创建和编辑 Jira 议题",
         "linear_read": "查看议题和项目",
@@ -3627,14 +3696,19 @@
           "accounts": "账号",
           "calendar": "日历",
           "channels": "频道",
+          "comments": "评论",
           "confluence": "Confluence",
           "edit_calendar": "编辑日历",
           "edit_jira": "编辑 Jira",
           "email": "邮件",
+          "files": "文件",
+          "folders": "文件夹",
           "jira": "Jira",
+          "post_comments": "发表评论",
           "private_channels": "私密频道",
           "read": "读取",
           "read_messages": "读取消息",
+          "read_private_channels": "读取私密频道",
           "search": "搜索",
           "send_email": "发送邮件",
           "send_messages": "发送消息",
@@ -3644,6 +3718,7 @@
         "slack_channels": "查看公开频道",
         "slack_history": "读取公开频道中的消息",
         "slack_private": "查看私密频道",
+        "slack_private_history": "读取私密频道中的消息",
         "slack_search": "搜索消息",
         "slack_write": "发送消息",
         "view_calendars": "查看你的日历"
@@ -3823,7 +3898,8 @@
       "projects": "项目",
       "schedules": "定时任务",
       "sessions": "会话",
-      "shortcuts": "快捷键"
+      "shortcuts": "快捷键",
+      "teams": "团队"
     },
     "network": {
       "allow_previews": {
@@ -4054,7 +4130,7 @@
       "host_running": "Icebow 主机正在运行",
       "let_me_pick": "由我选择",
       "model_choice": {
-        "about_any": "智能体可使用任意已启用的提供商和模型，仅在额度不足时询问你。",
+        "about_any": "智能体可使用任意已允许的提供方和模型，仅在提供方需要审批或额度偏低时询问你。",
         "about_defaults": "当智能体请求非默认模型或思考强度时，暂停并请求批准。",
         "about_pick": "智能体每次启动会话时都会暂停，由你选择提供商、模型和思考强度。",
         "title": "智能体模型选择"
@@ -4472,6 +4548,28 @@
       "reset_all": "全部重置",
       "reset_title": "重置快捷键",
       "tip": "提示：在 Icebow 任意位置右键点击卡片按钮或工具栏按钮，可直接绑定或修改其快捷键。"
+    },
+    "teams": {
+      "approvals": {
+        "title": "审批",
+        "unasked_off_note": "当前在此电脑上智能体发起新会话前会先询问你。在审批卡片中选择“始终允许”后，即可在此规则下自动发起会话。"
+      },
+      "limits": {
+        "host_only_note": "模型选择和会话上限需在 %{host} 的屏幕上修改。",
+        "title": "限制"
+      },
+      "providers": {
+        "about_allowed": "允许智能体发起会话、调用协同咨询和故障转移。",
+        "about_ask": "不参与自动路由和故障转移；智能体发起或咨询前会先询问你。",
+        "about_manual_only": "不参与自动路由和故障转移；直接拒绝智能体的发起和咨询请求。",
+        "access_a11y": "%{name} 的团队权限",
+        "allowed": "允许",
+        "ask": "询问",
+        "empty": "尚未安装已启用的提供方。",
+        "footnote": "控制智能体在新团队会话、侧边协同咨询、自动路由和额度故障转移中可以使用哪些提供方。你自己发起的会话和 @ 提及不受限制。",
+        "manual_only": "仅手动",
+        "title": "提供方"
+      }
     },
     "title": "设置",
     "welcome": {

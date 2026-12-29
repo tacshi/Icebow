@@ -20,19 +20,103 @@ use crate::{
     host::Host,
     keybindings::{ActionId, NavMode, NavZone, current_keybindings, focus_scope},
     stage::{
-        GitHubSurfaceProbe, MIN_STAGE_WIDTH, Presentation, Shown, Stage, StageSplitLayout, Surface, SurfaceBadge,
-        SurfaceContext, SurfaceId, can_split_stage_in_posture, clamp_split_ratio, clamp_stage_width,
-        docked_stage_layout, should_close_github_surface, should_close_session_surface, should_park_side_in_posture,
-        stage_split_layout, tabletop_unsplit_bottom,
+        GitHubSurfaceProbe, MIN_SPLIT_PANE_HEIGHT, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage,
+        Surface, SurfaceBadge, SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width,
+        should_close_github_surface, should_close_session_surface, should_park_side_in_posture,
     },
     ui::{
-        BASE, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across, arriving, compact,
-        docks_beside, fold_posture, icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small,
-        stage_moves, swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
+        BASE, FoldPosture, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across,
+        arriving, compact, docks_beside, fold_posture, icon_of, ink, label, panes, room_above, room_below,
+        sized_icon_button, small, stage_moves, swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
     },
 };
 
 const HEAD: f32 = 34.0;
+const MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT: f32 = 240.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DockedStageLayout {
+    width: f32,
+    resizable: bool,
+}
+
+fn docked_stage_layout(
+    desired: f32,
+    window_width: f32,
+    side_visible: bool,
+    min_surface: f32,
+    posture: FoldPosture,
+) -> DockedStageLayout {
+    if let FoldPosture::Book { right_width, .. } = posture
+        && !side_visible
+    {
+        return DockedStageLayout { width: right_width, resizable: false };
+    }
+    DockedStageLayout { width: clamp_stage_width(desired, window_width, side_visible, min_surface), resizable: true }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StageSplitLayout {
+    top_height: f32,
+    hinge_height: f32,
+    bottom_top: f32,
+    resizable: bool,
+}
+
+fn tabletop_hinge_in_host(total_height: f32, host_top_y: f32, posture: FoldPosture) -> Option<(f32, f32)> {
+    let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture else { return None };
+    if total_height <= 0.0 {
+        return None;
+    }
+    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
+    let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
+    let below = total_height - local_bottom;
+    (local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT).then_some((local_top, local_bottom))
+}
+
+fn tabletop_unsplit_bottom(total_height: f32, host_top_y: f32, posture: FoldPosture) -> f32 {
+    let FoldPosture::Tabletop { hinge_top, .. } = posture else { return 0.0 };
+    if total_height <= 0.0 {
+        return 0.0;
+    }
+    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
+    if local_top < MIN_SPLIT_PANE_HEIGHT { 0.0 } else { (total_height - local_top).max(0.0) }
+}
+
+fn can_split_stage_in_posture(
+    panes_active: bool,
+    total_height: f32,
+    host_top_y: f32,
+    posture: FoldPosture,
+    keyboard_open: bool,
+) -> bool {
+    if matches!(posture, FoldPosture::Tabletop { .. }) {
+        return tabletop_hinge_in_host(total_height, host_top_y, posture).is_some()
+            || total_height >= MIN_SPLIT_TOTAL_HEIGHT
+            || (keyboard_open && total_height >= MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT);
+    }
+    panes_active && total_height >= MIN_SPLIT_TOTAL_HEIGHT
+}
+
+fn stage_split_layout(
+    desired_ratio: f32,
+    total_height: f32,
+    host_top_y: f32,
+    posture: FoldPosture,
+) -> StageSplitLayout {
+    if let Some((local_top, local_bottom)) = tabletop_hinge_in_host(total_height, host_top_y, posture) {
+        let top = local_top.round();
+        let bottom = local_bottom.round();
+        return StageSplitLayout {
+            top_height: top,
+            hinge_height: (bottom - top).max(0.0),
+            bottom_top: bottom,
+            resizable: false,
+        };
+    }
+    let top = (total_height * clamp_split_ratio(desired_ratio, total_height)).round();
+    StageSplitLayout { top_height: top, hinge_height: 0.0, bottom_top: top, resizable: true }
+}
 const GRIP: f32 = 6.0;
 const DOUBLE_TAP_MS: f64 = 400.0;
 /// Viewport height below which the mobile Stage sheet grabber tightens visually while keeping a

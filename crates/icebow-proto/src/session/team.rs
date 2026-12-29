@@ -147,6 +147,41 @@ pub struct TeamSnapshot {
     pub updated_ms: u64,
 }
 
+/// One teammate requested when starting or promoting a team from the composer or Team panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamStartMember {
+    /// Provider ID or name (e.g. `"claude-agent-acp"`, `"codex"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    /// Provider display name (e.g. `"Claude Code"`, `"Codex"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_name: String,
+    /// Optional model value or display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning/effort level value or display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Optional paired computer name (`None` means the lead's computer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    /// `true` to isolate in a fresh git worktree (`worktree: "new"`), `false` to share (`"share"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
+    /// Optional task/focus hint; empty lets the lead decide how to split work.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focus: String,
+}
+
+/// Team configuration attached to a [`crate::Saying`] when starting a new team session or
+/// promoting an existing solo session into a team.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamStart {
+    /// Optional explicit teammates. Empty means Auto (the lead plans tasks and chooses teammates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<TeamStartMember>,
+}
+
 /// Compact team metadata embedded in `SessionSummary.team` for single-row Inbox grouping and
 /// automatic Team panel detection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +212,10 @@ pub struct SessionTeam {
     /// Whether tasks are planned for the team (populated on root).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_tasks: bool,
+    /// Whether this session was explicitly started or promoted as a team lead (even before its
+    /// first task or child session exists).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub planned: bool,
 }
 
 /// Extracts unique normalized `@mention` handles from a board message, skipping fenced code
@@ -282,5 +321,27 @@ mod tests {
         let encoded = serde_json::to_value(&snap).unwrap();
         let decoded: TeamSnapshot = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, snap);
+    }
+
+    #[test]
+    fn team_start_and_planned_meta_round_trip() {
+        let start = TeamStart {
+            members: vec![TeamStartMember {
+                agent: "claude-agent-acp".into(),
+                agent_name: "Claude Code".into(),
+                model: Some("sonnet".into()),
+                effort: Some("high".into()),
+                computer: Some("ROCKYPC".into()),
+                worktree: true,
+                focus: "Review sign-in diff".into(),
+            }],
+        };
+        let encoded = serde_json::to_value(&start).unwrap();
+        let decoded: TeamStart = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, start);
+
+        // Older hosts omit `planned`, which defaults to false.
+        let legacy: SessionTeam = serde_json::from_str(r#"{"root":"w-1","is_root":true,"total_members":2}"#).unwrap();
+        assert!(!legacy.planned);
     }
 }

@@ -1,6 +1,5 @@
-use icebow_proto::PluginIcon;
-
 use super::*;
+use crate::ui::ProviderLogo;
 
 #[test]
 fn matches_query_requires_every_whitespace_token() {
@@ -365,6 +364,7 @@ fn open_session_commands_reflect_pin_mute_and_results() {
         pull_request: Some("#112 Rex UX".into()),
         files: Some("2 files to save".into()),
         background: Some("1 background task".into()),
+        team: None,
         sidecars: Vec::new(),
     };
     let toggled = build_commands(true, Some(true), true, true, true, &with_results, desktop);
@@ -376,6 +376,20 @@ fn open_session_commands_reflect_pin_mute_and_results() {
     assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
     assert!(toggled.iter().any(|e| e.title == "Open files for you"));
     assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
+
+    let solo_team = SessionResults { team: Some(false), ..SessionResults::default() };
+    let solo_cmds = build_commands(true, None, false, false, false, &solo_team, desktop);
+    assert!(
+        solo_cmds
+            .iter()
+            .any(|e| e.title == "Start a team…" && matches!(e.kind, EntryKind::Command(CommandId::OpenTeam)))
+    );
+
+    let live_team = SessionResults { team: Some(true), ..SessionResults::default() };
+    let live_cmds = build_commands(true, None, false, false, false, &live_team, desktop);
+    assert!(
+        live_cmds.iter().any(|e| e.title == "Open Team" && matches!(e.kind, EntryKind::Command(CommandId::OpenTeam)))
+    );
 }
 
 #[test]
@@ -643,7 +657,7 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         plugin_name: "Google Workspace".into(),
         id: "inbox".into(),
         label: "Gmail".into(),
-        icon: PluginIcon::Mail,
+        emblem: Emblem::Logo(ProviderLogo::Google),
         canvas: "inbox".into(),
     }];
 
@@ -667,6 +681,7 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
         &cmds.entries[0].kind,
         EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
     ));
+    assert_eq!(cmds.entries[0].emblem, Emblem::Logo(ProviderLogo::Google));
 
     let searched = build_entries_with_dock(
         Mode::All,

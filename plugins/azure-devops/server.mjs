@@ -5,6 +5,8 @@ const VSSPS_ORIGIN = (process.env.AZURE_DEVOPS_VSSPS_URL || 'https://app.vssps.v
 const API_VERSION = '7.1';
 const NOT_CONNECTED_MSG =
   'Azure DevOps is not connected. Paste an Azure DevOps personal access token in Settings → Connectors.';
+const NO_ORGANIZATION_MSG =
+  'Enter your Azure DevOps organization in Settings → Plugins → Azure DevOps. A token for one organization cannot look it up.';
 
 let cachedConfig = { organizations: '' };
 
@@ -26,6 +28,11 @@ async function getAuthHeader() {
   return `Basic ${basic}`;
 }
 
+/** An error for a token Azure DevOps does not take where it was used. */
+function refusal(message) {
+  return Object.assign(new Error(message), { refused: true });
+}
+
 async function adoFetch(url, { method = 'GET', body } = {}) {
   const auth = await getAuthHeader();
   const headers = {
@@ -43,7 +50,7 @@ async function adoFetch(url, { method = 'GET', body } = {}) {
   });
   const text = await resp.text();
   if (resp.status === 401 || resp.status === 403) {
-    throw new Error(
+    throw refusal(
       `Azure DevOps rejected the token (HTTP ${resp.status}). Check your personal access token scopes in Settings → Connectors.`
     );
   }
@@ -59,7 +66,8 @@ async function adoFetch(url, { method = 'GET', body } = {}) {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error('Azure DevOps returned a non-JSON response (check organization name and token).');
+    // A token it does not take can be answered with its sign-in page instead of an error.
+    throw refusal('Azure DevOps returned a non-JSON response (check organization name and token).');
   }
 }
 
@@ -227,13 +235,17 @@ async function discoverOrganizations() {
   if (configured.length > 0) {
     return configured;
   }
-  const profile = await adoFetch(`${VSSPS_ORIGIN}/_apis/profile/profiles/me?api-version=${API_VERSION}`);
-  const memberId = profile?.id;
-  if (!memberId) return [];
-  const accounts = await adoFetch(
-    `${VSSPS_ORIGIN}/_apis/accounts?memberId=${enc(memberId)}&api-version=${API_VERSION}`
-  );
-  return (accounts?.value || []).map((a) => String(a?.accountName || '').trim()).filter(Boolean);
+  try {
+    const profile = await adoFetch(`${VSSPS_ORIGIN}/_apis/profile/profiles/me?api-version=${API_VERSION}`);
+    const memberId = profile?.id;
+    if (!memberId) return [];
+    const accounts = await adoFetch(
+      `${VSSPS_ORIGIN}/_apis/accounts?memberId=${enc(memberId)}&api-version=${API_VERSION}`
+    );
+    return (accounts?.value || []).map((a) => String(a?.accountName || '').trim()).filter(Boolean);
+  } catch (err) {
+    throw err?.refused ? new Error(NO_ORGANIZATION_MSG) : err;
+  }
 }
 
 async function listRepos(host, params) {

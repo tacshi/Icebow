@@ -256,33 +256,6 @@ pub(crate) fn clamp_stage_width(desired: f32, window_width: f32, side_visible: b
     desired.clamp(min_w, max_w)
 }
 
-/// Width and resizability of the docked Right Stage in the current viewport posture.
-///
-/// In [`FoldPosture::Book`] with the sidebar hidden, `frame_inner` already owns the vertical hinge
-/// gutter between the conversation and the Stage; the Stage slot simply fills `right_width` and
-/// hides its resize grip so the seam stays aligned with the fold.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct DockedStageLayout {
-    pub width: f32,
-    pub resizable: bool,
-}
-
-/// Computes the docked Right Stage width and whether its resize handle should be interactive.
-pub(crate) fn docked_stage_layout(
-    desired: f32,
-    window_width: f32,
-    side_visible: bool,
-    min_surface: f32,
-    posture: FoldPosture,
-) -> DockedStageLayout {
-    if let FoldPosture::Book { right_width, .. } = posture
-        && !side_visible
-    {
-        return DockedStageLayout { width: right_width, resizable: false };
-    }
-    DockedStageLayout { width: clamp_stage_width(desired, window_width, side_visible, min_surface), resizable: true }
-}
-
 /// Whether opening a docked Stage at `window_width` should auto-park the left Inbox sidebar so
 /// Chat + Stage stay at two comfortable columns instead of three cramped ones.
 #[allow(dead_code)]
@@ -300,80 +273,6 @@ pub(crate) fn should_park_side_in_posture(
 ) -> bool {
     (panes_active && stage_docked && matches!(posture, FoldPosture::Book { .. }))
         || should_park_side(window_width, panes_active, stage_docked)
-}
-
-/// Vertical split geometry inside the Right Stage host.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct StageSplitLayout {
-    pub top_height: f32,
-    pub hinge_height: f32,
-    pub bottom_top: f32,
-    pub resizable: bool,
-}
-
-/// Clips a [`FoldPosture::Tabletop`] hinge into local Stage host coordinates `[0, total_height]`
-/// when the host is measured and both halves meet [`MIN_SPLIT_PANE_HEIGHT`].
-fn tabletop_hinge_in_host(total_height: f32, host_top_y: f32, posture: FoldPosture) -> Option<(f32, f32)> {
-    let FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } = posture else { return None };
-    if total_height <= 0.0 {
-        return None;
-    }
-    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
-    let local_bottom = (hinge_bottom - host_top_y).clamp(local_top, total_height);
-    let below = total_height - local_bottom;
-    (local_top >= MIN_SPLIT_PANE_HEIGHT && below >= MIN_SPLIT_PANE_HEIGHT).then_some((local_top, local_bottom))
-}
-
-/// Bottom inset for an unsplit Stage surface in [`FoldPosture::Tabletop`] so it stays above the fold.
-pub(crate) fn tabletop_unsplit_bottom(total_height: f32, host_top_y: f32, posture: FoldPosture) -> f32 {
-    let FoldPosture::Tabletop { hinge_top, .. } = posture else { return 0.0 };
-    if total_height <= 0.0 {
-        return 0.0;
-    }
-    let local_top = (hinge_top - host_top_y).clamp(0.0, total_height);
-    if local_top < MIN_SPLIT_PANE_HEIGHT { 0.0 } else { (total_height - local_top).max(0.0) }
-}
-
-/// Minimum host height to keep a Tabletop split mounted above an open software keyboard.
-const MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT: f32 = 240.0;
-
-/// Whether the Stage host can split vertically in `posture` (keeping Tabletop splits alive above an
-/// open software keyboard so focusing the lower pane never hides it).
-pub(crate) fn can_split_stage_in_posture(
-    panes_active: bool,
-    total_height: f32,
-    host_top_y: f32,
-    posture: FoldPosture,
-    keyboard_open: bool,
-) -> bool {
-    if matches!(posture, FoldPosture::Tabletop { .. }) {
-        return tabletop_hinge_in_host(total_height, host_top_y, posture).is_some()
-            || total_height >= MIN_SPLIT_TOTAL_HEIGHT
-            || (keyboard_open && total_height >= MIN_TABLETOP_KEYBOARD_SPLIT_HEIGHT);
-    }
-    panes_active && total_height >= MIN_SPLIT_TOTAL_HEIGHT
-}
-
-/// Computes top pane height, hinge spacer height, bottom pane Y offset, and resizability for a
-/// vertically split Stage.
-pub(crate) fn stage_split_layout(
-    desired_ratio: f32,
-    total_height: f32,
-    host_top_y: f32,
-    posture: FoldPosture,
-) -> StageSplitLayout {
-    if let Some((local_top, local_bottom)) = tabletop_hinge_in_host(total_height, host_top_y, posture) {
-        let top = local_top.round();
-        let bottom = local_bottom.round();
-        return StageSplitLayout {
-            top_height: top,
-            hinge_height: (bottom - top).max(0.0),
-            bottom_top: bottom,
-            resizable: false,
-        };
-    }
-    let top = (total_height * clamp_split_ratio(desired_ratio, total_height)).round();
-    StageSplitLayout { top_height: top, hinge_height: 0.0, bottom_top: top, resizable: true }
 }
 
 /// Clamps the top pane fraction inside a vertically split Stage so both panes stay at least
@@ -834,6 +733,11 @@ pub(crate) struct Stage {
     folder_file: Signal<Option<String>>,
     opened_preview: Signal<Option<OpenedPreview>>,
     preview_nonce: Stored<u64>,
+    team_board_showing: Signal<Option<SessionId>>,
+    team_board_open_request: Signal<Option<(SessionId, u64, u64)>>,
+    team_board_flash: Signal<Option<(SessionId, u64, u64)>>,
+    team_board_hovered_post: Signal<Option<(SessionId, u64)>>,
+    team_board_nonce: Stored<u64>,
 }
 
 impl Stage {
@@ -869,6 +773,11 @@ impl Stage {
             folder_file: signal(None),
             opened_preview: signal(None),
             preview_nonce: stored(0),
+            team_board_showing: signal(None),
+            team_board_open_request: signal(None),
+            team_board_flash: signal(None),
+            team_board_hovered_post: signal(None),
+            team_board_nonce: stored(0),
         }
     }
 
@@ -1934,6 +1843,79 @@ impl Stage {
             self.folder.set(None);
             self.clear_opened_changes();
         });
+    }
+
+    /// Records which team's Board tab is currently displayed (no focused member), or `None`.
+    pub(crate) fn set_team_board_showing(&self, root: Option<SessionId>) {
+        if self.team_board_showing.get_untracked() != root {
+            self.team_board_showing.set(root);
+        }
+    }
+
+    /// Whether the Team Board for `root` is visible right beside the session timeline in docked
+    /// split view.
+    pub(crate) fn is_team_board_beside(&self, root: &SessionId) -> bool {
+        self.state.with(|s| s.mode == StageMode::Docked && s.is_surface_visible(&SurfaceId::team()))
+            && crate::ui::panes()
+            && self.team_board_showing.with(|showing| showing.as_ref() == Some(root))
+    }
+
+    /// Opens the Team surface to the Board tab for `root` and requests revealing/flashing `seq`.
+    pub(crate) fn open_team_board_post(&self, root: SessionId, seq: u64) {
+        let nonce = self.team_board_nonce.with(|n| {
+            *n = n.wrapping_add(1);
+            *n
+        });
+        batch(|| {
+            self.dismiss_glance();
+            self.team_board_open_request.set(Some((root.clone(), seq, nonce)));
+            self.team_board_flash.set(Some((root, seq, nonce)));
+            self.open(SurfaceId::team());
+        });
+        let flash = self.team_board_flash;
+        let hold = if reduce_motion() {
+            std::time::Duration::from_millis(550)
+        } else {
+            std::time::Duration::from_millis(1150)
+        };
+        drop(spawn(async move {
+            timer(hold).await;
+            if untracked(|| flash.try_get()).flatten().is_some_and(|(_, _, n)| n == nonce) {
+                let _ = flash.try_set(None);
+            }
+        }));
+    }
+
+    /// Whether an unconsumed jump-to-board request is pending for `root`.
+    pub(crate) fn has_pending_team_board_open(&self, root: &SessionId) -> bool {
+        self.team_board_open_request.with_untracked(|req| req.as_ref().is_some_and(|(r, _, _)| r == root))
+    }
+
+    /// Reactively observes and consumes a pending jump-to-board request for `root`, clearing it so
+    /// remounting the Team surface or switching teams never replays an old jump.
+    pub(crate) fn take_team_board_open_request(&self, root: &SessionId) -> Option<(u64, u64)> {
+        let matched = self
+            .team_board_open_request
+            .with(|req| req.as_ref().filter(|(r, _, _)| r == root).map(|(_, seq, nonce)| (*seq, *nonce)))?;
+        self.team_board_open_request.set(None);
+        Some(matched)
+    }
+
+    /// Board post sequence number currently briefly highlighted for `root` after jumping.
+    pub(crate) fn flashed_team_post(&self, root: &SessionId) -> Option<u64> {
+        self.team_board_flash.with(|flash| flash.as_ref().filter(|(r, _, _)| r == root).map(|(_, seq, _)| *seq))
+    }
+
+    /// Board post sequence number currently hovered for `root` on either pane.
+    pub(crate) fn hovered_team_post(&self, root: &SessionId) -> Option<u64> {
+        self.team_board_hovered_post.with(|hovered| hovered.as_ref().filter(|(r, _)| r == root).map(|(_, seq)| *seq))
+    }
+
+    /// Updates cross-pane hover highlighting for a Team Board post.
+    pub(crate) fn set_hovered_team_post(&self, target: Option<(SessionId, u64)>) {
+        if self.team_board_hovered_post.get_untracked() != target {
+            self.team_board_hovered_post.set(target);
+        }
     }
 
     /// Drops any Right Stage surfaces bound to `host` when that computer is unpaired or removed.

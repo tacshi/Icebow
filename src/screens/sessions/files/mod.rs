@@ -677,6 +677,7 @@ pub(super) fn bar_action(desk: Desk) -> Option<BarAction> {
         key: BAR_KEY.into(),
         icon: Icon::Folder,
         symbol: "folder",
+        logo: None,
         name: bar_name(desk),
         checked: is_files_open(desk),
         press: Rc::new(move || {

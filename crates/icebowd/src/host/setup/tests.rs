@@ -561,3 +561,71 @@ fn pinned_spells_sync_normalizes_persists_and_clears() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn team_access_persists_annotates_providers_line_and_syncs_lww() {
+    let home = std::env::temp_dir().join(format!("icebow-setup-team-access-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let open_setup = || {
+        let shared = Shared::open(&home).unwrap();
+        let known = vec![
+            agent::KnownAgent {
+                id: "claude-agent-acp".into(),
+                name: "Claude Code".into(),
+                command: vec![program.clone(), "acp".into()],
+                found: true,
+                listed: None,
+            },
+            agent::KnownAgent {
+                id: "codex-acp".into(),
+                name: "Codex".into(),
+                command: vec![program.clone(), "acp".into()],
+                found: true,
+                listed: None,
+            },
+        ];
+        Setup::new(
+            shared.clone(),
+            ForgeConnectors::open(&home).unwrap(),
+            HostConnectors::open(&home).unwrap(),
+            Pairing::new(shared),
+            None,
+            Agents::open(&home, known),
+            Arc::new(Terminals::default()),
+        )
+    };
+
+    let setup = open_setup();
+    setup.set("team-access:codex-acp", "manual_only", Screen::Elsewhere).unwrap();
+    setup.set("team-access:claude-agent-acp", "ask", Screen::Own).unwrap();
+    assert_eq!(setup.team_access_of("codex-acp"), icebow_proto::AgentTeamAccess::ManualOnly);
+    assert_eq!(setup.team_access_of("claude-agent-acp"), icebow_proto::AgentTeamAccess::Ask);
+
+    let settings = setup.settings();
+    let codex = settings.agents.iter().find(|a| a.id == "codex-acp").unwrap();
+    assert_eq!(codex.team_access, icebow_proto::AgentTeamAccess::ManualOnly);
+    let line = setup.providers_line();
+    assert!(line.contains("Codex (@codex, id: codex-acp, manual only)"), "{line}");
+    assert!(line.contains("Claude Code (@claude, id: claude-agent-acp, asks first)"), "{line}");
+
+    // Syncing a newer `allowed` timestamp resets `codex-acp` and survives reopen.
+    let prev_ts = setup.shared_config().agents.team_access["codex-acp"].updated_ms;
+    let mut incoming = SharedConfig::default();
+    incoming
+        .agents
+        .team_access
+        .insert("codex-acp".into(), SyncedText { updated_ms: prev_ts + 1_000, text: "allowed".into() });
+    setup.sync_config(&incoming).unwrap();
+    assert_eq!(setup.team_access_of("codex-acp"), icebow_proto::AgentTeamAccess::Allowed);
+
+    drop(setup);
+    let reopened = open_setup();
+    assert_eq!(reopened.team_access_of("codex-acp"), icebow_proto::AgentTeamAccess::Allowed);
+    assert_eq!(reopened.team_access_of("claude-agent-acp"), icebow_proto::AgentTeamAccess::Ask);
+    assert_eq!(reopened.shared_config().agents.team_access["codex-acp"].text, "allowed");
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&home);
+}

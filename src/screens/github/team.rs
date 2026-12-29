@@ -231,6 +231,7 @@ mod tests {
             needs_you: 0,
             total_members,
             has_tasks: false,
+            planned: false,
         };
         SessionSummary { id: SessionId(id.into()), links, team: Some(team), ..session() }
     }

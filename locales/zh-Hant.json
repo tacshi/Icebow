@@ -244,6 +244,7 @@
       "all_total_noun_passed": "全部 %{total} 項%{noun}通過",
       "approve": "核准",
       "approved": "已核准",
+      "auto_merge": "自動合併",
       "auto_merge_cancelled": "自動合併已取消",
       "auto_merge_cancelled_changes_requested": "自動合併已取消：要求修改",
       "auto_merge_cancelled_checks": "自動合併已取消：%{checks} 未通過",
@@ -253,7 +254,7 @@
       "awaiting_noun_awaiting_approval": "%{awaiting} 項%{noun}等待核准",
       "brainstorm_plan": "腦力激盪",
       "cancel_auto_merge": "取消自動合併",
-      "carry_on": "在工作階段中繼續",
+      "carry_on": "處理 PR",
       "changes_requested": "要求修改",
       "check": "檢查",
       "checks": "檢查",
@@ -289,7 +290,6 @@
       "merge_now": "立即合併",
       "merge_pr": "合併 PR",
       "merge_when_checks_pass": "檢查通過後合併",
-      "merge_without_approval": "未經核准直接合併",
       "merged_into_base": "已合併到 %{base}",
       "merges_when_checks_pass": "檢查通過後自動合併",
       "merging": "正在合併…",
@@ -319,7 +319,7 @@
       "review_comments_n": "審查評論（%{n}）",
       "review_it_then_choose_merge_pr_again": "請先審核，再重新選擇「合併 PR」。",
       "review_number_with": "審查 #%{number}，使用",
-      "review_with_agent": "讓代理審查",
+      "review_with_agent": "代理審查",
       "running_of_total_noun_running": "%{total} 項%{noun}中 %{running} 項執行中",
       "running_still_running": "%{running} 項仍在執行",
       "show_less": "收合",
@@ -1644,19 +1644,27 @@
       "automatic_wakes_paused_at_limit_posting": "自動喚醒已達上限並暫停。在此發布訊息即可重設計數。",
       "back_to_team": "返回團隊",
       "board": "看板",
+      "board_ref": "看板 %{seq}",
       "close_team_panel": "關閉團隊面板",
       "failed": "失敗",
       "host": "主機",
       "inspect": "查看",
       "inspect_blocked_session_m_title": "查看受阻工作階段 %{m_title}",
+      "jump": "定位",
       "lead": "負責人",
       "loading_team": "正在載入團隊…",
       "m_title_needs_your_approval": "%{m_title} 需要你核准",
       "m_title_state_inspect_session": "%{m_title}，%{state}，查看工作階段",
+      "mention_in_board": "在團隊看板中提及",
+      "mention_keys_hint": "↑↓ · Tab 或 ↵",
+      "mention_member": "提及團隊成員",
       "move_to": "移到",
+      "n_members": "%{n} 個成員",
       "n_needs_you": "%{n} 個需要你",
       "n_of_m_done": "已完成 %{done}/%{all}",
+      "n_posts": "%{n} 則動態",
       "n_stopped": "%{n} 個已停止",
+      "n_updates": "%{n} 則更新",
       "n_waiting": "%{n} 個等待中",
       "n_working": "%{n} 個工作中",
       "name_id_runs_on_computer_name_which_is_p": "%{name}（@%{id}）執行於與主電腦配對的 %{computer_name}。請用共享看板提及或協調它。",
@@ -1665,11 +1673,17 @@
       "no_child_sessions_started_yet": "還沒有啟動子工作階段。",
       "no_members_yet": "還沒有成員",
       "no_tasks_yet": "還沒有任務",
+      "notify_everyone": "通知團隊所有成員",
+      "one_member": "1 個成員",
+      "open_board": "開啟看板",
+      "open_board_at_seq": "開啟看板並定位至 %{seq}",
       "open_board_to_mention": "開啟看板以 @提及",
       "open_its_session": "開啟它的工作階段",
       "post": "發布",
       "post_to_board_session_or_all": "發布到看板（@工作階段 或 @all）…",
       "post_to_team_board": "發布到團隊看板",
+      "show_earlier_board_post_one": "展開較早的 1 則動態",
+      "show_earlier_board_posts": "展開較早的 %{n} 則動態",
       "starting": "啟動中",
       "stop_m_title": "停止 %{m_title}",
       "task_after": "在 %{tasks} 之後",
@@ -1680,14 +1694,21 @@
       "task_todo": "待辦",
       "tasks": "任務",
       "team": "團隊",
+      "team_board": "團隊看板",
       "team_board_is_empty_turn_reports_mention": "團隊看板是空的。輪次回報、@提及和你發布的訊息會顯示在這裡。",
       "team_n": "團隊 · %{n}",
       "team_summary": "團隊：%{summary}",
+      "to_all": "發給 @all",
       "unknown": "未知",
       "waiting": "等待中",
       "waiting_for_permission": "等待授權",
       "working": "工作中",
-      "you": "你"
+      "you": "你",
+      "make_this_session_a_team": "將此工作階段轉為團隊",
+      "make_this_session_a_team_about": "可在下方新增任務開始規劃，或選擇成員沿用目前上下文協作。",
+      "start_a_team": "建立團隊",
+      "start_a_team_ellipsis": "建立團隊…",
+      "team_ready_waiting_for_approval": "團隊已就緒——回覆目前請求後將自動啟動隊友。"
     },
     "settings_general": {
       "app_icon": "App 圖像",
@@ -2196,6 +2217,34 @@
       "use_face_id": "使用 Face ID",
       "use_optic_id": "使用 Optic ID",
       "use_touch_id": "使用 Touch ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "將 %{agent} 加入團隊",
+      "add_teammate": "新增成員",
+      "auto_lead_plans_and_picks": "自動 — 由主工作階段規劃任務並指派成員",
+      "choose_teammate": "選擇成員",
+      "click_to_switch_back_to_solo": "點擊切回單一工作階段",
+      "coordinate_multiple_agents": "協作多個代理",
+      "coordinate_multiple_agents_from_this_session": "在此工作階段協作多個代理",
+      "focus_is_optional": "分工可留空",
+      "lead_name": "主導：%{name}",
+      "n_teammates": "%{n} 名成員",
+      "new_worktree": "新工作樹",
+      "optional_focus_for_agent": "%{agent} 的分工（選填）",
+      "optional_focus_placeholder": "分工（選填）…",
+      "remove_agent_from_team": "從團隊移除 %{agent}",
+      "shared_folder": "共用目錄",
+      "start_as_a_team": "以團隊方式開始",
+      "start_team": "啟動團隊",
+      "start_team_auto": "啟動團隊（自動）",
+      "switch_to_solo": "切回單一工作階段",
+      "team_mode_auto_on": "團隊模式已開啟，自動指派",
+      "team_mode_n_members_on": "團隊模式已開啟，共 %{n} 名成員",
+      "worktree_for_agent_mode": "%{agent} 的工作區：%{mode}",
+      "change_agent": "切換代理",
+      "computer": "電腦",
+      "edit_focus": "編輯分工",
+      "one_teammate": "1 位隊友"
     }
   },
   "common": {
@@ -2272,7 +2321,9 @@
       "quote": "針對這段內容提問…",
       "quote_plan": "說明要如何調整這段內容…",
       "working": "在代理執行期間補充指示…",
-      "working_short": "說明下一步做什麼…"
+      "working_short": "說明下一步做什麼…",
+      "new_team": "描述團隊目標，輸入 @ 提及或 / 使用指令",
+      "new_team_short": "團隊目標…"
     },
     "session_folders": "工作階段資料夾…"
   },
@@ -2653,7 +2704,9 @@
     "you_answered_answers": "你回答了 %{answers}",
     "you_answered_nothing": "你未作回答",
     "you_chose_choice": "你選擇了「%{choice}」",
-    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}"
+    "you_chose_choice_title": "你選擇了「%{choice}」 — %{title}",
+    "started_team_auto": "已啟動團隊（自動）",
+    "started_team_members": "已啟動團隊 · %{members}"
   },
   "language": {
     "en": "英文",
@@ -2764,6 +2817,14 @@
       "zoom": {
         "sub": "放大或還原目前的分割窗格",
         "title": "放大／還原終端機窗格"
+      },
+      "start_team": {
+        "sub": "在目前工作階段規劃任務或新增成員",
+        "title": "建立團隊…"
+      },
+      "team": {
+        "sub": "開啟此工作階段的團隊、看板與任務",
+        "title": "開啟團隊"
       }
     },
     "footer": {
@@ -2795,7 +2856,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "用於瀏覽存放庫的 Azure DevOps 組織名稱（取自 dev.azure.com/<org>），以逗號分隔。留空將自動探索帳號下的組織。",
+          "description": "用於瀏覽存放庫的 Azure DevOps 組織名稱（取自 dev.azure.com/<org>），以逗號分隔。只有在權杖適用於所有可存取的組織時才可留空。",
           "label": "組織"
         }
       },
@@ -2807,7 +2868,7 @@
       "name": "Discord 頻道與訊息"
     },
     "figma": {
-      "description": "使用你的 Figma 連接器檢視 Figma 檔案、瀏覽團隊專案，以及讀取或發表設計留言。",
+      "description": "使用你的 Figma 連接器檢視 Figma 檔案、瀏覽團隊資料夾，以及讀取或發表設計留言。",
       "name": "Figma 設計稿與留言"
     },
     "linear": {
@@ -3186,8 +3247,8 @@
         "many": "子代理",
         "one": "子代理",
         "result": "執行結果",
-        "row_hide_a11y": "%{role}，%{state}。隱藏任務說明與執行結果",
-        "row_show_a11y": "%{role}，%{state}。顯示任務說明與執行結果",
+        "row_hide_a11y": "%{role}，%{state}。隱藏詳細資訊",
+        "row_show_a11y": "%{role}，%{state}。顯示詳細資訊",
         "running_count": "%{count} 個執行中",
         "running_done": "%{running} 個執行中 · %{done} 個已完成",
         "show_a11y": "%{heading}，%{summary}。顯示子代理",
@@ -3303,6 +3364,9 @@
         "move_down": "下移",
         "move_up": "上移",
         "order_title": "容錯移轉順序",
+        "restricted_note": "在「團隊」中設為「詢問」或「僅手動」的提供者不會參與自動容錯移轉。",
+        "skipped_ask": "已略過 — 在團隊中設為詢問",
+        "skipped_manual_only": "已略過 — 在團隊中設為僅手動",
         "title": "額度容錯移轉"
       },
       "guardian": {
@@ -3554,19 +3618,20 @@
       "gitlab_cli_ready": "這台電腦上的 GitLab CLI 已經登入。",
       "intro": "只需連線帳號一次，即可在你所有已配對的電腦間保持同步。",
       "key_hint": {
-        "atlassian": "點擊 Create API token 並以 email:token 格式貼上（或直接貼上 Data Center 個人存取權杖），接著到「設定 → 外掛 → Atlassian」填寫你的 Atlassian 網站網址。",
+        "atlassian": "點擊 Create API token（不要選有權限範圍的那個），並以 email:token 格式貼上。若使用 Data Center，請只貼上個人存取權杖。接著到「設定 → 外掛 → Atlassian」填寫你的 Atlassian 網站網址。",
+        "azure_devops": "在 Azure DevOps 開啟 User settings → Personal access tokens，點擊 New Token。選擇你的組織，允許 Code (Read & write)，再將權杖貼在下方。接著到「設定 → 外掛 → Azure DevOps」填寫組織名稱。",
         "cloudflare": "點選「建立權杖」，選擇「編輯 Cloudflare Workers」範本（Account Settings: Read 與 Workers Scripts: Edit），再貼到下方。也可貼上 account_id:token 指定特定帳號。",
-        "discord": "建立應用程式 → Bot → Reset Token 並啟用 Message Content Intent。前往 OAuth2 → URL Generator 將機器人邀請至伺服器，再將機器人權杖貼在下方。",
-        "figma": "開啟 Security 分頁，點擊 Generate new token，啟用 file_content:read、file_comments:read 與 file_comments:write，然後貼在下方。",
+        "discord": "建立應用程式，在 Bot 頁面點擊 Reset Token 並啟用 Message Content Intent。前往 OAuth2 → URL Generator 勾選 bot，再勾選 View Channels、Read Message History 與 Send Messages，然後開啟產生的連結，將機器人加入你的伺服器。最後將機器人權杖貼在下方。",
+        "figma": "開啟 Security 分頁，點擊 Generate new token。啟用 current_user:read、file_content:read、file_comments:read、file_comments:write 與 folders:read，然後將權杖貼在下方。",
         "linear": "開啟 Account → Security & Access → Personal API keys，建立名稱為 Icebow 的金鑰並貼在下方。",
-        "notion": "點擊 New integration (Internal) 並拷貝 Internal Integration Secret。接著在 Notion 中透過 ••• → Connections 將需要的頁面分享給它。",
-        "slack": "建立或開啟應用程式 → OAuth & Permissions。新增機器人權限 channels:read、channels:history、groups:read 與 chat:write（若需搜尋請另加使用者權限 search:read），點擊 Install to Workspace，貼上 xoxb- 或 xoxp- 權杖，並將機器人邀請至頻道。"
+        "notion": "點擊 New connection，選擇 API token 並建立。在 Configuration 確認 Read content 與 Insert content 已開啟，再拷貝 API token。接著在 Content access 選擇 Icebow 可以使用的頁面。",
+        "slack": "建立或開啟應用程式 → OAuth & Permissions。新增機器人權限 channels:read、channels:history、groups:read、groups:history 與 chat:write（若需搜尋請另加使用者權限 search:read），點擊 Install to Workspace，貼上 xoxb- 或 xoxp- 權杖，並將機器人邀請至頻道。"
       },
       "key_label": {
         "cloudflare": "API 權杖",
         "default": "個人 API 金鑰",
         "discord": "機器人權杖",
-        "notion": "內部整合密鑰",
+        "notion": "API 權杖",
         "slack": "OAuth 權杖"
       },
       "key_placeholder": {
@@ -3612,11 +3677,15 @@
       "perm": {
         "cloudflare_accounts": "檢視你的 Cloudflare 帳號",
         "cloudflare_workers": "發布與更新 Cloudflare Workers",
-        "confluence_read": "讀取 Confluence 頁面",
+        "confluence_search": "搜尋 Confluence 頁面",
         "count_many": "%{count} 項權限",
         "count_one": "1 項權限",
         "draft_send_email": "以你的名義撰寫草稿及寄送電子郵件",
         "edit_calendars": "建立、編輯及刪除行事曆活動",
+        "figma_comment_write": "在 Figma 檔案中發表留言",
+        "figma_comments": "讀取 Figma 檔案中的留言",
+        "figma_files": "檢視 Figma 檔案",
+        "figma_folders": "瀏覽 Figma 團隊資料夾",
         "jira_read": "檢視 Jira 議題",
         "jira_write": "建立與編輯 Jira 議題",
         "linear_read": "檢視議題與專案",
@@ -3627,14 +3696,19 @@
           "accounts": "帳號",
           "calendar": "行事曆",
           "channels": "頻道",
+          "comments": "留言",
           "confluence": "Confluence",
           "edit_calendar": "編輯行事曆",
           "edit_jira": "編輯 Jira",
           "email": "電子郵件",
+          "files": "檔案",
+          "folders": "資料夾",
           "jira": "Jira",
+          "post_comments": "發表留言",
           "private_channels": "私人頻道",
           "read": "讀取",
           "read_messages": "讀取訊息",
+          "read_private_channels": "讀取私人頻道",
           "search": "搜尋",
           "send_email": "寄送郵件",
           "send_messages": "傳送訊息",
@@ -3644,6 +3718,7 @@
         "slack_channels": "檢視公開頻道",
         "slack_history": "讀取公開頻道訊息",
         "slack_private": "檢視私人頻道",
+        "slack_private_history": "讀取私人頻道訊息",
         "slack_search": "搜尋訊息",
         "slack_write": "傳送訊息",
         "view_calendars": "檢視你的行事曆"
@@ -3823,7 +3898,8 @@
       "projects": "專案",
       "schedules": "排程",
       "sessions": "工作階段",
-      "shortcuts": "快速鍵"
+      "shortcuts": "快速鍵",
+      "teams": "團隊"
     },
     "network": {
       "allow_previews": {
@@ -4054,7 +4130,7 @@
       "host_running": "Icebow 主機正在執行",
       "let_me_pick": "由我選擇",
       "model_choice": {
-        "about_any": "代理可使用任何已啟用的供應商和模型，僅在額度不足時詢問你。",
+        "about_any": "代理可使用任意已允許的提供者與模型，僅在提供者需要核准或額度偏低時詢問你。",
         "about_defaults": "當代理請求非預設模型或思考強度時，暫停並請求核准。",
         "about_pick": "代理每次啟動工作階段時都會暫停，由你選擇供應商、模型和思考強度。",
         "title": "代理模型選擇"
@@ -4472,6 +4548,28 @@
       "reset_all": "全部重設",
       "reset_title": "重設快速鍵",
       "tip": "提示：在 Icebow 任意位置對卡片按鈕或工具列按鈕按右鍵，即可直接綁定或修改快速鍵。"
+    },
+    "teams": {
+      "approvals": {
+        "title": "核准",
+        "unasked_off_note": "目前在此電腦上代理啟動新工作階段前會先詢問你。在核准卡片中選擇「一律允許」後，即可在此規則下自動啟動工作階段。"
+      },
+      "limits": {
+        "host_only_note": "模型選擇與工作階段上限需在 %{host} 的螢幕上修改。",
+        "title": "限制"
+      },
+      "providers": {
+        "about_allowed": "允許代理啟動工作階段、呼叫協同諮詢與容錯移轉。",
+        "about_ask": "不參與自動路由與容錯移轉；代理啟動或諮詢前會先詢問你。",
+        "about_manual_only": "不參與自動路由與容錯移轉；直接拒絕代理的啟動與諮詢請求。",
+        "access_a11y": "%{name} 的團隊權限",
+        "allowed": "允許",
+        "ask": "詢問",
+        "empty": "尚未安裝已啟用的提供者。",
+        "footnote": "控制代理在新團隊工作階段、側邊協同諮詢、自動路由與額度容錯移轉中可以使用哪些提供者。你自己啟動的工作階段與 @ 提及不受限制。",
+        "manual_only": "僅手動",
+        "title": "提供者"
+      }
     },
     "title": "設定",
     "welcome": {

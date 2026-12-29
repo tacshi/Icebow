@@ -51,6 +51,7 @@ use self::{
     plugins::DesktopPlugins,
     shared::load_shared_config,
 };
+pub(crate) use crate::host::TeamDraftMember;
 use crate::{
     drafts::Drafts,
     host::{Host, Place, Shared},
@@ -193,6 +194,8 @@ pub(crate) struct Desk {
     stage: Stage,
     sign_ins: sign_in::SignIns,
     sidecar_drafts: Signal<HashMap<(PathBuf, Option<SessionId>), SidecarDraft>>,
+    team_next_uid: Stored<u64>,
+    team_setup_for: Signal<Option<(PathBuf, SessionId)>>,
     sidecar_panes: Signal<HashMap<order::SessionKey, sidecars::SessionSidecarPane>>,
     sidecar_tracker: Stored<sidecars::SidecarActivityTracker>,
     sidecar_unread_version: Signal<u64>,
@@ -269,6 +272,8 @@ impl Desk {
             stage,
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
+            team_next_uid: stored(1),
+            team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
@@ -338,6 +343,8 @@ impl Desk {
             stage,
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
+            team_next_uid: stored(1),
+            team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
@@ -407,6 +414,8 @@ impl Desk {
             stage,
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
+            team_next_uid: stored(1),
+            team_setup_for: signal(None),
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
@@ -849,6 +858,20 @@ impl Desk {
         let key = (untracked(|| host.place().home().clone()), id.clone());
         let made = || self.owner.run(crate::drafts::Reply::new);
         self.replies.with(|replies| *replies.entry(key).or_insert_with(made))
+    }
+
+    /// Moves what was written in the Stage to session `(host, id)` into its own Line, for when it is
+    /// open in Main and no longer in the Stage. It waits while the Line changes an earlier message.
+    pub(crate) fn move_reply_to_line(&self, host: Host, id: &SessionId) {
+        let reply = self.reply_to(host, id);
+        let words = reply.draft().get();
+        if (words.is_empty() && !reply.has_attached()) || self.drafts.editing().get().is_some() {
+            return;
+        }
+        untracked(|| {
+            let line = (host.place().home().clone(), Some(id.clone()));
+            batch(|| self.drafts.put_back(&line, reply.take(words)));
+        });
     }
 
     /// Debounced cross-device sync for unsent existing-session composer drafts.

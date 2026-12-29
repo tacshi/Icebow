@@ -575,6 +575,31 @@ impl Store {
         update_session_column_if_changed(&mut self.db, id, "title", Some(name))
     }
 
+    /// Applies an agent-reported session title (`session_info_update`) only while the session's
+    /// title is unsettled and it is not a bound sidecar, settling the title once accepted.
+    pub(crate) fn name_by_agent(&mut self, session: &SessionId, name: &str) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: Option<(String, i64)> = tx
+            .query_row("SELECT title, title_settled FROM sessions WHERE id = ?1 AND role_meta IS NULL", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((before, 0)) = current else { return Ok(None) };
+        tx.execute("UPDATE sessions SET title = ?2, title_settled = 1 WHERE id = ?1", params![id, name])?;
+        let event = (before != name).then(|| changed(&tx, id)).transpose()?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Marks a session's title as settled so later agent `session_info_update` titles do not
+    /// replace it.
+    pub(crate) fn settle_title(&mut self, session: &SessionId) -> Result<()> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(()) };
+        self.db.execute("UPDATE sessions SET title_settled = 1 WHERE id = ?1 AND title_settled = 0", [id])?;
+        Ok(())
+    }
+
     pub(crate) fn predict(&mut self, session: &SessionId, next: Option<&str>) -> Result<Option<Event>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1527,8 +1552,8 @@ fn insert_forked_session(
     let public_id = alloc_public_id(tx)?;
     let made = tx.execute(
         "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops,
-             created_ms, agent_session, forks, items, attached)
-         SELECT ?8, title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, agents, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7
+             created_ms, agent_session, forks, items, attached, title_settled)
+         SELECT ?8, title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, agents, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7, 1
          FROM sessions WHERE id = ?1",
         params![
             source,
@@ -1622,10 +1647,10 @@ fn record_steered_items(
     }
     let added = 1 + i64::from(before.is_some());
     let sql = if queued.is_some() {
-        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3, stall_warning = NULL
+        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3, stall_warning = NULL, title_settled = 1
          WHERE id = ?1 AND state = 'running' RETURNING items, turns"
     } else {
-        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3, stall_warning = NULL
+        "UPDATE sessions SET items = items + ?4, updated_ms = ?2, hops = ?3, stall_warning = NULL, title_settled = 1
          WHERE id = ?1 AND state IN ('running', 'waiting') RETURNING items, turns"
     };
     let updated: Option<(Seq, i64)> =

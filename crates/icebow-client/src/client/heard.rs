@@ -27,6 +27,7 @@ impl Keeper {
         emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
         emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
         emit(&self.hear, Update::SupportsTeamTasks(theirs.has(Feature::TeamTasks)));
+        emit(&self.hear, Update::SupportsTeamStart(theirs.has(Feature::TeamStart)));
         emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
         emit(&self.hear, Update::SupportsAutoMerge(theirs.has(Feature::AutoMerge)));
         emit(&self.hear, Update::RewindsFiles(theirs.has(Feature::RewindFiles)));

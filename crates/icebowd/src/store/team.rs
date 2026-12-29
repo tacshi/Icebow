@@ -78,6 +78,9 @@ pub(crate) enum TeamInfo {
 /// State-mutating Team operations executed atomically through [`Store::team_mutate`].
 pub(crate) enum TeamOp<'a> {
     Ensure(&'a SessionId),
+    /// Marks `root` as explicitly started or promoted as a team lead so it surfaces as a team even
+    /// before its first task or child session exists.
+    MarkPlanned(&'a SessionId),
     RegisterLocal {
         root: &'a SessionId,
         parent: &'a SessionId,
@@ -210,14 +213,14 @@ fn parse_tasks(tasks_json: Option<&str>) -> Vec<Task> {
 }
 
 fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<Event>> {
-    let Some(root_id): Option<String> = tx
+    let Some((root_id, planned)): Option<(String, bool)> = tx
         .query_row(
-            "SELECT COALESCE(s.public_id, 'w' || s.id)
+            "SELECT COALESCE(s.public_id, 'w' || s.id), COALESCE(t.planned, 0) != 0
              FROM teams t
              JOIN sessions s ON s.id = t.root_session_id
              WHERE t.root_session_id = ?1",
             [root_row],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?
     else {
@@ -271,7 +274,7 @@ fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<
         [root_row],
         |row| row.get(0),
     )?;
-    let meta = if total_members == 0 && !has_tasks {
+    let meta = if total_members == 0 && !has_tasks && !planned {
         None
     } else {
         Some(SessionTeam {
@@ -284,6 +287,7 @@ fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<
             needs_you,
             total_members,
             has_tasks,
+            planned,
         })
     };
     let encoded = meta.as_ref().map(serde_json::to_string).transpose()?;
@@ -598,17 +602,19 @@ fn snapshot_in(
 
 fn active_teams_in(db: &Connection, max_wakes: u32) -> Result<Vec<TeamSnapshot>> {
     let mut stmt = db.prepare(
-        "SELECT t.root_session_id
+        "SELECT t.root_session_id, COALESCE(t.planned, 0) != 0
          FROM teams t
          JOIN sessions s ON s.id = t.root_session_id
          WHERE s.archived = 0
          ORDER BY t.updated_ms DESC",
     )?;
-    let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Vec::with_capacity(rows.len());
-    for root_row in rows {
+    for (root_row, planned) in rows {
         if let Some(snap) = load_snapshot_in(db, root_row, None, max_wakes)?
-            && !(snap.members.is_empty() && snap.posts.is_empty() && snap.tasks.is_empty())
+            && (planned || !(snap.members.is_empty() && snap.posts.is_empty() && snap.tasks.is_empty()))
         {
             out.push(snap);
         }
@@ -708,6 +714,20 @@ fn ensure_in(db: &mut Connection, root: &SessionId) -> Result<TeamMut> {
     Ok(TeamMut::Ensured(ev))
 }
 
+fn mark_planned_in(db: &mut Connection, root: &SessionId) -> Result<TeamMut> {
+    let now = now_ms();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let root_row = row_in(&tx, root)?;
+    tx.execute(
+        "INSERT INTO teams (root_session_id, planned, created_ms, updated_ms) VALUES (?1, 1, ?2, ?2)
+         ON CONFLICT(root_session_id) DO UPDATE SET planned = 1, updated_ms = excluded.updated_ms",
+        params![root_row, now],
+    )?;
+    let ev = recompute_root_meta_in(&tx, root_row)?;
+    tx.commit()?;
+    Ok(TeamMut::Ensured(ev))
+}
+
 fn register_local_in(db: &mut Connection, root: &SessionId, parent: &SessionId, member: &SessionId) -> Result<TeamMut> {
     let now = now_ms();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -737,6 +757,7 @@ fn register_local_in(db: &mut Connection, root: &SessionId, parent: &SessionId, 
         needs_you: 0,
         total_members: 0,
         has_tasks: false,
+        planned: false,
     };
     let encoded_child = serde_json::to_string(&child_meta)?;
     tx.execute("UPDATE sessions SET team_meta = ?2 WHERE id = ?1", params![member_row, encoded_child])?;
@@ -823,6 +844,7 @@ fn bind_remote_child_meta_in(
         needs_you: 0,
         total_members: 0,
         has_tasks: false,
+        planned: false,
     };
     let encoded = serde_json::to_string(&meta)?;
     tx.execute("UPDATE sessions SET team_meta = ?2 WHERE id = ?1", params![member_row, encoded])?;
@@ -1135,6 +1157,7 @@ pub(super) fn answer(db: &Connection, query: TeamQuery<'_>) -> Result<TeamInfo> 
 pub(super) fn change(db: &mut Connection, op: TeamOp<'_>) -> Result<TeamMut> {
     match op {
         TeamOp::Ensure(root) => ensure_in(db, root),
+        TeamOp::MarkPlanned(root) => mark_planned_in(db, root),
         TeamOp::RegisterLocal { root, parent, member } => register_local_in(db, root, parent, member),
         TeamOp::RegisterRemote { root, reg } => register_remote_in(db, root, reg),
         TeamOp::BindRemoteChildMeta { member, root, root_host, root_computer } => {
@@ -1372,5 +1395,31 @@ mod tests {
         assert_eq!(live(&store), 2);
         store.settle(&child, icebow_proto::SessionState::Done, "Done").unwrap();
         assert_eq!(live(&store), 1);
+    }
+
+    #[test]
+    fn mark_planned_surfaces_auto_team_without_promoting_ordinary_single_child() {
+        let mut store = temp_store();
+        let auto_root = open_test_session(&mut store, "Review auth", "Starting");
+        let TeamMut::Ensured(Some(Event::Session { session, .. })) =
+            store.team_mutate(TeamOp::MarkPlanned(&auto_root)).unwrap()
+        else {
+            panic!("expected Ensured session event for planned team");
+        };
+        let meta = session.team.expect("planned team metadata");
+        assert!(meta.is_root && meta.planned && meta.total_members == 0 && !meta.has_tasks);
+
+        let TeamInfo::Active(active) = store.team_query(TeamQuery::Active { max_wakes: 24 }).unwrap() else {
+            panic!("expected Active");
+        };
+        assert!(active.iter().any(|snap| snap.root == auto_root), "planned auto team must stay active");
+
+        // An ordinary session with one child still has planned = false.
+        let solo = open_test_session(&mut store, "Solo parent", "Working");
+        let one_child = open_test_session(&mut store, "One child", "Working");
+        store.team_mutate(TeamOp::RegisterLocal { root: &solo, parent: &solo, member: &one_child }).unwrap();
+        let solo_summary = store.summary(&solo).unwrap().unwrap();
+        let solo_meta = solo_summary.team.unwrap();
+        assert!(!solo_meta.planned && solo_meta.total_members == 1 && !solo_meta.has_tasks);
     }
 }

@@ -123,7 +123,12 @@ impl Sessions {
         Ok(changed)
     }
 
-    fn edit_task(&self, root: &SessionId, by: Option<&SessionId>, edit: &TeamTaskEdit) -> Result<TaskEdited> {
+    pub(super) fn edit_task(
+        &self,
+        root: &SessionId,
+        by: Option<&SessionId>,
+        edit: &TeamTaskEdit,
+    ) -> Result<TaskEdited> {
         let TeamMut::TaskEdited(edited) = self.store().team_mutate(TeamOp::EditTask { root, by, edit })? else {
             bail!("unexpected outcome of changing a task")
         };

@@ -12,7 +12,7 @@ use crate::ui::button::{
 };
 use crate::ui::layout::system_menu;
 use crate::ui::{
-    icons::{Icon, icon},
+    icons::{Emblem, Icon, ProviderLogo, icon},
     motion,
     text::{STRONG, Type, label},
 };
@@ -23,9 +23,24 @@ pub struct BarAction {
     pub key: SharedString,
     pub icon: Icon,
     pub symbol: &'static str,
+    /// Shown in place of `icon` and `symbol`: on its tile in the menu Icebow draws, and as its mark
+    /// alone in the systems' own.
+    pub logo: Option<ProviderLogo>,
     pub name: SharedString,
     pub checked: bool,
     pub press: Rc<dyn Fn()>,
+}
+
+impl BarAction {
+    /// What iOS shows: an SF Symbol's name, or a logo's mark as SVG.
+    fn system_symbol(&self) -> SharedString {
+        self.logo.map_or_else(|| self.symbol.into(), |logo| logo.menu_symbol().into())
+    }
+
+    /// What Android shows, as SVG.
+    fn system_svg(&self) -> String {
+        self.logo.map_or_else(|| self.icon.bar_symbol(), ProviderLogo::menu_symbol)
+    }
 }
 
 type BarMenu = Rc<dyn Fn() -> Vec<BarAction>>;
@@ -186,8 +201,9 @@ impl BarButton {
                 return Some(item.on_press(move || press()));
             }
             let entries = actions.into_iter().map(|action| {
+                let entry = MenuItem::new(action.name.as_str()).symbol(action.system_symbol().as_str());
                 let press = action.press;
-                let entry = MenuItem::new(action.name.as_str()).symbol(action.symbol).on_select(move || press());
+                let entry = entry.on_select(move || press());
                 if action.checked { entry.checked(true) } else { entry }
             });
             return Some(item.menu(entries));
@@ -373,8 +389,8 @@ fn bar_menu_items(actions: &[BarAction]) -> Vec<MenuButtonItem> {
         .iter()
         .map(|action| {
             let item = MenuButtonItem::new(action.key.clone(), action.name.clone())
-                .icon(action.symbol)
-                .svg(action.icon.bar_symbol());
+                .icon(action.system_symbol())
+                .svg(action.system_svg());
             if action.checked { item.checked(true) } else { item }
         })
         .collect()
@@ -404,6 +420,7 @@ fn bar_menu_trigger(
     let list = move || {
         let rows = menu().into_iter().map(|action| {
             let press = action.press;
+            let emblem = action.logo.map_or(Emblem::Glyph(action.icon), Emblem::Logo);
             let row = nsh_base::button()
                 .flex_row()
                 .items_center()
@@ -422,7 +439,7 @@ fn bar_menu_trigger(
                     listed.set(false);
                     press();
                 })
-                .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(icon(action.icon, 16.0)))
+                .child(view().flex_shrink_0().text_color(crate::ui::paint::MUTED_FG).child(emblem.drawn(16.0)))
                 .child(label(action.name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1));
             if action.checked {
                 row.child(view().flex_shrink_0().text_color(crate::ui::paint::LIVE).child(icon(Icon::Check, 14.0)))
@@ -523,7 +540,7 @@ pub fn foot_menu_button(
         let count_menu = menu.clone();
         let many = computed(move || count_menu().len() > 1);
         return dynamic(move || {
-            let trigger = foot_dock_button(glyph, name, open, badge);
+            let trigger = foot_dock_button(move || glyph.into(), name, open, badge);
             if many.get() {
                 bar_menu_trigger(key, name, menu.clone(), trigger, Placement::Top, Align::Start)
             } else {
@@ -540,7 +557,7 @@ pub fn foot_menu_button(
         })
         .into_element();
     }
-    let trigger = foot_dock_button(glyph, name, open, badge);
+    let trigger = foot_dock_button(move || glyph.into(), name, open, badge);
     bar_menu_trigger(key, name, menu, trigger, Placement::Top, Align::Start)
 }
 
@@ -555,6 +572,7 @@ mod tests {
                 key: "look-at-screen".into(),
                 icon: Icon::Screen,
                 symbol: "display",
+                logo: None,
                 name: "Screen".into(),
                 checked: false,
                 press: Rc::new(|| {}),
@@ -563,6 +581,7 @@ mod tests {
                 key: "terminal-button".into(),
                 icon: Icon::Terminal,
                 symbol: "terminal",
+                logo: None,
                 name: "Terminal".into(),
                 checked: true,
                 press: Rc::new(|| {}),
@@ -581,6 +600,12 @@ mod tests {
         assert_eq!(items[1].icon.as_deref(), Some("terminal"));
         assert!(items[1].svg.as_deref().is_some_and(|s| s.starts_with("<svg ")));
         assert_eq!(items[1].checked, Some(true));
+
+        let linear = BarAction { logo: Some(ProviderLogo::Linear), ..actions[0].clone() };
+        let mark = ProviderLogo::Linear.menu_symbol();
+        let item = &bar_menu_items(&[linear])[0];
+        assert_eq!(item.icon.as_deref(), Some(mark.as_str()), "iOS draws a logo's mark, not the symbol");
+        assert_eq!(item.svg.as_deref(), Some(mark.as_str()), "and so does Android");
 
         let empty = BarButton::menu("computer-tools", Icon::Computer, "display", || "Computer tools".into(), Vec::new);
         assert!(empty.item().is_none(), "an empty bar menu produces no header item");
@@ -603,6 +628,7 @@ mod tests {
                     key: "look-at-screen:one".into(),
                     icon: Icon::Screen,
                     symbol: "display",
+                    logo: None,
                     name: "Mac Studio".into(),
                     checked: false,
                     press: Rc::new(|| {}),
@@ -611,6 +637,52 @@ mod tests {
         )
         .press_single();
         assert!(single.item().is_some(), "a single-action press_single bar button produces a direct header item");
+    }
+
+    #[test]
+    fn a_menu_icebow_draws_shows_a_plugins_logo_beside_the_others_glyphs() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn Apps() -> impl IntoElement {
+            let app = |key: &'static str, icon, logo| BarAction {
+                key: key.into(),
+                icon,
+                symbol: "app",
+                logo,
+                name: key.into(),
+                checked: false,
+                press: Rc::new(|| {}),
+            };
+            let apps =
+                move || vec![app("Linear", Icon::Board, Some(ProviderLogo::Linear)), app("OTA", Icon::Bolt, None)];
+            view().size_full().justify_end().child(foot_menu_button(
+                "apps",
+                Icon::Plugin,
+                || "Apps".into(),
+                || false,
+                || None,
+                apps,
+                true,
+            ))
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<Apps>())).unwrap();
+        app.wait_for("id:apps").unwrap();
+        app.press("id:apps").unwrap();
+        app.wait_for("text:Linear").unwrap();
+        app.wait_for("text:OTA").unwrap();
+        app.settle();
+
+        // Only a logo's tile is 16 square and clips, as it rounds its corners.
+        let nodes = app.screen().layout_nodes();
+        let logos: Vec<_> =
+            nodes.iter().filter(|n| n.clips && n.bounds.size == Size::new(Points(16.0), Points(16.0))).collect();
+        assert_eq!(logos.len(), 1, "the plugin with a logo wears it, and the other its glyph");
+        let row = app.screen().layout("id:Linear").unwrap().expect("Linear is laid out").bounds;
+        let logo = logos[0].bounds;
+        assert!(logo.origin.y >= row.origin.y && logo.origin.y.0 < row.origin.y.0 + row.size.height.0);
     }
 
     #[test]

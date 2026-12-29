@@ -46,6 +46,9 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
     for opt in config.agents.options.values_mut() {
         opt.updated_ms = opt.updated_ms.min(max_ms);
     }
+    for access in config.agents.team_access.values_mut() {
+        access.updated_ms = access.updated_ms.min(max_ms);
+    }
     for rex in config.rex_hosts.values_mut() {
         rex.updated_ms = rex.updated_ms.min(max_ms);
     }
@@ -117,7 +120,39 @@ impl Setup {
                 options.insert(rest.to_owned(), SyncedText { updated_ms, text: String::new() });
             }
         }
-        Ok(SyncedAgentPrefs { default_agent, auto_failover, failover_order, compact_at, guardian, options })
+        let mut team_access = BTreeMap::new();
+        for (key, value) in s.under(TEAM_ACCESS)? {
+            let Some(rest) = key.strip_prefix(TEAM_ACCESS) else { continue };
+            if rest.is_empty() || rest.len() > MAX_SYNCED_OPTION_BYTES || value.len() > MAX_SYNCED_OPTION_BYTES {
+                continue;
+            }
+            let Some(access) = AgentTeamAccess::parse(&value) else { continue };
+            let updated_ms = ts(&format!("{TEAM_ACCESS_AT}{rest}"))?.unwrap_or(1);
+            team_access.insert(rest.to_owned(), SyncedText { updated_ms, text: access.as_str().to_owned() });
+        }
+        for (key, raw_ts) in s.under(TEAM_ACCESS_AT)? {
+            let Some(rest) = key.strip_prefix(TEAM_ACCESS_AT) else { continue };
+            if team_access.contains_key(rest) || rest.is_empty() || rest.len() > MAX_SYNCED_OPTION_BYTES {
+                continue;
+            }
+            if let Ok(updated_ms) = raw_ts.parse::<u64>()
+                && updated_ms > 0
+            {
+                team_access.insert(
+                    rest.to_owned(),
+                    SyncedText { updated_ms, text: AgentTeamAccess::Allowed.as_str().to_owned() },
+                );
+            }
+        }
+        Ok(SyncedAgentPrefs {
+            default_agent,
+            auto_failover,
+            failover_order,
+            compact_at,
+            guardian,
+            options,
+            team_access,
+        })
     }
 
     pub(super) fn write_stamped(&self, key: &str, ts_key: &str, value: Option<&str>) -> Result<()> {
@@ -456,6 +491,27 @@ impl Setup {
                     s.unset(&val_key)?;
                 } else {
                     s.set(&val_key, &entry.text)?;
+                }
+                s.set(&at_key, &entry.updated_ms.to_string())?;
+                wrote = true;
+            }
+            for (agent_id, entry) in &merged.team_access {
+                if before.team_access.get(agent_id) == Some(entry) || entry.updated_ms == 0 {
+                    continue;
+                }
+                if agent_id.is_empty()
+                    || agent_id.len() > MAX_SYNCED_OPTION_BYTES
+                    || entry.text.len() > MAX_SYNCED_OPTION_BYTES
+                {
+                    continue;
+                }
+                let Some(access) = AgentTeamAccess::parse(&entry.text) else { continue };
+                let val_key = format!("{TEAM_ACCESS}{agent_id}");
+                let at_key = format!("{TEAM_ACCESS_AT}{agent_id}");
+                if access.is_default() {
+                    s.unset(&val_key)?;
+                } else {
+                    s.set(&val_key, access.as_str())?;
                 }
                 s.set(&at_key, &entry.updated_ms.to_string())?;
                 wrote = true;

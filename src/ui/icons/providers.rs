@@ -77,11 +77,18 @@ impl ProviderLogo {
 
     /// Full-bleed `24x24` app-badge tile SVG `data:` URL for a connection row's leading slot.
     pub fn badge_source(self) -> String {
-        let markup = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{}</svg>"##, self.body());
-        data_url(&markup)
+        let Artwork { ground, mark } = self.artwork();
+        data_url(&format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{ground}{mark}</svg>"##))
     }
 
-    fn body(self) -> String {
+    /// The mark without its tile, for a system's menu: that tints an image's shape in one colour,
+    /// which would make the tile a plain square. Cropped to be about as large as the glyphs beside it.
+    pub fn menu_symbol(self) -> String {
+        let mark = self.artwork().mark;
+        format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="2 2 20 20">{mark}</svg>"##)
+    }
+
+    fn artwork(self) -> Artwork {
         match self {
             Self::GitHub => tile(
                 "#24292F",
@@ -187,19 +194,27 @@ impl ProviderLogo {
     }
 }
 
+/// A logo's drawing: what fills its tile, if anything, and its mark over that.
+struct Artwork {
+    ground: String,
+    mark: String,
+}
+
 /// A mark with no tile background, drawn over the surface `provider_tile` provides.
-fn clear(glyph: &str) -> String {
-    glyph.to_owned()
+fn clear(glyph: &str) -> Artwork {
+    Artwork { ground: String::new(), mark: glyph.to_owned() }
 }
 
-fn flat(background: &str, glyph: &str) -> String {
-    format!(r##"<rect width="24" height="24" fill="{background}"/>{glyph}"##)
+fn flat(background: &str, glyph: &str) -> Artwork {
+    let ground = format!(r##"<rect width="24" height="24" fill="{background}"/>"##);
+    Artwork { ground, mark: glyph.to_owned() }
 }
 
-fn tile(top: &str, bottom: &str, glyph: &str) -> String {
-    format!(
-        r##"<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient></defs><rect width="24" height="24" fill="url(#bg)"/>{glyph}"##
-    )
+fn tile(top: &str, bottom: &str, glyph: &str) -> Artwork {
+    let ground = format!(
+        r##"<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient></defs><rect width="24" height="24" fill="url(#bg)"/>"##
+    );
+    Artwork { ground, mark: glyph.to_owned() }
 }
 
 fn mark(transform: &str, fill: &str, path: &str) -> String {

@@ -15,9 +15,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_client::{Client, SubscribeMode};
 use icebow_proto::{
-    AGENT_AUTO, AgentModelChoice, AgentOffer, Asker, Branching, Choice, ChoiceKind, Chosen, Computer, Errand,
-    ErrandOffer, ErrandState, HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId,
-    SessionSummary, THIS_COMPUTER, TeamTask, active_option_name, match_option_choice,
+    AGENT_AUTO, AgentModelChoice, AgentOffer, AgentTeamAccess, Asker, Branching, Choice, ChoiceKind, Chosen, Computer,
+    Errand, ErrandOffer, ErrandState, HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying,
+    SessionId, SessionSummary, THIS_COMPUTER, TeamTask, active_option_name, match_option_choice,
 };
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -353,37 +353,73 @@ struct ResolvedLaunch {
     default_model: String,
     non_default: bool,
     low_quota: Option<(String, u8)>,
+    team_access: AgentTeamAccess,
     enabled_agents: Vec<AgentOffer>,
     routed_provider: bool,
     routing_note: Option<String>,
 }
 
-fn healthy_alternatives(enabled: &[&AgentOffer], skip_id: &str) -> String {
-    let others: Vec<String> = enabled
-        .iter()
-        .filter(|a| {
-            a.id != skip_id
-                && a.signed_in != Some(false)
-                && !a.quota.as_ref().is_some_and(icebow_proto::AgentQuota::is_spent)
-        })
-        .map(|a| {
-            let model = OptionKind::Model.chosen_name(&a.options);
-            if model.is_empty() { format!("{} ({})", a.name, a.id) } else { format!("{} ({}, {model})", a.name, a.id) }
-        })
-        .collect();
-    if others.is_empty() {
-        "No other healthy provider is enabled on that computer.".to_owned()
-    } else {
-        format!("Healthy alternatives: {}.", others.join(", "))
+fn merge_caller_team_access(agents: &mut [AgentOffer], caller_access: &HashMap<String, AgentTeamAccess>) {
+    if caller_access.is_empty() {
+        return;
+    }
+    for agent in agents {
+        if let Some(&access) = caller_access.get(&agent.id) {
+            agent.team_access = agent.team_access.max(access);
+        }
     }
 }
 
+fn healthy_alternatives(enabled: &[&AgentOffer], skip_id: &str) -> String {
+    let mut allowed: Vec<String> = Vec::new();
+    let mut asking: Vec<String> = Vec::new();
+    for a in enabled {
+        if a.id == skip_id
+            || a.signed_in == Some(false)
+            || a.quota.as_ref().is_some_and(icebow_proto::AgentQuota::is_spent)
+            || a.team_access == AgentTeamAccess::ManualOnly
+        {
+            continue;
+        }
+        let model = OptionKind::Model.chosen_name(&a.options);
+        let desc = match (model.is_empty(), a.team_access == AgentTeamAccess::Ask) {
+            (true, false) => format!("{} ({})", a.name, a.id),
+            (false, false) => format!("{} ({}, {model})", a.name, a.id),
+            (true, true) => format!("{} ({}, asks first)", a.name, a.id),
+            (false, true) => format!("{} ({}, {model}, asks first)", a.name, a.id),
+        };
+        if a.team_access == AgentTeamAccess::Allowed {
+            allowed.push(desc);
+        } else {
+            asking.push(desc);
+        }
+    }
+    allowed.extend(asking);
+    if allowed.is_empty() {
+        "No other healthy allowed provider is enabled on that computer.".to_owned()
+    } else {
+        format!("Healthy alternatives: {}.", allowed.join(", "))
+    }
+}
+
+#[cfg(test)]
 fn resolve_launch(
     aim: &Aim,
     settings: &HostSettings,
     active_load: &HashMap<String, usize>,
 ) -> Result<Option<ResolvedLaunch>> {
-    let enabled: Vec<&AgentOffer> = settings.agents.iter().filter(|a| a.found && !a.disabled).collect();
+    resolve_launch_with_access(aim, settings, active_load, &HashMap::new())
+}
+
+fn resolve_launch_with_access(
+    aim: &Aim,
+    settings: &HostSettings,
+    active_load: &HashMap<String, usize>,
+    caller_access: &HashMap<String, AgentTeamAccess>,
+) -> Result<Option<ResolvedLaunch>> {
+    let mut effective_settings = settings.clone();
+    merge_caller_team_access(&mut effective_settings.agents, caller_access);
+    let enabled: Vec<&AgentOffer> = effective_settings.agents.iter().filter(|a| a.found && !a.disabled).collect();
     let explicit_agent = aim.agent.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let explicit_auto = explicit_agent.is_some_and(|s| s.eq_ignore_ascii_case(AGENT_AUTO));
     let has_option_request = aim.model.is_some() || aim.effort.is_some() || !aim.chosen.is_empty();
@@ -395,9 +431,12 @@ fn resolve_launch(
         );
     }
 
-    // When a host runs a custom/scripted agent with no built-in agents detected and the caller
-    // didn't specify a concrete provider or model, let `Saying` pass through untouched.
-    if enabled.is_empty() && (explicit_agent.is_none() || explicit_auto) && !has_option_request {
+    // When a host runs a custom/scripted agent (`AGENT_CUSTOM` or no built-in agents detected)
+    // and the caller didn't specify a concrete provider or model, let `Saying` pass through.
+    if !has_option_request
+        && ((explicit_agent.is_none() && effective_settings.agent == icebow_proto::AGENT_CUSTOM)
+            || (enabled.is_empty() && (explicit_agent.is_none() || explicit_auto)))
+    {
         return Ok(None);
     }
 
@@ -405,9 +444,16 @@ fn resolve_launch(
         Some(wanted) if !explicit_auto => {
             if let Some(found) = enabled.iter().copied().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
             {
+                if found.team_access == AgentTeamAccess::ManualOnly {
+                    bail!(
+                        "{} is set to manual-only and cannot be started by agents. {}",
+                        found.name,
+                        healthy_alternatives(&enabled, &found.id)
+                    );
+                }
                 (found, false, None)
             } else if let Some(known) =
-                settings.agents.iter().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
+                effective_settings.agents.iter().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
             {
                 let why = if !known.found { "is not installed" } else { "is turned off" };
                 bail!("{} {why} on {}. {}", known.name, aim.computer, healthy_alternatives(&enabled, &known.id));
@@ -416,29 +462,42 @@ fn resolve_launch(
             }
         }
         _ if explicit_auto || !has_option_request => {
-            if let Some(route) = routing::choose_for_host(settings, active_load, explicit_auto)
-                && let Some(found) = enabled.iter().copied().find(|a| a.id == route.id)
-            {
-                let routed = explicit_auto || route.diverted_from.is_some() || settings.agent == AGENT_AUTO;
-                let note = routing::diversion_moment(&route);
-                (found, routed, note)
-            } else {
-                let fallback = settings
-                    .taking
-                    .as_deref()
-                    .and_then(|taking| enabled.iter().copied().find(|a| a.name == taking || a.id == taking))
-                    .or_else(|| enabled.first().copied())
-                    .ok_or_else(|| anyhow::anyhow!("No enabled agent is installed on {}.", aim.computer))?;
-                (fallback, explicit_auto || has_option_request, None)
+            match routing::resolve_errand_route(&effective_settings, active_load, explicit_auto) {
+                routing::ErrandRoute::Passthrough => return Ok(None),
+                routing::ErrandRoute::Chosen(route) => {
+                    let Some(found) = enabled.iter().copied().find(|a| a.id == route.id) else {
+                        bail!("No enabled agent is installed on {}.", aim.computer);
+                    };
+                    let routed =
+                        explicit_auto || route.diverted_from.is_some() || effective_settings.agent == AGENT_AUTO;
+                    let note = routing::diversion_moment(&route);
+                    (found, routed, note)
+                }
+                routing::ErrandRoute::AllRestricted => bail!(
+                    "No provider is allowed for automatic or agent-started sessions on {}. Allow a provider in \
+                     Settings \u{2192} Teams.",
+                    aim.computer
+                ),
+                routing::ErrandRoute::Unavailable(why) => {
+                    bail!("{why} {}", healthy_alternatives(&enabled, ""))
+                }
             }
         }
         _ => {
-            let fallback = settings
+            let fallback = effective_settings
                 .taking
                 .as_deref()
                 .and_then(|taking| enabled.iter().copied().find(|a| a.name == taking || a.id == taking))
+                .or_else(|| enabled.iter().copied().find(|a| a.team_access != AgentTeamAccess::ManualOnly))
                 .or_else(|| enabled.first().copied())
                 .ok_or_else(|| anyhow::anyhow!("No enabled agent is installed on {}.", aim.computer))?;
+            if fallback.team_access == AgentTeamAccess::ManualOnly {
+                bail!(
+                    "{} is set to manual-only and cannot be started by agents. {}",
+                    fallback.name,
+                    healthy_alternatives(&enabled, &fallback.id)
+                );
+            }
             (fallback, true, None)
         }
     };
@@ -555,6 +614,7 @@ fn resolve_launch(
         default_model,
         non_default,
         low_quota,
+        team_access: offer.team_access,
         enabled_agents: enabled.into_iter().cloned().collect(),
         routed_provider,
         routing_note,
@@ -563,6 +623,9 @@ fn resolve_launch(
 
 fn pause_reason(launch: &ResolvedLaunch, models: AgentModelChoice) -> Option<String> {
     let mut parts = Vec::new();
+    if launch.team_access == AgentTeamAccess::Ask {
+        parts.push(format!("{} asks for your approval in Teams", launch.agent_name));
+    }
     if let Some((label, pct)) = &launch.low_quota {
         parts.push(format!("{} {label} quota is at {pct}%", launch.agent_name));
     }
@@ -677,11 +740,12 @@ async fn allowed(
     let is_unasked = host.unasked(&rule);
     let reason = launch.and_then(|l| pause_reason(l, models));
     let guarded = reason.is_some() || (models == AgentModelChoice::PersonPicks && launch.is_some());
-    // Triggers 1 to 4, of which the last three are guardrails that "Always" cannot lift:
+    // Triggers 1 to 5, of which the last four are guardrails that "Always" cannot lift:
     // - Trigger 1: computer is not auto-allowed (`!is_unasked`).
     // - Trigger 2: guardrail is "My defaults only" and agent requested a non-default model/option.
     // - Trigger 3: requested model's quota pool is running low (<= 15%).
     // - Trigger 4: guardrail is "Let me pick" and a new session is started.
+    // - Trigger 5: target provider is set to "Ask" in Settings -> Teams.
     if is_unasked && !guarded {
         return Ok(());
     }
@@ -880,7 +944,8 @@ async fn run(
                     *active_load.entry(agent_key.clone()).or_insert(0) += 1;
                 }
             }
-            let resolved = match resolve_launch(&aim, settings, &active_load) {
+            let caller_access = host.team_access_map();
+            let resolved = match resolve_launch_with_access(&aim, settings, &active_load, &caller_access) {
                 Ok(resolved) => resolved,
                 Err(why) => {
                     drop(guard_map);
@@ -1620,5 +1685,48 @@ mod tests {
         assert!(preview.ends_with('\u{2026}') && !preview.contains("Line 4"));
         assert_eq!(details.len(), 1);
         assert_eq!(details[0].text, long);
+    }
+
+    #[test]
+    fn team_access_blocks_manual_only_pauses_ask_and_honors_stricter_caller_policy() {
+        let mut settings = sample_settings();
+        settings.agents[1].signed_in = Some(true);
+        settings.agents[1].team_access = AgentTeamAccess::ManualOnly;
+
+        let empty = HashMap::new();
+        let no_caller = HashMap::new();
+        let mut req_codex = aim(Place::Here, None);
+        req_codex.agent = Some("codex".into());
+        let err = resolve_launch_with_access(&req_codex, &settings, &empty, &no_caller).unwrap_err().to_string();
+        assert!(err.contains("manual-only") && err.contains("Claude Code"), "{err}");
+
+        // Ask succeeds launch resolution and triggers a non-bypassable pause reason.
+        settings.agents[1].team_access = AgentTeamAccess::Ask;
+        let resolved = resolve_launch_with_access(&req_codex, &settings, &empty, &no_caller).unwrap().unwrap();
+        assert_eq!(resolved.team_access, AgentTeamAccess::Ask);
+        let reason = pause_reason(&resolved, AgentModelChoice::Any).unwrap();
+        assert!(reason.contains("Codex") && reason.contains("approval"), "{reason}");
+
+        // Caller's stricter ManualOnly policy overrides target's Ask/Allowed policy.
+        let mut caller_access = HashMap::new();
+        caller_access.insert("codex".into(), AgentTeamAccess::ManualOnly);
+        let err = resolve_launch_with_access(&req_codex, &settings, &empty, &caller_access).unwrap_err().to_string();
+        assert!(err.contains("manual-only"), "{err}");
+
+        // Auto routing refuses cleanly when every enabled provider is restricted.
+        settings.agent = AGENT_AUTO.into();
+        settings.agents[0].team_access = AgentTeamAccess::ManualOnly;
+        settings.agents[1].team_access = AgentTeamAccess::Ask;
+        let mut auto_req = aim(Place::Here, None);
+        auto_req.agent = Some("auto".into());
+        let err = resolve_launch_with_access(&auto_req, &settings, &empty, &no_caller).unwrap_err().to_string();
+        assert!(err.contains("Settings \u{2192} Teams"), "{err}");
+
+        // Custom default agent passes through untouched even when other built-in providers exist.
+        let mut custom = sample_settings();
+        custom.agent = icebow_proto::AGENT_CUSTOM.into();
+        custom.command = "my-custom-agent".into();
+        let req_default = aim(Place::Here, None);
+        assert!(resolve_launch_with_access(&req_default, &custom, &empty, &no_caller).unwrap().is_none());
     }
 }

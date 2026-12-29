@@ -102,6 +102,7 @@ impl Bars {
                     key: format!("look-at-screen:{}", host.key()).into(),
                     icon: Icon::Screen,
                     symbol: screen_symbol(host),
+                    logo: None,
                     name: looking::host_action_name(host),
                     checked: false,
                     press: Rc::new(move || looking::look_at(desk, host)),
@@ -151,6 +152,7 @@ impl Bars {
                 key: "look-at-screen".into(),
                 icon: Icon::Screen,
                 symbol: screen_symbol(target),
+                logo: None,
                 name: label,
                 checked: false,
                 press: Rc::new(move || looking::look_at(desk, target)),
@@ -161,6 +163,7 @@ impl Bars {
                     key: format!("look-at-screen:{}", target.key()).into(),
                     icon: Icon::Screen,
                     symbol: screen_symbol(target),
+                    logo: None,
                     name: tr_args("app.sessions_bars.screen_name", &[("name", &looking::host_action_name(target))]),
                     checked: false,
                     press: Rc::new(move || looking::look_at(desk, target)),
@@ -175,6 +178,7 @@ impl Bars {
                 key: simulator::KEY.into(),
                 icon: Icon::Phone,
                 symbol: if open { "iphone" } else { "monochrome:iphone" },
+                logo: None,
                 name: simulator::name(sims),
                 checked: open,
                 press: Rc::new(move || {
@@ -188,6 +192,7 @@ impl Bars {
             key: terminal::KEY.into(),
             icon: Icon::Terminal,
             symbol: "terminal",
+            logo: None,
             name: terminal::name(stage, shells),
             checked: stage.is_surface_open(&SurfaceId::terminal()),
             press: Rc::new(move || {
@@ -208,11 +213,13 @@ impl Bars {
                     key: "new-session".into(),
                     icon: Icon::Compose,
                     symbol: "square.and.pencil",
+                    logo: None,
                     name: new_session_label(desk, rex),
                     checked: false,
                     press: Rc::new(move || new_session(desk, field, composing, rex)),
                 });
             }
+            items.extend(team::bar_action(desk));
             items.extend(files::bar_action(desk));
             items.extend(self.computer_actions());
             items
@@ -309,6 +316,7 @@ impl Bars {
                     key: "rex-filter-all".into(),
                     icon: Icon::Filter,
                     symbol: "line.3.horizontal.decrease",
+                    logo: None,
                     name: tr("app.sessions_bars.all"),
                     checked: !active_only,
                     press: Rc::new(move || rex.set_filter(rex::RexFilter::All)),
@@ -317,6 +325,7 @@ impl Bars {
                     key: "rex-filter-active".into(),
                     icon: Icon::Arc,
                     symbol: "bolt.fill",
+                    logo: None,
                     name: active_name,
                     checked: active_only,
                     press: Rc::new(move || rex.set_filter(rex::RexFilter::Active)),
@@ -327,6 +336,7 @@ impl Bars {
                     key: "rex-toggle-empty".into(),
                     icon: Icon::Filter,
                     symbol: "eye.slash",
+                    logo: None,
                     name: tr("app.sessions_bars.hide_empty_sessions"),
                     checked: hide_empty,
                     press: Rc::new(move || rex.toggle_hide_empty()),
@@ -434,6 +444,7 @@ impl Bars {
             items.push(BarAction {
                 key: "open-settings".into(),
                 icon: Icon::Settings,
+                logo: None,
                 symbol: "gearshape",
                 name: tr("settings.title"),
                 checked: false,
@@ -443,6 +454,7 @@ impl Bars {
                 items.push(BarAction {
                     key: "open-github".into(),
                     icon: Icon::PullRequest,
+                    logo: None,
                     symbol: &PULL_REQUEST,
                     name: "GitHub".into(),
                     checked: false,
@@ -460,6 +472,7 @@ impl Bars {
                 items.push(BarAction {
                     key: "look-at-screen".into(),
                     icon: Icon::Screen,
+                    logo: None,
                     symbol: screen_symbol(target),
                     name,
                     checked: false,
@@ -470,6 +483,7 @@ impl Bars {
                     items.push(BarAction {
                         key: format!("look-at-screen:{}", target.key()).into(),
                         icon: Icon::Screen,
+                        logo: None,
                         symbol: screen_symbol(target),
                         name: tr_args("app.sessions_bars.screen_name", &[("name", &looking::host_action_name(target))]),
                         checked: false,
@@ -605,6 +619,7 @@ impl Bars {
                     key: "rex-new-tab".into(),
                     icon: Icon::Plus,
                     symbol: "plus",
+                    logo: None,
                     name: tr("app.sessions_bars.new_tab"),
                     checked: false,
                     press: Rc::new(move || {
@@ -615,6 +630,7 @@ impl Bars {
                     key: "rex-continue".into(),
                     icon: Icon::MessageForward,
                     symbol: "arrow.up.right.square",
+                    logo: None,
                     name: tr("app.sessions_bars.continue_in_icebow"),
                     checked: false,
                     press: Rc::new(move || {
@@ -626,6 +642,7 @@ impl Bars {
                 key: "rex-new-session".into(),
                 icon: Icon::RexNew,
                 symbol: &REX_NEW,
+                logo: None,
                 name: tr("app.sessions_bars.new_rex_session"),
                 checked: false,
                 press: Rc::new(move || start_new_rex(desk, rex_open)),
@@ -635,6 +652,7 @@ impl Bars {
                     key: "rex-close-tab".into(),
                     icon: Icon::Close,
                     symbol: "xmark",
+                    logo: None,
                     name: tr("app.sessions_bars.close_tab"),
                     checked: false,
                     press: Rc::new(move || {

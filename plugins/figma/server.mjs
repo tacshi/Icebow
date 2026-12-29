@@ -33,9 +33,27 @@ async function figmaRequest(authHeaders, method, path, body) {
   }
   if (!resp.ok) {
     const detail = data?.err || data?.message || '';
-    throw new Error(detail ? `Figma API HTTP ${resp.status}: ${detail}` : `Figma API HTTP ${resp.status}`);
+    const said = detail ? `Figma API HTTP ${resp.status}: ${detail}` : `Figma API HTTP ${resp.status}`;
+    throw Object.assign(new Error(said), { status: resp.status });
   }
   return data;
+}
+
+/**
+ * Reads a folder listing. Figma calls projects folders since its v2 API, which needs
+ * `folders:read`; a token made before that has `projects:read`, which only the v1 path takes.
+ */
+async function figmaFolderRequest(authHeaders, path, formerPath) {
+  try {
+    return await figmaRequest(authHeaders, 'GET', path);
+  } catch (err) {
+    if (err?.status !== 403 && err?.status !== 404) throw err;
+    try {
+      return await figmaRequest(authHeaders, 'GET', formerPath);
+    } catch {
+      throw err;
+    }
+  }
 }
 
 function extractFileKey(raw) {
@@ -78,7 +96,7 @@ async function handleTool(tool, args = {}) {
       : tool === 'post_comment'
         ? ['file_comments:write']
         : tool === 'get_team_projects' || tool === 'get_project_files'
-          ? ['projects:read']
+          ? ['folders:read']
           : ['file_content:read'];
   const auth = await requireAuthHeaders(toolScopes);
   if (tool === 'get_file') {
@@ -120,16 +138,17 @@ async function handleTool(tool, args = {}) {
   }
   if (tool === 'get_team_projects') {
     const teamId = cleanId(args.team_id, 'team ID');
-    const data = await figmaRequest(auth, 'GET', `/v1/teams/${encodeURIComponent(teamId)}/projects`);
-    const projects = Array.isArray(data?.projects) ? data.projects : [];
-    if (projects.length === 0) return { text: 'No projects found for that team.' };
-    return { text: projects.map((p) => `- ${p.name || 'Untitled'} (${p.id})`).join('\n') };
+    const team = encodeURIComponent(teamId);
+    const data = await figmaFolderRequest(auth, `/v2/teams/${team}/folders`, `/v1/teams/${team}/projects`);
+    const folders = data?.folders ?? data?.projects ?? [];
+    if (folders.length === 0) return { text: 'No folders found for that team.' };
+    return { text: folders.map((f) => `- ${f.name || 'Untitled'} (${f.id})`).join('\n') };
   }
   if (tool === 'get_project_files') {
-    const projectId = cleanId(args.project_id, 'project ID');
-    const data = await figmaRequest(auth, 'GET', `/v1/projects/${encodeURIComponent(projectId)}/files`);
+    const folder = encodeURIComponent(cleanId(args.project_id, 'folder ID'));
+    const data = await figmaFolderRequest(auth, `/v2/folders/${folder}/files`, `/v1/projects/${folder}/files`);
     const files = Array.isArray(data?.files) ? data.files : [];
-    if (files.length === 0) return { text: 'No files found in that project.' };
+    if (files.length === 0) return { text: 'No files found in that folder.' };
     return {
       text: files
         .map((f) => `- ${f.name || 'Untitled'} (${f.key})${f.last_modified ? ` — ${f.last_modified}` : ''}`)

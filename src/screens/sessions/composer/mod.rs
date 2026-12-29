@@ -41,6 +41,7 @@ mod attach;
 mod places;
 mod quick_actions;
 mod reply;
+pub(in crate::screens::sessions) mod team;
 
 use self::agent::{
     active_model_name, agent, agent_menu_title, agent_options, agent_takers, choose_agent_option, take_agent,
@@ -448,6 +449,9 @@ fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
                 host.command(Call::Compact { session: session.id, instructions, mode });
             }
         },
+        team: move || team::phone_team_state(desk),
+        on_toggle_team: move || desk.set_team_mode(!untracked(|| desk.team_mode_enabled())),
+        on_add_team_member: move |pick| team::add_team_member_pick(desk, pick),
     }
     .build();
     let sheet = session_folders_picker(desk, folders_open, None);
@@ -456,7 +460,7 @@ fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
 
 /// What the line asks for: `planned` when the open session waits on its agent's plan, which what
 /// is said then changes.
-fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> String {
+fn placeholder(quoting: bool, open: bool, going: bool, planned: bool, team_mode: bool) -> String {
     let short = compact();
     let key = match (quoting, open, going) {
         (true, ..) if planned => "composer.placeholder.quote_plan",
@@ -467,6 +471,8 @@ fn placeholder(quoting: bool, open: bool, going: bool, planned: bool) -> String 
         (false, true, true) => "composer.placeholder.working",
         (false, true, false) if short => "composer.placeholder.more_short",
         (false, true, false) => "composer.placeholder.more",
+        (false, false, _) if team_mode && short => "composer.placeholder.new_team_short",
+        (false, false, _) if team_mode => "composer.placeholder.new_team",
         (false, false, _) if short => "composer.placeholder.new_short",
         (false, false, _) => "composer.placeholder.new",
     };
@@ -1376,7 +1382,13 @@ pub(super) fn bar(
                     matches!(session.state, SessionState::Running | SessionState::Waiting)
                         || host.is_sending_to(&session.id)
                 });
-                placeholder(desk.drafts().quotes().with(|quotes| !quotes.is_empty()), open.is_some(), working, planned)
+                placeholder(
+                    desk.drafts().quotes().with(|quotes| !quotes.is_empty()),
+                    open.is_some(),
+                    working,
+                    planned,
+                    open.is_none() && desk.team_mode_enabled(),
+                )
             },
             field,
             ready: move || host().can_send(),
@@ -1408,6 +1420,7 @@ pub(super) fn bar(
                             .child(context_nudge_pill(desk, nudge_visible)),
                     )
                     .child(sidecar_route_pill(desk))
+                    .child(team::team_draft_strip(desk))
                     .child(editing(desk))
                     .child(
                         phone.then(|| view().style_when(tight_keyboard, |s| s.hidden()).child(phone_running(desk, gh))),
@@ -1439,12 +1452,20 @@ pub(super) fn bar(
         let composer_el = if phone {
             built.build_capsule(Some(phone_menu(desk, remote_files_open)), Some(phone_new_session_scope(desk, gh)))
         } else {
+            let lead_controls = view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .child(agent(desk))
+                .child(team::team_toggle(desk));
             built.build(
                 Some(add_menu(
                     move || ways_to_add(host()),
                     move |way| add(desk, host(), desk.to_line(), way, remote_files_open),
                 )),
-                Some(agent(desk)),
+                Some(lead_controls),
                 Some(scope(desk, gh)),
             )
         };

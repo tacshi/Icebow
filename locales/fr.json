@@ -244,6 +244,7 @@
       "all_total_noun_passed": "Les %{total} %{noun} ont réussi",
       "approve": "Approuver",
       "approved": "Approuvée",
+      "auto_merge": "Fusion auto",
       "auto_merge_cancelled": "Fusion automatique annulée",
       "auto_merge_cancelled_changes_requested": "Fusion automatique annulée : modifications demandées",
       "auto_merge_cancelled_checks": "Fusion automatique annulée : échec de %{checks}",
@@ -253,7 +254,7 @@
       "awaiting_noun_awaiting_approval": "%{awaiting} %{noun} en attente d’approbation",
       "brainstorm_plan": "Réfléchir",
       "cancel_auto_merge": "Annuler la fusion automatique",
-      "carry_on": "Continuer dans une session",
+      "carry_on": "Travailler sur la PR",
       "changes_requested": "Modifications demandées",
       "check": "vérification",
       "checks": "Vérifications",
@@ -289,7 +290,6 @@
       "merge_now": "Fusionner maintenant",
       "merge_pr": "Fusionner la PR",
       "merge_when_checks_pass": "Fusionner une fois les vérifications réussies",
-      "merge_without_approval": "Fusionner sans approbation",
       "merged_into_base": "Fusionnée dans %{base}",
       "merges_when_checks_pass": "Fusion une fois les vérifications réussies",
       "merging": "Fusion…",
@@ -319,7 +319,7 @@
       "review_comments_n": "Commentaires de relecture (%{n})",
       "review_it_then_choose_merge_pr_again": "Relisez-la, puis choisissez à nouveau Fusionner la PR.",
       "review_number_with": "Relire #%{number} avec",
-      "review_with_agent": "Relire avec un agent",
+      "review_with_agent": "Relecture agent",
       "running_of_total_noun_running": "%{running} sur %{total} %{noun} en cours",
       "running_still_running": "%{running} encore en cours",
       "show_less": "Afficher moins",
@@ -1644,19 +1644,27 @@
       "automatic_wakes_paused_at_limit_posting": "Réveils automatiques suspendus à la limite. Publier un message ici remet le compteur à zéro.",
       "back_to_team": "Retour à l’équipe",
       "board": "Tableau",
+      "board_ref": "Tableau %{seq}",
       "close_team_panel": "Fermer le panneau d’équipe",
       "failed": "Échec",
       "host": "Hôte",
       "inspect": "Examiner",
       "inspect_blocked_session_m_title": "Examiner la session bloquée %{m_title}",
+      "jump": "Aller",
       "lead": "Responsable",
       "loading_team": "Chargement de l’équipe…",
       "m_title_needs_your_approval": "%{m_title} attend votre accord",
       "m_title_state_inspect_session": "%{m_title}, %{state}, examiner la session",
+      "mention_in_board": "Mentionner dans le tableau",
+      "mention_keys_hint": "↑↓ · Tab ou ↵",
+      "mention_member": "Mentionner un membre de l’équipe",
       "move_to": "Déplacer vers",
+      "n_members": "%{n} membres",
       "n_needs_you": "%{n} vous attend",
       "n_of_m_done": "%{done} sur %{all} terminées",
+      "n_posts": "%{n} messages",
       "n_stopped": "%{n} arrêtés",
+      "n_updates": "%{n} mises à jour",
       "n_waiting": "%{n} en attente",
       "n_working": "%{n} au travail",
       "name_id_runs_on_computer_name_which_is_p": "%{name} (@%{id}) tourne sur %{computer_name}, appairé à l’ordinateur racine. Utilisez le tableau partagé pour le mentionner ou vous coordonner.",
@@ -1665,11 +1673,17 @@
       "no_child_sessions_started_yet": "Aucune session enfant lancée pour l’instant.",
       "no_members_yet": "Aucun membre pour l’instant",
       "no_tasks_yet": "Aucune tâche pour l’instant",
+      "notify_everyone": "Notifier toute l’équipe",
+      "one_member": "1 membre",
+      "open_board": "Ouvrir le tableau",
+      "open_board_at_seq": "Ouvrir le tableau à %{seq}",
       "open_board_to_mention": "Ouvrir le tableau pour @mentionner",
       "open_its_session": "Ouvrir sa session",
       "post": "Publier",
       "post_to_board_session_or_all": "Publier sur le tableau (@session ou @all)…",
       "post_to_team_board": "Publier sur le tableau d’équipe",
+      "show_earlier_board_post_one": "Afficher 1 message précédent",
+      "show_earlier_board_posts": "Afficher %{n} messages précédents",
       "starting": "Démarrage",
       "stop_m_title": "Arrêter %{m_title}",
       "task_after": "Après %{tasks}",
@@ -1680,14 +1694,21 @@
       "task_todo": "À faire",
       "tasks": "Tâches",
       "team": "Équipe",
+      "team_board": "Tableau d’équipe",
       "team_board_is_empty_turn_reports_mention": "Le tableau d’équipe est vide. Les comptes rendus de tour, les @mentions et vos messages apparaissent ici.",
       "team_n": "Équipe · %{n}",
       "team_summary": "Équipe : %{summary}",
+      "to_all": "à @all",
       "unknown": "Inconnu",
       "waiting": "En attente",
       "waiting_for_permission": "En attente d’autorisation",
       "working": "Au travail",
-      "you": "Vous"
+      "you": "Vous",
+      "make_this_session_a_team": "Transformer cette session en équipe",
+      "make_this_session_a_team_about": "Ajoutez une tâche ci-dessous pour planifier sur le tableau, ou choisissez des équipiers en gardant tout le contexte déjà discuté.",
+      "start_a_team": "Créer une équipe",
+      "start_a_team_ellipsis": "Créer une équipe…",
+      "team_ready_waiting_for_approval": "Équipe prête — les coéquipiers démarreront après votre réponse à la demande en attente."
     },
     "settings_general": {
       "app_icon": "Icône de l’app",
@@ -2196,6 +2217,34 @@
       "use_face_id": "Utiliser Face ID",
       "use_optic_id": "Utiliser Optic ID",
       "use_touch_id": "Utiliser Touch ID"
+    },
+    "line_team": {
+      "add_agent_to_team": "Ajouter %{agent} à l’équipe",
+      "add_teammate": "Ajouter un équipier",
+      "auto_lead_plans_and_picks": "Auto — le chef planifie les tâches et choisit l’équipe",
+      "choose_teammate": "Choisir un équipier",
+      "click_to_switch_back_to_solo": "Cliquer pour revenir en session solo",
+      "coordinate_multiple_agents": "Coordonner plusieurs agents",
+      "coordinate_multiple_agents_from_this_session": "Coordonner plusieurs agents depuis cette session",
+      "focus_is_optional": "Le rôle est facultatif",
+      "lead_name": "Chef : %{name}",
+      "n_teammates": "%{n} équipiers",
+      "new_worktree": "Nouvel arbre de travail",
+      "optional_focus_for_agent": "Rôle facultatif pour %{agent}",
+      "optional_focus_placeholder": "Rôle facultatif…",
+      "remove_agent_from_team": "Retirer %{agent} de l’équipe",
+      "shared_folder": "Partagé",
+      "start_as_a_team": "Démarrer en équipe",
+      "start_team": "Démarrer l’équipe",
+      "start_team_auto": "Démarrer l’équipe (Auto)",
+      "switch_to_solo": "Passer en session solo",
+      "team_mode_auto_on": "Mode équipe activé, auto",
+      "team_mode_n_members_on": "Mode équipe activé, %{n} membres",
+      "worktree_for_agent_mode": "Espace de travail pour %{agent} : %{mode}",
+      "change_agent": "Changer d’agent",
+      "computer": "Ordinateur",
+      "edit_focus": "Modifier le rôle",
+      "one_teammate": "1 coéquipier"
     }
   },
   "common": {
@@ -2272,7 +2321,9 @@
       "quote": "Poser une question à ce sujet…",
       "quote_plan": "Indiquez quoi modifier ici…",
       "working": "Ajoutez des instructions pendant que l’agent travaille…",
-      "working_short": "Indiquez la suite…"
+      "working_short": "Indiquez la suite…",
+      "new_team": "Décrivez l’objectif de l’équipe. Tapez @ pour mentionner ou / pour les commandes",
+      "new_team_short": "Objectif de l’équipe…"
     },
     "session_folders": "Dossiers de session…"
   },
@@ -2653,7 +2704,9 @@
     "you_answered_answers": "Vous avez répondu %{answers}",
     "you_answered_nothing": "Vous n’avez rien répondu",
     "you_chose_choice": "Vous avez choisi « %{choice} »",
-    "you_chose_choice_title": "Vous avez choisi « %{choice} » — %{title}"
+    "you_chose_choice_title": "Vous avez choisi « %{choice} » — %{title}",
+    "started_team_auto": "Équipe démarrée (Auto)",
+    "started_team_members": "Équipe démarrée · %{members}"
   },
   "language": {
     "en": "Anglais",
@@ -2764,6 +2817,14 @@
       "zoom": {
         "sub": "Agrandir ou restaurer le volet scindé actif",
         "title": "Agrandir / restaurer le volet terminal"
+      },
+      "start_team": {
+        "sub": "Planifier des tâches ou ajouter des équipiers dans cette session",
+        "title": "Créer une équipe…"
+      },
+      "team": {
+        "sub": "Ouvrir l’équipe, le tableau et les tâches de cette session",
+        "title": "Ouvrir l’équipe"
       }
     },
     "footer": {
@@ -2795,7 +2856,7 @@
     "azure-devops": {
       "config": {
         "organizations": {
-          "description": "Noms d'organisations Azure DevOps séparés par des virgules (depuis dev.azure.com/<org>) pour parcourir les dépôts. Laissez vide pour détecter automatiquement les organisations de votre compte.",
+          "description": "Noms d'organisations Azure DevOps séparés par des virgules (depuis dev.azure.com/<org>) pour parcourir les dépôts. Laissez vide uniquement si votre jeton couvre toutes les organisations accessibles.",
           "label": "Organisations"
         }
       },
@@ -2807,7 +2868,7 @@
       "name": "Salons et messages Discord"
     },
     "figma": {
-      "description": "Inspectez les fichiers Figma, parcourez les projets d'équipe et lisez ou publiez des commentaires de design avec votre connecteur Figma.",
+      "description": "Inspectez les fichiers Figma, parcourez les dossiers d'équipe et lisez ou publiez des commentaires de design avec votre connecteur Figma.",
       "name": "Maquettes et commentaires Figma"
     },
     "linear": {
@@ -3186,8 +3247,8 @@
         "many": "Sous-agents",
         "one": "Sous-agent",
         "result": "RÉSULTAT",
-        "row_hide_a11y": "%{role}, %{state}. Masquer la mission et le résultat",
-        "row_show_a11y": "%{role}, %{state}. Afficher la mission et le résultat",
+        "row_hide_a11y": "%{role}, %{state}. Masquer les détails",
+        "row_show_a11y": "%{role}, %{state}. Afficher les détails",
         "running_count": "%{count} en cours",
         "running_done": "%{running} en cours · %{done} terminés",
         "show_a11y": "%{heading}, %{summary}. Afficher les sous-agents",
@@ -3303,6 +3364,9 @@
         "move_down": "Descendre",
         "move_up": "Monter",
         "order_title": "Ordre de bascule",
+        "restricted_note": "Les fournisseurs réglés sur Demander ou Manuel uniquement dans Équipes sont exclus de la bascule automatique.",
+        "skipped_ask": "Ignoré — réglé sur Demander dans Équipes",
+        "skipped_manual_only": "Ignoré — réglé sur Manuel uniquement dans Équipes",
         "title": "Bascule de quota"
       },
       "guardian": {
@@ -3554,19 +3618,20 @@
       "gitlab_cli_ready": "GitLab CLI est déjà connecté sur cet ordinateur.",
       "intro": "Connectez vos comptes une seule fois. Ils restent synchronisés sur tous vos ordinateurs jumelés.",
       "key_hint": {
-        "atlassian": "Cliquez sur Create API token et collez-le au format email:token (ou collez un jeton d’accès personnel Data Center brut). Définissez ensuite votre Atlassian Site URL dans Réglages → Extensions → Atlassian.",
+        "atlassian": "Cliquez sur Create API token (pas sur l’option avec scopes) et collez-le au format email:token. Pour Data Center, collez uniquement un jeton d’accès personnel. Définissez ensuite votre Atlassian Site URL dans Réglages → Extensions → Atlassian.",
+        "azure_devops": "Dans Azure DevOps, ouvrez User settings → Personal access tokens et cliquez sur New Token. Choisissez votre organisation, autorisez Code (Read & write) et collez le jeton ci-dessous. Saisissez ensuite le nom de votre organisation dans Réglages → Extensions → Azure DevOps.",
         "cloudflare": "Cliquez sur Create Token, choisissez le modèle « Edit Cloudflare Workers » (Account Settings: Read et Workers Scripts: Edit) et collez-le ci-dessous. Vous pouvez aussi coller account_id:token pour cibler un compte précis.",
-        "discord": "Créez une app → Bot → Reset Token et activez Message Content Intent. Invitez le bot sur votre serveur sous OAuth2 → URL Generator, puis collez le jeton du bot ci-dessous.",
-        "figma": "Ouvrez l’onglet Security, cliquez sur Generate new token, activez file_content:read, file_comments:read et file_comments:write, puis collez-le ci-dessous.",
+        "discord": "Créez une app puis, sous Bot, cliquez sur Reset Token et activez Message Content Intent. Sous OAuth2 → URL Generator, cochez bot, puis View Channels, Read Message History et Send Messages, et ouvrez le lien pour ajouter le bot à votre serveur. Collez le jeton du bot ci-dessous.",
+        "figma": "Ouvrez l’onglet Security et cliquez sur Generate new token. Activez current_user:read, file_content:read, file_comments:read, file_comments:write et folders:read, puis collez le jeton ci-dessous.",
         "linear": "Ouvrez Account → Security & Access → Personal API keys, créez une clé nommée Icebow et collez-la ci-dessous.",
-        "notion": "Cliquez sur New integration (Internal) et copiez l’Internal Integration Secret. Dans Notion, partagez les pages souhaitées avec elle via ••• → Connections.",
-        "slack": "Créez ou ouvrez une app → OAuth & Permissions. Ajoutez les portées bot channels:read, channels:history, groups:read et chat:write (ou la portée utilisateur search:read pour la recherche), cliquez sur Install to Workspace, collez le jeton xoxb- ou xoxp- et invitez le bot dans les canaux."
+        "notion": "Cliquez sur New connection, choisissez API token et créez la connexion. Sous Configuration, vérifiez que Read content et Insert content sont activés, puis copiez l’API token. Sous Content access, choisissez les pages qu’Icebow peut utiliser.",
+        "slack": "Créez ou ouvrez une app → OAuth & Permissions. Ajoutez les portées bot channels:read, channels:history, groups:read, groups:history et chat:write (ou la portée utilisateur search:read pour la recherche), cliquez sur Install to Workspace, collez le jeton xoxb- ou xoxp- et invitez le bot dans les canaux."
       },
       "key_label": {
         "cloudflare": "Jeton API",
         "default": "Clé API personnelle",
         "discord": "Jeton de bot",
-        "notion": "Secret d’intégration interne",
+        "notion": "Jeton API",
         "slack": "Jeton OAuth"
       },
       "key_placeholder": {
@@ -3612,11 +3677,15 @@
       "perm": {
         "cloudflare_accounts": "Consulter vos comptes Cloudflare",
         "cloudflare_workers": "Publier et mettre à jour des Cloudflare Workers",
-        "confluence_read": "Lire les pages Confluence",
+        "confluence_search": "Rechercher des pages Confluence",
         "count_many": "%{count} autorisations",
         "count_one": "1 autorisation",
         "draft_send_email": "Rédiger et envoyer des e-mails en votre nom",
         "edit_calendars": "Créer, modifier et supprimer des événements de calendrier",
+        "figma_comment_write": "Publier des commentaires dans les fichiers Figma",
+        "figma_comments": "Lire les commentaires des fichiers Figma",
+        "figma_files": "Voir les fichiers Figma",
+        "figma_folders": "Parcourir les dossiers d’équipe Figma",
         "jira_read": "Voir les tickets Jira",
         "jira_write": "Créer et modifier des tickets Jira",
         "linear_read": "Voir les tickets et projets",
@@ -3627,14 +3696,19 @@
           "accounts": "Comptes",
           "calendar": "Calendrier",
           "channels": "Canaux",
+          "comments": "Commentaires",
           "confluence": "Confluence",
           "edit_calendar": "Modifier le calendrier",
           "edit_jira": "Modifier Jira",
           "email": "E-mail",
+          "files": "Fichiers",
+          "folders": "Dossiers",
           "jira": "Jira",
+          "post_comments": "Publier des commentaires",
           "private_channels": "Canaux privés",
           "read": "Lecture",
           "read_messages": "Lire les messages",
+          "read_private_channels": "Lire les canaux privés",
           "search": "Recherche",
           "send_email": "Envoyer des e-mails",
           "send_messages": "Envoyer des messages",
@@ -3644,6 +3718,7 @@
         "slack_channels": "Voir les canaux publics",
         "slack_history": "Lire les messages des canaux publics",
         "slack_private": "Voir les canaux privés",
+        "slack_private_history": "Lire les messages des canaux privés",
         "slack_search": "Rechercher des messages",
         "slack_write": "Envoyer des messages",
         "view_calendars": "Voir vos calendriers"
@@ -3823,7 +3898,8 @@
       "projects": "Projets",
       "schedules": "Planification",
       "sessions": "Sessions",
-      "shortcuts": "Raccourcis"
+      "shortcuts": "Raccourcis",
+      "teams": "Équipes"
     },
     "network": {
       "allow_previews": {
@@ -4054,7 +4130,7 @@
       "host_running": "L’hôte Icebow est actif",
       "let_me_pick": "Je choisis",
       "model_choice": {
-        "about_any": "Les agents utilisent tout fournisseur et modèle activé. Votre accord n’est demandé que lorsque le quota est bas.",
+        "about_any": "Les agents utilisent tout fournisseur et modèle autorisé. Vous êtes sollicité lorsqu’un fournisseur demande approbation ou que le quota est bas.",
         "about_defaults": "Demande votre accord lorsqu’un agent sollicite un modèle ou un niveau d’effort non par défaut.",
         "about_pick": "Attend, chaque fois qu’un agent démarre une session, que vous choisissiez le fournisseur, le modèle et le niveau d’effort.",
         "title": "Choix du modèle par l’agent"
@@ -4472,6 +4548,28 @@
       "reset_all": "Tout réinitialiser",
       "reset_title": "Réinitialiser les raccourcis",
       "tip": "Astuce : faites un clic droit sur n’importe quel bouton de carte ou de barre d’outils dans Icebow pour modifier sa touche directement."
+    },
+    "teams": {
+      "approvals": {
+        "title": "Approbations",
+        "unasked_off_note": "Les agents demandent actuellement avant de démarrer des sessions sur cet ordinateur. Choisissez Toujours sur une carte d’approbation pour exécuter des sessions sans demander sous ce garde-fou."
+      },
+      "limits": {
+        "host_only_note": "Le choix de modèle et les limites de session se modifient sur l’écran de %{host}.",
+        "title": "Limites"
+      },
+      "providers": {
+        "about_allowed": "Les agents peuvent démarrer des sessions, consulter et basculer vers ce fournisseur.",
+        "about_ask": "Exclu du routage automatique et de la bascule. Demande avant de démarrer ou consulter.",
+        "about_manual_only": "Exclu du routage automatique et de la bascule. Refuse les démarrages et consultations par les agents.",
+        "access_a11y": "Accès d’équipe pour %{name}",
+        "allowed": "Autorisé",
+        "ask": "Demander",
+        "empty": "Aucun fournisseur activé n’est encore installé.",
+        "footnote": "Définit les fournisseurs que les agents peuvent utiliser pour les nouvelles sessions d’équipe, les consultations en volet latéral, le routage automatique et la bascule de quota. Vos propres sessions et mentions @ ne sont jamais restreintes.",
+        "manual_only": "Manuel uniquement",
+        "title": "Fournisseurs"
+      }
     },
     "title": "Réglages",
     "welcome": {

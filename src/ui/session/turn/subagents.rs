@@ -2,14 +2,14 @@
 //! single `theme().card` surface matching `todos_card` with a subtle `1.5px` top-edge live sheen
 //! while active. A single subagent promotes its own role directly to the card row without a
 //! redundant cluster header or footer; multiple parallel subagents share one hairline-divided
-//! card with a compact summary header, straight `1px` vertical rails for real streamed sub-steps,
-//! live `tabular_nums` elapsed timers, smooth auto-collapse to a 1-line outcome takeaway, and
-//! expandable Brief / Result drawers.
+//! card with a compact summary header, live `tabular_nums` elapsed timers, collapsed-by-default
+//! rows surfacing the active 1-line step while running (or 1-line outcome once settled), and
+//! expandable latest-6 step rails plus Brief / Result drawers.
 
 use crate::ui::room;
 use std::time::Duration;
 
-use icebow_proto::{StepDetail, StepStatus, StepSubagent, SubagentStep};
+use icebow_proto::{StepDetail, StepKind, StepStatus, StepSubagent, SubagentStep};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -22,14 +22,15 @@ use crate::{
         icons::{Icon, icon_of},
         motion,
         session::parallel_tree::{
-            ROW_LINE, TreeStep, TreeStepStatus, TreeTone, auto_collapse_hold, branch_status_mark, concise_outcome,
-            disclosure_chevron, format_elapsed_ms, live_clock_ms, quiet_tree_card, step_rail_list, tree_divider,
-            tree_header_glyph, tree_row_divider,
+            ROW_LINE, TreeStep, TreeStepStatus, TreeTone, branch_status_mark, concise_outcome, disclosure_chevron,
+            format_elapsed_ms, live_clock_ms, live_settled, quiet_tree_card, step_icon_for, step_rail_list,
+            tree_divider, tree_header_glyph, tree_row_divider,
         },
         text::{STRONG, Type, label},
     },
 };
 
+const MAX_EXPANDED_STEPS: usize = 6;
 const BRIEF_MAX_H: f32 = 140.0;
 const RESULT_MAX_H: f32 = 200.0;
 const COPIED: Duration = Duration::from_millis(1500);
@@ -91,6 +92,28 @@ impl SubagentRun {
             }];
         }
         Vec::new()
+    }
+
+    fn live_step(&self, live: bool) -> Option<TreeStep> {
+        if !(live && self.status == StepStatus::Running) {
+            return None;
+        }
+        let steps = self.tree_steps(live);
+        steps
+            .iter()
+            .rev()
+            .find(|s| s.status == TreeStepStatus::Running && !s.text.trim().is_empty())
+            .or_else(|| steps.iter().rev().find(|s| !s.text.trim().is_empty()))
+            .cloned()
+    }
+
+    fn expanded_steps(&self, live: bool) -> Vec<TreeStep> {
+        let mut steps = self.tree_steps(live);
+        let drop_n = steps.len().saturating_sub(MAX_EXPANDED_STEPS);
+        if drop_n > 0 {
+            steps.drain(..drop_n);
+        }
+        steps
     }
 
     fn outcome_line(&self, live: bool) -> Option<SharedString> {
@@ -358,6 +381,48 @@ fn subagent_meta_summary(run: &SubagentRun, single: bool, is_running: bool, has_
     if parts.is_empty() { None } else { Some(SharedString::from(parts.join(" \u{00b7} "))) }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RowSubtitle {
+    text: SharedString,
+    icon: Option<(Option<StepKind>, TreeStepStatus)>,
+    failed: bool,
+}
+
+fn row_subtitle(subtitle: Memo<Option<RowSubtitle>>) -> impl IntoElement {
+    let icon_state = computed(move || subtitle.get().and_then(|s| s.icon));
+    let text_val = move || subtitle.get().map(|s| s.text).unwrap_or_default();
+    let is_failed = move || subtitle.get().is_some_and(|s| s.failed);
+    when(
+        move || subtitle.get().is_some(),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .min_h(px(16.0))
+                .min_w(px(0.0))
+                .child(when(
+                    move || icon_state.get().is_some(),
+                    move || {
+                        dynamic(move || {
+                            icon_state
+                                .get()
+                                .map(|(kind, status)| untracked(move || step_icon_for(kind, status)))
+                                .unwrap_or_else(|| view().into_element())
+                        })
+                    },
+                ))
+                .child(label(text_val, Type::Micro).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(move |s| {
+                    if is_failed() {
+                        s.text_color(crate::ui::paint::DESTRUCTIVE)
+                    } else {
+                        s.text_color(crate::ui::paint::MUTED_FG)
+                    }
+                }))
+        },
+    )
+}
+
 fn subagent_row(
     run: ReadSignal<SubagentRun>,
     at: ReadSignal<usize>,
@@ -374,8 +439,7 @@ fn subagent_row(
     let role = move || run.with(|r| r.role.clone());
     let tone = move || run.with(|r| r.tone(live()));
     let is_running = move || tone() == TreeTone::Running;
-    let (holding_collapse, settled_live) = auto_collapse_hold(is_running);
-    let show_steps = move || is_running() || holding_collapse.get() || expanded();
+    let settled_live = live_settled(is_running);
 
     let on_toggle = move || {
         if untracked(expandable) {
@@ -403,32 +467,57 @@ fn subagent_row(
         run.with(|r| r.elapsed_ms(now, is_live).map(format_elapsed_ms))
     };
 
-    let subtitle_info = move || -> Option<(SharedString, bool)> {
+    let subtitle = computed(move || -> Option<RowSubtitle> {
         let is_live = live();
         let open = expanded();
         let single = is_single();
         run.with(|r| {
-            if !open && let Some(line) = r.outcome_line(is_live) {
-                return Some((line, r.status == StepStatus::Failed));
+            if !open {
+                if let Some(step) = r.live_step(is_live) {
+                    return Some(RowSubtitle {
+                        text: step.text,
+                        icon: Some((step.kind, step.status)),
+                        failed: step.status == TreeStepStatus::Failed,
+                    });
+                }
+                if let Some(line) = r.outcome_line(is_live) {
+                    return Some(RowSubtitle { text: line, icon: None, failed: r.status == StepStatus::Failed });
+                }
             }
             let running = is_live && r.status == StepStatus::Running;
             let has_steps = !r.tree_steps(is_live).is_empty();
-            subagent_meta_summary(r, single, running, has_steps).map(|s| (s, false))
+            subagent_meta_summary(r, single, running, has_steps).map(|text| RowSubtitle {
+                text,
+                icon: None,
+                failed: false,
+            })
         })
-    };
+    });
 
     let spoken = move || {
-        let r = run.get();
+        let is_live = live();
+        let open = expanded();
         let state = status_text();
-        Some(if r.is_expandable() {
-            let key = if expanded() {
-                "sessions.turn.subagents.row_hide_a11y"
-            } else {
-                "sessions.turn.subagents.row_show_a11y"
+        run.with(|r| {
+            let note =
+                (!open).then(|| r.live_step(is_live).map(|s| s.text).or_else(|| r.outcome_line(is_live))).flatten();
+            let state_with_note = match note {
+                Some(note) => {
+                    let clean = note.trim_end_matches(['.', '\u{3002}']);
+                    if clean.is_empty() { state } else { SharedString::from(format!("{state}, {clean}")) }
+                }
+                None => state,
             };
-            tr_args(key, &[("role", &r.role), ("state", &state)])
-        } else {
-            SharedString::from(format!("{}, {state}", r.role))
+            Some(if r.is_expandable() {
+                let key = if open {
+                    "sessions.turn.subagents.row_hide_a11y"
+                } else {
+                    "sessions.turn.subagents.row_show_a11y"
+                };
+                tr_args(key, &[("role", &r.role), ("state", &state_with_note)])
+            } else {
+                SharedString::from(format!("{}, {state_with_note}", r.role))
+            })
         })
     };
 
@@ -447,6 +536,7 @@ fn subagent_row(
         .active(|s| s.bg(|| theme().muted.opacity(0.75)))
         .focus_visible(focus_ring)
         .disabled(move || !expandable())
+        .expanded(move || expandable().then(expanded))
         .accessibility_label(spoken)
         .on_press(on_toggle)
         .nav_focus_in_scope_when(10, 30, false, expandable, move || {
@@ -467,21 +557,7 @@ fn subagent_row(
                         .text_color(crate::ui::paint::FOREGROUND)
                         .min_w(px(0.0)),
                 )
-                .child(when(
-                    move || subtitle_info().is_some(),
-                    move || {
-                        label(move || subtitle_info().map(|(s, _)| s).unwrap_or_default(), Type::Micro)
-                            .number_of_lines(1)
-                            .min_w(px(0.0))
-                            .style_with(move |s| {
-                                if subtitle_info().is_some_and(|(_, failed)| failed) {
-                                    s.text_color(crate::ui::paint::DESTRUCTIVE)
-                                } else {
-                                    s.text_color(crate::ui::paint::MUTED_FG)
-                                }
-                            })
-                    },
-                )),
+                .child(row_subtitle(subtitle)),
         )
         .child(
             view()
@@ -508,11 +584,11 @@ fn subagent_row(
         );
 
     let steps_list = when(
-        move || show_steps() && !run.with(|r| r.tree_steps(live()).is_empty()),
+        move || expandable() && expanded() && !run.with(|r| r.expanded_steps(live()).is_empty()),
         move || {
             dynamic(move || {
                 let current_tone = tone();
-                let steps = run.with(|r| r.tree_steps(live()));
+                let steps = run.with(|r| r.expanded_steps(live()));
                 untracked(move || step_rail_list(steps, current_tone))
             })
         },
@@ -659,6 +735,7 @@ pub(super) fn subagents_card(
                 .hover(|s| s.bg(|| theme().muted.opacity(0.45)))
                 .active(|s| s.bg(|| theme().muted.opacity(0.75)))
                 .focus_visible(focus_ring)
+                .expanded(move || Some(open.get()))
                 .accessibility_label(move || {
                     let key = if open.get() {
                         "sessions.turn.subagents.hide_a11y"
@@ -868,11 +945,24 @@ mod tests {
 
         app.wait_for("text:/1 running \u{00b7} 1 done/")?;
         app.wait_for("text:Settings Overflow Auditor")?;
+        // Running branch is collapsed by default: surfaces only its live active step inline and in a11y label.
         app.wait_for("text:Reading plugins.rs")?;
+        assert_eq!(app.screen().count("text:Searching src/screens/settings")?, 0);
+        assert_eq!(
+            app.screen().count("label:/Settings Overflow Auditor, Running, Reading plugins\\.rs\\. Show details/")?,
+            1
+        );
+        assert_eq!(app.screen().accessibility_state("label:/Settings Overflow Auditor/")?.expanded, Some(false));
         app.wait_for("text:App-Wide Overflow Auditor")?;
-        // Completed branch shows concise green outcome and elapsed time while keeping steps auto-collapsed.
+        // Completed branch shows concise outcome and elapsed time while keeping steps collapsed.
         app.wait_for("text:4.7s")?;
         app.wait_for("text:/Found 19 confirmed horizontal overflow bugs/")?;
+        assert_eq!(
+            app.screen().count(
+                "label:/App-Wide Overflow Auditor, Done, Found 19 confirmed horizontal overflow bugs\\. Show details/"
+            )?,
+            1
+        );
         assert_eq!(app.screen().count("text:Checked 14 screens")?, 0);
 
         let card = app.screen().layout("id:subagents-card")?.ok_or("missing subagents-card")?.bounds;
@@ -881,6 +971,17 @@ mod tests {
             role_b.origin.x.0 + role_b.size.width.0 <= card.origin.x.0 + card.size.width.0 + 0.5,
             "subagent row must stay within card bounds on 375px iOS: card={card:?}, role={role_b:?}"
         );
+
+        // Tapping the running subagent expands its step trail and BRIEF, and tapping again collapses it.
+        app.press("label:/Settings Overflow Auditor/")?;
+        app.wait_for("text:Searching src/screens/settings")?;
+        app.wait_for("text:Reading plugins.rs")?;
+        app.wait_for("text:BRIEF")?;
+        assert_eq!(app.screen().count("label:/Settings Overflow Auditor, Running\\. Hide details/")?, 1);
+        assert_eq!(app.screen().accessibility_state("label:/Settings Overflow Auditor/")?.expanded, Some(true));
+        app.press("label:/Settings Overflow Auditor/")?;
+        assert_eq!(app.screen().count("text:Searching src/screens/settings")?, 0);
+        app.wait_for("text:Reading plugins.rs")?;
 
         // Tapping the completed subagent expands its sub-steps trail plus structured BRIEF and RESULT sections.
         app.press("label:/App-Wide Overflow Auditor/")?;
@@ -891,6 +992,161 @@ mod tests {
         // Tapping the cluster header collapses all rows cleanly.
         app.press("label:/Subagents, 1 running/")?;
         assert_eq!(app.screen().count("text:Settings Overflow Auditor")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_running_subagents_stay_collapsed_with_inline_active_step_and_bounded_drawer() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        fn twelve_steps(prefix: &str) -> Vec<SubagentStep> {
+            (1..=12)
+                .map(|idx| SubagentStep {
+                    text: format!(
+                        "Run cd /Users/shibang/.icebow/worktrees/w-xm5z6z/Icebow; grep -n \"{prefix}-step-{idx}\" src/screens/sessions/team.rs"
+                    ),
+                    kind: Some(StepKind::Command),
+                    status: if idx == 12 { StepStatus::Running } else { StepStatus::Done },
+                })
+                .collect()
+        }
+
+        #[component]
+        fn ParallelRunningBench() -> impl IntoElement {
+            let folds = signal(Folds::default());
+            let runs = signal(vec![
+                SubagentRun {
+                    key: StepKey::Id("std".into()),
+                    role: "Standards review of team UI".into(),
+                    kind: Some("general-purpose".into()),
+                    model: None,
+                    workspace: None,
+                    count: None,
+                    status: StepStatus::Running,
+                    activity: None,
+                    steps: twelve_steps("std"),
+                    started_ms: Some(1_000),
+                    finished_ms: None,
+                    brief: Some("Check team UI against NSH design standards.".into()),
+                    result: None,
+                    cut: false,
+                },
+                SubagentRun {
+                    key: StepKey::Id("spec".into()),
+                    role: "Spec review of team UI".into(),
+                    kind: Some("general-purpose".into()),
+                    model: None,
+                    workspace: None,
+                    count: None,
+                    status: StepStatus::Running,
+                    activity: None,
+                    steps: twelve_steps("spec"),
+                    started_ms: Some(1_000),
+                    finished_ms: None,
+                    brief: Some("Check team UI against the feature spec.".into()),
+                    result: None,
+                    cut: false,
+                },
+            ]);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .w(px(460.0))
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .on_press(move || {
+                                runs.update(|list| {
+                                    for step in &mut list[0].steps {
+                                        step.status = StepStatus::Done;
+                                    }
+                                    list[0].steps.remove(0);
+                                    list[0].steps.push(SubagentStep {
+                                        text: "Read src/ui/session/turn/subagents.rs".into(),
+                                        kind: Some(StepKind::Read),
+                                        status: StepStatus::Running,
+                                    });
+                                });
+                            })
+                            .child(text("Advance")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .on_press(move || {
+                                runs.update(|list| {
+                                    list[0].status = StepStatus::Done;
+                                    list[0].finished_ms = Some(60_500);
+                                    for step in &mut list[0].steps {
+                                        step.status = StepStatus::Done;
+                                    }
+                                    list[0].result = Some("No blocking issues found.".into());
+                                });
+                            })
+                            .child(text("Finish")),
+                    )
+                    .child(subagents_card(
+                        move || runs.get(),
+                        || true,
+                        move |k| folds.with(|f| f.step_open(k)),
+                        move |k| folds.update(|f| f.turn_step(k)),
+                    ))
+            })
+        }
+
+        let config = EngineConfig::new(Root::of::<ParallelRunningBench>());
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+
+        // Both running subagents stay collapsed: only their active step 12 appears inline.
+        app.wait_for("text:/std-step-12/")?;
+        app.wait_for("text:/spec-step-12/")?;
+        assert_eq!(app.screen().count("text:/std-step-1\"/")?, 0);
+        assert_eq!(app.screen().count("text:/spec-step-1\"/")?, 0);
+
+        let collapsed_card = app.screen().layout("id:subagents-card")?.ok_or("missing card")?.bounds;
+        assert!(
+            collapsed_card.size.height.0 <= 180.0,
+            "2 parallel running subagents with 12 steps each must stay compact while collapsed: {collapsed_card:?}"
+        );
+
+        // Advancing the active step updates the inline preview and screen-reader label without expanding earlier steps.
+        app.press("text:Advance")?;
+        app.wait_for("text:Read src/ui/session/turn/subagents.rs")?;
+        assert_eq!(
+            app.screen().count(
+                "label:/Standards review of team UI, Running, Read src/ui/session/turn/subagents\\.rs\\. Show details/"
+            )?,
+            1
+        );
+        assert_eq!(app.screen().count("text:/std-step-8\"/")?, 0);
+
+        // Expanding reveals metadata, only the latest 6 steps (including the live running step visibly inside the card),
+        // and BRIEF without an inner scroll area hiding the active step below the fold.
+        app.press("label:/Standards review of team UI/")?;
+        app.wait_for("text:general-purpose")?;
+        app.wait_for("text:/std-step-8\"/")?;
+        app.wait_for("text:Read src/ui/session/turn/subagents.rs")?;
+        app.wait_for("text:BRIEF")?;
+        assert_eq!(app.screen().count("text:/std-step-7\"/")?, 0, "steps older than the latest 6 stay omitted");
+        let expanded_card = app.screen().layout("id:subagents-card")?.ok_or("missing expanded card")?.bounds;
+        let active_step_bounds =
+            app.screen().layout("text:Read src/ui/session/turn/subagents.rs")?.ok_or("missing active step")?.bounds;
+        let brief_bounds = app.screen().layout("text:BRIEF")?.ok_or("missing BRIEF")?.bounds;
+        assert!(
+            active_step_bounds.size.height.0 > 0.0
+                && active_step_bounds.origin.y.0 >= expanded_card.origin.y.0
+                && active_step_bounds.origin.y.0 + active_step_bounds.size.height.0 <= brief_bounds.origin.y.0 + 0.5
+                && active_step_bounds.origin.y.0 + active_step_bounds.size.height.0
+                    <= expanded_card.origin.y.0 + expanded_card.size.height.0 + 0.5,
+            "current running step must remain visible above BRIEF inside the expanded card: card={expanded_card:?}, step={active_step_bounds:?}, brief={brief_bounds:?}"
+        );
+
+        // Collapsing again restores the compact inline view; finishing swaps to the 1-line outcome.
+        app.press("label:/Standards review of team UI/")?;
+        assert_eq!(app.screen().count("text:/std-step-8\"/")?, 0);
+        app.press("text:Finish")?;
+        app.wait_for("text:No blocking issues found.")?;
+        assert_eq!(app.screen().count("text:Read src/ui/session/turn/subagents.rs")?, 0);
         Ok(())
     }
 
