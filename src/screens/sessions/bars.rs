@@ -521,10 +521,14 @@ impl Bars {
                 tr("app.sessions_bars.show_the_list_of_sessions")
             }
         };
-        let toggle =
-            BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.set_side(None));
+        let toggle = BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || {
+            super::glance::toggle_side(desk);
+        });
         let rex_open = self.rex;
         let title = move || {
+            if desk.glancing() {
+                return BarTitle::plain(super::glance::title(desk));
+            }
             let active_host = rex_open.active().map(|active| active.host()).unwrap_or_else(|| desk.current());
             if !rex_open.is_active()
                 && desk.current().shown_page().is_none()
@@ -543,28 +547,32 @@ impl Bars {
             }
         };
         let hidden = move || !beside(desk);
-        let compact_utilities =
-            move || should_collapse_pane_utilities(hidden(), desk.stage().is_docked(), fold_posture(), across());
-        let inline_utilities = move || hidden() && !compact_utilities();
-        let new = self.new_session().shown_when(move || desk.current().has_host() && hidden());
+        let not_glancing = move || !desk.glancing();
+        let compact_utilities = move || {
+            not_glancing()
+                && should_collapse_pane_utilities(hidden(), desk.stage().is_docked(), fold_posture(), across())
+        };
+        let inline_utilities = move || hidden() && not_glancing() && !compact_utilities();
+        let new = self.new_session().and_shown_when(hidden);
         let open = move || {
             let host = desk.current();
             host.open_session().map(|session| (host, session.id))
         };
-        let results = tray::bar_button(desk, open);
+        let results = tray::bar_button(desk, open).and_shown_when(not_glancing);
         let [simulator, terminal] = self.tools();
         let trail = [
-            self.pane_more().shown_when(compact_utilities),
-            self.settings().shown_when(inline_utilities),
-            self.github().shown_when(inline_utilities),
-            self.screens().shown_when(inline_utilities),
-            self.apps().shown_when(inline_utilities),
-            team::bar_button(desk),
-            files::bar_button(desk),
+            self.pane_more().and_shown_when(compact_utilities),
+            self.settings().and_shown_when(inline_utilities),
+            self.github().and_shown_when(inline_utilities),
+            self.screens().and_shown_when(inline_utilities),
+            self.apps().and_shown_when(inline_utilities),
+            team::bar_button(desk).and_shown_when(not_glancing),
+            files::bar_button(desk).and_shown_when(not_glancing),
             results,
-            simulator,
-            terminal,
+            simulator.and_shown_when(not_glancing),
+            terminal.and_shown_when(not_glancing),
             new,
+            super::glance::bar_button(desk),
         ];
         PageBar::titled(title).lead(toggle).trail(trail)
     }

@@ -5,7 +5,7 @@ use super::*;
 use crate::ui::room::FoldPosture;
 
 /// How wide the sidebar is beside a pane, but as the left page of a book.
-pub(super) const INBOX: f32 = 320.0;
+pub(crate) const INBOX: f32 = 320.0;
 
 /// Where the frame's columns lie, side by side within the safe area. Flat, nothing but the
 /// sidebar has a width of its own.

@@ -16,8 +16,9 @@ use crate::{
 };
 
 /// How tall a line of what an agent does is, at the least.
-pub(super) const DOING_LINE: f32 = 18.0;
-const SAID_LINE: f32 = 16.0;
+pub(super) const DOING_LINE: f32 = 19.0;
+const SAID_LINE: f32 = 18.0;
+const SAID_COMPACT_LINE: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
@@ -103,13 +104,30 @@ pub(super) fn said(
     words: impl Fn() -> SharedString + 'static,
     lines: impl Fn() -> u32 + Copy + 'static,
 ) -> impl IntoElement {
+    said_with(words, lines, Type::Step, SAID_LINE)
+}
+
+/// Subordinate preview of what a Stage sidecar agent said last inside its inset box.
+pub(super) fn said_compact(
+    words: impl Fn() -> SharedString + 'static,
+    lines: impl Fn() -> u32 + Copy + 'static,
+) -> impl IntoElement {
+    said_with(words, lines, Type::Meta, SAID_COMPACT_LINE)
+}
+
+fn said_with(
+    words: impl Fn() -> SharedString + 'static,
+    lines: impl Fn() -> u32 + Copy + 'static,
+    step: Type,
+    line_height: f32,
+) -> impl IntoElement {
     let words = computed(words);
     when(
         move || lines() > 0 && !words.with(|words| words.is_empty()),
         move || {
             let shown = move |words: SharedString| {
-                label(words, Type::Meta)
-                    .line_height(px(SAID_LINE))
+                label(words, step)
+                    .line_height(px(line_height))
                     .number_of_lines(lines)
                     .text_color(crate::ui::paint::MUTED_FG)
             };
