@@ -144,7 +144,9 @@
       "enter_password": "암호 입력",
       "give_name_its_password": "%{name}에 암호를 전달합니다",
       "give_password": "허용",
-      "use_face_id": "Face ID 사용"
+      "use_face_id": "Face ID 사용",
+      "use_optic_id": "Optic ID 사용",
+      "use_touch_id": "Touch ID 사용"
     },
     "files": {
       "a_to_z": "가–하",
@@ -1288,7 +1290,11 @@
       "name_its_system_is_asking": "%{name}, 시스템이 요청 중",
       "next_click_will_right_click": "다음 클릭은 오른쪽 클릭",
       "password_for_face_id": "Face ID용 암호",
+      "password_for_optic_id": "Optic ID용 암호",
+      "password_for_touch_id": "Touch ID용 암호",
       "save_password_for_face_id": "Face ID용 암호 저장",
+      "save_password_for_optic_id": "Optic ID용 암호 저장",
+      "save_password_for_touch_id": "Touch ID용 암호 저장",
       "screen": "화면",
       "screen_computer_name": "화면 컴퓨터: %{name}",
       "text_keys": "텍스트 및 키",
@@ -1300,6 +1306,8 @@
       "type_on_the_computer": "컴퓨터에 입력",
       "unlock": "잠금 해제",
       "unlock_with_face_id": "Face ID로 잠금 해제",
+      "unlock_with_optic_id": "Optic ID로 잠금 해제",
+      "unlock_with_touch_id": "Touch ID로 잠금 해제",
       "unlock_your_computer": "컴퓨터 잠금 해제",
       "view_a_computers_screen": "컴퓨터 화면 보기",
       "view_names_screen": "%{name} 화면 보기",
@@ -1808,11 +1816,13 @@
       "forget": "지우기",
       "mac_studio_or_user_studio_local": "mac-studio 또는 user@studio.local",
       "max_live_sessions_per_team": "팀당 최대 실행 세션 수",
+      "optic_id_unlock_password": "Optic ID 잠금 해제 암호",
       "optional": "선택 사항",
       "remove_name": "%{name} 제거",
       "saved_in_keychain": "키체인에 저장됨",
       "ssh_host": "SSH 호스트",
-      "start_name": "%{name} 시작"
+      "start_name": "%{name} 시작",
+      "touch_id_unlock_password": "Touch ID 잠금 해제 암호"
     },
     "settings_projects": {
       "a_project_already": "이미 프로젝트임",
@@ -2099,6 +2109,9 @@
       "what_open_computers_settings": "%{what}, 컴퓨터 설정 열기"
     },
     "unlock": {
+      "biometry_face_id": "Face ID",
+      "biometry_optic_id": "Optic ID",
+      "biometry_touch_id": "Touch ID",
       "that_computer_has_no_name_it_was_kept_un": "해당 컴퓨터에는 저장된 이름이 없습니다.",
       "that_computer_has_no_name_to_keep_it_und": "해당 컴퓨터에는 저장할 이름이 없습니다.",
       "the_password_could_not_be_kept": "암호를 저장할 수 없습니다.",
@@ -2106,7 +2119,11 @@
       "the_password_could_not_be_read_status": "암호를 읽을 수 없습니다(%{status}).",
       "this_device_does_not_keep_a_computers_pa": "이 기기는 컴퓨터 암호를 보관하지 않습니다.",
       "this_device_has_no_passcode_so_it_cannot": "이 기기에는 암호가 없어 Face ID로 암호를 보관할 수 없습니다.",
-      "this_device_would_not_keep_the_password": "이 기기에서 암호를 보관할 수 없습니다(%{status}). Face ID가 설정되어 있나요?"
+      "this_device_has_no_passcode_so_it_cannot_optic_id": "이 기기에는 암호가 없어 Optic ID로 암호를 보관할 수 없습니다.",
+      "this_device_has_no_passcode_so_it_cannot_touch_id": "이 기기에는 암호가 없어 Touch ID로 암호를 보관할 수 없습니다.",
+      "this_device_would_not_keep_the_password": "이 기기에서 암호를 보관할 수 없습니다(%{status}). Face ID가 설정되어 있나요?",
+      "this_device_would_not_keep_the_password_optic_id": "이 기기에서 암호를 보관할 수 없습니다(%{status}). Optic ID가 설정되어 있나요?",
+      "this_device_would_not_keep_the_password_touch_id": "이 기기에서 암호를 보관할 수 없습니다(%{status}). Touch ID가 설정되어 있나요?"
     },
     "verb": {
       "analyze": "분석",

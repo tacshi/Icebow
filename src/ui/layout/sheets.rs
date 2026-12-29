@@ -180,10 +180,33 @@ where
     });
     let middle = below.map(|middle| view().flex_shrink_0().child(middle));
     let shown = || keyboard_height().0 > 0.0;
+    let content_ref = element_ref();
+    let content_width = signal(0.0_f32);
+    nsh_core::element::watch_measure(
+        move || content_ref.node(),
+        move |m: &nsh_core::Measurement, _root: nsh_core::Size<Points>| {
+            let w = m.frame.size.width.0;
+            if (content_width.get_untracked() - w).abs() > 0.5 {
+                content_width.set(w);
+            }
+        },
+    );
+    let book_lead = move || match room::fold_posture() {
+        room::FoldPosture::Book { hinge_right, .. } => {
+            let measured = content_width.get();
+            let win_w = window().width.0;
+            if measured <= 0.0 || measured >= win_w - 1.0 { hinge_right } else { 0.0 }
+        }
+        _ => 0.0,
+    };
     let inner = view()
         .flex_1()
         .min_h(px(0.0))
         .px_safe_area()
+        .style_with(move |s| {
+            let lead = book_lead();
+            if lead > 0.0 { s.pl(px(lead)) } else { s }
+        })
         .pb_safe_area()
         .style_when(shown, |s| s.pb(px(0.0)))
         .test_id("result")
@@ -191,20 +214,35 @@ where
         .child(middle)
         .child(view().flex_1().min_h(px(0.0)).child(body));
     let content = view()
+        .element_ref(&content_ref)
         .flex_1()
         .min_h(px(0.0))
         .pb_keyboard()
         .when(full_screen, |v| v.bg(crate::ui::paint::BACKGROUND))
         .child(inner);
     let page = stacked("result", Some(PageBar::new(move || name.get()).trail(bar_tools)), on_back, content);
-    let presentation = if full_screen { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet };
+    let folded = move || !matches!(room::fold_posture(), room::FoldPosture::Flat);
+    let rests =
+        computed(move || if full_screen || folded() { Vec::new() } else { rests_on(room::short_touch(), &rests) });
+    let presentation = move || {
+        if full_screen || folded() { ModalPresentation::FullScreen } else { ModalPresentation::PageSheet }
+    };
     nsh_base::dialog()
         .presentation(presentation)
-        .grabber(!full_screen && rests.len() > 1)
-        .detents(if full_screen { Vec::new() } else { rests })
+        .grabber(move || rests.with(|rests| rests.len() > 1))
+        .detents(move || rests.get())
         .test_id("sheet")
         .on_cancel(on_back)
         .child(stack(page, None::<View>))
+}
+
+/// The heights of `rests` a sheet has on a screen that is `short` or not: half of a short one is a
+/// bar and a line or two, so a sheet there opens at its full height.
+pub(super) fn rests_on(short: bool, rests: &[SheetDetent]) -> Vec<SheetDetent> {
+    match rests {
+        [_, .., tallest] if short => vec![*tallest],
+        all => all.to_vec(),
+    }
 }
 
 /// Safe-area and keyboard insets for one page inside a mobile/tablet result sheet.
@@ -224,11 +262,18 @@ pub fn result_sheet_stack<O>(
     told: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let presentation = move || {
+        if matches!(room::fold_posture(), room::FoldPosture::Flat) {
+            ModalPresentation::PageSheet
+        } else {
+            ModalPresentation::FullScreen
+        }
+    };
     nsh_base::dialog()
-        .presentation(ModalPresentation::PageSheet)
+        .presentation(presentation)
         .test_id("sheet")
         .on_cancel(on_close)
-        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)).child(toast_over(told)))
+        .child(view().flex_1().min_h(px(0.0)).test_id("result").child(stack(root, over)).child(toast_in_sheet(told)))
 }
 
 const DIALOG: f32 = 520.0;

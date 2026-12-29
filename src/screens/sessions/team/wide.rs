@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use super::{
     FocusedMember, Panel, TeamTab, chip, dotted, member_display_name, member_is_active, member_place,
-    member_state_label, member_status_mark, member_subtitle, tasks,
+    member_state_label, member_status_mark_for, member_subtitle, status, tinted_chip,
 };
 use crate::{
     desk::Desk,
@@ -16,7 +16,10 @@ use crate::{
     keybindings::NavZone,
     screens::{github, stage::dragged},
     stage::{Presentation, Stage},
-    ui::{INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, fingers, icon, ink, label, pressable},
+    ui::{
+        FoldPosture, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, fingers, fold_posture,
+        icon, ink, label, pressable,
+    },
 };
 
 pub(super) const SIDE: f32 = 300.0;
@@ -44,18 +47,20 @@ enum Standing {
     NeedsYou,
     Working,
     Failed,
+    Waiting,
     Done,
 }
 
 impl Standing {
-    const ALL: [Self; 4] = [Self::NeedsYou, Self::Working, Self::Failed, Self::Done];
+    const ALL: [Self; 5] = [Self::NeedsYou, Self::Working, Self::Failed, Self::Waiting, Self::Done];
 
     fn of(state: TeamMemberState) -> Self {
         match state {
             TeamMemberState::NeedsYou => Self::NeedsYou,
             TeamMemberState::Starting | TeamMemberState::Working => Self::Working,
             TeamMemberState::Failed | TeamMemberState::Unknown => Self::Failed,
-            TeamMemberState::Waiting | TeamMemberState::Stopped => Self::Done,
+            TeamMemberState::Waiting => Self::Waiting,
+            TeamMemberState::Stopped => Self::Done,
         }
     }
 
@@ -64,6 +69,7 @@ impl Standing {
             Self::NeedsYou => tr("app.glance_tile.needs_you"),
             Self::Working => tr("app.glance_tile.working"),
             Self::Failed => tr("app.sessions_team.failed"),
+            Self::Waiting => tr("app.sessions_team.waiting"),
             Self::Done => tr("common.done"),
         }
     }
@@ -73,18 +79,34 @@ impl Standing {
             Self::NeedsYou => ink(Ink::AttentionText),
             Self::Working => ink(Ink::Live),
             Self::Failed => theme().destructive,
-            Self::Done => theme().muted_foreground,
+            Self::Waiting | Self::Done => theme().muted_foreground,
         }
     }
 }
 
 /// The members under the standings that have any, each in the team's own order.
-fn standings(members: &[TeamMember]) -> Vec<(Standing, Vec<&TeamMember>)> {
+fn standings(members: &[(TeamMember, bool)]) -> Vec<(Standing, Vec<(&TeamMember, bool)>)> {
     Standing::ALL
         .into_iter()
-        .map(|standing| (standing, members.iter().filter(|m| Standing::of(m.state) == standing).collect::<Vec<_>>()))
+        .map(|standing| {
+            let matching = members
+                .iter()
+                .filter(|(m, _)| Standing::of(status::effective_state(m)) == standing)
+                .map(|(m, is_lead)| (m, *is_lead))
+                .collect::<Vec<_>>();
+            (standing, matching)
+        })
         .filter(|(_, members)| !members.is_empty())
         .collect()
+}
+
+fn roster_members(host: Host, snap: &TeamSnapshot) -> Vec<(TeamMember, bool)> {
+    let mut out = Vec::with_capacity(snap.members.len() + 1);
+    if let Some(lead) = status::lead_member(host, snap) {
+        out.push((lead, true));
+    }
+    out.extend(snap.members.iter().cloned().map(|m| (m, false)));
+    out
 }
 
 impl Wide {
@@ -116,7 +138,13 @@ impl Wide {
             }
             let first = self.team.with(|team| {
                 let (host, snap) = team.as_ref()?;
-                let member = standings(&snap.members).first().map(|(_, members)| FocusedMember::of(members[0]));
+                let all = roster_members(*host, snap);
+                let skip_lead = self.desk.is_open(host, &snap.root);
+                let member = standings(&all)
+                    .into_iter()
+                    .flat_map(|(_, members)| members)
+                    .find(|(_, is_lead)| !(*is_lead && skip_lead))
+                    .map(|(m, _)| FocusedMember::of(m));
                 Some(member.ok_or_else(|| match TeamTab::Members.opening(snap, host.supports_team_tasks()) {
                     TeamTab::Members => TeamTab::Board,
                     tab => tab,
@@ -158,37 +186,50 @@ impl Wide {
     }
 
     pub fn side(self, stage: Stage) -> View {
-        let members =
-            computed(move || self.team.with(|team| team.as_ref().map(|(_, s)| s.members.clone()).unwrap_or_default()));
+        let roster = computed(move || {
+            self.team.with(|team| {
+                let (host, snap) = team.as_ref()?;
+                Some((snap.clone(), roster_members(*host, snap)))
+            })
+        });
         let list = dynamic(move || {
-            let members = members.get();
-            untracked(move || self.groups(&members))
+            let Some((snap, members)) = roster.get() else { return view().into_element() };
+            untracked(move || self.groups(&snap, &members).into_element())
         });
         let has_tasks =
             computed(move || self.team.with(|team| team.as_ref().is_some_and(|(host, _)| host.supports_team_tasks())));
         let tasks = when(move || has_tasks.get(), move || self.tasks_row());
         let began = signal(SIDE);
-        let grip = dragged(
-            view()
-                .absolute()
-                .right_0()
-                .top_0()
-                .bottom_0()
-                .w(px(GRIP))
-                .cursor(Cursor::ColResize)
-                .test_id("team-side-resize"),
-            stage,
-            move || began.set(self.width.get_untracked()),
-            move |moved| self.width.set((began.get_untracked() + moved.x.0).clamp(SIDE_LEAST, SIDE_MOST)),
-            || {},
-            move || self.width.set(SIDE),
+        let is_book = move || matches!(fold_posture(), FoldPosture::Book { .. });
+        let side_w = move || match fold_posture() {
+            FoldPosture::Book { left_width, .. } => left_width,
+            _ => self.width.get(),
+        };
+        let grip = when(
+            move || !is_book(),
+            move || {
+                dragged(
+                    view()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(GRIP))
+                        .cursor(Cursor::ColResize)
+                        .test_id("team-side-resize"),
+                    stage,
+                    move || began.set(self.width.get_untracked()),
+                    move |moved| self.width.set((began.get_untracked() + moved.x.0).clamp(SIDE_LEAST, SIDE_MOST)),
+                    || {},
+                    move || self.width.set(SIDE),
+                )
+            },
         );
         view()
             .relative()
             .flex_shrink_0()
-            .style_with(move |s| s.w(px(self.width.get())))
-            .border_r(px(0.5))
-            .border_color(crate::ui::paint::BORDER)
+            .style_with(move |s| s.w(px(side_w())))
+            .style_when(move || !is_book(), |s| s.border_r(px(0.5)).border_color(crate::ui::paint::BORDER))
             .test_id("team-side")
             .child(
                 scroll()
@@ -244,7 +285,7 @@ impl Wide {
     fn tasks_row(self) -> View {
         let line = move || {
             self.team.with(|team| match team {
-                Some((_, snap)) if !snap.tasks.is_empty() => tasks::done_line(snap),
+                Some((_, snap)) if !snap.tasks.is_empty() => status::done_line(snap),
                 _ => tr("app.sessions_team.no_tasks_yet"),
             })
         };
@@ -258,6 +299,25 @@ impl Wide {
                 Some(SharedString::from(format!("{done}/{}", snap.tasks.len())))
             })
         });
+        let activity = computed(move || {
+            self.team.with(|team| {
+                let Some((host, snap)) = team.as_ref() else { return status::TasksTabActivity::Quiet };
+                let lead = status::lead_member(*host, snap);
+                status::tasks_tab_activity(snap, lead.as_ref())
+            })
+        });
+        let dot = when(
+            move || activity.get() != status::TasksTabActivity::Quiet,
+            move || {
+                view().size(px(7.0)).rounded_full().flex_shrink_0().accessibility_elements_hidden(true).bg(move || {
+                    if activity.get() == status::TasksTabActivity::NeedsYou {
+                        ink(Ink::Attention)
+                    } else {
+                        ink(Ink::Live)
+                    }
+                })
+            },
+        );
         let count = when(
             move || ratio.with(Option::is_some),
             move || {
@@ -267,7 +327,8 @@ impl Wide {
                     .text_color(crate::ui::paint::MUTED_FG)
             },
         );
-        self.tab_row(TeamTab::Tasks, "app.sessions_team.tasks", Icon::Plan, line, count)
+        let trailing = view().flex_row().flex_shrink_0().items_center().gap_1p5().child(dot).child(count);
+        self.tab_row(TeamTab::Tasks, "app.sessions_team.tasks", Icon::Plan, line, trailing)
     }
 
     /// A row for what the whole team shares, over the rows of its members.
@@ -309,7 +370,7 @@ impl Wide {
         view().child(row)
     }
 
-    fn groups(self, members: &[TeamMember]) -> View {
+    fn groups(self, snap: &TeamSnapshot, members: &[(TeamMember, bool)]) -> View {
         let mut order = 2;
         let groups = standings(members).into_iter().map(|(standing, members)| {
             let heading = view()
@@ -324,9 +385,9 @@ impl Wide {
                 );
             let rows: Vec<View> = members
                 .into_iter()
-                .map(|member| {
+                .map(|(member, is_lead)| {
                     order += 1;
-                    self.member_row(member, order)
+                    self.member_row(snap, member, is_lead, order)
                 })
                 .collect();
             view().gap_0p5().child(heading).children(rows)
@@ -335,16 +396,20 @@ impl Wide {
         view().children(groups)
     }
 
-    fn member_row(self, member: &TeamMember, order: u16) -> View {
+    fn member_row(self, snap: &TeamSnapshot, member: &TeamMember, is_lead: bool, order: u16) -> View {
+        let effective = status::effective_state(member);
         let asked = member.request_title.as_deref().filter(|title| !title.trim().is_empty());
         let doing = asked.or(Some(member.activity.as_str()).filter(|line| !line.trim().is_empty()));
-        let doing = doing.map_or_else(|| member_state_label(member.state).to_string(), str::to_owned);
+        let doing = doing.map_or_else(|| member_state_label(effective).to_string(), str::to_owned);
         let quiet = |line: String| label(line, Type::Micro).number_of_lines(1).text_color(crate::ui::paint::MUTED_FG);
         let title = member_display_name(member);
-        let (called, state) = (title.clone(), member.state);
-        let spoken = move || SharedString::from(format!("{called}, {}", member_state_label(state)));
+        let spoken_text = status::spoken_member_label(member, &snap.tasks, is_lead, false, false);
+        let spoken = move || spoken_text.clone();
         let session = member.session.clone();
         let target = FocusedMember::of(member);
+        let lead_badge = is_lead.then(|| tinted_chip(tr("app.sessions_team.lead"), member_is_active(effective)));
+        let task_badge = status::primary_task_tag(&member.session, &snap.tasks, member_is_active(effective))
+            .map(|(tag, live)| tinted_chip(SharedString::from(tag), live));
         let row = self
             .row(
                 format!("team-side-{}", member.session.0),
@@ -353,13 +418,28 @@ impl Wide {
                 move || self.focused.with(|focused| focused.as_ref().is_some_and(|fm| fm.session == session)),
                 move || self.choose(target.clone()),
             )
-            .child(member_status_mark(member.state))
+            .child(member_status_mark_for(member, snap, is_lead))
             .child(
                 view()
                     .flex_1()
                     .min_w(px(0.0))
                     .gap_0p5()
-                    .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                label(title, Type::Step)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .number_of_lines(1)
+                                    .min_w(px(0.0))
+                                    .flex_shrink(1.0),
+                            )
+                            .children(lead_badge)
+                            .children(task_badge),
+                    )
                     .child(quiet(doing))
                     .child(quiet(member_subtitle(member))),
             );
@@ -406,7 +486,13 @@ impl Wide {
             let chosen = self.focused.get()?;
             self.team.with(|team| {
                 let (host, snap) = team.as_ref()?;
-                Some((*host, snap.members.iter().find(|m| m.session == chosen.session)?.clone()))
+                if let Some(m) = snap.members.iter().find(|m| m.session == chosen.session) {
+                    return Some((*host, m.clone()));
+                }
+                if chosen.session == snap.root {
+                    return status::lead_member(*host, snap).map(|lead| (*host, lead));
+                }
+                None
             })
         });
         let pulls = computed(move || {
@@ -424,7 +510,7 @@ impl Wide {
             member.with(|member| match member {
                 Some((_, m)) => dotted([&format!("@{}", m.session.0), &member_place(m)]).into(),
                 None if self.tab.get() == TeamTab::Tasks => {
-                    self.team.with(|team| team.as_ref().map(|(_, snap)| tasks::done_line(snap)).unwrap_or_default())
+                    self.team.with(|team| team.as_ref().map(|(_, snap)| status::done_line(snap)).unwrap_or_default())
                 }
                 None => tr("app.team_wide.everyone_on_the_team_sees_these_posts"),
             })
@@ -432,7 +518,8 @@ impl Wide {
         let state = dynamic(move || {
             let Some((host, m)) = member.get() else { return view().into_element() };
             let session = m.session.clone();
-            let stop = (m.host.is_none() && member_is_active(m.state)).then(|| {
+            let effective = status::effective_state(&m);
+            let stop = (m.host.is_none() && member_is_active(effective)).then(|| {
                 button(Variant::Default, Size::Sm, Tr("app.ui_line.stop"))
                     .test_id("team-side-stop")
                     .on_press(move || host.stop(&session))
@@ -442,7 +529,7 @@ impl Wide {
                 .flex_shrink_0()
                 .items_center()
                 .gap_2()
-                .child(chip(member_state_label(m.state)))
+                .child(chip(member_state_label(effective)))
                 .children(stop)
                 .into_element()
         });
@@ -479,13 +566,15 @@ mod tests {
 
     #[test]
     fn members_are_listed_under_what_they_need_and_empty_standings_are_left_out() {
-        let mut members = sample_snapshot().members;
-        members.reverse();
-        let mut done = members[0].clone();
-        done.state = TeamMemberState::Waiting;
-        members.insert(0, done);
+        let mut members: Vec<_> = sample_snapshot().members.into_iter().rev().map(|m| (m, false)).collect();
+        let mut waiting = members[0].0.clone();
+        waiting.state = TeamMemberState::Waiting;
+        let mut done = members[0].0.clone();
+        done.state = TeamMemberState::Stopped;
+        members.insert(0, (waiting, false));
+        members.insert(0, (done, false));
         let listed: Vec<_> = standings(&members).iter().map(|(under, of)| (under.name(), of.len())).collect();
-        assert_eq!(listed, [("Needs you".into(), 1), ("Working".into(), 1), ("Done".into(), 1)]);
+        assert_eq!(listed, [("Needs you".into(), 1), ("Working".into(), 1), ("Waiting".into(), 1), ("Done".into(), 1)]);
     }
 
     #[test]
@@ -546,5 +635,70 @@ mod tests {
         app.press("id:team-side-board").unwrap();
         app.wait_for("text:Everyone on the team sees these posts").unwrap();
         assert!(app.screen().layout("text:1 new").unwrap().is_none());
+    }
+
+    #[test]
+    fn wide_default_choice_skips_the_lead_when_it_is_already_open() {
+        use icebow_client::Update;
+        use icebow_proto::{SessionState, SessionSummary, SessionTeam};
+
+        use crate::screens::sessions::inbox::gone;
+
+        #[component]
+        fn OpenLeadWideHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-team-wide-lead-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            let root = SessionId("w-root".into());
+            let mut snap = sample_snapshot();
+            snap.members[0].state = TeamMemberState::Working;
+            let lead = SessionSummary {
+                title: "Ship Team & Board".into(),
+                state: SessionState::Running,
+                settled: false,
+                turns: 3,
+                team: Some(SessionTeam {
+                    root: root.clone(),
+                    root_host: None,
+                    root_computer: None,
+                    is_root: true,
+                    working: 2,
+                    waiting: 0,
+                    needs_you: 0,
+                    total_members: 2,
+                    has_tasks: false,
+                    planned: false,
+                }),
+                ..gone(&root)
+            };
+            host.hear_for_test(Update::Sessions(vec![lead]));
+            host.open(&root);
+            let team = signal(snap);
+            let wide = Wide {
+                desk,
+                gh: github::Open::new(desk, crate::screens::settings::Opener::new(signal(None))),
+                team: computed(move || Some((host, team.get()))),
+                tab: signal(TeamTab::Members),
+                focused: signal(None),
+                presentation: computed(|| Presentation::Full),
+                board_seen: signal(None),
+                width: signal(SIDE),
+            };
+            wide.keep_chosen(computed(|| true));
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().flex_row().child(wide.side(desk.stage())).child(view().flex_1().child(wide.heading()))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<OpenLeadWideHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(1200.0), Points(720.0));
+        let mut app = Headless::start(config).unwrap();
+
+        // Lead is working and listed in Working, but since Lead is already open in Main, the
+        // default chosen member beside the list is the working child `@w-fe`, not `@w-root`.
+        app.wait_for("text:@w-fe \u{00b7} RockyMac").unwrap();
+        assert!(app.screen().layout("text:/^@w-root/").unwrap().is_none());
     }
 }

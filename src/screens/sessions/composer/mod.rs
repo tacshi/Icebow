@@ -30,8 +30,8 @@ use crate::{
         OfferPin, PhoneComposerMenu, Place, ReplyNames, SessionContextPicker, SessionOffer, SessionPlace,
         SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Type, Variant, WherePicker, add_menu, afloat,
         afloat_surface, branch_mark, button, compact, context_nudge_reason, file_size, icon_of, ink, label, offer_list,
-        offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip, small_icon_button, todos_card,
-        where_chip, where_chip_group, worktree_check,
+        offer_list_pinnable, place_mark, quota_subtitle_for, quoted, session_place_chip, short_touch,
+        small_icon_button, todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -855,6 +855,7 @@ pub(super) fn bar(
             kb.stop_external_mic_pcm();
             voice::stop();
         }
+        field.sync();
         desk.drafts().set_composing(false);
         desk.flush_current_draft();
     });
@@ -1196,6 +1197,7 @@ pub(super) fn bar(
         )
     };
 
+    let tight_keyboard = move || short_touch() && keyboard_height().0 > 0.0;
     let welcoming =
         move || host().shown_session().is_none() && !composing.get() && settings::welcome_step(desk).is_some();
     let show_line =
@@ -1412,11 +1414,17 @@ pub(super) fn bar(
                 view()
                     .gap_1()
                     .child(remote_voice_pill())
-                    .child(context_nudge_pill(desk, nudge_visible))
+                    .child(
+                        view()
+                            .style_when(tight_keyboard, |s| s.hidden())
+                            .child(context_nudge_pill(desk, nudge_visible)),
+                    )
                     .child(sidecar_route_pill(desk))
                     .child(team::team_draft_strip(desk))
                     .child(editing(desk))
-                    .child(phone.then(|| phone_running(desk, gh)))
+                    .child(
+                        phone.then(|| view().style_when(tight_keyboard, |s| s.hidden()).child(phone_running(desk, gh))),
+                    )
                     .child(goes_along(desk, field))
                     .into_element(),
             ),
@@ -1478,13 +1486,13 @@ pub(super) fn bar(
         desk.send(text);
     };
     let quick_actions = when(
-        move || show_line() && host().open_session().is_some(),
+        move || show_line() && host().open_session().is_some() && !tight_keyboard(),
         move || quick_actions::bar(desk, field, phone, move || nudge_visible.get(), voice_active, send_quick_action),
     );
     view()
         .gap(px(if phone { 6.0 } else { 8.0 }))
         .pointer_events(PointerEvents::BoxNone)
-        .child(when(move || host().open_session().is_some(), move || dock(desk)))
+        .child(when(move || host().open_session().is_some() && !tight_keyboard(), move || dock(desk)))
         .child(quick_actions)
         .child(line)
         .child(phone_dock)

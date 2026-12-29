@@ -17,7 +17,7 @@ use nsh_engine::{
 };
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
-    rc::{Allocated, Retained, Weak},
+    rc::{Retained, Weak},
     runtime::{AnyClass, AnyObject, ProtocolObject},
     sel,
 };
@@ -273,6 +273,9 @@ define_class!(
             if size.width <= 0.0 || size.height <= 0.0 {
                 return;
             }
+            // UIKit tracks reserved region changes only when queried during
+            // layout. Keep tracking even when a resize defers publication.
+            let regions = self.reserved_regions();
             if size == self.ivars().size.get() {
                 if self.ivars().sync_pending.get() {
                     return;
@@ -287,7 +290,7 @@ define_class!(
                     .get()
                     .map(|env| (env.safe_area, env.reserved_regions));
                 if published.is_some_and(|(safe, reserved)| {
-                    safe != self.safe_area() || reserved != self.reserved_regions()
+                    safe != self.safe_area() || reserved != regions
                 }) {
                     self.publish_environment();
                 }
@@ -520,17 +523,13 @@ impl RootView {
         mounter.as_ref().map(|m| m.target().clone())
     }
 
-    /// The surface's safe area (`safe_area()`): UIKit's, and from iOS 26
-    /// on the corner a windowed iPad app's window controls cover, as an
-    /// inset of the whole leading edge. That inset comes from the safe-area
-    /// layout region adapted horizontally to the corners, which also pads
-    /// both sides alike for the display's rounded corners (9pt on an iPad
-    /// Pro 11-inch in full screen): only a side the region insets further
-    /// than the other, where the window controls are, takes it, so full
-    /// screen and iPhone keep the plain safe area.
+    /// Only iPad window controls warrant extending a corner inset along
+    /// the whole edge. A phone's display corners can themselves be asymmetric.
     fn safe_area(&self) -> Edges<Points> {
         let mut insets = self.safeAreaInsets();
-        if os_version(self.mtm()).0 >= 26 {
+        if os_version(self.mtm()).0 >= 26
+            && UIDevice::currentDevice(self.mtm()).userInterfaceIdiom() == UIUserInterfaceIdiom::Pad
+        {
             let region = UIViewLayoutRegion::safeAreaLayoutRegionWithCornerAdaptation(
                 UIViewLayoutRegionAdaptivityAxis::Horizontal,
             );
@@ -575,7 +574,7 @@ impl RootView {
         ] {
             // SAFETY: `reservedRegionsOfKind:` answers an array of
             // `UIViewReservedRegion`, whose `frame` is a `CGRect` in this
-            // view's coordinates.
+            // view's coordinates, including interactive margins.
             let found: Retained<NSArray<AnyObject>> =
                 unsafe { msg_send![self, reservedRegionsOfKind: &**object] };
             for region in found.iter() {
@@ -597,40 +596,6 @@ impl RootView {
             }
         }
         ReservedRegions::new(regions)
-    }
-
-    /// The reserved regions follow the hinge: a display that folds or
-    /// opens keeps its size, so no layout pass reports the fold coming or
-    /// going. A `UIHingeInteraction` (iOS 27.1 on) hears each change of the
-    /// hinge's status; the regions are read again then.
-    fn observe_hinge(this: &Retained<Self>) {
-        let Some(class) = AnyClass::get(c"UIHingeInteraction") else {
-            return;
-        };
-        let weak = Weak::from_retained(this);
-        let status = Cell::new(None::<isize>);
-        let block = RcBlock::new(move |_: NonNull<AnyObject>, update: NonNull<AnyObject>| {
-            let Some(view) = weak.load() else { return };
-            // SAFETY: `UIHingeInteractionUpdate.hinge` (nullable) and
-            // `UIHinge.status` (an `NSInteger` enum).
-            let now: Option<isize> = unsafe {
-                let hinge: Option<Retained<AnyObject>> = msg_send![update.as_ref(), hinge];
-                hinge.map(|h| msg_send![&*h, status])
-            };
-            // The angle changes as the user moves the display: only a new
-            // status (closed, partly or fully open) can move the regions.
-            if status.replace(now) != now {
-                view.publish_environment();
-            }
-        });
-        // SAFETY: `initWithUpdateHandler:` copies the block; the handler
-        // runs on the main thread, where it touches the view.
-        let interaction: Retained<AnyObject> = unsafe {
-            let allocated: Allocated<AnyObject> = msg_send![class, alloc];
-            msg_send![allocated, initWithUpdateHandler: &*block]
-        };
-        // SAFETY: a `UIInteraction`, which the view keeps.
-        let () = unsafe { msg_send![&**this, addInteraction: &*interaction] };
     }
 
     /// What JS sees through `windowSize()`, `safeArea()`, `keyboard()`...
@@ -1664,7 +1629,6 @@ impl Surface {
         RootView::observe_time_zone(&view);
         RootView::observe_locale(&view);
         RootView::observe_network(&view);
-        RootView::observe_hinge(&view);
         Ok(Surface { view })
     }
 

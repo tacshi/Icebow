@@ -9,6 +9,7 @@ use nsh_core::{FadingEdge, prelude::*};
 use super::{
     BOARD_COLUMN, Entry, FocusedMember, InMain, Panel, dotted, frosted_composer_dock, member_display_name,
     member_is_active, member_subtitle,
+    status::{self, task_status_name as status_name},
 };
 use crate::{
     keybindings::NavZone,
@@ -73,7 +74,7 @@ enum Standing {
 }
 
 impl Standing {
-    fn of(task: &TeamTask, team: &TeamSnapshot) -> Self {
+    fn of(task: &TeamTask, team: &TeamSnapshot, lead: Option<&TeamMember>) -> Self {
         match task.status {
             TeamTaskStatus::Done | TeamTaskStatus::Removed => return Self::Done,
             TeamTaskStatus::Todo | TeamTaskStatus::Unknown => {
@@ -82,7 +83,7 @@ impl Standing {
             TeamTaskStatus::Doing | TeamTaskStatus::Review => {}
         }
         let review = task.status == TeamTaskStatus::Review;
-        match owner_of(task, team).map(|owner| owner.state) {
+        match status::owner_state(task, team, lead) {
             Some(TeamMemberState::NeedsYou) => Self::NeedsYou,
             Some(TeamMemberState::Stopped | TeamMemberState::Failed) if !review => Self::Left,
             _ if review => Self::Review,
@@ -250,16 +251,6 @@ fn owner_name(task: &TeamTask, team: &TeamSnapshot) -> String {
     }
 }
 
-fn status_name(status: TeamTaskStatus) -> SharedString {
-    match status {
-        TeamTaskStatus::Todo | TeamTaskStatus::Unknown => tr("app.sessions_team.task_todo"),
-        TeamTaskStatus::Doing => tr("app.sessions_team.task_doing"),
-        TeamTaskStatus::Review => tr("app.sessions_team.task_review"),
-        TeamTaskStatus::Done => tr("common.done"),
-        TeamTaskStatus::Removed => tr("common.remove"),
-    }
-}
-
 fn status_dot_color(status: TeamTaskStatus) -> AdaptiveColor {
     match status {
         TeamTaskStatus::Doing => ink(Ink::Live),
@@ -280,24 +271,12 @@ fn task_row_divider() -> View {
         .bg(|| theme().border.opacity(0.65))
         .accessibility_elements_hidden(true)
 }
-
 /// The place of a control in the order the arrow keys go through the tasks: the row of task `id`
 /// under `status`, or the `nth` control of its details.
 fn nav_order(status: TeamTaskStatus, id: u32, nth: u16) -> u16 {
     let place = COURSE.iter().position(|place| *place == status).unwrap_or_default() as u16;
     let id = id.min(2047) as u16;
     (place << 14) + (id << 3) + nth.min(7)
-}
-
-/// How many of the team's tasks are done.
-pub(super) fn done_line(team: &TeamSnapshot) -> SharedString {
-    let done = team.tasks.iter().filter(|task| task.status == TeamTaskStatus::Done).count();
-    tr_args("app.sessions_team.n_of_m_done", &[("done", &done), ("all", &team.tasks.len())])
-}
-
-/// How many of the team's tasks are not done yet.
-pub(super) fn left_to_do(team: &TeamSnapshot) -> usize {
-    team.tasks.iter().filter(|task| task.status != TeamTaskStatus::Done).count()
 }
 
 impl Tasks {
@@ -384,6 +363,7 @@ impl Tasks {
     fn summary_header(self, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> View {
         let stats = computed(move || {
             let team = snap();
+            let lead = status::lead_member(self.panel.root_host, &team);
             let total = team.tasks.len();
             let mut done = 0usize;
             let mut review = 0usize;
@@ -391,7 +371,7 @@ impl Tasks {
             let mut todo = 0usize;
             let mut needs_you = 0usize;
             for task in &team.tasks {
-                if Standing::of(task, &team) == Standing::NeedsYou {
+                if Standing::of(task, &team, lead.as_ref()) == Standing::NeedsYou {
                     needs_you += 1;
                 }
                 match place(task) {
@@ -478,7 +458,7 @@ impl Tasks {
                     .justify_between()
                     .gap_2()
                     .child(
-                        label(move || done_line(&snap()), Type::Meta)
+                        label(move || status::done_line(&snap()), Type::Meta)
                             .font_weight(STRONG)
                             .tabular_nums()
                             .text_color(crate::ui::paint::FOREGROUND),
@@ -504,7 +484,9 @@ impl Tasks {
             status == TeamTaskStatus::Doing
                 && tasks.with(|list| {
                     let team = snap();
-                    list.iter().any(|task| matches!(Standing::of(task, &team), Standing::Doing { works: true }))
+                    let lead = status::lead_member(self.panel.root_host, &team);
+                    list.iter()
+                        .any(|task| matches!(Standing::of(task, &team, lead.as_ref()), Standing::Doing { works: true }))
                 })
         };
         let heading = view()
@@ -576,7 +558,13 @@ impl Tasks {
     fn row(self, task: ReadSignal<TeamTask>, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> impl IntoElement {
         let touch = fingers();
         let (id, order) = task.with_untracked(|task| (task.id, nav_order(place(task), task.id, 0)));
-        let standing = computed(move || task.with(|task| Standing::of(task, &snap())));
+        let standing = computed(move || {
+            task.with(|task| {
+                let team = snap();
+                let lead = status::lead_member(self.panel.root_host, &team);
+                Standing::of(task, &team, lead.as_ref())
+            })
+        });
         let is_open = move || self.opened.get() == Some(id);
         let turn = move || self.opened.update(|opened| *opened = (*opened != Some(id)).then_some(id));
         let under_spoken = computed(move || {
@@ -592,7 +580,7 @@ impl Tasks {
         let meta_row = dynamic(move || {
             let t = task.get();
             let team = snap();
-            let stand = Standing::of(&t, &team);
+            let stand = standing.get();
             let says = stand.says(&t, &team);
             let owner = owner_of(&t, &team);
             let owner_text = owner_name(&t, &team);
@@ -727,7 +715,18 @@ impl Tasks {
     /// prerequisite list with live status, semantic segmented status switcher, and remove action.
     fn details(self, task: ReadSignal<TeamTask>, snap: impl Fn() -> TeamSnapshot + Copy + 'static) -> View {
         let words = move || SharedString::from(task.with(|task| task.details.clone()));
-        let owner = computed(move || task.with(|task| owner_of(task, &snap()).cloned()));
+        let owner = computed(move || {
+            task.with(|task| {
+                let team = snap();
+                if let Some(member) = owner_of(task, &team) {
+                    return Some(member.clone());
+                }
+                if task.owner.as_ref() == Some(&team.root) {
+                    return status::lead_member(self.panel.root_host, &team);
+                }
+                None
+            })
+        });
         let (id, at) = task.with_untracked(|task| (task.id, place(task)));
         let touch = fingers();
 
@@ -1018,7 +1017,7 @@ mod tests {
             task(6, TeamTaskStatus::Todo, None, &[]),
             task(7, TeamTaskStatus::Done, Some("w-gpu"), &[]),
         ];
-        let stands: Vec<_> = team.tasks.iter().map(|task| Standing::of(task, &team)).collect();
+        let stands: Vec<_> = team.tasks.iter().map(|task| Standing::of(task, &team, None)).collect();
         assert_eq!(
             stands,
             [
@@ -1031,11 +1030,31 @@ mod tests {
                 Standing::Done
             ]
         );
+        let running_lead = status::lead_member_from_summary(
+            &SessionSummary {
+                state: SessionState::Running,
+                settled: false,
+                turns: 2,
+                ..gone(&SessionId("w-root".into()))
+            },
+            &team.title,
+        );
+        assert_eq!(Standing::of(&team.tasks[3], &team, Some(&running_lead)), Standing::Doing { works: true });
+        let blocked_lead = status::lead_member_from_summary(
+            &SessionSummary {
+                state: SessionState::Waiting,
+                settled: false,
+                turns: 2,
+                ..gone(&SessionId("w-root".into()))
+            },
+            &team.title,
+        );
+        assert_eq!(Standing::of(&team.tasks[3], &team, Some(&blocked_lead)), Standing::NeedsYou);
         let says = |at: usize| stands[at].says(&team.tasks[at], &team);
         assert_eq!([says(1), says(2), says(4), says(5)], ["Owner stopped", "", "After #1, #2", "Ready"]);
         assert_eq!(owner_name(&team.tasks[0], &team), "Frontend panel \u{b7} Codex");
         assert_eq!(owner_name(&team.tasks[3], &team), "Lead");
-        assert_eq!((left_to_do(&team), done_line(&team).to_string()), (6, "1 of 7 done".to_owned()));
+        assert_eq!((status::left_to_do(&team), status::done_line(&team).to_string()), (6, "1 of 7 done".to_owned()));
     }
 
     #[test]

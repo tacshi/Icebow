@@ -144,7 +144,9 @@
       "enter_password": "Saisir le mot de passe",
       "give_name_its_password": "Donner son mot de passe à %{name}",
       "give_password": "Autoriser",
-      "use_face_id": "Utiliser Face ID"
+      "use_face_id": "Utiliser Face ID",
+      "use_optic_id": "Utiliser Optic ID",
+      "use_touch_id": "Utiliser Touch ID"
     },
     "files": {
       "a_to_z": "A–Z",
@@ -1288,7 +1290,11 @@
       "name_its_system_is_asking": "%{name}, son système demande",
       "next_click_will_right_click": "Le prochain clic sera un clic droit",
       "password_for_face_id": "Mot de passe pour Face ID",
+      "password_for_optic_id": "Mot de passe pour Optic ID",
+      "password_for_touch_id": "Mot de passe pour Touch ID",
       "save_password_for_face_id": "Enregistrer le mot de passe pour Face ID",
+      "save_password_for_optic_id": "Enregistrer le mot de passe pour Optic ID",
+      "save_password_for_touch_id": "Enregistrer le mot de passe pour Touch ID",
       "screen": "Écran",
       "screen_computer_name": "Ordinateur affiché : %{name}",
       "text_keys": "Texte et touches",
@@ -1300,6 +1306,8 @@
       "type_on_the_computer": "Saisir sur l’ordinateur",
       "unlock": "Déverrouiller",
       "unlock_with_face_id": "Déverrouiller avec Face ID",
+      "unlock_with_optic_id": "Déverrouiller avec Optic ID",
+      "unlock_with_touch_id": "Déverrouiller avec Touch ID",
       "unlock_your_computer": "Déverrouiller votre ordinateur",
       "view_a_computers_screen": "Voir l’écran d’un ordinateur",
       "view_names_screen": "Voir l’écran de %{name}",
@@ -1808,11 +1816,13 @@
       "forget": "Oublier",
       "mac_studio_or_user_studio_local": "mac-studio ou user@studio.local",
       "max_live_sessions_per_team": "Nombre maximal de sessions actives par équipe",
+      "optic_id_unlock_password": "Mot de passe de déverrouillage Optic ID",
       "optional": "Facultatif",
       "remove_name": "Retirer %{name}",
       "saved_in_keychain": "Enregistré dans le trousseau",
       "ssh_host": "Hôte SSH",
-      "start_name": "Démarrer %{name}"
+      "start_name": "Démarrer %{name}",
+      "touch_id_unlock_password": "Mot de passe de déverrouillage Touch ID"
     },
     "settings_projects": {
       "a_project_already": "Déjà un projet",
@@ -2099,6 +2109,9 @@
       "what_open_computers_settings": "%{what}, ouvrir les réglages Ordinateurs"
     },
     "unlock": {
+      "biometry_face_id": "Face ID",
+      "biometry_optic_id": "Optic ID",
+      "biometry_touch_id": "Touch ID",
       "that_computer_has_no_name_it_was_kept_un": "Cet ordinateur n’a pas de nom sous lequel il a été conservé.",
       "that_computer_has_no_name_to_keep_it_und": "Cet ordinateur n’a pas de nom sous lequel le conserver.",
       "the_password_could_not_be_kept": "Impossible de conserver le mot de passe.",
@@ -2106,7 +2119,11 @@
       "the_password_could_not_be_read_status": "Impossible de lire le mot de passe (%{status}).",
       "this_device_does_not_keep_a_computers_pa": "Cet appareil ne conserve pas le mot de passe d’un ordinateur.",
       "this_device_has_no_passcode_so_it_cannot": "Cet appareil n’a pas de code, il ne peut donc pas protéger un mot de passe avec Face ID.",
-      "this_device_would_not_keep_the_password": "Cet appareil a refusé de conserver le mot de passe (%{status}). Face ID est-il configuré ?"
+      "this_device_has_no_passcode_so_it_cannot_optic_id": "Cet appareil n’a pas de code, il ne peut donc pas protéger un mot de passe avec Optic ID.",
+      "this_device_has_no_passcode_so_it_cannot_touch_id": "Cet appareil n’a pas de code, il ne peut donc pas protéger un mot de passe avec Touch ID.",
+      "this_device_would_not_keep_the_password": "Cet appareil a refusé de conserver le mot de passe (%{status}). Face ID est-il configuré ?",
+      "this_device_would_not_keep_the_password_optic_id": "Cet appareil a refusé de conserver le mot de passe (%{status}). Optic ID est-il configuré ?",
+      "this_device_would_not_keep_the_password_touch_id": "Cet appareil a refusé de conserver le mot de passe (%{status}). Touch ID est-il configuré ?"
     },
     "verb": {
       "analyze": "Analyse",

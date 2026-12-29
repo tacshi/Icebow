@@ -144,7 +144,9 @@
       "enter_password": "Introducir contraseña",
       "give_name_its_password": "Dar a %{name} su contraseña",
       "give_password": "Permitir",
-      "use_face_id": "Usar Face ID"
+      "use_face_id": "Usar Face ID",
+      "use_optic_id": "Usar Optic ID",
+      "use_touch_id": "Usar Touch ID"
     },
     "files": {
       "a_to_z": "A–Z",
@@ -1288,7 +1290,11 @@
       "name_its_system_is_asking": "%{name}, su sistema está pidiendo",
       "next_click_will_right_click": "El próximo clic será derecho",
       "password_for_face_id": "Contraseña para Face ID",
+      "password_for_optic_id": "Contraseña para Optic ID",
+      "password_for_touch_id": "Contraseña para Touch ID",
       "save_password_for_face_id": "Guardar contraseña para Face ID",
+      "save_password_for_optic_id": "Guardar contraseña para Optic ID",
+      "save_password_for_touch_id": "Guardar contraseña para Touch ID",
       "screen": "Pantalla",
       "screen_computer_name": "Equipo en pantalla: %{name}",
       "text_keys": "Texto y teclas",
@@ -1300,6 +1306,8 @@
       "type_on_the_computer": "Escribir en el equipo",
       "unlock": "Desbloquear",
       "unlock_with_face_id": "Desbloquear con Face ID",
+      "unlock_with_optic_id": "Desbloquear con Optic ID",
+      "unlock_with_touch_id": "Desbloquear con Touch ID",
       "unlock_your_computer": "Desbloquea tu equipo",
       "view_a_computers_screen": "Ver la pantalla de un equipo",
       "view_names_screen": "Ver la pantalla de %{name}",
@@ -1808,11 +1816,13 @@
       "forget": "Olvidar",
       "mac_studio_or_user_studio_local": "mac-studio o user@studio.local",
       "max_live_sessions_per_team": "Máximo de sesiones activas por equipo",
+      "optic_id_unlock_password": "Contraseña de desbloqueo con Optic ID",
       "optional": "Opcional",
       "remove_name": "Quitar %{name}",
       "saved_in_keychain": "Guardado en el llavero",
       "ssh_host": "Host SSH",
-      "start_name": "Iniciar %{name}"
+      "start_name": "Iniciar %{name}",
+      "touch_id_unlock_password": "Contraseña de desbloqueo con Touch ID"
     },
     "settings_projects": {
       "a_project_already": "Ya es un proyecto",
@@ -2099,6 +2109,9 @@
       "what_open_computers_settings": "%{what}, abrir los ajustes de Equipos"
     },
     "unlock": {
+      "biometry_face_id": "Face ID",
+      "biometry_optic_id": "Optic ID",
+      "biometry_touch_id": "Touch ID",
       "that_computer_has_no_name_it_was_kept_un": "Ese equipo no tiene nombre con el que se guardara.",
       "that_computer_has_no_name_to_keep_it_und": "Ese equipo no tiene nombre para guardarla.",
       "the_password_could_not_be_kept": "No se pudo guardar la contraseña.",
@@ -2106,7 +2119,11 @@
       "the_password_could_not_be_read_status": "No se pudo leer la contraseña (%{status}).",
       "this_device_does_not_keep_a_computers_pa": "Este dispositivo no guarda la contraseña de un equipo.",
       "this_device_has_no_passcode_so_it_cannot": "Este dispositivo no tiene código, así que no puede proteger una contraseña con Face ID.",
-      "this_device_would_not_keep_the_password": "El dispositivo no quiso guardar la contraseña (%{status}). ¿Está configurado Face ID?"
+      "this_device_has_no_passcode_so_it_cannot_optic_id": "Este dispositivo no tiene código, así que no puede proteger una contraseña con Optic ID.",
+      "this_device_has_no_passcode_so_it_cannot_touch_id": "Este dispositivo no tiene código, así que no puede proteger una contraseña con Touch ID.",
+      "this_device_would_not_keep_the_password": "El dispositivo no quiso guardar la contraseña (%{status}). ¿Está configurado Face ID?",
+      "this_device_would_not_keep_the_password_optic_id": "El dispositivo no quiso guardar la contraseña (%{status}). ¿Está configurado Optic ID?",
+      "this_device_would_not_keep_the_password_touch_id": "El dispositivo no quiso guardar la contraseña (%{status}). ¿Está configurado Touch ID?"
     },
     "verb": {
       "analyze": "Analizar",

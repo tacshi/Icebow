@@ -13,7 +13,7 @@ use std::{
 
 use icebow_proto::{Call, PasswordAsk, RexAddMode, RexLayoutNode, RexSplitDirection, RexSplitSide, clean_rex_pwd};
 use nsh_base::{TerminalApi, TerminalEvent, theme};
-use nsh_core::{platform::Lifecycle, prelude::*};
+use nsh_core::{element::watch_measure, platform::Lifecycle, prelude::*};
 
 pub(in crate::screens) use self::chrome::top_bar_panes;
 #[cfg(not(test))]
@@ -53,9 +53,9 @@ use crate::{
         },
     },
     ui::{
-        Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type, label,
-        pager_edge_translate_x, pager_page_stride, pager_spring, panes, swipe_committed, swipe_spring,
-        terminal_minimap_hud, terminal_minimap_hud_at, terminal_tab_dock,
+        FoldPosture, Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type,
+        fold_posture, label, pager_edge_translate_x, pager_page_stride, pager_spring, panes, spans_fold_when,
+        swipe_committed, swipe_spring, terminal_minimap_hud, terminal_minimap_hud_at, terminal_tab_dock,
     },
 };
 
@@ -937,16 +937,70 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         keys::bar_for(move |bytes| send(bytes), active_application_cursor, modifiers)
     });
 
+    let root_ref = element_ref();
+    let root_top_y = signal(0.0_f32);
+    watch_measure(
+        move || root_ref.node(),
+        move |m: &Measurement, _root: Size<Points>| {
+            let y = m.page.y.0;
+            if (root_top_y.get_untracked() - y).abs() > 0.5 {
+                root_top_y.set(y);
+            }
+        },
+    );
+    let tabletop_split = move || match fold_posture() {
+        FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } => {
+            let covered = match keyboard_height().0 {
+                typing if typing > 0.0 => typing,
+                _ => safe_area().bottom.0,
+            };
+            let lower_avail = window().height.0 - covered - hinge_bottom;
+            if lower_avail < 88.0 {
+                return None;
+            }
+            let top_h = (hinge_top - root_top_y.get()).max(160.0);
+            Some((top_h, (hinge_bottom - hinge_top).max(0.0)))
+        }
+        _ => None,
+    };
+    spans_fold_when(move || tabletop_split().is_some());
+
+    let upper = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .style_with(move |s| match tabletop_split() {
+            Some((top_h, _)) => s.flex_none().basis(px(top_h)),
+            None => s,
+        })
+        .test_id("rex-tabletop-upper")
+        .child(context_strip)
+        .child(terminal_workspace);
+
+    let hinge = view()
+        .flex_shrink_0()
+        .style_with(move |s| s.h(px(tabletop_split().map_or(0.0, |(_, h)| h))))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .test_id("rex-tabletop-hinge");
+
+    let lower = view()
+        .flex_shrink_0()
+        .style_when(move || tabletop_split().is_some(), |s| s.flex_1().min_h(px(0.0)).justify_end())
+        .test_id("rex-tabletop-lower")
+        .child(attention_strip)
+        .child(tablet_dock)
+        .child(mobile_keys);
+
     view()
+        .element_ref(&root_ref)
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .bg(crate::ui::paint::BACKGROUND)
-        .child(context_strip)
-        .child(attention_strip)
-        .child(terminal_workspace)
-        .child(tablet_dock)
-        .child(mobile_keys)
+        .child(upper)
+        .child(hinge)
+        .child(lower)
 }
 
 /// Pure horizontal tab-swipe decision shared by phone and tablet Rex pagers.

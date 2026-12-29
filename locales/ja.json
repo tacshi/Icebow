@@ -144,7 +144,9 @@
       "enter_password": "パスワードを入力",
       "give_name_its_password": "%{name} にパスワードを渡します",
       "give_password": "許可",
-      "use_face_id": "Face ID を使用"
+      "use_face_id": "Face ID を使用",
+      "use_optic_id": "Optic ID を使用",
+      "use_touch_id": "Touch ID を使用"
     },
     "files": {
       "a_to_z": "A–Z",
@@ -1288,7 +1290,11 @@
       "name_its_system_is_asking": "%{name}、システムが確認を求めています",
       "next_click_will_right_click": "次のクリックは右クリック",
       "password_for_face_id": "Face ID 用のパスワード",
+      "password_for_optic_id": "Optic ID 用のパスワード",
+      "password_for_touch_id": "Touch ID 用のパスワード",
       "save_password_for_face_id": "Face ID 用にパスワードを保存",
+      "save_password_for_optic_id": "Optic ID 用にパスワードを保存",
+      "save_password_for_touch_id": "Touch ID 用にパスワードを保存",
       "screen": "画面",
       "screen_computer_name": "画面のコンピューター：%{name}",
       "text_keys": "テキストとキー",
@@ -1300,6 +1306,8 @@
       "type_on_the_computer": "コンピューターに入力",
       "unlock": "ロック解除",
       "unlock_with_face_id": "Face ID でロック解除",
+      "unlock_with_optic_id": "Optic ID でロック解除",
+      "unlock_with_touch_id": "Touch ID でロック解除",
       "unlock_your_computer": "コンピューターのロックを解除",
       "view_a_computers_screen": "コンピューターの画面を表示",
       "view_names_screen": "%{name} の画面を表示",
@@ -1808,11 +1816,13 @@
       "forget": "削除",
       "mac_studio_or_user_studio_local": "mac-studio または user@studio.local",
       "max_live_sessions_per_team": "チームごとの同時実行セッション数の上限",
+      "optic_id_unlock_password": "Optic ID ロック解除パスワード",
       "optional": "任意",
       "remove_name": "%{name} を削除",
       "saved_in_keychain": "キーチェーンに保存済み",
       "ssh_host": "SSH ホスト",
-      "start_name": "%{name} を起動"
+      "start_name": "%{name} を起動",
+      "touch_id_unlock_password": "Touch ID ロック解除パスワード"
     },
     "settings_projects": {
       "a_project_already": "追加済みのプロジェクト",
@@ -2099,6 +2109,9 @@
       "what_open_computers_settings": "%{what}、コンピュータの設定を開く"
     },
     "unlock": {
+      "biometry_face_id": "Face ID",
+      "biometry_optic_id": "Optic ID",
+      "biometry_touch_id": "Touch ID",
       "that_computer_has_no_name_it_was_kept_un": "そのコンピュータには保存時の名前がありません。",
       "that_computer_has_no_name_to_keep_it_und": "そのコンピュータには保存に使う名前がありません。",
       "the_password_could_not_be_kept": "パスワードを保存できませんでした。",
@@ -2106,7 +2119,11 @@
       "the_password_could_not_be_read_status": "パスワードを読み込めませんでした（%{status}）。",
       "this_device_does_not_keep_a_computers_pa": "この端末はコンピュータのパスワードを保存しません。",
       "this_device_has_no_passcode_so_it_cannot": "この端末にはパスコードがないため、Face ID でパスワードを保護できません。",
-      "this_device_would_not_keep_the_password": "この端末でパスワードを保存できませんでした（%{status}）。Face ID は設定されていますか？"
+      "this_device_has_no_passcode_so_it_cannot_optic_id": "この端末にはパスコードがないため、Optic ID でパスワードを保護できません。",
+      "this_device_has_no_passcode_so_it_cannot_touch_id": "この端末にはパスコードがないため、Touch ID でパスワードを保護できません。",
+      "this_device_would_not_keep_the_password": "この端末でパスワードを保存できませんでした（%{status}）。Face ID は設定されていますか？",
+      "this_device_would_not_keep_the_password_optic_id": "この端末でパスワードを保存できませんでした（%{status}）。Optic ID は設定されていますか？",
+      "this_device_would_not_keep_the_password_touch_id": "この端末でパスワードを保存できませんでした（%{status}）。Touch ID は設定されていますか？"
     },
     "verb": {
       "analyze": "分析",

@@ -349,7 +349,7 @@ mod ios {
         sel,
     };
     use objc2_foundation::{NSArray, NSSet, NSString};
-    use objc2_ui_kit::{UIApplication, UIView};
+    use objc2_ui_kit::{UIApplication, UITraitEnvironment, UIUserInterfaceIdiom, UIUserInterfaceSizeClass, UIView};
 
     use super::{AFTER_PRINT_JS, match_token_script};
 
@@ -471,12 +471,10 @@ mod ios {
                 dispatch_after_print(&web_for_done);
             });
 
-            let is_pad = AnyClass::get(c"UIDevice").is_some_and(|dev_cls| {
-                let device: Retained<AnyObject> = msg_send![dev_cls, currentDevice];
-                let idiom: isize = msg_send![&device, userInterfaceIdiom];
-                idiom == 1
-            });
-            if is_pad {
+            let traits = web.traitCollection();
+            if traits.userInterfaceIdiom() == UIUserInterfaceIdiom::Pad
+                || traits.horizontalSizeClass() == UIUserInterfaceSizeClass::Regular
+            {
                 let _: Bool = msg_send![
                     &ctrl,
                     presentFromRect: web.bounds(),
