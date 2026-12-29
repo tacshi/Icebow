@@ -26,7 +26,7 @@ use crate::{
     files::{
         self, BranchPr, PrLinkMeta,
         checks::rollup_checks,
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus},
+        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, opened_by},
     },
     http,
 };
@@ -506,11 +506,13 @@ impl ForgeProvider for BitbucketProvider {
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let mut summary =
                 parse_pull_summary(&pr, &remote).context("Bitbucket returned an invalid pull request.")?;
-            let (checks, raw_comments, merged) = tokio::join!(
+            let (checks, raw_comments, merged, viewer) = tokio::join!(
                 self.fetch_statuses(&remote, number),
                 self.fetch_comments(&remote, number),
                 self.merged_branch_from_pr(&remote, &pr),
+                self.fetch_viewer_login(&remote.host),
             );
+            let own = opened_by(Some(&summary.author), Some(&viewer));
             let (checks, raw_comments) = (checks.unwrap_or_default(), raw_comments.unwrap_or_default());
             if !checks.is_empty() {
                 summary.checks = rollup_checks(&checks);
@@ -529,6 +531,7 @@ impl ForgeProvider for BitbucketProvider {
                 allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
                 branch: BranchLeft::Kept,
                 capabilities: ForgeCapabilities::bitbucket(),
+                own,
                 ..PullDetail::default()
             };
             Ok((detail, merged))
@@ -723,6 +726,7 @@ impl ForgeProvider for BitbucketProvider {
         number: u64,
         expected_head_sha: &'a str,
         method: MergeMethod,
+        title: &'a str,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
             let remote = self.remote_of(folder)?;
@@ -734,12 +738,17 @@ impl ForgeProvider for BitbucketProvider {
                 MergeMethod::Merge => "merge_commit",
                 MergeMethod::Rebase => "fast_forward",
             };
+            let mut payload = json!({ "merge_strategy": strategy });
+            let title = title.trim();
+            if !title.is_empty() && method != MergeMethod::Rebase {
+                payload["message"] = json!(title);
+            }
             let merged = self
                 .api_json(
                     &remote.host,
                     reqwest::Method::POST,
                     &format!("/repositories/{ws}/{slug}/pullrequests/{number}/merge"),
-                    Some(json!({ "merge_strategy": strategy })),
+                    Some(payload),
                     MUTATE_TIMEOUT,
                 )
                 .await?;
@@ -1259,6 +1268,7 @@ mod tests {
         assert_eq!(pulls[0].review_decision, ReviewDecision::Approved);
 
         let (detail, _) = bb.pull(ForgeCtx::of(&repo_dir), 33).await.unwrap();
+        assert!(detail.own, "ada opened it, and is signed in");
         assert_eq!(detail.threads.len(), 1);
         assert_eq!(detail.threads[0].path, "src/main.rs");
         assert_eq!(detail.summary.checks, CheckRollup::Passed);
@@ -1268,16 +1278,17 @@ mod tests {
         assert!(snap.remarks.iter().find(|r| r.author == "teammate").unwrap().trusted_for_auto_wake());
         assert!(!snap.remarks.iter().find(|r| r.author == "stranger").unwrap().trusted_for_auto_wake());
 
-        assert!(bb.merge_pr(&repo_dir, 33, "stale", MergeMethod::Squash).await.is_err());
-        let sha = bb.merge_pr(&repo_dir, 33, "babe5678cafe", MergeMethod::Squash).await.unwrap();
+        assert!(bb.merge_pr(&repo_dir, 33, "stale", MergeMethod::Squash, "").await.is_err());
+        let sha = bb.merge_pr(&repo_dir, 33, "babe5678cafe", MergeMethod::Squash, "Tides (#33)").await.unwrap();
         assert_eq!(sha, "babe5678cafe");
         let merge_body =
             seen.lock().unwrap().iter().find(|(m, p, _)| m == "POST" && p.ends_with("/merge")).unwrap().2.clone();
         assert!(merge_body.contains("\"merge_strategy\":\"squash\""), "{merge_body}");
+        assert!(merge_body.contains("\"message\":\"Tides (#33)\""), "{merge_body}");
 
         // Bitbucket abbreviates the commit; the full one the person has checked out is the same.
         let full = "babe5678cafebabe5678cafebabe5678cafebabe";
-        assert!(bb.merge_pr(&repo_dir, 33, full, MergeMethod::Squash).await.is_ok());
+        assert!(bb.merge_pr(&repo_dir, 33, full, MergeMethod::Squash, "").await.is_ok());
 
         let rev_sha = bb.submit_review(&repo_dir, 33, ReviewVerdict::Approve, "", Some("babe5678cafe")).await.unwrap();
         assert_eq!(rev_sha, "babe5678cafe");

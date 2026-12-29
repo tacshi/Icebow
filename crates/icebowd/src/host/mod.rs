@@ -1161,17 +1161,17 @@ impl Host {
             Call::GitHubUnlink { session, kind, number, repo, forge, forge_host } => {
                 self.github.unlink(&session, kind, number, repo.as_deref(), forge, forge_host.as_deref()).map(done)
             }
-            Call::GitHubMerge { project, number, expected_head_sha, method, session } => {
+            Call::GitHubMerge { project, number, expected_head_sha, method, title, session } => {
                 let folder = self.github.project_folder(&project)?;
-                let merge = Merge { folder, number, head_sha: expected_head_sha, method };
+                let merge = Merge { folder, number, head_sha: expected_head_sha, method, title };
                 self.merge_pull(&merge, session.as_ref()).await?;
                 self.in_front();
                 let merged = self.github.after(&project, number, &format!("PR #{number} is merged")).await?;
                 Ok(json!({ "acted": merged }))
             }
-            Call::GitHubAutoMerge { project, session, number, expected_head_sha, method } => {
+            Call::GitHubAutoMerge { project, session, number, expected_head_sha, method, title } => {
                 let folder = self.github.project_folder(&project)?;
-                let agreed = AutoMerge { head_sha: expected_head_sha, method };
+                let agreed = AutoMerge { head_sha: expected_head_sha, method, title };
                 self.ci.set_auto_merge(&session, &folder, number, agreed).map(done)
             }
             Call::GitHubCancelAutoMerge { session, number } => self.ci.cancel_auto_merge(&session, number).map(done),
@@ -1203,7 +1203,9 @@ impl Host {
                     .github
                     .review_in(&folder, number, verdict, &body, expected_head_sha.as_deref(), session.as_ref())
                     .await?;
-                Ok(json!({ "head_sha": sha }))
+                // The review stands even if how the pull request is now is not told.
+                let reviewed = self.github.after(&project, number, "The review is submitted").await.ok();
+                Ok(json!({ "head_sha": sha, "acted": reviewed }))
             }
             Call::GitHubWatchPr { session, number, auto_wake, watch } => {
                 self.reject_if_read_only_role(&session, "watch_pull_request")?;
@@ -1717,8 +1719,8 @@ impl Host {
     /// Merges a pull request, then settles and tidies the sessions whose work that lands, `session`
     /// among them when it has no other left open.
     async fn merge_pull(&self, merge: &Merge, session: Option<&SessionId>) -> Result<()> {
-        let Merge { folder, number, head_sha, method } = merge;
-        let (merged_sha, mut to_settle) = self.github.merge_in(folder, *number, head_sha, *method).await?;
+        let (merged_sha, mut to_settle) = self.github.merge_in(merge).await?;
+        let Merge { folder, number, head_sha, .. } = merge;
         if let Some(s) = session
             && !to_settle.contains(s)
             && self.shared.store().open_pull_links(s).is_empty()

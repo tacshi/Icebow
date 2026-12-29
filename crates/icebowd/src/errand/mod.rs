@@ -15,9 +15,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_client::{Client, SubscribeMode};
 use icebow_proto::{
-    AGENT_AUTO, AgentOffer, Asker, Branching, Choice, ChoiceKind, Chosen, Computer, Errand, ErrandOffer, ErrandState,
-    HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId, SessionSummary,
-    THIS_COMPUTER, TeamTask, active_option_name, match_option_choice,
+    AGENT_AUTO, AgentModelChoice, AgentOffer, Asker, Branching, Choice, ChoiceKind, Chosen, Computer, Errand,
+    ErrandOffer, ErrandState, HostId, HostSettings, OptionKind, RemoteJob, Request, RequestDetail, Saying, SessionId,
+    SessionSummary, THIS_COMPUTER, TeamTask, active_option_name, match_option_choice,
 };
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -561,12 +561,12 @@ fn resolve_launch(
     }))
 }
 
-fn pause_reason(launch: &ResolvedLaunch, defaults_only: bool) -> Option<String> {
+fn pause_reason(launch: &ResolvedLaunch, models: AgentModelChoice) -> Option<String> {
     let mut parts = Vec::new();
     if let Some((label, pct)) = &launch.low_quota {
         parts.push(format!("{} {label} quota is at {pct}%", launch.agent_name));
     }
-    if defaults_only && launch.non_default {
+    if models >= AgentModelChoice::DefaultsOnly && launch.non_default {
         if !launch.model_name.is_empty()
             && !launch.default_model.is_empty()
             && launch.model_name != launch.default_model
@@ -671,22 +671,24 @@ async fn allowed(
     aim: &mut Aim,
     text: &str,
     launch: Option<&ResolvedLaunch>,
-    defaults_only: bool,
+    models: AgentModelChoice,
 ) -> Result<(), String> {
     let rule = aim.rule();
     let is_unasked = host.unasked(&rule);
-    let reason = launch.and_then(|l| pause_reason(l, defaults_only));
-    // Triggers 1, 2, and 3:
+    let reason = launch.and_then(|l| pause_reason(l, models));
+    let guarded = reason.is_some() || (models == AgentModelChoice::PersonPicks && launch.is_some());
+    // Triggers 1 to 4, of which the last three are guardrails that "Always" cannot lift:
     // - Trigger 1: computer is not auto-allowed (`!is_unasked`).
     // - Trigger 2: guardrail is "My defaults only" and agent requested a non-default model/option.
     // - Trigger 3: requested model's quota pool is running low (<= 15%).
-    if is_unasked && reason.is_none() {
+    // - Trigger 4: guardrail is "Let me pick" and a new session is started.
+    if is_unasked && !guarded {
         return Ok(());
     }
     let id = entry.now.borrow().id.clone();
     let called = aim.called();
     let offer = launch.map(|l| build_errand_offer(aim, l, reason.clone().unwrap_or_default()));
-    let include_always = !is_unasked && reason.is_none();
+    let include_always = !is_unasked && !guarded;
     let answered = host
         .raise_with_overrides(&entry.session, request(&id, aim, text, offer, include_always))
         .map_err(|why| format!("The person could not be asked, so nothing was passed to {called}: {why}"))?;
@@ -903,11 +905,10 @@ async fn run(
             aim.agent = Some(resolved.agent_id.clone());
         }
     }
-    let defaults_only = target_settings
-        .as_ref()
-        .map_or_else(|| host.errand_defaults_only(), |s| s.errand_defaults_only || host.errand_defaults_only());
+    let theirs = target_settings.as_ref().map(HostSettings::agent_model_choice).unwrap_or_default();
+    let models = host.agent_model_choice().max(theirs);
     entry.stands(ErrandState::Asking, String::new());
-    if let Err(why) = allowed(&host, &entry, &mut aim, &text, launch.as_ref(), defaults_only).await {
+    if let Err(why) = allowed(&host, &entry, &mut aim, &text, launch.as_ref(), models).await {
         return entry.stands(ErrandState::Refused, why);
     }
     if let Some(guard) = &route_guard {
@@ -1494,9 +1495,9 @@ mod tests {
         assert!(resolved.non_default);
         assert!(resolved.low_quota.is_none());
 
-        // Trigger 2 fires only when defaults_only is enabled.
-        assert!(pause_reason(&resolved, false).is_none());
-        let reason = pause_reason(&resolved, true).unwrap();
+        // Trigger 2 fires only when agents are kept to the defaults.
+        assert!(pause_reason(&resolved, AgentModelChoice::Any).is_none());
+        let reason = pause_reason(&resolved, AgentModelChoice::DefaultsOnly).unwrap();
         assert!(reason.contains("Opus 4.6") && reason.contains("Sonnet 4.6"), "{reason}");
 
         // Unknown model fails with available choices.
@@ -1526,7 +1527,7 @@ mod tests {
         let req = aim(Place::Here, None);
         let resolved = resolve_launch(&req, &settings, &empty).unwrap().unwrap();
         assert_eq!(resolved.low_quota, Some(("5h".into(), 12)));
-        let reason = pause_reason(&resolved, false).unwrap();
+        let reason = pause_reason(&resolved, AgentModelChoice::Any).unwrap();
         assert!(reason.contains("12%"), "{reason}");
 
         settings.agents[0].quota.as_mut().unwrap().windows[0].remaining_pct = 0;

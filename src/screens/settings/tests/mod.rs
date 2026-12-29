@@ -2,8 +2,9 @@ mod remote_nav;
 mod shortcuts;
 
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings,
-    Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus, TailscalePeer, TailscaleStatus,
+    AGENT_AUTO, AGENT_CUSTOM, AgentModelChoice, AgentOffer, AgentSource, EmbeddedTailscaleState,
+    EmbeddedTailscaleStatus, HostSettings, Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus,
+    TailscalePeer, TailscaleStatus,
 };
 use nsh_core::{platform::Os, prelude::*};
 
@@ -20,7 +21,7 @@ use super::{
         proxy_status, reach_way_chosen, reach_ways, relay_setup_command, rex_host_compact_status, rex_peer_suggestions,
         rex_section_visible, tailscale_says,
     },
-    paired::computer_state,
+    paired::{computer_state, model_choice},
     permissions::allowances_of,
 };
 use crate::ui::{grouped_here, row_button, setting, setting_with_status};
@@ -1124,4 +1125,34 @@ fn sessions_page_places_archived_below_import_and_shows_clear_action() -> Result
     );
 
     Ok(())
+}
+
+#[test]
+fn let_me_pick_is_chosen_by_its_name_and_says_what_it_means() {
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ModelChoiceBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let kept = signal(AgentModelChoice::Any);
+            view()
+                .p_4()
+                .child(text(move || SharedString::from(format!("kept: {}", kept.get().as_str()))))
+                .child(model_choice(move || kept.get(), move |choice| kept.set(choice)))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ModelChoiceBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::Size { width: px(900.0), height: px(320.0) };
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("text:/when quota is low/").unwrap();
+    app.press("text:Let me pick").unwrap();
+    app.wait_for("text:kept: pick").unwrap();
+    app.wait_for("text:/Pause each time an agent starts a session/").unwrap();
+    app.press("text:My defaults only").unwrap();
+    app.wait_for("text:kept: true").unwrap();
+    app.wait_for("text:/non-default model or effort/").unwrap();
 }

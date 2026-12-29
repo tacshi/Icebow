@@ -4,9 +4,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use icebow_proto::{
-    Ci, CiState, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GitHubKind, GitHubLink, JobSummary,
-    MachineInfo, MachineResources, MemoryPressure, RemoteJob, RexHostState, RexHostStatus, SessionState,
-    SessionSummary, Shell,
+    AgentModelChoice, Ci, CiState, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GitHubKind,
+    GitHubLink, JobSummary, MachineInfo, MachineResources, MemoryPressure, RemoteJob, RexHostState, RexHostStatus,
+    SessionState, SessionSummary, Shell,
 };
 use serde_json::Value;
 
@@ -402,11 +402,12 @@ fn load_badge(active_sessions: usize, active_jobs: usize) -> String {
 fn described_config_line(config: &DescribedConfig) -> String {
     let mut parts = Vec::new();
     if config.auto_allow {
-        if config.errand_defaults_only {
-            parts.push("auto-allow (defaults only)".to_owned());
-        } else {
-            parts.push("auto-allow".to_owned());
-        }
+        let models = match AgentModelChoice::of_flags(config.errand_defaults_only, config.errand_pick) {
+            AgentModelChoice::Any => "",
+            AgentModelChoice::DefaultsOnly => " (defaults only)",
+            AgentModelChoice::PersonPicks => " (the person picks each new session's model)",
+        };
+        parts.push(format!("auto-allow{models}"));
     } else {
         parts.push("asks before starting".to_owned());
     }

@@ -2,7 +2,7 @@
 //! SSH host, and remote unlock password storage.
 
 use icebow_ground::{IN_BROWSER, off_thread};
-use icebow_proto::{Call, Device, DeviceId, HostId, THIS_COMPUTER};
+use icebow_proto::{AgentModelChoice, Call, Device, DeviceId, HostId, THIS_COMPUTER};
 use nsh_core::prelude::*;
 
 use super::workspace::Open;
@@ -216,25 +216,15 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     }
                     true
                 });
-            let says = note(if own { Tr("settings.paired.unasked_own") } else { Tr("settings.paired.unasked_other") });
+            let models = move || host.settings().map(|settings| settings.agent_model_choice()).unwrap_or_default();
+            let says = note(move || match (own, models()) {
+                (true, AgentModelChoice::PersonPicks) => tr("settings.paired.unasked_own_pick"),
+                (true, _) => tr("settings.paired.unasked_own"),
+                (false, _) => tr("settings.paired.unasked_other"),
+            });
             let guardrail = own.then(|| {
-                let defaults_only = move || host.settings().is_some_and(|s| s.errand_defaults_only);
-                let control = segmented(
-                    "app.settings_paired.agent_model_choice",
-                    SegmentedStyle::Standard,
-                    vec![
-                        ("any", None, Tr("settings.paired.any_enabled")),
-                        ("defaults", None, Tr("settings.paired.defaults_only")),
-                    ],
-                    move || if defaults_only() { "defaults" } else { "any" },
-                    move |mode| host.set("errand-defaults-only", if mode == "defaults" { "true" } else { "false" }),
-                );
-                view().pl(px(40.0)).pb_2().child(setting(
-                    Tr("settings.paired.model_choice.title"),
-                    Tr("settings.paired.model_choice.about"),
-                    control,
-                    crate::ui::compact(),
-                ))
+                let keep = move |choice: AgentModelChoice| host.set("errand-defaults-only", choice.as_str());
+                view().pl(px(40.0)).pb_2().child(model_choice(models, keep))
             });
             view()
                 .child(
@@ -469,6 +459,33 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
 pub(super) fn copy_long(host: Host, long: &icebow_link::Ticket) {
     drop(set_clipboard_text(long.to_text()));
     host.say(tr_string("settings.paired.copied_long_code"));
+}
+
+/// Picks which models agents may start sessions with unasked, and says what the one chosen means.
+pub(super) fn model_choice(
+    chosen: impl Fn() -> AgentModelChoice + Copy + 'static,
+    on_choose: impl Fn(AgentModelChoice) + Copy + 'static,
+) -> impl IntoElement {
+    let named = |choice: AgentModelChoice| {
+        Tr(match choice {
+            AgentModelChoice::Any => "settings.paired.any_enabled",
+            AgentModelChoice::DefaultsOnly => "settings.paired.defaults_only",
+            AgentModelChoice::PersonPicks => "settings.paired.let_me_pick",
+        })
+    };
+    let control = segmented(
+        "app.settings_paired.agent_model_choice",
+        SegmentedStyle::Standard,
+        AgentModelChoice::ALL.map(|choice| (choice.as_str(), None, named(choice))).into(),
+        move || chosen().as_str(),
+        move |value| AgentModelChoice::parse(value).into_iter().for_each(on_choose),
+    );
+    let about = move || match chosen() {
+        AgentModelChoice::Any => tr("settings.paired.model_choice.about_any"),
+        AgentModelChoice::DefaultsOnly => tr("settings.paired.model_choice.about_defaults"),
+        AgentModelChoice::PersonPicks => tr("settings.paired.model_choice.about_pick"),
+    };
+    setting(Tr("settings.paired.model_choice.title"), about, control, crate::ui::compact())
 }
 
 pub(super) fn paired_here(desk: Desk, own: Host, open: Open) -> impl IntoElement {

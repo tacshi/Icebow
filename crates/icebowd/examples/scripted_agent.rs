@@ -886,9 +886,14 @@ test tides ... ok
             self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t-shot", "status": "completed", "content": [image] }));
         }
         if asked.contains("view the image") {
-            let viewed = std::path::Path::new(&self.place).join("viewed.png");
-            let _ = std::fs::write(&viewed, base64_bytes(DOT));
-            let path = viewed.to_string_lossy().into_owned();
+            let path = match asked.split_once("view the image at ") {
+                Some((_, named)) => named.lines().next().unwrap_or_default().to_owned(),
+                None => {
+                    let viewed = std::path::Path::new(&self.place).join("viewed.png");
+                    let _ = std::fs::write(&viewed, base64_bytes(DOT));
+                    viewed.to_string_lossy().into_owned()
+                }
+            };
             let link = json!({ "type": "content", "content": { "type": "resource_link", "name": path, "uri": path } });
             self.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t-view", "title": format!("View Image {path}"), "kind": "read", "status": "completed", "rawInput": { "path": path }, "content": [link] }));
         }

@@ -86,10 +86,10 @@ fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item
     app.press("label:Project: tide-tables")?;
     opened.shows(&mut app, "label:Pull request #12: Fix the Tuesday times")?;
     app.press(&format!("{VIEW} >> text:Issues"))?;
-    opened.shows(&mut app, "label:Issue #18: Support dark theme")?;
-    app.press(&format!("{VIEW} >> label:Issue #18: Support dark theme"))?;
+    opened.shows(&mut app, "label:/^Issue #18: Support dark theme/")?;
+    app.press(&format!("{VIEW} >> label:/^Issue #18: Support dark theme/"))?;
     opened.shows(&mut app, "text:Work on issue")?;
-    opened.shows(&mut app, "label:Issue #18: Support dark theme")?;
+    opened.shows(&mut app, "label:/^Issue #18: Support dark theme/")?;
     app.press(&format!("{VIEW} >> label:Project: tide-tables"))?;
     app.press("label:Project: All projects")?;
     opened.shows(&mut app, "text:Work on issue")?;
@@ -108,7 +108,7 @@ fn without_room_beside_the_list_an_item_opens_instead_of_it_and_back_returns_to_
     app.press("id:open-github")?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
-    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review with agent\u{2026}"))?;
     app.wait_for_gone(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"), GONE)?;
     app.press("label:Back to sessions")?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
@@ -134,10 +134,11 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
     app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
     faded.lock().unwrap().clear();
     let opened = Opened { view: app.screen().id(VIEW)?, faded };
-    app.press(&format!("{VIEW} >> text:Merge PR"))?;
+    app.wait_for(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
+    app.press(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
     app.press(&format!("{VIEW} >> text:Confirm merge"))?;
     opened.shows(&mut app, "text:Merged into main")?;
-    opened.shows(&mut app, "text:Its branch, tide-fix, can be deleted.")?;
+    opened.shows(&mut app, "text:Delete branch")?;
     assert!(folder.join(".git/fake-merged").exists(), "it merged on GitHub");
 
     app.press(&format!("{VIEW} >> text:Delete branch"))?;
@@ -147,8 +148,8 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
     app.wait_for_gone(&format!("{VIEW} >> text:Delete branch"), GONE)?;
 
     app.press(&format!("{VIEW} >> text:Revert"))?;
-    opened.shows(&mut app, "text:/^#13 Revert/")?;
-    opened.shows(&mut app, "text:Merge PR")?;
+    opened.shows(&mut app, "text:/^tide-tables #13 /")?;
+    opened.shows(&mut app, "text:Merge PR\u{2026}")?;
     assert!(folder.join(".git/fake-reverted").exists(), "a pull request reverting it is opened on GitHub");
     Ok(())
 }
@@ -217,13 +218,12 @@ fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_t
     let kind = bounds(&app, &format!("{VIEW} >> label:Item type"))?;
     let issues_tab = bounds(&app, &format!("{VIEW} >> label:Item type >> role:tab >> nth=1"))?;
     let filter = bounds(&app, &format!("{VIEW} >> label:Filter\u{2026}"))?;
-    let state = bounds(&app, &format!("{VIEW} >> label:Item state"))?;
     let row = bounds(&app, &format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
 
     let project_right = project.origin.x.0 + project.size.width.0;
     let kind_right = kind.origin.x.0 + kind.size.width.0;
     let issues_tab_right = issues_tab.origin.x.0 + issues_tab.size.width.0;
-    let state_right = state.origin.x.0 + state.size.width.0;
+    let filter_right = filter.origin.x.0 + filter.size.width.0;
 
     assert!(
         (project.origin.y.0 - kind.origin.y.0).abs() < 2.0,
@@ -242,16 +242,16 @@ fn on_a_wide_tablet_sheet_the_github_controls_align_inside_the_list_header_and_t
         "GitHub kind ({kind:?}) should sit in the list header above the filter ({filter:?})"
     );
     assert!(
-        (kind_right - state_right).abs() < 1.0,
-        "GitHub kind right edge ({kind_right}) should align with Open / All right edge ({state_right})"
+        filter_right <= kind_right,
+        "the filter's words ({filter:?}) should end inside the right edge of GitHub kind ({kind_right})"
     );
     assert!(
         (kind_right - issues_tab_right - 3.0).abs() < 1.0,
         "Issues tab right edge ({issues_tab_right}) should fill to the 3px inner padding of GitHub kind ({kind_right})"
     );
     assert!(
-        state_right <= list_right,
-        "Open / All ({state:?}) must stay inside the 340px list pane (right edge {list_right})"
+        kind_right <= list_right,
+        "GitHub kind ({kind:?}) must stay inside the 340px list pane (right edge {list_right})"
     );
     assert!(
         row.origin.x.0 + row.size.width.0 <= list_right,
@@ -296,18 +296,19 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     app.wait_for("id:open-pull-request")?;
     app.press("id:open-pull-request")?;
     app.wait_for("id:stage >> id:gh-detail")?;
-    app.wait_for("id:stage >> text:Review PR")?;
-    app.wait_for("id:stage >> text:/#12 Fix the Tuesday times/")?;
+    app.wait_for("id:stage >> text:Review with agent\u{2026}")?;
+    app.wait_for("id:stage >> text:/^tide-tables #12 /")?;
     app.press("id:stage >> label:Fill the window")?;
     app.wait_for("id:stage >> label:Back to a window")?;
     app.press("id:stage >> label:Back to a window")?;
     app.press("id:stage >> label:Browse all PRs and issues")?;
     app.wait_for_gone("id:gh-detail", GONE)?;
-    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review with agent\u{2026}"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
 
     // The session linked to it carries it on, rather than a new one.
-    app.press(&format!("{VIEW} >> text:Carry on / Fix"))?;
+    app.press("id:gh-more")?;
+    app.press("text:Carry on in a session")?;
     app.wait_for_gone(VIEW, GONE)?;
     app.wait_for("text:/Carry on GitHub PR #12/")?;
     let sessions = icebow_client::list_sessions(&icebow_client::Host::Here(bench.home.clone()), true)
@@ -376,8 +377,9 @@ fn a_pull_request_whose_checks_have_not_started_is_left_to_merge_once_they_pass(
     app.wait_for("id:stage >> text:Checks")?;
     app.press("id:stage >> text:Checks")?;
     app.wait_for("id:stage >> text:Waiting for checks to start\u{2026}")?;
-    app.press("id:stage >> text:Merge PR")?;
-    app.wait_for("id:stage >> text:Merge now")?;
+    app.wait_for("id:stage >> text:Merge when checks pass\u{2026}")?;
+    app.press("id:stage >> text:Merge when checks pass\u{2026}")?;
+    app.wait_for("id:stage >> text:Merge when checks pass")?;
     app.press("id:stage >> text:Merge when checks pass")?;
     app.wait_for("id:stage >> text:Merges when checks pass")?;
     assert!(!folder.join(".git/fake-merged").exists(), "it waits for its checks");
@@ -425,21 +427,21 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
 
     app.press("label:Pull request, PR #12")?;
     app.wait_for("id:stage >> id:gh-detail")?;
-    app.wait_for("id:stage >> text:/#12 Fix the Tuesday times/")?;
+    app.wait_for("id:stage >> text:/^storefront #12 /")?;
 
     app.press("label:Pull request, PR #13")?;
-    app.wait_for("id:stage >> text:/#13 Revert/")?;
+    app.wait_for("id:stage >> text:/^storefront #13 /")?;
     Ok(())
 }
 
 #[test]
-fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result<(), String> {
+fn a_merge_asks_for_its_title_and_method_and_leaves_the_footer_as_it_was_when_cancelled() -> Result<(), String> {
     let foot_height = |app: &Headless| -> Result<f32, String> {
         let sel = format!("{VIEW} >> id:gh-detail-foot");
         Ok(app.screen().layout(&sel)?.ok_or_else(|| format!("{sel} is laid out nowhere"))?.bounds.size.height.0)
     };
 
-    for (name, check_popover, make_app) in [
+    for (name, picks_method, make_app) in [
         ("desktop", true, (|b: &Bench| b.mac(PANES)) as fn(&Bench) -> Headless),
         ("phone", false, (|b: &Bench| b.touch(COLUMN)) as fn(&Bench) -> Headless),
     ] {
@@ -448,7 +450,7 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
         let _host = bench.host(5);
         on_github(&bench, "tide-tables", true);
         let mut app = make_app(&bench);
-        if check_popover {
+        if picks_method {
             app.wait_for("text:tide-tables")?;
         } else {
             app.wait_for("Nothing here yet")?;
@@ -458,32 +460,27 @@ fn confirming_a_merge_keeps_the_footer_height_and_updates_the_method() -> Result
         app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))
             .map_err(|e| format!("{name}: {e}"))?;
         app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
-        app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
+        app.wait_for(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
 
         let resting = foot_height(&app)?;
-        app.press(&format!("{VIEW} >> text:Merge PR"))?;
+        app.press(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
         app.wait_for(&format!("{VIEW} >> text:Confirm merge"))?;
         app.wait_for(&format!("{VIEW} >> text:Squash into main"))?;
+        app.wait_for(&format!("{VIEW} >> label:Commit title"))?;
         let confirming = foot_height(&app)?;
-        assert_eq!(
-            resting, confirming,
-            "{name}: footer height jumped when entering merge confirmation ({resting} -> {confirming})"
-        );
 
-        if check_popover {
-            app.press(&format!("{VIEW} >> label:Merge method: Squash"))?;
-            app.wait_for("label:Merge method: Merge")?;
-            app.press("label:Merge method: Merge")?;
+        if picks_method {
+            app.press(&format!("{VIEW} >> label:Merge method >> text:Merge"))?;
             app.wait_for(&format!("{VIEW} >> text:Merge into main"))?;
             let after_method = foot_height(&app)?;
             assert_eq!(
-                resting, after_method,
-                "{name}: footer height changed after switching merge method ({resting} -> {after_method})"
+                confirming, after_method,
+                "{name}: footer height changed after switching merge method ({confirming} -> {after_method})"
             );
         }
 
         app.press(&format!("{VIEW} >> text:Cancel"))?;
-        app.wait_for(&format!("{VIEW} >> text:No conflicts with main"))?;
+        app.wait_for(&format!("{VIEW} >> text:Merge PR\u{2026}"))?;
         let cancelled = foot_height(&app)?;
         assert_eq!(
             resting, cancelled,
@@ -515,7 +512,7 @@ fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() 
 
     // Once a PR is picked, swiping left across the list collapses it for full-width reading.
     app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
-    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review with agent\u{2026}"))?;
     app.drag(
         "id:github-list-pane",
         nsh_engine::Point::new(Points(-180.0), Points(0.0)),
@@ -523,7 +520,7 @@ fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() 
     )?;
     app.wait_for("id:github-list-edge")?;
     app.wait_for_gone("id:github-list-pane", GONE)?;
-    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review with agent\u{2026}"))?;
 
     // Swiping left on the PR detail body advances Conversation -> Checks.
     app.drag(
@@ -531,7 +528,7 @@ fn on_a_tablet_swiping_the_github_list_collapses_it_and_edge_swipe_reveals_it() 
         nsh_engine::Point::new(Points(-180.0), Points(0.0)),
         nsh_testing::DragOptions::default(),
     )?;
-    app.wait_for(&format!("{VIEW} >> text:All 1 check passed"))?;
+    app.wait_for(&format!("{VIEW} >> label:/^test: /"))?;
 
     // Swiping right from the leading edge brings the list column back.
     app.drag(
@@ -555,7 +552,7 @@ fn on_a_phone_github_detail_pushes_on_nav_stack_and_supports_tab_swipe() -> Resu
     app.press("id:open-github")?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
     app.press(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
-    app.wait_for(&format!("{VIEW} >> text:Review PR"))?;
+    app.wait_for(&format!("{VIEW} >> text:Review with agent\u{2026}"))?;
     app.wait_for("id:gh-pr-tabs-body")?;
 
     // Swiping left advances Conversation -> Checks; swiping right returns to Conversation.
@@ -564,13 +561,13 @@ fn on_a_phone_github_detail_pushes_on_nav_stack_and_supports_tab_swipe() -> Resu
         nsh_engine::Point::new(Points(-160.0), Points(0.0)),
         nsh_testing::DragOptions::default(),
     )?;
-    app.wait_for(&format!("{VIEW} >> text:All 1 check passed"))?;
+    app.wait_for(&format!("{VIEW} >> label:/^test: /"))?;
     app.drag(
         "id:gh-pr-tabs-body",
         nsh_engine::Point::new(Points(160.0), Points(0.0)),
         nsh_testing::DragOptions::default(),
     )?;
-    app.wait_for_gone(&format!("{VIEW} >> text:All 1 check passed"), GONE)?;
+    app.wait_for_gone(&format!("{VIEW} >> label:/^test: /"), GONE)?;
 
     // Closing the sheet leaves GitHub cleanly.
     app.press("id:close-result")?;

@@ -1384,15 +1384,18 @@ impl Desk {
         });
     }
 
-    /// Opens `session` on `host` and attaches `quote` to its composer draft.
+    /// Opens `session` on `host` and attaches `quote` to its composer draft, both at once: what
+    /// follows the open session finds the quote there.
     pub(crate) fn ask_about(&self, host: &Host, session: &SessionId, quote: Quote) {
-        self.open_on(host, session);
-        if let Some((prev_home, prev_session)) =
-            untracked(|| self.drafts.speak_to((host.place().home().clone(), Some(session.clone()))))
-        {
-            self.flush_draft_for(&prev_home, &prev_session);
-        }
-        self.drafts.quote(quote);
+        batch(|| {
+            self.open_on(host, session);
+            if let Some((prev_home, prev_session)) =
+                untracked(|| self.drafts.speak_to((host.place().home().clone(), Some(session.clone()))))
+            {
+                self.flush_draft_for(&prev_home, &prev_session);
+            }
+            self.drafts.quote(quote);
+        });
     }
 
     pub(crate) fn go_home(&self) {
@@ -1433,10 +1436,6 @@ impl Desk {
 
     pub(crate) fn settled_open(&self) -> Signal<bool> {
         self.settled_open
-    }
-
-    pub(crate) fn thread_folds(&self) -> Signal<HashMap<order::SessionKey, bool>> {
-        self.thread_folds
     }
 
     pub(crate) fn keybindings(&self) -> Keybindings {
@@ -1506,10 +1505,7 @@ impl Desk {
         }
         let list = untracked(|| self.sessions());
         let hosts = untracked(|| self.hosts());
-        let sidecars = untracked(|| self.sidecar_activity_map());
         let include_settled = self.settled_open.get_untracked();
-        let folds = self.thread_folds.get_untracked();
-        let beside = untracked(|| self.stage.beside().map(|(h, id)| (h.place().home().clone(), id)));
         let Some(target) = order::pick_step_session(
             &list,
             current.as_ref(),
@@ -1519,21 +1515,7 @@ impl Desk {
             |l| &l.session,
             |child_key, asker| order::resolve_asker_parent(child_key, asker, &hosts),
             |child_key, role| order::resolve_sidecar_parent(child_key, role, &hosts),
-            |root_key, children| {
-                if children.is_empty() {
-                    return false;
-                }
-                folds.get(root_key).copied().unwrap_or_else(|| {
-                    children.iter().any(|c| {
-                        let ck = c.key();
-                        order::needs_you(&c.session)
-                            || order::at_work(&c.session)
-                            || sidecars.get(&ck).is_some_and(order::SidecarActivity::is_active)
-                            || current.as_ref() == Some(&ck)
-                            || beside.as_ref() == Some(&ck)
-                    })
-                })
-            },
+            |root, children| untracked(|| self.is_unfolded(root, children.iter().copied())),
         ) else {
             return false;
         };

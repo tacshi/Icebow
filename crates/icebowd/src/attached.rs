@@ -312,12 +312,6 @@ pub(crate) fn shown_file(home: &Path, session: &SessionId, at: &str, name: &str)
         .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
 }
 
-pub(crate) fn any_shown(home: &Path, session: &SessionId) -> bool {
-    let Some(folder) = shown_folder(home, session) else { return false };
-    std::fs::read_dir(folder)
-        .is_ok_and(|all| all.flatten().any(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())))
-}
-
 pub(crate) fn kept_file(home: &Path, at: &str, name: &str) -> Option<PathBuf> {
     let made = at.len() == 16 && at.bytes().all(|byte| byte.is_ascii_hexdigit());
     (made && plain(name))

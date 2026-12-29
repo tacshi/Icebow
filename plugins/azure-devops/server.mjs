@@ -416,13 +416,14 @@ async function mergePull(repo, params) {
   const expectedHead = String(params?.expected_head_sha || '').trim();
   const mergeStrategy =
     params?.method === 'merge' ? 'noFastForward' : params?.method === 'rebase' ? 'rebase' : 'squash';
+  const title = mergeStrategy === 'rebase' ? '' : String(params?.title || '').trim();
   const url = `${API_ORIGIN}/${enc(org)}/${enc(project)}/_apis/git/repositories/${enc(repoName)}/pullrequests/${number}?api-version=${API_VERSION}`;
   const updated = await adoFetch(url, {
     method: 'PATCH',
     body: {
       status: 'completed',
       lastMergeSourceCommit: { commitId: expectedHead },
-      completionOptions: { mergeStrategy },
+      completionOptions: title ? { mergeStrategy, mergeCommitMessage: title } : { mergeStrategy },
     },
   });
   return { head_sha: String(updated?.lastMergeSourceCommit?.commitId || expectedHead) };

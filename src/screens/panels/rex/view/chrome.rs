@@ -41,6 +41,7 @@ pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElem
             list.as_ref()
                 .map(|list| {
                     layout::session_windows_for_host(
+                        desk,
                         host,
                         list,
                         &target.host_id,

@@ -114,6 +114,21 @@ fn trimmed_body(body: &str) -> String {
     }
 }
 
+/// Has the changes made that a review of `detail` asks for.
+pub(crate) fn pr_changes_prompt(detail: &PullDetail, asked: &str) -> String {
+    let s = &detail.summary;
+    format!(
+        "Make the changes requested on GitHub PR #{}: {} ({} -> {})\nURL: {}\n\n{}\n\n\
+         Work on this pull request's branch, run the relevant tests, and push.",
+        s.number,
+        s.title,
+        s.head_branch,
+        s.base_branch,
+        s.url,
+        asked.trim(),
+    )
+}
+
 pub(super) fn display_body(body: &str) -> String {
     let trimmed = body.trim();
     if trimmed.is_empty() { "(No description provided.)".to_owned() } else { trimmed.to_owned() }

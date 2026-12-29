@@ -268,7 +268,7 @@ mod tests {
         let first = edit(&mut store, &root, by, new("  Store\ndrafts ", &[])).unwrap();
         assert_eq!((first.task.id, first.task.title.as_str(), ready(&first)), (1, "Store drafts", vec![1]));
         let Some(Event::Session { session, .. }) = first.event else { panic!("a team without members shows now") };
-        assert!(session.team.is_some_and(|team| team.is_root && team.total_members == 0));
+        assert!(session.team.is_some_and(|team| team.is_root && team.total_members == 0 && team.has_tasks));
 
         assert_eq!(ready(&edit(&mut store, &root, by, new("Send drafts", &[1])).unwrap()), [0; 0]);
         edit(&mut store, &root, by, new("List drafts", &[1])).unwrap();

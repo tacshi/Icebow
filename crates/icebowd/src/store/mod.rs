@@ -700,7 +700,7 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
@@ -717,7 +717,7 @@ fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite
 }
 
 /// Runs versioned, idempotent schema migrations inside `Store::open`'s immediate transaction.
-fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+fn migrate(tx: &Transaction<'_>) -> Result<()> {
     let version: i64 = tx
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
         .optional()?
@@ -818,6 +818,10 @@ fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
                 tx.execute(&format!("ALTER TABLE turns ADD COLUMN {column} {kind}"), [])?;
             }
         }
+    }
+
+    if version < 5 {
+        team::note_planned_tasks(tx)?;
     }
 
     if version < CURRENT_SCHEMA_VERSION {

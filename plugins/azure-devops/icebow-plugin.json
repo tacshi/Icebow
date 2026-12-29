@@ -50,7 +50,8 @@
         "drafts": true,
         "review_threads": true,
         "delete_remote_branch": true,
-        "expected_head_sha_merge": true
+        "expected_head_sha_merge": true,
+        "merge_title": true
       }
     }
   ]

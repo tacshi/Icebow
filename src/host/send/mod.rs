@@ -101,7 +101,7 @@ impl Host {
                 .map(|o| o.canvas.clone())
         });
         if let Some(slug) = canvas_slug {
-            self.queue_canvas_open(CanvasKey::new(icebow_proto::CanvasScope::Host, plugin_id.to_owned(), slug));
+            self.queue_canvas_open(CanvasKey::new(icebow_proto::CanvasScope::Host, plugin_id.to_owned(), slug), true);
         }
     }
 

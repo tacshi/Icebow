@@ -651,6 +651,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         config: Some(DescribedConfig {
             auto_allow: true,
             errand_defaults_only: true,
+            errand_pick: false,
             keep_awake: icebow_proto::KeepAwake::WhileBusy,
             awake_now: true,
             allow_tunnels: true,

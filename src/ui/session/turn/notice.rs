@@ -127,6 +127,18 @@ pub struct RoleCards {
     pub send_to_main: SendToMainFn,
 }
 
+type StartedStatusFn = Rc<dyn Fn(&SpawnedCard) -> Option<RoleCardStatus>>;
+type StartedOpenFn = Rc<dyn Fn(&SpawnedCard)>;
+
+/// How the cards of sessions an agent started learn of them, and open them in Main, where the Stage
+/// shows their changes and files.
+#[derive(Clone)]
+pub(crate) struct StartedCards {
+    /// How the session stands, unless it is on a computer out of reach.
+    pub status: StartedStatusFn,
+    pub open: StartedOpenFn,
+}
+
 /// A `@provider` sidecar's card in the main timeline, in PR Watch's grammar: `@codex`, its
 /// state as the badge, "Read-only" as the tag, what it says now, and what it was asked as the
 /// prompt. `reachable` is false only when the computer hosting a cross-host sidecar is offline;
@@ -245,7 +257,7 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
         SharedString::default()
     };
     let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
-    let action = card.here.then_some(if status.is_some_and(|status| status.viewing) {
+    let action = (card.here || status.is_some()).then_some(if status.is_some_and(|status| status.viewing) {
         CardAction::Viewing
     } else {
         CardAction::Open
@@ -1077,6 +1089,10 @@ mod tests {
         assert_eq!(working.summary.as_ref(), "Reading errand/mod.rs");
         assert_eq!(working.action, Some(CardAction::Open));
         assert_eq!(working.icon, Icon::Claude);
+
+        let elsewhere = SpawnedCard { here: false, ..card };
+        assert_eq!(spawned_notice(&elsewhere, Some(&status)).action, Some(CardAction::Open));
+        assert_eq!(spawned_notice(&elsewhere, None).action, None, "its computer is out of reach");
     }
 
     #[test]

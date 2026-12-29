@@ -183,12 +183,15 @@ pub(crate) trait ForgeProvider: Send + Sync {
     ) -> ForgeFuture<'a, Result<String>>;
 
     // --- Mutations ---
+    /// Merges it only if it is still at `expected_head_sha`, and says which commit that was. `title`
+    /// is that of the commit a squash or a merge makes, the code host's own when empty.
     fn merge_pr<'a>(
         &'a self,
         folder: &'a Path,
         number: u64,
         expected_head_sha: &'a str,
         method: MergeMethod,
+        title: &'a str,
     ) -> ForgeFuture<'a, Result<String>>;
     fn submit_review<'a>(
         &'a self,

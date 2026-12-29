@@ -139,13 +139,14 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
             let title = rex::sidebar_session_title(&row);
             let folder = tr_args_string("app.screens_activity.rex_name", &[("name", &row.host_display())]);
             let id_label = row.session_id.clone();
+            let computer = SharedString::from(row.host_display().to_owned());
             items.push(ActivityItem {
                 host,
                 target: ActivityTarget::Rex(row),
                 id_label,
                 title,
                 folder,
-                computer: host.computer_name(),
+                computer,
                 kind,
                 updated_ms: 0,
             });
@@ -339,13 +340,7 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                                             format!("{} \u{00b7} {}", item.folder, item.id_label)
                                         }
                                     }
-                                    ActivityTarget::Rex(_) => {
-                                        if several {
-                                            format!("{} \u{00b7} {}", item.folder, item.computer)
-                                        } else {
-                                            item.folder.clone()
-                                        }
-                                    }
+                                    ActivityTarget::Rex(_) => item.folder.clone(),
                                 };
                                 let host = item.host;
                                 let target = item.target.clone();

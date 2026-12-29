@@ -25,6 +25,8 @@ pub(in crate::host) struct Merge {
     pub number: u64,
     pub head_sha: String,
     pub method: MergeMethod,
+    /// The title of the commit it makes; the code host's own when empty.
+    pub title: String,
 }
 
 /// How far a session's agreed merge has come since the host started.
@@ -226,6 +228,7 @@ impl CiWatch {
                         number: snap.number,
                         head_sha: agreed.head_sha,
                         method: agreed.method,
+                        title: agreed.title,
                     });
                 }
                 Verdict::Stop(why) => {

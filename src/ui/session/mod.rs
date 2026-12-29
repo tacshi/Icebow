@@ -22,6 +22,7 @@ pub use row::{
     Act, Face, NestedSessionRow, Origin, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge,
     SidecarRowState, SwipeAct, SwipeTone, is_own_worktree_branch, nested_tree, offering,
 };
+pub(crate) use turn::StartedCards;
 pub use turn::{Finding, HandBack, InlineCanvasRenderer, Marks, RoleCardStatus, RoleCards};
 
 use crate::ui::{

@@ -8,6 +8,7 @@
 
 use std::{path::PathBuf, rc::Rc};
 
+use icebow_client::ForgeItem;
 use icebow_ground::IN_BROWSER;
 use icebow_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
@@ -214,11 +215,12 @@ pub(crate) trait Surface: 'static {
     /// Whether this surface's `header_leading` carries controls beyond its own title (such as
     /// Terminal's shell tabs, Preview's URL bar, or Simulator's device picker) and therefore still
     /// needs a dedicated sub-bar beneath the Stage switcher when multiple surfaces are open.
+    /// Evaluated reactively: a surface may need one only while it shows something with a way back.
     ///
     /// Surfaces returning `false` (the default) collapse into one unified Stage bar when
     /// multi-tabbed: their `header_tools` hoist into the switcher bar beside the Stage controls,
     /// and their optional `active_tab_content` renders inline inside their active switcher pill.
-    fn needs_sub_header(&self) -> bool {
+    fn needs_sub_header(&self, _ctx: SurfaceContext) -> bool {
         false
     }
 
@@ -422,11 +424,20 @@ impl StageState {
         self.is_open() && (self.primary.as_ref() == Some(id) || self.split_bottom.as_ref() == Some(id))
     }
 
+    /// Gives `id` a tab, unless it has one: after the others, but before them for the Team panel.
+    /// Icebow opens that panel and an agent beside by itself as the person moves between sessions,
+    /// in no set order, and their tabs keep their places.
+    fn add_tab(&mut self, id: &SurfaceId) {
+        if self.open_order.contains(id) {
+            return;
+        }
+        let place = if *id == SurfaceId::team() { 0 } else { self.open_order.len() };
+        self.open_order.insert(place, id.clone());
+    }
+
     fn open(&mut self, id: SurfaceId) {
         self.last_surface = Some(id.clone());
-        if !self.open_order.contains(&id) {
-            self.open_order.push(id.clone());
-        }
+        self.add_tab(&id);
         if self.split_bottom.as_ref() == Some(&id) {
             // Already visible in the bottom split — keep the split intact unless closed.
             if self.mode == StageMode::Closed {
@@ -494,9 +505,7 @@ impl StageState {
     }
 
     fn split_below(&mut self, id: SurfaceId) {
-        if !self.open_order.contains(&id) {
-            self.open_order.push(id.clone());
-        }
+        self.add_tab(&id);
         if self.primary.is_none() {
             self.open(id);
             return;
@@ -1059,8 +1068,9 @@ impl Stage {
         });
     }
 
-    /// Reveals the main session composer after quoting from a Right Stage surface: closes the
-    /// Stage sheet when single-pane, or exits Full mode back to Docked when side-by-side.
+    /// Reveals Main and its composer, as after quoting or opening a session from a Right Stage
+    /// surface: closes the Stage sheet when single-pane, or exits Full mode back to Docked when
+    /// side-by-side.
     pub(crate) fn reveal_main_composer(&self) {
         if !crate::ui::panes() {
             self.close();
@@ -1521,13 +1531,16 @@ impl Stage {
     /// GitHub surface on its own).
     pub(crate) fn clear_opened_github_item(&self) {
         if let Some(item) = self.github_item.get_untracked() {
-            item.host.github().update(|g| {
-                g.detail_loading = false;
-                g.detail_request = None;
-                g.detail_interrupted = false;
-                g.detail_error = None;
-                g.asked = None;
-            });
+            let of = ForgeItem { project: item.project, kind: item.kind, number: item.number };
+            // The GitHub view may show another one of that computer by now.
+            if item.host.github().with_untracked(|g| g.shows(&of)) {
+                item.host.github().update(|g| {
+                    g.detail_loading = false;
+                    g.detail_request = None;
+                    g.detail_interrupted = false;
+                    g.detail_error = None;
+                });
+            }
             self.github_item.set(None);
         }
     }

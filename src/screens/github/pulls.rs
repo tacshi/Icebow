@@ -144,7 +144,7 @@ pub(in crate::screens) fn cached_pr_ci_state(host: crate::host::Host, pr: &GitHu
     } else {
         super::state::parse_github_repo_slug(&pr.url).unwrap_or_default()
     };
-    let detail = host.github().with(|g| super::state::lookup_detail(g, &repo, GitHubKind::PullRequest, pr.number))?;
+    let detail = host.github().with(|g| g.known(&repo, GitHubKind::PullRequest, pr.number).cloned())?;
     let icebow_proto::GitHubDetail::Pull(pull) = detail else {
         return None;
     };

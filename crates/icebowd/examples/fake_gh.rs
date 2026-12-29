@@ -236,6 +236,12 @@ fn main() {
             println!("Reviewed PR #{num}");
             return;
         }
+        ["api", "--method", "POST", "repos/ada/storefront/pulls/12/reviews", "--input", "-"] => {
+            let said = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            let _ = std::fs::write(common_dir().join("fake-reviewed"), said);
+            println!("{}", json!({ "id": 1 }));
+            return;
+        }
         ["api", .., "repos/ada/storefront/contents/docs/mock.png?ref=main"] => {
             let _ = std::io::stdout().write_all(b"\x89PNG\r\n\x1a\nmock");
             return;

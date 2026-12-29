@@ -22,6 +22,7 @@ use web_time::Instant;
 use super::{
     binding::Binding,
     catalog::{ActionId, ActionScope, PluginPresetSpec, Preset},
+    layer::{KeysOf, OverlayKeys},
     spatial::{FocusScope, NavAction, NavMode, NavZone, SpatialNav},
     store::{BadgeMode, KeybindingsConfig},
 };
@@ -96,9 +97,12 @@ pub(crate) enum CardPriority {
     Notice = 1,
     Plugin = 2,
     Reply = 3,
-    Offer = 4,
-    Request = 5,
-    PlanSurface = 6,
+    /// What can be done with something shown beside the session, which waits while the session offers
+    /// or asks something itself.
+    Steps = 4,
+    Offer = 5,
+    Request = 6,
+    PlanSurface = 7,
 }
 
 /// Handlers for semantic button slots on a mounted interactive card.
@@ -182,6 +186,7 @@ struct CardRegistration {
     visible: Option<Memo<bool>>,
     /// Whether it is in the Stage. The remote's Stage mode acts on those cards alone.
     in_stage: bool,
+    in_overlay: bool,
     handlers: CardHandlers,
 }
 
@@ -191,6 +196,7 @@ type ActionGate = Rc<dyn Fn() -> bool>;
 #[derive(Clone)]
 struct RegisteredHandler {
     id: u64,
+    in_overlay: bool,
     active: Option<ActionGate>,
     run: ActionHandler,
 }
@@ -211,7 +217,7 @@ pub(crate) struct Keybindings {
     plugins_version: Signal<u64>,
     last_input: Signal<LastInput>,
     used_shortcut: Signal<bool>,
-    overlay_blocks_cards: Signal<bool>,
+    keys_of: Signal<KeysOf>,
     /// Whether the composer currently owns `OK`/`Enter` and `Back` confirmation.
     composer_confirm_active: Signal<bool>,
     /// Active quick-bind modal target (opened by right-click -> "Bind key..." on any button).
@@ -260,17 +266,17 @@ impl Keybindings {
     }
 
     fn from_config(config: KeybindingsConfig, folder: Option<PathBuf>) -> Self {
-        let overlay_blocks_cards = signal(false);
+        let keys_of = signal(KeysOf::default());
         Self {
             config: signal(config),
             folder: stored(folder),
             revision: signal(1),
-            nav: SpatialNav::new(overlay_blocks_cards),
+            nav: SpatialNav::new(keys_of),
             input_plugins: stored(Vec::new()),
             plugins_version: signal(0),
             last_input: signal(LastInput::Keyboard),
             used_shortcut: signal(false),
-            overlay_blocks_cards,
+            keys_of,
             composer_confirm_active: signal(false),
             quick_bind: signal(None),
             plugin_capture: stored(None),
@@ -976,14 +982,15 @@ impl Keybindings {
         });
     }
 
-    pub(crate) fn set_overlay_blocks_cards(self, blocked: bool) {
-        if self.overlay_blocks_cards.get_untracked() != blocked {
-            self.overlay_blocks_cards.set(blocked);
+    pub(crate) fn set_keys_of(self, keys_of: KeysOf) {
+        if self.keys_of.get_untracked() != keys_of {
+            self.keys_of.set(keys_of);
         }
     }
 
-    pub(crate) fn overlay_blocks_cards(self) -> bool {
-        self.overlay_blocks_cards.get()
+    /// Whether an overlay keeps the sessions from their shortcuts.
+    pub(crate) fn sessions_are_covered(self) -> bool {
+        self.keys_of.get().covers_sessions()
     }
 
     pub(crate) fn set_composer_confirm_active(self, active: bool) {
@@ -1013,7 +1020,7 @@ impl Keybindings {
 
     fn register_action_entry(self, action: ActionId, active: Option<ActionGate>, handler: impl Fn() -> bool + 'static) {
         let id = next_id();
-        let entry = RegisteredHandler { id, active, run: Rc::new(handler) };
+        let entry = RegisteredHandler { id, in_overlay: OverlayKeys::here(), active, run: Rc::new(handler) };
         self.handlers.with(|map| {
             map.entry(action).or_default().push(entry);
         });
@@ -1051,7 +1058,8 @@ impl Keybindings {
 
     fn any_conditional_handler_active(self, actions: &[ActionId]) -> bool {
         let _ = self.handlers_version.get();
-        if self.is_recording.get() || self.quick_bind.with(Option::is_some) || self.overlay_blocks_cards.get() {
+        let keys_of = self.keys_of.get();
+        if self.is_recording.get() || self.quick_bind.with(Option::is_some) || keys_of == KeysOf::Nobody {
             return false;
         }
         if actions.iter().any(|a| a.scope() == ActionScope::Card) && self.active_card_handles(actions) {
@@ -1063,6 +1071,7 @@ impl Keybindings {
                 actions
                     .iter()
                     .flat_map(|action| map.get(action).into_iter().flatten())
+                    .filter(|entry| keys_of.reaches(entry.in_overlay))
                     .map(|entry| entry.active.clone())
                     .collect()
             })
@@ -1091,8 +1100,9 @@ impl Keybindings {
         let id = next_id();
         let mounted_at_ms = unix_ms();
         let in_stage = super::spatial::current_focus_scope().is_some_and(|scope| scope.zone == NavZone::Stage);
+        let in_overlay = OverlayKeys::here();
         self.cards.with(|cards| {
-            cards.push(CardRegistration { id, priority, mounted_at_ms, visible, in_stage, handlers });
+            cards.push(CardRegistration { id, priority, mounted_at_ms, visible, in_stage, in_overlay, handlers });
         });
         self.cards_version.update(|v| *v = v.wrapping_add(1));
 
@@ -1122,12 +1132,14 @@ impl Keybindings {
 
     pub(crate) fn active_card_id(self) -> Option<u64> {
         let _ = self.cards_version.get();
-        if self.overlay_blocks_cards.get() || self.composer_confirm_active.get() {
+        let keys_of = self.keys_of.get();
+        // The composer that confirms is one of the sessions'.
+        if self.composer_confirm_active.get() && !keys_of.covers_sessions() {
             return None;
         }
         let selected = self.selected_card.get();
-        let stage_only = self.nav.mode() == NavMode::Stage;
-        self.cards.with(|cards| resolve_active_card_id(cards, selected, stage_only, true))
+        let reach = CardReach::of(keys_of, self.nav.mode());
+        self.cards.with(|cards| resolve_active_card_id(cards, selected, reach, true))
     }
 
     /// What the active card's primary action does, when it has words for it.
@@ -1142,21 +1154,22 @@ impl Keybindings {
         self.active_card_id() == Some(card_id)
     }
 
+    fn card_reach_untracked(self) -> CardReach {
+        CardReach::of(self.keys_of.get_untracked(), self.nav.mode_untracked())
+    }
+
     fn step_selected_card(self, dir: isize) -> bool {
-        if self.overlay_blocks_cards.get_untracked() {
-            return false;
-        }
-        let stage_only = self.nav.mode_untracked() == NavMode::Stage;
+        let reach = self.card_reach_untracked();
         let next = self.cards.with(|cards| {
             let visible_ids: Vec<u64> = cards
                 .iter()
-                .filter(|c| (c.in_stage || !stage_only) && c.visible.is_none_or(|gate| gate.get_untracked()))
+                .filter(|c| reach.covers(c) && c.visible.is_none_or(|gate| gate.get_untracked()))
                 .map(|c| c.id)
                 .collect();
             if visible_ids.len() < 2 {
                 return None;
             }
-            let current = resolve_active_card_id(cards, self.selected_card.get_untracked(), stage_only, false)?;
+            let current = resolve_active_card_id(cards, self.selected_card.get_untracked(), reach, false)?;
             let pos = visible_ids.iter().position(|id| *id == current)?;
             let len = visible_ids.len() as isize;
             let target = (pos as isize + dir).rem_euclid(len) as usize;
@@ -1186,15 +1199,12 @@ impl Keybindings {
             return self.dispatch_card_action(action);
         }
 
-        if action.conditional_capture() && self.overlay_blocks_cards.get_untracked() {
-            return false;
-        }
-
+        let keys_of = if action.conditional_capture() { self.keys_of.get_untracked() } else { KeysOf::Sessions };
         let candidates: Vec<RegisteredHandler> = self
             .handlers
             .with(|map| map.get(&action).map(|list| list.iter().rev().cloned().collect()))
             .unwrap_or_default();
-        for entry in candidates {
+        for entry in candidates.into_iter().filter(|entry| keys_of.reaches(entry.in_overlay)) {
             if let Some(check) = &entry.active
                 && !untracked(|| check())
             {
@@ -1208,15 +1218,12 @@ impl Keybindings {
     }
 
     fn dispatch_card_action(self, action: ActionId) -> bool {
-        if self.overlay_blocks_cards.get_untracked() {
-            return false;
-        }
         let guard_ms = self.config.with_untracked(|cfg| cfg.arrival_guard_ms) as f64;
         let now = unix_ms();
         let selected = self.selected_card.get_untracked();
-        let stage_only = self.nav.mode_untracked() == NavMode::Stage;
+        let reach = self.card_reach_untracked();
         let target = self.cards.with(|cards| {
-            let active_id = resolve_active_card_id(cards, selected, stage_only, false)?;
+            let active_id = resolve_active_card_id(cards, selected, reach, false)?;
             let card = cards.iter().find(|c| c.id == active_id)?;
             if action.guarded_on_card_arrival() && guard_ms > 0.0 && (now - card.mounted_at_ms) < guard_ms {
                 return None;
@@ -1483,10 +1490,29 @@ fn scope_rank(scope: ActionScope) -> u8 {
     }
 }
 
+/// Which cards card actions can go to.
+#[derive(Clone, Copy)]
+struct CardReach {
+    keys_of: KeysOf,
+    /// The Stage's cards alone, unless an overlay lies over it: the remote's Stage mode acts on those,
+    /// and the Stage may lie over the session's.
+    stage_only: bool,
+}
+
+impl CardReach {
+    fn of(keys_of: KeysOf, mode: NavMode) -> Self {
+        Self { keys_of, stage_only: mode == NavMode::Stage || keys_of == KeysOf::Stage }
+    }
+
+    fn covers(self, card: &CardRegistration) -> bool {
+        self.keys_of.reaches(card.in_overlay) && (card.in_stage || card.in_overlay || !self.stage_only)
+    }
+}
+
 fn resolve_active_card_id(
     cards: &[CardRegistration],
     selected: Option<u64>,
-    stage_only: bool,
+    reach: CardReach,
     tracked: bool,
 ) -> Option<u64> {
     let mut visible: Vec<(usize, &CardRegistration)> = Vec::with_capacity(cards.len());
@@ -1496,7 +1522,7 @@ fn resolve_active_card_id(
             Some(gate) => gate.get_untracked(),
             None => true,
         };
-        if is_vis && (card.in_stage || !stage_only) {
+        if is_vis && reach.covers(card) {
             visible.push((idx, card));
         }
     }

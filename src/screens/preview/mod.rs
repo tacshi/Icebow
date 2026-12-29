@@ -944,7 +944,7 @@ impl Surface for PreviewSurface {
         }
     }
 
-    fn needs_sub_header(&self) -> bool {
+    fn needs_sub_header(&self, _ctx: SurfaceContext) -> bool {
         true
     }
 
