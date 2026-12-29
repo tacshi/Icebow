@@ -1510,6 +1510,68 @@ fn sessions_the_agents_own_apps_kept_are_offered_by_folder_and_brought_in_settle
 }
 
 #[test]
+fn a_session_kept_in_several_files_is_brought_in_once_and_one_that_differs_is_not_lost() {
+    use serde_json::json;
+    let home = home("settings-history-copies");
+    let apps = home.with_extension("apps");
+    let web = apps.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let at = web.to_string_lossy().into_owned();
+    let mut overrides = icebowd::HostOverrides::new();
+    overrides.isolate_process_proxy = true;
+    overrides.no_node_download = true;
+    overrides.agent_history = Some(apps.clone());
+    icebowd::set_host_overrides(&home, overrides);
+    let file = |id: &str| apps.join(format!(".claude/projects/-web/{id}.jsonl"));
+    // Each ends with the same words sent twice, of which Icebow keeps the first.
+    let session = |title: &str, answer: &str| {
+        let person = |second: u32, text: &str| {
+            json!({ "type": "user", "cwd": at, "entrypoint": "cli", "message": { "role": "user", "content": text },
+                "timestamp": format!("2026-12-01T10:00:{second:02}.250Z") })
+        };
+        vec![
+            json!({ "type": "ai-title", "aiTitle": title }),
+            person(1, "Why does the auth test flake?"),
+            json!({ "type": "assistant", "timestamp": "2026-12-01T10:00:09.500Z",
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": answer }] } }),
+            person(20, "Fix it"),
+            person(30, "Fix it"),
+        ]
+    };
+    let copied = session("Flaky test", "A race in setup.");
+    kept_file(&file("original"), &copied);
+    kept_file(&file("copy"), &copied);
+    // Said at the very same times, but not the same.
+    kept_file(&file("other"), &session("Slow test", "The network is slow."));
+    let _host = host_that_knows_two(&home);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    let kept = || icebow_client::ask_once(&home, Call::Kept { since_ms: 0 }).unwrap()["kept"].clone();
+    let bring = || own.does(Call::BringIn { since_ms: 0, folders: vec![at.clone()], passed: Vec::new() });
+    assert!(bring());
+    let brought = sessions_when(&updates, |sessions| sessions.len() == 2);
+    let mut titles: Vec<&str> = brought.iter().map(|session| session.title.as_str()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["Flaky test", "Slow test"]);
+    settings_where(&updates, |settings| settings.bringing.is_none());
+    assert_eq!(kept(), json!([]), "a copy is not offered again");
+
+    // Both files went on, each its own way, so neither is a copy any more.
+    for id in ["original", "copy"] {
+        let answer = format!("Fixed in the {id}.");
+        let mut went_on = copied.clone();
+        went_on.push(json!({ "type": "assistant", "timestamp": "2026-12-01T11:00:00.000Z",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": answer }] } }));
+        kept_file(&file(id), &went_on);
+    }
+    let offered: Vec<icebow_proto::KeptFolder> = serde_json::from_value(kept()).unwrap();
+    assert_eq!(offered.iter().map(icebow_proto::KeptFolder::sessions).sum::<u32>(), 1, "{offered:?}");
+    assert!(bring());
+    let brought = sessions_when(&updates, |sessions| sessions.len() == 3);
+    assert_eq!(brought.iter().filter(|session| session.title == "Flaky test").count(), 2);
+}
+
+#[test]
 fn resource_aware_auto_routing_skips_signed_out_provider_and_reports_recommended_agent() {
     let home = home("settings-resource-routing");
     let signed = home.join("signed-in");
