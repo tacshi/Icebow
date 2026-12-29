@@ -383,12 +383,12 @@
       "review_merge": "审查并合并"
     },
     "github_pulls": {
+      "prefix_auto_merge": "%{prefix} · 自动合并",
       "prefix_awaiting_approval": "%{prefix} · 等待批准",
       "prefix_closed": "%{prefix} · 已关闭",
       "prefix_conflicts": "%{prefix} · 冲突",
       "prefix_failed": "%{prefix} · 失败",
       "prefix_merged": "%{prefix} · 已合并",
-      "prefix_merges_when_checks_pass": "%{prefix} · 检查通过后自动合并",
       "prefix_passed": "%{prefix} · 通过",
       "prefix_ready": "%{prefix} · 可合并",
       "prefix_running": "%{prefix} · 运行中"

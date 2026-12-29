@@ -383,12 +383,12 @@
       "review_merge": "Review & Merge"
     },
     "github_pulls": {
+      "prefix_auto_merge": "%{prefix} · Auto-merge",
       "prefix_awaiting_approval": "%{prefix} · Awaiting approval",
       "prefix_closed": "%{prefix} · Closed",
       "prefix_conflicts": "%{prefix} · Conflicts",
       "prefix_failed": "%{prefix} · Failed",
       "prefix_merged": "%{prefix} · Merged",
-      "prefix_merges_when_checks_pass": "%{prefix} · Merges when checks pass",
       "prefix_passed": "%{prefix} · Passed",
       "prefix_ready": "%{prefix} · Ready",
       "prefix_running": "%{prefix} · Running"

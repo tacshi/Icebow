@@ -383,12 +383,12 @@
       "review_merge": "レビューしてマージ"
     },
     "github_pulls": {
+      "prefix_auto_merge": "%{prefix} · 自動マージ",
       "prefix_awaiting_approval": "%{prefix} · 承認待ち",
       "prefix_closed": "%{prefix} · クローズ",
       "prefix_conflicts": "%{prefix} · コンフリクト",
       "prefix_failed": "%{prefix} · 失敗",
       "prefix_merged": "%{prefix} · マージ済み",
-      "prefix_merges_when_checks_pass": "%{prefix} · チェック成功後にマージします",
       "prefix_passed": "%{prefix} · 成功",
       "prefix_ready": "%{prefix} · マージ可能",
       "prefix_running": "%{prefix} · 実行中"
