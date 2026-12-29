@@ -164,6 +164,13 @@ mod tests {
             "Could not read CI logs: No linked pull request in this session.",
             "Could not run Linear \u{00b7} Create issue",
             "Could not run Linear \u{00b7} Create issue: Unauthorized",
+            "Compacting context\u{2026}",
+            "Compacted",
+            "Compacted \u{00b7} 168k \u{2192} 31k",
+            "Compacted \u{00b7} 31k tokens",
+            "Compaction cancelled",
+            "Compaction failed",
+            "Compaction failed: Not enough messages.",
         ] {
             assert_eq!(said(text).as_str(), text);
         }

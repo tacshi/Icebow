@@ -129,6 +129,48 @@ fn a_compacted_step_builds_a_dedicated_compaction_divider_block() {
 }
 
 #[test]
+fn a_compaction_under_way_is_said_once_by_its_divider() {
+    const COMPACTING: &str = "Compacting context\u{2026}";
+    let compaction = |status, label: &str| Step {
+        compacted: Some(icebow_client::CompactionRef {
+            id: "c-1".into(),
+            status,
+            trigger: CompactionTrigger::Auto,
+            before_tokens: Some(168_000),
+            after_tokens: None,
+            summary: String::new(),
+            error: None,
+        }),
+        ..step(By::Compacted, label, 3_000)
+    };
+    let going = compaction(CompactionStatus::InProgress, COMPACTING);
+    let compacting = || Now { live: true, since_ms: 1_000, busy: Some(COMPACTING.into()), ..Now::default() };
+    let timed = |block: &Block| match block {
+        Block::Compacted(card) => card.going_since_ms,
+        other => panic!("not a compaction: {other:?}"),
+    };
+
+    let before = [step(By::Person, "Fix the tides", 1_000), step(By::Agent, "Read tides.csv", 2_000)];
+    let steps = |after: &[Step]| [before.as_slice(), after].concat();
+
+    let blocks = build(&steps(std::slice::from_ref(&going)), compacting(), None);
+    assert_eq!(timed(blocks.last().unwrap()), Some(3_000), "the divider is last, and times it");
+
+    let blocks = build(&steps(&[going.clone(), step(By::Agent, "Run tests", 4_000)]), compacting(), None);
+    let [.., divider, Block::Work(work)] = blocks.as_slice() else { panic!("work after the divider: {blocks:?}") };
+    assert_eq!(timed(divider), Some(3_000));
+    assert_eq!(work.doing().as_deref(), Some("Run tests"), "other work shows, without the compaction again");
+
+    let blocks = build(&steps(&[going]), Now { stopped: true, ..Now::default() }, None);
+    assert_eq!(timed(blocks.last().unwrap()), None, "one cut short with its turn is not timed on");
+
+    let done = compaction(CompactionStatus::Completed, "Compacted");
+    let blocks = build(&steps(&[done]), Now { live: true, since_ms: 1_000, ..Now::default() }, None);
+    let [.., divider, Block::Work(work)] = blocks.as_slice() else { panic!("work goes on: {blocks:?}") };
+    assert_eq!((timed(divider), work.stands), (None, Stands::Live));
+}
+
+#[test]
 fn a_turn_said_to_go_on_after_one_stopped_short_pins_the_list_it_left_until_it_writes_its_own() {
     let todo = |text: &str, state| Todo { text: text.into(), state };
     let list = |states: [TodoState; 2]| Step {
