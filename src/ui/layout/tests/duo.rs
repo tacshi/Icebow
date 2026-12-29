@@ -420,6 +420,14 @@ fn a_bar_leaves_its_title_room_on_the_outer_display() {
     assert_eq!(pages::bar_title_max_width(678.0, 3), 404.0);
     // Half of the inner one, as a book's page.
     assert_eq!(pages::bar_title_max_width(465.0, 3), 191.0);
+    // Outer cover display with an 84pt vertical status bar (`across = 382pt`):
+    // inside `frame` (`px_safe_area`), `measured` is already 382pt and must not subtract 84pt again;
+    // inside a full-screen modal (`measured = 466pt`), it still clamps to 382pt.
+    assert_eq!(pages::bar_width_for_budget(382.0, false, 382.0), 382.0);
+    assert_eq!(pages::bar_width_for_budget(466.0, false, 382.0), 382.0);
+    assert_eq!(pages::bar_width_for_budget(340.0, false, 382.0), 340.0);
+    assert_eq!(pages::bar_width_for_budget(465.0, true, 951.0), 465.0);
+    assert_eq!(pages::bar_width_for_budget(0.0, false, 382.0), 382.0);
 }
 
 #[test]

@@ -3396,6 +3396,14 @@ impl ScreenHost {
         nav_item.setStandardAppearance(standard);
         nav_item.setScrollEdgeAppearance(scroll_edge);
         nav_item.setCompactAppearance(standard);
+        nav_item.setCompactScrollEdgeAppearance(scroll_edge);
+        if let Some(root) = self.controller.view() {
+            let background = c
+                .background_color
+                .map(ui_color)
+                .unwrap_or_else(UIColor::systemBackgroundColor);
+            root.setBackgroundColor(Some(&background));
+        }
         // The bar of the screen on top, too (Catalyst does not always take
         // the item's appearance).
         if let Some(nav) = self.controller.navigationController()
@@ -3576,12 +3584,14 @@ pub(crate) fn style_bar(bar: &UINavigationBar, c: &ScreenConfig) {
             bar.setStandardAppearance(&standard);
             bar.setScrollEdgeAppearance(Some(&scroll_edge));
             bar.setCompactAppearance(Some(&standard));
+            bar.setCompactScrollEdgeAppearance(Some(&scroll_edge));
         }
         None => {
             let appearance = UINavigationBarAppearance::new(mtm);
             bar.setStandardAppearance(&appearance);
             bar.setScrollEdgeAppearance(None);
             bar.setCompactAppearance(None);
+            bar.setCompactScrollEdgeAppearance(None);
         }
     }
 }

@@ -22,6 +22,14 @@ const BAR_TRAIL_BUTTON_WIDTH: f32 = 54.0;
 /// Minimum title width budget so an unusually narrow viewport never collapses the title completely.
 const BAR_TITLE_MIN_WIDTH: f32 = 80.0;
 
+/// Usable horizontal width of a `PageBar` from its measured page width and the window's horizontal
+/// safe room. Inside `frame` the stack is already inset by horizontal safe areas (`measured <=
+/// across`), whereas inside a full-screen modal `measured` spans the whole window and still has to
+/// stay clear of side safe areas (such as iPhone Duo's outer vertical status bar).
+pub(super) fn bar_width_for_budget(measured: f32, in_panes: bool, across: f32) -> f32 {
+    if measured > 0.0 { if in_panes { measured } else { measured.min(across) } } else { across }
+}
+
 /// Maximum width for a `PageBar` custom title view so long session titles truncate cleanly between
 /// the leading and trailing navigation bar buttons instead of bleeding behind them.
 pub(super) fn bar_title_max_width(bar_width: f32, trail_count: usize) -> f32 {
@@ -109,16 +117,7 @@ impl PageBar {
         let trail_for_budget = trail.clone();
         let budget = computed(move || {
             let measured = page_width.get();
-            let bar_width = if measured > 0.0 {
-                if room::panes() {
-                    measured
-                } else {
-                    let edges = safe_area();
-                    (measured - edges.left.0 - edges.right.0).max(0.0)
-                }
-            } else {
-                room::across()
-            };
+            let bar_width = bar_width_for_budget(measured, room::panes(), room::across());
             let visible_trail = trail_for_budget.iter().filter(|button| button.visible()).count();
             bar_title_max_width(bar_width, visible_trail)
         });
