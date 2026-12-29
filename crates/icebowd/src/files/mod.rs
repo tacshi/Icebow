@@ -55,16 +55,20 @@ pub(super) fn git_dir(folder: &Path) -> Option<PathBuf> {
     Some(folder.join(pointer.strip_prefix("gitdir:")?.trim()))
 }
 
-/// Strips Windows extended-length verbatim prefixes (`\\?\` / `\\?\UNC\`) from a canonicalized path.
-pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
+/// Strips Windows extended-length verbatim prefixes (`\\?\` / `\\?\UNC\`) from a path string.
+pub(crate) fn strip_verbatim_prefix_str(raw: &str) -> String {
     if let Some(unc) = raw.strip_prefix(r"\\?\UNC\").or_else(|| raw.strip_prefix(r"\\?\unc\")) {
-        return PathBuf::from(format!(r"\\{unc}"));
+        return format!(r"\\{unc}");
     }
     if let Some(local) = raw.strip_prefix(r"\\?\") {
-        return PathBuf::from(local);
+        return local.to_owned();
     }
-    path.to_path_buf()
+    raw.to_owned()
+}
+
+/// Strips Windows extended-length verbatim prefixes (`\\?\` / `\\?\UNC\`) from a canonicalized path.
+pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    PathBuf::from(strip_verbatim_prefix_str(&path.to_string_lossy()))
 }
 
 /// Resolves a path from a git pointer file (`.git`, `gitdir`, or `commondir`) against `base`.
@@ -79,11 +83,13 @@ fn resolve_git_pointer(base: &Path, raw: &str) -> Option<PathBuf> {
 }
 
 /// External git metadata directories a linked worktree needs to read and write inside an agent
-/// sandbox: its common git directory (holding `objects/`, `refs/`, `logs/`, and usually
-/// `worktrees/<name>/`), plus its own `gitdir` if kept outside the common one.
+/// sandbox: only `<common>/objects`, `<common>/refs`, `<common>/logs` (when present), and the
+/// worktree's own `<common>/worktrees/<name>` directory.
 ///
-/// Verifies the bidirectional `gitdir` backpointer and git layout markers (`HEAD`, `objects/`)
-/// so a crafted `.git` file can never expose unrelated directories.
+/// Never returns `<common>` itself so `<common>/hooks`, `<common>/config`, and sibling worktrees
+/// stay outside the sandbox. Verifies both the bidirectional `gitdir` backpointer and that
+/// `gitdir` sits directly inside `<common>/worktrees/` so a crafted `.git` file inside a session
+/// folder can never gain access to another repository.
 pub(crate) fn worktree_git_dirs(folder: &Path) -> Vec<PathBuf> {
     let Some((Some(dot_git), root)) = folder.ancestors().find_map(|dir| {
         let dot_git = dir.join(".git");
@@ -118,17 +124,29 @@ pub(crate) fn worktree_git_dirs(folder: &Path) -> Vec<PathBuf> {
         return Vec::new();
     }
 
-    let mut dirs = Vec::new();
-    if let Some(canon_common) = std::fs::read_to_string(canon_gitdir.join("commondir"))
+    let Some(canon_common) = std::fs::read_to_string(canon_gitdir.join("commondir"))
         .ok()
         .and_then(|common| resolve_git_pointer(&canon_gitdir, &common))
         .filter(|common| common.join("HEAD").is_file() && common.join("objects").is_dir())
-    {
-        dirs.push(strip_verbatim_prefix(&canon_common));
-        if !canon_gitdir.starts_with(&canon_common) {
-            dirs.push(strip_verbatim_prefix(&canon_gitdir));
+    else {
+        return Vec::new();
+    };
+    let Ok(canon_worktrees) = std::fs::canonicalize(canon_common.join("worktrees")) else {
+        return Vec::new();
+    };
+    if canon_gitdir.parent() != Some(canon_worktrees.as_path()) {
+        return Vec::new();
+    }
+
+    let mut dirs = Vec::new();
+    for name in ["objects", "refs", "logs"] {
+        let sub = canon_common.join(name);
+        if sub.is_dir()
+            && let Ok(canon_sub) = std::fs::canonicalize(&sub)
+            && canon_sub.starts_with(&canon_common)
+        {
+            dirs.push(strip_verbatim_prefix(&canon_sub));
         }
-        return dirs;
     }
     dirs.push(strip_verbatim_prefix(&canon_gitdir));
     dirs
@@ -632,33 +650,49 @@ pub(crate) mod tests {
         // Regular repo keeps `.git` inside itself, so it needs no external git directory.
         assert!(worktree_git_dirs(&repo).is_empty());
 
+        let clean = |path: PathBuf| strip_verbatim_prefix(&std::fs::canonicalize(path).unwrap());
+
         let wt = home.join("wt/linked");
         out(git(&repo).args(["worktree", "add", "--quiet", "-b", "wt-branch", &wt.to_string_lossy(), "main"])).unwrap();
-        let expected_common = strip_verbatim_prefix(&std::fs::canonicalize(repo.join(".git")).unwrap());
-        assert_eq!(worktree_git_dirs(&wt), vec![expected_common.clone()]);
+        let common = clean(repo.join(".git"));
+        let wt_gitdir = clean(git_dir(&wt).unwrap());
+        let expected_linked = vec![common.join("objects"), common.join("refs"), common.join("logs"), wt_gitdir.clone()];
+        assert_eq!(worktree_git_dirs(&wt), expected_linked);
+        // Never returns `.git` itself, `hooks`, or `config`.
+        assert!(!worktree_git_dirs(&wt).contains(&common));
+        assert!(!worktree_git_dirs(&wt).contains(&common.join("hooks")));
 
-        // Subfolders inside a linked worktree resolve to the same common git directory.
+        // Subfolders inside a linked worktree resolve to the same safe subdirectories.
         let nested = wt.join("sub/dir");
         std::fs::create_dir_all(&nested).unwrap();
-        assert_eq!(worktree_git_dirs(&nested), vec![expected_common.clone()]);
+        assert_eq!(worktree_git_dirs(&nested), expected_linked);
 
-        // Bare repository worktrees resolve to the bare repository directory itself.
+        // Bare repository worktrees resolve to the bare repo's objects/refs/(logs) + worktree gitdir.
         let bare = home.join("bare.git");
         out(git(&home).args(["clone", "--quiet", "--bare", &repo.to_string_lossy(), &bare.to_string_lossy()])).unwrap();
         let bare_wt = home.join("wt/from-bare");
         out(git(&bare).args(["worktree", "add", "--quiet", "-b", "bare-branch", &bare_wt.to_string_lossy(), "main"]))
             .unwrap();
-        let expected_bare = strip_verbatim_prefix(&std::fs::canonicalize(&bare).unwrap());
-        assert_eq!(worktree_git_dirs(&bare_wt), vec![expected_bare]);
+        let clean_bare = clean(bare.clone());
+        let bare_wt_gitdir = clean(git_dir(&bare_wt).unwrap());
+        let mut expected_bare = vec![clean_bare.join("objects"), clean_bare.join("refs")];
+        if clean_bare.join("logs").is_dir() {
+            expected_bare.push(clean_bare.join("logs"));
+        }
+        expected_bare.push(bare_wt_gitdir);
+        assert_eq!(worktree_git_dirs(&bare_wt), expected_bare);
 
         // Relative `gitdir:` pointers work when the backpointer still matches.
         let rel_wt = home.join("wt/relative");
         out(git(&repo).args(["worktree", "add", "--quiet", "-b", "rel-branch", &rel_wt.to_string_lossy(), "main"]))
             .unwrap();
-        let rel_gitdir = git_dir(&rel_wt).unwrap();
+        let rel_gitdir = clean(git_dir(&rel_wt).unwrap());
         let rel_name = rel_gitdir.file_name().unwrap().to_string_lossy();
         std::fs::write(rel_wt.join(".git"), format!("gitdir: ../../repo/.git/worktrees/{rel_name}\n")).unwrap();
-        assert_eq!(worktree_git_dirs(&rel_wt), vec![expected_common]);
+        assert_eq!(
+            worktree_git_dirs(&rel_wt),
+            vec![common.join("objects"), common.join("refs"), common.join("logs"), rel_gitdir.clone()]
+        );
 
         // Crafted `.git` pointing to an unrelated directory or another worktree's gitdir is rejected.
         let fake_other = home.join("fake-unrelated");
@@ -672,6 +706,21 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&hijacked).unwrap();
         std::fs::write(hijacked.join(".git"), format!("gitdir: {}\n", rel_gitdir.display())).unwrap();
         assert!(worktree_git_dirs(&hijacked).is_empty());
+
+        // Self-crafted fake gitdir inside the session folder pointing `commondir` at another repo
+        // MUST be rejected because `gitdir` is not directly inside `<common>/worktrees/`.
+        let spoofed = home.join("spoofed");
+        let fake_gitdir = spoofed.join("fake-gitdir");
+        std::fs::create_dir_all(&fake_gitdir).unwrap();
+        std::fs::write(spoofed.join(".git"), format!("gitdir: {}\n", fake_gitdir.display())).unwrap();
+        std::fs::write(fake_gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(fake_gitdir.join("gitdir"), format!("{}\n", spoofed.join(".git").display())).unwrap();
+        std::fs::write(fake_gitdir.join("commondir"), format!("{}\n", common.display())).unwrap();
+        assert!(worktree_git_dirs(&spoofed).is_empty());
+
+        // Same spoof attempt without `commondir` must also be rejected (no fallback).
+        std::fs::remove_file(fake_gitdir.join("commondir")).unwrap();
+        assert!(worktree_git_dirs(&spoofed).is_empty());
 
         let _ = std::fs::remove_dir_all(home);
     }
