@@ -64,7 +64,7 @@ pub(super) fn match_token_script(token: &str) -> String {
 ///
 /// Calls `on_unsupported` when the current platform cannot print an embedded WebView directly
 /// (currently Android, where Canvas falls back to exporting & sharing a standalone HTML snapshot).
-#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+#[allow(unused_variables, reason = "each platform uses only some of the parameters")]
 pub(super) fn print_canvas_webview(token: String, title: String, on_unsupported: impl FnOnce()) {
     #[cfg(target_os = "macos")]
     {
