@@ -3334,12 +3334,14 @@
         "uploading_picture": "Envoi de l’image"
       },
       "step": {
+        "arguments": "PARAMÈTRES",
         "exited_code": "Terminé avec le code %{code}",
         "expired": "Expiré",
         "hide_changes": "Masquer les modifications",
         "no_copy_kept": "aucune copie conservée",
         "no_output": "Aucune sortie",
         "open_in_stage": "Ouvrir sur la scène",
+        "output": "SORTIE",
         "output_truncated": "Sortie tronquée",
         "running": "Exécution…",
         "show_changes": "Afficher les modifications"

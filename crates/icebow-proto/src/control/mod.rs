@@ -14,7 +14,7 @@ pub use git_act::{Checkout, GitAct, LooseFile};
 pub use items::{
     Brought, ConsultSidecar, Delivery, Item, MAX_SUBAGENT_STEPS, Mention, MissedMirror, Point, Quote,
     STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer,
-    StepStatus, StepSubagent, SubagentStep, Todo, TodoState,
+    StepStatus, StepSubagent, StepTool, SubagentStep, Todo, TodoState,
 };
 use items::{default_canvas_producer, is_false};
 pub use schedule_act::{ScheduleAct, ScheduleWords};

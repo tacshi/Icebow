@@ -3,7 +3,7 @@
 
 mod format;
 
-use icebow_proto::{StepDetail, StepFile, StepKind, StepStatus, StepSubagent};
+use icebow_proto::{StepDetail, StepFile, StepKind, StepStatus, StepSubagent, StepTool};
 use serde_json::Value;
 
 pub(crate) use self::format::cap_step_output;
@@ -73,6 +73,9 @@ pub(super) struct Call {
     last_emitted: Option<(String, Option<StepDetail>)>,
     pictured: usize,
     is_mcp: bool,
+    mcp_server: Option<String>,
+    mcp_tool: Option<String>,
+    mcp_input: Option<Value>,
     is_proposal: bool,
     proposed: bool,
     /// Its place among the turn's calls, first 0.
@@ -561,6 +564,18 @@ impl Call {
         if is_mcp_call(update, &self.name, &self.title) {
             self.is_mcp = true;
         }
+        if self.own.is_some() || self.is_mcp {
+            if let Some(args) = tool::payload::extract_mcp_arguments(update) {
+                self.mcp_input = Some(args);
+            }
+            if self.own.is_none()
+                && (self.mcp_server.is_none() || self.mcp_tool.is_none())
+                && let Some((server, tool_name, _)) = mcp_tool_identity(update)
+            {
+                self.mcp_server = Some(server);
+                self.mcp_tool = Some(tool_name);
+            }
+        }
         if update["rawInput"]["Append"] == true || update["rawInput"]["append"] == true {
             self.append = true;
         }
@@ -719,7 +734,12 @@ impl Call {
                     self.output = strip_skill_content_tags(&self.output);
                 }
                 if self.output.len() > MAX_STEP_OUTPUT * 2 {
-                    let (capped, _) = cap_output(&self.output);
+                    let source = if self.own.is_some() || self.is_mcp {
+                        tool::payload::sanitize_mcp_output_text(&self.output).unwrap_or_default()
+                    } else {
+                        std::mem::take(&mut self.output)
+                    };
+                    let (capped, _) = cap_output(&source);
                     self.output = capped;
                     self.output_cut = true;
                 }
@@ -731,7 +751,12 @@ impl Call {
                     self.output.push_str(&chunk_text);
                 }
                 if self.output.len() > MAX_STEP_OUTPUT * 2 {
-                    let (capped, _) = cap_output(&self.output);
+                    let source = if self.own.is_some() || self.is_mcp {
+                        tool::payload::sanitize_mcp_output_text(&self.output).unwrap_or_default()
+                    } else {
+                        std::mem::take(&mut self.output)
+                    };
+                    let (capped, _) = cap_output(&source);
                     self.output = capped;
                     self.output_cut = true;
                 }
@@ -739,6 +764,8 @@ impl Call {
             Some(OutputChunk::Replace(full)) => {
                 let cleaned = if self.is_skill && looks_like_skill_output(&full) {
                     strip_skill_content_tags(&full)
+                } else if self.own.is_some() || self.is_mcp {
+                    tool::payload::sanitize_mcp_output_text(&full).unwrap_or_default()
                 } else {
                     full
                 };
@@ -830,14 +857,17 @@ impl Call {
             self.shown = true;
             let tool = self.own_tool.as_deref()?;
             let failed = self.status == StepStatus::Failed;
-            let (text, detail) = tool::own::format_own_step(
+            let ctx = tool::own::OwnStepContext {
+                id: &self.id,
                 tool,
-                &self.own_args,
+                args: &self.own_args,
+                raw_input: self.mcp_input.as_ref(),
                 failed,
-                &self.output,
-                self.child_prefix.as_deref(),
-                STEP,
-            )?;
+                raw_output: &self.output,
+                output_cut: self.output_cut,
+                child_prefix: self.child_prefix.as_deref(),
+            };
+            let (text, detail) = tool::own::format_own_step(&ctx, STEP, cap_output)?;
             return Some(EmittedStep { text, detail, update: false });
         }
 
@@ -891,7 +921,25 @@ fn mcp_output_is_error(update: &Value) -> bool {
         || update["error"].is_object()
 }
 
+fn call_step_tool(call: &Call) -> Option<Box<StepTool>> {
+    if !call.is_mcp {
+        return None;
+    }
+    let name = call
+        .mcp_tool
+        .clone()
+        .or_else(|| {
+            let eff = call.effective_tool();
+            (!eff.is_empty() && eff != "call_mcp_tool").then(|| eff.to_owned())
+        })
+        .unwrap_or_else(|| call.bare_title().to_owned());
+    let input = call.mcp_input.as_ref().and_then(|args| tool::payload::sanitize_mcp_input(Some(&name), args));
+    let step_tool = StepTool { server: call.mcp_server.clone(), name, input };
+    (!step_tool.is_empty()).then(|| Box::new(step_tool))
+}
+
 fn call_detail(call: &Call) -> Option<StepDetail> {
+    let step_tool = call_step_tool(call);
     let command = if call.subagent || call.is_mcp {
         None
     } else {
@@ -908,6 +956,14 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
             Some(brief) => {
                 let (capped, was_cut) = cap_output(brief);
                 (Some(capped), was_cut)
+            }
+            None => (None, false),
+        }
+    } else if call.is_mcp {
+        match tool::payload::sanitize_mcp_output_text(&call.output) {
+            Some(cleaned) => {
+                let (capped, was_cut) = cap_output(&cleaned);
+                ((!capped.trim().is_empty()).then_some(capped), call.output_cut || was_cut)
             }
             None => (None, false),
         }
@@ -936,6 +992,7 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
         file: call.file.clone(),
         subagent,
         prompt: None,
+        tool: step_tool,
     };
     let had_detail = call.last_emitted.as_ref().is_some_and(|(_, prev)| prev.is_some());
     if !had_detail
@@ -1237,6 +1294,9 @@ mod tests {
         let start_detail = started.detail.expect("step carries detail");
         assert_eq!(start_detail.kind, Some(StepKind::Tool));
         assert_eq!(start_detail.command, None, "MCP/Codex App calls must not render a fake `$` shell prompt");
+        let start_tool = start_detail.tool.as_deref().expect("MCP/Codex App step carries StepTool");
+        assert_eq!(start_tool.display_name(), "codex_apps \u{00b7} github.create_pull_request");
+        assert!(start_tool.input.as_deref().is_some_and(|i| i.contains("\"repo\": \"Leaflet\"")));
 
         let failed = serde_json::json!({
             "sessionUpdate": "tool_call_update",
@@ -1248,6 +1308,10 @@ mod tests {
         let end_detail = ended.detail.expect("failure carries output detail");
         assert_eq!(end_detail.status, StepStatus::Failed);
         assert_eq!(end_detail.command, None);
+        assert_eq!(
+            end_detail.tool.as_deref().map(StepTool::display_name).as_deref(),
+            Some("codex_apps \u{00b7} github.create_pull_request")
+        );
         assert_eq!(end_detail.output.as_deref(), Some("GitHub connector requires re-authentication"));
 
         // Standard MCP CallToolResult content array inside rawOutput is extracted too.
@@ -1262,6 +1326,11 @@ mod tests {
         });
         let emitted = mcp_ok.hear("tool_call_update", &done, false).expect("completed MCP step");
         assert_eq!(emitted.text, "Slack \u{00b7} List channels");
-        assert_eq!(emitted.detail.unwrap().output.as_deref(), Some("#general\n#releases"));
+        let slack_detail = emitted.detail.unwrap();
+        assert_eq!(
+            slack_detail.tool.as_deref().map(StepTool::display_name).as_deref(),
+            Some("codex_apps \u{00b7} slack.list_channels")
+        );
+        assert_eq!(slack_detail.output.as_deref(), Some("#general\n#releases"));
     }
 }

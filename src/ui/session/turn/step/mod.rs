@@ -2,16 +2,21 @@
 //! chips with optional line-range labels (`#L560-630`).
 
 mod command;
+mod drawer;
 mod icon;
 mod seen;
 use crate::i18n::{said, tr_args_string, verb};
 use crate::ui::room;
 pub(super) use command::command_summary;
+use drawer::prompt_drawer;
+pub(super) use drawer::step_drawer;
+#[cfg(test)]
+use drawer::{format_command_prompt, format_step_output};
 use seen::Sight;
 
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
-use icebow_proto::{StepDetail, StepFile, StepKind, StepPromptAnswer, StepStatus};
+use icebow_proto::{StepDetail, StepFile, StepKind, StepStatus};
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
@@ -26,14 +31,12 @@ use crate::{
         button::{NavFocusable, focus_ring, hint_on},
         icons::{Icon, icon_of},
         motion,
-        text::{STRONG, Type, label, mono},
+        text::{STRONG, Type, label},
     },
 };
 
 pub(super) const DOT_SLOT: f32 = STEP_ICON_SLOT;
 const STEP_LINE: f32 = 18.0;
-const DRAWER_MAX_H: f32 = 260.0;
-const COPIED: Duration = Duration::from_millis(1500);
 
 fn step_row_height() -> f32 {
     if room::fingers() { 28.0 } else { 20.0 }
@@ -332,18 +335,6 @@ pub(super) fn computer_chip(detail: impl Fn() -> Option<StepDetail> + Copy + 'st
     )
 }
 
-fn format_command_prompt(detail: &StepDetail) -> Option<String> {
-    let cmd = detail.command.as_deref().map(str::trim).filter(|c| !c.is_empty())?;
-    let host = detail.computer.as_deref().map(str::trim).filter(|c| !c.is_empty());
-    let cwd = detail.cwd.as_deref().map(compact_cwd).filter(|c| !c.is_empty());
-    Some(match (host, cwd) {
-        (Some(host), Some(cwd)) => format!("{host} \u{00b7} {cwd} $ {cmd}"),
-        (Some(host), None) => format!("{host} $ {cmd}"),
-        (None, Some(cwd)) => format!("{cwd} $ {cmd}"),
-        (None, None) => format!("$ {cmd}"),
-    })
-}
-
 pub(super) fn step_status(text: &str, detail: Option<&StepDetail>) -> StepStatus {
     if detail.is_some_and(|d| d.exit_code.is_some_and(|code| code != 0)) || is_blocked_guardian(text) {
         return StepStatus::Failed;
@@ -436,352 +427,6 @@ fn file_chip_button(
                     .text_color(crate::ui::paint::MUTED_FG)
             },
         ))
-}
-
-fn drawer_copy_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) -> impl IntoElement {
-    let copied = signal(false);
-    nsh_base::button()
-        .size(px(if room::fingers() { 28.0 } else { 22.0 }))
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .rounded(crate::ui::paint::CORNER_SM)
-        .text_color(crate::ui::paint::MUTED_FG)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(crate::ui::paint::MUTED).text_color(crate::ui::paint::FOREGROUND))
-        .active(|s| s.bg(|| theme().border.opacity(0.6)))
-        .focus_visible(focus_ring)
-        .accessibility_label(move || Some(if copied.get() { tr("common.copied") } else { tr("common.copy") }))
-        .on_press(move || {
-            let value = untracked(text_to_copy);
-            if value.is_empty() {
-                return;
-            }
-            drop(set_clipboard_text(value.to_string()));
-            copied.set(true);
-            spawn(async move {
-                timer(COPIED).await;
-                let _ = copied.try_set(false);
-            });
-        })
-        .nav_focus_in_scope(10, 25, false, move || {
-            let value = untracked(text_to_copy);
-            if !value.is_empty() {
-                drop(set_clipboard_text(value.to_string()));
-                copied.set(true);
-                spawn(async move {
-                    timer(COPIED).await;
-                    let _ = copied.try_set(false);
-                });
-            }
-            true
-        })
-        .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.5))
-}
-
-fn format_step_output(detail: &StepDetail) -> String {
-    let Some(raw) = detail.output.as_deref() else {
-        return String::new();
-    };
-    let is_command =
-        detail.kind == Some(StepKind::Command) || detail.command.as_deref().is_some_and(|c| !c.trim().is_empty());
-    if is_command {
-        return raw.to_owned();
-    }
-    let trimmed = raw.trim();
-    if !trimmed.contains('\n')
-        && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
-            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
-        && let Ok(pretty) = serde_json::to_string_pretty(&value)
-    {
-        return pretty;
-    }
-    raw.to_owned()
-}
-
-pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> View {
-    let arrives = motion().entering(motion::line_arrives());
-    let has_command = move || detail().and_then(|d| d.command).is_some_and(|c| !c.trim().is_empty());
-    let has_output = move || detail().and_then(|d| d.output).is_some_and(|o| !o.trim().is_empty());
-    let prompt =
-        move || -> SharedString { detail().as_ref().and_then(format_command_prompt).unwrap_or_default().into() };
-    let copy_target = move || -> SharedString {
-        let Some(d) = detail() else { return SharedString::default() };
-        if let Some(cmd) = d.command.filter(|c| !c.trim().is_empty()) {
-            return cmd.into();
-        }
-        d.output.unwrap_or_default().into()
-    };
-    let formatted_output =
-        computed(move || -> SharedString { detail().as_ref().map(format_step_output).unwrap_or_default().into() });
-    let output_text = move || formatted_output.get();
-    let is_cut = move || detail().is_some_and(|d| d.cut);
-    let empty_note = move || -> SharedString {
-        let Some(d) = detail() else { return SharedString::default() };
-        if d.status == StepStatus::Running {
-            return tr("sessions.turn.step.running");
-        }
-        if let Some(code) = d.exit_code.filter(|&c| c != 0) {
-            return tr_args("sessions.turn.step.exited_code", &[("code", &code)]);
-        }
-        if d.command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
-            return tr("sessions.turn.step.no_output");
-        }
-        SharedString::default()
-    };
-    let non_zero_exit = move || -> SharedString {
-        let Some(d) = detail() else { return SharedString::default() };
-        match d.exit_code {
-            Some(code) if code != 0 => tr_args("sessions.turn.step.exited_code", &[("code", &code)]),
-            _ => SharedString::default(),
-        }
-    };
-
-    let header = when(has_command, move || {
-        view()
-            .w_full()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .bg(|| theme().muted.opacity(0.45))
-            .style_when(
-                move || has_output() || !empty_note().is_empty(),
-                |s| s.border_b_1().border_color(|| theme().border.opacity(0.7)),
-            )
-            .child(
-                mono(prompt, Type::Micro)
-                    .selectable(true)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_color(crate::ui::paint::FOREGROUND),
-            )
-            .child(drawer_copy_button(copy_target))
-    });
-
-    let body =
-        when(has_output, move || {
-            let copy_out = when(
-                move || !has_command(),
-                move || view().flex_row().justify_end().pb_1().child(drawer_copy_button(copy_target)),
-            );
-            view()
-                .w_full()
-                .child(scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
-                    view().w_full().px_3().py_2p5().child(copy_out).child(
-                        mono(output_text, Type::Micro).selectable(true).text_color(crate::ui::paint::FOREGROUND),
-                    ),
-                ))
-                .child(when(
-                    move || is_cut() || !non_zero_exit().is_empty(),
-                    move || {
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_1p5()
-                            .border_t_1()
-                            .border_color(|| theme().border.opacity(0.6))
-                            .bg(|| theme().muted.opacity(0.25))
-                            .child(when(is_cut, || {
-                                label(Tr("sessions.turn.step.output_truncated"), Type::Micro)
-                                    .text_color(crate::ui::paint::MUTED_FG)
-                            }))
-                            .child(when(
-                                move || !non_zero_exit().is_empty(),
-                                move || {
-                                    label(non_zero_exit, Type::Micro)
-                                        .tabular_nums()
-                                        .text_color(crate::ui::paint::DESTRUCTIVE)
-                                },
-                            ))
-                    },
-                ))
-        })
-        .otherwise(move || {
-            when(
-                move || !empty_note().is_empty(),
-                move || {
-                    let failed = move || detail().is_some_and(|d| d.exit_code.is_some_and(|c| c != 0));
-                    view().w_full().px_3().py_2().child(label(empty_note, Type::Micro).style_with(move |s| {
-                        if failed() {
-                            s.text_color(crate::ui::paint::DESTRUCTIVE)
-                        } else {
-                            s.text_color(crate::ui::paint::MUTED_FG)
-                        }
-                    }))
-                },
-            )
-        });
-
-    view().bind_motion(&arrives).w_full().pl(px(DOT_SLOT + 6.0)).pt_1().pb_0p5().child(
-        view()
-            .w_full()
-            .rounded(crate::ui::paint::CORNER_MD)
-            .bg(crate::ui::paint::CARD)
-            .border_1()
-            .border_color(crate::ui::paint::BORDER)
-            .overflow_hidden()
-            .child(header)
-            .child(body),
-    )
-}
-
-fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> View {
-    let arrives = motion().entering(motion::line_arrives());
-    let prompt = move || detail().and_then(|d| d.prompt).map(|p| *p);
-    let title = move || -> SharedString { prompt().map(|p| p.title).unwrap_or_default().into() };
-    let status_label = move || -> SharedString {
-        let Some(p) = prompt() else { return SharedString::default() };
-        if p.expired {
-            return tr("sessions.turn.step.expired");
-        }
-        p.choice.map(SharedString::from).unwrap_or_default()
-    };
-    let is_expired = move || prompt().is_some_and(|p| p.expired);
-    let what = move || -> SharedString { prompt().and_then(|p| p.what).unwrap_or_default().into() };
-    let has_what = move || !what().trim().is_empty();
-    let answers = move || prompt().map(|p| p.answers.into_iter().enumerate().collect::<Vec<_>>()).unwrap_or_default();
-    let has_answers = move || prompt().is_some_and(|p| !p.answers.is_empty());
-    let show_header = move || {
-        let Some(p) = prompt() else { return false };
-        if let [only] = p.answers.as_slice()
-            && only.question.trim() == p.title.trim()
-            && p.choice.is_none()
-            && !p.expired
-        {
-            return false;
-        }
-        !p.title.trim().is_empty() || p.choice.is_some() || p.expired
-    };
-
-    let header = when(show_header, move || {
-        view()
-            .w_full()
-            .flex_row()
-            .items_start()
-            .justify_between()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .bg(|| theme().muted.opacity(0.45))
-            .style_when(
-                move || has_what() || has_answers(),
-                |s| s.border_b_1().border_color(|| theme().border.opacity(0.7)),
-            )
-            .child(when(
-                move || !title().trim().is_empty(),
-                move || {
-                    label(title, Type::Step)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_pretty()
-                        .selectable(true)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_color(crate::ui::paint::FOREGROUND)
-                },
-            ))
-            .child(when(
-                move || !status_label().is_empty(),
-                move || {
-                    label(status_label, Type::Micro).flex_shrink_0().style_with(move |s| {
-                        if is_expired() {
-                            s.text_color(crate::ui::paint::DESTRUCTIVE)
-                        } else {
-                            s.text_color(crate::ui::paint::MUTED_FG)
-                        }
-                    })
-                },
-            ))
-    });
-
-    let what_body = when(has_what, move || {
-        view().w_full().child(
-            scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
-                view()
-                    .w_full()
-                    .px_3()
-                    .py_2p5()
-                    .flex_row()
-                    .items_start()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        mono(what, Type::Micro)
-                            .selectable(true)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_color(crate::ui::paint::FOREGROUND),
-                    )
-                    .child(drawer_copy_button(what)),
-            ),
-        )
-    });
-
-    let answers_body = when(has_answers, move || {
-        let skipped = move || prompt().is_some_and(|p| p.choice.is_some());
-        let row = move |item: ReadSignal<(usize, StepPromptAnswer)>, _| {
-            let idx = item.with_untracked(|(i, _)| *i);
-            let header_text = move || SharedString::from(item.with(|(_, qa)| qa.header.clone()));
-            let question_text = move || SharedString::from(item.with(|(_, qa)| qa.question.clone()));
-            let answer_text = move || SharedString::from(item.with(|(_, qa)| qa.answer.clone()));
-            let has_ans = move || !answer_text().trim().is_empty();
-            let empty_ans = move || {
-                if skipped() { tr("app.turn_step.skipped") } else { tr("app.turn_step.no_answer") }
-            };
-            view()
-                .w_full()
-                .gap_1()
-                .style_when(move || idx > 0, |s| s.pt_2().border_t_1().border_color(|| theme().border.opacity(0.55)))
-                .child(when(
-                    move || !header_text().is_empty(),
-                    move || label(header_text, Type::Micro).font_weight(STRONG).text_color(crate::ui::paint::MUTED_FG),
-                ))
-                .child(
-                    label(question_text, Type::Meta)
-                        .text_pretty()
-                        .selectable(true)
-                        .text_color(crate::ui::paint::MUTED_FG),
-                )
-                .child(
-                    when(has_ans, move || {
-                        label(answer_text, Type::Step)
-                            .text_pretty()
-                            .selectable(true)
-                            .text_color(crate::ui::paint::FOREGROUND)
-                    })
-                    .otherwise(move || label(empty_ans, Type::Meta).text_color(crate::ui::paint::MUTED_FG)),
-                )
-        };
-        view().w_full().child(scroll().max_h(px(DRAWER_MAX_H)).w_full().child(
-            view().w_full().px_3().py_2p5().gap_2().child(each(
-                answers,
-                |(idx, _): &(usize, StepPromptAnswer)| *idx,
-                row,
-            )),
-        ))
-    });
-
-    view().bind_motion(&arrives).w_full().pl(px(DOT_SLOT + 6.0)).pt_1().pb_0p5().child(
-        view()
-            .w_full()
-            .rounded(crate::ui::paint::CORNER_MD)
-            .bg(crate::ui::paint::CARD)
-            .border_1()
-            .border_color(crate::ui::paint::BORDER)
-            .overflow_hidden()
-            .child(header)
-            .child(what_body)
-            .child(answers_body),
-    )
 }
 
 #[cfg(test)]
@@ -1110,6 +755,8 @@ fn seen_step_row_inner(row: StepRow) -> View {
 
 #[cfg(test)]
 mod tests {
+    use icebow_proto::StepPromptAnswer;
+
     use super::*;
 
     #[test]
@@ -1205,6 +852,7 @@ mod tests {
             file: None,
             subagent: None,
             prompt: None,
+            tool: None,
         };
         let file_detail = StepDetail {
             id: "file-1".into(),
@@ -1320,6 +968,7 @@ mod tests {
             file: None,
             subagent: None,
             prompt: None,
+            tool: None,
         });
         let content = move || {
             view().size_full().p_4().child(step_row(
@@ -1885,5 +1534,163 @@ mod tests {
             ..StepDetail::default()
         };
         assert_eq!(format_step_output(&multiline), "{\n\"a\":1\n}");
+    }
+
+    #[component]
+    fn ToolStepBench() -> impl IntoElement {
+        let open_computers = signal(false);
+        let open_forge = signal(false);
+        let open_args_only = signal(false);
+        let computers_detail = stored(StepDetail {
+            id: "ag1".into(),
+            tool: Some(Box::new(icebow_proto::StepTool {
+                server: Some("icebow".into()),
+                name: "list_computers".into(),
+                input: None,
+            })),
+            output: Some("RockyMac (this computer, online)\nFree RAM: 6.4 GB / 16 GB".into()),
+            ..StepDetail::default()
+        });
+        let forge_detail = stored(StepDetail {
+            id: "oc1".into(),
+            tool: Some(Box::new(icebow_proto::StepTool {
+                server: Some("icebow".into()),
+                name: "forge".into(),
+                input: Some("{\n  \"action\": \"pull\",\n  \"number\": 763\n}".into()),
+            })),
+            output: Some("github.com/tacshi/Icebow PR #763: Show finished Icebow own-tool calls".into()),
+            ..StepDetail::default()
+        });
+        let args_only_detail = stored(StepDetail {
+            id: "ext1".into(),
+            kind: Some(StepKind::Tool),
+            tool: Some(Box::new(icebow_proto::StepTool {
+                server: Some("codex_apps".into()),
+                name: "github.create_pull_request".into(),
+                input: Some("{\n  \"repo\": \"Leaflet\"\n}".into()),
+            })),
+            ..StepDetail::default()
+        });
+        let content = move || {
+            view()
+                .size_full()
+                .p_4()
+                .gap_2()
+                .bg(crate::ui::paint::BACKGROUND)
+                .child(step_row(
+                    || SharedString::from("Checked your computers"),
+                    move || Some(computers_detail.get()),
+                    SharedString::default,
+                    false,
+                    move || open_computers.get(),
+                    move || open_computers.update(|open| *open = !*open),
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("Read pull request"),
+                    move || Some(forge_detail.get()),
+                    SharedString::default,
+                    false,
+                    move || open_forge.get(),
+                    move || open_forge.update(|open| *open = !*open),
+                    |_| {},
+                ))
+                .child(step_row(
+                    || SharedString::from("GitHub \u{00b7} Create pull request"),
+                    move || Some(args_only_detail.get()),
+                    SharedString::default,
+                    false,
+                    move || open_args_only.get(),
+                    move || open_args_only.update(|open| *open = !*open),
+                    |_| {},
+                ))
+                .child(
+                    nsh_base::button()
+                        .accessibility_label("switch-zh")
+                        .on_press(|| set_locale(crate::prefs::i18n::AppLanguage::ZhHans.locale()))
+                        .child(label(|| SharedString::from("zh"), Type::Micro)),
+                )
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(content)
+    }
+
+    #[test]
+    fn tool_step_rows_expand_tool_header_arguments_and_output_without_shell_prompt() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config =
+            EngineConfig::new(Root::of::<ToolStepBench>().translations(crate::prefs::i18n::translations()));
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size::new(Points(390.0), Points(640.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+
+        app.wait_for("text:Checked your computers")?;
+        assert_eq!(app.screen().count("text:/list_computers/")?, 0);
+
+        app.press("label:/Checked your computers\\. Show details/")?;
+        app.wait_for("text:icebow \u{00b7} list_computers")?;
+        app.wait_for("text:/Free RAM: 6\\.4 GB/")?;
+        assert_eq!(app.screen().count("text:/\\$ /")?, 0, "tool drawer must not render a shell $ prompt");
+        assert_eq!(app.screen().count("text:ARGUMENTS")?, 0, "empty arguments should not render an ARGUMENTS section");
+
+        // Copy button on a tool step with output copies its output text.
+        app.press("label:Copy >> nth=0")?;
+        assert_eq!(app.screen().clipboard(), Some("RockyMac (this computer, online)\nFree RAM: 6.4 GB / 16 GB"));
+
+        // Close computers before testing forge's per-section Copy buttons deterministically.
+        app.press("label:/Checked your computers\\. Hide details/")?;
+        assert_eq!(app.screen().count("text:icebow \u{00b7} list_computers")?, 0);
+
+        app.press("label:/Read pull request\\. Show details/")?;
+        app.wait_for("text:icebow \u{00b7} forge")?;
+        app.wait_for("text:ARGUMENTS")?;
+        app.wait_for("text:/\"number\": 763/")?;
+        app.wait_for("text:OUTPUT")?;
+        app.wait_for("text:/PR #763/")?;
+
+        // When both arguments and output exist, each section has its own Copy button.
+        assert_eq!(app.screen().count("label:Copy")?, 2);
+        app.press("label:Copy >> nth=0")?;
+        assert_eq!(app.screen().clipboard(), Some("{\n  \"action\": \"pull\",\n  \"number\": 763\n}"));
+        app.press("label:Copy >> nth=0")?;
+        assert_eq!(
+            app.screen().clipboard(),
+            Some("github.com/tacshi/Icebow PR #763: Show finished Icebow own-tool calls")
+        );
+
+        app.press("label:/Read pull request\\. Hide details/")?;
+        app.press("label:/GitHub · Create pull request\\. Show details/")?;
+        app.wait_for("text:codex_apps \u{00b7} github.create_pull_request")?;
+        app.wait_for("text:/\"repo\": \"Leaflet\"/")?;
+        assert_eq!(app.screen().count("text:No output")?, 0, "tool drawer without output must not claim No output");
+
+        // Copy button on a tool step with arguments and no output copies its formatted arguments.
+        app.press("label:Copy >> nth=0")?;
+        assert_eq!(app.screen().clipboard(), Some("{\n  \"repo\": \"Leaflet\"\n}"));
+
+        // Re-open computers & forge and switch locale to zh-Hans: row label and drawer section headers
+        // localize while tool IDs stay verbatim.
+        app.press("label:/Checked your computers\\. Show details/")?;
+        app.press("label:/Read pull request\\. Show details/")?;
+        app.press("label:switch-zh")?;
+        app.wait_for("text:已查看你的电脑")?;
+        app.wait_for("text:icebow \u{00b7} list_computers")?;
+        app.wait_for("text:参数")?;
+        app.wait_for("text:输出")?;
+
+        // Check bounds stay within the 390pt phone viewport even at dark mode, reduced motion, and 1.3x text.
+        app.set_environment("dark mode, reduced motion, 1.3x text", |env| {
+            env.color_scheme = nsh_core::platform::ColorScheme::Dark;
+            env.reduce_motion = true;
+            env.font_scale = 1.3;
+        })?;
+        let header = app.screen().layout("text:icebow \u{00b7} list_computers")?.ok_or("missing tool header")?.bounds;
+        assert!(header.origin.x.0 + header.size.width.0 <= 390.0, "tool header overflowed phone viewport: {header:?}");
+
+        app.press("label:/已查看你的电脑.*隐藏详情/")?;
+        assert_eq!(app.screen().count("text:icebow \u{00b7} list_computers")?, 0);
+        Ok(())
     }
 }

@@ -1078,8 +1078,8 @@ mod tests {
         let raw = "\u{26a0} agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": Service Unavailable";
         assert_eq!(shape(&Block::Answer(Answer { text: raw.into(), reply: None })), Shape::Error);
         assert_eq!(shape(&Block::Answer(Answer { text: "All tests passed.".into(), reply: None })), Shape::Answer);
-        assert_eq!(Line::Entry(Entry::Note(raw.into())).look(), Look::Error);
-        assert_eq!(Line::Entry(Entry::Note("Compiling now.".into())).look(), Look::Words);
+        assert_eq!(Line::Entry(Box::new(Entry::Note(raw.into()))).look(), Look::Error);
+        assert_eq!(Line::Entry(Box::new(Entry::Note("Compiling now.".into()))).look(), Look::Words);
     }
 
     #[test]

@@ -620,6 +620,40 @@ impl StepPrompt {
     }
 }
 
+/// Structured metadata for an MCP or host-plugin tool call shown at the top of an expanded step
+/// drawer (without a shell `$` prompt).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StepTool {
+    /// MCP server or connector name when known (e.g. `"icebow"`, `"codex_apps"`, `"linear"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Canonical tool identifier (e.g. `"list_computers"`, `"github.create_pull_request"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Optional sanitized, bounded representation of the tool arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+}
+
+impl StepTool {
+    pub fn is_empty(&self) -> bool {
+        self.name.trim().is_empty()
+            && self.server.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.input.as_deref().is_none_or(|i| i.trim().is_empty())
+    }
+
+    /// Concise monospace header label for the tool call (e.g. `"icebow · list_computers"`).
+    pub fn display_name(&self) -> String {
+        let server = self.server.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let name = self.name.trim();
+        match (server, name) {
+            (Some(s), "") => s.to_owned(),
+            (Some(s), n) => format!("{s} \u{00b7} {n}"),
+            (None, n) => n.to_owned(),
+        }
+    }
+}
+
 /// Optional structured details attached to an agent timeline step (command/output drawer and/or
 /// clickable file reference).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -659,6 +693,9 @@ pub struct StepDetail {
     /// Resolved approval, permission, or question card metadata for a moment step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Box<StepPrompt>>,
+    /// Structured MCP / host-plugin tool metadata shown at the top of an expanded step drawer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Box<StepTool>>,
 }
 
 impl StepDetail {
@@ -666,6 +703,7 @@ impl StepDetail {
         self.command.as_deref().is_some_and(|text| !text.trim().is_empty())
             || self.output.as_deref().is_some_and(|text| !text.trim().is_empty())
             || self.exit_code.is_some()
+            || self.tool.as_ref().is_some_and(|t| !t.is_empty())
             || self.subagent.as_ref().is_some_and(|s| s.brief.as_deref().is_some_and(|b| !b.trim().is_empty()))
             || self.prompt.as_ref().is_some_and(|p| p.is_expandable())
     }
@@ -679,6 +717,7 @@ impl StepDetail {
             && self.file.is_none()
             && self.subagent.is_none()
             && self.prompt.is_none()
+            && self.tool.is_none()
     }
 }
 

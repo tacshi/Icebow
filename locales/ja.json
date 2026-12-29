@@ -3334,12 +3334,14 @@
         "uploading_picture": "画像をアップロード中"
       },
       "step": {
+        "arguments": "引数",
         "exited_code": "終了コード %{code}",
         "expired": "期限切れ",
         "hide_changes": "変更を隠す",
         "no_copy_kept": "コピーは保持されていません",
         "no_output": "出力なし",
         "open_in_stage": "ステージで開く",
+        "output": "出力",
         "output_truncated": "出力が省略されました",
         "running": "実行中…",
         "show_changes": "変更を表示"

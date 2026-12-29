@@ -1227,6 +1227,17 @@ pub(super) fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChu
         if !body.trim().is_empty() {
             return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
         }
+    } else if let Some(parts) = raw.as_array()
+        && let Some(joined) = extract_mcp_content_array(parts)
+    {
+        let cleaned = strip_ansi(&joined);
+        let (parsed_code, body) = parse_exit_code_preamble(&cleaned);
+        if exit_code.is_none() {
+            exit_code = parsed_code;
+        }
+        if !body.trim().is_empty() {
+            return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
+        }
     } else if raw.is_object()
         && let Some(extracted) = extract_mcp_or_object_output(raw, update["status"].as_str() == Some("failed"))
     {
@@ -1445,17 +1456,25 @@ pub(in crate::agent) fn mcp_tool_identity(call: &Value) -> Option<(String, Strin
     let server_from_meta = meta["jetbrains"]["air"]["mcp"]["server"]
         .as_str()
         .or_else(|| meta["gemini-cli"]["mcp"]["server"].as_str())
+        .or_else(|| meta["gemini-cli"]["mcp"]["server_name"].as_str())
         .or_else(|| meta["mcp"]["server"].as_str())
+        .or_else(|| meta["mcp"]["server_name"].as_str())
         .or_else(|| meta["server"].as_str())
         .or_else(|| call["rawInput"]["ServerName"].as_str())
-        .or_else(|| call["rawInput"]["server"].as_str());
+        .or_else(|| call["rawInput"]["server"].as_str())
+        .or_else(|| call["args"]["ServerName"].as_str())
+        .or_else(|| call["args"]["server"].as_str());
     let tool_from_meta = meta["jetbrains"]["air"]["mcp"]["tool"]
         .as_str()
         .or_else(|| meta["gemini-cli"]["mcp"]["tool"].as_str())
+        .or_else(|| meta["gemini-cli"]["mcp"]["tool_name"].as_str())
         .or_else(|| meta["mcp"]["tool"].as_str())
+        .or_else(|| meta["mcp"]["tool_name"].as_str())
         .or_else(|| meta["tool"].as_str())
         .or_else(|| call["rawInput"]["ToolName"].as_str())
-        .or_else(|| call["rawInput"]["tool"].as_str());
+        .or_else(|| call["rawInput"]["tool"].as_str())
+        .or_else(|| call["args"]["ToolName"].as_str())
+        .or_else(|| call["args"]["tool"].as_str());
     if let (Some(server), Some(tool)) = (server_from_meta, tool_from_meta)
         && !server.trim().is_empty()
         && !tool.trim().is_empty()
@@ -1468,14 +1487,24 @@ pub(in crate::agent) fn mcp_tool_identity(call: &Value) -> Option<(String, Strin
         };
         return Some((server.trim().to_owned(), tool.trim().to_owned(), label));
     }
-    if let Some((app, action)) = split_codex_app_tool(name).or_else(|| split_codex_app_tool(title)) {
+    let claude_name = meta["claudeCode"]["toolName"].as_str().unwrap_or_default().trim();
+    if let Some((app, action)) =
+        split_codex_app_tool(name).or_else(|| split_codex_app_tool(claude_name)).or_else(|| split_codex_app_tool(title))
+    {
         let tool = format!("{app}.{action}");
         let label = format!("{} \u{00b7} {}", humanize_app_name(&app), humanize_action_name(&action));
         return Some(("codex_apps".to_owned(), tool, label));
     }
-    for candidate in [name, title] {
+    for candidate in [claude_name, name, title] {
         if let Some(rest) = candidate.strip_prefix("mcp__")
             && let Some((server, tool)) = rest.split_once("__")
+            && !server.is_empty()
+            && !tool.is_empty()
+        {
+            return Some((server.to_owned(), tool.to_owned(), format!("{server}: {tool}")));
+        }
+        if let Some(rest) = candidate.strip_prefix("mcp.")
+            && let Some((server, tool)) = rest.split_once('.')
             && !server.is_empty()
             && !tool.is_empty()
         {

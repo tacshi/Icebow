@@ -3334,12 +3334,14 @@
         "uploading_picture": "Uploading picture"
       },
       "step": {
+        "arguments": "ARGUMENTS",
         "exited_code": "Exited with code %{code}",
         "expired": "Expired",
         "hide_changes": "Hide changes",
         "no_copy_kept": "no copy kept",
         "no_output": "No output",
         "open_in_stage": "Open in the stage",
+        "output": "OUTPUT",
         "output_truncated": "Output truncated",
         "running": "Running…",
         "show_changes": "Show changes"

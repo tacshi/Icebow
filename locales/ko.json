@@ -3334,12 +3334,14 @@
         "uploading_picture": "사진 업로드 중"
       },
       "step": {
+        "arguments": "인수",
         "exited_code": "종료 코드 %{code}(으)로 종료됨",
         "expired": "만료됨",
         "hide_changes": "변경 사항 숨기기",
         "no_copy_kept": "보관된 사본 없음",
         "no_output": "출력 없음",
         "open_in_stage": "스테이지에서 열기",
+        "output": "출력",
         "output_truncated": "출력 일부 생략됨",
         "running": "실행 중…",
         "show_changes": "변경 사항 보기"

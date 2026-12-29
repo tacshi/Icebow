@@ -3334,12 +3334,14 @@
         "uploading_picture": "正在上传图片"
       },
       "step": {
+        "arguments": "参数",
         "exited_code": "已退出，退出码 %{code}",
         "expired": "已过期",
         "hide_changes": "隐藏更改",
         "no_copy_kept": "未保留副本",
         "no_output": "无输出",
         "open_in_stage": "在舞台中打开",
+        "output": "输出",
         "output_truncated": "输出已截断",
         "running": "运行中…",
         "show_changes": "显示更改"

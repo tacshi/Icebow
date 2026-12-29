@@ -44,7 +44,7 @@ pub(super) enum Look {
 /// delegated subagents grouped into a single cluster card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Line {
-    Entry(Entry),
+    Entry(Box<Entry>),
     Pictures(Vec<Picture>),
     Subagents(Vec<SubagentRun>),
 }
@@ -52,27 +52,29 @@ pub(super) enum Line {
 impl Line {
     pub(super) fn look(&self) -> Look {
         match self {
-            Line::Entry(Entry::Note(words)) if parse_executor_error(words).is_some() => Look::Error,
-            Line::Entry(Entry::Note(_)) => Look::Words,
-            Line::Entry(Entry::Step { .. } | Entry::Moment { .. }) => Look::Step,
-            Line::Entry(Entry::Todos(_)) => Look::Todos,
-            Line::Entry(Entry::Proposal(_)) => Look::Proposal,
-            Line::Entry(Entry::Picture(_)) | Line::Pictures(_) => Look::Pictures,
+            Line::Entry(entry) => match entry.as_ref() {
+                Entry::Note(words) if parse_executor_error(words).is_some() => Look::Error,
+                Entry::Note(_) => Look::Words,
+                Entry::Step { .. } | Entry::Moment { .. } => Look::Step,
+                Entry::Todos(_) => Look::Todos,
+                Entry::Proposal(_) => Look::Proposal,
+                Entry::Picture(_) => Look::Pictures,
+            },
+            Line::Pictures(_) => Look::Pictures,
             Line::Subagents(_) => Look::Subagents,
         }
     }
 
     fn words(&self) -> SharedString {
         match self {
-            Line::Entry(
+            Line::Entry(entry) => match entry.as_ref() {
                 Entry::Note(words)
                 | Entry::Moment { text: words, .. }
                 | Entry::Step { text: words, .. }
-                | Entry::Proposal(words),
-            ) => words.clone(),
-            Line::Entry(Entry::Picture(_) | Entry::Todos(_)) | Line::Pictures(_) | Line::Subagents(_) => {
-                SharedString::default()
-            }
+                | Entry::Proposal(words) => words.clone(),
+                Entry::Picture(_) | Entry::Todos(_) => SharedString::default(),
+            },
+            Line::Pictures(_) | Line::Subagents(_) => SharedString::default(),
         }
     }
 }
@@ -124,7 +126,7 @@ fn gathered(work_at: usize, shown: Vec<(usize, Entry)>, live: bool) -> Vec<(usiz
         match (entry, lines.last_mut()) {
             (Entry::Picture(picture), Some((_, Line::Pictures(run)))) => run.push(picture),
             (Entry::Picture(picture), _) => lines.push((at, Line::Pictures(vec![picture]))),
-            (entry, _) => lines.push((at, Line::Entry(entry))),
+            (entry, _) => lines.push((at, Line::Entry(Box::new(entry)))),
         }
     }
     lines
@@ -211,8 +213,11 @@ fn lines(
             Look::Todos => {
                 let items = move || {
                     line.with(|(_, line)| match line {
-                        Line::Entry(Entry::Todos(items)) => items.clone(),
-                        Line::Entry(_) | Line::Pictures(_) | Line::Subagents(_) => Vec::new(),
+                        Line::Entry(entry) => match entry.as_ref() {
+                            Entry::Todos(items) => items.clone(),
+                            _ => Vec::new(),
+                        },
+                        Line::Pictures(_) | Line::Subagents(_) => Vec::new(),
                     })
                 };
                 return view()
@@ -229,23 +234,31 @@ fn lines(
         }
         let times = move || {
             line.with(|(_, line)| match line {
-                Line::Entry(Entry::Step { times, .. }) if *times > 1 => SharedString::from(format!("\u{00d7}{times}")),
+                Line::Entry(entry) => match entry.as_ref() {
+                    Entry::Step { times, .. } if *times > 1 => SharedString::from(format!("\u{00d7}{times}")),
+                    _ => SharedString::default(),
+                },
                 _ => SharedString::default(),
             })
         };
         let detail = move || {
             line.with(|(_, line)| match line {
-                Line::Entry(Entry::Step { detail, .. }) => detail.clone().map(|mut d| {
-                    if !live.get() && d.status == StepStatus::Running {
-                        d.status = StepStatus::Done;
-                    }
-                    d
-                }),
-                Line::Entry(Entry::Moment { detail, .. }) => detail.clone(),
+                Line::Entry(entry) => match entry.as_ref() {
+                    Entry::Step { detail, .. } => detail.clone().map(|mut d| {
+                        if !live.get() && d.status == StepStatus::Running {
+                            d.status = StepStatus::Done;
+                        }
+                        d
+                    }),
+                    Entry::Moment { detail, .. } => detail.clone(),
+                    _ => None,
+                },
                 _ => None,
             })
         };
-        let is_moment = line.with_untracked(|(_, line)| matches!(line, Line::Entry(Entry::Moment { .. })));
+        let is_moment = line.with_untracked(
+            |(_, line)| matches!(line, Line::Entry(entry) if matches!(entry.as_ref(), Entry::Moment { .. })),
+        );
         let key = move || step_key(work_at, entry_at, detail().as_ref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));
@@ -704,7 +717,7 @@ pub(super) mod tests {
             keep_open: false,
             subagents_live: false,
         };
-        assert_eq!(gathered(0, work.shown(true), false), [(0, Line::Entry(step))]);
+        assert_eq!(gathered(0, work.shown(true), false), [(0, Line::Entry(Box::new(step)))]);
         assert_eq!(gathered(0, work.shown(false), false), [(1, Line::Pictures(vec![shot]))], "not the person's own");
         assert_eq!(viewed(&work.shown(true)).len(), 2);
     }
@@ -741,9 +754,9 @@ pub(super) mod tests {
         assert_eq!(
             folded,
             [
-                (0, Line::Entry(note.clone())),
+                (0, Line::Entry(Box::new(note.clone()))),
                 (2, Line::Pictures(vec![picture("phone.png"), picture("tablet.png")])),
-                (5, Line::Entry(Entry::Note("And the Mac.".into()))),
+                (5, Line::Entry(Box::new(Entry::Note("And the Mac.".into())))),
                 (6, Line::Pictures(vec![picture("mac.png")])),
             ]
         );

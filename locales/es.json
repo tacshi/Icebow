@@ -3334,12 +3334,14 @@
         "uploading_picture": "Subiendo imagen"
       },
       "step": {
+        "arguments": "ARGUMENTOS",
         "exited_code": "Salió con código %{code}",
         "expired": "Caducado",
         "hide_changes": "Ocultar cambios",
         "no_copy_kept": "no se guardó copia",
         "no_output": "Sin salida",
         "open_in_stage": "Abrir en el escenario",
+        "output": "SALIDA",
         "output_truncated": "Salida truncada",
         "running": "En ejecución…",
         "show_changes": "Mostrar cambios"

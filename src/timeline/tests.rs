@@ -377,12 +377,59 @@ fn a_step_done_again_and_again_is_one_line_that_counts() {
 
 #[test]
 fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
-    let board_detail = StepDetail { kind: Some(StepKind::Comment), ..StepDetail::default() };
-    let board_read = |at| Step { detail: Some(board_detail.clone()), ..step(By::Agent, "Read the team board", at) };
-    let computers = |at| step(By::Agent, "Checked your computers", at);
+    let board_tool = |action: &str| {
+        Some(Box::new(icebow_proto::StepTool {
+            server: Some("icebow".into()),
+            name: "board".into(),
+            input: Some(format!("{{\n  \"action\": \"{action}\"\n}}")),
+        }))
+    };
+    let board_read = |id: &str, out: &str, at: u64| Step {
+        detail: Some(StepDetail {
+            id: id.into(),
+            kind: Some(StepKind::Comment),
+            tool: board_tool("read"),
+            output: Some(out.into()),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Read the team board", at)
+    };
+    let computers = |id: &str, out: &str, at: u64| Step {
+        detail: Some(StepDetail {
+            id: id.into(),
+            tool: Some(Box::new(icebow_proto::StepTool {
+                server: Some("icebow".into()),
+                name: "list_computers".into(),
+                input: None,
+            })),
+            output: Some(out.into()),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Checked your computers", at)
+    };
+    // Distinct arguments for the same label stay separate so each pull request can be inspected.
+    let forge_pr = |id: &str, number: u32, at: u64| Step {
+        detail: Some(StepDetail {
+            id: id.into(),
+            tool: Some(Box::new(icebow_proto::StepTool {
+                server: Some("icebow".into()),
+                name: "forge".into(),
+                input: Some(format!("{{\n  \"action\": \"pull\",\n  \"number\": {number}\n}}")),
+            })),
+            output: Some(format!("PR #{number}")),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Read pull request", at)
+    };
     let failed_detail = StepDetail {
+        id: "ci1".into(),
         status: icebow_proto::StepStatus::Failed,
         kind: Some(StepKind::Read),
+        tool: Some(Box::new(icebow_proto::StepTool {
+            server: Some("icebow".into()),
+            name: "read_ci_logs".into(),
+            input: None,
+        })),
         output: Some("No linked pull request.".into()),
         ..StepDetail::default()
     };
@@ -390,17 +437,62 @@ fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
         detail: Some(failed_detail.clone()),
         ..step(By::Agent, "Could not read CI logs: No linked pull request.", at)
     };
-    let steps = [board_read(1), board_read(2), board_read(3), computers(4), computers(5), failed(6), failed(7)];
+    let steps = [
+        board_read("b1", "v1", 1),
+        board_read("b2", "v2", 2),
+        board_read("b3", "v3", 3),
+        computers("c1", "RAM 4 GB", 4),
+        computers("c2", "RAM 6 GB", 5),
+        forge_pr("f1", 763, 6),
+        forge_pr("f2", 764, 7),
+        failed(8),
+        failed(9),
+    ];
     let blocks = build(&steps, Now::default(), None);
     let Block::Work(work) = &blocks[0] else { panic!("work") };
-    assert_eq!(work.entries.len(), 4);
+    assert_eq!(work.entries.len(), 6);
+    // Repeated identical tool calls fold with ×N, keeping the first id (stable drawer key) and latest output.
     assert_eq!(
         work.entries[0],
-        Entry::Step { text: "Read the team board".into(), times: 3, detail: Some(board_detail) }
+        Entry::Step {
+            text: "Read the team board".into(),
+            times: 3,
+            detail: Some(StepDetail {
+                id: "b1".into(),
+                kind: Some(StepKind::Comment),
+                tool: board_tool("read"),
+                output: Some("v3".into()),
+                ..StepDetail::default()
+            }),
+        }
     );
-    assert_eq!(work.entries[1], Entry::Step { text: "Checked your computers".into(), times: 2, detail: None });
+    assert_eq!(
+        work.entries[1],
+        Entry::Step {
+            text: "Checked your computers".into(),
+            times: 2,
+            detail: Some(StepDetail {
+                id: "c1".into(),
+                tool: Some(Box::new(icebow_proto::StepTool {
+                    server: Some("icebow".into()),
+                    name: "list_computers".into(),
+                    input: None,
+                })),
+                output: Some("RAM 6 GB".into()),
+                ..StepDetail::default()
+            }),
+        }
+    );
     assert_eq!(
         work.entries[2],
+        Entry::Step { text: "Read pull request".into(), times: 1, detail: steps[5].detail.clone() }
+    );
+    assert_eq!(
+        work.entries[3],
+        Entry::Step { text: "Read pull request".into(), times: 1, detail: steps[6].detail.clone() }
+    );
+    assert_eq!(
+        work.entries[4],
         Entry::Step {
             text: "Could not read CI logs: No linked pull request.".into(),
             times: 1,
@@ -408,14 +500,14 @@ fn repeated_own_tool_reads_fold_while_failed_own_calls_stay_separate() {
         }
     );
     assert_eq!(
-        work.entries[3],
+        work.entries[5],
         Entry::Step {
             text: "Could not read CI logs: No linked pull request.".into(),
             times: 1,
             detail: Some(failed_detail),
         }
     );
-    assert_eq!(work.steps(), 7);
+    assert_eq!(work.steps(), 9);
 }
 
 #[test]

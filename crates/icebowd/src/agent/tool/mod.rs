@@ -5,6 +5,7 @@ mod dispatch;
 mod forge;
 mod format;
 pub(in crate::agent) mod own;
+pub(in crate::agent) mod payload;
 mod plugin_mcp;
 mod schedules;
 mod schema;

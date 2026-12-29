@@ -93,10 +93,30 @@ fn events_and_items_carry_their_place() {
             file: Some(StepFile { path: "src/main.rs".into(), lines: Some((10, 20)) }),
             subagent: None,
             prompt: None,
+            tool: None,
         }),
     };
     let detailed_json = serde_json::to_value(&detailed).unwrap();
     assert_eq!(serde_json::from_value::<Item>(detailed_json).unwrap(), detailed);
+    let tool_step = Item::Step {
+        text: "Checked your computers".into(),
+        moment: false,
+        detail: Some(StepDetail {
+            id: "ag1".into(),
+            tool: Some(Box::new(StepTool {
+                server: Some("icebow".into()),
+                name: "list_computers".into(),
+                input: Some("{\n  \"project\": \"Icebow\"\n}".into()),
+            })),
+            output: Some("RockyMac: 16 GB RAM".into()),
+            ..StepDetail::default()
+        }),
+    };
+    let tool_json = serde_json::to_value(&tool_step).unwrap();
+    assert_eq!(serde_json::from_value::<Item>(tool_json).unwrap(), tool_step);
+    let Item::Step { detail: Some(tool_detail), .. } = &tool_step else { unreachable!() };
+    assert!(tool_detail.is_expandable());
+    assert_eq!(tool_detail.tool.as_deref().unwrap().display_name(), "icebow \u{00b7} list_computers");
     let unknown_kind = json!({
         "item": "step",
         "text": "Future step",
