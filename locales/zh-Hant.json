@@ -3334,12 +3334,14 @@
         "uploading_picture": "正在上傳圖片"
       },
       "step": {
+        "arguments": "參數",
         "exited_code": "結束代碼 %{code}",
         "expired": "已過期",
         "hide_changes": "隱藏變更",
         "no_copy_kept": "未保留複本",
         "no_output": "無輸出",
         "open_in_stage": "在舞台中開啟",
+        "output": "輸出",
         "output_truncated": "輸出已截斷",
         "running": "執行中…",
         "show_changes": "顯示變更"

@@ -1,11 +1,12 @@
 //! Finished timeline steps for Icebow's own MCP tools (built-in and host plugins).
 //!
 //! While an own call runs, Icebow shows its live `BUSY` label. Once it finishes, this module
-//! decides whether the call leaves a quiet step (skipping tools and actions whose host handler
+//! decides whether the call leaves a timeline step (skipping tools and actions whose host handler
 //! already records a step, approval moment, or card), chooses its plain-English host sentence and
-//! `StepKind`, and formats failure reasons without storing secrets or raw JSON payloads.
+//! `StepKind`, and attaches expandable `StepTool` metadata (canonical server/tool name, sanitized
+//! arguments, and bounded/sanitized output) without persisting secrets or bulk HTML/SVG payloads.
 
-use icebow_proto::{StepDetail, StepKind, StepStatus, decode_plugin_tool_name};
+use icebow_proto::{StepDetail, StepKind, StepStatus, StepTool, decode_plugin_tool_name};
 use serde_json::Value;
 
 use super::{
@@ -13,8 +14,10 @@ use super::{
     FORGE, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SCHEDULES, LIST_SIDECARS, LIST_TERMINALS,
     MANAGE_SCHEDULE, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN,
     READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT,
-    WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects, plugin_mcp,
+    REMOTE_JOB, RUN_ON_COMPUTER, SCHEDULE_STATUS, SERVER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT,
+    WATCH_BACKGROUND, WATCH_PR, collect_tool_input_objects,
+    payload::{sanitize_mcp_input, sanitize_mcp_output_text, strip_untrusted_fence},
+    plugin_mcp,
 };
 
 /// Maximum UTF-8 bytes stored in `StepDetail::output` for a failed own-tool call.
@@ -311,28 +314,6 @@ fn capitalize(word: &str) -> String {
     }
 }
 
-/// Strips Icebow's `<untrusted_plugin_output>` fence so a failed plugin tool's reason reads
-/// cleanly in the chat timeline.
-fn strip_untrusted_fence(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    let Some(after_open) = trimmed.strip_prefix("<untrusted_plugin_output") else {
-        return trimmed;
-    };
-    let Some(gt) = after_open.find('>') else {
-        return trimmed;
-    };
-    let mut body = after_open[gt + 1..].trim();
-    if let Some(without_close) = body.strip_suffix("</untrusted_plugin_output>") {
-        body = without_close.trim();
-    }
-    if let Some(after_banner) = body.strip_prefix("[External content returned by plugin ")
-        && let Some(nl) = after_banner.find('\n')
-    {
-        body = after_banner[nl + 1..].trim();
-    }
-    body
-}
-
 /// Extracts a plain-text error reason from raw tool output, unwrapping JSON error envelopes and
 /// refusing to surface raw JSON blobs as step text.
 pub(in crate::agent) fn clean_error_reason(raw: &str) -> Option<(String, bool)> {
@@ -386,39 +367,92 @@ fn unwrap_json_error(val: &Value) -> Option<String> {
     None
 }
 
+/// Inputs describing a completed or failed Icebow own-tool call for timeline formatting.
+pub(in crate::agent) struct OwnStepContext<'a> {
+    pub(in crate::agent) id: &'a str,
+    pub(in crate::agent) tool: &'a str,
+    pub(in crate::agent) args: &'a OwnArgs,
+    pub(in crate::agent) raw_input: Option<&'a Value>,
+    pub(in crate::agent) failed: bool,
+    pub(in crate::agent) raw_output: &'a str,
+    pub(in crate::agent) output_cut: bool,
+    pub(in crate::agent) child_prefix: Option<&'a str>,
+}
+
+fn build_step_tool(tool: &str, raw_input: Option<&Value>) -> Option<Box<StepTool>> {
+    let input = raw_input.and_then(|v| sanitize_mcp_input(Some(tool), v));
+    if tool == GENERIC_PLUGIN {
+        return input.map(|input| {
+            Box::new(StepTool { server: Some(SERVER.to_owned()), name: String::new(), input: Some(input) })
+        });
+    }
+    Some(Box::new(StepTool { server: Some(SERVER.to_owned()), name: tool.to_owned(), input }))
+}
+
+/// Whether a successful call to `tool` should omit its response body from `StepDetail::output`
+/// (matching ordinary `read_file` steps, which never persist raw workspace file contents).
+fn omits_success_output(tool: &str) -> bool {
+    tool == READ_MAIN_FILE
+}
+
 /// Formats a finished Icebow own-tool call into `(step_text, step_detail)`, or `None` when a
 /// successful call is already represented by the host's own step, approval moment, or card.
 pub(in crate::agent) fn format_own_step(
-    tool: &str,
-    args: &OwnArgs,
-    failed: bool,
-    raw_output: &str,
-    child_prefix: Option<&str>,
+    ctx: &OwnStepContext<'_>,
     max_step: usize,
+    cap_output: fn(&str) -> (String, bool),
 ) -> Option<(String, Option<StepDetail>)> {
-    let kind = step_kind(tool);
-    if !failed {
-        if already_told(tool, args) {
+    let kind = step_kind(ctx.tool);
+    let step_tool = build_step_tool(ctx.tool, ctx.raw_input);
+    if !ctx.failed {
+        if already_told(ctx.tool, ctx.args) {
             return None;
         }
-        let label = done_label(tool, args)?;
-        let text = with_prefix(&label, child_prefix);
-        let detail = kind.map(|k| StepDetail { kind: Some(k), status: StepStatus::Done, ..StepDetail::default() });
-        return Some((text, detail));
+        let label = done_label(ctx.tool, ctx.args)?;
+        let text = with_prefix(&label, ctx.child_prefix);
+        let (output, cut) = if omits_success_output(ctx.tool) {
+            (None, false)
+        } else {
+            match sanitize_mcp_output_text(ctx.raw_output) {
+                Some(cleaned) => {
+                    let (capped, was_cut) = cap_output(&cleaned);
+                    ((!capped.trim().is_empty()).then_some(capped), ctx.output_cut || was_cut)
+                }
+                None => (None, false),
+            }
+        };
+        let detail = StepDetail {
+            id: ctx.id.to_owned(),
+            status: StepStatus::Done,
+            kind,
+            output,
+            cut,
+            tool: step_tool,
+            ..StepDetail::default()
+        };
+        return Some((text, (!detail.is_empty()).then_some(detail)));
     }
 
-    let head = failed_label(tool, args);
-    let reason = clean_error_reason(raw_output);
+    let head = failed_label(ctx.tool, ctx.args);
+    let reason = clean_error_reason(ctx.raw_output);
     let headline = match reason.as_ref().and_then(|(text, _)| first_line(text)) {
         Some(first) => truncate_line(&format!("{head}: {first}"), max_step),
         None => head,
     };
-    let text = with_prefix(&headline, child_prefix);
+    let text = with_prefix(&headline, ctx.child_prefix);
     let (output, cut) = match reason {
         Some((full, cut)) => (Some(full), cut),
         None => (None, false),
     };
-    let detail = Some(StepDetail { status: StepStatus::Failed, kind, output, cut, ..StepDetail::default() });
+    let detail = Some(StepDetail {
+        id: ctx.id.to_owned(),
+        status: StepStatus::Failed,
+        kind,
+        output,
+        cut,
+        tool: step_tool,
+        ..StepDetail::default()
+    });
     Some((text, detail))
 }
 

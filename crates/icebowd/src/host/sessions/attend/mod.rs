@@ -222,8 +222,7 @@ impl Sessions {
                             }
                             Did::Step { detail: Some(detail), .. } => {
                                 let cwd = detail.cwd.as_deref().and_then(|c| pr_tracker.note_cwd(c));
-                                if detail.status == StepStatus::Done
-                                    && detail.exit_code.is_none_or(|code| code == 0)
+                                if scans_step_for_prs(detail)
                                     && let Some(output) = detail.output.as_deref()
                                 {
                                     let pulls = self.forge.pulls_in(output);
@@ -553,5 +552,60 @@ impl Sessions {
         let folders = self.folders(session).unwrap_or_default();
         let roots = self.session_picture_roots(session);
         attached::keep_pictures_in(self.shared.home(), session, folders.first().map(PathBuf::as_path), &roots, text)
+    }
+}
+
+/// Whether a finished step's output should be scanned for PR links. Icebow's own MCP tools (such
+/// as read-only `forge` listings) are excluded so browsing PRs never triggers lookups or links
+/// someone else's PR; agents link explicitly via `link_github_item`.
+fn scans_step_for_prs(detail: &icebow_proto::StepDetail) -> bool {
+    detail.status == StepStatus::Done
+        && detail.exit_code.is_none_or(|code| code == 0)
+        && detail.tool.as_deref().and_then(|t| t.server.as_deref()) != Some("icebow")
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::{StepDetail, StepStatus, StepTool};
+
+    use super::scans_step_for_prs;
+
+    #[test]
+    fn icebow_own_tool_outputs_are_excluded_from_pr_link_scanning() {
+        let forge_pulls = StepDetail {
+            id: "f1".into(),
+            status: StepStatus::Done,
+            tool: Some(Box::new(StepTool {
+                server: Some("icebow".into()),
+                name: "forge".into(),
+                input: Some("{\"action\":\"pulls\"}".into()),
+            })),
+            output: Some("- #763 Fix drawer https://github.com/tacshi/Icebow/pull/763".into()),
+            ..StepDetail::default()
+        };
+        assert!(!scans_step_for_prs(&forge_pulls));
+
+        let shell_pr_create = StepDetail {
+            id: "c1".into(),
+            status: StepStatus::Done,
+            command: Some("gh pr create --fill".into()),
+            output: Some("https://github.com/tacshi/Icebow/pull/764".into()),
+            exit_code: Some(0),
+            ..StepDetail::default()
+        };
+        assert!(scans_step_for_prs(&shell_pr_create));
+
+        let external_mcp = StepDetail {
+            id: "e1".into(),
+            status: StepStatus::Done,
+            tool: Some(Box::new(StepTool {
+                server: Some("codex_apps".into()),
+                name: "github.create_pull_request".into(),
+                input: None,
+            })),
+            output: Some("https://github.com/tacshi/Icebow/pull/765".into()),
+            ..StepDetail::default()
+        };
+        assert!(scans_step_for_prs(&external_mcp));
     }
 }

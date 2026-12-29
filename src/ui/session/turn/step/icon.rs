@@ -262,7 +262,11 @@ pub(in crate::ui::session) fn classify_step(text: &str, detail: Option<&StepDeta
             return StepGlyphKind::Command;
         }
     }
-    classify_text(subject)
+    let classified = classify_text(subject);
+    if classified == StepGlyphKind::Other && detail.is_some_and(|d| d.tool.is_some()) {
+        return StepGlyphKind::Tool;
+    }
+    classified
 }
 
 fn classify_text(text: &str) -> StepGlyphKind {
@@ -1189,7 +1193,27 @@ mod tests {
         assert_eq!(classify_step("Waiting on Guardian Review", Some(&guardian_think), false), StepGlyphKind::Guardian);
 
         // Finished & failed Icebow own-tool steps with bespoke glyph kinds
+        let list_detail = StepDetail {
+            id: "ag1".into(),
+            tool: Some(Box::new(icebow_proto::StepTool {
+                server: Some("icebow".into()),
+                name: "list_computers".into(),
+                input: None,
+            })),
+            ..StepDetail::default()
+        };
+        assert_eq!(classify_step("Checked your computers", Some(&list_detail), false), StepGlyphKind::Remote);
         assert_eq!(classify_step("Checked your computers", None, false), StepGlyphKind::Remote);
+        let generic_tool_detail = StepDetail {
+            id: "ext1".into(),
+            tool: Some(Box::new(icebow_proto::StepTool {
+                server: Some("linear".into()),
+                name: "search_issues".into(),
+                input: None,
+            })),
+            ..StepDetail::default()
+        };
+        assert_eq!(classify_step("Custom MCP label", Some(&generic_tool_detail), false), StepGlyphKind::Tool);
         assert_eq!(classify_step("Could not check your computers: offline", None, false), StepGlyphKind::Remote);
         assert_eq!(classify_step("Linked GitHub item", None, false), StepGlyphKind::GitHub);
         assert_eq!(classify_step("Read pull request", None, false), StepGlyphKind::GitHub);

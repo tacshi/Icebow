@@ -1049,7 +1049,7 @@ impl Building {
     }
 
     fn step(&mut self, text: &str, detail: Option<&StepDetail>) {
-        let collapsible = |d: Option<&StepDetail>| {
+        let collapsible_plain = |d: Option<&StepDetail>| {
             d.is_none_or(|d| {
                 d.id.is_empty()
                     && d.status == icebow_proto::StepStatus::Done
@@ -1059,14 +1059,36 @@ impl Building {
                     && d.subagent.is_none()
             })
         };
-        if collapsible(detail)
-            && let Some(Entry::Step { text: before, times, detail: prev }) = self.work.last_mut()
-            && collapsible(prev.as_ref())
+        let collapsible_tool = |d: Option<&StepDetail>| {
+            d.is_some_and(|d| {
+                d.status == icebow_proto::StepStatus::Done
+                    && d.tool.is_some()
+                    && d.computer.is_none()
+                    && d.command.is_none()
+                    && d.exit_code.is_none()
+                    && d.file.is_none()
+                    && d.subagent.is_none()
+                    && d.prompt.is_none()
+            })
+        };
+        if let Some(Entry::Step { text: before, times, detail: prev }) = self.work.last_mut()
             && before == text
             && prev.as_ref().and_then(|d| d.kind) == detail.and_then(|d| d.kind)
         {
-            *times += 1;
-            return;
+            if collapsible_plain(detail) && collapsible_plain(prev.as_ref()) {
+                *times += 1;
+                return;
+            }
+            if collapsible_tool(detail)
+                && collapsible_tool(prev.as_ref())
+                && let (Some(prev_d), Some(next_d)) = (prev.as_mut(), detail)
+                && prev_d.tool == next_d.tool
+            {
+                *times += 1;
+                prev_d.output = next_d.output.clone();
+                prev_d.cut = next_d.cut;
+                return;
+            }
         }
         self.work.push(Entry::Step { text: text.to_owned().into(), times: 1, detail: detail.cloned() });
     }
