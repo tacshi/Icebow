@@ -148,7 +148,8 @@ pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
         )
     });
     drop(Owned::new(error));
-    let access = access.ok_or_else(|| tr_string("app.unlock.this_device_has_no_passcode_so_it_cannot"))?;
+    let kind = super::biometry_kind();
+    let access = access.ok_or_else(|| tr_string(kind.no_passcode_error_key()))?;
     let data = Owned::new(unsafe { CFDataCreate(std::ptr::null(), password.as_ptr(), password.len() as isize) })
         .ok_or_else(|| tr_string("app.unlock.the_password_could_not_be_kept"))?;
     let more = unsafe { [(kSecValueData, data.0), (kSecAttrAccessControl, access.0)] };
@@ -157,7 +158,7 @@ pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
     forget(host);
     match unsafe { SecItemAdd(item.0, std::ptr::null_mut()) } {
         FOUND => Ok(()),
-        status => Err(tr_args_string("app.unlock.this_device_would_not_keep_the_password", &[("status", &status)])),
+        status => Err(tr_args_string(kind.not_kept_error_key(), &[("status", &status)])),
     }
 }
 

@@ -91,7 +91,8 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             let mut summary =
                 computer_state(&host.link(), host.elsewhere(), both, host.transport(), desk.start_failed().is_some());
             if can_unlock && unlock_kept.get() {
-                summary.push_str(" \u{00b7} Face ID");
+                summary.push_str(" \u{00b7} ");
+                summary.push_str(unlock::biometry_kind().badge_label());
             }
             if can_ssh {
                 let ssh = ssh_value();
@@ -137,7 +138,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                         )
                         .accessibility_label(move || {
                             let what = tr(if can_unlock {
-                                "app.settings_paired.face_id_unlock_password"
+                                unlock::biometry_kind().unlock_password_title_key()
                             } else {
                                 "app.settings_paired.ssh_host"
                             });
@@ -290,13 +291,14 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                             });
                         }
                     };
+                    let unlock_title = unlock::biometry_kind().unlock_password_title_key();
                     secret_edit_drawer(
-                        || tr("app.settings_paired.face_id_unlock_password"),
+                        move || tr(unlock_title),
                         editing_row,
                         move || unlock_kept.get(),
                         move || unlock_saving.get(),
                         SecretDrawerCopy {
-                            title: "app.settings_paired.face_id_unlock_password",
+                            title: unlock_title,
                             saved_hint: "app.settings_paired.saved_in_keychain",
                             unset_hint: "app.settings_paired.optional",
                             placeholder_unset: "app.settings_paired.enter_computer_password",

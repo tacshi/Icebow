@@ -254,7 +254,7 @@ pub(in crate::screens) fn password_answer(answer: PasswordAnswer, size: Size) ->
         };
         let remember = remember.map(|remember| {
             check_option(
-                tr("app.screens_looking.save_password_for_face_id"),
+                tr(unlock::biometry_kind().save_password_key()),
                 move || remember.get(),
                 move |checked| remember.set(checked),
             )
@@ -292,7 +292,7 @@ pub(in crate::screens) fn password_answer(answer: PasswordAnswer, size: Size) ->
             if busy.get() {
                 tr("app.face_id.checking")
             } else if kept.get() {
-                tr("app.face_id.use_face_id")
+                tr(unlock::biometry_kind().use_key())
             } else {
                 tr("app.face_id.enter_password")
             }

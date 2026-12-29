@@ -1599,6 +1599,7 @@ pub fn feed<M>(name: &'static str, content: impl IntoChild<M>) -> impl IntoEleme
 /// `body` filling the whole window, or the whole screen of a phone or a tablet, over everything,
 /// on a dark ground, with `corner`'s buttons over its top right. Escape puts it away, as
 /// `on_back` does. On a tabletop it stands above the fold.
+#[allow(dead_code)]
 pub fn filling<C, B>(
     name: &'static str,
     corner: impl IntoChild<C>,

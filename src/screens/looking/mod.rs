@@ -4,7 +4,11 @@ use std::rc::Rc;
 
 use icebow_proto::{Call, Key, PasswordAsk};
 use nsh_base::{MenuButtonItem, PopoverEvent, popover};
-use nsh_core::{desktop::WindowMode, element::desktop::current_window, prelude::*};
+use nsh_core::{
+    desktop::WindowMode,
+    element::{desktop::current_window, watch_measure},
+    prelude::*,
+};
 
 use crate::{
     desk::Desk,
@@ -12,9 +16,10 @@ use crate::{
     keybindings::{NavMode, NavZone, focus_scope},
     looking::Looking,
     ui::{
-        Icon, NavFocusable, ScreenAction, Size, Type, Variant, animate_popover, button, check_option, filling,
-        icon_button, icon_of, label, picker_button, result_frame_with, screen_picture, secret_field,
-        secret_field_with_focus, small_icon_button, system_menu, waiting_foot_icon_button, waiting_icon_button,
+        FoldPosture, Icon, NavFocusable, ScreenAction, ScreenInputMode, Size, Type, Variant, animate_popover, button,
+        check_option, filling_with_deck, fold_posture, icon_button, icon_of, label, picker_button, result_frame_with,
+        screen_picture, screen_picture_with_scroll, secret_field, secret_field_with_focus, small_icon_button,
+        system_menu, waiting_foot_icon_button, waiting_icon_button,
     },
     unlock,
 };
@@ -25,8 +30,8 @@ mod face_id;
 
 use controls::{
     ROW_HEIGHT, RemoteControls, clipboard_control, clipboard_status_pill, controls_guide_button, handle_screen_action,
-    mobile_guide_overlay, mobile_keyboard_bar, mobile_thumb_hud, plain_press, quick_keys_strip, shortcuts_control,
-    zoom_reset_pill,
+    mobile_guide_overlay, mobile_keyboard_bar, mobile_thumb_hud, mobile_thumb_hud_docked, plain_press,
+    quick_keys_strip, shortcuts_control, zoom_reset_pill,
 };
 use face_id::FaceId;
 pub(super) use face_id::{PasswordAnswer, face_id, password_answer};
@@ -538,17 +543,63 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                     move || !full.get() && takes_keys(),
                 )
             });
+            let body_ref = element_ref();
+            let body_top_y = signal(0.0_f32);
+            watch_measure(
+                move || body_ref.node(),
+                move |m: &Measurement, _root: nsh_core::Size<Points>| {
+                    let y = m.page.y.0;
+                    if (body_top_y.get_untracked() - y).abs() > 0.5 {
+                        body_top_y.set(y);
+                    }
+                },
+            );
+            let tabletop_split = move || match fold_posture() {
+                FoldPosture::Tabletop { hinge_top, hinge_bottom, .. } if keyboard_height().0 == 0.0 => {
+                    let top_h = (hinge_top - body_top_y.get() - 8.0).max(160.0);
+                    Some((top_h, (hinge_bottom - hinge_top).max(0.0)))
+                }
+                _ => None,
+            };
             let stage = view()
                 .flex_1()
                 .min_h(px(0.0))
+                .style_with(move |s| match tabletop_split() {
+                    Some((top_h, _)) => s.flex_none().basis(px(top_h)),
+                    None => s,
+                })
                 .relative()
                 .bg(crate::ui::paint::MUTED)
+                .test_id("looking-stage")
                 .child(picture)
                 .child(zoom_reset_pill(host, remote_controls))
                 .child(clipboard_status_pill(host))
                 .child(mobile_thumb_hud(host, looking, remote_controls, input_focused, live_field, None))
                 .child(mobile_guide_overlay(looking, remote_controls))
                 .child(screen_status(host, looking));
+            let tabletop_hinge = view()
+                .flex_shrink_0()
+                .style_with(move |s| s.h(px(tabletop_split().map_or(0.0, |(_, h)| h))))
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .test_id("looking-tabletop-hinge");
+            let tabletop_trackpad = when(
+                move || {
+                    tabletop_split().is_some()
+                        && !full.get()
+                        && !is_desktop()
+                        && sees()
+                        && looking().size().is_some()
+                        && !looking().locked()
+                        && !remote_controls.is_mobile_typing()
+                        && !input_focused.get()
+                },
+                move || tabletop_trackpad_surface(host, looking, remote_controls, input_focused, password_field),
+            );
+            let tabletop_hud = when(
+                move || tabletop_split().is_some() && !full.get(),
+                move || mobile_thumb_hud_docked(host, looking, remote_controls, input_focused, live_field, None),
+            );
             let offers_to_keep = computed(move || {
                 unlock::keeps()
                     && !face.kept.get()
@@ -572,7 +623,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                         move || face.setup.get(),
                         move || {
                             let field = secret_field(
-                                "app.screens_looking.password_for_face_id",
+                                unlock::biometry_kind().password_for_key(),
                                 tr_string("app.screens_looking.computer_password"),
                                 || "common.save",
                                 || true,
@@ -594,7 +645,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                     let offer = when(
                         move || !face.setup.get(),
                         move || {
-                            button(Variant::Default, Size::Sm, Tr("app.screens_looking.save_password_for_face_id"))
+                            button(Variant::Default, Size::Sm, Tr(unlock::biometry_kind().save_password_key()))
                                 .on_press(move || face.setup.set(true))
                                 .nav_focus_in_trap(2, 40, false, move || {
                                     face.setup.set(true);
@@ -605,12 +656,12 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                     view().items_center().gap_2().child(setup).child(offer)
                 },
             );
-            let body = view()
-                .flex_1()
+            let lower_controls = view()
                 .gap_2()
-                .px_2p5()
-                .py_2()
-                .child(stage)
+                .style_when(move || tabletop_split().is_some(), |s| s.flex_1().min_h(px(0.0)))
+                .test_id("looking-lower-deck")
+                .child(tabletop_trackpad)
+                .child(tabletop_hud)
                 .child(save_bar)
                 .child(when(move || !full.get(), move || dialog_answer(host, face, looking)))
                 .child(when(
@@ -622,7 +673,17 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                     move || {
                         typed_in(host, face, looking, remote_controls, controls_open, input_focused, password_field)
                     },
-                ))
+                ));
+            let body = view()
+                .element_ref(&body_ref)
+                .flex_1()
+                .gap_2()
+                .px_2p5()
+                .py_2()
+                .style_when(move || tabletop_split().is_some(), |s| s.gap_0())
+                .child(stage)
+                .child(tabletop_hinge)
+                .child(lower_controls)
                 .child(when(
                     move || full.get(),
                     move || {
@@ -801,7 +862,7 @@ fn typed_in(
         let face_id = when(
             move || face.kept.get() && locked.get(),
             move || {
-                button(Variant::Primary, Size::Sm, Tr("app.screens_looking.unlock_with_face_id"))
+                button(Variant::Primary, Size::Sm, Tr(unlock::biometry_kind().unlock_with_key()))
                     .on_press(move || face.unlock())
                     .nav_focus_in_trap(4, 10, true, move || {
                         face.unlock();
@@ -813,7 +874,7 @@ fn typed_in(
             move || unlock::keeps() && !face.kept.get() && locked.get(),
             move || {
                 check_option(
-                    tr("app.screens_looking.save_password_for_face_id"),
+                    tr(unlock::biometry_kind().save_password_key()),
                     move || face.remember.get(),
                     move |checked| face.remember.set(checked),
                 )
@@ -830,6 +891,53 @@ fn typed_in(
             .child(face_id)
             .child(remember_face)
     })
+}
+
+/// Touch trackpad surface placed in the lower half of a [`FoldPosture::Tabletop`] remote-screen
+/// view so one-finger glide, taps, two-finger right-click, and scrolling drive the virtual cursor
+/// on the display above the fold.
+fn tabletop_trackpad_surface(
+    host: Host,
+    looking: impl Fn() -> Looking + Copy + 'static,
+    remote_controls: RemoteControls,
+    input_focused: Signal<bool>,
+    password_field: ElementRef,
+) -> impl IntoElement {
+    let pad = screen_picture_with_scroll(
+        SharedString::default,
+        move || looking().frame_geometry(),
+        remote_controls.zoom(),
+        || ScreenInputMode::Trackpad,
+        remote_controls.cursor(),
+        remote_controls.drag_locked(),
+        move || remote_controls.is_natural_scroll(),
+        move || remote_controls.taps_from_ms(),
+        move |action| {
+            if matches!(action, ScreenAction::Resize(_)) {
+                return;
+            }
+            if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
+                input_focused.set(false);
+            }
+            handle_screen_action(host, looking, remote_controls, action, password_field);
+        },
+        || false,
+    )
+    .bg(|| nsh_base::theme().card.opacity(0.0));
+    view()
+        .flex_1()
+        .min_h(px(88.0))
+        .relative()
+        .rounded(crate::ui::paint::CORNER_LG)
+        .border_1()
+        .border_color(crate::ui::paint::BORDER)
+        .bg(crate::ui::paint::CARD)
+        .overflow_hidden()
+        .test_id("looking-tabletop-trackpad")
+        .child(pad)
+        .child(view().absolute().inset_0().items_center().justify_center().pointer_events(PointerEvents::None).child(
+            label(move || remote_controls.hint(), Type::Micro).text_color(crate::ui::paint::MUTED_FG).opacity(0.7),
+        ))
 }
 
 /// The picture of the computer's screen filling the window, over everything; on a computer the
@@ -907,11 +1015,14 @@ fn full_screen(
                 takes_keys,
             )
             .bg(|| nsh_base::theme().background.opacity(0.0));
+            let is_tabletop_deck =
+                move || matches!(fold_posture(), FoldPosture::Tabletop { .. }) && keyboard_height().0 == 0.0;
             // The answer to a dialog goes below the picture, clear of the buttons on it, and what
-            // goes above the keyboard then lifts the picture too.
+            // goes above the keyboard then lifts the picture too. In Tabletop (keyboard down), it
+            // moves into the dedicated deck below the fold.
             let answering = computed(move || dialog_to_answer(host, looking()).is_some());
             let answer = when(
-                move || answering.get(),
+                move || answering.get() && !is_tabletop_deck(),
                 move || {
                     view().items_center().px_3().pt_2().pb(move || px(16.0 + keyboard_height().0)).child(
                         floating_card()
@@ -932,7 +1043,7 @@ fn full_screen(
                 .px_3()
                 .pointer_events(PointerEvents::BoxNone)
                 .child(when(
-                    move || looking().locked() || (is_desktop() && full_controls.get()),
+                    move || !is_tabletop_deck() && (looking().locked() || (is_desktop() && full_controls.get())),
                     move || {
                         floating_card().max_w(px(560.0)).w_full().px_3().pt_2p5().pb_1p5().child(typed_in(
                             host,
@@ -947,7 +1058,8 @@ fn full_screen(
                 ))
                 .child(when(
                     move || {
-                        !is_desktop()
+                        !is_tabletop_deck()
+                            && !is_desktop()
                             && !looking().locked()
                             && (remote_controls.is_mobile_typing() || input_focused.get())
                     },
@@ -980,6 +1092,77 @@ fn full_screen(
                 .child(mobile_guide_overlay(looking, remote_controls))
                 .child(under);
             let body = view().flex_1().child(stage).child(answer);
+            let deck = view()
+                .flex_1()
+                .min_h(px(0.0))
+                .gap_2()
+                .px_3()
+                .py_2p5()
+                .bg(crate::ui::paint::BACKGROUND)
+                .test_id("full-screen-tabletop-deck")
+                .child(when(
+                    move || {
+                        !is_desktop()
+                            && looking().refused().is_none()
+                            && looking().size().is_some()
+                            && !looking().locked()
+                            && !remote_controls.is_mobile_typing()
+                            && !input_focused.get()
+                    },
+                    move || tabletop_trackpad_surface(host, looking, remote_controls, input_focused, password_field),
+                ))
+                .child(when(
+                    move || answering.get(),
+                    move || {
+                        floating_card()
+                            .max_w(relative(1.0))
+                            .px_3()
+                            .py_2()
+                            .self_center()
+                            .test_id("full-screen-answer")
+                            .child(dialog_answer(host, face, looking))
+                    },
+                ))
+                .child(when(
+                    move || looking().locked(),
+                    move || {
+                        floating_card().max_w(px(560.0)).w_full().self_center().px_3().pt_2p5().pb_1p5().child(
+                            typed_in(
+                                host,
+                                face,
+                                looking,
+                                remote_controls,
+                                full_controls,
+                                input_focused,
+                                password_field,
+                            ),
+                        )
+                    },
+                ))
+                .child(when(
+                    move || {
+                        !is_desktop()
+                            && !looking().locked()
+                            && (remote_controls.is_mobile_typing() || input_focused.get())
+                    },
+                    move || {
+                        floating_card().w_full().px_2p5().py_1p5().child(mobile_keyboard_bar(
+                            host,
+                            looking,
+                            remote_controls,
+                            input_focused,
+                            live_field,
+                        ))
+                    },
+                ))
+                .child(mobile_thumb_hud_docked(
+                    host,
+                    looking,
+                    remote_controls,
+                    input_focused,
+                    live_field,
+                    Some(std::rc::Rc::new(leave)),
+                ));
             let show_corner_shrink = move || {
                 is_desktop() || looking().locked() || looking().refused().is_some() || looking().size().is_none()
             };
@@ -1042,7 +1225,7 @@ fn full_screen(
                             true
                         })
                 }));
-            filling("app.screens_looking.the_computers_screen", corner_tools, body, leave)
+            filling_with_deck("app.screens_looking.the_computers_screen", corner_tools, body, deck, leave)
         },
     )
 }
@@ -1186,6 +1369,73 @@ mod tests {
         let ((_, picture), (top, bottom)) = (place(&app, "full-screen-picture")?, place(&app, "full-screen-answer")?);
         assert!(picture > 400.0 && picture <= top, "the answer covers the picture and its buttons: {picture} > {top}");
         assert!(bottom <= 820.0, "the answer leaves the screen: {bottom}");
+        Ok(())
+    }
+
+    #[test]
+    fn tabletop_pose_keeps_remote_screen_above_fold_and_controls_below_fold() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use icebow_client::Update;
+        use icebow_proto::{Area, Bytes, Display, Picture};
+        use nsh_core::platform::{Idiom, Os, ReservedRegion, ReservedRegionKind, ReservedRegions, SizeClass};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn TabletopLookingBench() -> impl IntoElement {
+            let root = std::env::temp_dir().join(format!("icebow-looking-tabletop-{}", std::process::id()));
+            let homes = ["here", "studio"].map(|name| root.join(name));
+            for home in &homes {
+                let _ = std::fs::create_dir_all(home);
+            }
+            let desk = Desk::test_with_homes(&homes);
+            let host = untracked(|| desk.hosts())[1];
+            host.look_at_screen();
+            host.hear_for_test(Update::Picture(Box::new(Picture {
+                displays: vec![Display { width: 1512.0, height: 982.0, main: true }],
+                view: Area { x: 0.0, y: 0.0, width: 1512.0, height: 982.0 },
+                jpeg: Bytes(vec![0xff, 0xd8]),
+                width: 1512,
+                height: 982,
+                ..Picture::default()
+            })));
+            cleanup(move || {
+                for host in untracked(|| desk.hosts()) {
+                    host.end();
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            });
+            crate::app_window().id("tabletop-looking").open(true).content(move || view().flex_1().child(screen(desk)))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<TabletopLookingBench>());
+        config.environment.os = Os::Ios;
+        config.environment.idiom = Idiom::Phone;
+        config.environment.horizontal_size_class = Some(SizeClass::Regular);
+        config.environment.vertical_size_class = Some(SizeClass::Regular);
+        config.viewport = nsh_core::Size::new(Points(669.0), Points(951.0));
+        config.environment.reserved_regions = ReservedRegions::new([ReservedRegion::new(
+            ReservedRegionKind::Division,
+            Bounds::new(Point::new(Points(0.0), Points(465.0)), nsh_core::Size::new(Points(669.0), Points(21.0))),
+        )]);
+        let mut app = Headless::start(config)?;
+
+        // Fullscreen Tabletop via `filling_with_deck`: picture above hinge_top (465), trackpad & HUD below hinge_bottom (486).
+        app.wait_for("id:screen-full")?;
+        app.press("id:screen-full")?;
+        app.wait_for("id:full-screen-picture")?;
+        app.wait_for("id:looking-tabletop-trackpad")?;
+        app.wait_for("id:screen-tabletop-hud")?;
+
+        let pic = app.screen().layout("id:full-screen-picture")?.ok_or("no full-screen-picture")?.bounds;
+        let deck = app.screen().layout("id:filling-deck")?.ok_or("no filling-deck")?.bounds;
+        let pad = app.screen().layout("id:looking-tabletop-trackpad")?.ok_or("no looking-tabletop-trackpad")?.bounds;
+        assert!(
+            pic.origin.y.0 + pic.size.height.0 <= 466.0,
+            "fullscreen picture must stay above hinge_top (465): {pic:?}"
+        );
+        assert!(deck.origin.y.0 >= 485.0, "tabletop deck must sit below hinge_bottom (486): {deck:?}");
+        assert!(pad.origin.y.0 >= 485.0, "tabletop trackpad must sit below hinge_bottom (486): {pad:?}");
         Ok(())
     }
 }

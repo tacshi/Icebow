@@ -1252,7 +1252,11 @@
       "name_its_system_is_asking": "%{name}，系统正在请求",
       "next_click_will_right_click": "下一次点击为右键",
       "password_for_face_id": "用于 Face ID 的密码",
+      "password_for_optic_id": "用于 Optic ID 的密码",
+      "password_for_touch_id": "用于触控 ID 的密码",
       "save_password_for_face_id": "为 Face ID 保存密码",
+      "save_password_for_optic_id": "为 Optic ID 保存密码",
+      "save_password_for_touch_id": "为触控 ID 保存密码",
       "screen": "屏幕",
       "screen_computer_name": "屏幕电脑：%{name}",
       "text_keys": "文本与按键",
@@ -1264,6 +1268,8 @@
       "type_on_the_computer": "在电脑上输入",
       "unlock": "解锁",
       "unlock_with_face_id": "用 Face ID 解锁",
+      "unlock_with_optic_id": "用 Optic ID 解锁",
+      "unlock_with_touch_id": "用触控 ID 解锁",
       "unlock_your_computer": "解锁你的电脑",
       "view_a_computers_screen": "查看电脑屏幕",
       "view_names_screen": "查看 %{name} 的屏幕",
@@ -1725,6 +1731,8 @@
       "enter_computer_password": "输入电脑密码",
       "enter_new_computer_password": "输入新的电脑密码",
       "face_id_unlock_password": "Face ID 解锁密码",
+      "optic_id_unlock_password": "Optic ID 解锁密码",
+      "touch_id_unlock_password": "触控 ID 解锁密码",
       "forget": "忘记",
       "mac_studio_or_user_studio_local": "mac-studio 或 user@studio.local",
       "max_live_sessions_per_team": "每个团队的最大活跃会话数",
@@ -2026,7 +2034,11 @@
       "the_password_could_not_be_read_status": "无法读取密码（%{status}）。",
       "this_device_does_not_keep_a_computers_pa": "此设备不保存电脑密码。",
       "this_device_has_no_passcode_so_it_cannot": "此设备未设置锁屏密码，无法用 Face ID 保护密码。",
-      "this_device_would_not_keep_the_password": "此设备无法保存密码（%{status}）。是否已设置 Face ID？"
+      "this_device_has_no_passcode_so_it_cannot_optic_id": "此设备未设置锁屏密码，无法用 Optic ID 保护密码。",
+      "this_device_has_no_passcode_so_it_cannot_touch_id": "此设备未设置锁屏密码，无法用触控 ID 保护密码。",
+      "this_device_would_not_keep_the_password": "此设备无法保存密码（%{status}）。是否已设置 Face ID？",
+      "this_device_would_not_keep_the_password_optic_id": "此设备无法保存密码（%{status}）。是否已设置 Optic ID？",
+      "this_device_would_not_keep_the_password_touch_id": "此设备无法保存密码（%{status}）。是否已设置触控 ID？"
     },
     "verb": {
       "analyze": "分析",
@@ -2178,7 +2190,9 @@
       "enter_password": "输入密码",
       "give_name_its_password": "向 %{name} 提供密码",
       "give_password": "允许",
-      "use_face_id": "使用 Face ID"
+      "use_face_id": "使用 Face ID",
+      "use_optic_id": "使用 Optic ID",
+      "use_touch_id": "使用触控 ID"
     }
   },
   "common": {
