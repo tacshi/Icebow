@@ -7,10 +7,14 @@ use icebow_proto::{
     session_error::{AgentError, AgentErrorKind, parse_executor_error},
 };
 use nsh_base::{
-    ButtonElement, TextViewElement, TextViewPart, TextViewParts, text_view,
+    ButtonElement, TextViewElement, TextViewPart, TextViewParts, TextViewStyles, text_view,
     text_view::{CustomNode, MarkdownOptions},
+    theme,
 };
-use nsh_core::prelude::*;
+use nsh_core::{
+    element::{Style, StyleRefinement},
+    prelude::*,
+};
 
 mod card_blocks;
 mod compaction;
@@ -921,6 +925,48 @@ fn parts() -> TextViewParts {
         })
 }
 
+/// Card-proportioned Markdown styles for [`brief_text`] so headings, inline code, and rules stay
+/// balanced inside compact surfaces (Board posts, Task details, subagent briefs) rather than
+/// rendering at full-document heading scale.
+fn brief_styles(step: Type) -> TextViewStyles {
+    let base = step.size();
+    let heading = |size: f32, line: f32, tracking: f32, weight: FontWeight, top: f32| {
+        Some(
+            Style::from(
+                StyleRefinement::default()
+                    .text_size(px(size))
+                    .line_height(px((size * line).round()))
+                    .letter_spacing(px(tracking))
+                    .font_weight(weight)
+                    .mt(px(top)),
+            )
+            .into(),
+        )
+    };
+    let h1 = heading(base + 1.0, 1.38, -0.15, FontWeight::SEMIBOLD, 2.0);
+    let sub = (base - 0.5).max(12.0);
+    let h2 = heading(sub, 1.4, -0.1, FontWeight::SEMIBOLD, 6.0);
+    let h3 = heading(sub, 1.45, 0.0, STRONG, 4.0);
+    let code_size = (base - 1.5).max(10.5);
+    TextViewStyles {
+        heading1: h1,
+        heading2: h2,
+        heading3: h3.clone(),
+        heading4: h3.clone(),
+        heading5: h3.clone(),
+        heading6: h3,
+        code: Some(
+            Style::from(
+                StyleRefinement::default().text_size(px(code_size)).bg(theme().muted.opacity(0.88)).rounded(px(4.0)),
+            )
+            .into(),
+        ),
+        list_marker: Some(Style::from(StyleRefinement::default().text_color(theme().muted_foreground)).into()),
+        rule: Some(Style::from(StyleRefinement::default().my_1p5().border_color(theme().border.opacity(0.75))).into()),
+        ..TextViewStyles::default()
+    }
+}
+
 /// A brief, report or post set small inside a card, read as Markdown with the line breaks its
 /// writer made.
 pub fn brief_text(words: impl Fn() -> SharedString + 'static, step: Type) -> TextViewElement {
@@ -932,10 +978,11 @@ pub fn brief_text(words: impl Fn() -> SharedString + 'static, step: Type) -> Tex
         Vec::new(),
         Fill::Page,
     ))
+    .styles(move || brief_styles(step))
     .selectable(true)
     .gap_1p5()
     .text_size(px(step.size()))
-    .line_height(px((step.size() * 1.5).round()))
+    .line_height(px((step.size() * 1.54).round()))
     .text_color(crate::ui::paint::FOREGROUND)
 }
 

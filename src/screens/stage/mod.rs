@@ -804,10 +804,17 @@ fn switcher_bar(
                     .child(count_badge)
                     .into_element()
             };
+            let has_custom_tab = signal(false);
             let leading = dynamic(move || {
                 let is_selected = selected.get();
                 if is_selected && let Some(custom) = tab_surface.as_ref().and_then(|s| s.active_tab_content(tab_ctx)) {
+                    if !has_custom_tab.get_untracked() {
+                        has_custom_tab.set(true);
+                    }
                     return custom;
+                }
+                if has_custom_tab.get_untracked() {
+                    has_custom_tab.set(false);
                 }
                 untracked(&standard_tab)
             });
@@ -836,7 +843,11 @@ fn switcher_bar(
                 .rounded(crate::ui::paint::CORNER_SM)
                 .transition_colors()
                 .duration(INSTANT)
-                .style_when(move || selected.get(), |s| s.bg(crate::ui::paint::SELECTION))
+                .style_when(move || selected.get() && !has_custom_tab.get(), |s| s.bg(crate::ui::paint::SELECTION))
+                .style_when(
+                    move || has_custom_tab.get(),
+                    |s| s.bg(crate::ui::paint::SEGMENT).border(px(0.5)).border_color(|| theme().border.opacity(0.65)),
+                )
                 .on_aux_click(move |event: &AuxClickEvent| {
                     if event.button == AuxClickButton::Middle {
                         stage.close_surface(&close_id_aux);
