@@ -12,7 +12,7 @@ use super::{Desk, FleetQuotaAgent, SwitchedTarget, projects, projects::resolve_s
 use crate::host::Host;
 pub(crate) use icebow_proto::routing::HealthTier;
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, Project, ProjectId, SessionSummary,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentTeamAccess, Project, ProjectId, SessionSummary,
     routing::{
         active_session_load, agent_active_load, agent_health_tier, glance_remaining_pct, quota_headroom_bucket,
         signed_in_rank,
@@ -65,6 +65,7 @@ fn best_agent_on<'a>(host: &'a CandidateHost, per_agent: &HashMap<String, usize>
         .filter(|(_, a)| a.found && !a.disabled)
         .min_by_key(|(idx, a)| {
             (
+                !a.team_access.allows_auto(),
                 health_tier(a),
                 order_rank(&a.id, &host.failover_order),
                 agent_load(&a.id, &a.name, per_agent),
@@ -80,8 +81,9 @@ fn best_agent_on<'a>(host: &'a CandidateHost, per_agent: &HashMap<String, usize>
 ///
 /// If `pinned_home` is set, returns that host directly (even when offline) so explicit pins and
 /// remote attachments are always respected. Otherwise ranks connected hosts by:
-/// health tier -> active agent load -> total host workload -> quota headroom bucket ->
-/// prefer local (`is_own`) -> prefer `prefer_home` -> sign-in state -> stable index.
+/// team auto-eligibility (when auto-routing) -> health tier -> active agent load -> total host
+/// workload -> quota headroom bucket -> prefer local (`is_own`) -> prefer `prefer_home` ->
+/// sign-in state -> stable index.
 pub(crate) fn pick_host_for_agent(
     candidates: &[CandidateHost],
     requested_agent: Option<&str>,
@@ -102,7 +104,9 @@ pub(crate) fn pick_host_for_agent(
                 Some(id) => c.agents.iter().find(|a| a.id == id && a.found && !a.disabled)?,
                 None => best_agent_on(c, &per_agent)?,
             };
+            let restricted_auto = concrete.is_none() && !offer.team_access.allows_auto();
             let key = (
+                restricted_auto,
                 health_tier(offer),
                 agent_load(&offer.id, &offer.name, &per_agent),
                 total,
@@ -458,7 +462,9 @@ impl Desk {
     fn routing_candidates(&self) -> (Vec<Host>, Vec<CandidateHost>) {
         let current = self.current();
         let own_home = self.own().map(|h| h.place().home().clone());
-        let shared_order = self.shared_config.get().agents.failover_order;
+        let shared_agents = self.shared_config.get().agents;
+        let shared_order = shared_agents.failover_order;
+        let shared_access = shared_agents.team_access;
         let hosts: Vec<Host> = self.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
         let candidates = hosts
             .iter()
@@ -469,12 +475,20 @@ impl Desk {
                 } else {
                     settings.as_ref().map(|s| s.failover_order.clone()).unwrap_or_default()
                 };
+                let mut agents = settings.map(|s| s.agents).unwrap_or_default();
+                for agent in &mut agents {
+                    if let Some(entry) = shared_access.get(&agent.id).filter(|v| v.updated_ms > 0)
+                        && let Some(access) = AgentTeamAccess::parse(&entry.text)
+                    {
+                        agent.team_access = access;
+                    }
+                }
                 CandidateHost {
                     home: h.place().home().clone(),
                     name: h.computer_name(),
                     is_own: own_home.as_ref() == Some(h.place().home()),
                     connected: h.connected(),
-                    agents: settings.map(|s| s.agents).unwrap_or_default(),
+                    agents,
                     sessions: h.sessions(),
                     failover_order,
                 }
@@ -807,5 +821,34 @@ mod tests {
         assert_eq!(by_id("gemini").best_home, Path::new("/pc"));
         // Remote-only provider routes to peer.
         assert_eq!(by_id("opencode").best_home, Path::new("/pc"));
+    }
+
+    #[test]
+    fn auto_host_routing_skips_hosts_with_only_manual_only_providers() {
+        let mut codex_manual = offer("codex-acp", "Codex", Some(true), Some(100));
+        codex_manual.team_access = AgentTeamAccess::ManualOnly;
+        let mac = CandidateHost {
+            home: PathBuf::from("/mac"),
+            name: "RockyMac".into(),
+            is_own: true,
+            connected: true,
+            agents: vec![codex_manual],
+            sessions: vec![],
+            failover_order: vec![],
+        };
+        let pc = CandidateHost {
+            home: PathBuf::from("/pc"),
+            name: "ROCKYPC".into(),
+            is_own: false,
+            connected: true,
+            agents: vec![offer("claude-agent-acp", "Claude Code", Some(true), Some(80))],
+            sessions: vec![running_session("Claude Code")],
+            failover_order: vec![],
+        };
+        // Auto skips local Mac (only ManualOnly Codex) and picks PC (Allowed Claude).
+        assert_eq!(pick_host_for_agent(&[mac.clone(), pc.clone()], None, None, None), Some(1));
+        assert_eq!(pick_host_for_agent(&[mac.clone(), pc.clone()], Some("auto"), None, None), Some(1));
+        // Explicitly choosing Codex still routes to Mac.
+        assert_eq!(pick_host_for_agent(&[mac, pc], Some("codex-acp"), None, None), Some(0));
     }
 }

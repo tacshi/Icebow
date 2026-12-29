@@ -4,9 +4,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use icebow_proto::{
-    AgentModelChoice, Ci, CiState, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GitHubKind,
-    GitHubLink, JobSummary, MachineInfo, MachineResources, MemoryPressure, RemoteJob, RexHostState, RexHostStatus,
-    SessionState, SessionSummary, Shell,
+    AgentModelChoice, AgentTeamAccess, Ci, CiState, Described, DescribedAgent, DescribedConfig, Errand, ErrandState,
+    GitHubKind, GitHubLink, JobSummary, MachineInfo, MachineResources, MemoryPressure, RemoteJob, RexHostState,
+    RexHostStatus, SessionState, SessionSummary, Shell,
 };
 use serde_json::Value;
 
@@ -234,6 +234,11 @@ fn described_agent_line(agent: &DescribedAgent, active_sessions: usize) -> Strin
     }
     if agent.usual {
         parts.push("usual".to_owned());
+    }
+    match agent.team_access {
+        AgentTeamAccess::Allowed => {}
+        AgentTeamAccess::Ask => parts.push("asks first".to_owned()),
+        AgentTeamAccess::ManualOnly => parts.push("manual only".to_owned()),
     }
     if agent.signed_in == Some(false) {
         parts.push("signed out".to_owned());

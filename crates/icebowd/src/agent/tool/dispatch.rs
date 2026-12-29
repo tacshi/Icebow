@@ -403,6 +403,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     reset,
                     wait_seconds,
                     target_host,
+                    from_agent: true,
                     ..ConsultSidecar::default()
                 }),
                 client_timeout_for_wait(wait_secs),

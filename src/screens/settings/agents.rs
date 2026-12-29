@@ -5,8 +5,8 @@ use crate::i18n::said;
 use std::rc::Rc;
 
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, AgentSource, Call, Fetched, HostSettings, SyncedAgentPrefs,
-    SyncedBool, SyncedStringList, SyncedText, SyncedU64,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentOption, AgentSource, AgentTeamAccess, Call, Fetched, HostSettings,
+    SyncedAgentPrefs, SyncedBool, SyncedStringList, SyncedText, SyncedU64,
 };
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
@@ -518,18 +518,19 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
         false,
     );
     let fleet_synth_settings = move || {
+        let p = prefs();
+        let prim = primary_settings();
         let mut agents: Vec<AgentOffer> = Vec::new();
         for h in hosts() {
             if let Some(s) = h.settings() {
-                for a in s.agents.into_iter().filter(|a| a.found && !a.disabled) {
+                for mut a in s.agents.into_iter().filter(|a| a.found && !a.disabled) {
                     if !agents.iter().any(|existing| existing.id == a.id) {
+                        a.team_access = super::teams::effective_team_access(&p, prim.as_ref(), &a.id);
                         agents.push(a);
                     }
                 }
             }
         }
-        let p = prefs();
-        let prim = primary_settings();
         HostSettings {
             agents,
             auto_failover: effective_auto_failover(&p, prim.as_ref()),
@@ -555,6 +556,7 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                 let (included, excluded) = resolved.get();
                 let current_ids: Vec<String> = included.iter().map(|agent| agent.id.clone()).collect();
                 let count = included.len();
+                let mut active_rank = 0usize;
                 let rows: Vec<AnyElement> = included
                     .into_iter()
                     .enumerate()
@@ -595,10 +597,18 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                                         true
                                     })
                             }));
-                        let under = if index == 0 {
-                            tr("settings.agents.failover.first_choice")
-                        } else {
-                            tr_args("settings.agents.failover.fallback_n", &[("index", &index)])
+                        let under = match agent.team_access {
+                            AgentTeamAccess::Allowed => {
+                                let label = if active_rank == 0 {
+                                    tr("settings.agents.failover.first_choice")
+                                } else {
+                                    tr_args("settings.agents.failover.fallback_n", &[("index", &active_rank)])
+                                };
+                                active_rank += 1;
+                                label
+                            }
+                            AgentTeamAccess::Ask => tr("settings.agents.failover.skipped_ask"),
+                            AgentTeamAccess::ManualOnly => tr("settings.agents.failover.skipped_manual_only"),
                         };
                         listed(Icon::of_agent(&agent.name), agent.name, under, || false, controls).into_element()
                     })
@@ -623,8 +633,14 @@ fn agents_body(desk: Desk, open: Open) -> impl IntoElement {
                         .collect();
                     view().flex_row().flex_wrap().gap_2().pt_1().children(add_buttons)
                 });
-                group_of(Tr("settings.agents.failover.order_title"), view().gap_1().children(rows).child(add_back))
-                    .into_element()
+                let has_restricted = fleet_synth_settings().agents.iter().any(|a| !a.team_access.allows_auto());
+                let restricted_note =
+                    has_restricted.then(|| view().pt_1().child(note(Tr("settings.agents.failover.restricted_note"))));
+                group_of(
+                    Tr("settings.agents.failover.order_title"),
+                    view().gap_1().children(rows).child(add_back).child(restricted_note),
+                )
+                .into_element()
             })
         },
     );

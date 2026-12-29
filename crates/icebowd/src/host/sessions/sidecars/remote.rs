@@ -297,6 +297,7 @@ impl Sessions {
         &self,
         parent: &SessionId,
         tokens: &[String],
+        from_person: bool,
     ) -> Result<Vec<String>> {
         let home = self.shared.home();
         let own_host = icebow_link::own_host(home);
@@ -398,12 +399,18 @@ impl Sessions {
             }
 
             if let Some((offer, handle)) = resolved {
+                if from_person {
+                    self.grant_user_consult(parent, &[&offer.id, &offer.name, &handle.handle]);
+                }
                 blocks.push(format!(
                     "[Note: The user mentioned @{} ({}, agent_id: \"{}\"). No sidecar thread exists for it yet \u{2014} \
                      call `consult` with `agent: \"{}\"` if they want you to get input from it.]",
                     handle.handle, offer.name, offer.id, offer.id
                 ));
             } else if let Some(host_id) = effective_remote_hint {
+                if from_person {
+                    self.grant_user_consult(parent, &[trimmed]);
+                }
                 let computer =
                     paired_hint.map(|(_, name)| name).unwrap_or_else(|| Self::peer_display_name(home, &host_id));
                 blocks.push(format!(
@@ -497,13 +504,29 @@ impl Sessions {
         screen: Screen,
         agent_peer: bool,
     ) -> Result<Value> {
-        let value = if let Some((peer_id, peer_computer)) = self.resolve_target_peer(req)? {
-            self.consult_remote_sidecar(req, &peer_id, &peer_computer, screen).await?
-        } else if let Some(wait_secs) = req.wait_seconds {
-            self.consult_sidecar_wait(req, screen, wait_secs).await?
+        let started = tokio::time::Instant::now();
+        let target_peer = self.resolve_target_peer(req)?;
+        let auth = self.ensure_consult_allowed(req, agent_peer, target_peer.as_ref().map(|(_, c)| c.as_str())).await?;
+        let mut effective = req.clone();
+        effective.from_agent = !matches!(auth, super::local::ConsultAuth::Human);
+        effective.approved_by_person =
+            req.approved_by_person || matches!(auth, super::local::ConsultAuth::AgentApproved);
+        if matches!(auth, super::local::ConsultAuth::AgentApproved)
+            && let Some(wait_secs) = effective.wait_seconds
+        {
+            let elapsed = started.elapsed().as_secs();
+            if elapsed >= wait_secs {
+                bail!("Consult time budget ({wait_secs}s) expired while waiting for approval.");
+            }
+            effective.wait_seconds = Some(wait_secs - elapsed);
+        }
+        let value = if let Some((peer_id, peer_computer)) = target_peer {
+            self.consult_remote_sidecar(&effective, &peer_id, &peer_computer, screen).await?
+        } else if let Some(wait_secs) = effective.wait_seconds {
+            self.consult_sidecar_wait(&effective, screen, wait_secs).await?
         } else {
             let sessions_bg = Arc::clone(self);
-            let req_owned = req.clone();
+            let req_owned = effective.clone();
             tokio::task::spawn_blocking(move || sessions_bg.consult_sidecar(&req_owned, screen)).await??
         };
         if !agent_peer
@@ -643,6 +666,8 @@ impl Sessions {
             remote_repos,
             remote_mirrors,
             remote_missed: missed,
+            from_agent: req.from_agent,
+            approved_by_person: req.approved_by_person,
         };
 
         let timeout = req.wait_seconds.map_or(REMOTE_DISPATCH_TIMEOUT, |wait| {

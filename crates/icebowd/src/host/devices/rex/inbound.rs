@@ -213,6 +213,7 @@ impl RexBridge {
             text: formatted,
             reset,
             wait_seconds: None,
+            from_agent: true,
             ..ConsultSidecar::default()
         };
 

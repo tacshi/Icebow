@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, bail};
 pub(crate) use icebow_proto::routing::{HealthTier, LOW_QUOTA_PCT};
 use icebow_proto::{
-    AGENT_AUTO, AgentOffer, Described, DescribedAgent, HostSettings, MachineInfo, MachineResources, MemoryPressure,
-    SessionState, SessionSummary,
+    AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentTeamAccess, Described, DescribedAgent, HostSettings, MachineInfo,
+    MachineResources, MemoryPressure, SessionState, SessionSummary,
     routing::{
         active_session_load, agent_active_load as shared_agent_active_load, agent_health_tier,
         glance_remaining_pct as shared_glance_remaining_pct, is_offer_spent, quota_headroom_bucket, signed_in_rank,
@@ -219,16 +219,20 @@ fn order_rank(id: &str, failover_order: &[String]) -> usize {
 }
 
 /// Steady-state default agent for `AGENT_AUTO` (used for display and probing). Avoids signed-out,
-/// spent, and low-quota providers when a healthy one exists, without jittering on transient load.
+/// spent, low-quota, and non-auto (`Ask` / `ManualOnly`) providers when an allowed healthy one
+/// exists, falling back to any enabled provider only if none is allowed for automatic routing.
 pub(crate) fn pick_steady_default<'a>(offers: &'a [AgentOffer], failover_order: &[String]) -> Option<&'a AgentOffer> {
-    offers
-        .iter()
-        .enumerate()
-        .filter(|(_, offer)| offer.found && !offer.disabled)
-        .min_by_key(|(idx, offer)| {
-            (health_tier(offer), signed_in_rank(offer.signed_in), order_rank(&offer.id, failover_order), *idx)
-        })
-        .map(|(_, offer)| offer)
+    let pick_from = |only_auto: bool| {
+        offers
+            .iter()
+            .enumerate()
+            .filter(|(_, offer)| offer.found && !offer.disabled && (!only_auto || offer.team_access.allows_auto()))
+            .min_by_key(|(idx, offer)| {
+                (health_tier(offer), signed_in_rank(offer.signed_in), order_rank(&offer.id, failover_order), *idx)
+            })
+            .map(|(_, offer)| offer)
+    };
+    pick_from(true).or_else(|| pick_from(false))
 }
 
 fn describe_chosen(offer: &AgentOffer, active: usize) -> String {
@@ -285,8 +289,11 @@ pub(crate) fn choose_auto_agent(
     failover_order: &[String],
     active_load: &HashMap<String, usize>,
 ) -> Option<AgentRoute> {
-    let enabled: Vec<(usize, &AgentOffer)> =
-        offers.iter().enumerate().filter(|(_, offer)| offer.found && !offer.disabled).collect();
+    let enabled: Vec<(usize, &AgentOffer)> = offers
+        .iter()
+        .enumerate()
+        .filter(|(_, offer)| offer.found && !offer.disabled && offer.team_access.allows_auto())
+        .collect();
     if enabled.is_empty() {
         return None;
     }
@@ -350,6 +357,7 @@ pub(crate) fn choose_failover(
     let eligible = |offer: &AgentOffer| {
         offer.found
             && !offer.disabled
+            && offer.team_access.allows_auto()
             && offer.id != failed_choice
             && offer.name != failed_name
             && !tried.contains(&offer.id)
@@ -439,6 +447,121 @@ pub(crate) fn choose_for_host(
     })
 }
 
+/// Outcome of routing an agent-started session when no concrete provider was requested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ErrandRoute {
+    /// Routed to an installed, enabled provider.
+    Chosen(AgentRoute),
+    /// Host uses a custom command (`AGENT_CUSTOM`) or has no built-in providers installed; pass
+    /// `Saying` through without pinning a built-in provider.
+    Passthrough,
+    /// Built-in providers are installed and enabled, but every eligible candidate is restricted in
+    /// Teams settings (`Ask` or `ManualOnly`).
+    AllRestricted,
+    /// Target host has no usable provider for a non-team-access reason (e.g. turned-off default).
+    Unavailable(String),
+}
+
+/// Host-level provider routing for agent-started sessions (`start_session`) and `list_agents`
+/// recommendations: respects `AgentTeamAccess`, diverting away from a `ManualOnly` pinned default
+/// onto an `Allowed` provider instead of picking it.
+pub(crate) fn choose_for_errand(
+    settings: &HostSettings,
+    active_load: &HashMap<String, usize>,
+    force_auto: bool,
+) -> Option<AgentRoute> {
+    match resolve_errand_route(settings, active_load, force_auto) {
+        ErrandRoute::Chosen(route) => Some(route),
+        ErrandRoute::Passthrough | ErrandRoute::AllRestricted | ErrandRoute::Unavailable(_) => None,
+    }
+}
+
+/// Classifies how an agent-started session without an explicit concrete provider should route on
+/// `settings`, distinguishing custom-command hosts and turned-off defaults from Teams restrictions.
+pub(crate) fn resolve_errand_route(
+    settings: &HostSettings,
+    active_load: &HashMap<String, usize>,
+    force_auto: bool,
+) -> ErrandRoute {
+    if !force_auto && settings.agent == AGENT_CUSTOM {
+        return ErrandRoute::Passthrough;
+    }
+    let has_enabled = settings.agents.iter().any(|a| a.found && !a.disabled);
+    if !has_enabled {
+        return ErrandRoute::Passthrough;
+    }
+    if force_auto || settings.agent.is_empty() || settings.agent == AGENT_AUTO {
+        return match choose_auto_agent(&settings.agents, &settings.failover_order, active_load) {
+            Some(route) => ErrandRoute::Chosen(route),
+            None => ErrandRoute::AllRestricted,
+        };
+    }
+    let Some(pinned) =
+        settings.agents.iter().find(|a| a.id == settings.agent || a.name.eq_ignore_ascii_case(&settings.agent))
+    else {
+        return match choose_auto_agent(&settings.agents, &settings.failover_order, active_load) {
+            Some(route) => ErrandRoute::Chosen(route),
+            None => ErrandRoute::Unavailable(format!("Default agent `{}` is not installed.", settings.agent)),
+        };
+    };
+    if !pinned.found || pinned.disabled {
+        let why = if !pinned.found { "is not installed" } else { "is turned off" };
+        return match choose_auto_agent(&settings.agents, &settings.failover_order, active_load) {
+            Some(route) => ErrandRoute::Chosen(route),
+            None => ErrandRoute::Unavailable(format!("{} {why}.", pinned.name)),
+        };
+    }
+    if pinned.team_access == AgentTeamAccess::ManualOnly {
+        return match choose_auto_agent(&settings.agents, &settings.failover_order, active_load) {
+            Some(mut route) => {
+                route.diverted_from = Some(pinned.name.clone());
+                route.degraded_baseline = true;
+                route.reason = Some(format!("{} is manual-only", pinned.name));
+                ErrandRoute::Chosen(route)
+            }
+            None => ErrandRoute::AllRestricted,
+        };
+    }
+    match choose_for_host(settings, active_load, false) {
+        Some(route) => ErrandRoute::Chosen(route),
+        None => ErrandRoute::Unavailable(format!("{} is not available.", pinned.name)),
+    }
+}
+
+/// Validates and routes an unattended `icebow.start_session` request arriving from Rex against
+/// per-provider `AgentTeamAccess` settings. Returns `Ok(None)` to keep a custom default command.
+pub(crate) fn resolve_rex_start_agent(
+    settings: &HostSettings,
+    active_load: &HashMap<String, usize>,
+    requested_agent: Option<&str>,
+) -> Result<Option<String>> {
+    let explicit = requested_agent.map(str::trim).filter(|s| !s.is_empty());
+    let explicit_auto = explicit.is_some_and(|s| s.eq_ignore_ascii_case(AGENT_AUTO));
+    if let Some(wanted) = explicit.filter(|_| !explicit_auto) {
+        if let Some(offer) = settings.agents.iter().find(|a| a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
+            && !offer.team_access.allows_auto()
+        {
+            bail!("{} is restricted in Teams settings and cannot be started unattended from Rex.", offer.name);
+        }
+        return Ok(Some(wanted.to_owned()));
+    }
+    match resolve_errand_route(settings, active_load, explicit_auto) {
+        ErrandRoute::Passthrough => Ok(None),
+        ErrandRoute::Chosen(route) => {
+            if let Some(offer) = settings.agents.iter().find(|a| a.id == route.id)
+                && !offer.team_access.allows_auto()
+            {
+                bail!("{} asks for approval in Teams settings and cannot be started unattended from Rex.", offer.name);
+            }
+            Ok(Some(route.id))
+        }
+        ErrandRoute::AllRestricted => bail!(
+            "No provider is allowed for unattended team sessions on this computer. Allow a provider in Settings \u{2192} Teams."
+        ),
+        ErrandRoute::Unavailable(why) => bail!("{why}"),
+    }
+}
+
 /// Formats a user-facing timeline note when routing diverted a new session away from an
 /// unavailable or low-quota default agent. Quietly returns `None` for routine healthy load
 /// balancing so parallel sessions stay uncluttered.
@@ -515,13 +638,16 @@ fn best_described_agent<'a>(
     let explicit_auto = trimmed.is_some_and(|s| s.eq_ignore_ascii_case(AGENT_AUTO));
     if let Some(wanted) = trimmed.filter(|_| !explicit_auto) {
         return computer.agent_details.iter().find(|a| {
-            (a.id == wanted || a.name.eq_ignore_ascii_case(wanted)) && described_health(a) != HealthTier::Unavailable
+            (a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
+                && a.team_access != AgentTeamAccess::ManualOnly
+                && described_health(a) != HealthTier::Unavailable
         });
     }
     let host_auto = computer.config.as_ref().is_none_or(|c| c.auto_agent);
     if !explicit_auto
         && !host_auto
         && let Some(pinned) = computer.agent_details.iter().find(|a| a.usual)
+        && pinned.team_access != AgentTeamAccess::ManualOnly
     {
         if described_health(pinned) != HealthTier::Unavailable {
             return Some(pinned);
@@ -534,7 +660,7 @@ fn best_described_agent<'a>(
         .agent_details
         .iter()
         .enumerate()
-        .filter(|(_, a)| described_health(a) != HealthTier::Unavailable)
+        .filter(|(_, a)| a.team_access.allows_auto() && described_health(a) != HealthTier::Unavailable)
         .min_by_key(|(idx, a)| {
             (
                 described_health(a),
@@ -643,17 +769,17 @@ pub(crate) fn rank_computers_with_in_flight(
         let load = active_load_from_sessions(&computer.sessions);
         // When a computer reports no built-in agent_details (e.g. a custom/scripted agent host)
         // and no concrete provider was requested, still treat it as eligible.
-        let (tier, bucket, agent_note) = if computer.agent_details.is_empty()
+        let (tier, needs_ask, bucket, agent_note) = if computer.agent_details.is_empty()
             && requested_agent.is_none_or(|a| a.trim().is_empty() || a.eq_ignore_ascii_case(AGENT_AUTO))
         {
-            (HealthTier::Healthy, 1u8, String::new())
+            (HealthTier::Healthy, false, 1u8, String::new())
         } else if let Some(best) = best_described_agent(computer, requested_agent, &load) {
             let pct = described_glance_pct(best);
             let note = match pct {
                 Some(p) => format!("{} at {p}%", best.name),
                 None => best.name.clone(),
             };
-            (described_health(best), headroom_bucket(pct), note)
+            (described_health(best), !best.team_access.allows_auto(), headroom_bucket(pct), note)
         } else {
             unhealthy.push(computer.name.clone());
             continue;
@@ -665,6 +791,7 @@ pub(crate) fn rank_computers_with_in_flight(
         let auto_allow = computer.config.as_ref().is_some_and(|c| c.auto_allow);
         candidates.push((
             tier,
+            needs_ask,
             assessment.pressure,
             workload,
             bucket,
@@ -678,11 +805,11 @@ pub(crate) fn rank_computers_with_in_flight(
         ));
     }
 
-    candidates.sort_by_key(|(tier, pressure, workload, bucket, not_here, not_auto, idx, _, _, _, _)| {
-        (*tier, *pressure, *workload, *bucket, *not_here, *not_auto, *idx)
+    candidates.sort_by_key(|(tier, needs_ask, pressure, workload, bucket, not_here, not_auto, idx, _, _, _, _)| {
+        (*tier, *needs_ask, *pressure, *workload, *bucket, *not_here, *not_auto, *idx)
     });
 
-    if let Some((_, _, workload, _, _, _, _, chosen, assessment, agent_note, load)) = candidates.first() {
+    if let Some((_, _, _, workload, _, _, _, _, chosen, assessment, agent_note, load)) = candidates.first() {
         let mut parts = Vec::new();
         if let Some(cap) = cap {
             parts.push(cap.to_owned());
@@ -759,6 +886,7 @@ pub(crate) fn computer_auto_route_hint(computer: &Described) -> Option<(bool, St
 
 struct RankedFleetComputer<'a> {
     tier: HealthTier,
+    needs_ask: bool,
     pressure: ResourcePressure,
     pressure_reason: Option<String>,
     workload: usize,
@@ -781,21 +909,22 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
         .map(|(idx, computer)| {
             let load = active_load_from_sessions(&computer.sessions);
             let best = best_described_agent(computer, None, &load);
-            let (tier, bucket, note) = match best {
+            let (tier, needs_ask, bucket, note) = match best {
                 Some(agent) => {
                     let pct = described_glance_pct(agent);
                     let desc = match pct {
                         Some(p) => format!("{} {p}%", agent.name),
                         None => agent.name.clone(),
                     };
-                    (described_health(agent), headroom_bucket(pct), Some(desc))
+                    (described_health(agent), !agent.team_access.allows_auto(), headroom_bucket(pct), Some(desc))
                 }
-                None if computer.agent_details.is_empty() => (HealthTier::Healthy, 1, None),
-                None => (HealthTier::Unavailable, 3, Some("no healthy provider".to_owned())),
+                None if computer.agent_details.is_empty() => (HealthTier::Healthy, false, 1, None),
+                None => (HealthTier::Unavailable, true, 3, Some("no healthy provider".to_owned())),
             };
             let assessment = assess_resource_pressure(&computer.machine, computer.resources.as_ref(), false);
             RankedFleetComputer {
                 tier,
+                needs_ask,
                 pressure: assessment.pressure,
                 pressure_reason: assessment.reason,
                 workload: active_workload(computer),
@@ -807,7 +936,7 @@ pub(crate) fn fleet_routing_summary(computers: &[Described]) -> Option<String> {
             }
         })
         .collect();
-    ranked.sort_by_key(|c| (c.tier, c.pressure, c.workload, c.bucket, c.not_here, c.idx));
+    ranked.sort_by_key(|c| (c.tier, c.needs_ask, c.pressure, c.workload, c.bucket, c.not_here, c.idx));
     let items: Vec<String> = ranked
         .into_iter()
         .map(|entry| {
@@ -962,6 +1091,7 @@ mod tests {
                 ..AgentQuota::default()
             }),
             options: Vec::new(),
+            team_access: AgentTeamAccess::Allowed,
         }
     }
 
@@ -1321,5 +1451,90 @@ mod tests {
         let balanced =
             rank_computers_with_in_flight(&[gpu_busy, gpu_free], None, Some("auto"), &[], &in_flight).unwrap();
         assert_eq!(balanced.name, "GpuB");
+    }
+
+    #[test]
+    fn team_access_excludes_ask_and_manual_only_from_auto_routing_failover_and_computer_routing() {
+        let claude = offer("claude-agent-acp", "Claude Code", Some(true), Some(60));
+        let mut codex = offer("codex-acp", "Codex", Some(true), Some(100));
+        codex.team_access = AgentTeamAccess::ManualOnly;
+        let mut grok = offer("grok", "Grok Build", Some(true), Some(100));
+        grok.team_access = AgentTeamAccess::Ask;
+
+        let offers = vec![claude.clone(), codex.clone(), grok.clone()];
+
+        // Even when Claude is busy and Codex/Grok are idle with 100% quota, auto picks Claude.
+        let mut load = HashMap::new();
+        load.insert("claude code".into(), 3);
+        let picked = choose_auto_agent(&offers, &[], &load).unwrap();
+        assert_eq!(picked.id, "claude-agent-acp");
+
+        // Automatic failover skips Ask and ManualOnly even if explicitly listed in failover_order.
+        let order = vec!["codex-acp".into(), "grok".into()];
+        assert_eq!(
+            choose_failover(&offers, &order, "claude-agent-acp", "Claude Code", &HashSet::new(), &HashMap::new()),
+            None
+        );
+
+        // Pinned ManualOnly default diverts onto an Allowed provider for errands, while Ask stays
+        // pinned so the caller can pause at the approval card.
+        let pinned_manual =
+            HostSettings { agent: "codex-acp".into(), agents: offers.clone(), ..HostSettings::default() };
+        let diverted = choose_for_errand(&pinned_manual, &HashMap::new(), false).unwrap();
+        assert_eq!(diverted.id, "claude-agent-acp");
+        assert_eq!(diverted.diverted_from.as_deref(), Some("Codex"));
+        assert!(diverted.reason.as_deref().is_some_and(|r| r.contains("manual-only")));
+
+        let pinned_ask = HostSettings { agent: "grok".into(), agents: offers, ..HostSettings::default() };
+        let asking = choose_for_errand(&pinned_ask, &HashMap::new(), false).unwrap();
+        assert_eq!(asking.id, "grok");
+
+        // Computer routing skips machines whose only provider is ManualOnly.
+        let mut manual_only_agent = described_agent("codex-acp", "Codex", Some(true), Some(100));
+        manual_only_agent.team_access = AgentTeamAccess::ManualOnly;
+        let local_manual = described_computer("LocalMac", true, &[], 0, vec![manual_only_agent], &[]);
+        let remote_allowed = described_computer(
+            "StudioPC",
+            false,
+            &[],
+            1,
+            vec![described_agent("claude-agent-acp", "Claude Code", Some(true), Some(80))],
+            &[],
+        );
+        let chosen = rank_computers(&[local_manual.clone(), remote_allowed.clone()], None, Some("auto"), &[]).unwrap();
+        assert_eq!(chosen.name, "StudioPC");
+        assert!(rank_computers(&[local_manual], None, Some("codex-acp"), &[]).is_err());
+
+        // Spec #5: computer: "auto" prefers an Allowed computer over a local Ask pinned default.
+        let mut ask_agent = described_agent("codex-acp", "Codex", Some(true), Some(100));
+        ask_agent.usual = true;
+        ask_agent.team_access = AgentTeamAccess::Ask;
+        let mut local_ask = described_computer("LocalMac", true, &[], 0, vec![ask_agent], &[]);
+        local_ask.config = Some(DescribedConfig { auto_agent: false, ..DescribedConfig::default() });
+        let picked = rank_computers(&[local_ask, remote_allowed], None, None, &[]).unwrap();
+        assert_eq!(picked.name, "StudioPC");
+
+        // Spec #1: custom default agent passes through untouched even when other built-ins exist,
+        // and a turned-off pinned default reports Unavailable rather than AllRestricted.
+        let custom_default = HostSettings {
+            agent: AGENT_CUSTOM.into(),
+            command: "my-agent".into(),
+            agents: vec![claude.clone(), codex.clone()],
+            ..HostSettings::default()
+        };
+        assert_eq!(resolve_errand_route(&custom_default, &HashMap::new(), false), ErrandRoute::Passthrough);
+        assert_eq!(resolve_rex_start_agent(&custom_default, &HashMap::new(), None).unwrap(), None);
+
+        let mut off_default = claude;
+        off_default.disabled = true;
+        let turned_off = HostSettings {
+            agent: "claude-agent-acp".into(),
+            agents: vec![off_default, codex],
+            ..HostSettings::default()
+        };
+        assert!(matches!(
+            resolve_errand_route(&turned_off, &HashMap::new(), false),
+            ErrandRoute::Unavailable(ref why) if why.contains("turned off")
+        ));
     }
 }

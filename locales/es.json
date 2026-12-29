@@ -3286,6 +3286,9 @@
         "move_down": "Bajar",
         "move_up": "Subir",
         "order_title": "Orden de conmutación",
+        "restricted_note": "Los proveedores configurados como Preguntar o Solo manual en Equipos quedan excluidos de la conmutación automática.",
+        "skipped_ask": "Omitido: configurado como Preguntar en Equipos",
+        "skipped_manual_only": "Omitido: configurado como Solo manual en Equipos",
         "title": "Conmutación por cuota"
       },
       "guardian": {
@@ -3817,7 +3820,8 @@
       "projects": "Proyectos",
       "schedules": "Programación",
       "sessions": "Sesiones",
-      "shortcuts": "Atajos"
+      "shortcuts": "Atajos",
+      "teams": "Equipos"
     },
     "network": {
       "allow_previews": {
@@ -4048,7 +4052,7 @@
       "host_running": "El host de Icebow está activo",
       "let_me_pick": "Elijo yo",
       "model_choice": {
-        "about_any": "Los agentes usan cualquier proveedor y modelo habilitado. Solo se te pregunta cuando queda poca cuota.",
+        "about_any": "Los agentes usan cualquier proveedor y modelo permitido. Se te pregunta cuando un proveedor requiere aprobación o la cuota es baja.",
         "about_defaults": "Pausa para pedir aprobación cuando un agente solicita un modelo o esfuerzo distinto al predeterminado.",
         "about_pick": "Pausa cada vez que un agente inicia una sesión para que elijas el proveedor, el modelo y el esfuerzo.",
         "title": "Elección de modelo del agente"
@@ -4466,6 +4470,28 @@
       "reset_all": "Restablecer todo",
       "reset_title": "Restablecer atajos",
       "tip": "Consejo: haz clic derecho en cualquier botón de tarjeta o barra de herramientas de Icebow para asignar o cambiar su tecla directamente."
+    },
+    "teams": {
+      "approvals": {
+        "title": "Aprobaciones",
+        "unasked_off_note": "Los agentes actualmente preguntan antes de iniciar sesiones en este equipo. Elige Siempre en una tarjeta de aprobación para permitir sesiones automáticas bajo esta regla."
+      },
+      "limits": {
+        "host_only_note": "La elección de modelo y los límites de sesión se cambian en la pantalla de %{host}.",
+        "title": "Límites"
+      },
+      "providers": {
+        "about_allowed": "Los agentes pueden iniciar sesiones, consultar y conmutar a este proveedor.",
+        "about_ask": "Excluido del enrutamiento automático y la conmutación. Pregunta antes de iniciar o consultar.",
+        "about_manual_only": "Excluido del enrutamiento automático y la conmutación. Rechaza llamadas de inicio y consulta de agentes.",
+        "access_a11y": "Acceso de equipo para %{name}",
+        "allowed": "Permitido",
+        "ask": "Preguntar",
+        "empty": "Aún no hay proveedores habilitados instalados.",
+        "footnote": "Controla qué proveedores pueden usar los agentes para nuevas sesiones de equipo, consultas en panel lateral, enrutamiento automático y conmutación por cuota. Tus propias sesiones y menciones con @ nunca se restringen.",
+        "manual_only": "Solo manual",
+        "title": "Proveedores"
+      }
     },
     "title": "Ajustes",
     "welcome": {
