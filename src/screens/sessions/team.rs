@@ -6,7 +6,9 @@
 //! drill-down into any member session.
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
-use icebow_proto::{BoardPost, HostId, SessionId, TaskState, TeamMember, TeamMemberState, TeamSnapshot};
+#[cfg(test)]
+use icebow_proto::BoardPost;
+use icebow_proto::{HostId, SessionId, TaskState, TeamMember, TeamMemberState, TeamSnapshot};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -19,13 +21,14 @@ use crate::{
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         BarButton, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeStep, TreeStepStatus, TreeTone, Type, Variant,
-        auto_collapse_hold, branch_status_mark, brief_text, button, concise_outcome, crisp_ring, disclosure_chevron,
-        fingers, format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms, pressable,
-        quiet_tree_card, small_icon_button, stage_scroll, step_rail_list, tool_button, touch_target, tree_divider,
-        tree_header_glyph, tree_meta_text, tree_row_divider,
+        auto_collapse_hold, branch_status_mark, button, concise_outcome, crisp_ring, disclosure_chevron, fingers,
+        format_elapsed_ms, icon, ink, is_own_worktree_branch, label, live_clock_ms, pressable, quiet_tree_card,
+        small_icon_button, stage_scroll, step_rail_list, tool_button, touch_target, tree_divider, tree_header_glyph,
+        tree_meta_text, tree_row_divider,
     },
 };
 
+mod board;
 mod tasks;
 mod wide;
 
@@ -815,122 +818,8 @@ fn render_team_roster(
         .into_element()
 }
 
-/// The team's board. Updates redraw its posts and nothing else, so what the person is typing and
-/// how far they have scrolled stay as they are.
-fn render_board(
-    root_host: Host,
-    snap: impl Fn() -> TeamSnapshot + Copy + 'static,
-    draft: Signal<String>,
-) -> AnyElement {
-    let touch = fingers();
-    let paused = computed(move || snap().wakes_paused);
-    let paused_banner = when(
-        move || paused.get(),
-        || {
-            view()
-                .mx_3()
-                .mt_2()
-                .p_2p5()
-                .rounded(crate::ui::paint::CORNER_SM)
-                .bg(crate::ui::paint::ATTENTION_WASH)
-                .border_1()
-                .border_color(|| ink(Ink::Attention).opacity(0.35))
-                .child(
-                    label(Tr("app.sessions_team.automatic_wakes_paused_at_limit_posting"), Type::Micro)
-                        .text_pretty()
-                        .text_color(crate::ui::paint::ATTENTION_TEXT),
-                )
-        },
-    );
-
-    let posts = computed(move || snap().posts);
-    let feed = dynamic(move || {
-        let posts = posts.get();
-        untracked(move || board_posts(&posts))
-    });
-
-    let mention_targets = computed(move || {
-        let mut targets = vec!["all".to_owned(), "root".to_owned()];
-        let active = |state| !matches!(state, TeamMemberState::Stopped | TeamMemberState::Failed);
-        targets.extend(snap().members.into_iter().filter(|m| active(m.state)).map(|m| m.session.0));
-        targets
-    });
-    let quick_mentions = each(
-        move || mention_targets.get(),
-        |target: &String| target.clone(),
-        move |target, _| {
-            let target = target.get_untracked();
-            let tag = format!("@{target}");
-            let insert_tag = tag.clone();
-            pressable()
-                .px_2()
-                .py(px(if touch { 5.0 } else { 2.0 }))
-                .rounded(crate::ui::paint::CORNER_SM)
-                .bg(crate::ui::paint::MUTED)
-                .transition_colors()
-                .duration(INSTANT)
-                .ease_out()
-                .hover(|s| s.bg(crate::ui::paint::SELECTION))
-                .on_press(move || {
-                    draft.update(|cur| {
-                        if !cur.is_empty() && !cur.ends_with(' ') {
-                            cur.push(' ');
-                        }
-                        cur.push_str(&insert_tag);
-                        cur.push(' ');
-                    });
-                })
-                .child(label(tag, Type::Micro).text_color(crate::ui::paint::FOREGROUND))
-        },
-    );
-
-    let send_post = move || {
-        let body = draft.get_untracked().trim().to_owned();
-        if body.is_empty() {
-            return;
-        }
-        if !untracked(|| root_host.connected()) {
-            root_host.say(tr_string("i18n_fixes.offline_keep_draft"));
-            return;
-        }
-        draft.set(String::new());
-        root_host.board_post(&untracked(snap).root, body);
-    };
-
-    let composer = view()
-        .border_t(px(0.5))
-        .border_color(crate::ui::paint::BORDER)
-        .bg(crate::ui::paint::BACKGROUND)
-        .items_center()
-        .child(
-            view()
-                .w_full()
-                .max_w(px(BOARD_COLUMN))
-                .p_2p5()
-                .gap_1p5()
-                .child(view().flex_row().flex_wrap().gap_1().child(quick_mentions))
-                .child(BOARD_ENTRY.field(draft, send_post)),
-        );
-
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .test_id("team-board")
-        .child(paused_banner)
-        .child(stage_scroll().child(feed))
-        .child(composer)
-        .into_element()
-}
-
 /// How wide the board's posts and its field get.
 const BOARD_COLUMN: f32 = 660.0;
-
-const BOARD_ENTRY: Entry = Entry {
-    asks: "app.sessions_team.post_to_board_session_or_all",
-    spoken: "app.sessions_team.post_to_team_board",
-    send: "app.sessions_team.post",
-    test_ids: ["team-board-input", "team-board-send"],
-};
 
 /// The words of a line the person writes to the whole team, and the names tests find it by.
 struct Entry {
@@ -942,127 +831,64 @@ struct Entry {
 
 impl Entry {
     fn field(self, draft: Signal<String>, send: impl Fn() + Copy + 'static) -> View {
+        self.field_with(draft, send, None::<AnyElement>, |el| {
+            el.on_change(move |v: &str| draft.set(v.to_owned())).on_submit(move |_: &str| send())
+        })
+    }
+
+    pub(super) fn field_with(
+        self,
+        draft: Signal<String>,
+        send: impl Fn() + Copy + 'static,
+        leading: Option<impl IntoElement>,
+        configure: impl FnOnce(nsh_core::element::Input) -> nsh_core::element::Input,
+    ) -> View {
         let touch = fingers();
         let spoken = self.spoken;
         let [input_id, send_id] = self.test_ids;
         let written = move || draft.with(|draft| !draft.trim().is_empty());
-        view()
+        let has_leading = leading.is_some();
+        let text_input = configure(
+            input()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .text_color(crate::ui::paint::FOREGROUND)
+                .placeholder(Tr(self.asks))
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .label(Tr(spoken))
+                .return_key_type(ReturnKeyType::Send)
+                .value(move || draft.get())
+                .test_id(input_id),
+        );
+        let field_box = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(px(if touch { 42.0 } else { 34.0 }))
             .flex_row()
             .items_center()
-            .gap_2()
-            .child(
-                input()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h(px(if touch { 40.0 } else { 32.0 }))
-                    .px_2p5()
-                    .rounded(crate::ui::paint::CORNER_SM)
-                    .bg(|| theme().muted.opacity(0.65))
-                    .border_1()
-                    .border_color(crate::ui::paint::BORDER)
-                    .text_color(crate::ui::paint::FOREGROUND)
-                    .placeholder(Tr(self.asks))
-                    .placeholder_color(|| color(theme().muted_foreground))
-                    .caret_color(|| color(theme().ring))
-                    .label(Tr(spoken))
-                    .return_key_type(ReturnKeyType::Send)
-                    .value(move || draft.get())
-                    .on_change(move |v: &str| draft.set(v.to_owned()))
-                    .on_submit(move |_: &str| send())
-                    .test_id(input_id),
-            )
-            .child(
-                button(Variant::Primary, if touch { Size::Md } else { Size::Sm }, Tr(self.send))
-                    .disabled(move || !written())
-                    .test_id(send_id)
-                    .accessibility_label(move || Some(tr(spoken)))
-                    .on_press(send)
-                    .nav_focus_scoped_when(NavZone::Stage, 4, 0, false, written, move || {
-                        send();
-                        true
-                    }),
-            )
-    }
-}
-
-fn board_posts(posts: &[BoardPost]) -> AnyElement {
-    let post_views: Vec<AnyElement> = posts
-        .iter()
-        .map(|post: &BoardPost| {
-            let is_user = post.author == "user";
-            let is_system = post.author == "system";
-            let author_label: SharedString = if is_user {
-                tr("app.sessions_team.you")
-            } else if is_system {
-                tr("app.sessions_team.host")
-            } else if !post.author_title.trim().is_empty() {
-                format!("{} (@{})", post.author_title.trim(), post.author).into()
-            } else {
-                format!("@{}", post.author).into()
-            };
-            let mention_chips: Vec<AnyElement> =
-                post.mentions.iter().map(|m| chip(SharedString::from(format!("@{m}"))).into_element()).collect();
-
-            view()
-                .p_2p5()
-                .rounded(crate::ui::paint::CORNER_MD)
-                .bg(move || {
-                    if is_system {
-                        ink(Ink::AttentionWash)
-                    } else if is_user {
-                        ink(Ink::Selection)
-                    } else {
-                        theme().card
-                    }
-                })
-                .border_1()
-                .border_color(|| theme().border.opacity(0.8))
-                .gap_1()
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            label(author_label, Type::Micro)
-                                .font_weight(STRONG)
-                                .text_color(crate::ui::paint::FOREGROUND),
-                        )
-                        .children(mention_chips)
-                        .child(view().flex_1().min_w(px(0.0)))
-                        .child(
-                            label(format!("#{}", post.seq), Type::Micro)
-                                .tabular_nums()
-                                .text_color(crate::ui::paint::MUTED_FG),
-                        ),
-                )
-                .child(brief_text(
-                    {
-                        let body = SharedString::from(post.body.clone());
-                        move || body.clone()
-                    },
-                    Type::Meta,
-                ))
-                .into_element()
-        })
-        .collect();
-
-    if post_views.is_empty() {
-        view()
-            .p_4()
-            .items_center()
-            .child(
-                label(Tr("app.sessions_team.team_board_is_empty_turn_reports_mention"), Type::Meta)
-                    .text_pretty()
-                    .text_color(crate::ui::paint::MUTED_FG),
-            )
-            .into_element()
-    } else {
-        view()
-            .items_center()
-            .child(view().w_full().max_w(px(BOARD_COLUMN)).p_3().gap_2().children(post_views))
-            .into_element()
+            .gap_1()
+            .pl(px(if has_leading { 6.0 } else { 10.0 }))
+            .pr_2()
+            .rounded(crate::ui::paint::CORNER_SM)
+            .bg(|| theme().muted.opacity(0.65))
+            .border_1()
+            .border_color(crate::ui::paint::BORDER)
+            .focus_within(|s| s.border_color(crate::ui::paint::RING))
+            .child(leading)
+            .child(text_input);
+        view().flex_row().items_center().gap_2().child(field_box).child(
+            button(Variant::Primary, if touch { Size::Md } else { Size::Sm }, Tr(self.send))
+                .disabled(move || !written())
+                .test_id(send_id)
+                .accessibility_label(move || Some(tr(spoken)))
+                .on_press(send)
+                .nav_focus_scoped_when(NavZone::Stage, 4, 0, false, written, move || {
+                    send();
+                    true
+                }),
+        )
     }
 }
 
@@ -1263,6 +1089,7 @@ impl Surface for TeamSurface {
         let (task_draft, opened_task) = (self.task_draft, self.opened_task);
         let team = computed(move || Self::active_team(desk));
         let opened = stored(None::<SessionId>);
+        let reveal_post: Signal<Option<(u64, u64)>> = signal(None);
         effect(move || {
             let opening = team.with(|team| {
                 let (host, snap) = team.as_ref()?;
@@ -1270,10 +1097,40 @@ impl Surface for TeamSurface {
                 first.then(|| (snap.root.clone(), untracked(|| tab.get().opening(snap, host.supports_team_tasks()))))
             });
             if let Some((root, first)) = opening {
-                opened.replace(Some(root));
+                opened.replace(Some(root.clone()));
                 opened_task.set(None);
-                tab.set(first);
+                // Preserve an explicit jump-to-board request if one opened the panel.
+                if !ctx.stage.has_pending_team_board_open(&root) {
+                    tab.set(first);
+                }
             }
+        });
+        effect(move || {
+            let Some(root) = team.with(|team| team.as_ref().map(|(_, snap)| snap.root.clone())) else {
+                return;
+            };
+            if let Some(req) = ctx.stage.take_team_board_open_request(&root) {
+                untracked(|| {
+                    batch(|| {
+                        focused.set(None);
+                        tab.set(TeamTab::Board);
+                        reveal_post.set(Some(req));
+                    });
+                });
+            }
+        });
+        let board_showing_root = computed(move || {
+            if !is_wide(ctx) && ctx.active.get() && focused.with(Option::is_none) && tab.get() == TeamTab::Board {
+                team.with(|team| team.as_ref().map(|(_, snap)| snap.root.clone()))
+            } else {
+                None
+            }
+        });
+        effect(move || {
+            ctx.stage.set_team_board_showing(board_showing_root.get());
+        });
+        cleanup(move || {
+            ctx.stage.set_team_board_showing(None);
         });
         // Updates arrive for as long as a member works. Only a change of what is shown builds the
         // panel again: a member's feed keeps its scroll, and a post its words.
@@ -1334,7 +1191,9 @@ impl Surface for TeamSurface {
                 })
                 .into_element(),
                 Shown::Roster(host, root) => render_team_roster(desk, gh, host, latest(team, root), focused),
-                Shown::Board(host, root) => render_board(host, latest(team, root), drafts),
+                Shown::Board(host, root) => {
+                    board::render_board(host, ctx.stage, latest(team, root), drafts, reveal_post)
+                }
                 Shown::Tasks(root_host, root) => {
                     let tasks = Tasks { desk, root_host, focused, draft: task_draft, opened: opened_task };
                     tasks.show(latest(team, root))
@@ -1773,7 +1632,9 @@ pub(super) mod tests {
                         }
                         match tab.get() {
                             TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
-                            TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
+                            TeamTab::Board | TeamTab::Tasks => {
+                                board::render_board(host, desk.stage(), move || snap.get(), draft, signal(None))
+                            }
                         }
                     },
                 ))
@@ -1801,7 +1662,11 @@ pub(super) mod tests {
         app.wait_for("id:team-member-remote-card").unwrap();
         app.press("id:team-member-open-board").unwrap();
         app.wait_for("id:team-board").unwrap();
-        app.wait_for("text:@w-fe @w-gpu Kick off UI and GPU benchmarks.").unwrap();
+        app.wait_for("text:@w-fe").unwrap();
+        app.wait_for("text:@w-gpu").unwrap();
+        app.wait_for("text:/Kick off UI and GPU benchmarks\\./").unwrap();
+        // Inline mentions are rendered once inside the post body (no duplicate header chips).
+        assert_eq!(app.screen().count("text:/^@w-fe$/").unwrap(), 2, "once in quick strip and once inline in post");
     }
 
     #[test]
@@ -1821,7 +1686,9 @@ pub(super) mod tests {
             view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused))).child(dynamic(move || {
                 match tab.get() {
                     TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
-                    TeamTab::Board | TeamTab::Tasks => render_board(host, move || snap.get(), draft),
+                    TeamTab::Board | TeamTab::Tasks => {
+                        board::render_board(host, desk.stage(), move || snap.get(), draft, signal(None))
+                    }
                 }
             }))
         }

@@ -1,3 +1,5 @@
+pub(in crate::ui::session::turn) mod board;
+
 use crate::i18n::tr_args_string;
 use crate::ui::room;
 use std::{rc::Rc, sync::OnceLock};

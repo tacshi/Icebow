@@ -22,7 +22,7 @@ pub use composer::{
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
 pub(crate) use mention::ChipSurface;
-pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
+pub use mention::{Fill, Mentions, Named, Naming, board_mention_chip, file_chip, session_chip, source_chip};
 pub use phone_menu::PhoneComposerMenu;
 pub use picker::{
     AUTO_MACHINE_KEY, CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView, Computer, MachinePicker, Place,
